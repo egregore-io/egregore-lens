@@ -2,9 +2,14 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { ProjectsHomeFleet } from "./ProjectsHomeFleet";
 
 type Counts = Readonly<Record<string, number>>;
-type HomeSnapshot = { counts: Counts; fleets: ReadonlyMap<string, ProjectsHomeFleet> };
+type HomeSnapshot = {
+  counts: Counts;
+  fleets: ReadonlyMap<string, ProjectsHomeFleet>;
+  total: number;
+  boardCount: number;
+};
 const panes = new Map<string, HomeSnapshot>();
-const empty: HomeSnapshot = { counts: Object.freeze({}), fleets: new Map() };
+const empty: HomeSnapshot = { counts: Object.freeze({}), fleets: new Map(), total: 0, boardCount: 0 };
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach(listener => listener());
 const subscribe = (listener: () => void) => {
@@ -13,9 +18,15 @@ const subscribe = (listener: () => void) => {
 };
 
 /** The visible dashboard supplies the rail's projection and bound chat actions. */
-export function usePublishProjectsHomeCounts(paneId: string, counts: Counts, fleets: HomeSnapshot["fleets"]) {
+export function usePublishProjectsHomeCounts(
+  paneId: string,
+  counts: Counts,
+  fleets: HomeSnapshot["fleets"],
+  total = Object.values(counts).reduce((sum, count) => sum + count, 0),
+  boardCount = total,
+) {
   useEffect(() => {
-    const snapshot = { counts, fleets };
+    const snapshot = { counts, fleets, total, boardCount };
     panes.set(paneId, snapshot);
     notify();
     return () => {
@@ -24,7 +35,7 @@ export function usePublishProjectsHomeCounts(paneId: string, counts: Counts, fle
         notify();
       }
     };
-  }, [paneId, counts, fleets]);
+  }, [paneId, counts, fleets, total, boardCount]);
 }
 
 export function useProjectsHomeRail(paneId: string | null) {

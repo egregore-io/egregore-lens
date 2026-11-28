@@ -1203,10 +1203,18 @@ it("projects Slice 2C Claude form questions (single oneOf + _other, multi items.
     initialProps: { canAnswer: true },
   });
   const controls = mounted.result.current!.requests;
-  // Form questions are projected; url elicitations remain out of scope for T-466.
-  expect(controls).toHaveLength(2);
+  expect(controls).toHaveLength(3);
 
-  const [c1, c2] = controls;
+  const [c1, c2, signIn] = controls;
+  expect(signIn.presentation).toMatchObject({
+    kind: "sign-in",
+    signInUrl: "https://example.test/auth",
+    actionLabels: { accept: "I signed in", decline: "Decline" },
+  });
+  await signIn.respond("accept");
+  expect(store.reply).toHaveBeenLastCalledWith(urlReq, { action: "accept" });
+  await signIn.respond("decline");
+  expect(store.reply).toHaveBeenLastCalledWith(urlReq, { action: "decline" });
   expect(c1.purpose).toBe("elicitation_form");
   expect(c1.presentation?.kind).toBe("form");
   expect(c1.presentation?.kicker).toBe("Neon · claude");

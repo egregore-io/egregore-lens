@@ -20,6 +20,7 @@ import type {
   SurfaceRender,
 } from "./plugin-api";
 import type { NexusRuntime } from "./model";
+import type { WaitingAgentSource } from "@/ports/attention";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { resolveChatPaneBinding } from "@/ui/workbench/protocol";
 import promptDispositions from "../tests/fixtures/prompt_dispositions.json";
@@ -317,7 +318,7 @@ describe("activate", () => {
   });
 
   it("observes an active agy lane at startup before any Nexus surface opens", async () => {
-    const { ctx } = fakeCtx({
+    const { ctx, invoke, emitEvent } = fakeCtx({
       hookListenerReady: true,
       responses: {
         status: { configured: true, connected: true, gatewayUrl: "http://g", writeAuthenticated: true },
@@ -327,10 +328,27 @@ describe("activate", () => {
         hook_requests_unwatch: { ok: true },
       },
     });
+    const bind = vi.fn<(source: WaitingAgentSource) => void>();
+    ctx.waitingAgentRequests = { bind };
     await plugin.activate(ctx);
     await waitFor(() => expect(ctx.backend.invoke).toHaveBeenCalledWith("hook_requests_watch", {
       gatewayUrl: "http://g", agentId: "a1", sessionId: "s1", watchId: expect.any(String),
     }));
+    const [, watch] = invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")!;
+    const lane = { agentId: "a1", sessionId: "s1", runtimeId: "r1" };
+    emitEvent("hook-requests", {
+      ...(watch as object),
+      kind: "frame",
+      frame: {
+        ...lane, streamIncarnation: "inc", t: "acp.requests.snapshot", seq: 0,
+        items: [{
+          ...lane, requestId: "ask", method: "elicitation/create", harness: "agy", createdAtMs: 123,
+          params: { mode: "form", message: "Choose an environment", requestedSchema: { type: "object" } },
+        }],
+      },
+    });
+    const [waiting] = bind.mock.calls[0];
+    expect(waiting.getSnapshot()).toMatchObject([{ title: "Choose an environment", agent: { name: "one" } }]);
   });
 
   it("requires the kernel:chat-plane capability before binding surfaces", () => {
@@ -1258,7 +1276,7 @@ describe("conversation", () => {
 
     await screen.findByTestId("nexus-signin");
     const input = screen.getByPlaceholderText(
-      "Prompt session — injects a turn into hugo's session…",
+      "Prompt session — injects a turn into hugo's session… · / for commands",
     ) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "hello candidate" } });
 
@@ -1271,7 +1289,7 @@ describe("conversation", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Prompt session — injects a turn into hugo's session…",
+          "Prompt session — injects a turn into hugo's session… · / for commands",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("hello candidate");
@@ -1301,7 +1319,7 @@ describe("conversation", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.queryByTestId("nexus-signin")).toBeNull();
     const after = screen.getByPlaceholderText(
-      "Prompt session — injects a turn into hugo's session…",
+      "Prompt session — injects a turn into hugo's session… · / for commands",
     ) as HTMLTextAreaElement;
     expect(after.value).toBe("hello candidate");
 
@@ -1354,7 +1372,7 @@ describe("conversation", () => {
     );
 
     const input = (await screen.findByPlaceholderText(
-      "Prompt session — injects a turn into hugo's session…",
+      "Prompt session — injects a turn into hugo's session… · / for commands",
     )) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "racing send" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -1366,7 +1384,7 @@ describe("conversation", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Prompt session — injects a turn into hugo's session…",
+          "Prompt session — injects a turn into hugo's session… · / for commands",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("racing send");
@@ -1407,7 +1425,7 @@ describe("conversation", () => {
     );
 
     const input = (await screen.findByPlaceholderText(
-      "Prompt session — injects a turn into hugo's session…",
+      "Prompt session — injects a turn into hugo's session… · / for commands",
     )) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "stale ready" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -1421,7 +1439,7 @@ describe("conversation", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Prompt session — injects a turn into hugo's session…",
+          "Prompt session — injects a turn into hugo's session… · / for commands",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("stale ready");
@@ -2698,7 +2716,7 @@ describe("conversation", () => {
       );
 
       const input = screen.getByPlaceholderText(
-        "Prompt session — injects a turn into hugo's session…",
+        "Prompt session — injects a turn into hugo's session… · / for commands",
       );
       emitEvent(
         "session-stream",
@@ -3125,7 +3143,7 @@ describe("conversation", () => {
     expect(initialChatId).toBe(restored?.chatId);
     fireEvent.change(
       screen.getByPlaceholderText(
-        "Prompt session — injects a turn into hugo's session…",
+        "Prompt session — injects a turn into hugo's session… · / for commands",
       ),
       { target: { value: "gateway-a draft" } },
     );
@@ -3155,7 +3173,7 @@ describe("conversation", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Prompt session — injects a turn into hugo's session…",
+          "Prompt session — injects a turn into hugo's session… · / for commands",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("");
@@ -3240,7 +3258,7 @@ describe("conversation", () => {
     expect(document.querySelector(".lens-composer-custom-chip")).toBeNull();
     fireEvent.change(
       screen.getByPlaceholderText(
-        "Prompt session — injects a turn into hugo's session…",
+        "Prompt session — injects a turn into hugo's session… · / for commands",
       ),
       { target: { value: "carry on" } },
     );
@@ -3491,7 +3509,7 @@ describe("conversation", () => {
       />,
     );
     const input = await screen.findByPlaceholderText(
-      "Prompt session — injects a turn into hugo's session…",
+      "Prompt session — injects a turn into hugo's session… · / for commands",
     );
     fireEvent.change(input, { target: { value: "carry on" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -4388,7 +4406,7 @@ describe("session inspect claims (thread lane)", () => {
         active
       />,
     );
-    await screen.findByPlaceholderText("Prompt session — injects a turn into hugo's session…");
+    await screen.findByPlaceholderText("Prompt session — injects a turn into hugo's session… · / for commands");
     await waitFor(() => {
       const event = new CustomEvent("lens:session-inspect", {
         cancelable: true,

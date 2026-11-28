@@ -444,6 +444,32 @@ structure needed to render the fields. It drops defaults, descriptions, raw
 schema and answer content. A late answer uses the ordinary message path and
 leaves the settled request intact.
 
+### Workbench attention (T-480)
+
+The main workbench activates providers declaring `events:hook-requests`
+without requiring a rendered plugin surface. This declaration enables one
+optional `ctx.waitingAgentRequests.bind` source per activation. The host
+admits the source after the activation checks and retires its projection
+and responders with the activation. The provider starts its existing
+authenticated roster read after the event listener is ready.
+Roster presence values reporting that a lane is waiting for input keep an
+otherwise eligible background watch active.
+
+The Nexus hook store remains the authority for the frontend's live offers.
+The in-lane composer and the global attention source share the same
+permission and elicitation adapters, including URL elicitations. Submission
+from every seat verifies the same live offer before dispatch. The attention
+snapshot includes pending offers only. A settlement from Lens, the terminal,
+or policy removes the request from the toast, Projects counts, and agent
+waiting indicators as soon as the watch applies it. Reconnect rebuilds from
+an authoritative snapshot and keeps at most one display entry per live offer.
+The attention surfaces show elapsed wait. The Gateway owns any deadline.
+
+Context previews use bounded, exact-lane history where it is available to
+the current viewer. Untimestamped saved records are labeled as recent context.
+Missing steps or messages are omitted. A context preview
+never supplies identity, routing authority, or approval rule evidence.
+
 ## Lens-owned approval rules
 
 The authenticated Gateway is responsible for attesting the project, stable tool identity and complete executable action for each eligible permission request via the optional top-level `ruleContext` (`projectId`, `toolId`, optional `mcpServer`/`mcpTool`, `actionDigest`, `provenance: "native_hook" | "native_acp"`). The Gateway may omit `ruleContext` (for example on PTY-detected `agy` prompts); Lens preserves its absence and never fabricates it from display text. Requests without verifiable evidence require an operator decision. Display titles, chat navigation, terminal text and partial tool inputs cannot authorize a rule.

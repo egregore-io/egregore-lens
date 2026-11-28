@@ -110,7 +110,7 @@ export function ProjectHomeIndex({ homePaneId, groups, error, onOpenProjectDashb
   onCreateProject(): void;
 }) {
   const [query, setQuery] = useState("");
-  const { counts, fleets } = useProjectsHomeRail(homePaneId);
+  const { counts, fleets, total } = useProjectsHomeRail(homePaneId);
   const live = groups.filter(({ project }) => project.status !== "archived");
   const visible = live.filter(({ project }) => project.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
     .sort((a, b) => Number(Boolean(fleets.get(b.project.id)?.working)) - Number(Boolean(fleets.get(a.project.id)?.working)));
@@ -124,7 +124,7 @@ export function ProjectHomeIndex({ homePaneId, groups, error, onOpenProjectDashb
       </div>
       <div className="lens-home-rail-scroll">
         <StyledRow className="lens-projects-home-rail-row" data-kind="home" as="button" density="compact" selected aria-label={PROJECTS_CENTER_TITLE} aria-current="page" onClick={() => onOpenProjectDashboard(null)}>
-          <House size={16} /><strong>{PROJECTS_CENTER_TITLE}</strong><NeedsCount count={Object.values(counts).reduce((total, n) => total + n, 0)} />
+          <House size={16} /><strong>{PROJECTS_CENTER_TITLE}</strong><NeedsCount count={total} />
         </StyledRow>
         <SectionHeader className="lens-home-rail-caption">
           Projects

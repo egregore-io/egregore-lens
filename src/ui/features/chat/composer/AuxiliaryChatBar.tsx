@@ -8,16 +8,19 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  ExternalLink,
   FileText,
   Forward,
   HelpCircle,
   MessageSquare,
   MoreHorizontal,
   Pencil,
+  Send,
   Shield,
   Square,
   Terminal,
   Trash2,
+  X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatDuration } from "@/ui/design/utils/duration";
@@ -65,7 +68,7 @@ type ControlPressGuard = {
   consumeClick(requestKey: string, action: string): boolean;
 };
 
-function useHeldControlPressGuard(): ControlPressGuard {
+export function useHeldControlPressGuard(): ControlPressGuard {
   const heldRef = useRef<HeldControlPress | null>(null);
   const clearTimerRef = useRef<number | null>(null);
 
@@ -869,6 +872,49 @@ function SettledControlRequestRow({
   );
 }
 
+export function WaitingControlRequest({
+  request,
+  pressGuard,
+  quickActions,
+  approvalActions,
+  alwaysAction,
+  submitLabel,
+  answerSingleChoice,
+}: {
+  request: ControlRequestContract;
+  pressGuard: ControlPressGuard;
+  quickActions?: { allow?: string; deny?: string };
+  approvalActions?: { allow?: string; deny?: string };
+  alwaysAction?: ReactNode;
+  submitLabel?: string;
+  answerSingleChoice?: boolean;
+}) {
+  return (
+    <ControlRequestRow
+      key={request.key}
+      entry={{ ...request, requestId: request.id }}
+      presentation={request.presentation}
+      respond={request.respond}
+      pressGuard={pressGuard}
+      transcriptOpen={false}
+      waitingView={{ quickActions, approvalActions, alwaysAction, submitLabel, answerSingleChoice }}
+    />
+  );
+}
+
+function parseSignInUrl(source: string | undefined): URL | null {
+  if (!source) return null;
+  try {
+    const url = new URL(source);
+    if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password) {
+      return url;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function ControlRequestRow({
   entry,
   onToggleTranscript,
@@ -880,6 +926,7 @@ function ControlRequestRow({
   queueCount = 1,
   onPrev,
   onNext,
+  waitingView,
 }: {
   entry: Pick<
     ControlRequestEntry,
@@ -894,10 +941,18 @@ function ControlRequestRow({
   onNext?: () => void;
   onToggleTranscript?: () => void;
   transcriptOpen: boolean;
+  waitingView?: {
+    quickActions?: { allow?: string; deny?: string };
+    approvalActions?: { allow?: string; deny?: string };
+    alwaysAction?: ReactNode;
+    submitLabel?: string;
+    answerSingleChoice?: boolean;
+  };
 }) {
   const rowRef = useRef<HTMLDivElement | null>(null);
   const idPrefix = useId();
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(Boolean(waitingView));
+  const [openedSignIn, setOpenedSignIn] = useState(false);
   const [formState, setFormState] = useState<{
     requestKey: string;
     values: Record<string, unknown>;
@@ -924,7 +979,7 @@ function ControlRequestRow({
     },
     [entry.key, presentation?.formPrompt?.initialValues],
   );
-  const deadlineAtMs = presentation?.deadlineAtMs;
+  const deadlineAtMs = waitingView ? undefined : presentation?.deadlineAtMs;
   const deadlineMs = presentation?.deadlineMs;
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -936,6 +991,7 @@ function ControlRequestRow({
   }, [deadlineAtMs]);
 
   const kind = presentation?.kind ?? (presentation?.formPrompt ? "form" : "permission");
+  const signInUrl = kind === "sign-in" ? parseSignInUrl(presentation?.signInUrl) : null;
   const kicker = presentation?.kicker ?? controlRequestKicker(entry);
   const title = presentation?.title ?? controlRequestTitle(entry);
   const detail = presentation ? presentation.detail : controlRequestDetail(entry);
@@ -953,6 +1009,8 @@ function ControlRequestRow({
   const isPermissionBar = Boolean(
     presentation &&
       (kind === "form" ||
+        kind === "sign-in" ||
+        waitingView ||
         details ||
         presentation.actionTones ||
         presentation.deadlineAtMs !== undefined ||
@@ -1001,6 +1059,7 @@ function ControlRequestRow({
 
   const triggerAction = useCallback(
     (action: string, payload?: Record<string, unknown>) => {
+      if (!userMayAnswer || entry.answering || !entry.allowedActions.includes(action)) return;
       const fmt = formatAction(action);
       fireUserAction(
         () => (payload !== undefined ? respond(action, payload) : respond(action)),
@@ -1018,12 +1077,21 @@ function ControlRequestRow({
         },
       );
     },
-    [entry.requestId, entry.sessionId, formatAction, presentation, respond],
+    [
+      entry.allowedActions,
+      entry.answering,
+      entry.requestId,
+      entry.sessionId,
+      formatAction,
+      presentation,
+      respond,
+      userMayAnswer,
+    ],
   );
 
   useEffect(() => {
     const shortcuts = presentation?.actionShortcuts;
-    if (!shortcuts || !userMayAnswer || entry.answering) return;
+    if (waitingView || !shortcuts || !userMayAnswer || entry.answering) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.defaultPrevented ||
@@ -1072,6 +1140,7 @@ function ControlRequestRow({
     presentation?.actionShortcuts,
     triggerAction,
     userMayAnswer,
+    waitingView,
   ]);
 
   const guardedButtonProps = (action: string, onConfirmed: () => void) => ({
@@ -1094,14 +1163,23 @@ function ControlRequestRow({
       onConfirm = () => triggerAction(action),
       disabled = false,
       defaultTone,
+      label: customLabel,
+      icon,
     }: {
       onConfirm?: () => void;
       disabled?: boolean;
       defaultTone?: "primary" | "danger";
+      label?: string;
+      icon?: ReactNode;
     } = {},
   ) => {
     const fmt = formatAction(action);
+    const approved = waitingView?.quickActions ?? waitingView?.approvalActions;
+    const allow = approved?.allow === action;
+    const deny = approved?.deny === action;
+    const label = customLabel ?? (allow ? "Allow once" : deny ? "Deny" : fmt.label);
     const tone = fmt.tone ?? defaultTone;
+    const shortcut = waitingView ? undefined : fmt.shortcut;
     return (
       <Button
         key={`${entry.key}:${action}`}
@@ -1109,8 +1187,8 @@ function ControlRequestRow({
         size="xs"
         variant="ghost"
         disabled={entry.answering || disabled}
-        title={fmt.shortcut ? `${fmt.label} (${fmt.shortcut})` : fmt.label}
-        data-shortcut={fmt.shortcut}
+        title={shortcut ? `${label} (${shortcut})` : label}
+        data-shortcut={shortcut}
         className={cn(
           "lens-composer-auxbar-control-btn",
           tone === "primary" && "lens-composer-auxbar-control-btn-primary",
@@ -1118,19 +1196,27 @@ function ControlRequestRow({
         )}
         {...guardedButtonProps(action, onConfirm)}
       >
-        {fmt.label}
+        {icon ?? (allow ? <Check aria-hidden="true" /> : deny ? <X aria-hidden="true" /> : null)}
+        {label}
       </Button>
     );
   };
 
-  const renderActionButtons = () =>
+  const renderActionButtons = (actions = entry.allowedActions) =>
     userMayAnswer ? (
-      entry.allowedActions.map((action) => renderActionButton(action))
+      actions.map((action) => renderActionButton(action))
     ) : (
       <span className="lens-composer-auxbar-meta u-shrink-0">
         Agent will answer
       </span>
     );
+
+  if (waitingView?.quickActions) {
+    const actions = [waitingView.quickActions.allow, waitingView.quickActions.deny].filter(
+      (action): action is string => action !== undefined && entry.allowedActions.includes(action),
+    );
+    return <div className="lens-waiting-inline-actions">{renderActionButtons(actions)}</div>;
+  }
 
   if (!isPermissionBar) {
     return (
@@ -1174,6 +1260,10 @@ function ControlRequestRow({
   const previewLine = details?.previewLine ?? detail;
   const KickerIcon = kind === "form" ? MessageSquare : Shield;
   const formFields = presentation?.formPrompt?.fields ?? [];
+  const { allow, deny } = waitingView?.approvalActions ?? {};
+  const approvedRowActions = allow && deny && entry.allowedActions.includes(allow) && entry.allowedActions.includes(deny)
+    ? { allow, deny }
+    : null;
 
   const formContent: Record<string, unknown> = {};
   let formMissingRequired = false;
@@ -1238,6 +1328,12 @@ function ControlRequestRow({
     if (formMissingRequired || entry.answering) return;
     triggerAction("accept", formContent);
   };
+  const submitLabel = waitingView?.submitLabel;
+  const selectedChoices = submitLabel === "Send"
+    ? Object.values(formContent).reduce<number>((count, value) => count + (Array.isArray(value) ? value.length : 0), 0)
+    : 0;
+  const renderedSubmitLabel = submitLabel && selectedChoices > 0 ? `${submitLabel} ${selectedChoices}` : submitLabel;
+  const SubmitIcon = submitLabel === "Send" ? Send : Check;
 
   return (
     <div
@@ -1247,7 +1343,7 @@ function ControlRequestRow({
       data-request-key={entry.key}
       data-request-kind={kind}
     >
-      <div className="lens-composer-auxbar-perm-head u-row u-gap-2">
+      {!waitingView && <div className="lens-composer-auxbar-perm-head u-row u-gap-2">
         <span className="lens-composer-auxbar-control-kicker u-shrink-0">
           <KickerIcon className="lens-composer-auxbar-kicker-icon" aria-hidden="true" />
           <span>{kicker}</span>
@@ -1340,7 +1436,7 @@ function ControlRequestRow({
             </IconButton>
           )}
         </div>
-      </div>
+      </div>}
 
       {hasExpandableDetails && (
         <div
@@ -1349,7 +1445,7 @@ function ControlRequestRow({
         >
           <div className="lens-composer-auxbar-details-inner u-min-h-0">
             <div className="lens-composer-auxbar-perm-detail-body">
-              {details?.path && !details.formattedArgs && (
+              {!waitingView && details?.path && !details.formattedArgs && (
                 <div className="lens-composer-auxbar-perm-path u-row">
                   <FileText
                     className="lens-composer-icon-sm u-shrink-0"
@@ -1365,6 +1461,7 @@ function ControlRequestRow({
                     ? details.diffLines.map((line, index) => (
                         <span
                           key={index}
+                          data-diff-line={waitingView ? line.kind : undefined}
                           className={
                             line.kind === "add"
                               ? "lens-composer-auxbar-diff-add"
@@ -1374,17 +1471,62 @@ function ControlRequestRow({
                           }
                         >
                           {line.text}
-                          {index < details.diffLines!.length - 1 ? "\n" : ""}
+                          {!waitingView && index < details.diffLines!.length - 1 ? "\n" : ""}
                         </span>
                       ))
-                    : (details?.command ?? "")}
+                    : (
+                      <>
+                        {waitingView && details?.command && <span className="lens-waiting-command-prompt">$ </span>}
+                        {details?.command ?? ""}
+                      </>
+                    )}
               </pre>
             </div>
           </div>
         </div>
       )}
 
-      {kind === "form" ? (
+      {kind === "sign-in" ? (
+        <div className="lens-composer-auxbar-sign-in">
+          {signInUrl && (
+            <>
+              <span className="lens-composer-auxbar-sign-in-host">
+                <ExternalLink aria-hidden="true" />
+                {signInUrl.host}
+              </span>
+              {openedSignIn ? (
+                <span className="lens-composer-auxbar-sign-in-opened">
+                  <Check aria-hidden="true" />
+                  opened in your browser
+                </span>
+              ) : userMayAnswer ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="lens-composer-auxbar-control-btn lens-composer-auxbar-control-btn-primary"
+                  disabled={entry.answering}
+                  {...guardedButtonProps("open-sign-in", () => {
+                    fireUserAction(async () => {
+                      if (window.lensElectron?.openExternal) {
+                        const result = await window.lensElectron.openExternal(signInUrl.href);
+                        if (!result.ok) throw new Error("Could not open sign-in.");
+                      } else {
+                        window.open(signInUrl.href, "_blank", "noopener,noreferrer");
+                      }
+                      setOpenedSignIn(true);
+                    }, { area: "control", action: "open-sign-in", message: "Could not open sign-in." });
+                  })}
+                >
+                  <ExternalLink aria-hidden="true" />
+                  Open sign-in
+                </Button>
+              ) : null}
+            </>
+          )}
+          {renderActionButtons(entry.allowedActions.filter((action) => action !== "accept" || (signInUrl && openedSignIn)))}
+        </div>
+      ) : kind === "form" ? (
         <>
           <div className="lens-composer-auxbar-fields">
             {formFields.map((field, fieldIndex) => {
@@ -1426,13 +1568,17 @@ function ControlRequestRow({
                               disabled={entry.answering}
                               title={opt.description}
                               className="lens-composer-auxbar-chip-choice"
-                              onClick={() =>
+                              {...guardedButtonProps(`option:${field.id}:${opt.value}`, () => {
+                                if (waitingView?.answerSingleChoice && formFields.length === 1) {
+                                  triggerAction("accept", { [field.id]: opt.value });
+                                  return;
+                                }
                                 updateFormValues((prev) => ({
                                   ...prev,
                                   [field.id]: opt.value,
                                   ...(otherField ? { [otherField.id]: "" } : {}),
-                                }))
-                              }
+                                }));
+                              })}
                             >
                               <span className="lens-composer-auxbar-chip-main">
                                 {checked && (
@@ -1459,7 +1605,7 @@ function ControlRequestRow({
                           autoComplete={otherField.secret ? "off" : undefined}
                           aria-label={otherField.label}
                           disabled={entry.answering}
-                          placeholder={WRITE_IN_PROMPT}
+                          placeholder={waitingView?.answerSingleChoice ? "Or write an answer" : WRITE_IN_PROMPT}
                           className="lens-composer-auxbar-field-input"
                           value={typeof otherValue === "string" ? otherValue : ""}
                           onChange={(event) => {
@@ -1544,7 +1690,7 @@ function ControlRequestRow({
                           autoComplete={otherField.secret ? "off" : undefined}
                           aria-label={otherField.label}
                           disabled={entry.answering}
-                          placeholder={WRITE_IN_PROMPT}
+                          placeholder={waitingView?.answerSingleChoice ? "Add your own" : WRITE_IN_PROMPT}
                           className="lens-composer-auxbar-field-input"
                           value={typeof otherValue === "string" ? otherValue : ""}
                           onChange={(event) => {
@@ -1646,14 +1792,19 @@ function ControlRequestRow({
             <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
               {userMayAnswer ? (
                 <>
-                  {/* A form offered without "accept" (e.g. a late card whose answer must go to the terminal) shows no Accept. */}
                   {entry.allowedActions.includes("accept") &&
                     renderActionButton("accept", {
                       onConfirm: submitFormAccept,
                       disabled: formMissingRequired,
                       defaultTone: "primary",
+                      label: renderedSubmitLabel,
+                      icon: submitLabel && <SubmitIcon aria-hidden="true" />,
                     })}
-                  {renderActionButton("decline", { defaultTone: "danger" })}
+                  {entry.allowedActions.includes("decline") &&
+                    renderActionButton("decline", {
+                      defaultTone: "danger",
+                      icon: submitLabel === "Submit" ? <X aria-hidden="true" /> : undefined,
+                    })}
                 </>
               ) : (
                 <span className="lens-composer-auxbar-meta u-shrink-0">
@@ -1687,7 +1838,19 @@ function ControlRequestRow({
             <span className="lens-composer-auxbar-perm-spacer" />
           )}
           <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
-            {renderActionButtons()}
+            {approvedRowActions ? (
+              <>
+                {renderActionButtons([approvedRowActions.allow])}
+                {waitingView?.alwaysAction}
+                <span className="lens-composer-auxbar-perm-spacer" />
+                {renderActionButtons([approvedRowActions.deny])}
+              </>
+            ) : (
+              <>
+                {renderActionButtons()}
+                {waitingView?.alwaysAction}
+              </>
+            )}
           </div>
         </div>
       )}

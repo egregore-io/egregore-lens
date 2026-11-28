@@ -3,6 +3,7 @@ import { useCallback, useId, useMemo, useRef, useState, type ReactNode } from "r
 import { History, RotateCw, Star, TriangleAlert, Undo2 } from "lucide-react";
 import { LoadingPlaceholder, StatusBadge } from "@/ui/design/patterns";
 import { Button, Disclosure, Tooltip, TooltipProvider } from "@/ui/design/primitives";
+import { NeedsYouGroupHeading, WaitingAgentGroup, type ProjectDetail } from "@/ui/extensions/host";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { DecisionAnswerCard } from "./DecisionAnswerCard";
 import { OverviewWidgetFrame } from "./OverviewWidgetFrame";
@@ -21,6 +22,7 @@ import {
 } from "./projectDecisions";
 import { useProjectOpenDecisions, type ProjectOpenDecisions } from "./useProjectOpenDecisions";
 import { renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
+import { useProjectWaitingRequests } from "./projectWaitingRequests";
 
 /** Bob's honest-empty ruling: nothing can create a decision for the user yet. */
 const EMPTY_REASON = "Decisions can't arrive yet: import and agent requests aren't built.";
@@ -39,30 +41,47 @@ const useNoNoteSender: UseDecisionNoteSender = () => null;
 
 export function ProjectNeedsYouPanel({
   decisions,
+  projectId,
+  detail,
   discuss,
   useNoteSender,
 }: {
   decisions: ProjectOpenDecisions;
+  projectId?: string;
+  detail?: ProjectDetail | null;
   discuss?: DecisionDiscussRender;
   useNoteSender?: UseDecisionNoteSender;
 }) {
   const baseId = useId();
   const headingId = `${baseId}-heading`;
-  const noneOpen = decisions.view.state === "current" && decisions.view.openTotal === 0;
+  const requests = useProjectWaitingRequests(projectId, detail);
+  const waiting = requests.length > 0;
+  const view = decisions.view;
+  const count = view.state === "current" || view.state === "stale" ? view.openTotal : 0;
+  const noneOpen = view.state === "current" && count === 0;
+  const total = count + requests.length;
+  const partial = view.state !== "current";
   return (
     <TooltipProvider>
-      {noneOpen ? (
+      {noneOpen && !waiting ? (
         <>
           <DecisionNoticeLine decisions={decisions} />
           <EmptyNeedsYou />
         </>
       ) : (
         <HomeConsolePanel
-          title="Open decisions"
-          meta="decisions · oldest first"
+          title={waiting ? "Needs you" : "Open decisions"}
+          meta={waiting ? undefined : "decisions · oldest first"}
           headingId={headingId}
-          adornment={<NeedsYouAdornment decisions={decisions} baseId={baseId} />}
+          adornment={<>
+            {waiting && <StatusBadge role="img" aria-label={`${partial ? "At least " : ""}${total} need you`}>
+              {total}{partial && "+"}
+            </StatusBadge>}
+            <NeedsYouAdornment decisions={decisions} baseId={baseId} showCount={!waiting} />
+          </>}
         >
+          <WaitingAgentGroup requests={requests} />
+          {waiting && count > 0 && <NeedsYouGroupHeading kind="decisions" count={count} />}
           <NeedsYouBody decisions={decisions} baseId={baseId} discuss={discuss} useNoteSender={useNoteSender} />
         </HomeConsolePanel>
       )}
@@ -308,13 +327,17 @@ export function EmptyNeedsYou({ controls }: { controls?: ReactNode }) {
  * the Overview's rail widget (one `baseId` per mounted heading and body).
  * Render inside a TooltipProvider.
  */
-export function NeedsYouAdornment({ decisions, baseId }: { decisions: ProjectOpenDecisions; baseId: string }) {
+export function NeedsYouAdornment({ decisions, baseId, showCount = true }: {
+  decisions: ProjectOpenDecisions;
+  baseId: string;
+  showCount?: boolean;
+}) {
   const { view, retry } = decisions;
   const reasonId = `${baseId}-reason`;
   const count = needsYouCount(view);
   return (
     <>
-      {count.text !== null ? (
+      {showCount && count.text !== null ? (
         <StatusBadge role="img" aria-label={count.name}>
           {count.text}
         </StatusBadge>

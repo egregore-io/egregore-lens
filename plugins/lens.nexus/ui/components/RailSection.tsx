@@ -45,7 +45,8 @@ import {
   type NexusMember,
 } from "../model";
 import { Identicon } from "../identicon";
-import { Presence } from "../shared";
+import { AgentWaitingMark, Presence } from "../shared";
+import { agentAttentionEndpoint, useLaneAttention } from "../laneAttention";
 import {
   countWaitingMessagesDuringCompaction,
   type NexusCompactionEpisode,
@@ -821,6 +822,7 @@ function AgentRow({
   onRenameKeyDown: KeyboardEventHandler<HTMLInputElement>;
   onRenameBlur: () => void;
 }) {
+  const waitingOnYou = useLaneAttention(agentAttentionEndpoint(readOnly ? null : peekScope?.gateway, member)) === "waiting";
   if (renaming?.name === member.name) {
     return (
       <div className="nx-sess-row">
@@ -866,6 +868,7 @@ function AgentRow({
               <span className="nx-agent-ident">
                 <Identicon name={member.name} />
               </span>
+              {waitingOnYou ? <span className="nx-agent-waiting-dot" aria-hidden="true" /> : null}
               {!readOnly && compaction ? (
                 <span
                   className="nx-rail-compact-badge"
@@ -879,6 +882,7 @@ function AgentRow({
             <span className="nx-sess-stack">
               <span className="nx-sess-title">
                 {member.name}
+                {waitingOnYou ? <AgentWaitingMark /> : null}
                 {!readOnly && waitingCount > 0 ? (
                   <span
                     className="nx-compact-wait nx-rail-compact-wait"

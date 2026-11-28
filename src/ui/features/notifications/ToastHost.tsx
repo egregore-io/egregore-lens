@@ -10,12 +10,21 @@ import {
   ToastViewport,
 } from "@/ui/design/patterns";
 import { useEffect } from "react";
+import type { WaitingAgentRequest } from "@/ports/attention";
+import { WaitingAgentToast } from "@/ui/features/attention";
 import { assertOverlayHostSingleton } from "@/ui/workbench/contracts/conformanceGate";
 
 // L7 I1 — single-mount counter for ToastHost (parallel authority to OverlayHost).
 let toastHostMountCount = 0;
 
-export function ToastHost() {
+export function ToastHost({
+  waiting,
+}: {
+  waiting?: {
+    requests: readonly WaitingAgentRequest[];
+    onOpenRequest(requestKey: string): void;
+  };
+}) {
   const toasts = useToasts();
 
   // L7 I1 — fail loud if a second ToastHost is mounted. ToastHost is the single
@@ -28,7 +37,7 @@ export function ToastHost() {
     };
   }, []);
 
-  if (toasts.length === 0) return null;
+  if (toasts.length === 0 && !waiting?.requests.length) return null;
   return (
     <ToastViewport>
       {toasts.map((entry) => (
@@ -45,6 +54,7 @@ export function ToastHost() {
           />
         </Toast>
       ))}
+      {waiting ? <WaitingAgentToast {...waiting} /> : null}
     </ToastViewport>
   );
 }

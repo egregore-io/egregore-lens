@@ -6,7 +6,8 @@
  * loads. Plugin code loads LAZILY: the first render of a declared surface (or
  * first command run) dynamic-imports the plugin's `ui` entry and calls
  * `activate(ctx)`; renderers bind to their declared ids and the surface
- * re-renders bound.
+ * re-renders bound. The main window also activates hook-request listeners
+ * so operator attention does not depend on a mounted plugin surface.
  *
  * Gate posture (fail alone + LOUD): a plugin whose manifest fails promotion
  * never registers; a plugin whose activation throws — or whose binds don't
@@ -22,12 +23,16 @@ import {
   listRegisteredExtensions,
   registerBundledExtension,
   registeredExtensionIsDisabled,
+  registeredExtensionsRevision,
   setRegisteredExtensionDisabled,
+  subscribeRegisteredExtensions,
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import { useSettings } from "@/stores/workbench/appChrome";
+import type { WaitingAgentSource } from "@/ports/attention";
+import { registerWaitingAgentSource } from "@/stores/attention";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 import {
@@ -210,7 +215,25 @@ type Binds = {
   commands: Map<string, CommandRun>;
   projectIntegrations: Map<string, ProjectIntegrationBinding>;
   referenceKinds: Map<string, ScopedReferenceProvider>;
+  waitingAgentRequests?: WaitingAgentSource;
 };
+
+const waitingRequestBindings = new Map<string, () => void>();
+
+function unbindWaitingRequests(pluginId: string) {
+  const dispose = waitingRequestBindings.get(pluginId);
+  waitingRequestBindings.delete(pluginId);
+  try {
+    dispose?.();
+  } catch (error) {
+    surfaceUserActionError(error, {
+      area: "plugins",
+      action: `${pluginId}:waitingAgentRequests`,
+      message: "Could not unsubscribe from waiting requests",
+      toast: false,
+    });
+  }
+}
 
 // A declared reference kind is registered while its activation is current;
 // this is its unbinding (deactivation, a replacing activation, a reset).
@@ -937,6 +960,21 @@ function buildCtx(
       ? createPluginStorage(manifest.id)
       : undefined,
     events: createPluginEvents(manifest.capabilities ?? []),
+    waitingAgentRequests: manifest.capabilities?.includes("events:hook-requests")
+      ? {
+          bind(source) {
+            if (
+              binds.waitingAgentRequests ||
+              typeof source?.subscribe !== "function" ||
+              typeof source.getSnapshot !== "function"
+            ) {
+              bindErrors.push(`[plugin-gate] ${manifest.id}: expected one waiting-request source with subscribe and getSnapshot.`);
+              return;
+            }
+            binds.waitingAgentRequests = source;
+          },
+        }
+      : undefined,
     // C13 §1: every resolver is stamped with this plugin and THIS activation,
     // fenced to the plugin's namespace, and lives only as long as the
     // activation's resolver lifetime.
@@ -1002,6 +1040,7 @@ async function ensureActivated(
   const isCurrent = () => activationGenerations.get(manifest.id) === generation;
   // A replaced activation's reference kinds are plain text from now.
   unbindReferenceKinds(manifest.id);
+  unbindWaitingRequests(manifest.id);
   // A replaced activation (a retry never runs its cleanup) stops serving and
   // admitting resolvers now; this activation gets its own lifetime.
   revokeResolverLifetime(manifest.id);
@@ -1154,6 +1193,18 @@ async function ensureActivated(
       await interop.activate();
     }
     if (!isCurrent()) { retireResolvers(); await cleanup(); return; }
+    if (binds.waitingAgentRequests) {
+      const unbind = registerWaitingAgentSource(binds.waitingAgentRequests, (error) =>
+        surfaceUserActionError(error, {
+          area: "plugins",
+          action: `${manifest.id}:waitingAgentRequests`,
+          message: `${manifest.name}: could not read waiting requests`,
+          toast: false,
+        }),
+      );
+      if (!isCurrent()) { unbind(); retireResolvers(); await cleanup(); return; }
+      waitingRequestBindings.set(manifest.id, unbind);
+    }
     // Registration was admitted while activating; backing is served from here.
     resolverLifetime.markReady();
     setActivation(manifest.id, { status: "ready", binds, plugin: activePlugin });
@@ -1162,6 +1213,7 @@ async function ensureActivated(
   } catch (error) {
     // Close resolver admission and use before any plugin cleanup is awaited.
     retireResolvers();
+    if (isCurrent()) unbindWaitingRequests(manifest.id);
     const retirement = interop.retire({ failed: isCurrent() }).catch(() => undefined);
     await cleanup();
     await retirement;
@@ -1180,6 +1232,7 @@ async function deactivateManifestPlugin(pluginId: string): Promise<void> {
   revokeResolverLifetime(pluginId);
   retireEditorPlaneLifetime(pluginId);
   unbindReferenceKinds(pluginId);
+  unbindWaitingRequests(pluginId);
   const interop = interopHandles.get(pluginId);
   interopHandles.delete(pluginId);
   const cleanup = activationCleanups.get(pluginId);
@@ -1217,6 +1270,29 @@ const registeredManifests = new Map<
 export function getRegisteredPluginManifest(pluginId: string): PluginManifest | undefined {
   return registeredManifests.get(pluginId)?.manifest;
 }
+
+/** Start authenticated hook-request listeners with the main workbench. */
+export function useHookRequestPluginActivation(enabled: boolean): void {
+  const revision = useSyncExternalStore(
+    subscribeRegisteredExtensions,
+    registeredExtensionsRevision,
+    registeredExtensionsRevision,
+  );
+  useEffect(() => {
+    if (!enabled) return;
+    for (const { id } of listRegisteredExtensions()) {
+      const entry = registeredManifests.get(id);
+      if (
+        entry?.manifest.capabilities?.includes("events:hook-requests") &&
+        !registeredExtensionIsDisabled(id) &&
+        getActivation(id).status === "idle"
+      ) {
+        void ensureActivated(entry.manifest, entry.entries);
+      }
+    }
+  }, [enabled, revision]);
+}
+
 let lastRegistrationResult: RegisterManifestPluginsResult | null = null;
 
 function installDevProofSeam(): void {
@@ -1949,6 +2025,7 @@ function makeLazyProjectIntegration(
         // "idle" (listeners run inline and may throw).
         revokeResolverLifetime(manifest.id);
         retireEditorPlaneLifetime(manifest.id);
+        unbindWaitingRequests(manifest.id);
         activations.delete(manifest.id);
         publishPluginActivation(manifest.id, { status: "idle" });
         void ensureActivated(manifest, entries);
@@ -2528,6 +2605,7 @@ export function __resetPluginActivations(): void {
   for (const lifetime of editorPlaneLifetimes.values()) lifetime.retire();
   editorPlaneLifetimes.clear();
   for (const pluginId of [...referenceKindBindings.keys()]) unbindReferenceKinds(pluginId);
+  for (const pluginId of [...waitingRequestBindings.keys()]) unbindWaitingRequests(pluginId);
   pluginLifecycleWork.clear();
   for (const cleanup of activationCleanups.values()) void cleanup();
   activationCleanups.clear();

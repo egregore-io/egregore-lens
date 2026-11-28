@@ -1,0 +1,501 @@
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  ArrowRight,
+  CheckCheck,
+  ChevronLeft,
+  ChevronRight,
+  CircleHelp,
+  CornerDownRight,
+  Diamond,
+  FileText,
+  Folder,
+  KeyRound,
+  MessageSquare,
+  MessageSquareWarning,
+  PanelRight,
+  Pencil,
+  Shield,
+  TerminalSquare,
+  UserRound,
+  X,
+} from "lucide-react";
+import type { WaitingAgentRequest } from "@/ports/attention";
+import { fireUserAction } from "@/stores/userActions";
+import {
+  useHeldControlPressGuard,
+  WaitingControlRequest,
+} from "@/ui/features/chat/composer/AuxiliaryChatBar";
+import { Toast } from "@/ui/design/patterns";
+import { Button, IconButton, Identicon, ProjectMark } from "@/ui/design/primitives";
+import "./waitingAgentRequests.css";
+
+const KIND_MARKS = {
+  command: { icon: TerminalSquare, label: "Wants to run a command" },
+  edit: { icon: Pencil, label: "Wants to edit a file" },
+  question: { icon: CircleHelp, label: "Question" },
+  form: { icon: FileText, label: "Form from an MCP server" },
+  "sign-in": { icon: KeyRound, label: "Sign-in needed" },
+  permission: { icon: Shield, label: "Permission request" },
+};
+
+function KindMark({ kind }: Pick<WaitingAgentRequest, "kind">) {
+  const { icon: Icon, label } = KIND_MARKS[kind];
+  return (
+    <span className="lens-waiting-kind" data-kind={kind} role="img" aria-label={label} title={label}>
+      <Icon aria-hidden="true" />
+    </span>
+  );
+}
+
+function HarnessMark({ agent }: Pick<WaitingAgentRequest, "agent">) {
+  return (
+    <span className="lens-waiting-harness" role="img" aria-label={agent.harnessLabel} title={agent.harnessLabel}>
+      {agent.harnessMark ?? (agent.harnessLabel === "Antigravity" ? "ag" : agent.harnessLabel.slice(0, 2))}
+    </span>
+  );
+}
+
+function AgentAvatar({ agent }: { agent: WaitingAgentRequest["agent"] | NonNullable<WaitingAgentRequest["agent"]["parent"]> }) {
+  return (
+    <span className="lens-waiting-avatar" role="img" aria-label={agent.name} title={agent.name}>
+      <Identicon seed={agent.seed ?? agent.name} />
+    </span>
+  );
+}
+
+function ProjectIdentity({ project }: Pick<WaitingAgentRequest, "project">) {
+  return project ? (
+    <ProjectMark className="lens-waiting-project" name={project.name} glyph={project.glyph} color={project.color} title={project.name} />
+  ) : null;
+}
+
+function WaitAge({ openedAtMs, now }: Pick<WaitingAgentRequest, "openedAtMs"> & { now: number }) {
+  const minutes = Math.max(0, Math.floor((now - openedAtMs) / 60_000));
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  const age = hours > 0 ? `${hours}h${remainder ? ` ${remainder}m` : ""}` : minutes > 0 ? `${minutes}m` : "now";
+  return (
+    <span className="lens-waiting-age" title={minutes ? `Waiting ${age}` : "Just requested"}>
+      {age}
+    </span>
+  );
+}
+
+function useWaitClock(active: boolean) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const interval = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(interval);
+  }, [active]);
+  return now;
+}
+
+function requestsByAge(requests: readonly WaitingAgentRequest[]) {
+  return [...requests].sort((a, b) => a.openedAtMs - b.openedAtMs);
+}
+
+function RequestTitle({ request, prompt = false }: { request: WaitingAgentRequest; prompt?: boolean }) {
+  const { kind, control, title } = request;
+  const details = control.presentation?.details;
+  const diffs = kind === "edit" ? details?.diffLines : undefined;
+  const adds = diffs?.filter((line) => line.kind === "add").length;
+  const dels = diffs?.filter((line) => line.kind === "del").length;
+  const command = kind === "command" ? details?.command ?? title : undefined;
+  return (
+    <>
+      <span className="lens-waiting-title" data-mono={kind === "command" || kind === "edit"}>
+        {command ? `${prompt && !command.startsWith("$ ") ? "$ " : ""}${command}` : title}
+      </span>
+      {!!diffs?.length && (
+        <span className="lens-waiting-diff" aria-label={`${adds} additions, ${dels} deletions`}>
+          <span>+{adds}</span>
+          <span>−{dels}</span>
+        </span>
+      )}
+    </>
+  );
+}
+
+const STEP_ICON = { agent: MessageSquare, tool: TerminalSquare, user: UserRound };
+
+function ContextPeek({ request }: { request: WaitingAgentRequest }) {
+  const [expanded, setExpanded] = useState(false);
+  const panelId = useId();
+  const last = request.lastMessage ?? request.steps?.filter((step) => step.kind === "agent").pop()?.text;
+  const steps = request.steps?.length ? request.steps : last ? [{ kind: "agent", text: last } as const] : [];
+  if (!steps.length) return null;
+  const label = request.contextTiming === "recent"
+    ? `Recent context from ${request.agent.name}`
+    : `What ${request.agent.name} was doing before asking`;
+  return (
+    <div className="lens-waiting-peek">
+      <button
+        type="button"
+        className="lens-waiting-peek-toggle"
+        aria-expanded={expanded}
+        aria-controls={panelId}
+        aria-label={label}
+        title={label}
+        onClick={() => setExpanded(!expanded)}
+      >
+        <ChevronRight aria-hidden="true" />
+        {!expanded && <span>{last ?? "Context"}</span>}
+      </button>
+      {expanded && (
+        <ul id={panelId} className="lens-waiting-peek-steps">
+          {steps.map(({ kind, text }, index) => {
+            const Icon = STEP_ICON[kind];
+            return (
+              <li key={index} data-kind={kind}>
+                <Icon aria-hidden="true" />
+                <span>{text}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+type ToastSelection = {
+  keys: readonly string[];
+  active: string | null;
+  dismissed: boolean;
+};
+
+function reconcileToast(selection: ToastSelection, keys: readonly string[]): ToastSelection {
+  const previous = new Set(selection.keys);
+  const newestArrival = keys.filter((key) => !previous.has(key)).pop();
+  if (!keys.length || newestArrival !== undefined) {
+    return { keys, active: newestArrival ?? null, dismissed: false };
+  }
+  const active = selection.active && keys.includes(selection.active)
+    ? selection.active
+    : selection.keys.slice(selection.keys.indexOf(selection.active ?? "") + 1).find((key) => keys.includes(key))
+      ?? keys[keys.length - 1]!;
+  return { ...selection, keys, active };
+}
+
+export function WaitingAgentToast({
+  requests,
+  onOpenRequest,
+}: {
+  requests: readonly WaitingAgentRequest[];
+  onOpenRequest(requestKey: string): void;
+}) {
+  const ordered = useMemo(() => requestsByAge(requests), [requests]);
+  const keys = useMemo(() => ordered.map((request) => request.key), [ordered]);
+  const [selection, setSelection] = useState<ToastSelection>(() => ({ keys, active: keys[keys.length - 1] ?? null, dismissed: false }));
+  let current = selection;
+  if (selection.keys.length !== keys.length || selection.keys.some((key, index) => key !== keys[index])) {
+    current = reconcileToast(selection, keys);
+    setSelection(current);
+  }
+  const index = ordered.findIndex((request) => request.key === current.active);
+  const request = current.dismissed ? undefined : ordered[index];
+  const now = useWaitClock(Boolean(request));
+  const pressGuard = useHeldControlPressGuard();
+  const avatarsRef = useRef<HTMLDivElement>(null);
+  const activeAvatarRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const container = avatarsRef.current;
+    const button = activeAvatarRef.current;
+    if (!container || !button) return;
+    const outer = container.getBoundingClientRect();
+    const inner = button.getBoundingClientRect();
+    if (inner.left < outer.left) container.scrollLeft -= outer.left - inner.left;
+    if (inner.right > outer.right) container.scrollLeft += inner.right - outer.right;
+  }, [current.active]);
+
+  if (!request) return null;
+  const total = ordered.length;
+  const select = (key: string) => setSelection({ ...current, active: key });
+  const step = (direction: number) => select(ordered[(index + direction + total) % total]!.key);
+  const inline = (request.kind === "command" || request.kind === "edit") && request.quickActions
+    && (request.quickActions.allow || request.quickActions.deny);
+  return (
+    <Toast className="lens-waiting-toast" aria-label="Agents waiting">
+      <div className="lens-waiting-switcher">
+        <div className="lens-waiting-switcher-avatars" ref={avatarsRef}>
+          {ordered.map(({ agent, key, title }) => (
+            <Button
+              key={key}
+              ref={key === request.key ? activeAvatarRef : undefined}
+              variant="ghost"
+              size="icon-xs"
+              className="lens-waiting-switcher-avatar"
+              aria-label={`${agent.name} · ${title}`}
+              aria-pressed={key === request.key}
+              title={`${agent.name} · ${title}`}
+              onClick={() => select(key)}
+            >
+              <AgentAvatar agent={agent} />
+            </Button>
+          ))}
+        </div>
+        <span className="lens-waiting-spacer" />
+        {total > 1 && (
+          <>
+            <IconButton variant="ghost" size="icon-xs" aria-label="Previous" title="Previous" onClick={() => step(-1)}>
+              <ChevronLeft aria-hidden="true" />
+            </IconButton>
+            <span className="lens-waiting-position">{index + 1}/{total}</span>
+            <IconButton variant="ghost" size="icon-xs" aria-label="Next" title="Next" onClick={() => step(1)}>
+              <ChevronRight aria-hidden="true" />
+            </IconButton>
+          </>
+        )}
+        <IconButton
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Hide"
+          title="Hide. They stay in Needs you until answered."
+          onClick={() => setSelection({ ...current, dismissed: true })}
+        >
+          <X aria-hidden="true" />
+        </IconButton>
+      </div>
+      <div className="lens-waiting-toast-header">
+        <KindMark kind={request.kind} />
+        <span className="lens-waiting-agent-name" title={request.agent.name}>{request.agent.name}</span>
+        {request.agent.parent && <ParentChip name={request.agent.parent.name} />}
+        <HarnessMark agent={request.agent} />
+        <span className="lens-waiting-spacer" />
+        <ProjectIdentity project={request.project} />
+        <WaitAge openedAtMs={request.openedAtMs} now={now} />
+      </div>
+      <div className="lens-waiting-toast-title"><RequestTitle request={request} prompt /></div>
+      <ContextPeek key={request.key} request={request} />
+      <div className="lens-waiting-toast-actions">
+        {inline ? (
+          <>
+            <WaitingControlRequest request={request.control} pressGuard={pressGuard} quickActions={request.quickActions} />
+            <span className="lens-waiting-spacer" />
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              aria-label="See it in Needs you"
+              title="See it in Needs you"
+              onClick={() => onOpenRequest(request.key)}
+            >
+              <ArrowRight aria-hidden="true" />
+            </IconButton>
+          </>
+        ) : (
+          <Button variant="primary" size="xs" onClick={() => onOpenRequest(request.key)}>
+            <ArrowRight aria-hidden="true" />
+            Answer
+          </Button>
+        )}
+      </div>
+    </Toast>
+  );
+}
+
+export function NeedsYouGroupHeading({ kind, count }: { kind: "agents" | "decisions"; count: number }) {
+  const agents = kind === "agents";
+  return (
+    <h3 className="lens-waiting-group-heading" data-kind={kind}>
+      {agents ? <MessageSquareWarning aria-hidden="true" /> : <Diamond aria-hidden="true" />}
+      {agents ? "Agents waiting" : "Decisions and reviews"}
+      <span>{count}</span>
+    </h3>
+  );
+}
+
+function ParentChip({ name }: { name: string }) {
+  return (
+    <span className="lens-waiting-parent-chip" title={`A helper started by ${name}`}>
+      <CornerDownRight aria-hidden="true" />
+      {name}
+    </span>
+  );
+}
+
+function AlwaysAllow({ request }: { request: WaitingAgentRequest }) {
+  const offer = request.ruleOffer;
+  if (!offer) return null;
+  const label = offer.commandLabel ?? request.title;
+  return (
+    <Button
+      variant="outline"
+      size="xs"
+      disabled={request.control.answering}
+      title={`Saves a rule: ${request.agent.name} may run ${label} in ${request.project?.name ?? offer.projectId} without asking`}
+      onClick={() => {
+        fireUserAction(async () => {
+          const result = await offer.confirm();
+          if (result.status !== "answered" && result.status !== "already_settled") {
+            throw new Error("Could not save the approval rule.");
+          }
+        }, { area: "control", action: "always-allow", message: "Could not save the approval rule." });
+      }}
+    >
+      <CheckCheck aria-hidden="true" />
+      Always for <code>{label}</code>
+    </Button>
+  );
+}
+
+function WaitingAgentRow({
+  request,
+  open,
+  focus,
+  onToggle,
+  now,
+  pressGuard,
+}: {
+  request: WaitingAgentRequest;
+  open: boolean;
+  focus: { key: string } | null;
+  onToggle(): void;
+  now: number;
+  pressGuard: ReturnType<typeof useHeldControlPressGuard>;
+}) {
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const detailId = useId();
+  const { agent } = request;
+  const path = request.control.presentation?.details?.path;
+  const { workingDirectory } = request;
+  useEffect(() => {
+    if (focus?.key !== request.key) return;
+    const button = buttonRef.current;
+    button?.scrollIntoView?.({ block: "nearest" });
+    button?.focus({ preventScroll: true });
+  }, [focus, request.key]);
+  return (
+    <li
+      className="lens-waiting-row"
+      data-open={open}
+      onKeyDown={(event) => {
+        if (!open || event.defaultPrevented || event.key !== "Escape") return;
+        event.stopPropagation();
+        onToggle();
+        buttonRef.current?.focus();
+      }}
+    >
+      <div className="lens-waiting-row-header">
+        <button
+          ref={buttonRef}
+          type="button"
+          className="lens-waiting-row-toggle"
+          aria-expanded={open}
+          aria-controls={detailId}
+          onClick={onToggle}
+        >
+          <ChevronRight className="lens-waiting-row-chevron" aria-hidden="true" />
+          <KindMark kind={request.kind} />
+          <span className="lens-waiting-row-agent">
+            {agent.parent && (
+              <span className="lens-waiting-parent-avatar">
+                <AgentAvatar agent={agent.parent} />
+                <CornerDownRight aria-hidden="true" />
+              </span>
+            )}
+            <AgentAvatar agent={agent} />
+            <HarnessMark agent={agent} />
+          </span>
+          <RequestTitle request={request} />
+          <ProjectIdentity project={request.project} />
+          <WaitAge openedAtMs={request.openedAtMs} now={now} />
+        </button>
+        {request.openLane && (
+          <IconButton
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Open in the side panel"
+            title={`Open ${agent.name}’s chat in the side panel`}
+            onClick={request.openLane}
+          >
+            <PanelRight aria-hidden="true" />
+          </IconButton>
+        )}
+      </div>
+      {open && (
+        <div className="lens-waiting-row-detail" data-kind={request.kind} id={detailId}>
+          <div className="lens-waiting-row-ask">
+            <AgentAvatar agent={agent} />
+            <div>
+              <div className="lens-waiting-row-byline">
+                <strong>{agent.name}</strong>
+                {agent.parent && <ParentChip name={agent.parent.name} />}
+                {workingDirectory && (
+                  <span className="lens-waiting-parent-chip" title="Working folder">
+                    <Folder aria-hidden="true" />
+                    <span>{workingDirectory}</span>
+                  </span>
+                )}
+                {path && (
+                  <span className="lens-waiting-parent-chip" title={path}>
+                    <Pencil aria-hidden="true" />
+                    <span>{path}</span>
+                  </span>
+                )}
+              </div>
+              {request.control.instructions && <p>{request.control.instructions}</p>}
+            </div>
+          </div>
+          <ContextPeek request={request} />
+          <WaitingControlRequest
+            request={request.control}
+            pressGuard={pressGuard}
+            approvalActions={request.quickActions}
+            alwaysAction={request.ruleOffer && <AlwaysAllow request={request} />}
+            submitLabel={request.kind === "form" ? "Submit" : request.kind === "question" ? "Send" : undefined}
+            answerSingleChoice={request.kind === "question"}
+          />
+        </div>
+      )}
+    </li>
+  );
+}
+
+export function WaitingAgentGroup({
+  requests,
+  focusRequest,
+  openKey: controlledKey,
+  onOpenChange,
+}: {
+  requests: readonly WaitingAgentRequest[];
+  focusRequest?: { key: string } | null;
+  openKey?: string | null;
+  onOpenChange?(key: string | null): void;
+}) {
+  const ordered = useMemo(() => requestsByAge(requests), [requests]);
+  const now = useWaitClock(ordered.length > 0);
+  const pressGuard = useHeldControlPressGuard();
+  const [opened, setOpened] = useState<{ key: string | null; focus: typeof focusRequest }>({ key: null, focus: undefined });
+  const pendingFocus = focusRequest && opened.focus !== focusRequest ? focusRequest.key : opened.key;
+  const openKey = controlledKey !== undefined ? controlledKey : pendingFocus;
+  if (controlledKey === undefined && focusRequest !== opened.focus) {
+    setOpened({ key: openKey, focus: focusRequest });
+  }
+
+  if (!ordered.length) return null;
+  return (
+    <section className="lens-waiting-group" aria-label="Agents waiting">
+      <NeedsYouGroupHeading kind="agents" count={ordered.length} />
+      <ul className="lens-waiting-rows">
+        {ordered.map((request) => (
+          <WaitingAgentRow
+            key={request.key}
+            request={request}
+            open={request.key === openKey}
+            focus={focusRequest ?? null}
+            onToggle={() => {
+              const key = openKey === request.key ? null : request.key;
+              if (controlledKey === undefined) setOpened({ key, focus: focusRequest });
+              onOpenChange?.(key);
+            }}
+            now={now}
+            pressGuard={pressGuard}
+          />
+        ))}
+      </ul>
+    </section>
+  );
+}

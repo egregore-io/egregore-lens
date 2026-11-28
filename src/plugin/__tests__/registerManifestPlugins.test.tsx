@@ -76,6 +76,7 @@ import {
   __resetPluginActivations,
   PluginNavBridge,
   registerManifestPlugins,
+  useHookRequestPluginActivation,
   type PluginEntries,
 } from "../registerManifestPlugins";
 import {
@@ -269,6 +270,45 @@ beforeEach(() => {
       unregisterExtension(registered.id);
     }
   }
+});
+
+it("activates hook-request providers in the workbench with no plugin surface mounted", async () => {
+  const attention = {
+    id: "lens.testattention",
+    name: "Attention",
+    version: "1.0.0",
+    capabilities: ["events:hook-requests"],
+  };
+  const ordinary = { id: "lens.testordinary", name: "Ordinary", version: "1.0.0" };
+  const getSnapshot = vi.fn(() => []);
+  const unsubscribe = vi.fn();
+  const activate = vi.fn((ctx: PluginContext) => {
+    ctx.waitingAgentRequests?.bind({ getSnapshot, subscribe: () => unsubscribe });
+  });
+  const loadOrdinary = vi.fn(async () => ({ default: { activate: vi.fn() } }));
+  const result = registerManifestPlugins({
+    manifests: loadManifests(() => [attention, ordinary].map((raw) => ({ folder: raw.id, raw }))),
+    entries: {
+      [attention.id]: async () => ({ default: { activate } }),
+      [ordinary.id]: loadOrdinary,
+    },
+  });
+  expect(result.failed).toEqual([]);
+  expect(activate).not.toHaveBeenCalled();
+
+  function Workbench({ enabled }: { enabled: boolean }) {
+    useHookRequestPluginActivation(enabled);
+    return null;
+  }
+
+  const workbench = render(<Workbench enabled={false} />);
+  expect(activate).not.toHaveBeenCalled();
+  workbench.rerender(<Workbench enabled />);
+  await waitFor(() => expect(activate).toHaveBeenCalledTimes(1));
+  expect(getSnapshot).toHaveBeenCalledTimes(1);
+  expect(loadOrdinary).not.toHaveBeenCalled();
+  await act(() => unregisterExtension(attention.id));
+  expect(unsubscribe).toHaveBeenCalledTimes(1);
 });
 
 describe("manifest-owned branding", () => {

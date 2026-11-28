@@ -1,4 +1,4 @@
-// Project Gateway-owned permissions and form elicitations into the existing chat control request capability.
+// Project Gateway-owned permissions and elicitations into shared control requests.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type {
   ControlRequestContract,
@@ -31,6 +31,7 @@ export type PermissionRuleConfirmation = {
 };
 
 type Permission = Extract<LaneHookRequest, { method: "session/request_permission" }>;
+type Elicitation = Extract<LaneHookRequest, { method: "elicitation/create" }>;
 const EMPTY: readonly LaneHookRequest[] = [];
 
 export type LateAnswerOffer = Readonly<Pick<LaneHookRequest, "gatewayUrl" | "agentId" | "sessionId" | "runtimeId" | "requestId">>;
@@ -85,8 +86,7 @@ function buildSettledNotice(rows: readonly LaneHookRequest[]): ControlRequestSet
     const row = rows[i];
     if (
       row.state === "pending" ||
-      row.settledAtMs === undefined ||
-      (row.method === "elicitation/create" && row.mode !== "form")
+      row.settledAtMs === undefined
     ) {
       continue;
     }
@@ -161,6 +161,7 @@ function permissionControl(
   agentLabel: string,
   canAnswer: boolean,
   reply: HookRequestStore["reply"],
+  preferDiff: boolean,
 ): ControlRequestContract {
   // Persistent approval requires an explicit, scoped Lens rule.
   const options = request.options.filter((option) => option.kind !== "allow_always");
@@ -212,6 +213,7 @@ function permissionControl(
       details: extractControlRequestDetails(
         request.toolCall.rawInput,
         request.toolCall.content,
+        preferDiff,
       ),
     },
     async respond(action) {
@@ -224,7 +226,7 @@ function permissionControl(
 }
 
 function formElicitationControl(
-  request: FormElicitation,
+  request: Elicitation,
   agentLabel: string,
   canAnswer: boolean,
   reply: HookRequestStore["reply"],
@@ -379,6 +381,79 @@ function lateAnswerControl(
   };
 }
 
+function signInControl(
+  request: Elicitation,
+  agentLabel: string,
+  canAnswer: boolean,
+  reply: HookRequestStore["reply"],
+): ControlRequestContract {
+  return {
+    id: request.requestId,
+    key: controlRequestKey(request),
+    targetId: request.agentId,
+    sessionId: request.sessionId,
+    purpose: "elicitation_url",
+    audience: "user",
+    placement: "dock",
+    resolution: null,
+    answering: request.submitting || !canAnswer,
+    instructions: request.message,
+    allowedActions: ["accept", "decline"],
+    metadata: {},
+    presentation: {
+      kind: "sign-in",
+      kicker: `${agentLabel} · ${request.harness}`,
+      title: request.message,
+      signInUrl: request.url,
+      actionLabels: { accept: "I signed in", decline: "Decline" },
+      actionTones: { accept: "primary", decline: "danger" },
+    },
+    async respond(action) {
+      if (!canAnswer || request.submitting) throw new Error("This request is read-only.");
+      if (action !== "accept" && action !== "decline") throw new Error("Choose an offered response.");
+      return reply(request, { action });
+    },
+  };
+}
+
+export function buildPermissionControl(
+  request: LaneHookRequest,
+  agentLabel: string,
+  canAnswer: boolean,
+  reply: HookRequestStore["reply"],
+  { showDeadline = true, preferDiff = false } = {},
+): ControlRequestContract {
+  const control = request.method === "session/request_permission"
+    ? permissionControl(request, agentLabel, canAnswer, reply, preferDiff)
+    : request.mode === "form"
+      ? formElicitationControl(request, agentLabel, canAnswer, reply)
+      : signInControl(request, agentLabel, canAnswer, reply);
+  if (showDeadline || control.presentation?.deadlineAtMs === undefined) return control;
+  const { deadlineAtMs, deadlineMs, ...presentation } = control.presentation;
+  return { ...control, presentation };
+}
+
+export function permissionRuleConfirmation(
+  request: LaneHookRequest,
+  canAnswer: boolean,
+  alwaysAllow: HookRequestStore["alwaysAllow"],
+): PermissionRuleConfirmation | undefined {
+  if (request.method !== "session/request_permission" || !canAnswer || request.submitting || !request.ruleOffer) {
+    return undefined;
+  }
+  const { projectId, toolId, actionDigest, commandLabel } = request.ruleOffer;
+  return {
+    requestId: request.requestId,
+    projectId,
+    toolId,
+    actionDigest,
+    commandLabel,
+    async confirm() {
+      return alwaysAllow(request);
+    },
+  };
+}
+
 export function usePermissionControls(
   store: Pick<HookRequestStore, "watchLane" | "forLane" | "subscribe" | "reply" | "alwaysAllow">,
   lane: ExactAgentIdentity | null,
@@ -411,22 +486,13 @@ export function usePermissionControls(
       if (!binding.active) throw new Error("This lane is no longer active.");
       await store.reply(request, answer);
     };
-    const pending = rows.filter(
-      (request): request is Permission | FormElicitation =>
-        request.state === "pending" &&
-        (request.method === "session/request_permission" ||
-          (request.method === "elicitation/create" && request.mode === "form")),
-    );
+    const pending = rows.filter((request) => request.state === "pending");
     const lateAnswers = rows.filter(
       (row): row is FormElicitation =>
         (codexGaveUp(row) || isCodexNeutralResolution(row)) && lateAnswerStates.get(row) !== "handled",
     );
     const requests = [
-      ...pending.map((request) =>
-        request.method === "session/request_permission"
-          ? permissionControl(request, agentLabel, canAnswer, reply)
-          : formElicitationControl(request, agentLabel, canAnswer, reply),
-      ),
+      ...pending.map((request) => buildPermissionControl(request, agentLabel, canAnswer, reply)),
       ...lateAnswers.map((request) => {
         const send = canAnswer && sendLateAnswer &&
           (lateAnswerRuntimeId === undefined || request.runtimeId === lateAnswerRuntimeId)
@@ -451,21 +517,11 @@ export function usePermissionControls(
     const settledNotice = requests.length === 0 ? buildSettledNotice(rows) : null;
     const ruleOffers: PermissionRuleConfirmation[] = [];
     for (const request of pending) {
-      if (request.method !== "session/request_permission" || !canAnswer || request.submitting || !request.ruleOffer) {
-        continue;
-      }
-      const { projectId, toolId, actionDigest, commandLabel } = request.ruleOffer;
-      ruleOffers.push({
-        requestId: request.requestId,
-        projectId,
-        toolId,
-        actionDigest,
-        commandLabel,
-        async confirm() {
-          if (!binding.active) throw new Error("This lane is no longer active.");
-          return store.alwaysAllow(request);
-        },
+      const offer = permissionRuleConfirmation(request, canAnswer, (captured) => {
+        if (!binding.active) throw new Error("This lane is no longer active.");
+        return store.alwaysAllow(captured);
       });
+      if (offer) ruleOffers.push(offer);
     }
     const ruleSettlements = rows.flatMap((request) =>
       request.state === "settled" && request.resolvedBy === "lens" && request.approvalRuleId

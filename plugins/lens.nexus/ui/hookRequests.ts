@@ -1,6 +1,6 @@
 import type { ExactAgentIdentity } from "./exactAgentSideChat";
 import { reportLaneAttention } from "./laneAttention";
-import { isLivePresence } from "./model";
+import { isLivePresence, isWaitingPresence } from "./model";
 import type { PluginContext } from "./plugin-api";
 import type { NexusSnapshot } from "./store";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
@@ -27,6 +27,7 @@ type Lane = ExactAgentIdentity;
 const EMPTY: readonly LaneHookRequest[] = [];
 const AUTO_WATCH_HARNESSES = new Set(["agy", "claude"]);
 type RosterMember = NexusSnapshot["members"][number];
+const canWatchPresence = (presence: string) => isLivePresence(presence) || isWaitingPresence(presence);
 
 /** Headed Codex runs an app-server whose approvals arrive as hook requests.
  * Headless Codex ACP approvals are brokered by AcpEngine, so a codex lane is
@@ -35,7 +36,7 @@ function backgroundEligible(
   member: RosterMember,
   runtimes: NexusSnapshot["runtimes"],
 ): member is RosterMember & { agentId: string } {
-  if (!isLivePresence(member.presence) || !member.agentId || !member.sessionId) return false;
+  if (!canWatchPresence(member.presence) || !member.agentId || !member.sessionId) return false;
   if (AUTO_WATCH_HARNESSES.has(member.agent)) return true;
   if (member.agent !== "codex") return false;
   return runtimes.some(
@@ -43,7 +44,7 @@ function backgroundEligible(
       runtime.agentId === member.agentId &&
       runtime.runtimeId === member.sessionId &&
       runtime.active === true &&
-      isLivePresence(runtime.presence) &&
+      canWatchPresence(runtime.presence) &&
       (runtime.transport === "codex-appserver" ||
         (runtime.transport === "pty" && runtime.harness === "codex")),
   );
@@ -69,6 +70,7 @@ export class HookRequestStore {
   private readonly mounted = new Map<string, { lane: Lane; refs: number }>();
   private readonly watches = new Map<string, Watch>();
   private readonly pendingUnwatches = new Set<Promise<void>>();
+  private pending: readonly LaneHookRequest[] = EMPTY;
   private background = new Map<string, Lane>();
   private nextOfferInstance = 0;
   private source: string | null = null;
@@ -106,6 +108,8 @@ export class HookRequestStore {
   forLane(lane: Lane): readonly LaneHookRequest[] {
     return this.watches.get(keyOf(lane))?.rows ?? EMPTY;
   }
+
+  getPendingSnapshot = (): readonly LaneHookRequest[] => this.pending;
 
   reconcile(snapshot: NexusSnapshot) {
     if (this.disposed) return;
@@ -257,6 +261,12 @@ export class HookRequestStore {
   private publish(watch: Watch, rows: readonly LaneHookRequest[]) {
     if (rows === watch.rows) return;
     watch.rows = rows;
+    const pending = [...this.watches.values()]
+      .flatMap((current) => current.rows.filter((row) => row.state === "pending"))
+      .sort((a, b) => a.createdAtMs - b.createdAtMs);
+    if (pending.length !== this.pending.length || pending.some((row, i) => row !== this.pending[i])) {
+      this.pending = pending.length ? pending : EMPTY;
+    }
     if (rows.some((row) => row.state === "pending")) {
       watch.releaseAttention ??= reportLaneAttention(keyOf(watch.lane), "waiting");
     } else {

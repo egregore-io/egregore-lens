@@ -459,6 +459,7 @@ const PRESENCE: Record<string, { label: string; tone: string }> = {
   idle: { label: "Idle", tone: "lens-peek-st-todo" },
   busy: { label: "Busy", tone: "lens-peek-st-wait" },
   working: { label: "Busy", tone: "lens-peek-st-wait" },
+  "waiting on you": { label: "Waiting on you", tone: "lens-peek-st-wait" },
   away: { label: "Away", tone: "lens-peek-st-cancel" },
   offline: { label: "Offline", tone: "lens-peek-st-cancel" },
 };

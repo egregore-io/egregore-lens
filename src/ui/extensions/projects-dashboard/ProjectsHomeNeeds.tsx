@@ -1,43 +1,31 @@
-import { SubjectDiscussionProvider } from "@/ui/extensions/host";
+import { NeedsYouGroupHeading, SubjectDiscussionProvider, WaitingAgentGroup } from "@/ui/extensions/host";
 import {
   createContext,
   useContext,
   useEffect,
   useId,
-  useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { Archive, ChevronDown, Clock3, PanelRightOpen } from "lucide-react";
 import { Chip, PanelSurface, SectionHeader, TicketPresenter } from "@/ui/design/patterns";
 import { Button, IconButton, Identicon } from "@/ui/design/primitives";
-import { currentActionItemsVisit } from "@/ui/extensions/host";
+import type { WaitingAgentRequest } from "@/ports/attention";
 import { ProjectNeedActions } from "./ProjectNeedActions";
 import { ProjectNeedEmpty, ProjectNeedHeading, ProjectNeedReceipt, ProjectNeedRow } from "./ProjectNeedPresentation";
 import {
   readNeedReceipts,
   recordNeed,
-  subscribeNeedReceipts,
+  useNeedReceipts,
   type ProjectsHomeNeed,
 } from "./ProjectsHomeNeedsModel";
 import { ProjectsHomeProjectMark } from "./ProjectsHomeCards";
+import { consumeWaitingRequestLanding, useWaitingRequestLanding } from "./waitingRequestNavigation";
 import "./ProjectsHomeNeeds.css";
 
-export { buildProjectsHomeNeeds, type ProjectsHomeNeed } from "./ProjectsHomeNeedsModel";
+export { buildProjectsHomeNeeds, usePendingProjectsHomeKeys, type ProjectsHomeNeed } from "./ProjectsHomeNeedsModel";
 export type { ProjectsHomeArchivePrompt } from "./ProjectsHomeCardsModel";
-
-function useNeedReceipts() {
-  const all = useSyncExternalStore(subscribeNeedReceipts, readNeedReceipts, readNeedReceipts);
-  const visit = currentActionItemsVisit();
-  return useMemo(() => all.filter((receipt) => receipt.visit === visit), [all, visit]);
-}
-
-export function usePendingProjectsHomeKeys(): ReadonlySet<string> {
-  const receipts = useNeedReceipts();
-  return useMemo(() => new Set(receipts.map((receipt) => receipt.row.key)), [receipts]);
-}
 
 type Scope = "queue" | "card";
 type NeedsContext = {
@@ -45,6 +33,7 @@ type NeedsContext = {
   receipts: ReturnType<typeof readNeedReceipts>;
   open: string | null;
   toggle: (id: string, scope: Scope) => void;
+  setOpen: (id: string | null, scope: Scope) => void;
   side: (key: string) => void;
 };
 const Context = createContext<NeedsContext | null>(null);
@@ -77,9 +66,9 @@ export function ProjectsHomeNeedsProvider({
       lastReset.current = resetKey;
     }
   }, [resetKey, open]);
-  const toggle = (id: string, scope: Scope) => {
-    if (id !== open) onExpand?.(scope);
-    setOpen(id === open ? null : id);
+  const openIn = (id: string | null, scope: Scope) => {
+    if (id) onExpand?.(scope);
+    setOpen(id);
   };
   return (
     <SubjectDiscussionProvider><Context.Provider
@@ -87,7 +76,8 @@ export function ProjectsHomeNeedsProvider({
         rows,
         receipts,
         open,
-        toggle,
+        toggle: (id, scope) => openIn(id === open ? null : id, scope),
+        setOpen: openIn,
         side: (key) => {
           setOpen(null);
           onOpenItem(key);
@@ -125,14 +115,28 @@ export function ProjectsHomeNeeds({
   scope,
   projectId,
   unknown = false,
+  requests = [],
+  active = false,
 }: {
   scope: Scope;
   projectId?: string;
   unknown?: boolean;
+  requests?: readonly WaitingAgentRequest[];
+  active?: boolean;
 }) {
   const ctx = useNeeds();
   const [more, setMore] = useState(false);
   const heading = useId();
+  const landing = useWaitingRequestLanding();
+  const focusRequest = scope === "queue" && active ? landing : null;
+  const requestPrefix = scope + "/request/";
+  const focusKey = focusRequest && requests.some((request) => request.key === focusRequest.key)
+    ? focusRequest.key : null;
+  useEffect(() => {
+    if (!focusRequest) return;
+    if (focusKey) ctx.setOpen(requestPrefix + focusKey, scope);
+    consumeWaitingRequestLanding(focusRequest);
+  }, [ctx.setOpen, focusKey, focusRequest, requestPrefix, scope]);
   const entries = new Map(ctx.rows.map((row) => [row.key, row]));
   for (const receipt of ctx.receipts) if (!entries.has(receipt.row.key)) entries.set(receipt.row.key, receipt.row);
   const all = [...entries.values()]
@@ -153,8 +157,15 @@ export function ProjectsHomeNeeds({
       aria-labelledby={scope === "queue" ? heading : undefined}
       aria-label={scope === "card" ? "Needs you in this project" : undefined}
     >
-      {scope === "queue" && <ProjectNeedHeading id={heading} count={total} partial={unknown}/>}
-      <PanelSurface className="project-need-panel">
+      {scope === "queue" && <ProjectNeedHeading id={heading} count={total + requests.length} partial={unknown}/>}
+      <WaitingAgentGroup
+        requests={requests}
+        focusRequest={focusRequest ?? undefined}
+        openKey={focusKey ?? (ctx.open?.startsWith(requestPrefix) ? ctx.open.slice(requestPrefix.length) : null)}
+        onOpenChange={(key) => ctx.setOpen(key ? requestPrefix + key : null, scope)}
+      />
+      {!!all.length && <NeedsYouGroupHeading kind="decisions" count={total} />}
+      {(all.length > 0 || !requests.length) && <PanelSurface className="project-need-panel">
         {all.length ? (
           <ul>
             {shown.map((row) => (
@@ -176,7 +187,7 @@ export function ProjectsHomeNeeds({
             <ChevronDown aria-hidden="true" />
           </Button>
         )}
-      </PanelSurface>
+      </PanelSurface>}
     </section>
   );
 }

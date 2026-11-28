@@ -47,7 +47,6 @@ import {
   TaskDiscussionSummaries,
   PROJECT_CODING_WORKBENCH_VIEW_ID,
   type ExtensionSurfaceRenderProps,
-  type PersistedActionItem,
   type ProjectDetail,
   type ProjectMeta,
   type ProjectStatusDigestResult,
@@ -92,6 +91,7 @@ import type {
   ProjectIntegrationOpenTarget,
 } from "@/ports";
 import { ProjectsHome } from "./ProjectsHome";
+import { useProjectActionItems } from "./useProjectActionItems";
 import { UsageStrip } from "./usage/UsageStrip";
 import { ProjectNeedsYouPanel } from "./ProjectNeedsYouPanel";
 import { renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
@@ -166,8 +166,6 @@ export function ProjectsDashboardSurface({
     useState<ProjectStatusDigestResult | null>(null);
   const projectDetail = loadedDetail?.project.id === projectId ? loadedDetail : null;
   const statusDigest = loadedDigest?.project_id === projectId ? loadedDigest : null;
-  const [actions, setActions] = useState<PersistedActionItem[]>([]);
-  const [actionsUnavailable, setActionsUnavailable] = useState(false);
   const [error, setError] = useState<string>("");
   const [nerveRoot, setNerveRoot] = useState("");
   const autoOpenedWikiProjects = useRef<Set<string>>(new Set());
@@ -186,7 +184,7 @@ export function ProjectsDashboardSurface({
     ({ extension: owner, integration }) =>
       owner.id === "lens.action-board" && integration.id === "action-board",
   )?.integration.actionItems;
-  const [loadedActionSource, setLoadedActionSource] = useState<typeof actionItemsSource>();
+  const { actions, actionsUnavailable, loadedActionSource } = useProjectActionItems(actionItemsSource);
   // One visit token per project visit, derived during render (so a render
   // that never commits publishes nothing) and published at commit time by
   // <ProjectVisitFence>. Runtime link writes, detail reads, tab selection
@@ -397,36 +395,6 @@ export function ProjectsDashboardSurface({
     return () => { sequence++; window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh); };
   }, []);
 
-  useEffect(() => {
-    if (!actionItemsSource) {
-      setLoadedActionSource(undefined);
-      setActions([]);
-      setActionsUnavailable(true);
-      return;
-    }
-    let cancelled = false;
-    const syncSnapshot = () => {
-      if (!cancelled) setActions([...actionItemsSource.getSnapshot()]);
-    };
-    const unsubscribe = actionItemsSource.subscribe(syncSnapshot);
-    syncSnapshot();
-    void actionItemsSource.refresh().then(
-      (items) => {
-        if (!cancelled) {
-          setActions([...items]);
-          setLoadedActionSource(actionItemsSource);
-          setActionsUnavailable(false);
-        }
-      },
-      () => {
-        if (!cancelled) setActionsUnavailable(true);
-      },
-    );
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [actionItemsSource]);
 
   useEffect(() => {
     const visit = projectGeneration;
@@ -773,6 +741,7 @@ export function ProjectsDashboardSurface({
             projects={projects}
             projectsLoaded={projectsLoaded}
             homePaneId={pane.id}
+            homeActive={contract.active}
             onOpenProject={openDashboardScope}
             onOpenItem={(itemKey, title) => {
               const params = { homePaneId: pane.id, itemKey };
@@ -910,6 +879,8 @@ export function ProjectsDashboardSurface({
                 <ProjectNeedsYouPanel
                   key={scope.projectId}
                   decisions={openDecisions}
+                  projectId={scope.projectId}
+                  detail={projectDetail}
                   discuss={renderDecisionDiscuss}
                   useNoteSender={useDecisionCardSender}
                 />

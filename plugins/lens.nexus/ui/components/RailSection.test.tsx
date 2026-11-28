@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import { makeRailSection } from "./RailSection";
+import { agentAttentionEndpoint, reportLaneAttention } from "../laneAttention";
 
 afterEach(cleanup);
 
@@ -68,6 +69,31 @@ describe("NexusRailSection launch affordance", () => {
       agentId: "agent-dexter",
       sessionId: "s_dexter0001",
     });
+  });
+
+  it("marks an unopened agent lane and clears the mark when waiting settles", () => {
+    const { ui, openAgentSession } = makeUi();
+    const gatewayUrl = "http://nexus.test";
+    vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
+      ...snapshot,
+      status: { ...snapshot.status!, gatewayUrl },
+    });
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    const member = snapshot.members[0];
+    const stale = reportLaneAttention(agentAttentionEndpoint(gatewayUrl, { ...member, sessionId: "old" })!, "waiting");
+    let settle!: () => void;
+    try {
+      expect(screen.queryByRole("img", { name: "waiting on you" })).toBeNull();
+      act(() => { settle = reportLaneAttention(agentAttentionEndpoint(gatewayUrl, member)!, "waiting"); });
+      expect(screen.getByRole("img", { name: "waiting on you" })).toBeTruthy();
+      expect(openAgentSession).not.toHaveBeenCalled();
+      act(settle);
+      expect(screen.queryByRole("img", { name: "waiting on you" })).toBeNull();
+    } finally {
+      act(() => { stale(); settle?.(); });
+    }
   });
 
   it("keeps saved destinations available and disables creation during a Gateway outage", () => {

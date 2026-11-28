@@ -6,6 +6,8 @@ import type { PluginContext } from "./plugin-api";
 import { useLaneAttention } from "./laneAttention";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
 import type { NexusSnapshot } from "./store";
+import type { NexusUi } from "./runtime";
+import { createWaitingRequestSource } from "./waitingRequests";
 
 const lane = { gatewayUrl: "http://test", agentId: "a_one", sessionId: "s_one" };
 const other = { ...lane, agentId: "a_two", sessionId: "s_two" };
@@ -195,6 +197,103 @@ it.each([
 });
 
 describe("hook request ownership", () => {
+  it("projects each open request kind before a lane mounts and retires settled and replaced responders", async () => {
+    const f = fixture();
+    const roster = source();
+    const context = vi.fn().mockResolvedValue({
+      lastMessage: "I found a clean fix.",
+      steps: [{ kind: "agent", text: "I found a clean fix." }],
+    });
+    const waiting = createWaitingRequestSource({
+      ctx: f.ctx,
+      store: { getSnapshot: () => roster, subscribe: () => () => {} },
+      hookRequests: f.store,
+      memberForAgent: () => roster.members[0],
+      waitingRequestContext: context,
+    } as unknown as NexusUi);
+    const before = Date.now();
+    const command = { ...item("command"), createdAtMs: before };
+    const edit = {
+      ...item("edit"), createdAtMs: before + 1,
+      params: {
+        sessionId: lane.sessionId,
+        toolCall: {
+          toolCallId: "change", title: "Edit a.txt", kind: "edit",
+          content: [{ type: "diff", path: "a.txt", oldText: "old", newText: "new" }],
+        },
+        options: [option, { kind: "reject_once", optionId: "no", name: "Deny" }],
+      },
+    };
+    const question = {
+      ...item("question"), createdAtMs: before + 2,
+      method: "elicitation/create",
+      params: { mode: "form", message: "Which approach?", requestedSchema: { properties: { question_0: { type: "string" } } } },
+    };
+    const form = {
+      ...question, requestId: "form", createdAtMs: before + 3,
+      params: { mode: "form", message: "Choose a service", requestedSchema: { properties: { service: { type: "string" } } } },
+    };
+    const signIn = {
+      ...question, requestId: "sign-in", createdAtMs: before + 4,
+      params: { mode: "url", message: "Authorize access", url: "https://example.test/sign-in" },
+    };
+    try {
+      await f.start();
+      const [watch] = f.watches();
+      expect(waiting.getSnapshot()).toEqual([]);
+      f.emit(watch, snap([signIn, form, question, edit, command]));
+      const initial = waiting.getSnapshot();
+      expect(initial.map((row) => row.kind)).toEqual(["command", "edit", "question", "form", "sign-in"]);
+      expect(initial[0].runtimeLink).toEqual({ kind: "nexus-agent", source: lane.gatewayUrl, targetId: lane.agentId });
+      expect(initial[0].control.presentation?.deadlineAtMs).toBeUndefined();
+      expect(initial[1].quickActions).toEqual({ allow: "once", deny: "no" });
+      expect(initial[1].control.presentation?.details).toMatchObject({
+        path: "a.txt",
+        diffLines: [{ kind: "del", text: "- old" }, { kind: "add", text: "+ new" }],
+      });
+      expect(initial[4].control.presentation?.signInUrl).toBe(signIn.params.url);
+      await vi.waitFor(() => expect(waiting.getSnapshot()[0]?.lastMessage).toBe("I found a clean fix."));
+      expect(context).toHaveBeenCalledWith("one", expect.objectContaining(lane), before);
+
+      f.emit(watch, settlement("command", 1));
+      expect(waiting.getSnapshot()).toHaveLength(4);
+      await expect(initial[0].control.respond("once")).rejects.toThrow("no longer answerable");
+      f.signal(watch, "disconnected");
+      expect(waiting.getSnapshot()).toEqual([]);
+      const ambiguousEdit = {
+        ...edit,
+        params: {
+          ...edit.params,
+          options: [...edit.params.options, { ...option, optionId: "another-allow" }],
+        },
+      };
+      f.emit(watch, snap([ambiguousEdit, signIn], "reconnect"));
+      f.emit(watch, snap([ambiguousEdit, signIn], "reconnect"));
+      expect(waiting.getSnapshot().map((row) => row.kind)).toEqual(["edit", "sign-in"]);
+      expect(waiting.getSnapshot()[0].quickActions).toBeUndefined();
+      await expect(initial[1].control.respond("no")).rejects.toThrow("no longer answerable");
+      expect(f.invoke.mock.calls.filter(([verb]) => verb === "hook_request_reply")).toHaveLength(0);
+      f.invoke.mockResolvedValue({
+        requestId: "sign-in", state: "settled", settledAtMs: Date.now(), resolvedBy: "lens",
+      });
+      await waiting.getSnapshot()[1].control.respond("accept");
+      expect(f.invoke).toHaveBeenLastCalledWith("hook_request_reply", {
+        ...watch,
+        runtimeId: binding.runtimeId,
+        streamIncarnation: "reconnect",
+        offerSeq: 0,
+        requestId: "sign-in",
+        method: "elicitation/create",
+        action: "accept",
+      });
+      expect(waiting.getSnapshot().map((row) => row.kind)).toEqual(["edit"]);
+      expect(f.watches()).toHaveLength(1);
+    } finally {
+      waiting.dispose();
+      f.store.dispose();
+    }
+  });
+
   it("watches current agy lanes before selection, after event registration, and shares attention across mounts", async () => {
     const f = fixture();
     const empty = f.store.forLane(other);

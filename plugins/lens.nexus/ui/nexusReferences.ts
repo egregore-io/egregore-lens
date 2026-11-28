@@ -19,6 +19,7 @@ import { resolveNexusLink } from "./ProjectNexusIntegration";
 import { exactAgentSideChatTarget } from "./exactAgentSideChat";
 import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND } from "./projectNexusLinkWrite";
 import { membershipThread, type NexusSnapshot } from "./store";
+import { agentAttentionEndpoint, laneAttentionOf, subscribeLaneAttention } from "./laneAttention";
 
 type StoreView = {
   getSnapshot(): NexusSnapshot;
@@ -344,18 +345,23 @@ export function createNexusReferenceOwners(deps: {
       if (!agentId || !sessionId) return null;
       return { sideChat: exactAgentSideChatTarget({ gatewayUrl: built.gateway, agentId, sessionId }, token, scope.projectId) };
     },
-    subscribe: subscribeAll,
+    subscribe(listener) {
+      const off = subscribeAll(listener);
+      const offAttention = subscribeLaneAttention(listener);
+      return () => { off(); offAttention(); };
+    },
     // The hover peek: the member as the roster has it (harness, presence, current work).
     peek(token, entry, scope): ReferencePeekData | null {
       const found = agentsFor(store.getSnapshot(), scope);
       const [, agentId, sessionId] = entry.id.split("\n");
       const member = found?.members.find((candidate) => candidate.name === token && candidate.agentId === agentId && candidate.sessionId === sessionId);
       if (!member) return null;
+      const waiting = laneAttentionOf(agentAttentionEndpoint(found?.gateway, member)) === "waiting";
       return {
         type: "agent",
         name: member.name,
         harness: member.agent || null,
-        state: member.presence || null,
+        state: waiting ? "waiting on you" : member.presence || null,
         work: member.currentWork?.trim() || null,
       };
     },

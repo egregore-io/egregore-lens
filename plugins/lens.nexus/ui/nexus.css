@@ -1287,6 +1287,23 @@
   border-radius: 6px; overflow: hidden;
 }
 .nx-agent-ident .nx-identicon { display: block; width: 100%; height: 100%; }
+.nx-agent-waiting-dot {
+  position: absolute;
+  right: -.2rem;
+  top: -.17rem;
+  width: .5rem;
+  height: .5rem;
+  border-radius: 50%;
+  background: var(--lens-warning);
+  box-shadow: 0 0 0 2px var(--lens-bg-secondary);
+}
+.nx-agent-waiting-mark {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--lens-warning);
+}
+.nx-agent-waiting-mark svg { width: .82rem; height: .82rem; }
 .nx-agent-rename-row { cursor: default; }
 .nx-agent-rename-stack {
   display: flex;

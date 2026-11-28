@@ -5,9 +5,11 @@ import { PanelSurface } from "@/ui/design/patterns";
 import { ProjectNeedEmpty, ProjectNeedHeading, ProjectNeedReceipt, ProjectNeedRow } from "./ProjectNeedPresentation";
 import {
   currentActionItemsVisit,
+  NeedsYouGroupHeading,
   useActionColumnScopes,
   useActionColumnsRevision,
   projectActionables,
+  WaitingAgentGroup,
   type PersistedActionItem,
   type ProjectDetail,
 } from "@/ui/extensions/host";
@@ -21,6 +23,7 @@ import {
   type ProjectsHomeNeed,
 } from "./ProjectsHomeNeedsModel";
 import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
+import { useProjectWaitingRequests } from "./projectWaitingRequests";
 import "./OverviewNeeds.css";
 
 type Input = {
@@ -53,6 +56,7 @@ export function useOverviewNeeds({
   const view = decisions.view;
   const entries = view.state === "current" || view.state === "stale" ? view.decisions : null;
   const name = detail?.project.id === projectId ? detail.project.name : null;
+  const requests = useProjectWaitingRequests(projectId, detail);
   const rows = useMemo(() => {
     const tickets = actionsUnavailable ? [] : actions;
     const items = projectActionables({
@@ -90,7 +94,8 @@ export function useOverviewNeeds({
   return {
     name,
     unknown,
-    count: shown.size - receipts.length,
+    count: shown.size - receipts.length + requests.length,
+    requests,
     rows: [...shown.values()].sort((a, b) => a.since - b.since || a.key.localeCompare(b.key)),
     receipts,
     decisions,
@@ -123,6 +128,7 @@ function NeedRow({
 
 export function OverviewNeeds({ needs }: { needs: OverviewNeedsView }) {
   const [expanded, setExpanded] = useState<string | null>(null);
+  const requestPrefix = "request/";
   const committed = !!expanded && needs.receipts.some((receipt) => receipt.row.key === expanded);
   useEffect(() => {
     if (committed) setExpanded(null);
@@ -130,6 +136,12 @@ export function OverviewNeeds({ needs }: { needs: OverviewNeedsView }) {
   return (
     <SubjectDiscussionProvider><PanelSurface variant="flush" className="project-need-panel pov-needs" role="region" aria-label="Needs you">
       <ProjectNeedHeading variant="widget" count={needs.count} partial={needs.unknown} leading={<MessageSquareWarning aria-hidden="true"/>}/>
+      <WaitingAgentGroup
+        requests={needs.requests}
+        openKey={expanded?.startsWith(requestPrefix) ? expanded.slice(requestPrefix.length) : null}
+        onOpenChange={(key) => setExpanded(key ? requestPrefix + key : null)}
+      />
+      {!!needs.rows.length && <NeedsYouGroupHeading kind="decisions" count={needs.count - needs.requests.length} />}
       {needs.rows.length ? (
         <ul>
           {needs.rows.map((row) => (
@@ -144,7 +156,7 @@ export function OverviewNeeds({ needs }: { needs: OverviewNeedsView }) {
             />
           ))}
         </ul>
-      ) : (
+      ) : needs.requests.length ? null : (
         <ProjectNeedEmpty clear={!needs.unknown}>
           {needs.unknown
             ? "Project activity is unavailable"

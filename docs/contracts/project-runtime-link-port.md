@@ -1430,6 +1430,24 @@ The host checks that the captured contribution still owns the door before
 dispatch. The Action Board store sends the write and applies its result to
 its existing cache. The field is excluded from manifest plugin bindings.
 
+### Agents waiting (T-480)
+
+Projects Center shows pending agent offers in an **Agents waiting** group
+above **Decisions and reviews**. The project Overview and Needs you panels
+show the offers scoped to that project. Project membership uses the
+provider's project attribution or an exact current runtime link when
+attribution is absent. Unscoped offers remain available in Projects Center.
+
+Agent rows use the amber request-kind mark, agent and harness marks, and
+compact project mark. Each row opens its request controls and available
+context in place. Answer from the global toast lands on the exact offer in
+Projects Center using a transient focus intent. That intent has no effect
+on execution or persisted layout.
+
+The Projects icon counts pending agent offers plus the Projects Center
+Actionables total. The queue and badge use the same decision and review
+projection, including its handling of incomplete reads and pending writes.
+
 ### Project presentation and themes
 
 Project widgets use `PanelSurface` and `SectionHeaderCount`. A ticket

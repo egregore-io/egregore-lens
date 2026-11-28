@@ -26,6 +26,8 @@ import {
   type NexusThread,
   type NexusRuntime,
 } from "./model";
+import { agentAttentionEndpoint, useLaneAttention } from "./laneAttention";
+import { AgentWaitingMark } from "./shared";
 import type { NexusSnapshot } from "./store";
 import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
 import { exactAgentSideChatTarget, exactThreadSideChatTarget } from "./exactAgentSideChat";
@@ -636,12 +638,18 @@ function LinkedAgentRow({ isManager, menuItem, ...props }: LinkRowProps & {
     ? resolution.member : null;
   const label = member?.name ?? storedLabel(link);
   const cached = resolution.state === "resolved" && resolution.cached;
+  const gateway = resolution.state === "resolved" && !cached ? resolution.gatewayUrl : null;
+  const waitingOnYou = useLaneAttention(agentAttentionEndpoint(gateway, member)) === "waiting";
   const presence = cached ? "unavailable" : member ? (isLivePresence(member.presence) ? "online" : member.presence) : resolution.state;
   return (
-    <LinkRow {...props} label={label} menuItem={menuItem} isManager={isManager}>
-      <Identicon name={label} className="nx-project-avatar" />
+    <LinkRow {...props} label={label} menuItem={menuItem} isManager={isManager} waitingOnYou={waitingOnYou}>
+      <span className="nx-agent-ident-wrap">
+        <Identicon name={label} className="nx-project-avatar" />
+        {waitingOnYou && <span className="nx-agent-waiting-dot" aria-hidden="true" />}
+      </span>
       <span className="nx-project-link-name">{label}</span>
       {isManager && <span className="nx-project-pm" title="Project manager · Default recipient for project task comments">PM</span>}
+      {waitingOnYou && <AgentWaitingMark />}
       <UnreadMark mark={props.unread} />
       <span className="nx-project-presence" data-state={presence} aria-hidden="true" />
     </LinkRow>
@@ -691,16 +699,16 @@ function UnreadMark({ mark }: { mark: RailUnreadMark | null }) {
   );
 }
 
-function LinkRow({ link, resolution, unread, label, selected, onSelect, children, menuItem, isManager, pending, onRemove }:
-  LinkRowProps & { label: string; children: ReactNode; menuItem?: ReactNode; isManager?: boolean }
+function LinkRow({ link, resolution, unread, label, selected, onSelect, children, menuItem, isManager, waitingOnYou, pending, onRemove }:
+  LinkRowProps & { label: string; children: ReactNode; menuItem?: ReactNode; isManager?: boolean; waitingOnYou?: boolean }
 ) {
   const stateText = resolutionText(resolution);
   const peekScope = useContext(RowPeekScope);
   const external = link.source !== null && link.provider_id === null;
   const unreadText = unreadWords(unread);
-  const description = [unreadText?.name, stateText, isManager && "Project manager", external && "Linked outside this panel"]
+  const description = [unreadText?.name, waitingOnYou ? "waiting on you" : stateText, isManager && "Project manager", external && "Linked outside this panel"]
     .filter(Boolean).join(", ");
-  const hover = [unreadText?.detail, stateText, isManager && "Project manager", external && "Linked outside this panel"]
+  const hover = [unreadText?.detail, waitingOnYou ? "Waiting on you" : stateText, isManager && "Project manager", external && "Linked outside this panel"]
     .filter(Boolean).join(", ");
   const title = link.kind === NEXUS_THREAD_LINK_KIND ? `${label}, ${hover}` : hover;
   const content = <>

@@ -729,6 +729,7 @@ export function useProjectsRailModel() {
     sessionSectionSummary,
     sessionSourceById,
     sessionTree,
+    sessions,
     sessionsError,
     sessionsLoading,
     sessionsOpen,

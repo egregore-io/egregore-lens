@@ -1153,6 +1153,37 @@
     flex: 1 1 0%;
   }
 
+  .lens-composer-auxbar-sign-in {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--lens-space-2);
+    padding: 0 var(--lens-space-3) var(--lens-space-2);
+  }
+
+  .lens-composer-auxbar-sign-in-host,
+  .lens-composer-auxbar-sign-in-opened {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    max-width: 100%;
+    padding: var(--lens-space-1);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-sm);
+    color: var(--lens-text-muted);
+    font: var(--lens-text-micro) var(--lens-font-mono);
+    overflow-wrap: anywhere;
+  }
+
+  .lens-composer-auxbar-sign-in-opened { color: var(--lens-good); }
+
+  .lens-composer-auxbar-sign-in > span > svg,
+  .lens-composer-auxbar-sign-in > button > svg {
+    width: .75rem;
+    height: .75rem;
+    flex: none;
+  }
+
   .lens-composer-auxbar-perm-oneline {
     flex: 1 1 140px;
     min-width: 0;

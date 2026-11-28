@@ -5,9 +5,9 @@
 // window event, the Action Board store's one listener re-reads each
 // subscribed owner through the real runtime binding, the real Action Board
 // contribution supplies the source, the real host door binds the reader and
-// the real host hook and panel render it. Only the extension registry is
-// scripted (so the provider can be retired mid-read).
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+// the real host hook and panel render it. The extension registry is scripted
+// so the provider can be retired mid-read.
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
@@ -16,6 +16,10 @@ import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobal
 import { createActionBoardProjectIntegration } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
 import { ProjectNeedsYouPanel } from "@/ui/extensions/projects-dashboard/ProjectNeedsYouPanel";
 import { useProjectOpenDecisions } from "@/ui/extensions/projects-dashboard/useProjectOpenDecisions";
+import { ProjectsNeedsBadge } from "@/ui/extensions/projects-dashboard/ProjectsNeedsBadge";
+import type { WaitingAgentRequest } from "@/ports/attention";
+import { registerWaitingAgentSource } from "@/stores/attention";
+import type { ProjectMeta } from "@/ports";
 import { installLensRuntime, LensRuntimeProvider } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
 import type { ActionDecisionsListResult } from "../implementations/tauriDomains";
@@ -26,11 +30,13 @@ const registry = vi.hoisted(() => ({
   revision: 0,
   listeners: new Set<() => void>(),
 }));
+const navigation = vi.hoisted(() => ({ to: vi.fn() }));
 
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   listRegisteredProjectIntegrations: () => registry.integrations,
   registeredExtensionsRevision: () => registry.revision,
+  useNavigation: () => navigation,
   subscribeRegisteredExtensions: (listener: () => void) => {
     registry.listeners.add(listener);
     return () => registry.listeners.delete(listener);
@@ -45,7 +51,7 @@ function Bridge({ children }: { children?: ReactNode }) {
 }
 
 function Tab({ scope }: { scope: ProjectDecisionsScope }) {
-  return <ProjectNeedsYouPanel decisions={useProjectOpenDecisions(scope)} />;
+  return <ProjectNeedsYouPanel decisions={useProjectOpenDecisions(scope)} projectId={scope.kind === "project" ? scope.projectId : undefined} />;
 }
 
 const p1: ProjectDecisionsScope = { kind: "project", projectId: "p1" };
@@ -103,6 +109,72 @@ afterEach(async () => {
 });
 
 describe("Needs you through the real path", () => {
+  const request: WaitingAgentRequest = {
+    key: "permission", kind: "command", title: "Run the checks", openedAtMs: 1, projectId: null,
+    agent: { name: "Ray", harnessLabel: "Codex" },
+    control: {
+      id: "permission", key: "permission", purpose: "tool_permission", targetId: "ray", sessionId: "ray-exact",
+      audience: "user", instructions: "Run the checks", placement: "dock", allowedActions: ["allow"],
+      metadata: {}, resolution: null, respond: vi.fn(async () => {}),
+    },
+  };
+
+  it("counts decisions and all waiting offers at the Projects icon with no lane or Center mounted", async () => {
+    const [decision] = seed(1);
+    let rows = [request];
+    let refresh = () => {};
+    const unbind = registerWaitingAgentSource({
+      getSnapshot: () => rows,
+      subscribe: (notify) => { refresh = notify; return () => {}; },
+    });
+    const projects = [{
+      id: "p1", name: "Lens", status: "active", updated_at: Date.now(), created_at: Date.now(), session_count: 0,
+    }] as ProjectMeta[];
+    try {
+      render(<Bridge>
+        <ProjectsNeedsBadge homePaneId={null} projects={projects} sessions={[]}>
+          {(count) => count > 0 && <span data-testid="projects-badge">{count}</span>}
+        </ProjectsNeedsBadge>
+      </Bridge>);
+      await waitFor(() => expect(screen.getByTestId("projects-badge").textContent).toBe("2"));
+      act(() => { rows = []; refresh(); });
+      expect(screen.getByTestId("projects-badge").textContent).toBe("1");
+      await act(async () => {
+        await backend.invoke("projects.action_decision_withdraw", { id: decision.id, expected_revision: 1 });
+      });
+      await waitFor(() => expect(screen.queryByTestId("projects-badge")).toBeNull());
+    } finally {
+      act(unbind);
+    }
+  });
+
+  it("keeps the project's requests above its open decisions and removes requests after a source settlement", async () => {
+    seed(1);
+    const other = { ...request, key: "other", title: "Other project's check", projectId: "p2" };
+    let rows = [{ ...request, projectId: "p1" }, other];
+    let refresh = () => {};
+    const unbind = registerWaitingAgentSource({
+      getSnapshot: () => rows,
+      subscribe: (notify) => { refresh = notify; return () => {}; },
+    });
+    try {
+      render(<Bridge><Tab scope={p1} /></Bridge>);
+      const decision = await screen.findByRole("article", { name: "D-1 Question 1" });
+      const panel = within(screen.getByRole("region", { name: "Needs you" }));
+      expect(panel.getByRole("img", { name: "2 need you" })).toBeTruthy();
+      const waiting = panel.getByRole("region", { name: "Agents waiting" });
+      expect(waiting.compareDocumentPosition(decision) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(within(waiting).getByRole("button", { name: /Run the checks/ })).toBeTruthy();
+      expect(panel.queryByRole("button", { name: /Other project's check/ })).toBeNull();
+
+      act(() => { rows = [other]; refresh(); });
+      expect(screen.queryByRole("region", { name: "Agents waiting" })).toBeNull();
+      expect(screen.getByRole("article", { name: "D-1 Question 1" })).toBe(decision);
+    } finally {
+      act(unbind);
+    }
+  });
+
   it("follows create and withdraw frames through the bridge", async () => {
     seed(1);
     render(

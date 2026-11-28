@@ -4,12 +4,16 @@ import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { WaitingAgentRequest } from "@/ports/attention";
+import { useWaitingAgentRequests, WaitingAgentToast } from "@/ui/extensions/host";
+import { useOpenWaitingAgentRequest } from "./waitingRequestNavigation";
 
 vi.mock("@/ports/usage/UsagePort", () => ({
   useUsage: () => ({ accounts: [], warn: 40, alert: 15, loading: false, error: null }),
 }));
 
 const commentPort = vi.hoisted(() => ({ current: null as unknown }));
+const waiting = vi.hoisted(() => ({ rows: [] as WaitingAgentRequest[] }));
 vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort: () => commentPort.current }));
 
 const {
@@ -125,6 +129,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
   };
   return {
     ...original,
+    useWaitingAgentRequests: () => waiting.rows,
     // Board columns (kinds) are real: counts read what a column means.
     actionColumnsFor: original.actionColumnsFor,
     countedActionItems: original.countedActionItems,
@@ -2180,6 +2185,64 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.queryByRole("tab")).toBeNull();
 
     expect(screen.queryByTestId("project-tile")).toBeNull();
+  });
+
+  it.each(["question", "form"] as const)("lands a toast's %s on its exact Projects Center row", async (kind) => {
+    const target: WaitingAgentRequest = {
+      key: "target", kind, title: "Choose the boundary", openedAtMs: 2, projectId: "project-1",
+      agent: { name: "Ray", harnessLabel: "Claude" }, lastMessage: "The build is ready.",
+      control: {
+        id: "target", key: "target", purpose: "elicitation_form",
+        targetId: "ray", sessionId: "ray-exact", audience: "user", instructions: "Choose the boundary",
+        placement: "dock", allowedActions: ["accept"], metadata: {}, resolution: null,
+        presentation: {
+          kind: "form", kicker: "Ray", title: "Choose the boundary", actionLabels: { accept: "Send" },
+          formPrompt: { fields: [{ id: "scope", label: "Scope", type: "text", required: true }] },
+        },
+        respond: vi.fn(async () => {}),
+      },
+    };
+    const sibling = { ...target, key: "sibling", title: "Choose another boundary", openedAtMs: 1 };
+    waiting.rows = [target, sibling];
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    function FromAnySurface() {
+      const [home, setHome] = React.useState(false);
+      const open = useOpenWaitingAgentRequest();
+      const requests = useWaitingAgentRequests();
+      mockTo.mockImplementation(() => setHome(true));
+      return <>
+        <WaitingAgentToast requests={requests} onOpenRequest={open} />
+        {home && <Surface
+          contract={{
+            active: true, params: {},
+            actions: { updateParams: mockUpdateParams },
+            capabilities: { layout: { available: true }, project: { available: false }, session: { available: false } },
+          }}
+          extension={{ id: "lens.projects" }}
+          pane={{ id: "home", params: {} }}
+          updateParams={mockUpdateParams}
+        />}
+      </>;
+    }
+    try {
+      render(<FromAnySurface />);
+      expect(screen.queryByRole("heading", { name: "Projects Center" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+      expect(mockTo).toHaveBeenCalledExactlyOnceWith({
+        kind: "extension-surface", extensionId: "lens.projects", extensionSurfaceId: "projects-dashboard", params: {},
+      });
+      const group = within(await screen.findByRole("region", { name: "Agents waiting" }));
+      const selected = group.getByRole("button", { name: /Choose the boundary/ });
+      expect(selected.getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(selected);
+      expect(group.getByRole("button", { name: /Choose another boundary/ }).getAttribute("aria-expanded")).toBe("false");
+      expect(group.getByRole("textbox", { name: /Scope/ })).toBeTruthy();
+      fireEvent.click(selected);
+      fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+      expect(selected.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      waiting.rows = [];
+    }
   });
 
   it("reads aggregate actions only through the official Action Board integration", async () => {

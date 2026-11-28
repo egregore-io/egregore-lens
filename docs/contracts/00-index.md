@@ -199,6 +199,13 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-28 — T-480 connects [C32 workbench attention](./nexus-python-client-boundary.md#workbench-attention-t-480),
+  [C35 Agents waiting](./project-runtime-link-port.md#agents-waiting-t-480),
+  the [L6 Projects spine and agent rows](./rail-composition.md#projects-center),
+  and the [L7 toast host](./overlay-host.md#waiting-agent-requests-t-480).
+  Pending exact-lane offers surface outside chat with a switchable toast,
+  project and global queues, a combined Projects badge, and agent marks.
+
 - 2026-11-28 — T-522: C33 defines the non-model option door beside the model list (reasoning levels, then other selects such as an ACP mode). Option writability is separate from model writability (including under the Gateway's model-only `native_model_configuration_unverified` gate), a pick carries its rendered offer identity with a never-repeating load number and is refused after a runtime, revision or source change, including a same-Gateway operator switch before any re-read, and Claude's global-default risk is shown as text in the open menu. The "/" command list is drawn on the document, inside the window, flipped below the input when the space above is short, and follows the input while open.
 - 2026-11-28 — T-517/C29: a clean current Files Read tab follows external changes via a metadata check and an exact-path reread; active edits, saves, historical previews and reviews keep their own baseline.
 - 2026-11-28 — T-517/C42: Cmd/Ctrl+B inside a focused editor no longer changes the left rail, even when the current keymap does not consume it.

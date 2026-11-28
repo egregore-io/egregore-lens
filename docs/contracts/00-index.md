@@ -192,6 +192,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-28 — T-517/C42: Cmd/Ctrl+B inside a focused editor no longer changes the left rail, even when the current keymap does not consume it.
 - 2026-11-28 — T-502: C32 adds `agent:launch` to the Lens local operator control credential. Gateway checks it at admin tier for `POST /api/v1/agents`. Mint and refresh retain launch authority in the existing control family, with `agent:lifecycle` separate and `admin:*` excluded.
 - 2026-11-28 — T-478: C32 local-operator control credential requests `agent:lifecycle` in addition to the previous seven scopes, so the agent menu's kill, evict and delete (`DELETE /api/v1/agents/:id`) pass the Gateway, which gates that route on `agent:lifecycle` at admin tier instead of `admin:*`. `admin:*` stays absent; against an older Gateway the mint succeeds and delete still returns 403.
 - 2026-11-28 — No-timer fix (Lens half) and T-479: C32 hook-request rows may be untimed. They carry `deadlineMs` and `deadlineAtMs` together or not at all, and a one-sided pair is refused by both readers. Untimed rows show no countdown, and automatic approval-rule use gets a bounded `createdAtMs + 10 min` window (rule answers only, never manual ones). Question write-ins (`question_<n>_other`) start empty, read "Type your own answer...", and post only typed text.

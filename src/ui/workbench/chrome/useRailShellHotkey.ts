@@ -17,9 +17,9 @@ export function useRailShellHotkey() {
       if (!(event.metaKey || event.ctrlKey)) return;
       if (event.altKey || event.shiftKey) return;
       if (event.key.toLowerCase() !== "b") return;
-      // A key a Lens editor with the preview on already used (macOS
-      // CodeMirror's Ctrl-B cursor-left) is not also a rail step (§6c R4).
-      if (event.defaultPrevented && editorScopeOf(event.target)) return;
+      // The editor owns this chord even if its current keymap leaves it
+      // unhandled. Do not turn that into a global rail action.
+      if (editorScopeOf(event.target)) return;
       event.preventDefault();
       if (layout.state.regions.left.mode !== "open") {
         setRailShellMode("expanded");

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import type { ChatComposerCommand } from "@/ui/workbench/contracts";
@@ -14,6 +14,7 @@ vi.mock("@/stores/ai/providers", () => ({
 const compact: ChatComposerCommand = {
   name: "compact",
   icon: "compact",
+  acceptsAttachments: false,
   description: "Swap the conversation so far for a summary",
   argument: "[what to keep]",
   inputHint: "what to keep (optional)",
@@ -72,6 +73,47 @@ describe("ComposerInput slash command picker", () => {
     expect(composer.textbox).toHaveProperty("value", "/model ");
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(composer.submit).not.toHaveBeenCalled();
+  });
+
+  it.each(["/compact", "/compact   ", "/compact keep x"])(
+    "sends %j once on Enter",
+    async (draft) => {
+      const composer = renderComposer();
+      composer.type(draft);
+      await act(async () => composer.key("Enter"));
+      expect(composer.submit).toHaveBeenCalledExactlyOnceWith({ text: draft });
+      expect(composer.textbox).toHaveProperty("value", "");
+      expect(screen.queryByRole("listbox")).toBeNull();
+    },
+  );
+
+  it("fills a partial command on Enter and sends it on the next Enter", async () => {
+    const composer = renderComposer();
+    composer.type("/comp");
+    composer.key("Enter");
+    expect(composer.textbox).toHaveProperty("value", "/compact ");
+    expect(composer.submit).not.toHaveBeenCalled();
+
+    await act(async () => composer.key("Enter"));
+    expect(composer.submit).toHaveBeenCalledExactlyOnceWith({ text: "/compact " });
+    expect(composer.textbox).toHaveProperty("value", "");
+  });
+
+  it("still fills an exact command on Tab", () => {
+    const composer = renderComposer();
+    composer.type("/compact");
+    composer.key("Tab");
+    expect(composer.textbox).toHaveProperty("value", "/compact ");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(composer.submit).not.toHaveBeenCalled();
+  });
+
+  it("sends an exact non-compact catalog command through the lane submit on Enter", async () => {
+    const composer = renderComposer();
+    composer.type("/clear");
+    await act(async () => composer.key("Enter"));
+    expect(composer.submit).toHaveBeenCalledExactlyOnceWith({ text: "/clear" });
+    expect(composer.textbox).toHaveProperty("value", "");
   });
 
   it("closes on Escape without changing the draft", () => {

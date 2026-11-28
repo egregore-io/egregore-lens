@@ -227,11 +227,15 @@ A plugin conversation can supply `addOns.controlRequests.requests` and an option
 
 A plugin conversation can supply `addOns.commands` with a lane-specific
 command catalog. The shared composer opens it for a leading slash or through
-the add menu. Enabled entries insert command text and can provide a draft
-hint. Disabled entries expose their reason. An entry with
-`acceptsAttachments: false` sends the full draft to the owning conversation's
-submit or steer handler, including selected attachments, so the handler can
-refuse the command and preserve the draft even after image capability changes.
+the add menu. Enter submits an exact catalog name with optional trailing
+spaces through the normal composer submission path. While browsing or
+completing a partial name, Enter inserts the highlighted enabled command
+followed by a space. Tab continues to insert the highlighted enabled command.
+Enabled entries can provide a draft hint. Disabled entries expose their reason.
+An entry with `acceptsAttachments: false` sends the full draft to the owning
+conversation's submit or steer handler, including selected attachments, so the
+handler can refuse the command and preserve the draft even after image
+capability changes.
 The owning conversation retains its lane's execution authority.
 
 Nexus `/compact` refuses drafts with attachments and preserves their text and

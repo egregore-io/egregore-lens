@@ -2369,3 +2369,7 @@ record-free transcript policy.
   episode's keyed terminal can settle its request as the first event after
   observer recovery. Dedicated inline and expanded Gateway compaction records
   require the native `operationId` and `phase`.
+
+- 2026-11-28 — T-395/C13: Enter submits an exact composer command name with
+  optional trailing spaces. Enter still completes partial names in the picker,
+  and Tab still inserts the highlighted enabled command.

@@ -438,14 +438,15 @@ export function ComposerInput({
         return;
       }
       if (!e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
-        if (activeCommand && (e.key === "Enter" || e.key === "Tab")) {
+        const hasExactCommand = matchingCommands.some((command) => command.name === draftCommandName);
+        if (activeCommand && (e.key === "Tab" || (e.key === "Enter" && !hasExactCommand))) {
           e.preventDefault();
           pickCommand(activeCommand);
           return;
         }
         // A fully typed command still follows the lane's submission path,
         // which can explain why it is unsupported.
-        if (e.key === "Enter" && !matchingCommands.some((command) => command.name === query)) {
+        if (e.key === "Enter" && !hasExactCommand) {
           e.preventDefault();
           return;
         }

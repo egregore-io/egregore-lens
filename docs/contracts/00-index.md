@@ -192,6 +192,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-28 — T-517/C29: a clean current Files Read tab follows external changes via a metadata check and an exact-path reread; active edits, saves, historical previews and reviews keep their own baseline.
 - 2026-11-28 — T-517/C42: Cmd/Ctrl+B inside a focused editor no longer changes the left rail, even when the current keymap does not consume it.
 - 2026-11-28 — T-502: C32 adds `agent:launch` to the Lens local operator control credential. Gateway checks it at admin tier for `POST /api/v1/agents`. Mint and refresh retain launch authority in the existing control family, with `agent:lifecycle` separate and `admin:*` excluded.
 - 2026-11-28 — T-478: C32 local-operator control credential requests `agent:lifecycle` in addition to the previous seven scopes, so the agent menu's kill, evict and delete (`DELETE /api/v1/agents/:id`) pass the Gateway, which gates that route on `agent:lifecycle` at admin tier instead of `admin:*`. `admin:*` stays absent; against an older Gateway the mint succeeds and delete still returns 403.

@@ -39,6 +39,13 @@ checkpoint record id.
 ## Interaction
 
 1. The default file tab renders only the current workspace bytes.
+   While a current text tab is displayed in Read, Files checks the selected
+   path's disk metadata and refreshes the preview when its stamp changes,
+   without reopening the tab. The reread must reach the same canonical file
+   and the same pane/session/file visit. A missing or retargeted path does not
+   replace the last good preview; refresh resumes on a valid result. Checks
+   pause during Edit (even before typing), save, historical preview, and
+   file review; they never rebase a draft or grant a write.
 2. `File versions…` is the last file context-menu item and appears only when
    at least one earlier version exists for the active agent/file scope.
 3. Selecting a version previews it in the same tab without touching disk.
@@ -109,7 +116,10 @@ carry `session_id`. Raw `workspace.read_workspace_file` remains a current-file
 presentation door, not a temporal authority, not an edit baseline and not a
 write grant; its optional `visit_id` only records, for the host's edit
 admission, that the Files pane read that selected path in this visit. A
-metadata-only read (`max_bytes=0`) records no visit. The
+  metadata-only read (`max_bytes=0`) records no visit. Its optional opaque
+  `file_stamp` is for noticing external changes, not an edit grant,
+  content hash, or version id. Background preview reads are pinned to the
+  expected canonical path and carry no visit id. The
 workspace edit pair `workspace.begin_file_edit` / `workspace.save_file_edit`
 is outside this contract's version authority: it never reads or writes
 checkpoints, candidates or history, and never carries `session_id`.

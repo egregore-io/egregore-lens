@@ -312,6 +312,57 @@ describe("useExplorerSurfaceState", () => {
     });
   });
 
+  it("refreshes the exact disk preview only after its metadata revision changes", async () => {
+    const path = "/repo/current.txt";
+    const file = { ...fileResult(path), contents: "old", file_stamp: "one" };
+    const view = renderExplorerHook();
+    mockReadFile.mockResolvedValueOnce(file);
+    await act(async () => { await view.result.current.selectOpenFile(path); });
+    const visit = view.result.current.fileVisit;
+    mockReadFile.mockResolvedValueOnce({ ...file, contents: "" });
+    await act(async () => { await view.result.current.refreshCleanPreview(file, () => true); });
+    expect(mockReadFile).toHaveBeenCalledTimes(2);
+    expect(mockReadFile.mock.lastCall).toEqual([path, { cwd: "/repo", expectedPath: path, maxBytes: 0 }]);
+    expect(view.result.current.activeFile).toBe(file);
+
+    const changed = { ...file, contents: "new", file_stamp: "two" };
+    mockReadFile.mockResolvedValueOnce({ ...changed, contents: "" }).mockResolvedValueOnce(changed);
+    await act(async () => { await view.result.current.refreshCleanPreview(file, () => true); });
+    expect(mockReadFile.mock.lastCall).toEqual([path, { cwd: "/repo", expectedPath: path }]);
+    expect(view.result.current.activeFile).toBe(changed);
+    expect(view.result.current.fileVisit).toBe(visit);
+  });
+
+  it("drops a late preview when a new tab owns the pane or the reader suspends", async () => {
+    const path = "/repo/current.txt";
+    const file = { ...fileResult(path), contents: "old", file_stamp: "one" };
+    const changed = { ...file, contents: "new", file_stamp: "two" };
+    const view = renderExplorerHook();
+    mockReadFile.mockResolvedValueOnce(file);
+    await act(async () => { await view.result.current.selectOpenFile(path); });
+
+    let stillReading = true;
+    let pending!: Promise<void>;
+    let complete!: (file: WorkspaceFileReadResult) => void;
+    mockReadFile.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    act(() => { pending = view.result.current.refreshCleanPreview(file, () => stillReading); });
+    stillReading = false;
+    await act(async () => { complete({ ...changed, contents: "" }); await pending; });
+    expect(mockReadFile).toHaveBeenCalledTimes(2);
+    expect(view.result.current.activeFile).toBe(file);
+
+    mockReadFile.mockResolvedValueOnce({ ...changed, contents: "" });
+    mockReadFile.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    await act(async () => { pending = view.result.current.refreshCleanPreview(file, () => true); });
+    const other = fileResult("/repo/other.txt");
+    mockReadFile.mockResolvedValueOnce(other);
+    await act(async () => { await view.result.current.selectOpenFile(other.path); });
+    await act(async () => { complete(changed); await pending; });
+    expect(view.result.current.activeFile).toBe(other);
+    await act(async () => { await view.result.current.selectOpenFile(path); });
+    expect(view.result.current.activeFile).toBe(file);
+  });
+
   // Bob's sequence, verbatim; the assertion marked INVERTED replaces his broken-outcome one.
   // Bob's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
   it("S1's pending close leaves S2's independently opened tab at the same path alone",async()=>{

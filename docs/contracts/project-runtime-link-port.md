@@ -934,7 +934,10 @@ listens to the change event itself.
   Metrics | Decisions` (`projectDashboardTabs.ts`; same roles, roving
   tabindex, arrow, Home and End keys; selection is view state, not
   persisted or restored, so a project switch or remount starts at
-  Overview). Projects Center has no tab strip. Its queue and project cards share a
+  Overview). Projects Center has no tab strip. Its local page header shows the
+  title and active-project count only (T-501); working status, the duplicate Needs
+  you count and the local side-panel toggle are omitted. Shared H0/T-308 header
+  controls and agent/chat surfaces keep their existing controls. Its queue and project cards share a
   project-scoped reader for each active project. `useProjectOpenDecisions` runs once per project
   visit at the surface, so the tab's count chip is read while the tab is
   not selected through the SAME owner the panel uses, which also feeds the

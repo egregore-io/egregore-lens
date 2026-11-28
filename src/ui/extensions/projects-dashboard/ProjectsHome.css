@@ -11,9 +11,6 @@
   .ph-header h1 { font-size: var(--lens-text-xl); font-weight: 630; letter-spacing: -.04em; line-height: 1.1; margin: 0; }
   .ph-chips { gap: var(--lens-space-1); }
   .ph-chips svg { width: 1em; height: 1em; }
-  .ph-chips i { border-radius: var(--lens-radius-full); width: .6em; height: .6em; background: var(--lens-text-faint); }
-  .ph-chips i[data-working="true"] { background: var(--lens-good); }
-  .ph-chips [data-needs="true"] { color: var(--lens-warning); }
   .lens-projects-home > .ph-usage {
     display: flex; align-items: baseline; gap: var(--lens-space-3); border-top: 1px solid var(--lens-border-strong);
     padding-top: var(--lens-space-3); margin-top: var(--lens-space-8); color: var(--lens-text-muted);

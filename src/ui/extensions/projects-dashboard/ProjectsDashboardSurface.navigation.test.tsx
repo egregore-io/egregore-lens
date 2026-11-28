@@ -2142,7 +2142,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     });
   });
 
-  it("renders the approved home and the live usage strip", async () => {
+  it("keeps Projects Center header free of redundant controls while preserving its queue and usage", async () => {
     const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
     render(
       <Surface
@@ -2169,8 +2169,12 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.getByRole("heading", { name: "Projects" })).toBeTruthy();
     expect(mockUpdateParams).toHaveBeenCalledWith({}, { title: "Projects Center" });
     expect(screen.getByRole("region", { name: "Usage" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Side panel" }));
-    expect(mockToggleSide).toHaveBeenCalledOnce();
+    const header = screen.getByRole("heading", { name: "Projects Center" }).closest("header")!;
+    expect(within(header).getByTitle("Active projects")).toBeTruthy();
+    expect(within(header).queryByTitle("Projects with agents working")).toBeNull();
+    expect(within(header).queryByTitle("Needs you")).toBeNull();
+    expect(within(header).queryByRole("button", { name: "Side panel" })).toBeNull();
+    expect(mockToggleSide).not.toHaveBeenCalled();
     expect(screen.queryByText("scope: all projects")).toBeNull();
     expect(screen.queryByText("Not reported")).toBeNull();
     expect(screen.queryByRole("tab")).toBeNull();

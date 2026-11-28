@@ -229,12 +229,20 @@ def test_session_binding_is_exact_and_never_name_only() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action,success", [("kill", "removed"), ("evict", "evicted"), ("delete", "deleted")])
 async def test_agent_lifecycle_requires_an_action_specific_success(action, success):
-    payloads = [{"name": "Bob", "status": success}, {"status": "not_found"}, {"status": False}]
+    results = [
+        (200, {"name": "Bob", "status": success}),
+        (200, {"status": "not_found"}),
+        (404, {"error": "agent absent"}),
+        (403, {"error": "scope required"}),
+        (503, {"error": "daemon unavailable"}),
+        (200, {"status": False}),
+    ]
     requests = []
 
     def handler(request):
         requests.append(request)
-        return httpx.Response(200, json=payloads.pop(0))
+        status, payload = results.pop(0)
+        return httpx.Response(status, json=payload)
 
     nexus = Nexus(
         gateway="http://127.0.0.1:4551",
@@ -243,12 +251,16 @@ async def test_agent_lifecycle_requires_an_action_specific_success(action, succe
     )
     lifecycle = getattr(nexus.agents, action)
     assert (await lifecycle("a_bob")).ok
-    with pytest.raises(NexusError, match="Agent not found") as missing:
-        await lifecycle("a_bob")
-    assert missing.value.kind == "user"
-    with pytest.raises(NexusError, match="invalid agent lifecycle result") as malformed:
-        await lifecycle("a_bob")
-    assert malformed.value.kind == "upstream"
+    for kind, message in (
+        ("user", "That agent no longer exists"),
+        ("user", "That agent no longer exists"),
+        ("upstream", "scope required"),
+        ("upstream", "daemon unavailable"),
+        ("upstream", "invalid agent lifecycle result"),
+    ):
+        with pytest.raises(NexusError, match=message) as failure:
+            await lifecycle("a_bob")
+        assert failure.value.kind == kind
     assert [(r.method, r.url.path, dict(r.url.params)) for r in requests] == [
         ("DELETE", "/api/v1/agents/a_bob", {action: "1"})
-    ] * 3
+    ] * 6

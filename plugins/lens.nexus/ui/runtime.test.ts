@@ -2262,6 +2262,36 @@ describe("NexusUi session runtime contract", () => {
     expect(ctx.nav.openSurface).not.toHaveBeenCalled();
   });
 
+  it("reports a delete of a vanished agent as a failure and keeps its lane", async () => {
+    const gone = new Error("That agent no longer exists");
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      delete_agent: gone,
+      observe_stop: { ok: true },
+      members: { members: [] },
+    });
+    const ui = new NexusUi(ctx);
+    ui.openConversation("session", "hugo");
+    vi.mocked(ctx.nav.openSurface).mockClear();
+
+    await expect(ui.deleteAgent("a_gone", "hugo")).rejects.toBe(gone);
+
+    expect(ctx.fail).toHaveBeenCalledWith("nexus.delete_agent(a_gone)", gone);
+    expect(invoke).not.toHaveBeenCalledWith("observe_stop", { name: "hugo" });
+    expect(ui.activeLane()).toEqual({ mode: "session", target: "hugo" });
+    expect(ctx.nav.openSurface).not.toHaveBeenCalled();
+  });
+
+  it("reports a kill of a vanished agent as a failure", async () => {
+    const gone = new Error("That agent no longer exists");
+    const { ctx } = fakeCtx({ ...CONNECTED, kill_agent: gone });
+    const ui = new NexusUi(ctx);
+
+    await expect(ui.killAgent("a_gone")).rejects.toBe(gone);
+
+    expect(ctx.fail).toHaveBeenCalledWith("nexus.kill_agent(a_gone)", gone);
+  });
+
   it("discards a deleted identity's live transcript and queue projection", async () => {
     const { ctx } = fakeCtx({
       ...CONNECTED,

@@ -2046,27 +2046,29 @@ def test_agent_lifecycle_uses_delete_agent_route(monkeypatch):
     ]
 
 @pytest.mark.parametrize("action", ["kill_agent", "evict_agent", "delete_agent"])
-@pytest.mark.parametrize("payload,kind", [
-    ({"status": "not_found"}, "user"),
-    ({"status": "unknown"}, "upstream"),
-    ({"status": []}, "upstream"),
-    ({"ok": True}, "upstream"),
-    (None, "upstream"),
+@pytest.mark.parametrize("http_status,payload,kind,message", [
+    (200, {"status": "not_found"}, "user", "That agent no longer exists"),
+    (404, {"error": "agent absent"}, "user", "That agent no longer exists"),
+    (403, {"error": "scope required"}, "upstream", "scope required"),
+    (503, {"error": "daemon unavailable"}, "upstream", "daemon unavailable"),
+    (200, {"status": "unknown"}, "upstream", "invalid agent lifecycle result"),
+    (200, {"status": []}, "upstream", "invalid agent lifecycle result"),
+    (200, {"ok": True}, "upstream", "invalid agent lifecycle result"),
+    (200, None, "upstream", "invalid agent lifecycle result"),
 ])
-def test_agent_lifecycle_refuses_unsuccessful_result_once(monkeypatch, action, payload, kind):
+def test_agent_lifecycle_refuses_unsuccessful_result_once(monkeypatch, action, http_status, payload, kind, message):
     backend = _backend(monkeypatch)
     requests = []
 
     def handler(request):
         requests.append(request)
-        return httpx.Response(200, json=payload)
+        return httpx.Response(http_status, json=payload)
 
     _mock_async_client(monkeypatch, handler)
-    with pytest.raises(backend_module.PluginCommandError) as excinfo:
+    with pytest.raises(backend_module.PluginCommandError, match=message) as excinfo:
         _run(getattr(backend, action)(NexusAgentLifecycleArgs(name="a_missing"), object()))
     assert excinfo.value.kind == kind
     assert len(requests) == 1
-
 
 
 def test_observe_reader_keeps_message_content_when_lifecycle_events_share_stream_id():

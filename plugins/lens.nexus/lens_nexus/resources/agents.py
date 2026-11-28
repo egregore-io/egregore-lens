@@ -3,18 +3,19 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import quote
 
-from ..errors import NexusError, NexusProtocolError
+from ..errors import NexusError, NexusProtocolError, NexusUpstreamError
 from ..models import Agent, AgentEnvelope, Ok, Runtime, RuntimesPage
 from .base import Resource
 
 
+AGENT_NOT_FOUND_MESSAGE = "That agent no longer exists"
 _LIFECYCLE_SUCCESS = {"kill": "removed", "evict": "evicted", "delete": "deleted"}
 
 
 def require_lifecycle_result(payload: object, action: str) -> None:
     status = payload.get("status") if isinstance(payload, dict) else None
     if status == "not_found":
-        raise NexusError("Agent not found", kind="user")
+        raise NexusError(AGENT_NOT_FOUND_MESSAGE, kind="user")
     if status != _LIFECYCLE_SUCCESS[action]:
         raise NexusProtocolError("Nexus Gateway returned an invalid agent lifecycle result")
 
@@ -83,8 +84,13 @@ class AgentsResource(Resource):
 
     async def _lifecycle(self, agent: str, action: str) -> Ok:
         transport = await self._transport()
-        payload = await transport.delete(
-            f"/api/v1/agents/{quote(agent, safe='')}", params={action: "1"}
-        )
+        try:
+            payload = await transport.delete(
+                f"/api/v1/agents/{quote(agent, safe='')}", params={action: "1"}
+            )
+        except NexusUpstreamError as error:
+            if error.status_code == 404:
+                raise NexusError(AGENT_NOT_FOUND_MESSAGE, kind="user") from None
+            raise
         require_lifecycle_result(payload, action)
         return Ok()

@@ -37,7 +37,7 @@ from lens_nexus.transport.hook_requests import read_hook_response
 from lens_nexus_plugin.hook_rule_commands import RuleGateway, RuleId, RuleList, RuleResult, RuleToggle, apply_offer, management_scope
 from lens_nexus_plugin.hook_watches import HookWatchRegistry
 from lens_nexus.errors import NexusAuthError, NexusError, NexusProtocolError
-from lens_nexus.resources.agents import require_lifecycle_result
+from lens_nexus.resources.agents import AGENT_NOT_FOUND_MESSAGE, require_lifecycle_result
 from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, dismissal_viewer, submission_scope
 from lens_nexus_plugin.channel_history import (
     CHANNEL_HISTORY_LIMIT, ChannelHistoryStore, channel_viewer, encode_cursor, is_after,
@@ -2331,7 +2331,12 @@ class NexusBackend:
         return response.json() if response.content else {}
 
     async def _delete_json(
-        self, path: str, params: dict[str, Any] | None = None, *, captured_scope=None
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+        *,
+        captured_scope=None,
+        not_found_message: str | None = None,
     ) -> Any:
         client, url = await self._client()
         # A captured scope is checked first: a request that resolved to another
@@ -2347,6 +2352,8 @@ class NexusBackend:
             raise PluginCommandError(
                 f"nexus gateway unreachable at {url}: {err}", kind="upstream"
             ) from err
+        if response.status_code == 404 and not_found_message is not None:
+            raise PluginCommandError(not_found_message, kind="user")
         if response.status_code >= 400:
             raise PluginCommandError(
                 f"nexus gateway {response.status_code} on {path}:"
@@ -3745,7 +3752,9 @@ class NexusBackend:
     async def _agent_lifecycle(self, name: str, action: str) -> NexusOkResult:
         try:
             payload = await self._delete_json(
-                f"/api/v1/agents/{quote(name, safe='')}", {action: "1"}
+                f"/api/v1/agents/{quote(name, safe='')}",
+                {action: "1"},
+                not_found_message=AGENT_NOT_FOUND_MESSAGE,
             )
             require_lifecycle_result(payload, action)
         except NexusError as error:

@@ -205,6 +205,8 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   and the [L7 toast host](./overlay-host.md#waiting-agent-requests-t-480).
   Pending exact-lane offers surface outside chat with a switchable toast,
   project and global queues, a combined Projects badge, and agent marks.
+  C35 scopes unattributed offers, their project counts and marks, and their
+  lane-open project provenance through exact runtime links.
 
 - 2026-11-28 — T-522: C33 defines the non-model option door beside the model list (reasoning levels, then other selects such as an ACP mode). Option writability is separate from model writability (including under the Gateway's model-only `native_model_configuration_unverified` gate), a pick carries its rendered offer identity with a never-repeating load number and is refused after a runtime, revision or source change, including a same-Gateway operator switch before any re-read, and Claude's global-default risk is shown as text in the open menu. The "/" command list is drawn on the document, inside the window, flipped below the input when the space above is short, and follows the input while open.
 - 2026-11-28 — T-517/C29: a clean current Files Read tab follows external changes via a metadata check and an exact-path reread; active edits, saves, historical previews and reviews keep their own baseline.

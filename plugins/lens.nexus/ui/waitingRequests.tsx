@@ -104,8 +104,7 @@ export function createWaitingRequestSource(ui: NexusUi) {
             );
           }
           const ruleOffer = permissionRuleConfirmation(request, canAnswer, alwaysAllow);
-          const projectId = (request.method === "session/request_permission" ? request.ruleOffer?.projectId : undefined)
-            ?? (typeof member?.project === "string" && member.project.trim() ? member.project : null);
+          const ruleProjectId = request.method === "session/request_permission" ? request.ruleOffer?.projectId ?? null : null;
           const kind = waitingKind(request, control);
           const input = request.method === "session/request_permission" ? request.toolCall.rawInput : undefined;
           const workingDirectory = kind === "command" && object(input) && typeof input.cwd === "string"
@@ -124,7 +123,7 @@ export function createWaitingRequestSource(ui: NexusUi) {
               harnessLabel: harnessLabel(request.harness),
               ...(request.harness === "agy" ? {} : { harnessMark: <HarnessMark kind={request.harness} /> }),
             },
-            projectId,
+            projectId: ruleProjectId,
             runtimeLink: { kind: NEXUS_AGENT_LINK_KIND, source: request.gatewayUrl, targetId: request.agentId },
             openedAtMs: request.createdAtMs,
             workingDirectory,
@@ -133,11 +132,11 @@ export function createWaitingRequestSource(ui: NexusUi) {
             quickActions: quickPermissionActions(request, kind),
             ruleOffer,
             ...(member ? {
-              openLane: () => {
+              openLane: (linkedProjectId) => {
                 if (!active || store.replacingPublishedAuthority || !hookRequests.getPendingSnapshot().includes(request)) return;
                 const currentMember = ui.memberForAgent(name, request);
                 if (!currentMember) return;
-                const target = exactAgentSideChatTarget(request, currentMember.name, projectId ?? undefined);
+                const target = exactAgentSideChatTarget(request, currentMember.name, ruleProjectId ?? linkedProjectId);
                 ui.ctx.nav.openSurface(target.surfaceId, target.params, { title: target.title, chatBinding: target.chatBinding });
               },
             } : {}),

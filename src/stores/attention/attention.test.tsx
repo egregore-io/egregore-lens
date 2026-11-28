@@ -80,17 +80,21 @@ it("shares deduplicated, oldest-first pending offers without any lane mounted", 
 });
 
 it("retires an unregistered source and ignores retained answers and late notifications", async () => {
-  const open = request("open", 1);
+  const open = { ...request("open", 1), openLane: vi.fn() };
   const source = provider([open]);
   const consumer = renderHook(useWaitingAgentRequests);
   const [retained] = consumer.result.current;
   expect(retained.key).toBe(open.key);
+  retained.openLane?.("linked-project");
+  expect(open.openLane).toHaveBeenCalledExactlyOnceWith("linked-project");
 
   act(() => source.unregister());
   expect(source.unsubscribe).toHaveBeenCalledTimes(1);
   expect(consumer.result.current).toEqual([]);
   await expect(retained.control.respond("once")).rejects.toThrow("no longer answerable");
   expect(open.control.respond).not.toHaveBeenCalled();
+  retained.openLane?.("linked-project");
+  expect(open.openLane).toHaveBeenCalledTimes(1);
 
   act(() => source.publish([request("late", 2)]));
   expect(consumer.result.current).toEqual([]);

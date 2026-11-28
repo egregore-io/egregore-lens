@@ -465,6 +465,11 @@ waiting indicators as soon as the watch applies it. Reconnect rebuilds from
 an authoritative snapshot and keeps at most one display entry per live offer.
 The attention surfaces show elapsed wait. The Gateway owns any deadline.
 
+Nexus supplies Lens project attribution from the approval-rule offer when
+present. Other offers carry the request's exact Gateway and agent ID for the
+host's runtime-link lookup. The roster project is a Nexus namespace. Lane
+opening uses the approval-rule project or the Lens project matched by the host.
+
 Context previews use bounded, exact-lane history where it is available to
 the current viewer. Untimestamped saved records are labeled as recent context.
 Missing steps or messages are omitted. A context preview

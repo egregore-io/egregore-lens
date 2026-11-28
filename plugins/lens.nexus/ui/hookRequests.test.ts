@@ -8,10 +8,25 @@ import { agentTerminalEndpoint } from "./terminalEndpoint";
 import type { NexusSnapshot } from "./store";
 import type { NexusUi } from "./runtime";
 import { createWaitingRequestSource } from "./waitingRequests";
+import type { ProjectRuntimeLink } from "@/runtime/types/projects";
+import { presentWaitingRequests, requestWaitsInProject } from "@/ui/extensions/projects-dashboard/projectWaitingRequests";
 
 const lane = { gatewayUrl: "http://test", agentId: "a_one", sessionId: "s_one" };
 const other = { ...lane, agentId: "a_two", sessionId: "s_two" };
 const binding = { agentId: lane.agentId, sessionId: lane.sessionId, runtimeId: "rt_one" };
+const projectLink: ProjectRuntimeLink = {
+  id: "rt_linked",
+  project_id: "pj_linked",
+  kind: "nexus-agent",
+  source: lane.gatewayUrl,
+  target_id: lane.agentId,
+  role: "member",
+  created_at: 1,
+  updated_at: 1,
+  metadata: {},
+  provider_id: "lens.nexus",
+  integration_id: "nexus",
+};
 const option = { optionId: "once", name: "Allow once", kind: "allow_once" };
 const item = (requestId: string) => ({
   ...binding,
@@ -77,6 +92,7 @@ function source(epoch = 1, gatewayUrl = lane.gatewayUrl): NexusSnapshot {
 }
 function fixture() {
   const invoke = vi.fn().mockResolvedValue({ ok: true });
+  const openSurface = vi.fn();
   let event: (e: unknown) => void = () => {
     throw Error("listener missing");
   };
@@ -94,6 +110,7 @@ function fixture() {
       }),
     },
     backend: { invoke },
+    nav: { openSurface },
     fail: vi.fn(),
   } as unknown as PluginContext;
   const store = new HookRequestStore(ctx);
@@ -103,6 +120,7 @@ function fixture() {
     store,
     invoke,
     ctx,
+    openSurface,
     off,
     watches,
     async start() {
@@ -197,6 +215,70 @@ it.each([
 });
 
 describe("hook request ownership", () => {
+  it("projects a background Claude question into the exact linked Lens project, not a same-named Nexus namespace", async () => {
+    const f = fixture();
+    const base = source();
+    const member = { ...base.members[0], project: "default" };
+    const roster = { ...base, members: [member] };
+    const waiting = createWaitingRequestSource({
+      ctx: f.ctx,
+      store: { getSnapshot: () => roster, subscribe: () => () => {} },
+      hookRequests: f.store,
+      memberForAgent: () => member,
+      waitingRequestContext: async () => ({}),
+    } as unknown as NexusUi);
+    try {
+      await f.start();
+      const [watch] = f.watches();
+      f.emit(watch, snap([{
+        ...item("background-question"), harness: "claude", method: "elicitation/create",
+        params: { mode: "form", message: "Which approach?", requestedSchema: { properties: {
+          question_0: { type: "string" },
+        } } },
+      }]));
+      const [request] = waiting.getSnapshot();
+      expect(request.kind).toBe("question");
+      const projectMeta = { created_at: 1, updated_at: 1, session_count: 0 };
+      const linked = {
+        ...projectMeta, id: projectLink.project_id, name: "Linked", icon: "folder", color: "#338855",
+      };
+      const namespace = { ...projectMeta, id: "default", name: "Unlinked" };
+      const otherGateway = { ...projectMeta, id: "pj_other", name: "Other Gateway" };
+      const wrongGatewayLink = {
+        ...projectLink, id: "rt_other", project_id: otherGateway.id, source: "http://other",
+      };
+      expect([
+        requestWaitsInProject(request, { project: linked, links: [projectLink] }),
+        requestWaitsInProject(request, { project: namespace, links: [] }),
+      ]).toEqual([true, false]);
+      expect(request.projectId).toBeNull();
+      expect(requestWaitsInProject(request, { project: otherGateway, links: [wrongGatewayLink] })).toBe(false);
+
+      const projects = [linked, namespace, otherGateway];
+      const fleets = new Map([[linked.id, { links: [projectLink] }], [otherGateway.id, { links: [wrongGatewayLink] }]]);
+      const { requests, byProject } = presentWaitingRequests([request], projects, fleets);
+      expect(projects.map(({ id }) => byProject.get(id)?.length ?? 0)).toEqual([1, 0, 0]);
+      expect(requests[0].project).toMatchObject({
+        name: linked.name, color: linked.color, glyph: expect.anything(),
+      });
+      expect(byProject.get(linked.id)?.[0].project).toEqual(requests[0].project);
+      requests[0].openLane!();
+      expect(f.openSurface.mock.lastCall?.[1]).toMatchObject({ ...lane, projectId: linked.id });
+
+      fleets.delete(linked.id);
+      const unlinked = presentWaitingRequests([request], projects, fleets);
+      expect(unlinked.byProject.size).toBe(0);
+      expect(unlinked.requests).toEqual([request]);
+      expect(unlinked.requests[0].project).toBeUndefined();
+      unlinked.requests[0].openLane!();
+      expect(f.openSurface.mock.lastCall?.[1]).toMatchObject(lane);
+      expect(f.openSurface.mock.lastCall?.[1]).not.toHaveProperty("projectId");
+    } finally {
+      waiting.dispose();
+      f.store.dispose();
+    }
+  });
+
   it("projects each open request kind before a lane mounts and retires settled and replaced responders", async () => {
     const f = fixture();
     const roster = source();
@@ -1059,6 +1141,39 @@ const receipt = (id: string, winner = "lens") => ({
 });
 
 describe("Lens approval rules", () => {
+  it("projects the approval-rule project independently of runtime links and roster namespace", async () => {
+    const f = fixture();
+    const base = source();
+    const member = { ...base.members[0], project: "default" };
+    const roster = { ...base, members: [member] };
+    const waiting = createWaitingRequestSource({
+      ctx: f.ctx,
+      store: { getSnapshot: () => roster, subscribe: () => () => {} },
+      hookRequests: f.store,
+      memberForAgent: () => member,
+      waitingRequestContext: async () => ({}),
+    } as unknown as NexusUi);
+    try {
+      await f.start();
+      const [watch] = f.watches();
+      f.invoke.mockResolvedValue({ status: "no_match" });
+      f.emit(watch, snap([eligible("scoped-approval")]));
+      const [request] = waiting.getSnapshot();
+      expect(request.projectId).toBe(policy.projectId);
+      expect(requestWaitsInProject(request, {
+        project: { id: policy.projectId, name: "Approvals" }, links: [],
+      })).toBe(true);
+      expect(requestWaitsInProject(request, {
+        project: { id: projectLink.project_id, name: "Linked" }, links: [projectLink],
+      })).toBe(false);
+      request.openLane!(projectLink.project_id);
+      expect(f.openSurface.mock.lastCall?.[1]).toMatchObject({ ...lane, projectId: policy.projectId });
+    } finally {
+      waiting.dispose();
+      f.store.dispose();
+    }
+  });
+
   it("checks an eligible snapshot and each new offer from the background; unmatched and ambiguous requests remain manual", async () => {
     const f = fixture();
     try {

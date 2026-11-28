@@ -1435,8 +1435,12 @@ its existing cache. The field is excluded from manifest plugin bindings.
 Projects Center shows pending agent offers in an **Agents waiting** group
 above **Decisions and reviews**. The project Overview and Needs you panels
 show the offers scoped to that project. Project membership uses the
-provider's project attribution or an exact current runtime link when
-attribution is absent. Unscoped offers remain available in Projects Center.
+provider's authoritative Lens project attribution or, when attribution is
+absent, a current runtime link matching the project ID, kind, source, and
+target ID. Membership drives project counts and marks. The global queue and
+toast show a project mark only for a unique match. A project-scoped row opens
+the lane with that project's ID as provenance. Unattributed offers without a
+link stay available globally and open the lane without project provenance.
 
 Agent rows use the amber request-kind mark, agent and harness marks, and
 compact project mark. Each row opens its request controls and available

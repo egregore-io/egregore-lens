@@ -106,10 +106,12 @@ afterEach(() => {
 });
 
 it("puts the exact project's amber agent requests above decisions and removes them on settlement", () => {
+  const openLane = vi.fn();
   const request: WaitingAgentRequest = {
     key: "permit-local", kind: "command", title: "Run local checks", openedAtMs: 1000, projectId: null,
     runtimeLink: { kind: "nexus.agent", source: "https://gateway.example", targetId: "ray" },
     agent: { name: "Ray", harnessLabel: "Claude" },
+    openLane,
     control: {
       id: "permit-local", key: "permit-local", purpose: "tool_permission",
       targetId: "ray", sessionId: "ray-current", audience: "user", instructions: "Run local checks",
@@ -137,8 +139,11 @@ it("puts the exact project's amber agent requests above decisions and removes th
   const decisions = panel.getByRole("heading", { name: /Decisions and reviews/ });
   expect(agents.compareDocumentPosition(decisions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(panel.getByRole("img", { name: "Wants to run a command" }).classList.contains("lens-waiting-kind")).toBe(true);
+  expect(panel.getByTitle("Nexus").classList.contains("lens-waiting-project")).toBe(true);
   expect(panel.queryByText("Other gateway")).toBeNull();
   expect(screen.getByTestId("header-count").textContent).toBe("3");
+  fireEvent.click(panel.getByRole("button", { name: "Open in the side panel" }));
+  expect(openLane).toHaveBeenCalledExactlyOnceWith("p");
   act(() => {
     waiting.rows = [other];
     waiting.publish();

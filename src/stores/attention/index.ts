@@ -44,7 +44,7 @@ export function registerWaitingAgentSource(
             return control.respond(action, payload);
           },
         },
-        openLane: openLane && (() => { if (hasOffer(request.key)) openLane(); }),
+        openLane: openLane && ((linkedProjectId) => { if (hasOffer(request.key)) openLane(linkedProjectId); }),
         ruleOffer: ruleOffer && {
           ...ruleOffer,
           async confirm() {

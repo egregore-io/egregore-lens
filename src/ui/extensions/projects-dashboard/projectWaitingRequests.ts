@@ -30,8 +30,10 @@ export function withRequestProject(
   request: WaitingAgentRequest,
   project: ProjectPresentation,
 ): WaitingAgentRequest {
+  const { openLane } = request;
   return {
     ...request,
+    openLane: openLane && (() => openLane(project.id)),
     project: {
       name: project.name,
       color: project.color,

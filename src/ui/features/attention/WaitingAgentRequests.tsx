@@ -409,7 +409,7 @@ function WaitingAgentRow({
             variant="ghost"
             aria-label="Open in the side panel"
             title={`Open ${agent.name}’s chat in the side panel`}
-            onClick={request.openLane}
+            onClick={() => request.openLane?.()}
           >
             <PanelRight aria-hidden="true" />
           </IconButton>

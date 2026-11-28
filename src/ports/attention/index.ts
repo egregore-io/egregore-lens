@@ -26,6 +26,7 @@ export type WaitingAgentRequest = {
     harnessLabel: string;
     harnessMark?: ReactNode;
   };
+  /** Provider-attributed Lens project. Unscoped offers use their exact runtime link. */
   projectId: string | null;
   project?: { name: string; glyph?: ReactNode; color?: string | null };
   runtimeLink?: { kind: string; source: string; targetId: string };
@@ -36,7 +37,8 @@ export type WaitingAgentRequest = {
   contextTiming?: "recent";
   control: ControlRequestContract;
   quickActions?: { allow?: string; deny?: string };
-  openLane?(): void;
+  /** The host may supply the Lens project proven by the current presentation. */
+  openLane?(linkedProjectId?: string): void;
   ruleOffer?: WaitingAgentRuleOffer;
 };
 

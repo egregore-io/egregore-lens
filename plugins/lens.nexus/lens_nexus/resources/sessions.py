@@ -508,6 +508,96 @@ class BoundSession:
             nativeRequest=native_request, configured=configured,
         )
 
+    async def configure_option(
+        self, *, runtime_id: str, revision: int, config_id: str, value: str,
+    ) -> ConfigureSessionModelResult:
+        """Set one non-model ACP select option, such as a thought level or mode.
+
+        The same read fence as configure_model: a fresh exact catalog, the
+        option and value it offers, and at most one RPC, never retried.
+        """
+        if (type(revision) is not int or not 0 <= revision <= 9007199254740991
+                or not isinstance(runtime_id, str) or not runtime_id):
+            raise NexusModelConfigureRefused("invalid native option catalog binding")
+        if (not isinstance(config_id, str) or not config_id or len(config_id.encode("utf-8")) > 1024
+                or not isinstance(value, str) or not value or len(value.encode("utf-8")) > 1024):
+            raise NexusModelConfigureRefused("invalid native option choice")
+        catalog = await self.models()
+        # Option writability is separate from model writability: the Gateway's
+        # model-only gate leaves advertised non-model options writable.
+        options_available = catalog.availability == "available" or (
+            catalog.availability == "unavailable"
+            and catalog.reason == "native_model_configuration_unverified"
+        ) if isinstance(catalog, SessionModelCatalogV1) else False
+        if (not isinstance(catalog, SessionModelCatalogV1)
+                or catalog.runtime_id != runtime_id or catalog.revision != revision
+                or not options_available):
+            raise NexusModelConfigureRefused("native option catalog is stale or unavailable")
+        method = "session/set_config_option"
+        if catalog.backend != "acp" or method not in catalog.methods:
+            raise NexusModelConfigureRefused("native option setter is not offered")
+        model_selectors = {
+            selector.get("id") for selector in catalog.selectors if isinstance(selector, dict)
+        }
+        matches = [
+            option for option in catalog.config_options
+            if isinstance(option, dict) and option.get("id") == config_id
+        ]
+        if (len(matches) != 1 or matches[0].get("type") != "select"
+                or matches[0].get("category") == "model" or config_id in model_selectors):
+            raise NexusModelConfigureRefused("native option is absent, ambiguous or a model selector")
+        offered = []
+        for entry in matches[0].get("options") or []:
+            if not isinstance(entry, dict):
+                continue
+            grouped = entry.get("options") if "group" in entry else [entry]
+            if isinstance(grouped, list):
+                offered.extend(item.get("value") for item in grouped if isinstance(item, dict))
+        if value not in offered:
+            raise NexusModelConfigureRefused("native option value is not offered")
+        if (not self._client.sessions._active
+                or self._client.configured_gateway != self.target.gateway):
+            raise NexusModelConfigureRefused("native option source is no longer current")
+        params = {"sessionId": self.target.session_id, "configId": config_id, "value": value, "type": "select"}
+        transport = await self._client._transport()
+        if (not self._client.sessions._active
+                or self._client.configured_gateway != self.target.gateway):
+            raise NexusModelConfigureRefused("native option source is no longer current")
+        request_id = uuid.uuid4().hex
+        try:
+            response = await transport.post(
+                f"/api/v1/sessions/{quote(self.target.session_id, safe='')}/acp"
+                f"?agentId={quote(self.target.agent_id, safe='')}",
+                {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+            )
+        except Exception:
+            return ConfigureSessionModelResult(status="unknown", method=method)
+        if (not isinstance(response, dict) or response.get("jsonrpc") != "2.0"
+                or response.get("id") != request_id
+                or ("result" in response) == ("error" in response)):
+            return ConfigureSessionModelResult(status="unknown", method=method)
+        error_code = None
+        status = "acknowledged"
+        if "error" in response:
+            error = response["error"]
+            if (not isinstance(error, dict) or type(error.get("code")) is not int
+                    or abs(error["code"]) > 9007199254740991
+                    or not isinstance(error.get("message"), str)):
+                return ConfigureSessionModelResult(status="unknown", method=method)
+            status, error_code = "rejected", error["code"]
+        elif not isinstance(response["result"], dict):
+            return ConfigureSessionModelResult(status="unknown", method=method)
+        refreshed = None
+        try:
+            current = await self.models()
+            if isinstance(current, SessionModelCatalogV1) and current.runtime_id == runtime_id:
+                refreshed = current
+        except Exception:
+            pass
+        return ConfigureSessionModelResult(
+            status=status, method=method, catalog=refreshed, errorCode=error_code,
+        )
+
     async def steer(
         self,
         text: str,

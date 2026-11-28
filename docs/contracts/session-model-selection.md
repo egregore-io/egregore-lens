@@ -270,6 +270,82 @@ agy switching stays unapproved until an operator-approved authenticated
 private fixture verifies its native behavior. Unit fixtures are not that
 verification.
 
+### Native session options (non-model door)
+
+The model picker carries a separate door for the current model's other
+native options, shown beside the model list: reasoning levels first, then
+any other non-model select such as an ACP mode. Model writability and option
+writability are independent. A read-only model list (no offered model
+choices, an unverified switch, a pending switch) never disables a writable
+option, and a writable option never enables model switching. When the model
+is read-only and at least one option is writable, the picker opens with the
+model rows disabled and its read-only reason shown as text; with no writable
+option the chip stays a closed label.
+
+- Headed catalogs (Codex app-server) offer per-model `efforts`; a level is
+  sent through the existing native model door with that model's own offer.
+  Claude's headed catalog reports no efforts, so the column says effort
+  cannot be set from Lens.
+- ACP catalogs offer each non-model `select` config option (for example
+  `thought_level`, `mode`). Model selectors and booleans are excluded.
+  `nexus.configure_option` captures Gateway, agent, session, runtime and
+  catalog revision; the portable `BoundSession.configure_option` refreshes
+  the catalog, requires backend `acp`, the advertised
+  `session/set_config_option`, exactly one matching non-model select and an
+  offered value, then makes one JSON-RPC call. Availability gates the two
+  doors separately: `available` opens both, while the Gateway's model-only
+  `unavailable`/`native_model_configuration_unverified` keeps the model door
+  shut and leaves advertised non-model options writable. Every other
+  unavailable or unsupported state keeps options read-only. Results classify as for model
+  configuration; unknown outcomes are never retried.
+
+Every displayed option carries an opaque offer identity: a catalog load
+number that never repeats in the page, Gateway, exact agent/session, native
+runtime, catalog revision, option ID and offered values. The load number
+retires a rendered control across source changes that return to the same
+wire tuple (Gateway A, B, then A again) and across ordinary reloads. Each
+published catalog is also bound to the store source epoch it was read under:
+an option is admitted only while that epoch is still the proven one
+(connected, no pending replacement authority, roster read under it). A
+same-Gateway operator or auth change therefore retires cached offers at the
+switch itself, before any catalog re-read. Every async session-model
+result passes one fence: catalog read success or failure, model reply
+(success, rejection or transport failure) and option reply may change state
+only while the source epoch they started under is still the proven one, and
+every catalog write goes through the one stamped publication. A late result
+from a retired viewer publishes nothing, leaves the newer viewer's catalog,
+error state and offers untouched, and retires its own model operation
+without claiming success or rejection; its outcome is reported as unknown
+and never retried. A model switch begun under a retired viewer does not lock
+the newer viewer's options.
+
+All of these go through one admission rule, `admit(captured, current)`:
+the captured proof (the source epoch a catalog was read, a switch began or a
+request started under) must equal the current proof, and both must be
+positive. A missing, null or pending proof never matches anything, not even
+another missing proof. Admission points: catalog read success and failure,
+model offer before dispatch, model reply (success, rejection, transport
+failure) and its catalog, option offer before dispatch, the in-flight switch
+lock on options, and option reply and its catalog. Nothing dispatches and
+nothing publishes while proof is pending; a model choice retained from an
+earlier viewer's catalog is refused before any RPC, like an option. Model
+choice offers carry the same full identity as option offers, including the
+per-read load stamp, and both are admitted by `admitOffer`, which requires
+the clicked offer's own key in the current catalog and that catalog's read
+epoch to pass `admit`. An identical re-read, under the same or another
+viewer, therefore retires every earlier model and option control. The rendered control passes that offer with the pick, and admission
+rechecks it against the current catalog. A control displayed for an earlier
+runtime or revision cannot write to a replacement that reuses the same IDs;
+it is refused with no IPC, and the current control issues at most one call.
+The open "/" command list follows its input every frame while open, so a
+floating pane moved by position alone carries the list with it.
+A pending native model switch locks the options with that reason.
+
+The closed chip names the current reasoning level after the model. A
+consequence of choosing, such as Claude's `/model` global-default risk, is
+shown as text at the point of choice in the open menu (`choiceNote`), not as
+a bare chip icon; status warnings keep the chip icon.
+
 ### Unversioned configured-prompt catalog
 
 Lens continues to accept the July shape with its top-level binding, adapter

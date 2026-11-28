@@ -4248,6 +4248,35 @@ def test_configure_model_routes_one_exact_rpc_and_preserves_native_evidence(monk
     assert [call.method for call in calls] == ['GET', 'POST', 'GET']
 
 
+def test_configure_option_routes_one_set_config_option_rpc(monkeypatch):
+    from lens.json_safety import to_jsonable
+    backend = _backend(monkeypatch)
+    fixture = Path(__file__).resolve().parents[2] / 'tests/fixtures/session-model-catalog-v1.json'
+    catalog = json.loads(fixture.read_text())
+    catalog['configOptions'].append({'id': 'mode', 'name': 'Mode', 'category': 'mode', 'type': 'select',
+                                     'currentValue': 'default',
+                                     'options': [{'value': 'default', 'name': 'Default'}, {'value': 'plan', 'name': 'Plan'}]})
+    calls = []
+
+    def receive(request):
+        calls.append(request)
+        if request.method == 'GET':
+            return httpx.Response(200, json=catalog)
+        body = json.loads(request.content)
+        assert body['method'] == 'session/set_config_option'
+        assert body['params'] == {'sessionId': 's_target', 'configId': 'mode', 'value': 'plan', 'type': 'select'}
+        return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': {}})
+
+    _mock_async_client(monkeypatch, receive)
+    args = bridge_models_module.NexusConfigureOptionArgs(**{
+        'agentId': 'a_target', 'sessionId': 's_target', 'expectedGatewayUrl': 'http://localhost:19999',
+        'runtimeId': 'r_target', 'revision': 1, 'configId': 'mode', 'value': 'plan',
+    })
+    wire = to_jsonable(_run(backend.configure_option(args, object())))
+    assert wire['status'] == 'acknowledged' and wire['method'] == 'session/set_config_option'
+    assert [call.method for call in calls] == ['GET', 'POST', 'GET']
+
+
 def test_configure_model_foreign_gateway_refuses_before_any_read_or_write(monkeypatch):
     backend = _backend(monkeypatch)
     calls = []

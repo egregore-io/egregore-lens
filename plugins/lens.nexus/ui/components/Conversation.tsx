@@ -739,9 +739,11 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
               setDesired: (selection) =>
                 ui.setDesiredSessionModel(target, selection, sessionAuthority),
               configureNative: (choice, effort) => ui.configureSessionModel(target, choice, effort, sessionAuthority),
+              configureOption: (offer, value) => ui.configureSessionOption(target, offer, value, sessionAuthority),
+              ...(programLabel(harness) ? { programLabel: programLabel(harness) } : {}),
             })
           : undefined,
-      [linkedSourceBlocked, mode, sessionAuthority, sessionModelSnapshot, runtimeSnapshot, status?.connected, target, ui],
+      [harness, linkedSourceBlocked, mode, sessionAuthority, sessionModelSnapshot, runtimeSnapshot, status?.connected, target, ui],
     );
     const conversationRevision =
       mode === "session"
@@ -1955,6 +1957,14 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       </div>
     );
   };
+}
+
+const PROGRAM_LABELS: Readonly<Record<string, string>> = {
+  claude: "Claude Code", codex: "Codex", agy: "Antigravity", antigravity: "Antigravity", opencode: "OpenCode",
+};
+
+function programLabel(harness: string | undefined): string | undefined {
+  return harness ? PROGRAM_LABELS[harness] : undefined;
 }
 
 function KeptSessionPreview({ ui, target, authority, operator, surfaceRole }: {

@@ -314,6 +314,15 @@ export class NexusSessionModelState {
     this.commit(binding, { ...snapshot, nativeSwitch: { ...snapshot.nativeSwitch, status } });
   }
 
+  /** Retire one native switch begun under a viewer that is no longer
+   * current. It claims neither success nor rejection and is never replayed. */
+  retireNativeSwitch(binding: SessionModelBinding, id: number): void {
+    const snapshot = this.getSnapshot(binding);
+    if (snapshot.nativeSwitch?.id !== id) return;
+    const { nativeSwitch: _retired, ...rest } = snapshot;
+    this.commit(binding, rest);
+  }
+
   setDesired(
     binding: SessionModelBinding,
     value: DesiredSessionModelSelection | null,

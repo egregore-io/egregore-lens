@@ -618,6 +618,14 @@ class NexusConfigureModelArgs(_ExactSessionArgs, _GatewaySelectorArgs):
         return value
 
 
+class NexusConfigureOptionArgs(_ExactSessionArgs, _GatewaySelectorArgs):
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
+    runtime_id: StrictStr = Field(alias="runtimeId", min_length=1, max_length=256)
+    revision: StrictInt = Field(ge=0, le=9007199254740991)
+    config_id: StrictStr = Field(alias="configId", min_length=1, max_length=1024)
+    value: StrictStr = Field(min_length=1, max_length=1024)
+
+
 class NexusConfigureModelResult(ConfigureSessionModelResult):
     @model_serializer
     def _serialize_configuration(self) -> dict[str, Any]:

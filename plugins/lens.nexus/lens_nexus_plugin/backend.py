@@ -132,6 +132,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusSessionModelCatalogResult,
     NexusSessionModelsArgs,
     NexusConfigureModelArgs,
+    NexusConfigureOptionArgs,
     NexusConfigureModelResult,
     NexusSessionArtifactsArgs,
     NexusSessionTranscriptArgs,
@@ -2793,6 +2794,30 @@ class NexusBackend:
             return NexusConfigureModelResult(status="unknown", method=result.method)
         return NexusConfigureModelResult.model_validate(result.model_dump(by_alias=True, exclude_unset=True))
 
+    async def configure_option(
+        self, body: NexusConfigureOptionArgs, app_handle: "AppHandle"
+    ) -> NexusConfigureModelResult:
+        """Set one exact-session option such as effort or mode; never retry."""
+        generation = self._session_source_generation
+        client = await self._source_client(body.expected_gateway_url)
+        bound = client.sessions.bind(
+            agent_id=body.agent_id, session_id=body.session_id, name=body.name,
+        )
+        try:
+            result = await bound.configure_option(
+                runtime_id=body.runtime_id, revision=body.revision,
+                config_id=body.config_id, value=body.value,
+            )
+        except NexusModelConfigureRefused:
+            return NexusConfigureModelResult(status="rejected", method=None, errorCode=-32602)
+        except RuntimeError as error:
+            raise PluginCommandError(
+                "Native option configuration outcome is unknown", kind="upstream"
+            ) from error
+        if generation != self._session_source_generation:
+            return NexusConfigureModelResult(status="unknown", method=result.method)
+        return NexusConfigureModelResult.model_validate(result.model_dump(by_alias=True, exclude_unset=True))
+
     async def _session_reader(
         self,
         name: str,
@@ -4136,6 +4161,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.post)
     host.command(backend.models)
     host.command(backend.configure_model)
+    host.command(backend.configure_option)
     host.command(backend.prompt)
     host.command(backend.submission_recovery)
     host.command(backend.queue_dismiss)

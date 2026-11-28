@@ -70,7 +70,7 @@ async function prepareAppDir() {
   await fs.mkdir(path.join(appDir, "usr", "bin"), { recursive: true });
   await fs.symlink("../lib/egregore-lens/egregore-lens", path.join(appDir, "usr", "bin", "egregore-lens"));
 
-  const iconSource = path.join(root, "public", "black-sigil.png");
+  const iconSource = path.join(root, "public", "lens-icon.png");
   await fs.copyFile(iconSource, path.join(appDir, "egregore-lens.png"));
   await fs.copyFile(iconSource, path.join(appDir, ".DirIcon"));
   const iconDir = path.join(appDir, "usr", "share", "icons", "hicolor", "512x512", "apps");

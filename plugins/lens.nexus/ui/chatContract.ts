@@ -31,6 +31,8 @@ import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { ChatControlRequestsAddOnCapability } from "@/ui/workbench/contracts/types";
+import { parseCompactCommand, type CompactCommand } from "./composerCompact";
+import type { NativeChoice } from "./acpModelCatalog";
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
 import { NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
@@ -349,6 +351,9 @@ export function buildNexusChatContract(options: {
   identity?: NexusConversationIdentity;
   replyTarget?: NexusReplyTarget | null;
   prepareSubmit?: (input: ChatInput) => ChatInput;
+  commands?: NonNullable<Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]>["commands"];
+  onCompact?: (text: string, command: CompactCommand) => void;
+  onCompactRefused?: (text: string, reason: string) => void;
   /** `sourceKey`: the text carries answers bound to that source visit. */
   onSubmit: (text: string, clientMessageId?: string, sourceKey?: string) => Promise<void>;
   /** Explicit mid-turn injection when supported by the target harness.
@@ -562,6 +567,18 @@ export function buildNexusChatContract(options: {
       },
     });
   }
+  const tryCompact = (text: string, attachments: ChatInput["attachments"]) => {
+    if (!options.onCompact) return false;
+    const command = parseCompactCommand(text);
+    if (!command) return false;
+    if (attachments?.length) {
+      const reason = "Remove the attachment to compact";
+      options.onCompactRefused?.(text, reason);
+      throw new Error(reason);
+    }
+    options.onCompact(text, command);
+    return true;
+  };
   return options.chatPlane.buildConversation({
     identity: {
       ...identity,
@@ -593,8 +610,8 @@ export function buildNexusChatContract(options: {
         ? { prepareSubmit: options.prepareSubmit }
         : {}),
       submit: async (input) => {
-        const text = input.text.trim();
-        const body = formatNexusAttachmentBody(text, input.attachments);
+        if (tryCompact(input.text, input.attachments)) return;
+        const body = formatNexusAttachmentBody(input.text.trim(), input.attachments);
         if (body) {
           if (input.sourceKey) {
             // Answers bound to a source visit go only to that source.
@@ -609,8 +626,8 @@ export function buildNexusChatContract(options: {
       ...(options.onSteer
         ? {
             steer: async (input: ChatInput) => {
-              const text = input.text.trim();
-              const body = formatNexusAttachmentBody(text, input.attachments);
+              if (tryCompact(input.text, input.attachments)) return;
+              const body = formatNexusAttachmentBody(input.text.trim(), input.attachments);
               if (body) await options.onSteer!(body);
             },
           }
@@ -625,6 +642,7 @@ export function buildNexusChatContract(options: {
         kinds: ["image"],
       },
       ...(options.queue ? { queue: options.queue } : {}),
+      ...(options.mode === "session" && options.commands ? { commands: options.commands } : {}),
       ...(options.mode === "session" && options.controlRequests ? { controlRequests: options.controlRequests } : {}),
       // Thread mode only: the posting-identity chip is Nexus chrome.
       // Exact-session model state uses the generic profile seat and cannot
@@ -651,26 +669,41 @@ export function createNexusSessionModelProfile(options: {
   refreshCatalog(): Promise<SessionModelSnapshot>;
   readSnapshot(): SessionModelSnapshot;
   setDesired(selection: DesiredSessionModelSelection): boolean;
+  configureNative?(choice: NativeChoice, effort?: string): Promise<void>;
 }): NexusSessionModelProfile {
   // The model report is display evidence, not a catalog or native apply ack.
   // Omitted preserves the legacy applied-ack path; null means no live report.
-  const reported = composerReportedModel(options.runtimeSnapshot);
+  const catalogEvidence = options.snapshot.acpCatalog;
+  const nativeReport = catalogEvidence && catalogRuntimeCurrent(catalogEvidence.runtimeId, options.runtimeSnapshot)
+    ? catalogEvidence.reported : null;
+  const reported = composerReportedModel(options.runtimeSnapshot) ?? (nativeReport ? {
+    modelId: nativeReport.modelId, description: nativeReport.kind === "responseReported" ? "response" : "configured",
+    brand: undefined,
+    title: (label: string) => nativeReport.kind === "responseReported" ? `Running ${label} (response-reported).` : `Configured ${label}.`,
+  } : null);
   const catalog = options.snapshot.acpCatalog;
   const configured = catalog && catalogRuntimeCurrent(catalog.runtimeId, options.runtimeSnapshot)
     ? catalog.current : null;
   const receipt = options.runtimeSnapshot === undefined ? options.snapshot.reportedActive : null;
   const activeId = reported?.modelId ?? configured?.id ?? receipt?.modelId;
-  const reportCatalog = reported && options.runtimeSnapshot?.runtime?.runtimeId === catalog?.runtimeId
+  const reportCatalog = reported && catalog && catalogRuntimeCurrent(catalog.runtimeId, options.runtimeSnapshot)
+    && (nativeReport || options.runtimeSnapshot?.runtime?.runtimeId === catalog.runtimeId)
     ? catalog : undefined;
   const matchesConfigured = configured && configured.id === activeId && (!reported || !!reportCatalog);
   const effort = matchesConfigured ? catalog?.effort : null;
   const desired = options.snapshot.desired;
   const julyCatalog = options.snapshot.catalog;
-  const readOnly = julyCatalog?.availability !== "selectable";
+  const nativeRequest = options.snapshot.nativeSwitch;
+  const nativeBusy = nativeRequest && nativeRequest.status !== "rejected";
+  const nativeSelectable = Boolean(options.configureNative && catalog?.choices.length);
+  const readOnly = Boolean(nativeBusy) || (julyCatalog?.availability !== "selectable" && !nativeSelectable);
   const catalogError = options.snapshot.catalogError;
   // Only the local validation diagnostic has known safe contents. Transport
   // errors can include URLs, credentials or whole response bodies.
-  const catalogWarning = catalogError === undefined ? undefined
+  const catalogWarning = catalogError === undefined
+    ? nativeRequest?.status === "unknown" ? "Model switch outcome is unknown. Check the agent terminal; it was not retried."
+      : nativeRequest?.status === "rejected" ? "The agent rejected this model change. Choose another model."
+        : nativeSelectable && catalog?.globalDefaultRisk ? catalog.note || "Changing the model may also change the program's global default." : undefined
     : catalogError === INVALID_SESSION_MODEL_CATALOG
       ? "The session returned an invalid model catalog."
       : "The session model catalog request failed.";
@@ -696,7 +729,18 @@ export function createNexusSessionModelProfile(options: {
   else if (currentLabel) currentTitle = `Acknowledged ${currentLabel}.`;
   else if (desired) currentTitle = "No model is reported as running.";
   else currentTitle = readOnly ? "No model reported." : "No model selected.";
+  if (reported && configured && reported.modelId !== configured.id) currentTitle += ` Configured ${configured.label} for the next turn.`;
   if (effort) currentTitle += ` Configured effort is ${effort.label}.`;
+  if (nativeRequest) {
+    const choiceLabel = catalog?.displayModels.find(value => value.id === nativeRequest.modelId)?.label ?? nativeRequest.modelId;
+    currentTitle += nativeRequest.status === "unknown" ? " Model switch outcome is unknown; check the agent terminal."
+      : nativeRequest.status === "rejected" ? ` The agent rejected the change to ${choiceLabel}.`
+      : ` Waiting for the agent to confirm ${choiceLabel}.`;
+  }
+  const nativeChoiceLabel = nativeRequest && (catalog?.displayModels.find(value => value.id === nativeRequest.modelId)?.label ?? nativeRequest.modelId);
+  const nativeStatusLabel = nativeRequest?.status === "unknown" ? "Model change unconfirmed"
+    : nativeRequest?.status === "rejected" ? "Model change rejected"
+    : nativeRequest ? `Switching to ${nativeChoiceLabel}…` : undefined;
   const selectedTitle = desiredLabel ? `Selected ${desiredLabel} for the next turn. ` : "";
   let actionTitle: string;
   if (catalogWarning) actionTitle = catalogWarning;
@@ -708,7 +752,7 @@ export function createNexusSessionModelProfile(options: {
   };
   return {
     presentation: {
-      label: desiredLabel ?? currentLabel ?? undefined,
+      label: nativeStatusLabel ?? desiredLabel ?? currentLabel ?? undefined,
       title: `${selectedTitle}${currentTitle} ${actionTitle}`,
       readOnly,
       ...(catalogWarning && { catalogWarning }),
@@ -730,6 +774,9 @@ export function createNexusSessionModelProfile(options: {
     listModelGroups: async () => {
       const snapshot = await options.refreshCatalog();
       if (snapshot.catalogError) throw new Error(snapshot.catalogError);
+      if (snapshot.acpCatalog && options.configureNative) return snapshot.acpCatalog.choices.map(choice => ({
+        provider: choice.id, available: true, models: [{ id: choice.id, label: choice.label, model: choice.id, catalogOffer: choice.offerKey }],
+      }));
       return sessionModelGroups(snapshot.catalog);
     },
     refreshProfiles: refresh,
@@ -738,6 +785,13 @@ export function createNexusSessionModelProfile(options: {
     },
     setModel(selection) {
       const snapshot = options.readSnapshot();
+      if (snapshot.acpCatalog && options.configureNative) {
+        const choice = typeof selection.catalogOffer === "string"
+          ? snapshot.acpCatalog.choices.find(value => value.id === selection.provider && value.offerKey === selection.catalogOffer) : undefined;
+        if (!choice) throw new Error("This model is no longer offered by the exact session");
+        const effort = choice.efforts?.includes(selection.reasoningEffort) ? selection.reasoningEffort : undefined;
+        return options.configureNative(choice, effort);
+      }
       const catalog = snapshot.catalog;
       if (
         catalog?.availability !== "selectable" ||

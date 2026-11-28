@@ -76,7 +76,7 @@ class HttpTransport:
                 response = await client.request(
                     normalized_method,
                     path,
-                    params=params or {},
+                    params=params,
                     json=json,
                 )
         except httpx.HTTPError as error:

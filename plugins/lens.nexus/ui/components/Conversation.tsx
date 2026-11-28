@@ -7,12 +7,13 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import { Clock } from "lucide-react";
+import { Clock, RotateCcw, Send, TriangleAlert } from "lucide-react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { ReferenceScope } from "@/ui/features/references/ReferenceLink";
 import { useChatRowReveal } from "@/ui/features/chat/lens-copilot/revealChatRow";
@@ -26,6 +27,7 @@ import { projectNexusInteractive } from "../interactiveElements";
 import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
+import type { ChatComposerCommand } from "@/ui/workbench/contracts/types";
 import type { SurfaceRenderProps } from "../plugin-api";
 import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
 import { conversationTitle } from "../runtime";
@@ -48,13 +50,20 @@ import { EMPTY_SESSION_MODEL_SNAPSHOT } from "../sessionModelState";
 import { AgentBrief } from "../agentBrief";
 import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
 import { buildComposerTelemetry } from "../telemetryBrief";
-import { usePermissionControls } from "../permissionControls";
+import { usePermissionControls, type LateAnswerOffer } from "../permissionControls";
 import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
 import { ThreadBrief } from "../threadBrief";
 import { GatewayOfflineMark } from "./StatusBanner";
 import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
 import { CompactingStrip } from "./CompactingStrip";
+import {
+  compactHint,
+  compactPhase,
+  compactSupport,
+  parseCompactCommand,
+  type CompactCommand,
+} from "../composerCompact";
 import { countWaitingMessagesDuringCompaction } from "../sessionStreamStore";
 import type { RailConversation, RailSeenAnchor } from "../railUnread";
 import { anchorFor, inboxItemsFromRows, isGatewayMessageId, type InboxItem } from "../laneInbox";
@@ -373,8 +382,8 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         ui,
       ],
     );
-    const displayTarget = mode === "session"
-      ? ui.memberForAgent(target, sessionAuthority)?.name ?? target : target;
+    const laneMember = mode === "session" ? ui.memberForAgent(target, sessionAuthority) : null;
+    const displayTarget = laneMember?.name ?? target;
     const runtimeSnapshot = useRuntimeSnapshot(ui.ctx,
       mode === "session" && sessionAuthority && status?.connected && status.gatewayUrl
         ? {
@@ -407,7 +416,23 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       if (viewAs || !status?.connected || !status.gatewayUrl || !approvalAgentId || !approvalSessionId) return null;
       return { gatewayUrl: status.gatewayUrl, agentId: approvalAgentId, sessionId: approvalSessionId };
     }, [approvalAgentId, approvalSessionId, viewAs, status?.connected, status?.gatewayUrl]);
-    const controlRequests = usePermissionControls(ui.hookRequests, approvalLane, displayTarget, writeAuthenticated);
+    const canSendLateAnswer = approvalLane && conversationIdentity && writeAuthenticated &&
+      !snapshot.gatewayOffline && !ui.store.replacingPublishedAuthority &&
+      Boolean(ui.memberForAgent(target, approvalLane));
+    const lateAnswerSend = useRef<((text: string, offer: LateAnswerOffer) => Promise<void>) | null>(null);
+    const sendLateAnswer = useCallback(async (text: string, offer: LateAnswerOffer) => {
+      const send = lateAnswerSend.current;
+      if (!send) throw new Error("This conversation cannot send.");
+      await send(text, offer);
+    }, []);
+    const controlRequests = usePermissionControls(
+      ui.hookRequests,
+      approvalLane,
+      displayTarget,
+      writeAuthenticated,
+      canSendLateAnswer ? sendLateAnswer : undefined,
+      approvalSessionId,
+    );
     // A channel, or the operator's own direct chat, is read bound to the
     // visit's Gateway so its rows can be answered item by item.
     const historyBindable = mode === "thread" || (mode === "dm" && !viewAs);
@@ -560,14 +585,138 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     const catalogAgentId = sessionAuthority?.agentId;
     const catalogSessionId = sessionAuthority?.sessionId;
     const catalogGateway = snapshot.status?.connected ? snapshot.status.gatewayUrl : null;
+    const commandCatalog = useSyncExternalStore(
+      ui.subscribeCommandCatalog,
+      () => mode === "session" && !linkedSourceBlocked
+        ? ui.commandCatalogFor(target, sessionAuthority) : null,
+      () => null,
+    );
     useEffect(() => {
-      if (!active || linkedSourceBlocked || !catalogAgentId || !catalogSessionId || !catalogGateway || !runtimeSessionId) return;
+      if (sessionAuthority && catalogGateway && !linkedSourceBlocked) {
+        ui.ensureCommandCatalog(target, sessionAuthority);
+      }
+    }, [catalogGateway, linkedSourceBlocked, sessionAuthority, snapshot.sourceEpoch, target, ui]);
+    const fleetRuntime = sessionAuthority && snapshot.runtimes.find((row) =>
+      row.agentId === sessionAuthority.agentId && row.runtimeId === sessionAuthority.sessionId);
+    const laneRuntime = runtimeSnapshot?.runtime ?? fleetRuntime;
+    const harness = laneRuntime?.harness ?? laneMember?.agent;
+    const support = compactSupport(harness, laneRuntime?.transport);
+    const commands = useMemo(() => {
+      if (mode !== "session") return undefined;
+      const compact = {
+        name: "compact",
+        icon: "compact" as const,
+        acceptsAttachments: false as const,
+        description: support === "unsupported"
+          ? "Not available for this agent"
+          : "Swap the conversation so far for a summary",
+        ...(support === "unsupported" ? { disabledReason: "This agent can't compact from Lens." } : {}),
+        ...(harness === "codex"
+          ? { inputHint: "no note for Codex · Enter" }
+          : compactHint(support) ? { inputHint: compactHint(support) } : {}),
+        ...(support === "full" ? { argument: "[what to keep]" } : {}),
+        ...(support === "message" ? { argument: "[message]" } : {}),
+      };
+      return {
+        label: `Commands for ${displayTarget}`,
+        items: [compact, ...(commandCatalog?.commands ?? []).filter((command) => command.name !== "compact")
+          .map((command): ChatComposerCommand => ({
+            name: command.name,
+            description: command.description || command.title || (
+              command.name === "model" ? "Change the model"
+                : command.name === "clear" ? "Start over with an empty conversation" : ""
+            ),
+            icon: command.name === "model" || command.name === "clear" ? command.name : undefined,
+            argument: command.args.map(({ name, required }) => required ? `<${name}>` : `[${name}]`).join(" "),
+          }))],
+      };
+    }, [commandCatalog, displayTarget, harness, mode, support]);
+    const [compactRefusal, setCompactRefusal] = useState<{
+      draftKey: number; laneKey: string; text: string; reason: string;
+    } | null>(null);
+    const request = useSyncExternalStore(
+      ui.subscribeComposerCompact,
+      () => sessionAuthority && !linkedSourceBlocked ? ui.composerCompactRequest(sessionLaneKey) : null,
+      () => null,
+    );
+    const phase = compactPhase({ request, compaction: streamSnapshot.compaction, now: Date.now() });
+    const refusal = compactRefusal?.draftKey === draft.key && compactRefusal.laneKey === sessionLaneKey
+      ? compactRefusal : null;
+    const compactFailure = refusal ?? (request?.outcome.kind === "failed"
+      ? { text: request.text, reason: request.outcome.reason } : null);
+    const refuseCompact = useCallback((text: string, reason: string) => {
+      setCompactRefusal({ draftKey: draft.key, laneKey: sessionLaneKey, text, reason });
+    }, [draft.key, sessionLaneKey]);
+    const restoreCompactDraft = useCallback((text: string, revision: number) => {
+      const editor = draft.store.getSnapshot();
+      if (!editor.text && editor.textRevision === revision) {
+        draft.store.setText(text);
+      }
+    }, [draft]);
+    useEffect(() => {
+      if (request?.outcome.kind === "failed" && request.draftKey === draft.key) {
+        restoreCompactDraft(request.text, request.draftRevision);
+      }
+    }, [draft.key, request, restoreCompactDraft]);
+    const submitCompact = useCallback((text: string, parsed: CompactCommand) => {
+      const command = harness === "codex" ? {} : parsed;
+      const draftRevision = draft.store.getSnapshot().textRevision;
+      let delivery: ReturnType<NexusUi["runComposerCompact"]>;
+      try {
+        delivery = ui.runComposerCompact(displayTarget, sessionAuthority, command, support, {
+          text, draftKey: draft.key, draftRevision,
+        });
+      } catch (error) {
+        refuseCompact(text, errorMessage(error));
+        throw error;
+      }
+      if (!delivery) throw new Error("A compaction request is already pending for this lane.");
+      setCompactRefusal(null);
+      void delivery.then((outcome) => {
+        if (outcome.kind === "failed") restoreCompactDraft(text, draftRevision);
+      });
+    }, [displayTarget, draft, harness, refuseCompact, restoreCompactDraft, sessionAuthority, support, ui]);
+    const compactPrompt = request && [...streamSnapshot.queueCommands.values()].find(
+      (command) => command.clientMessageId === request.id,
+    );
+    const retryCompact = () => {
+      if (!compactFailure) return;
+      const { text } = compactFailure;
+      const command = parseCompactCommand(text);
+      if (!command) return;
+      const editor = draft.store.getSnapshot();
+      if (editor.submitting) return;
+      if (editor.attachments.length) {
+        refuseCompact(text, "Remove the attachment to compact");
+        return;
+      }
+      const clearText = editor.text === text;
+      if (clearText) draft.store.setText("");
+      try {
+        submitCompact(text, command);
+      } catch (error) {
+        if (clearText) draft.store.setText(text);
+        refuseCompact(text, errorMessage(error));
+      }
+    };
+    const modelReportRevision = runtimeSnapshot?.runtime?.modelReport?.reportRevision;
+    const modelReportPhase = runtimeSnapshot?.phase;
+    useEffect(() => {
+      if (linkedSourceBlocked || !catalogAgentId || !catalogSessionId || !catalogGateway || !runtimeSessionId) return;
       // Eagerly read once for the mounted exact lane; picker opens can refresh
-      // it. The runtime stores errors and fences stale request completions.
+      // it. Focus can belong to the adjacent brief while this composer stays
+      // visible. The runtime stores errors and fences stale completions.
       void ui.refreshSessionModelCatalog(target, {
         agentId: catalogAgentId, sessionId: catalogSessionId, gatewayUrl: catalogGateway,
       }).catch(() => {});
-    }, [active, catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, runtimeSessionId, target, ui]);
+    }, [catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, modelReportPhase, modelReportRevision, runtimeSessionId, target, ui]);
+    // A bounded read-only confirmation pass. Reconnect/telemetry also refresh
+    // the catalog; no timer ever resubmits a model mutation.
+    const nativeSwitchId = sessionModelSnapshot.nativeSwitch?.status !== "rejected" ? sessionModelSnapshot.nativeSwitch?.id : undefined;
+    useEffect(() => {
+      if (!nativeSwitchId || linkedSourceBlocked) return;
+      return ui.watchNativeModelConfirmation(target, nativeSwitchId, sessionAuthority);
+    }, [linkedSourceBlocked, nativeSwitchId, sessionAuthority, target, ui]);
     const [retryingModelPrompt, setRetryingModelPrompt] = useState(false);
     const [retryModelError, setRetryModelError] = useState<string | null>(null);
     useEffect(() => {
@@ -589,6 +738,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                 ui.sessionModelSnapshot(target, sessionAuthority),
               setDesired: (selection) =>
                 ui.setDesiredSessionModel(target, selection, sessionAuthority),
+              configureNative: (choice, effort) => ui.configureSessionModel(target, choice, effort, sessionAuthority),
             })
           : undefined,
       [linkedSourceBlocked, mode, sessionAuthority, sessionModelSnapshot, runtimeSnapshot, status?.connected, target, ui],
@@ -1337,6 +1487,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
           ...(sessionModelProfile ? { profile: sessionModelProfile } : {}),
           ...(composerTelemetry ? { telemetry: composerTelemetry } : {}),
           ...(composerWorkingDirectory ? { workingDirectory: composerWorkingDirectory } : {}),
+          ...(mode === "session" ? { commands, onCompact: submitCompact, onCompactRefused: refuseCompact } : {}),
           controlRequests,
           ...(mode === "session"
             ? {
@@ -1488,6 +1639,9 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         displayTarget,
         composerTelemetry,
         composerWorkingDirectory,
+        commands,
+        refuseCompact,
+        submitCompact,
         controlRequests,
         sessionModelSnapshot,
         replyTarget,
@@ -1501,6 +1655,25 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         laneSnapshot?.state,
       ],
     );
+    // Bind the late answer to the committed composer and recheck its source before ordinary Send.
+    useLayoutEffect(() => {
+      const composer = contract?.core?.composer;
+      if (!canSendLateAnswer || !approvalLane || !composer || composer.readonly) return;
+      lateAnswerSend.current = async (text, offer) => {
+        if (offer.gatewayUrl !== approvalLane.gatewayUrl || offer.agentId !== approvalLane.agentId ||
+            offer.sessionId !== approvalLane.sessionId || offer.runtimeId !== approvalLane.sessionId) {
+          throw new Error("This request belongs to another conversation.");
+        }
+        const live = ui.store.getSnapshot();
+        if (live.sourceEpoch !== snapshot.sourceEpoch || live.status?.gatewayUrl !== offer.gatewayUrl ||
+            !live.status.connected || !live.status.writeAuthenticated || live.gatewayOffline ||
+            ui.store.replacingPublishedAuthority || !ui.memberForAgent(target, approvalLane)) {
+          throw new Error("This conversation cannot send.");
+        }
+        await composer.submit({ text });
+      };
+      return () => { lateAnswerSend.current = null; };
+    }, [approvalLane, canSendLateAnswer, contract, snapshot.sourceEpoch, target, ui]);
 
     const elements = useMemo<InteractiveElementInstance<AskUserElementPayload>[]>(() => {
       if (!conversationIdentity || !interactive || !contract) return [];
@@ -1600,12 +1773,6 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     // overlay, so it scrolls away with history exactly like the wire.
     return (
       <div className="nx-main" data-testid="nexus-conversation" ref={mainRef}>
-        {mode === "session" && !linkedSourceBlocked ? (
-          <CompactingStrip
-            compaction={streamSnapshot.compaction}
-            waitingCount={waitingMessagesCount}
-          />
-        ) : null}
         {signInOpen ? (
           <Wizard ui={ui} onDismiss={() => setSignInOpen(false)} />
         ) : null}
@@ -1713,6 +1880,15 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
               contract={contract}
               surfaceId={conversationIdentity.surfaceId}
               className="nx-chat-plane"
+              // T-470: the compacting strip sits in ChatPanel's header slot, pinned directly under
+              // the app's floating header; its measured height joins the transcript's top
+              // occlusion. As the first row of .nx-main it rendered under the header, unseen.
+              header={mode === "session" && !linkedSourceBlocked ? (
+                <CompactingStrip
+                  compaction={streamSnapshot.compaction}
+                  waitingCount={waitingMessagesCount}
+                />
+              ) : undefined}
               overlays={mode === "session" ? (
                 <LaneInbox
                   owner={displayTarget}
@@ -1739,7 +1915,22 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                 <>
                   {/* Any conversation with a composer: an ask-user card can come from a channel or DM too. */}
                   <InteractiveElementDock />
-                  {mode === "session" &&
+                  {compactFailure ? (
+                    <div className="nx-compact-held-cue nx-compact-request-cue" data-failed role="status" title={compactFailure.reason}>
+                      <TriangleAlert className="nx-compact-held-cue-icon" aria-hidden="true" />
+                      <span>Could not compact</span>
+                      <button type="button" onClick={retryCompact} aria-label="Send it again" title="Send it again">
+                        <RotateCcw aria-hidden="true" />
+                      </button>
+                    </div>
+                  ) : request && phase === "requested" ? (
+                    <div className="nx-compact-held-cue nx-compact-request-cue" role="status"
+                      title={compactPrompt?.error ?? (request.dispatchRevision === null
+                        ? "Waiting · sent when the current turn ends" : "/compact is sent.")}>
+                      <Send className="nx-compact-held-cue-icon" aria-hidden="true" />
+                      <span>Compact sent to {displayTarget}</span>
+                    </div>
+                  ) : mode === "session" &&
                   streamSnapshot.compaction.active !== null &&
                   waitingMessagesCount > 0 ? (
                     <div

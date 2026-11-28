@@ -4,7 +4,10 @@ from __future__ import annotations
 import json
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, ConfigDict, Field, JsonValue, SerializationInfo, model_serializer, model_validator
+from pydantic import (
+    AfterValidator, ConfigDict, Field, JsonValue, SerializationInfo, StrictBool, ValidationError,
+    field_validator, model_serializer, model_validator,
+)
 
 from .runtime_telemetry import Counter, Identity, Source, TelemetryWire
 
@@ -178,8 +181,9 @@ class _Open(_Lane):
     harness: Identity
     method: Method
     created_at_ms: Counter
-    deadline_at_ms: Counter
-    deadline_ms: Counter
+    # Absent or null for an untimed request (no-timer fix): it waits until answered.
+    deadline_at_ms: Counter | None = None
+    deadline_ms: Counter | None = None
     params: _Permission | _Elicitation
     rule_context: RuleContext | None = None
     # Unratified Gateway extras (such as policyContext or lensRuleContext)
@@ -191,6 +195,14 @@ class _Open(_Lane):
         if isinstance(data, dict) and data.get("method") == ELICITATION:
             return {k: v for k, v in data.items() if k not in ("ruleContext", "rule_context")}
         return data
+
+    @model_validator(mode="after")
+    def check_deadline_pair(self):
+        # Timed requests carry both deadline fields; untimed carry neither. A one-sided pair is
+        # refused rather than guessed at (the TS reader refuses the same rows).
+        if (self.deadline_ms is None) != (self.deadline_at_ms is None):
+            raise ValueError("deadlineMs and deadlineAtMs must both be present or both absent")
+        return self
 
     @model_validator(mode="after")
     def check_params(self):
@@ -214,13 +226,44 @@ class HookSnapshot(_Lane):
 HookDeliveryError = Literal["persistence_failed", "request_detached"]
 
 
+class _NativeEvidence(HookWire):
+    tracker_continuous: StrictBool
+    # The daemon omits unknown values; absent and null both mean unknown.
+    key_input_after_ask: StrictBool | None = None
+    empty_answers: StrictBool | None = None
+    elapsed_ms: Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)]
+
+    @model_serializer(mode="wrap")
+    def _serialize_evidence(self, handler, info: SerializationInfo) -> dict[str, object]:
+        result = handler(self)
+        # Null is meaningful (evidence unavailable / answers unreported) and must survive exclude_none.
+        for field, alias, value in (
+            ("key_input_after_ask", "keyInputAfterAsk", self.key_input_after_ask),
+            ("empty_answers", "emptyAnswers", self.empty_answers),
+        ):
+            if value is None:
+                result[field if info.by_alias is False else alias] = None
+        return result
+
+
 class HookReceipt(HookWire):
     request_id: Segment
     state: Literal["settled", "dismissed", "expired", "delivery_unknown"]
-    resolved_by: Literal["lens", "tui", "timeout", "policy", "cancelled"]
+    resolved_by: Identity
     settled_at_ms: Counter
     selected_option_id: Identity | None = None
     error: HookDeliveryError | None = None
+    native_evidence: _NativeEvidence | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @field_validator("native_evidence", mode="before")
+    @classmethod
+    def _read_native_evidence(cls, value):
+        if value is None:
+            return None
+        try:
+            return _NativeEvidence.model_validate(value)
+        except ValidationError:
+            return None
 
 
 class _Cursor(_Lane):

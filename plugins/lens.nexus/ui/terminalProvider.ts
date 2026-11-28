@@ -55,6 +55,7 @@ export function createNexusTerminalProvider(
     async connect(endpoint: TerminalEndpointRef): Promise<TerminalConnection> {
       const args = attachArgs(endpoint.endpointId);
       let attachId: string | undefined;
+      let closed = false;
       // Notice frames can arrive before IPC returns the new attach id. Keep
       // only the current boolean evidence, never another terminal's content.
       const initialHolds = new Set<string>();
@@ -74,6 +75,7 @@ export function createNexusTerminalProvider(
         }
       };
       const off = deps.events.on("terminal", (raw) => {
+        if (closed) return;
         const event = raw as TerminalOutputEvent;
         if (attachId !== undefined && event.attachId !== attachId) return;
         const held = "sessionId" in args ? deliveryHold(event) : undefined;
@@ -102,17 +104,32 @@ export function createNexusTerminalProvider(
         setHeld(initialHolds.has(attachId));
         initialHolds.clear();
       } catch (error) {
+        closed = true;
         off();
         throw error;
       }
-      let closed = false;
+      let startPromise: Promise<void> | null = null;
       return {
+        // Reattachment must retain exact runtime selectors. A legacy name can resolve to a
+        // replacement runtime, so it never gains automatic fresh-source restoration authority.
+        replayStrategy: "sessionId" in args ? "fresh-connection" : undefined,
+        start() {
+          if (closed) return Promise.reject(new Error("Terminal attachment is already closed."));
+          if (!outputListeners.size || !sizeListeners.size) return Promise.reject(new Error("Terminal output listeners are not ready."));
+          startPromise ??= deps.backend.invoke<{ ok: boolean }>("terminal_start", { attachId }).then((result) => {
+            if (closed) throw new Error("Terminal attachment is already closed.");
+            if (result?.ok !== true) throw new Error("Terminal stream readiness was not confirmed.");
+          });
+          return startPromise;
+        },
         onOutput(listener) {
+          if (closed) return () => undefined;
           const wrapped = (data: Uint8Array) => listener(data);
           outputListeners.add(wrapped);
           return () => outputListeners.delete(wrapped);
         },
         onSize(listener) {
+          if (closed) return () => undefined;
           sizeListeners.add(listener);
           if (declaredSize) listener(declaredSize);
           return () => sizeListeners.delete(listener);
@@ -132,6 +149,8 @@ export function createNexusTerminalProvider(
           if (closed) return;
           closed = true;
           setHeld(false);
+          outputListeners.clear();
+          sizeListeners.clear();
           off();
           void deps.backend.invoke("terminal_detach", { attachId });
         },

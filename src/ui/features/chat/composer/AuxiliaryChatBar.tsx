@@ -51,6 +51,9 @@ import {
 import { ProjectScopeBar } from "./ProjectScopeBar";
 import { WorkingDirectoryScopeBar } from "./WorkingDirectoryScopeBar";
 
+/** T-479: the write-in box on every question card, in place of the harness description. */
+const WRITE_IN_PROMPT = "Type your own answer...";
+
 type HeldControlPress = {
   requestKey: string;
   action: string;
@@ -826,7 +829,7 @@ function SettledControlRequestRow({
   notice: ControlRequestSettledNotice;
 }) {
   const icon =
-    notice.state === "lens" ? (
+    notice.state === "lens" || notice.state === "neutral" ? (
       <Check className="lens-composer-icon-sm" aria-hidden="true" />
     ) : notice.state === "tui" ? (
       <Terminal className="lens-composer-icon-sm" aria-hidden="true" />
@@ -1085,34 +1088,44 @@ function ControlRequestRow({
     },
   });
 
+  const renderActionButton = (
+    action: string,
+    {
+      onConfirm = () => triggerAction(action),
+      disabled = false,
+      defaultTone,
+    }: {
+      onConfirm?: () => void;
+      disabled?: boolean;
+      defaultTone?: "primary" | "danger";
+    } = {},
+  ) => {
+    const fmt = formatAction(action);
+    const tone = fmt.tone ?? defaultTone;
+    return (
+      <Button
+        key={`${entry.key}:${action}`}
+        type="button"
+        size="xs"
+        variant="ghost"
+        disabled={entry.answering || disabled}
+        title={fmt.shortcut ? `${fmt.label} (${fmt.shortcut})` : fmt.label}
+        data-shortcut={fmt.shortcut}
+        className={cn(
+          "lens-composer-auxbar-control-btn",
+          tone === "primary" && "lens-composer-auxbar-control-btn-primary",
+          tone === "danger" && "lens-composer-auxbar-control-btn-danger",
+        )}
+        {...guardedButtonProps(action, onConfirm)}
+      >
+        {fmt.label}
+      </Button>
+    );
+  };
+
   const renderActionButtons = () =>
     userMayAnswer ? (
-      entry.allowedActions.map((action) => {
-        const fmt = formatAction(action);
-        return (
-          <Button
-            key={`${entry.key}:${action}`}
-            type="button"
-            size="xs"
-            variant="ghost"
-            disabled={entry.answering}
-            title={
-              fmt.shortcut ? `${fmt.label} (${fmt.shortcut})` : fmt.label
-            }
-            data-shortcut={fmt.shortcut}
-            className={cn(
-              "lens-composer-auxbar-control-btn",
-              fmt.tone === "primary" &&
-                "lens-composer-auxbar-control-btn-primary",
-              fmt.tone === "danger" &&
-                "lens-composer-auxbar-control-btn-danger",
-            )}
-            {...guardedButtonProps(action, () => triggerAction(action))}
-          >
-            {fmt.label}
-          </Button>
-        );
-      })
+      entry.allowedActions.map((action) => renderActionButton(action))
     ) : (
       <span className="lens-composer-auxbar-meta u-shrink-0">
         Agent will answer
@@ -1168,7 +1181,13 @@ function ControlRequestRow({
     for (const field of formFields) {
       const val = formValues[field.id];
       const otherRaw = field.otherField ? formValues[field.otherField.id] : undefined;
-      const otherTrimmed = typeof otherRaw === "string" ? otherRaw.trim() : "";
+      // A secret value is sent exactly as typed; whitespace-only still counts as empty.
+      const otherTrimmed =
+        typeof otherRaw === "string" && otherRaw.trim().length > 0
+          ? field.otherField?.secret
+            ? otherRaw
+            : otherRaw.trim()
+          : "";
 
       if (field.type === "single") {
         const selected = typeof val === "string" ? val.trim() : "";
@@ -1201,7 +1220,8 @@ function ControlRequestRow({
           formMissingRequired = true;
         }
       } else {
-        const text = typeof val === "string" ? val.trim() : "";
+        const text =
+          typeof val === "string" && val.trim().length > 0 ? (field.secret ? val : val.trim()) : "";
         if (text) {
           formContent[field.id] = text;
         } else if (field.required) {
@@ -1435,10 +1455,11 @@ function ControlRequestRow({
                       {otherField && (
                         <Input
                           key={`${entry.key}:${otherField.id}`}
-                          type="text"
+                          type={otherField.secret ? "password" : "text"}
+                          autoComplete={otherField.secret ? "off" : undefined}
                           aria-label={otherField.label}
                           disabled={entry.answering}
-                          placeholder={otherField.description ?? "Other..."}
+                          placeholder={WRITE_IN_PROMPT}
                           className="lens-composer-auxbar-field-input"
                           value={typeof otherValue === "string" ? otherValue : ""}
                           onChange={(event) => {
@@ -1519,10 +1540,11 @@ function ControlRequestRow({
                       {otherField && (
                         <Input
                           key={`${entry.key}:${otherField.id}`}
-                          type="text"
+                          type={otherField.secret ? "password" : "text"}
+                          autoComplete={otherField.secret ? "off" : undefined}
                           aria-label={otherField.label}
                           disabled={entry.answering}
-                          placeholder={otherField.description ?? "Other..."}
+                          placeholder={WRITE_IN_PROMPT}
                           className="lens-composer-auxbar-field-input"
                           value={typeof otherValue === "string" ? otherValue : ""}
                           onChange={(event) => {
@@ -1582,10 +1604,11 @@ function ControlRequestRow({
                   ) : (
                     <Input
                       key={`${entry.key}:${field.id}`}
-                      type={field.type === "number" ? "number" : "text"}
+                      type={field.type === "number" ? "number" : field.secret ? "password" : "text"}
+                      autoComplete={field.secret ? "off" : undefined}
                       aria-label={field.label}
                       disabled={entry.answering}
-                      placeholder={field.description ?? field.label}
+                      placeholder={field.writeIn ? WRITE_IN_PROMPT : (field.description ?? field.label)}
                       className="lens-composer-auxbar-field-input"
                       value={value === undefined || value === null ? "" : String(value)}
                       onChange={(event) => {
@@ -1623,28 +1646,14 @@ function ControlRequestRow({
             <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
               {userMayAnswer ? (
                 <>
-                  <Button
-                    key={`${entry.key}:accept`}
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    disabled={entry.answering || formMissingRequired}
-                    className="lens-composer-auxbar-control-btn lens-composer-auxbar-control-btn-primary"
-                    {...guardedButtonProps("accept", submitFormAccept)}
-                  >
-                    {formatAction("accept").label}
-                  </Button>
-                  <Button
-                    key={`${entry.key}:decline`}
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    disabled={entry.answering}
-                    className="lens-composer-auxbar-control-btn lens-composer-auxbar-control-btn-danger"
-                    {...guardedButtonProps("decline", () => triggerAction("decline"))}
-                  >
-                    {formatAction("decline").label}
-                  </Button>
+                  {/* A form offered without "accept" (e.g. a late card whose answer must go to the terminal) shows no Accept. */}
+                  {entry.allowedActions.includes("accept") &&
+                    renderActionButton("accept", {
+                      onConfirm: submitFormAccept,
+                      disabled: formMissingRequired,
+                      defaultTone: "primary",
+                    })}
+                  {renderActionButton("decline", { defaultTone: "danger" })}
                 </>
               ) : (
                 <span className="lens-composer-auxbar-meta u-shrink-0">

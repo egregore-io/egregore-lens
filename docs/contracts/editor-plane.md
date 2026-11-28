@@ -117,7 +117,7 @@ the command palette with Escape restores focus to the editor that opened it.
 
 - **Reserved chords (never claimable):** `Mod-s`, `Mod-f`, `Mod-z`, `Mod-y`, `Mod-Shift-z`, `Mod-a` in both Ctrl and Meta forms on all platforms, plus all 12 normalized palette `k` strokes (`Ctrl`/`Meta` with `k`, any `Shift`/`Alt`).
 - **Key identity:** CodeMirror modifier spellings only (`Command-` and `Option-` refused); single-letter keys lowercase; prefix conflicts and duplicates refused (first wins); max 32 bindings.
-- **Global handlers:** host respects `defaultPrevented` in both preview states; Escape coordinator's existing guard (`escapeCoordinator.ts:89`) is cited and tested, not altered; floating chat capture-phase Escape defers to a one-shot bubble listener on `data-lens-editor-scope`.
+- **Global handlers:** host respects `defaultPrevented` in both preview states. The left-rail Cmd/Ctrl+B shortcut never acts from inside `data-lens-editor-scope`, including Read and Edit with Vim off. Escape coordinator's existing guard (`escapeCoordinator.ts:89`) is cited and tested, not altered; floating chat capture-phase Escape defers to a one-shot bubble listener on `data-lens-editor-scope`.
 - **Commands (`runCommand`):** `edit.*` (headless), `search.*` (mounted view + search), `md.*` (markdown-only, headless), and declared `textCommands` (`wrap`, `linePrefix`, `stripInline`, max 32, language-neutral, resolved only from the currently attached view's validated declarations; core id collisions and duplicates refused, first wins).
 
 ## Plugin door (Phase B / B1 — ratified)

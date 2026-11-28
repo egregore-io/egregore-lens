@@ -914,6 +914,8 @@
 .lens-chat-panel-header {
   left: 0;
   right: var(--lens-scrollbar-gutter, 0px);
-  z-index: 3;
+  /* Above the top-occlusion fade (z-index 10), which would otherwise dim panel chrome such as the
+     compacting strip (T-470). */
+  z-index: 11;
   background: var(--lens-bg-primary);
 }

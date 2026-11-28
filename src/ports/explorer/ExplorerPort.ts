@@ -33,7 +33,7 @@ export interface ExplorerPort {
   getUserHomePath(): Promise<string | null>;
   readFile(
     path: string,
-    options?: { cwd?: string | null; maxBytes?: number | null; visitId?: string | null },
+    options?: { cwd?: string | null; maxBytes?: number | null; visitId?: string | null; expectedPath?: string },
   ): Promise<WorkspaceFileReadResult>;
   // The browsable tree is a filesystem VIEW (decoupled from the model's open
   // set), not scaffold state — file_manager has no `tree` field.

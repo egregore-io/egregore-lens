@@ -140,11 +140,63 @@ async def read_frame(reader: asyncio.StreamReader) -> tuple[int, bytes] | None:
 EmitFn = Callable[[dict], None]
 
 
-class TerminalAttach:
+class _DeferredReader:
+    """One local reader lifetime; readiness never writes to or resizes its terminal."""
+
+    def __init__(self) -> None:
+        self._task: asyncio.Task | None = None
+        self._closed = False
+        self._close_task: asyncio.Task | None = None
+        self._initial_output = asyncio.Event()
+        self._initial_error: str | None = None
+
+    async def start(self) -> None:
+        if self._closed:
+            raise RuntimeError("Terminal attachment is closed.")
+        if self._task is None:
+            self._task = asyncio.create_task(self._read_loop())
+        try:
+            await asyncio.wait_for(self._initial_output.wait(), 5)
+        except TimeoutError as error:
+            raise RuntimeError("Terminal did not provide its current screen within 5 seconds.") from error
+        if self._closed:
+            raise RuntimeError(self._initial_error or "Terminal attachment is closed.")
+        if self._initial_error:
+            raise RuntimeError(self._initial_error)
+
+    async def close(self) -> None:
+        if self._close_task is None:
+            self._retire()
+            self._close_task = asyncio.create_task(self._close())
+        # Closing the pane can cancel its IPC caller. The already-owned reader/CLI cleanup
+        # still completes, without reviving a stream or sending terminal input.
+        await asyncio.shield(self._close_task)
+
+    async def _close(self) -> None:
+        raise NotImplementedError
+
+    async def _read_loop(self) -> None:
+        raise NotImplementedError
+
+    def _output_ready(self) -> None:
+        self._initial_output.set()
+
+    def _read_failed(self, message: str) -> None:
+        if not self._initial_output.is_set():
+            self._initial_error = message
+        self._initial_output.set()
+
+    def _retire(self) -> None:
+        self._closed = True
+        self._read_failed("Terminal stream closed before its current screen arrived.")
+
+
+class TerminalAttach(_DeferredReader):
     """One live attach to a daemon terminal socket for a single agent session.
 
-    Dials the UDS, sends ``Auth(token)`` + ``Hello(session_id)``, then runs a
-    background reader that emits ordered ``output``/``error``/``exit`` events
+    Dials the UDS and sends ``Auth(token)`` + ``Hello(session_id)``. ``start``
+    arms the reader after renderer subscription, then confirms initial output.
+    The reader emits ordered ``output``/``error``/``exit`` events
     (base64 raw PTY bytes). ``write_input``/``write_resize`` push frames back;
     ``close`` cancels the reader and closes the socket.
     """
@@ -156,12 +208,12 @@ class TerminalAttach:
         writer: asyncio.StreamWriter,
         emit: EmitFn,
     ) -> None:
+        super().__init__()
         self.attach_id = attach_id
         self._reader = reader
         self._writer = writer
         self._emit = emit
         self._seq = 0
-        self._task: asyncio.Task | None = None
 
     @classmethod
     async def open(
@@ -172,7 +224,6 @@ class TerminalAttach:
         writer.write(encode_hello(endpoint.session_id))
         await writer.drain()
         self = cls(attach_id, reader, writer, emit)
-        self._task = asyncio.create_task(self._read_loop())
         return self
 
     def _next(self, event: dict) -> None:
@@ -186,13 +237,14 @@ class TerminalAttach:
                 if frame is None:
                     break
                 kind, payload = frame
-                if kind == FRAME_OUTPUT:
+                if kind == FRAME_OUTPUT and payload:
                     self._next(
                         {
                             "kind": "output",
                             "chunk": base64.b64encode(payload).decode("ascii"),
                         }
                     )
+                    self._output_ready()
                 elif kind == FRAME_RESIZE:
                     # Daemon -> client on attach: the pty's authoritative size. The
                     # renderer sizes its grid to THIS (never the pane fit) so cursor
@@ -200,6 +252,7 @@ class TerminalAttach:
                     cols, rows = decode_resize(payload)
                     self._next({"kind": "resize", "cols": cols, "rows": rows})
                 elif kind == FRAME_ERROR:
+                    self._read_failed(payload.decode("utf-8", "replace"))
                     self._next(
                         {
                             "kind": "error",
@@ -210,8 +263,10 @@ class TerminalAttach:
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001 — surface loudly, never silent
+            self._read_failed(str(err))
             self._next({"kind": "error", "message": str(err)})
         finally:
+            self._retire()
             self._next({"kind": "exit"})
 
     async def write_input(self, data: bytes) -> None:
@@ -222,7 +277,7 @@ class TerminalAttach:
         self._writer.write(encode_resize(cols, rows))
         await self._writer.drain()
 
-    async def close(self) -> None:
+    async def _close(self) -> None:
         if self._task is not None:
             self._task.cancel()
             try:
@@ -249,7 +304,7 @@ def subprocess_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in _AGENT_IDENTITY_ENV}
 
 
-class SubprocessTerminalAttach:
+class SubprocessTerminalAttach(_DeferredReader):
     """A local pty hosting a CLI (codex policy: `nexus attach <name>`).
 
     Same emit surface as TerminalAttach (output/error/exit events, base64
@@ -258,12 +313,12 @@ class SubprocessTerminalAttach:
     """
 
     def __init__(self, attach_id: str, emit: EmitFn) -> None:
+        super().__init__()
         self.attach_id = attach_id
         self._emit = emit
         self._seq = 0
         self._pid: int | None = None
         self._fd: int | None = None
-        self._task: asyncio.Task | None = None
 
     @classmethod
     async def spawn(
@@ -282,7 +337,6 @@ class SubprocessTerminalAttach:
                 os._exit(127)
         self._pid, self._fd = pid, fd
         os.set_blocking(fd, False)
-        self._task = asyncio.create_task(self._read_loop())
         return self
 
     def _next(self, event: dict) -> None:
@@ -308,13 +362,55 @@ class SubprocessTerminalAttach:
                 self._next(
                     {"kind": "output", "chunk": base64.b64encode(chunk).decode("ascii")}
                 )
+                self._output_ready()
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001 — loud, never a silent blank pane
+            self._read_failed(str(err))
             self._next({"kind": "error", "message": str(err)})
         finally:
+            self._retire()
             loop.remove_reader(self._fd)
+            self._try_reap_child()
             self._next({"kind": "exit"})
+
+    def _try_reap_child(self) -> bool:
+        if self._pid is None:
+            return True
+        try:
+            reaped, _ = os.waitpid(self._pid, os.WNOHANG)
+        except ChildProcessError:
+            self._pid = None
+            return True
+        if reaped:
+            self._pid = None
+            return True
+        return False
+
+    async def _stop_child(self) -> None:
+        # An unreaped child PID remains reserved. Reap before signalling, and never signal a
+        # stale numeric PID after natural reader exit or another close has retired it.
+        if self._try_reap_child():
+            return
+        pid = self._pid
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        for _ in range(50):
+            if self._try_reap_child():
+                return
+            await asyncio.sleep(.01)
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            await asyncio.to_thread(os.waitpid, pid, 0)
+        except ChildProcessError:
+            pass
+        if self._pid == pid:
+            self._pid = None
 
     async def write_input(self, data: bytes) -> None:
         os.write(self._fd, data)
@@ -332,18 +428,14 @@ class SubprocessTerminalAttach:
             except ProcessLookupError:
                 pass
 
-    async def close(self) -> None:
+    async def _close(self) -> None:
         if self._task is not None:
             self._task.cancel()
             try:
                 await self._task
             except asyncio.CancelledError:
                 pass
-        if self._pid:
-            try:
-                os.kill(self._pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+        await self._stop_child()
         if self._fd is not None:
             try:
                 os.close(self._fd)

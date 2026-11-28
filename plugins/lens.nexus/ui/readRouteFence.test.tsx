@@ -52,7 +52,9 @@ function catalogOf(gateway: string, args: Args) {
   return {
     harness: "claude",
     catalogVersion: `${gateway}|${String(args.agentId)}|${String(args.sessionId)}`,
-    commands: [{ name: "compact", class: "harness", invocation: "structured", args: [] }],
+    commands: ["compact", "clear"].map((name) => ({
+      name, class: "harness", invocation: "structured", args: [],
+    })),
   };
 }
 
@@ -381,14 +383,14 @@ describe("claimLane", () => {
     expect(ui.commandCatalogFor("one", { ...S1, gatewayUrl: A })).toBeNull();
   });
 
-  it("lets a linked pane's slash command route through its own catalog with its own authority", async () => {
+  it("routes /clear from a linked pane through its own catalog with its own authority", async () => {
     const { ui, invoke } = await harness({ members: [S1, OTHER] });
     const lane = { ...OTHER, gatewayUrl: A };
     await mount(ui, { mode: "session", target: "one", ...lane });
     await waitFor(() => expect(ui.commandCatalogFor("one", lane)).not.toBeNull());
 
     const input = await screen.findByRole("textbox");
-    fireEvent.change(input, { target: { value: "/compact" } });
+    fireEvent.change(input, { target: { value: "/clear" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(calls(invoke, "command")).toHaveLength(1));
 
@@ -396,7 +398,7 @@ describe("claimLane", () => {
       name: "one",
       ...OTHER,
       expectedGatewayUrl: A,
-      command: "compact",
+      command: "clear",
     });
     expect(calls(invoke, "prompt")).toEqual([]);
     // Routed as a command up front: no prompt-queue placeholder was made.

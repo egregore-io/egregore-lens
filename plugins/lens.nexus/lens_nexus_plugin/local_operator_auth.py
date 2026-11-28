@@ -4,8 +4,9 @@ from collections import deque
 from lens_nexus_plugin.recording_auth import AuthHTTPError, LocalOperatorUnavailable, ScopedAuth
 
 
+# Launch and lifecycle use separate agent scopes. Keep admin:* out of this credential.
 CONTROL_SCOPES = ("message:read", "message:send", "agent:read", "agent:configure",
-                  "thread:read", "thread:write", "search:read")
+                  "agent:lifecycle", "agent:launch", "thread:read", "thread:write", "search:read")
 _CONTROL_MINT_ATTEMPTS = deque()
 
 

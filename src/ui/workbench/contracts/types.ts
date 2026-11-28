@@ -729,6 +729,17 @@ export type ChatReasoningAddOnCapability = {
   setReasoningEffort?(effort: ReasoningEffort): Promise<void> | void;
 };
 
+export type ChatComposerCommand = {
+  name: string;
+  description: string;
+  icon?: "compact" | "model" | "clear";
+  argument?: string;
+  inputHint?: string;
+  disabledReason?: string;
+  /** The owning conversation rejects attached drafts with a command-specific reason. */
+  acceptsAttachments?: false;
+};
+
 /** Read-only, exact-chat display data. Presence forbids global provider fallback.
  * Percentages are source-supplied display values, not inferred token budgets. */
 export type ChatTelemetryAddOnCapability = {
@@ -755,6 +766,8 @@ export type ChatTelemetryAddOnCapability = {
 };
 
 export type ChatAddOnsContract = {
+  /** Lane-owned catalog for inserting text into the shared composer. */
+  commands?: { label?: string; items: readonly ChatComposerCommand[] };
   telemetry?: ChatTelemetryAddOnCapability;
   profile: Capability<ChatProfileAddOnCapability>;
   context: Capability<ChatContextAddOnCapability>;
@@ -951,6 +964,8 @@ export type ControlRequestFormOtherField = {
   id: string;
   label: string;
   description?: string;
+  /** Secret input (`_meta.isSecret`, or its base question is secret): masked and sent exactly. */
+  secret?: boolean;
 };
 
 export type ControlRequestFormField = {
@@ -961,6 +976,10 @@ export type ControlRequestFormField = {
   description?: string;
   options?: readonly ControlRequestFormFieldOption[];
   otherField?: ControlRequestFormOtherField;
+  /** Secret input (`_meta.isSecret`): masked, and its text is sent exactly as typed (untrimmed). */
+  secret?: boolean;
+  /** A `<question>_other` write-in shown on its own (its question has no choices). */
+  writeIn?: boolean;
 };
 
 export type ControlRequestFormPrompt = {
@@ -970,7 +989,7 @@ export type ControlRequestFormPrompt = {
 
 export type ControlRequestSettledNotice = {
   key: string;
-  state: "lens" | "tui" | "expired" | "unknown";
+  state: "lens" | "tui" | "expired" | "unknown" | "neutral";
   summary: string;
   detail?: string;
   settledAtMs: number;

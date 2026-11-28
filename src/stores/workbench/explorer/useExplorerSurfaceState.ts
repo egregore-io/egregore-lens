@@ -488,6 +488,46 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   // pane has already moved to another (still loading) selection.
   const fileLoadingRef = useRef(fileLoading);
   fileLoadingRef.current = fileLoading;
+  const activeFileRef = useRef(activeFile);
+  activeFileRef.current = activeFile;
+  const refreshCleanPreview = useCallback(async (
+    baseline: WorkspaceFileReadResult,
+    stillReading: () => boolean,
+  ) => {
+    const selectedPath = activePathRef.current;
+    if (!selectedPath) return;
+    const previouslyRead = selectedPathsRef.current.get(baseline.path) === selectedPath;
+    // A session save can leave a projected preview without a disk stamp.
+    // Adopt a disk revision only if this pane already read that exact path.
+    if ((!baseline.file_stamp || selectedPath !== baseline.path) && !previouslyRead) return;
+    const visit = fileVisitRef.current;
+    const session = sessionIdRef.current;
+    const instance = instanceStateRef.current;
+    const owns = () =>
+      stillReading() && paneAliveRef.current && fileVisitRef.current === visit &&
+      sessionIdRef.current === session && instanceStateRef.current === instance &&
+      !fileLoadingRef.current && activePathRef.current === selectedPath && activeFileRef.current === baseline;
+    if (!owns()) return;
+    // Both reads are presentation only: bind the selected spelling to the
+    // same canonical target, and never supply a workspace edit admission id.
+    const options = {
+      cwd: treeResult.working_dir ?? treeResult.active_directory ?? null,
+      expectedPath: baseline.path,
+    };
+    try {
+      const info = await explorer.readFile(selectedPath, { ...options, maxBytes: 0 });
+      if (!owns() || info.path !== baseline.path || !info.file_stamp || info.file_stamp === baseline.file_stamp) return;
+      const fresh = await explorer.readFile(selectedPath, options);
+      if (!owns() || fresh.path !== baseline.path || !fresh.file_stamp || fresh.file_stamp === baseline.file_stamp) return;
+      setPreviewCache((current) => current[baseline.path] === baseline
+        ? { ...current, [baseline.path]: fresh }
+        : current);
+      setActiveFile((current) => current === baseline ? fresh : current);
+    } catch {
+      // An atomic replacement or transient error may briefly make the path
+      // unavailable. Keep the last good preview and try on the next check.
+    }
+  }, [explorer, treeResult.active_directory, treeResult.working_dir]);
   const assertLiveSelection = useCallback((file: WorkspaceFileReadResult) => {
     const active = activePathRef.current;
     const live =
@@ -821,6 +861,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     newFileTabActive,
     readingPaths,
     refreshFile,
+    refreshCleanPreview,
     saveFile,
     removeFileFromContext,
     selectOpenFile,

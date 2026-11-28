@@ -796,6 +796,59 @@ describe("NexusSessionStreamStore", () => {
     expect(store.getSnapshot("osprey").turnActive).toBe(false);
   });
 
+  it("records live turn endings independently of corrections to the busy bit", () => {
+    const store = new NexusSessionStreamStore();
+    store.apply({ session: "osprey", op: "turn_active", turnActive: true });
+    const busyRevision = store.getSnapshot("osprey").revision;
+    store.apply({ session: "osprey", op: "turn_active", turnActive: false, turnEndObserved: false });
+    expect(store.getSnapshot("osprey").turnActive).toBe(false);
+    expect(store.getSnapshot("osprey").turnEndRevision).toBe(0);
+
+    store.apply({ session: "osprey", op: "turn_active", turnActive: false });
+    expect(store.getSnapshot("osprey").turnEndRevision).toBeGreaterThan(busyRevision);
+    store.apply({ session: "osprey", op: "turn_active", turnActive: true });
+    expect(store.getSnapshot("osprey").turnEndRevision).toBe(0);
+  });
+
+  it("discards turn-end evidence when the observer disconnects in the same batch", () => {
+    const store = new NexusSessionStreamStore();
+    store.apply({ session: "osprey", op: "turn_active", turnActive: true });
+    store.applyBatch([
+      { session: "osprey", op: "turn_active", turnActive: false },
+      { session: "osprey", op: "compaction_state", state: "cleared", reason: "disconnect" },
+    ]);
+    expect(store.getSnapshot("osprey").turnEndRevision).toBe(0);
+
+    store.apply({ session: "osprey", op: "turn_active", turnActive: false });
+    expect(store.getSnapshot("osprey").turnEndRevision).toBeGreaterThan(0);
+  });
+
+  it("requires fresh live verified idle when native observation owns turn state", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "s_osprey");
+    const apply = (
+      state: "nativeOpen" | "verifiedIdle",
+      revision: number,
+      observationReadCurrent?: boolean,
+    ) => store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      observationReadCurrent,
+      observation: { sessionId: "s_osprey", state, owner: "boot", revision, steerCapability: "none" },
+    });
+    apply("nativeOpen", 1);
+    store.apply({ session: "osprey", op: "turn_active", turnActive: false });
+    expect(store.getSnapshot("osprey").turnEndRevision).toBe(0);
+    apply("verifiedIdle", 2, true);
+    apply("verifiedIdle", 2);
+    expect(store.getSnapshot("osprey").turnEndRevision).toBe(0);
+    apply("verifiedIdle", 3);
+    const ended = store.getSnapshot("osprey").turnEndRevision;
+    expect(ended).toBeGreaterThan(0);
+    apply("verifiedIdle", 3);
+    expect(store.getSnapshot("osprey").turnEndRevision).toBe(ended);
+  });
+
   it("drops native ownership on exact lane rebind", () => {
     const store = new NexusSessionStreamStore();
     store.bindRuntimeSession("osprey", "S1");

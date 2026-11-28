@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The rail's Ctrl/Cmd-B against a Lens editor (contract §6c R4): a key the
-// editor consumed inside its preview scope is ignored; everything else is
-// unchanged. Real editor and vim; only the layout and rail stores are stubbed
+// editor owns the chord anywhere inside its scope. Real editor and Vim;
+// only the layout and rail stores are stubbed
 // so a rail step can be counted.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,12 +44,12 @@ function Rail() {
   useRailShellHotkey();
   return null;
 }
-async function mount() {
+async function mount(editable = true) {
   const { container } = render(
     <>
       <Rail />
       <button type="button">Outside</button>
-      <CodeMirrorViewer contents={Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n")} editable onChange={() => {}} path="/w/a.md" />
+      <CodeMirrorViewer contents={Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n")} editable={editable} onChange={() => {}} path="/w/a.md" />
     </>,
   );
   await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
@@ -86,11 +86,14 @@ describe("rail Ctrl-B and a Lens editor", () => {
     expect(rail.steps).toEqual([]);
   });
 
-  it("preview on: an unconsumed Ctrl-B in the editor steps the rail, as before", async () => {
-    prefs(true, false);
-    const view = await mount();
+  it.each([true, false])("keeps Ctrl-B out of the rail with Vim off (editable=%s)", async (editable) => {
+    prefs(false, false);
+    const view = await mount(editable);
+    act(() => view.focus());
+    expect(document.activeElement).toBe(view.contentDOM);
     ctrlB(view.contentDOM);
-    expect(rail.steps).toEqual(["spine"]);
+    expect(rail.steps).toEqual([]);
+    expect(document.activeElement).toBe(view.contentDOM);
   });
 
   it("preview off: editor scope is always on, so an editor-consumed Ctrl-B does not step the rail", async () => {

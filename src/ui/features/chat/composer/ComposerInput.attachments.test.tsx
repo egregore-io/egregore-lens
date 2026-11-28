@@ -100,6 +100,7 @@ vi.mock("@/ui/features/chat/attachments/imageCompression", () => ({
 }));
 
 import { ComposerInput } from "./ComposerInput";
+import { ComposerDraft } from "./ComposerDraft";
 import { AuxiliaryChatBar } from "./AuxiliaryChatBar";
 
 import { ChatContractProvider } from "../chatContractContext";
@@ -1339,6 +1340,52 @@ describe("ComposerInput image attachments", () => {
     );
     expect(screen.queryByText("cat.png")).toBe(null);
     expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps a text-only command draft with attachments after the model loses image support", async () => {
+    mockListProviders.mockResolvedValue({
+      groups: [{ models: [{ id: chatState.activeModel.provider, attachment: false }] }],
+    });
+    const draftStore = new ComposerDraft();
+    const text = "  /example keep this  ";
+    const attachment = {
+      id: "selected-image", label: "cat.png", media_kind: "image" as const,
+      path: "/fixture/cat.png", mime_type: "image/png", previewUrl: "blob:lens-preview-cat",
+      bytes: 3, compressed: false, originalBytes: 3,
+    };
+    draftStore.setText(text);
+    draftStore.addAttachment(attachment);
+    const contract = testContract();
+    const reason = "Remove the attachment before running this command";
+    mockSendMessage.mockRejectedValueOnce(new Error(reason));
+    render(
+      <ChatContractProvider contract={{
+        ...contract,
+        addOns: {
+          ...contract.addOns,
+          commands: { items: [{ name: "example", description: "Example command", acceptsAttachments: false }] },
+        },
+      }}>
+        <ComposerInput draftStore={draftStore} />
+      </ChatContractProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Add content" }).title).toBe(
+        "This model can't read images",
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
+      new Error(reason), expect.objectContaining({ action: "message.send" }),
+    ));
+    expect(mockSendMessage).toHaveBeenCalledWith({
+      text, attachments: [expect.objectContaining({ path: attachment.path })],
+    });
+    expect(draftStore.getSnapshot()).toMatchObject({ text, attachments: [attachment] });
+    expect(screen.getByText("cat.png")).toBeTruthy();
+    expect(mockRevokeObjectURL).not.toHaveBeenCalled();
   });
 });
 

@@ -1,0 +1,212 @@
+"""Initial screen delivery is held until the exact renderer attachment is ready.
+
+Uses private sockets/processes only: no live daemon, Gateway, vendor or PTY input.
+"""
+import asyncio
+import base64
+import os
+import sys
+
+from lens_nexus_plugin.terminal import (
+    FRAME_AUTH, FRAME_HELLO, FRAME_OUTPUT, TerminalAttach, TerminalEndpoint,
+    encode_frame, encode_resize, read_frame,
+)
+from lens_nexus_plugin.terminal.terminal import SubprocessTerminalAttach
+
+
+def test_current_screen_waits_for_ready_and_preserves_size_snapshot_delta_order(tmp_path):
+    async def scenario():
+        emitted = []
+        sent = asyncio.Event()
+        peer_closed = asyncio.Event()
+        received = []
+        snapshot = b"\x1b[H\x1b[2JAGENT HEADER\r\nCURRENT BODY\r\n? for shortcuts"
+
+        async def peer(reader, writer):
+            try:
+                received.append(await read_frame(reader))
+                received.append(await read_frame(reader))
+                writer.write(encode_resize(120, 38))
+                writer.write(encode_frame(FRAME_OUTPUT, snapshot))
+                writer.write(encode_frame(FRAME_OUTPUT, b"\x1b[38;1Hstatus delta"))
+                await writer.drain()
+                sent.set()
+                assert await read_frame(reader) is None, "view attachment must not type or resize"
+            finally:
+                writer.close()
+                await writer.wait_closed()
+                peer_closed.set()
+
+        path = str(tmp_path / "initial.sock")
+        server = await asyncio.start_unix_server(peer, path=path)
+        attach = None
+        try:
+            attach = await TerminalAttach.open(TerminalEndpoint("s_initial", path, "fixture"), emitted.append, "initial")
+            await asyncio.wait_for(sent.wait(), 1)
+            await asyncio.sleep(.025)
+            assert emitted == [], "initial size/snapshot escaped before the renderer knew its attach ID"
+            await attach.start()
+            await attach.start()  # idempotent, never a duplicate initial paint
+            for _ in range(100):
+                if len(emitted) >= 3:
+                    break
+                await asyncio.sleep(.005)
+            assert [e["kind"] for e in emitted] == ["resize", "output", "output"]
+            assert (emitted[0]["cols"], emitted[0]["rows"]) == (120, 38)
+            assert base64.b64decode(emitted[1]["chunk"]) == snapshot
+            assert [e["seq"] for e in emitted] == [1, 2, 3]
+            assert all(e["attachId"] == "initial" for e in emitted)
+        finally:
+            if attach:
+                await attach.close()
+            await asyncio.wait_for(peer_closed.wait(), 1)
+            server.close()
+            await server.wait_closed()
+        assert received == [(FRAME_AUTH, b"fixture"), (FRAME_HELLO, b"s_initial")]
+
+    asyncio.run(scenario())
+
+
+def test_hosted_cli_screen_also_waits_for_ready_and_close_does_not_submit():
+    async def scenario():
+        emitted = []
+        attach = await SubprocessTerminalAttach.spawn(
+            [sys.executable, "-I", "-S", "-c", "import os,time; os.write(1,b'INITIAL CLI SCREEN\\r\\n'); time.sleep(30)"],
+            emitted.append, "cli-initial",
+        )
+        pid = attach._pid
+        try:
+            await asyncio.sleep(.1)
+            assert emitted == [], "hosted CLI screen escaped before renderer readiness"
+            await attach.start()
+            for _ in range(100):
+                if emitted:
+                    break
+                await asyncio.sleep(.005)
+            assert b"INITIAL CLI SCREEN" in base64.b64decode(emitted[0]["chunk"])
+        finally:
+            await attach.close()
+            try:
+                assert attach._pid is None, "closing the viewer must reap its owned CLI child"
+            finally:
+                if pid:
+                    try:
+                        await asyncio.to_thread(os.waitpid, pid, 0)
+                    except ChildProcessError:
+                        pass
+
+    asyncio.run(scenario())
+
+
+def test_size_or_error_without_initial_output_never_confirms_readiness(tmp_path):
+    from lens_nexus_plugin.terminal.terminal import FRAME_ERROR
+    import pytest
+
+    async def scenario(error):
+        path = str(tmp_path / ("failure.sock" if error else "empty.sock"))
+        emitted = []
+        received = []
+
+        async def peer(reader, writer):
+            received.extend([await read_frame(reader), await read_frame(reader)])
+            writer.write(encode_resize(120, 38))
+            if error:
+                writer.write(encode_frame(FRAME_ERROR, b"fixture authentication refused"))
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        server = await asyncio.start_unix_server(peer, path=path)
+        attach = await TerminalAttach.open(TerminalEndpoint("s_initial", path, "fixture"), emitted.append, "failed")
+        try:
+            with pytest.raises(RuntimeError, match="refused|closed"):
+                await attach.start()
+            assert not any(e["kind"] == "output" for e in emitted)
+        finally:
+            await attach.close()
+            server.close()
+            await server.wait_closed()
+        assert received == [(FRAME_AUTH, b"fixture"), (FRAME_HELLO, b"s_initial")]
+
+    for error in [False, True]:
+        asyncio.run(scenario(error))
+
+
+def test_closed_unstarted_attach_never_emits_or_revives(tmp_path):
+    import pytest
+
+    async def scenario():
+        path = str(tmp_path / "closed.sock")
+        peer_closed = asyncio.Event()
+        emitted = []
+
+        async def peer(reader, writer):
+            try:
+                await read_frame(reader)
+                await read_frame(reader)
+                writer.write(encode_frame(FRAME_OUTPUT, b"not subscribed"))
+                await writer.drain()
+                await reader.read()
+            except ConnectionError:
+                pass  # closing before reading pending server bytes may reset the socket
+            finally:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except ConnectionError:
+                    pass
+                peer_closed.set()
+
+        server = await asyncio.start_unix_server(peer, path=path)
+        attach = await TerminalAttach.open(TerminalEndpoint("s_initial", path, "fixture"), emitted.append, "closed")
+        await attach.close()
+        await attach.close()
+        with pytest.raises(RuntimeError, match="closed"):
+            await attach.start()
+        await asyncio.wait_for(peer_closed.wait(), 1)
+        assert emitted == []
+        server.close()
+        await server.wait_closed()
+
+    asyncio.run(scenario())
+
+
+def test_cancelled_close_still_reaps_owned_unstarted_cli(tmp_path):
+    import signal
+    import pytest
+
+    async def scenario():
+        ready = tmp_path / "ready"
+        attach = await SubprocessTerminalAttach.spawn(
+            [sys.executable, "-I", "-S", "-c",
+             "import signal,time,sys; from pathlib import Path; signal.signal(signal.SIGTERM,signal.SIG_IGN); Path(sys.argv[1]).touch(); time.sleep(30)", str(ready)],
+            lambda _event: None, "cancelled-close",
+        )
+        pid = attach._pid
+        try:
+            for _ in range(100):
+                if ready.exists():
+                    break
+                await asyncio.sleep(.01)
+            assert ready.exists()
+            closing = asyncio.create_task(attach.close())
+            await asyncio.sleep(.02)
+            closing.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await closing
+            await asyncio.wait_for(attach.close(), 2)
+            assert attach._pid is None
+            with pytest.raises(RuntimeError, match="closed"):
+                await attach.start()
+        finally:
+            await attach.close()
+            if pid:
+                try:
+                    child, _ = os.waitpid(pid, os.WNOHANG)
+                    if not child:
+                        os.kill(pid, signal.SIGKILL)
+                        await asyncio.to_thread(os.waitpid, pid, 0)
+                except ChildProcessError:
+                    pass
+
+    asyncio.run(scenario())

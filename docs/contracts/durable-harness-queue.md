@@ -135,6 +135,10 @@ fact keyed by stable identity.
   exact terminal receipt retires transport pending, including delivery-uncertain
   failure, but does not establish nonacceptance, model application, or permission
   to retry. Uncertain notices do not auto-dismiss or populate model retryDraft.
+  The [Nexus composer `/compact` request](./chat-pane-binding.md#composer-command-catalog)
+  uses compaction episodes as its outcome authority. A failed prompt before any
+  such episode releases the composer request for explicit retry and keeps its
+  original queue evidence available for inspection.
   Inspection is bounded and restart-safe: the plugin backend records the original
   client ID, exact Gateway/agent/session, operation, and text before enqueue in
   its transactional `submission-inspection.sqlite3` journal (128 retained entries,

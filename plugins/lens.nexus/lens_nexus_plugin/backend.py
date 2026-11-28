@@ -36,7 +36,8 @@ from lens_nexus.models.hook_requests import HookReceipt, HookReply, HookRuleRequ
 from lens_nexus.transport.hook_requests import read_hook_response
 from lens_nexus_plugin.hook_rule_commands import RuleGateway, RuleId, RuleList, RuleResult, RuleToggle, apply_offer, management_scope
 from lens_nexus_plugin.hook_watches import HookWatchRegistry
-from lens_nexus.errors import NexusAuthError, NexusError, NexusProtocolError
+from lens_nexus.errors import NexusAuthError, NexusError, NexusModelConfigureRefused, NexusProtocolError
+from lens_nexus.resources.agents import AGENT_NOT_FOUND_MESSAGE, require_lifecycle_result
 from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, dismissal_viewer, submission_scope
 from lens_nexus_plugin.channel_history import (
     CHANNEL_HISTORY_LIMIT, ChannelHistoryStore, channel_viewer, encode_cursor, is_after,
@@ -78,6 +79,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusLoginArgs,
     NexusTerminalAttachArgs,
     NexusTerminalAttachResult,
+    NexusTerminalStartArgs,
     NexusTerminalDetachArgs,
     NexusTerminalInputArgs,
     NexusTerminalResizeArgs,
@@ -129,6 +131,8 @@ from lens_nexus_plugin.bridge_models import (
     NexusRailUnreadResult,
     NexusSessionModelCatalogResult,
     NexusSessionModelsArgs,
+    NexusConfigureModelArgs,
+    NexusConfigureModelResult,
     NexusSessionArtifactsArgs,
     NexusSessionTranscriptArgs,
     NexusInterruptArgs,
@@ -2329,7 +2333,12 @@ class NexusBackend:
         return response.json() if response.content else {}
 
     async def _delete_json(
-        self, path: str, params: dict[str, Any] | None = None, *, captured_scope=None
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+        *,
+        captured_scope=None,
+        not_found_message: str | None = None,
     ) -> Any:
         client, url = await self._client()
         # A captured scope is checked first: a request that resolved to another
@@ -2345,6 +2354,8 @@ class NexusBackend:
             raise PluginCommandError(
                 f"nexus gateway unreachable at {url}: {err}", kind="upstream"
             ) from err
+        if response.status_code == 404 and not_found_message is not None:
+            raise PluginCommandError(not_found_message, kind="user")
         if response.status_code >= 400:
             raise PluginCommandError(
                 f"nexus gateway {response.status_code} on {path}:"
@@ -2757,6 +2768,30 @@ class NexusBackend:
         except RuntimeError as err:
             raise PluginCommandError(str(err), kind="upstream") from err
         return NexusSessionModelCatalogResult.model_validate(catalog)
+
+    async def configure_model(
+        self, body: NexusConfigureModelArgs, app_handle: "AppHandle"
+    ) -> NexusConfigureModelResult:
+        """Configure one captured native session; never retry an uncertain mutation."""
+        generation = self._session_source_generation
+        client = await self._source_client(body.expected_gateway_url)
+        bound = client.sessions.bind(
+            agent_id=body.agent_id, session_id=body.session_id, name=body.name,
+        )
+        try:
+            result = await bound.configure_model(
+                runtime_id=body.runtime_id, revision=body.revision, model_id=body.model_id,
+                config_id=body.config_id, effort=body.effort, native_binding_id=body.native_binding_id,
+            )
+        except NexusModelConfigureRefused:
+            return NexusConfigureModelResult(status="rejected", method=None, errorCode=-32602)
+        except RuntimeError as error:
+            raise PluginCommandError(
+                "Native model configuration outcome is unknown", kind="upstream"
+            ) from error
+        if generation != self._session_source_generation:
+            return NexusConfigureModelResult(status="unknown", method=result.method)
+        return NexusConfigureModelResult.model_validate(result.model_dump(by_alias=True, exclude_unset=True))
 
     async def _session_reader(
         self,
@@ -3722,10 +3757,7 @@ class NexusBackend:
     ) -> NexusOkResult:
         """Kill the live process and keep the durable agent record resumable.
         wire: nexus.kill_agent -> DELETE /api/v1/agents/:name?kill=1"""
-        await self._delete_json(
-            f"/api/v1/agents/{quote(body.name, safe='')}", {"kill": "1"}
-        )
-        return NexusOkResult()
+        return await self._agent_lifecycle(body.name, "kill")
 
     async def evict_agent(
         self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
@@ -3733,10 +3765,7 @@ class NexusBackend:
         """Evict the agent from runtime/thread seating without purging the
         durable identity.
         wire: nexus.evict_agent -> DELETE /api/v1/agents/:name?evict=1"""
-        await self._delete_json(
-            f"/api/v1/agents/{quote(body.name, safe='')}", {"evict": "1"}
-        )
-        return NexusOkResult()
+        return await self._agent_lifecycle(body.name, "evict")
 
     async def delete_agent(
         self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
@@ -3744,9 +3773,22 @@ class NexusBackend:
         """Purge the durable agent identity through the gateway lifecycle
         contract.
         wire: nexus.delete_agent -> DELETE /api/v1/agents/:name?delete=1"""
-        await self._delete_json(
-            f"/api/v1/agents/{quote(body.name, safe='')}", {"delete": "1"}
-        )
+        return await self._agent_lifecycle(body.name, "delete")
+
+    async def _agent_lifecycle(self, name: str, action: str) -> NexusOkResult:
+        try:
+            payload = await self._delete_json(
+                f"/api/v1/agents/{quote(name, safe='')}",
+                {action: "1"},
+                not_found_message=AGENT_NOT_FOUND_MESSAGE,
+            )
+            require_lifecycle_result(payload, action)
+        except NexusError as error:
+            raise PluginCommandError(str(error), kind=error.kind) from None
+        except ValueError:
+            raise PluginCommandError(
+                "Nexus Gateway returned an invalid agent lifecycle result", kind="upstream"
+            ) from None
         return NexusOkResult()
 
     # -- observe (live, never poll) ---------------------------------------------
@@ -3978,6 +4020,19 @@ class NexusBackend:
             )
         return attach
 
+    async def terminal_start(
+        self, body: NexusTerminalStartArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        attach = self._require_attach(body.attach_id)
+        try:
+            await attach.start()
+        except RuntimeError as error:
+            if self._terminals.get(body.attach_id) is attach:
+                self._terminals.pop(body.attach_id)
+            await attach.close()
+            raise PluginCommandError(str(error), kind="not_found") from error
+        return NexusOkResult()
+
     async def terminal_input(
         self, body: NexusTerminalInputArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
@@ -4080,6 +4135,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.set_thread_description)
     host.command(backend.post)
     host.command(backend.models)
+    host.command(backend.configure_model)
     host.command(backend.prompt)
     host.command(backend.submission_recovery)
     host.command(backend.queue_dismiss)
@@ -4111,6 +4167,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.notify_quota)
     host.command(backend.observe_stop)
     host.command(backend.terminal_attach)
+    host.command(backend.terminal_start)
     host.command(backend.terminal_input)
     host.command(backend.terminal_resize)
     host.command(backend.terminal_detach)

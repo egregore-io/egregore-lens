@@ -93,3 +93,22 @@ async def test_http_status_network_and_json_failures_are_typed() -> None:
     )
     with pytest.raises(NexusUpstreamError, match="invalid JSON"):
         await transport.get("/api/v1/health")
+
+
+@pytest.mark.asyncio
+async def test_inline_exact_agent_query_survives_post_and_explicit_read_params() -> None:
+    requests = []
+
+    def receive(request):
+        requests.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    transport = HttpTransport(
+        "http://127.0.0.1:4551", auth=NexusAuth(bearer="fixture", gateway="http://127.0.0.1:4551"),
+        client_transport=httpx.MockTransport(receive),
+    )
+    await transport.post("/api/v1/sessions/s%2Ftarget/acp?agentId=a%2Ftarget", {})
+    await transport.get("/api/v1/sessions/s_target/models", params={"agentId": "a_target"})
+    assert dict(requests[0].url.params) == {"agentId": "a/target"}
+    assert requests[0].url.raw_path == b"/api/v1/sessions/s%2Ftarget/acp?agentId=a%2Ftarget"
+    assert dict(requests[1].url.params) == {"agentId": "a_target"}

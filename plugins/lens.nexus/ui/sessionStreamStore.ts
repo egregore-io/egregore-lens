@@ -32,6 +32,18 @@ export type NexusLaneCompactionState = Readonly<{
   lastCompleted: NexusCompactionEpisode | null;
 }>;
 
+export type NexusCompactionKey = Pick<NexusCompactionEpisode, "operationId" | "source">;
+
+export type NexusCompactionObservation =
+  | { kind: "started"; episode: NexusCompactionEpisode; revision: number; receiveSequence?: number }
+  | { kind: "ended"; episode: NexusCompactionKey }
+  | { kind: "cleared"; episode: NexusCompactionKey; detail: string };
+
+export function sameCompactionKey(key: NexusCompactionKey, episode: NexusCompactionKey | null | undefined): boolean {
+  return episode != null && key.operationId === episode.operationId &&
+    (key.source ?? "") === (episode.source ?? "");
+}
+
 export const EMPTY_COMPACTION_STATE: NexusLaneCompactionState = {
   active: null,
   lastCompleted: null,
@@ -211,9 +223,17 @@ export type NexusSessionStreamMutation = {
   row?: NexusStreamRow;
   rowId?: string;
   delta?: string;
-  compaction?: NexusCompactionEpisode | null;
+  compaction?: NexusCompactionEpisode | (NexusCompactionKey & { phase: "cleared" }) | null;
+  /** False when the observer recovered an already-active operation from a snapshot. */
+  compactionStartObserved?: boolean;
+  /** Local stream ingress order, assigned before mutations are batched. */
+  compactionReceiveSequence?: number;
   reason?: string | null;
+  /** Refusal detail on a correlated compaction clear. */
+  detail?: string;
   turnActive?: boolean;
+  /** False for activity corrections that did not observe a live turn ending. */
+  turnEndObserved?: boolean;
   redirectMode?: NexusRedirectMode;
   commands?: readonly NexusQueueCommand[];
   command?: NexusQueueCommand;
@@ -276,6 +296,8 @@ export type NexusInputResult = {
 
 export type NexusSessionStreamState = {
   observation?: NexusTurnObservation;
+  /** A native revision fence, with the lane revision of any valid live idle proof. */
+  nativeTurnEvidence?: { observation: NexusTurnObservation; liveIdleRevision: number };
   /** Set while the lane draws its saved history (its live stream is stuck behind it). */
   followingHistory?: boolean;
   runtimeSessionId: string | null;
@@ -288,6 +310,8 @@ export type NexusSessionStreamState = {
   pactRootId: string | null;
   pactRevision: number | null;
   turnActive: boolean;
+  /** Lane revision at the latest live turn end, cleared when it loses authority. */
+  turnEndRevision: number;
   compaction: NexusLaneCompactionState;
   redirectMode: NexusRedirectMode;
   queueCommands: ReadonlyMap<string, NexusQueueCommand>;
@@ -318,6 +342,7 @@ const EMPTY: NexusSessionStreamState = {
   pactRootId: null,
   pactRevision: null,
   turnActive: false,
+  turnEndRevision: 0,
   compaction: EMPTY_COMPACTION_STATE,
   redirectMode: "none",
   queueCommands: new Map(),
@@ -385,7 +410,19 @@ export class NexusSessionStreamStore {
       laneKey: string,
       command: NexusQueueCommand,
     ) => void,
+    private readonly onCompactionObserved?: (
+      laneKey: string,
+      observation: NexusCompactionObservation,
+    ) => void,
+    private readonly onPromptRejected?: (laneKey: string, clientMessageId: string, error?: string) => void,
   ) {}
+
+  private notifyPromptRejected(laneKey: string, command: NexusQueueCommand | undefined, runtimeSessionId: string | null): void {
+    if (!command?.clientMessageId || command.correlationOwned !== true ||
+        command.sessionId !== runtimeSessionId ||
+        (command.state !== "failed" && command.state !== "cancelled")) return;
+    this.onPromptRejected?.(laneKey, command.clientMessageId, command.error ?? undefined);
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -554,13 +591,17 @@ export class NexusSessionStreamStore {
       ordering.activityRevision === revision;
   }
 
+  isCanonicalRow(session: string, rowId: string): boolean {
+    return this.canonicalRows.get(session)?.has(rowId) ?? false;
+  }
+
   /** Revoke display rows on operator/source replacement, independently of queue ownership. */
   clearTranscriptRows(): void {
     this.canonicalRows.clear();
     this.canonicalContent.clear();
     this.historyGaps.clear();
     for (const [key, current] of this.sessions) {
-      if (!current.rows.size && !current.pactRootId && !current.compaction.active && !current.compaction.lastCompleted) continue;
+      if (!current.rows.size && !current.pactRootId && current.compaction === EMPTY_COMPACTION_STATE && !current.turnEndRevision && !current.nativeTurnEvidence) continue;
       this.bumpArtifactRevision(key);
       this.commit(key, {
         ...current, rows: EMPTY.rows, rowRevisions: EMPTY.rowRevisions,
@@ -568,6 +609,8 @@ export class NexusSessionStreamStore {
         seenSourceEvents: EMPTY.seenSourceEvents, beforeCursor: null, afterCursor: null,
         pactRootId: null, pactRevision: null, hasBefore: false, hasAfter: false,
         followingHistory: false, loadingBefore: false,
+        turnEndRevision: 0,
+        nativeTurnEvidence: undefined,
         compaction: EMPTY_COMPACTION_STATE,
       });
     }
@@ -576,16 +619,19 @@ export class NexusSessionStreamStore {
   /** Fail-closed clear of live compaction state for one lane (no verified completion). */
   clearCompaction(session: string): void {
     const current = this.currentState(session);
-    if (!current.compaction.active && !current.compaction.lastCompleted) return;
-    this.commit(session, { ...current, compaction: EMPTY_COMPACTION_STATE });
+    const evidence = current.nativeTurnEvidence;
+    if (current.compaction === EMPTY_COMPACTION_STATE && !current.turnEndRevision && !evidence?.liveIdleRevision) return;
+    this.commit(session, {
+      ...current,
+      compaction: EMPTY_COMPACTION_STATE,
+      turnEndRevision: 0,
+      nativeTurnEvidence: evidence && { ...evidence, liveIdleRevision: 0 },
+    });
   }
 
   /** Fail-closed clear of live compaction state across all lanes (disconnect / swap). */
   clearAllCompactions(): void {
-    for (const [key, current] of this.sessions) {
-      if (!current.compaction.active && !current.compaction.lastCompleted) continue;
-      this.commit(key, { ...current, compaction: EMPTY_COMPACTION_STATE });
-    }
+    for (const key of this.sessions.keys()) this.clearCompaction(key);
   }
 
   getCompaction = (session: string): NexusLaneCompactionState =>
@@ -615,12 +661,14 @@ export class NexusSessionStreamStore {
       // A new runtime session is not following the old one's saved history.
       followingHistory: false,
       observation: undefined,
+      nativeTurnEvidence: undefined,
       hasBefore: false,
       hasAfter: false,
       loadingBefore: false,
       beforeCursor: null,
       afterCursor: null,
       turnActive: false,
+      turnEndRevision: 0,
       compaction: EMPTY_COMPACTION_STATE,
       redirectMode: "none",
       queueCommands: new Map(),
@@ -1269,6 +1317,7 @@ export class NexusSessionStreamStore {
       }
       commandReceipts.set(receiptKey, receipt);
       const queueCommands = new Map(current.queueCommands);
+      let queueTerminal: NexusQueueCommand | undefined;
       if (
         known?.correlationOwned === true &&
         known.clientMessageId === receipt.clientId &&
@@ -1277,7 +1326,7 @@ export class NexusSessionStreamStore {
         receipt.seq >= (known.sequence ?? 0) &&
         receipt.revision >= (known.revision ?? 0)
       ) {
-        queueCommands.set(receipt.commandId, {
+        queueTerminal = {
           ...known,
           state: receipt.state,
           sequence: receipt.seq,
@@ -1288,7 +1337,8 @@ export class NexusSessionStreamStore {
             receipt.state === "failed" && receipt.error?.code === -32011
               ? "terminal_uncertain"
               : undefined,
-        });
+        };
+        queueCommands.set(receipt.commandId, queueTerminal);
       }
       this.commit(mutation.session, {
         ...current,
@@ -1298,6 +1348,7 @@ export class NexusSessionStreamStore {
       });
       this.sealBatchSnapshots();
       try {
+        this.notifyPromptRejected(mutation.session, queueTerminal, current.runtimeSessionId);
         this.onCommandReceipt?.({
           session: mutation.session,
           ...(mutation.laneKey ? { laneKey: mutation.laneKey } : {}),
@@ -1310,32 +1361,57 @@ export class NexusSessionStreamStore {
     }
     if (mutation.op === "compaction_state") {
       if (mutation.state === "cleared") {
-        if (!current.compaction.active && !current.compaction.lastCompleted) return;
+        const lostObservation = mutation.reason === "disconnect" ||
+          mutation.reason === "resync" || mutation.reason === "reset";
+        const evidence = current.nativeTurnEvidence;
+        const { active, lastCompleted } = current.compaction;
+        const keyed = mutation.compaction;
+        if (keyed && (keyed.phase !== "cleared" ||
+          typeof keyed.operationId !== "string" || !keyed.operationId.trim() ||
+          (keyed.source != null && typeof keyed.source !== "string"))) return;
+        const episode = lostObservation ? null : keyed ?? active;
+        const display = active ?? lastCompleted;
+        const clearDisplay = display && (!keyed || sameCompactionKey(keyed, display));
+        const clearIdleProof = lostObservation && (current.turnEndRevision || evidence?.liveIdleRevision);
+        if (!episode && !clearDisplay && !clearIdleProof) return;
         this.commit(mutation.session, {
           ...current,
           seenSourceEvents: commitSeen(),
-          compaction: EMPTY_COMPACTION_STATE,
+          compaction: clearDisplay ? EMPTY_COMPACTION_STATE : current.compaction,
+          turnEndRevision: lostObservation ? 0 : current.turnEndRevision,
+          nativeTurnEvidence: lostObservation && evidence
+            ? { ...evidence, liveIdleRevision: 0 } : evidence,
         });
+        if (episode) {
+          const detail = typeof mutation.detail === "string" ? mutation.detail.trim().slice(0, 500) : "";
+          this.onCompactionObserved?.(mutation.session, { kind: "cleared", episode, detail });
+        }
         return;
       }
       const episode = normalizeCompactionEpisode(mutation.compaction);
       if (!episode) return;
       if (mutation.state === "active" && episode.phase === "started") {
+        const previous = current.compaction.active ?? current.compaction.lastCompleted;
+        if (sameCompactionKey(episode, previous)) return;
         this.commit(mutation.session, {
           ...current,
           seenSourceEvents: commitSeen(),
           compaction: { active: episode, lastCompleted: null },
         });
+        if (mutation.compactionStartObserved !== false) {
+          this.onCompactionObserved?.(mutation.session, {
+            kind: "started", episode, revision: current.revision + 1,
+            receiveSequence: mutation.compactionReceiveSequence,
+          });
+        }
         return;
       }
       if (mutation.state === "completed" && episode.phase === "ended") {
         const active = current.compaction.active;
-        // Strict correlation by (operationId, source): fail closed on mismatch.
-        if (
-          !active ||
-          active.operationId !== episode.operationId ||
-          (active.source ?? "") !== (episode.source ?? "")
-        ) {
+        if (!active || !sameCompactionKey(episode, active)) {
+          // Across an observation gap the request can still recognize its key.
+          // Leave the display alone unless this ends its active episode.
+          this.onCompactionObserved?.(mutation.session, { kind: "ended", episode });
           return;
         }
         const merged: NexusCompactionEpisode = {
@@ -1345,13 +1421,14 @@ export class NexusSessionStreamStore {
           trigger: episode.trigger ?? active.trigger ?? null,
           vendorVersion: episode.vendorVersion ?? active.vendorVersion ?? null,
           startedAt: episode.startedAt ?? active.startedAt ?? null,
-          observedAtMs: episode.observedAtMs ?? Date.now(),
+          observedAtMs: Date.now(),
         };
         this.commit(mutation.session, {
           ...current,
           seenSourceEvents: commitSeen(),
           compaction: { active: null, lastCompleted: merged },
         });
+        this.onCompactionObserved?.(mutation.session, { kind: "ended", episode: merged });
         return;
       }
       return;
@@ -1367,10 +1444,19 @@ export class NexusSessionStreamStore {
       if (current.turnActive !== turnActive) {
         this.bumpArtifactRevision(mutation.session);
       }
+      const liveTurnEnded = mutation.turnActive === false &&
+        mutation.turnEndObserved !== false && !current.observation?.owner;
+      const liveTurnBegan = turnActive && mutation.turnEndObserved !== false;
+      const evidence = current.nativeTurnEvidence;
       this.commit(mutation.session, {
         ...current,
         seenSourceEvents: commitSeen(),
         turnActive,
+        turnEndRevision: turnActive ? 0 :
+          liveTurnEnded ? current.revision + 1 : current.turnEndRevision,
+        // A new live turn retires idle proof but keeps its native replay fence.
+        nativeTurnEvidence: liveTurnBegan && evidence?.liveIdleRevision
+          ? { ...evidence, liveIdleRevision: 0 } : evidence,
       });
       return;
     }
@@ -1389,6 +1475,7 @@ export class NexusSessionStreamStore {
         ...current,
         seenSourceEvents: commitSeen(),
         turnActive: turnActive === undefined ? current.turnActive : turnActive,
+        turnEndRevision: turnActive ? 0 : current.turnEndRevision,
         redirectMode:
           current.observation?.steerCapability ??
           mutation.redirectMode ??
@@ -1552,6 +1639,28 @@ export class NexusSessionStreamStore {
             : ordering.activityRevision > 0 || !replaceMembership
               ? current.turnActive
               : (mutation.turnActive ?? current.turnActive);
+      const fromStream = mutation.observationReadCurrent === undefined;
+      const verifiedLiveIdle = observed && observation?.state === "verifiedIdle" && fromStream &&
+        (observation.owner !== current.observation?.owner ||
+          (observation.revision ?? -1) > (current.observation?.revision ?? -1));
+      const lostObservation = observed &&
+        (observation?.state === "unknown" || observation?.state === "unavailable");
+      // Current reads may veto older live idle proof. An idle read cannot
+      // replace that veto or advance the ordering of subsequent live idle.
+      const vetoFromRead =
+        mutation.observationReadCurrent === true && incoming?.state !== "verifiedIdle";
+      let nativeTurnEvidence = current.nativeTurnEvidence;
+      if (
+        incoming?.owner &&
+        (fromStream || vetoFromRead) &&
+        (incoming.owner !== nativeTurnEvidence?.observation.owner ||
+          (incoming.revision ?? -1) > (nativeTurnEvidence.observation.revision ?? -1))
+      ) {
+        nativeTurnEvidence = {
+          observation: incoming,
+          liveIdleRevision: fromStream && incoming.state === "verifiedIdle" ? current.revision + 1 : 0,
+        };
+      }
       if (turnActive !== current.turnActive) {
         this.bumpArtifactRevision(mutation.session);
       }
@@ -1565,12 +1674,15 @@ export class NexusSessionStreamStore {
         queueRevision,
         queueSequence,
         observation,
+        nativeTurnEvidence,
         redirectMode: observation
           ? observation.steerCapability
           : replaceMembership
             ? (mutation.redirectMode ?? current.redirectMode)
             : current.redirectMode,
         turnActive,
+        turnEndRevision: turnActive || lostObservation ? 0 :
+          verifiedLiveIdle ? current.revision + 1 : current.turnEndRevision,
       });
       for (const command of queueCommands.values()) {
         if (
@@ -1583,6 +1695,7 @@ export class NexusSessionStreamStore {
         ) {
           this.sealBatchSnapshots();
           try {
+            this.notifyPromptRejected(mutation.session, command, mutation.runtimeSessionId ?? current.runtimeSessionId);
             this.onQueueTerminal?.(mutation.session, command);
           } finally {
             this.sealBatchSnapshots();
@@ -1671,7 +1784,7 @@ export class NexusSessionStreamStore {
       const previous =
         queueCommands.get(mutation.command.commandId) ??
         (optimisticId ? current.queueCommands.get(optimisticId) : undefined);
-      queueCommands.set(mutation.command.commandId, {
+      const updated = {
         ...previous,
         ...mutation.command,
         ...(knownClientMessageId
@@ -1681,7 +1794,8 @@ export class NexusSessionStreamStore {
         text: mutation.command.text || previous?.text || "",
         createdAt:
           mutation.command.createdAt || previous?.createdAt || Date.now(),
-      });
+      };
+      queueCommands.set(mutation.command.commandId, updated);
       trimQueueCommands(queueCommands);
       this.commit(mutation.session, {
         ...current,
@@ -1694,6 +1808,7 @@ export class NexusSessionStreamStore {
           mutation.redirectMode ??
           current.redirectMode,
       });
+      this.notifyPromptRejected(mutation.session, updated, mutation.runtimeSessionId ?? current.runtimeSessionId);
       return;
     }
     if (mutation.op === "queue_authority") {
@@ -1775,6 +1890,10 @@ export class NexusSessionStreamStore {
         seenSourceEvents: commitSeen(),
         inputResults,
       });
+      if (mutation.op === "input_error" && mutation.correlationCurrent === true) {
+        this.onPromptRejected?.(mutation.session, mutation.clientMessageId,
+          typeof mutation.error === "string" ? mutation.error : undefined);
+      }
       return;
     }
     // A restored row already includes its witnessed source sequence, even
@@ -2166,12 +2285,6 @@ function normalizeCompactionEpisode(value: unknown): NexusCompactionEpisode | nu
     typeof raw.durationMs === "number" && Number.isFinite(raw.durationMs) && raw.durationMs >= 0
       ? Math.trunc(raw.durationMs)
       : null;
-  const observedAtMs =
-    typeof raw.observedAtMs === "number" &&
-    Number.isFinite(raw.observedAtMs) &&
-    raw.observedAtMs > 0
-      ? Math.trunc(raw.observedAtMs)
-      : null;
   return {
     operationId,
     phase,
@@ -2181,7 +2294,6 @@ function normalizeCompactionEpisode(value: unknown): NexusCompactionEpisode | nu
     ...(startedAt !== null ? { startedAt } : {}),
     ...(endedAt !== null ? { endedAt } : {}),
     ...(durationMs !== null ? { durationMs } : {}),
-    ...(observedAtMs !== null ? { observedAtMs } : {}),
   };
 }
 

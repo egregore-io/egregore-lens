@@ -51,6 +51,7 @@ import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
 import type { ExactAgentIdentity } from "./exactAgentSideChat";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
+import { compactLane } from "./composerCompact";
 
 type LifecycleVerb = "kill_agent" | "evict_agent" | "delete_agent";
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
@@ -475,40 +476,7 @@ function buildAgentBriefContract({
     telemetry,
     // Canonical telemetry owns numbers; Compact remains a separate guarded action.
     context: ui.store.getSnapshot().gatewayOffline ? {} : {
-      compact: async () => {
-        try {
-          const requireCapturedBinding = () => {
-            const current = ui.store.getSnapshot();
-            const matches = current.members.filter(
-              (candidate) => candidate.name === name,
-            );
-            if (
-              current.gatewayOffline || !capturedGateway ||
-              capturedGateway !== current.status?.gatewayUrl ||
-              !member?.agentId?.trim() ||
-              !member.sessionId?.trim() ||
-              matches.length !== 1 ||
-              matches[0].agentId !== member.agentId ||
-              matches[0].sessionId !== member.sessionId
-            ) {
-              throw new Error(
-                "Compact requires the uniquely resolved displayed session binding",
-              );
-            }
-          };
-          requireCapturedBinding();
-          await ui.ctx.backend.invoke("compact", {
-            name,
-            agentId: member!.agentId,
-            sessionId: member!.sessionId,
-            expectedGatewayUrl: capturedGateway,
-          });
-          requireCapturedBinding();
-        } catch (error) {
-          ui.ctx.fail(`nexus.compact(${name})`, error);
-          throw error;
-        }
-      },
+      compact: () => compactLane(ui, name, member, capturedGateway),
     },
     drilldown: {
       // Artifact feed = the plugin backend's PACT recording of this agent's

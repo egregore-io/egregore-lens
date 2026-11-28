@@ -239,6 +239,47 @@
     outline-offset: 2px;
   }
 
+  .nx-compact-request-cue {
+    align-self: flex-start;
+    margin-inline: var(--lens-space-4);
+    width: fit-content;
+    min-height: 1.75rem;
+    max-width: calc(100% - 2 * var(--lens-space-4));
+  }
+
+  .nx-compact-request-cue > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .nx-compact-request-cue[data-failed] {
+    color: var(--lens-text-secondary);
+  }
+
+  .nx-compact-request-cue[data-failed] > .nx-compact-held-cue-icon {
+    color: var(--lens-danger);
+  }
+
+  .nx-compact-request-cue button {
+    display: grid;
+    place-items: center;
+    width: 1.3rem;
+    height: 1.3rem;
+    flex: none;
+    border-radius: var(--lens-radius-sm);
+    color: var(--lens-text-muted);
+  }
+
+  .nx-compact-request-cue button:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .nx-compact-request-cue button svg {
+    width: 13px;
+    height: 13px;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .nx-compact-spin,
     .nx-compact-spin-sm,

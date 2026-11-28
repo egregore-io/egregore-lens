@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from lens_nexus import Nexus
+from lens_nexus.errors import NexusError
 
 
 @pytest.mark.asyncio
@@ -223,3 +224,43 @@ def test_session_binding_is_exact_and_never_name_only() -> None:
 
     with pytest.raises(ValueError, match="stable agent_id"):
         nexus.sessions.bind(name="Bravo", agent_id="", session_id="s_bravo")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action,success", [("kill", "removed"), ("evict", "evicted"), ("delete", "deleted")])
+async def test_agent_lifecycle_requires_an_action_specific_success(action, success):
+    results = [
+        (200, {"name": "Bravo", "status": success}),
+        (200, {"status": "not_found"}),
+        (404, {"error": "agent absent"}),
+        (403, {"error": "scope required"}),
+        (503, {"error": "daemon unavailable"}),
+        (200, {"status": False}),
+    ]
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        status, payload = results.pop(0)
+        return httpx.Response(status, json=payload)
+
+    nexus = Nexus(
+        gateway="http://127.0.0.1:4551",
+        bearer="token",
+        client_transport=httpx.MockTransport(handler),
+    )
+    lifecycle = getattr(nexus.agents, action)
+    assert (await lifecycle("a_bravo")).ok
+    for kind, message in (
+        ("user", "That agent no longer exists"),
+        ("user", "That agent no longer exists"),
+        ("upstream", "scope required"),
+        ("upstream", "daemon unavailable"),
+        ("upstream", "invalid agent lifecycle result"),
+    ):
+        with pytest.raises(NexusError, match=message) as failure:
+            await lifecycle("a_bravo")
+        assert failure.value.kind == kind
+    assert [(r.method, r.url.path, dict(r.url.params)) for r in requests] == [
+        ("DELETE", "/api/v1/agents/a_bravo", {action: "1"})
+    ] * 6

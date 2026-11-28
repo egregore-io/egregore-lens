@@ -13,6 +13,8 @@ SCHEMA = "nexus.recording.hook.v1"
 DOCUMENTS = [
     {"kind": "text", "data": {"text": "", "image": {"data": "AA=="}, "optional": None}},
     {"kind": "thinking", "data": {"text": "🦀"}},
+    {"kind": "thinking", "data": {"text": "", "status": "compaction", "phase": "pre"}},
+    {"kind": "compaction", "data": {"operationId": "cmp-test", "phase": "cleared", "source": "claude-hook"}},
     {"kind": "user_input", "data": {"text": "source input"}},
     {"kind": "tool_call", "data": {"id": "\n", "status": "failed", "output": "", "content": []}},
     {"kind": "plan", "data": {"text": "delta"}},
@@ -72,6 +74,26 @@ def test_inline_hook_optional_expansion_is_exact_not_a_second_authority():
     entry["hook"]["document"]["data"]["optional"] = False
     with pytest.raises(ValueError):
         project_history(page, BINDING)
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_review_dedicated_compaction_must_have_its_native_key(chunked):
+    with pytest.raises(ValueError):
+        project_history(hook_page({"kind": "compaction", "data": {"phase": "started"}}, chunked=chunked), BINDING)
+
+
+@pytest.mark.parametrize("data", [
+    {"operationId": "", "phase": "started"},
+    {"operationId": 1, "phase": "started"},
+    {"operation_id": "cmp-test", "phase": "started"},
+    {"operationId": "cmp-test"},
+    {"operationId": "cmp-test", "phase": "pre"},
+    {"operationId": "cmp-test", "phase": " STARTED "},
+])
+@pytest.mark.parametrize("chunked", [False, True])
+def test_dedicated_compaction_requires_exact_gateway_fields(data, chunked):
+    with pytest.raises(ValueError):
+        project_history(hook_page({"kind": "compaction", "data": data}, chunked=chunked), BINDING)
 
 
 @pytest.mark.parametrize("path,value", [

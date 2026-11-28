@@ -30,6 +30,8 @@ class WorkspaceFileReadResult(BaseModel):
     binary: bool = False
     automatic_preview: bool = False
     content_hash: str | None = None
+    # Opaque disk metadata for presentation refresh only; not edit authority.
+    file_stamp: str | None = None
 
 
 class WorkspaceImageThumbnailArgs(BaseModel):

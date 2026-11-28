@@ -9,6 +9,8 @@ import { subscribeUserActions, type UserActionFact } from "@/stores/userActions"
 import type { FileEditBinding, SavedFileEdit } from "@/stores/workbench/explorer";
 import { FileViewer, type FileViewerLeaveGuard } from "./FileViewer";
 
+vi.mock("./PdfFileViewer", () => ({ PdfFileViewer: () => null }));
+
 function fileOf(path: string, contents: string, extra: Partial<WorkspaceFileReadResult> = {}): WorkspaceFileReadResult {
   return {
     binary: false,
@@ -61,6 +63,42 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+it("checks the current clean Read tab, retires pending refresh on Edit, and keeps the draft untouched", async () => {
+  // Load the real lazy editor before switching to a fake clock.
+  await import("@/ui/features/editor/CodeMirrorViewer");
+  const file = fileOf("/repo/current.ts", "old", { file_stamp: "one" });
+  const attempts: Array<() => boolean> = [];
+  let finish!: () => void;
+  const refresh = vi.fn(async (_file: WorkspaceFileReadResult, stillReading: () => boolean) => {
+    attempts.push(stillReading);
+    await new Promise<void>(resolve => { finish = resolve; });
+  });
+  vi.useFakeTimers();
+  try {
+    let container!: HTMLElement;
+    await act(async () => {
+      ({ container } = render(<FileViewer {...baseProps} activePath={file.path} file={file}
+        openPaths={[file.path]} onOpenFileEdit={workspaceOpen} onSaveFile={async () => file}
+        onRefreshCleanPreview={refresh} />));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_750); });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(attempts[0]?.()).toBe(true);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Edit file" })); });
+    expect(attempts[0]?.()).toBe(false);
+    expect(screen.getByRole("button", { name: "Edit file" }).getAttribute("aria-pressed")).toBe("true");
+    await act(async () => { finish(); await vi.advanceTimersByTimeAsync(2_500); });
+    const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+    act(() => { view.dispatch({ changes: { from: 3, insert: " draft" }, userEvent: "input" }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_500); });
+    expect(container.querySelector(".cm-content")?.textContent).toBe("old draft");
+    expect(refresh).toHaveBeenCalledTimes(1);
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+  }
 });
 
 describe("Vim file commands", () => {

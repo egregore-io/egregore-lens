@@ -196,6 +196,7 @@ export function ExplorerSurface({
           onOpenFileEdit={explorer.openFileEdit}
           onOpenWorkspaceFileEdit={explorer.openWorkspaceFileEdit}
           onSaveFile={explorer.saveFile}
+          onRefreshCleanPreview={explorer.refreshCleanPreview}
           leaveGuardRef={leaveGuardRef}
           fileComments={comments.margin}
           treeResizeHandle={

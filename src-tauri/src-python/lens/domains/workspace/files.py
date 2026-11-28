@@ -99,6 +99,13 @@ def _automatic_preview_allowed(path: str, canonical: Path, project_id: str) -> b
     return False
 
 
+def _file_stamp(metadata: os.stat_result) -> str:
+    return ":".join(str(value) for value in (
+        metadata.st_dev, metadata.st_ino, metadata.st_size,
+        metadata.st_mtime_ns, metadata.st_ctime_ns,
+    ))
+
+
 def read_workspace_file(
     path: str,
     *,
@@ -110,17 +117,22 @@ def read_workspace_file(
 ) -> WorkspaceFileReadResult:
     resolved, metadata = _workspace_file_metadata(path, cwd or default_cwd, expected_path)
     size_bytes = metadata.st_size
+    stamp = _file_stamp(metadata) if preview_project_id is None else None
     automatic = preview_project_id is not None and _automatic_preview_allowed(path, resolved, preview_project_id)
     if max_bytes == 0 or (preview_project_id is not None and not automatic):
         return WorkspaceFileReadResult(
             path=str(resolved), contents="", lines=0, tokens=0,
             size_bytes=size_bytes, truncated=size_bytes > 0, automatic_preview=automatic,
+            file_stamp=stamp,
         )
     limit = max_bytes or _WORKSPACE_FILE_PREVIEW_MAX_BYTES
     limit = max(1, min(int(limit), 10 * 1024 * 1024))
 
     with _open_regular_file(resolved, metadata, expected_path) as f:
+        before = _file_stamp(os.fstat(f.fileno())) if stamp is not None else None
         raw_bytes = f.read(limit + 1)
+        if before != stamp or (stamp is not None and _file_stamp(os.fstat(f.fileno())) != stamp):
+            stamp = None
 
     truncated = len(raw_bytes) > limit
     preview_bytes = raw_bytes[:limit]
@@ -128,7 +140,7 @@ def read_workspace_file(
     contents = preview_bytes.decode("utf-8", errors="replace")
     # Only complete text reads can establish the revision shown in Files.
     content_hash = None
-    if (not truncated and not binary and expected_path is None and preview_project_id is None
+    if (not truncated and not binary and stamp is not None
             and len(raw_bytes) == size_bytes <= _WORKSPACE_FILE_PREVIEW_MAX_BYTES):
         content_hash = "sha256:" + hashlib.sha256(raw_bytes).hexdigest()
     lines = contents.count("\n") + (1 if contents else 0)
@@ -144,6 +156,7 @@ def read_workspace_file(
         binary=binary,
         automatic_preview=automatic,
         content_hash=content_hash,
+        file_stamp=stamp,
     )
 
 

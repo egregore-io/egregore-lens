@@ -19,6 +19,7 @@ const { installStorageFlush } = require("./storageFlush.cjs");
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
 const isDev = process.env.NODE_ENV !== "production";
+const iconDir = path.join(rootDir, isDev ? "public" : "dist");
 const maxBridgeLineChars = Number(process.env.LENS_ELECTRON_MAX_LINE_CHARS || 32_000_000);
 const bridgeInvokeTimeoutMs = Number(
   process.env.LENS_ELECTRON_INVOKE_TIMEOUT_MS || 35_000,
@@ -227,6 +228,7 @@ const workbenchWindows = new WeakSet();
 async function createWindow(routeSearch = "", bounds = null, fragment = "") {
   const win = new BrowserWindow({
     title: "Egregore Lens",
+    icon: path.join(iconDir, "lens-icon.png"),
     width: bounds?.width || 1200,
     height: bounds?.height || 800,
     // Sized pane windows (detached surfaces) may be narrower than the main

@@ -1,5 +1,6 @@
 // Volatile, source-bound projection of the Gateway's T-118 ACP requests.
 import type { ExactAgentIdentity } from "./exactAgentSideChat";
+import { lateAnswerForm } from "./requestFormSchema";
 
 export type PermissionOption = {
   optionId: string;
@@ -32,19 +33,29 @@ type Elicitation = {
   mode: "form" | "url";
   message: string;
   requestedSchema?: Record<string, unknown>;
+  lateAnswer?: ReturnType<typeof lateAnswerForm>;
   url?: string;
   elicitationId?: string;
 };
 
 export type HookDeliveryError = "persistence_failed" | "request_detached";
 
+export type NativeEvidence = {
+  trackerContinuous: boolean;
+  keyInputAfterAsk: boolean | null;
+  /** Null when Codex reported no answers (its standard notification carries only ids). */
+  emptyAnswers: boolean | null;
+  elapsedMs: number;
+};
+
 export type HookSettlement = {
   requestId: string;
   state: "settled" | "dismissed" | "expired" | "delivery_unknown";
-  resolvedBy: "tui" | "lens" | "policy" | "timeout" | "cancelled";
+  resolvedBy: string;
   selectedOptionId?: string;
   settledAtMs: number;
   error?: HookDeliveryError;
+  nativeEvidence?: NativeEvidence;
 };
 export type HookOfferWitness = { streamIncarnation: string; offerSeq: number; offerInstance?: number };
 
@@ -55,16 +66,37 @@ export type LaneHookRequest = ExactAgentIdentity &
     runtimeId: string;
     harness: string;
     createdAtMs: number;
-    deadlineMs: number;
-    deadlineAtMs: number;
+    /** Absent for an untimed request: it waits until answered, with no countdown. */
+    deadlineMs?: number;
+    deadlineAtMs?: number;
     state: "pending" | HookSettlement["state"];
     resolvedBy?: HookSettlement["resolvedBy"];
     selectedOptionId?: string;
     settledAtMs?: number;
     error?: HookDeliveryError;
+    nativeEvidence?: NativeEvidence;
     approvalRuleId?: string;
     submitting: boolean;
   };
+export type FormElicitation = Extract<LaneHookRequest, { method: "elicitation/create" }> & { mode: "form" };
+
+export function codexGaveUp(row: LaneHookRequest): row is FormElicitation {
+  return row.harness === "codex" && row.method === "elicitation/create" && row.mode === "form" &&
+    row.state === "expired" && row.resolvedBy === "timeout";
+}
+
+const knownResolvers = new Set(["tui", "lens", "policy", "timeout", "cancelled", "native"]);
+
+export function isUnknownHookResolver(resolvedBy: string | undefined): boolean {
+  return resolvedBy !== undefined && !knownResolvers.has(resolvedBy);
+}
+
+export function isCodexNeutralResolution(row: LaneHookRequest): row is FormElicitation {
+  return row.harness === "codex" && row.method === "elicitation/create" && row.mode === "form" &&
+    row.state !== "pending" && row.state !== "delivery_unknown" &&
+    ((row.state === "dismissed" && row.resolvedBy === "native") || isUnknownHookResolver(row.resolvedBy));
+}
+
 export type HookRequestAnswer =
   | { outcome: { outcome: "selected"; optionId: string } | { outcome: "cancelled" } }
   | { action: "accept" | "decline" | "cancel"; content?: Record<string, unknown> };
@@ -73,6 +105,8 @@ export const object = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 export const nonempty = (v: unknown): v is string => typeof v === "string" && !!v.trim();
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+/** An optional wire number: absent or null means "not set"; anything else must be finite. */
+const optionalFinite = (v: unknown): boolean => v === undefined || v === null || finite(v);
 function permissionOption(v: unknown): v is PermissionOption {
   return (
     object(v) &&
@@ -96,8 +130,10 @@ export function readHookRequest(
     v.sessionId !== lane.sessionId ||
     v.runtimeId !== runtimeId ||
     !finite(v.createdAtMs) ||
-    !finite(v.deadlineMs) ||
-    !finite(v.deadlineAtMs) ||
+    !optionalFinite(v.deadlineMs) ||
+    !optionalFinite(v.deadlineAtMs) ||
+    // Both deadline fields, or neither: a one-sided pair is refused, as the Python model does.
+    finite(v.deadlineMs) !== finite(v.deadlineAtMs) ||
     !object(v.params)
   )
     return null;
@@ -109,8 +145,9 @@ export function readHookRequest(
     requestId: v.requestId,
     harness: v.harness,
     createdAtMs: v.createdAtMs,
-    deadlineMs: v.deadlineMs,
-    deadlineAtMs: v.deadlineAtMs,
+    ...(finite(v.deadlineMs) && finite(v.deadlineAtMs)
+      ? { deadlineMs: v.deadlineMs, deadlineAtMs: v.deadlineAtMs }
+      : {}),
     state: "pending" as const,
     submitting: false,
   };
@@ -177,19 +214,26 @@ export function readHookRequest(
   };
 }
 
+function readNativeEvidence(value: unknown): NativeEvidence | undefined {
+  if (!object(value)) return undefined;
+  const { trackerContinuous, elapsedMs } = value;
+  // The daemon omits unknown values; absent and null both mean unknown.
+  const keyInputAfterAsk = value.keyInputAfterAsk === undefined ? null : value.keyInputAfterAsk;
+  const emptyAnswers = value.emptyAnswers === undefined ? null : value.emptyAnswers;
+  if (typeof trackerContinuous !== "boolean" ||
+      (typeof keyInputAfterAsk !== "boolean" && keyInputAfterAsk !== null) ||
+      (typeof emptyAnswers !== "boolean" && emptyAnswers !== null) ||
+      typeof elapsedMs !== "number" || !Number.isFinite(elapsedMs) || elapsedMs < 0) return undefined;
+  return { trackerContinuous, keyInputAfterAsk, emptyAnswers, elapsedMs };
+}
+
 export function readSettlement(v: unknown): HookSettlement | null {
   if (!object(v) || !nonempty(v.requestId) || !finite(v.settledAtMs)) return null;
   const { state, resolvedBy } = v;
   if (state !== "settled" && state !== "dismissed" && state !== "expired" && state !== "delivery_unknown")
     return null;
-  if (
-    resolvedBy !== "tui" &&
-    resolvedBy !== "lens" &&
-    resolvedBy !== "policy" &&
-    resolvedBy !== "timeout" &&
-    resolvedBy !== "cancelled"
-  )
-    return null;
+  if (!nonempty(resolvedBy)) return null;
+  const nativeEvidence = readNativeEvidence(v.nativeEvidence);
   return {
     requestId: v.requestId,
     state,
@@ -198,10 +242,11 @@ export function readSettlement(v: unknown): HookSettlement | null {
     selectedOptionId: typeof v.selectedOptionId === "string" ? v.selectedOptionId : undefined,
     error:
       v.error === "persistence_failed" || v.error === "request_detached" ? v.error : undefined,
+    ...(nativeEvidence ? { nativeEvidence } : {}),
   };
 }
 
-/** The outcome survives the live card; commands, form schema, URLs and answers do not. */
+/** Scrub the live body. A late-answer card keeps only its display fields. */
 export function retired(row: LaneHookRequest, receipt: HookSettlement): LaneHookRequest {
   const status = {
     state: receipt.state,
@@ -209,22 +254,25 @@ export function retired(row: LaneHookRequest, receipt: HookSettlement): LaneHook
     resolvedBy: receipt.resolvedBy,
     selectedOptionId: receipt.selectedOptionId,
     error: receipt.error,
+    ...(receipt.nativeEvidence ? { nativeEvidence: receipt.nativeEvidence } : {}),
     submitting: false,
   };
-  return row.method === "session/request_permission"
-    ? {
-        ...row,
-        ...status,
-        toolCall: { toolCallId: row.toolCall.toolCallId, title: "Tool approval" },
-        options: [],
-        ruleOffer: undefined,
-      }
-    : {
-        ...row,
-        ...status,
-        message: "Request",
-        url: undefined,
-        requestedSchema: undefined,
-        elicitationId: undefined,
-      };
+  const settled = { ...row, ...status };
+  if (settled.method === "session/request_permission") {
+    return {
+      ...settled,
+      toolCall: { toolCallId: settled.toolCall.toolCallId, title: "Tool approval" },
+      options: [],
+      ruleOffer: undefined,
+    };
+  }
+  const canAnswerLate = codexGaveUp(settled) || isCodexNeutralResolution(settled);
+  return {
+    ...settled,
+    message: canAnswerLate ? settled.message : "Request",
+    lateAnswer: canAnswerLate ? lateAnswerForm(settled.requestedSchema) : undefined,
+    url: undefined,
+    requestedSchema: undefined,
+    elicitationId: undefined,
+  };
 }

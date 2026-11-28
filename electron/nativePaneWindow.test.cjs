@@ -13,7 +13,7 @@ function host(production = false) {
   let rejectLoad;
   const loading = new Promise((resolve, reject) => { resolveLoad = resolve; rejectLoad = reject; });
   class BrowserWindow {
-    constructor() { this.webContents = { on() {} }; this.destroyed = false; windows.push(this); }
+    constructor(options = {}) { this.icon = options.icon; this.webContents = { on() {} }; this.destroyed = false; windows.push(this); }
     loadURL(url) { this.url = url; return loading; }
     loadFile(file, options) { this.file = file; this.options = options; return loading; }
     isDestroyed() { return this.destroyed; }
@@ -72,4 +72,14 @@ test("actual Electron handler refuses invalid transfer before creating a window"
   const h = host();
   await assert.rejects(h.open({}, { paneId: "browser", surfaceState: { surfaceId: "browser-actual", snapshot: { text: "x".repeat(65536) } } }), /exceeds/);
   assert.equal(h.windows.length, 0);
+});
+
+test("Lens windows use the approved Lens icon", async () => {
+  // Development serves public/; a packaged build serves dist/, which Vite fills from public/.
+  const h = host(false);
+  h.open({}, { paneId: "browser", surfaceState: transfer, chatBinding: { resolverId: "example" } });
+  await Promise.resolve();
+  const icon = h.windows[0].icon;
+  assert.equal(icon, path.join(path.resolve(__dirname, ".."), "public", "lens-icon.png"));
+  assert.ok(fs.existsSync(icon));
 });

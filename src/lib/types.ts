@@ -245,6 +245,8 @@ export interface RewindPolicy {
 }
 
 export interface ProviderModel {
+  /** Source-owned exact catalog offer, carried unchanged by the picker. */
+  catalogOffer?: string;
   id: string;        // "openai:gpt-4o"
   label: string;     // "GPT 4O"
   model: string;     // "gpt-4o"
@@ -348,6 +350,8 @@ export interface FileTreeNode {
 export interface WorkspaceFileReadResult {
   /** SHA-256 of the raw bytes when the selected file was read in full. */
   content_hash?: string | null;
+  /** Opaque disk metadata for refreshing a preview, never an edit grant. */
+  file_stamp?: string | null;
   path: string;
   contents: string;
   lines: number;

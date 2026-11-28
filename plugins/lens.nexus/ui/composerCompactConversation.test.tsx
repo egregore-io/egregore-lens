@@ -184,13 +184,21 @@ it("shows a headed note's terminal rejection when it arrives after prompt admiss
   expect(screen.queryAllByText(note).filter((element) => element !== input)).toEqual([]);
 });
 
-it("shows the unsupported reason for a manually typed Antigravity command", async () => {
-  const { calls, input, send } = await mountLane({ harness: "agy" });
+it("shows the unsupported reason for a manually typed command on a harness that cannot compact", async () => {
+  const { calls, input, send } = await mountLane({ harness: "opencode" });
   send(note);
   expect((await screen.findByText("Could not compact")).closest("[title]")?.getAttribute("title")).toBe("This agent can't compact from Lens.");
   expect(input.value).toBe(note);
   expect(calls("compact")).toEqual([]);
   expect(calls("prompt")).toEqual([]);
+});
+
+it("agy compacts too: a message after /compact goes verbatim, for agy to answer after compacting", async () => {
+  const { calls, send } = await mountLane({ harness: "agy" });
+  send("/compact what changed?");
+  await waitFor(() => expect(calls("prompt").length).toBe(1));
+  expect(JSON.stringify(calls("prompt")[0])).toContain("/compact what changed?");
+  expect(calls("compact")).toEqual([]);
 });
 
 it("shows the headless Claude refusal", async () => {

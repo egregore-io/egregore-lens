@@ -14,11 +14,12 @@ describe("parseCompactCommand", () => {
 });
 
 describe("compactSupport", () => {
-  it("headed Claude takes a note; Codex and non-headed Claude do not; agy cannot compact", () => {
+  it("headed Claude takes a note; agy takes a message; Codex and non-headed Claude take neither", () => {
     expect(compactSupport("claude", "pty")).toBe("full");
     expect(compactSupport("claude", "acp")).toBe("no-note");
     expect(compactSupport("codex", "codex-appserver")).toBe("no-note");
-    expect(compactSupport("agy", "pty")).toBe("unsupported");
+    expect(compactSupport("agy", "pty")).toBe("message");
+    expect(compactSupport("opencode", "opencode-plugin")).toBe("unsupported");
     expect(compactSupport(undefined)).toBe("unsupported");
   });
 });

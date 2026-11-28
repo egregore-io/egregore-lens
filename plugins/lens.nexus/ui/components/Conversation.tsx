@@ -57,6 +57,7 @@ import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
 import { CompactingStrip } from "./CompactingStrip";
 import {
+  compactHint,
   compactPhase,
   compactSupport,
   parseCompactCommand,
@@ -164,6 +165,8 @@ function newDraft() {
 type HeldDraft = ReturnType<typeof newDraft>;
 
 type ComposerCompactRequest = {
+  /** The lane reported this compaction as active at least once. */
+  sawActive?: boolean;
   id: string;
   draftKey: number;
   laneKey: string;
@@ -600,12 +603,14 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         name: "compact",
         icon: "compact" as const,
         description: support === "unsupported"
-          ? harness === "agy" ? "Not available for Antigravity" : "Not available for this agent"
+          ? "Not available for this agent"
           : "Swap the conversation so far for a summary",
         ...(support === "unsupported" ? { disabledReason: "This agent can't compact from Lens." } : {}),
-        ...(harness === "claude" ? { inputHint: "what to keep (optional)" } : {}),
-        ...(harness === "codex" ? { inputHint: "no note for Codex · Enter" } : {}),
+        ...(harness === "codex"
+          ? { inputHint: "no note for Codex · Enter" }
+          : compactHint(support) ? { inputHint: compactHint(support) } : {}),
         ...(support === "full" ? { argument: "[what to keep]" } : {}),
+        ...(support === "message" ? { argument: "[message]" } : {}),
       };
       return {
         label: `Commands for ${displayTarget}`,
@@ -663,6 +668,15 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         if (outcome.kind === "failed") failCompact(id, outcome.reason);
       });
     }, [displayTarget, draft, failCompact, harness, publishCompactRequest, sessionAuthority, sessionLaneKey, support, target, ui]);
+    // Once the lane reports the requested compaction as active, a later clear without an end
+    // (Esc, a killed process) returns the composer to neutral rather than "requested".
+    useEffect(() => {
+      const current = latestCompactRequest.current;
+      if (streamSnapshot.compaction.active && current?.outcome.kind === "requested" && !current.sawActive &&
+          current.draftKey === draft.key && current.laneKey === sessionLaneKey) {
+        publishCompactRequest({ ...current, sawActive: true });
+      }
+    }, [draft.key, publishCompactRequest, sessionLaneKey, streamSnapshot.compaction.active]);
     const compactPrompt = request && [...streamSnapshot.queueCommands.values()].find(
       (command) => command.clientMessageId === request.id,
     );

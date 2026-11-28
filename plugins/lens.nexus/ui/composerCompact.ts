@@ -19,16 +19,26 @@ export function parseCompactCommand(text: string): CompactCommand | null {
 
 /**
  * How a lane can compact:
- * - `full`: headed Claude (the note reaches Claude as `/compact <note>`);
+ * - `full`: headed Claude (the note reaches Claude as `/compact <note>`: what to keep);
+ * - `message`: agy (`/compact <message>` compacts, then agy answers the message);
  * - `no-note`: Codex, or Claude without a headed terminal (compaction only; no note);
- * - `unsupported`: agy and other harnesses (no compaction command Nexus can send).
+ * - `unsupported`: other harnesses (no compaction command Nexus can send).
  */
-export type CompactSupport = "full" | "no-note" | "unsupported";
+export type CompactSupport = "full" | "message" | "no-note" | "unsupported";
 
 export function compactSupport(harness: string | null | undefined, transport?: string | null): CompactSupport {
   if (harness === "claude") return transport === "pty" ? "full" : "no-note";
+  if (harness === "agy") return "message";
   if (harness === "codex") return "no-note";
   return "unsupported";
+}
+
+/** The faint hint after `/compact `, per lane. */
+export function compactHint(support: CompactSupport): string | undefined {
+  if (support === "full") return "what to keep (optional)";
+  if (support === "message") return "message for agy after compacting (optional)";
+  if (support === "no-note") return "no note for this agent · Enter";
+  return undefined;
 }
 
 export type CompactRequestOutcome =
@@ -79,7 +89,7 @@ export async function requestCompact(
   if (support === "unsupported") {
     return { kind: "failed", reason: "This agent can't compact from Lens." };
   }
-  if (command.note && support !== "full") {
+  if (command.note && support !== "full" && support !== "message") {
     return { kind: "failed", reason: "This agent can't take a note with /compact. Send /compact on its own." };
   }
   try {
@@ -103,7 +113,7 @@ export const COMPACT_DONE_HOLD_MS = 1800;
  * a verified end shows `done` briefly.
  */
 export function compactPhase(input: {
-  request: { at: number; outcome: CompactRequestOutcome } | null;
+  request: { at: number; outcome: CompactRequestOutcome; sawActive?: boolean } | null;
   compaction: NexusLaneCompactionState;
   now: number;
 }): CompactPhase {
@@ -115,6 +125,9 @@ export function compactPhase(input: {
   if (done && doneAt !== null && now - doneAt < COMPACT_DONE_HOLD_MS && (!request || doneAt >= request.at)) {
     return "done";
   }
+  // An episode that started and then cleared without an end (Esc, a killed process) is over:
+  // neutral, not failed and not still requested.
+  if (request?.sawActive) return "idle";
   if (request && (!done || doneAt === null || doneAt < request.at)) return "requested";
   return "idle";
 }

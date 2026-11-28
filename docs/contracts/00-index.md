@@ -194,6 +194,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 - 2026-11-28 — T-502: C32 adds `agent:launch` to the Lens local operator control credential. Gateway checks it at admin tier for `POST /api/v1/agents`. Mint and refresh retain launch authority in the existing control family, with `agent:lifecycle` separate and `admin:*` excluded.
 - 2026-11-28 — T-478: C32 local-operator control credential requests `agent:lifecycle` in addition to the previous seven scopes, so the agent menu's kill, evict and delete (`DELETE /api/v1/agents/:id`) pass the Gateway, which gates that route on `agent:lifecycle` at admin tier instead of `admin:*`. `admin:*` stays absent; against an older Gateway the mint succeeds and delete still returns 403.
+- 2026-11-28 — No-timer fix (Lens half) and T-479: C32 hook-request rows may be untimed. They carry `deadlineMs` and `deadlineAtMs` together or not at all, and a one-sided pair is refused by both readers. Untimed rows show no countdown, and automatic approval-rule use gets a bounded `createdAtMs + 10 min` window (rule answers only, never manual ones). Question write-ins (`question_<n>_other`) start empty, read "Type your own answer...", and post only typed text.
 - 2026-11-27 — T-473: C32 background hook-request watches include headed Codex. A live `codex` lane is eligible only when its exact runtime row (same `agentId`, `runtimeId` equal to the member's `sessionId`, active, live) has `transport: "codex-appserver"`; headless `acp` Codex lanes, whose approvals AcpEngine brokers, and missing or mismatched rows get none, so headless peers cannot take the 64 background slots ahead of a headed lane. `agy` and `claude` eligibility and mounted-lane priority are unchanged.
 
 - 2026-11-27 — T-462 C18: pinned WTerm/Ghostty patch release clears default-cell style residue and preserves wide-cell metadata; adapter cursor visibility invalidates only affected rows. Real WASM/rendered-cell controls join CI; provider/endpoint/input/resize authority is unchanged.
@@ -2348,3 +2349,14 @@ record-free transcript policy.
 - 2026-11-28 — T-501 (C35): Projects Center removes its local working-status
   chip, duplicate Needs you chip and side-panel toggle. The active-project
   count, queue/card projections and shared H0/T-308 agent/chat controls remain.
+
+- 2026-11-28 — T-465/C13/C32: Codex timeout cards keep a scrubbed in-memory
+  form projection. Late sends require the current exact offer and a writable
+  matching composer. All panes share the send claim and dismissal.
+
+- 2026-11-28 — T-465/C13/C32: [Codex question cards](./chat-pane-binding.md#lane-control-requests)
+  show “Resolved in Codex” for a native dismissal and use neutral wording for
+  an unrecognized resolution source. [Settlement evidence](./nexus-python-client-boundary.md#terminal-control-requests)
+  stays in hover or details. Late answers to neutral cards use follow-up
+  wording, and other forms and permissions with unsupported sources show a
+  neutral settled notice.

@@ -829,7 +829,7 @@ function SettledControlRequestRow({
   notice: ControlRequestSettledNotice;
 }) {
   const icon =
-    notice.state === "lens" ? (
+    notice.state === "lens" || notice.state === "neutral" ? (
       <Check className="lens-composer-icon-sm" aria-hidden="true" />
     ) : notice.state === "tui" ? (
       <Terminal className="lens-composer-icon-sm" aria-hidden="true" />
@@ -1088,34 +1088,44 @@ function ControlRequestRow({
     },
   });
 
+  const renderActionButton = (
+    action: string,
+    {
+      onConfirm = () => triggerAction(action),
+      disabled = false,
+      defaultTone,
+    }: {
+      onConfirm?: () => void;
+      disabled?: boolean;
+      defaultTone?: "primary" | "danger";
+    } = {},
+  ) => {
+    const fmt = formatAction(action);
+    const tone = fmt.tone ?? defaultTone;
+    return (
+      <Button
+        key={`${entry.key}:${action}`}
+        type="button"
+        size="xs"
+        variant="ghost"
+        disabled={entry.answering || disabled}
+        title={fmt.shortcut ? `${fmt.label} (${fmt.shortcut})` : fmt.label}
+        data-shortcut={fmt.shortcut}
+        className={cn(
+          "lens-composer-auxbar-control-btn",
+          tone === "primary" && "lens-composer-auxbar-control-btn-primary",
+          tone === "danger" && "lens-composer-auxbar-control-btn-danger",
+        )}
+        {...guardedButtonProps(action, onConfirm)}
+      >
+        {fmt.label}
+      </Button>
+    );
+  };
+
   const renderActionButtons = () =>
     userMayAnswer ? (
-      entry.allowedActions.map((action) => {
-        const fmt = formatAction(action);
-        return (
-          <Button
-            key={`${entry.key}:${action}`}
-            type="button"
-            size="xs"
-            variant="ghost"
-            disabled={entry.answering}
-            title={
-              fmt.shortcut ? `${fmt.label} (${fmt.shortcut})` : fmt.label
-            }
-            data-shortcut={fmt.shortcut}
-            className={cn(
-              "lens-composer-auxbar-control-btn",
-              fmt.tone === "primary" &&
-                "lens-composer-auxbar-control-btn-primary",
-              fmt.tone === "danger" &&
-                "lens-composer-auxbar-control-btn-danger",
-            )}
-            {...guardedButtonProps(action, () => triggerAction(action))}
-          >
-            {fmt.label}
-          </Button>
-        );
-      })
+      entry.allowedActions.map((action) => renderActionButton(action))
     ) : (
       <span className="lens-composer-auxbar-meta u-shrink-0">
         Agent will answer
@@ -1636,28 +1646,14 @@ function ControlRequestRow({
             <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
               {userMayAnswer ? (
                 <>
-                  <Button
-                    key={`${entry.key}:accept`}
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    disabled={entry.answering || formMissingRequired}
-                    className="lens-composer-auxbar-control-btn lens-composer-auxbar-control-btn-primary"
-                    {...guardedButtonProps("accept", submitFormAccept)}
-                  >
-                    {formatAction("accept").label}
-                  </Button>
-                  <Button
-                    key={`${entry.key}:decline`}
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    disabled={entry.answering}
-                    className="lens-composer-auxbar-control-btn lens-composer-auxbar-control-btn-danger"
-                    {...guardedButtonProps("decline", () => triggerAction("decline"))}
-                  >
-                    {formatAction("decline").label}
-                  </Button>
+                  {/* A form offered without "accept" (e.g. a late card whose answer must go to the terminal) shows no Accept. */}
+                  {entry.allowedActions.includes("accept") &&
+                    renderActionButton("accept", {
+                      onConfirm: submitFormAccept,
+                      disabled: formMissingRequired,
+                      defaultTone: "primary",
+                    })}
+                  {renderActionButton("decline", { defaultTone: "danger" })}
                 </>
               ) : (
                 <span className="lens-composer-auxbar-meta u-shrink-0">

@@ -116,6 +116,84 @@ function fixture() {
     },
   };
 }
+import { usePermissionControls } from "./permissionControls";
+
+const codexForm = (secret = false) => ({
+  ...item("r"), harness: "codex", method: "elicitation/create",
+  params: { mode: "form", message: "Deploy target", requestedSchema: { type: "object", properties: {
+    target: { type: "string", title: "Target", ...(secret ? { _meta: { isSecret: true } } : {}) },
+  } } },
+});
+
+async function bobExpired(secret = false) {
+  const f = fixture();
+  await f.start();
+  const [watch] = f.watches();
+  f.emit(watch, snap([codexForm(secret)]));
+  expect(f.store.forLane(lane)[0]?.state).toBe("pending");
+  f.emit(watch, { ...settlement("r", 1), state: "expired", resolvedBy: "timeout" });
+  expect(f.store.forLane(lane)[0]?.state).toBe("expired");
+  return f;
+}
+it.each([false, true])("review: real expired form (secret=%s)", async (secret) => {
+  const f = await bobExpired(secret);
+  const h = renderHook(() => usePermissionControls(f.store, lane, "Agent", true, vi.fn()));
+  try {
+    const card = h.result.current!.requests[0];
+    if (secret) expect(card.allowedActions).not.toContain("accept");
+    else expect(card.presentation?.formPrompt?.fields.map(x => x.id)).toEqual(["target"]);
+  } finally { h.unmount(); f.store.dispose(); }
+});
+it("review: retained expired action cannot send after its lane is replaced", async () => {
+  const f = await bobExpired();
+  const send = vi.fn().mockResolvedValue(undefined);
+  const h = renderHook(({ identity }) => usePermissionControls(f.store, identity, "Agent", true, send),
+    { initialProps: { identity: lane } });
+  try {
+    const old = h.result.current!.requests[0];
+    h.rerender({ identity: other });
+    await act(async () => { try { await old.respond("accept", { target: "canary" }); } catch {} });
+    expect(send).not.toHaveBeenCalled();
+  } finally { h.unmount(); f.store.dispose(); }
+});
+it("review: two panes with one timed out offer dispatch one ordinary message", async () => {
+  const f = await bobExpired();
+  const send = vi.fn().mockResolvedValue(undefined);
+  const get = () => usePermissionControls(f.store, lane, "Agent", true, send);
+  const a = renderHook(get), b = renderHook(get);
+  try {
+    const [ca, cb] = [a.result.current!.requests[0], b.result.current!.requests[0]];
+    await act(async () => { await Promise.allSettled([ca.respond("accept", { target: "canary" }),
+      cb.respond("accept", { target: "canary" })]); });
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally { a.unmount(); b.unmount(); f.store.dispose(); }
+});
+
+const nativeEvidence = { trackerContinuous: false, keyInputAfterAsk: null, emptyAnswers: true, elapsedMs: 32.5 };
+it.each([
+  { resolvedBy: "native", evidence: { ...nativeEvidence, extra: "ignored" }, expected: nativeEvidence },
+  { resolvedBy: "future-resolver", evidence: undefined, expected: undefined },
+  { resolvedBy: "native", evidence: { ...nativeEvidence, keyInputAfterAsk: "false" }, expected: undefined },
+])("settles Codex forms from $resolvedBy with optional diagnostic evidence", async ({ resolvedBy, evidence, expected }) => {
+  const f = fixture();
+  await f.start();
+  const [watch] = f.watches();
+  try {
+    f.emit(watch, snap([codexForm(), item("other")]));
+    f.emit(watch, { ...settlement("r", 1), state: "dismissed", resolvedBy, nativeEvidence: evidence });
+    expect(f.store.forLane(lane)).toMatchObject([
+      {
+        state: "dismissed", resolvedBy, message: "Deploy target", requestedSchema: undefined,
+        lateAnswer: { fields: [{ id: "target", label: "Target" }] },
+      },
+      { requestId: "other", state: "pending" },
+    ]);
+    expect(f.store.forLane(lane)[0].nativeEvidence).toEqual(expected);
+  } finally {
+    f.store.dispose();
+  }
+});
+
 describe("hook request ownership", () => {
   it("watches current agy lanes before selection, after event registration, and shares attention across mounts", async () => {
     const f = fixture();
@@ -1249,4 +1327,37 @@ it("preserves explicitly supplied null and empty rawInput/content without invent
   } finally {
     f.store.dispose();
   }
+});
+
+it("shares dismissal with other panes and remounts", async () => {
+  const f = await bobExpired();
+  const get = () => usePermissionControls(f.store, lane, "Agent", true, vi.fn());
+  const a = renderHook(get);
+  const b = renderHook(get);
+  try {
+    await act(async () => { await a.result.current!.requests[0].respond("decline"); });
+    expect(a.result.current!.requests).toHaveLength(0);
+    expect(b.result.current!.requests).toHaveLength(0);
+    const remounted = renderHook(get);
+    try {
+      expect(remounted.result.current!.requests).toHaveLength(0);
+    } finally { remounted.unmount(); }
+  } finally { a.unmount(); b.unmount(); f.store.dispose(); }
+});
+
+it("retires a retained Send action when the composer loses capability or changes runtime", async () => {
+  const f = await bobExpired();
+  const send = vi.fn().mockResolvedValue(undefined);
+  const h = renderHook(({ runtimeId, writable }) =>
+    usePermissionControls(f.store, lane, "Agent", true, writable ? send : undefined, runtimeId),
+    { initialProps: { runtimeId: binding.runtimeId, writable: true } });
+  try {
+    const old = h.result.current!.requests[0];
+    h.rerender({ runtimeId: binding.runtimeId, writable: false });
+    await act(async () => { await expect(old.respond("accept", { target: "canary" })).rejects.toThrow(); });
+    h.rerender({ runtimeId: "replacement", writable: true });
+    expect(h.result.current!.requests[0].allowedActions).toEqual(["decline"]);
+    await act(async () => { await expect(old.respond("accept", { target: "canary" })).rejects.toThrow(); });
+    expect(send).not.toHaveBeenCalled();
+  } finally { h.unmount(); f.store.dispose(); }
 });

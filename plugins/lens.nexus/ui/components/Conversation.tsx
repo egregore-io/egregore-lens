@@ -7,6 +7,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -48,7 +49,7 @@ import { EMPTY_SESSION_MODEL_SNAPSHOT } from "../sessionModelState";
 import { AgentBrief } from "../agentBrief";
 import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
 import { buildComposerTelemetry } from "../telemetryBrief";
-import { usePermissionControls } from "../permissionControls";
+import { usePermissionControls, type LateAnswerOffer } from "../permissionControls";
 import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
 import { ThreadBrief } from "../threadBrief";
 import { GatewayOfflineMark } from "./StatusBanner";
@@ -407,7 +408,23 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       if (viewAs || !status?.connected || !status.gatewayUrl || !approvalAgentId || !approvalSessionId) return null;
       return { gatewayUrl: status.gatewayUrl, agentId: approvalAgentId, sessionId: approvalSessionId };
     }, [approvalAgentId, approvalSessionId, viewAs, status?.connected, status?.gatewayUrl]);
-    const controlRequests = usePermissionControls(ui.hookRequests, approvalLane, displayTarget, writeAuthenticated);
+    const canSendLateAnswer = approvalLane && conversationIdentity && writeAuthenticated &&
+      !snapshot.gatewayOffline && !ui.store.replacingPublishedAuthority &&
+      Boolean(ui.memberForAgent(target, approvalLane));
+    const lateAnswerSend = useRef<((text: string, offer: LateAnswerOffer) => Promise<void>) | null>(null);
+    const sendLateAnswer = useCallback(async (text: string, offer: LateAnswerOffer) => {
+      const send = lateAnswerSend.current;
+      if (!send) throw new Error("This conversation cannot send.");
+      await send(text, offer);
+    }, []);
+    const controlRequests = usePermissionControls(
+      ui.hookRequests,
+      approvalLane,
+      displayTarget,
+      writeAuthenticated,
+      canSendLateAnswer ? sendLateAnswer : undefined,
+      approvalSessionId,
+    );
     // A channel, or the operator's own direct chat, is read bound to the
     // visit's Gateway so its rows can be answered item by item.
     const historyBindable = mode === "thread" || (mode === "dm" && !viewAs);
@@ -1501,6 +1518,25 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         laneSnapshot?.state,
       ],
     );
+    // Bind the late answer to the committed composer and recheck its source before ordinary Send.
+    useLayoutEffect(() => {
+      const composer = contract?.core?.composer;
+      if (!canSendLateAnswer || !approvalLane || !composer || composer.readonly) return;
+      lateAnswerSend.current = async (text, offer) => {
+        if (offer.gatewayUrl !== approvalLane.gatewayUrl || offer.agentId !== approvalLane.agentId ||
+            offer.sessionId !== approvalLane.sessionId || offer.runtimeId !== approvalLane.sessionId) {
+          throw new Error("This request belongs to another conversation.");
+        }
+        const live = ui.store.getSnapshot();
+        if (live.sourceEpoch !== snapshot.sourceEpoch || live.status?.gatewayUrl !== offer.gatewayUrl ||
+            !live.status.connected || !live.status.writeAuthenticated || live.gatewayOffline ||
+            ui.store.replacingPublishedAuthority || !ui.memberForAgent(target, approvalLane)) {
+          throw new Error("This conversation cannot send.");
+        }
+        await composer.submit({ text });
+      };
+      return () => { lateAnswerSend.current = null; };
+    }, [approvalLane, canSendLateAnswer, contract, snapshot.sourceEpoch, target, ui]);
 
     const elements = useMemo<InteractiveElementInstance<AskUserElementPayload>[]>(() => {
       if (!conversationIdentity || !interactive || !contract) return [];

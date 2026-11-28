@@ -223,3 +223,21 @@ This contract does not define Nexus thread target fields beyond the exact projec
 ## Lane control requests
 
 A plugin conversation can supply `addOns.controlRequests.requests` and an optional `addOns.controlRequests.settledNotice` through its chat plane. The composer shows unresolved entries for its bound session (with a queue pager when multiple requests wait) and a quiet auto-retiring settled line once no pending request remains. Each control row and action button is keyed by its full offer identity (including gateway, agent, session, runtime, stream incarnation, offer sequence, request ID, and monotonic open instance) and guarded against held pointer/keyboard press releases across request replacement or reconnect reuse, so settling or replacing one request can never leak drafts or activate its replacement without a fresh press. Each entry owns its action labels, optional tones/shortcuts, deadline, expandable details, optional structured form prompt (`kind: "form"`, `formPrompt` fields supporting single-select, multi-select, paired `_other` text companions, boolean, text, and number inputs with per-request draft isolation and required/non-empty Accept gating), submission state and responder. Keyboard shortcuts `1`–`4` fire only when no text input or dialog is focused and stay scoped to the owning pane. A click passes the offered action ID (and structured `content` payload for form accepts) to that responder. The provider must verify that the captured request, lane and source still match before delivering the answer. Native sessions continue to consume the session control store.
+
+A Codex form displays “Codex gave up waiting” only for `expired` with
+`resolvedBy: "timeout"`. A dismissal with `resolvedBy: "native"` displays the
+neutral “Resolved in Codex.” An unrecognized resolution source also receives
+neutral wording. Valid `nativeEvidence` is shown in plain language through
+hover or details only. The card's label and tone follow the settlement. Other
+forms and permissions resolved by a native or unrecognized source show a
+neutral settled notice with no actions.
+
+The timeout and neutral resolution cards share the late-answer path. A late
+answer uses the ordinary message composer after verifying that the exact
+offer is still present and the composer can send to its Gateway, agent,
+session and runtime. The message mentions a timeout only for an `expired` /
+`timeout` settlement. A neutral resolution sends a follow-up without
+attributing who answered. The card offers only Dismiss
+when continuation data is missing or unknown, any field is secret, or the
+composer cannot send. All panes share the offer's in-flight claim and remove
+the card after a send or dismissal.

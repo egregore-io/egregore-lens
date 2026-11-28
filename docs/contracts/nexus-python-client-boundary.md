@@ -397,6 +397,32 @@ The Python client binds the authenticated Gateway session and validates ACP requ
 
 A reply names the watch, Gateway, agent, session, runtime, stream incarnation, offer sequence, request and method. The adapter verifies the live backend-observed offer identity (`runtimeId`, `streamIncarnation`, `offerSeq`) before admitting a reply and again before recording any post-await receipt, so a stale reply from an earlier incarnation or sequence can neither dispatch against nor retire a replacement offer sharing the same `requestId`. A terminal-first conflict (`409 already_settled`) supplies the winning receipt, and HTTP `503` (`persistence_failed` or `request_detached`) resolves that single matching offer as `delivery_unknown` ("Check the terminal") without corrupting other queued or replacement requests. Permission bodies, form schemas, and form answers stay out of transcript recording and persistent UI state and are scrubbed on settlement.
 
+The Gateway settles a Codex question as `expired` with `resolvedBy: "timeout"`
+when it can attribute the dismissal to Codex's timer. This attribution requires
+the same tracker to cover the full interval from ask to settlement with no
+meaningful key input. When the question resolves in Codex and the cause is
+unknown, the Gateway emits `dismissed` with `resolvedBy: "native"`. Consumers
+accept unrecognized resolution source strings and present them neutrally.
+Other forms and permissions with native or unrecognized sources get a
+non-actionable settled notice.
+
+A settlement can include `nativeEvidence` with boolean `trackerContinuous`,
+nullable booleans `keyInputAfterAsk` and `emptyAnswers`, and finite, nonnegative
+`elapsedMs`. A `null` key observation means typing evidence was unavailable.
+`emptyAnswers: null` means answers were not reported. `emptyAnswers: true`
+means the reported answers were empty. Focus, mouse and terminal protocol
+replies do not count as key input. Consumers ignore a malformed evidence object
+and retain the settlement. Evidence is diagnostic and never changes the
+settlement or authorizes a reply.
+
+A timed-out or neutrally resolved Codex form can keep its displayed question
+heading and a bounded in-memory form projection for the
+[late-answer card](./chat-pane-binding.md#lane-control-requests). The projection
+carries field IDs, labels, option values and labels, secrecy flags and the
+structure needed to render the fields. It drops defaults, descriptions, raw
+schema and answer content. A late answer uses the ordinary message path and
+leaves the settled request intact.
+
 ## Lens-owned approval rules
 
 The authenticated Gateway is responsible for attesting the project, stable tool identity and complete executable action for each eligible permission request via the optional top-level `ruleContext` (`projectId`, `toolId`, optional `mcpServer`/`mcpTool`, `actionDigest`, `provenance: "native_hook" | "native_acp"`). The Gateway may omit `ruleContext` (for example on PTY-detected `agy` prompts); Lens preserves its absence and never fabricates it from display text. Requests without verifiable evidence require an operator decision. Display titles, chat navigation, terminal text and partial tool inputs cannot authorize a rule.
@@ -404,6 +430,12 @@ The authenticated Gateway is responsible for attesting the project, stable tool 
 The operator can authorize an exact match for one Gateway, operator identity, agent, harness, project, tool and action. A match can select a single currently offered one-time allow option. Other requests remain pending. The plugin checks its current authenticated session, live request and enabled rule before sending the same structured Gateway response used for a manual decision.
 
 Only a confirmed first-winner response can create a rule or mark an automatic answer as successful. A terminal-first conflict belongs to the winning responder. An uncertain delivery stays uncertain. Lens persists the authorized selectors and bounded usage receipts in the plugin's private store. It excludes prompt bodies and form answers. Switching off or deleting a rule prevents subsequent matches.
+
+### Untimed requests (no-timer fix)
+
+A request carries both `deadlineMs` and `deadlineAtMs`, or neither (absent or `null`). One with neither is untimed: it waits until it is answered, with no countdown and no automatic expiry in Lens. A one-sided pair, or a value that is not a non-negative safe integer, is refused at the wire by both the TypeScript reader (`readHookRequest` returns `null`) and the Python model (`_Open` raises a `ValueError`). The plugin never guesses a missing half.
+
+Untimed requests stay eligible for approval rules. A rule use still needs a bounded claim window, because the one-shot usage receipt and the in-memory attempt both expire by it. For an untimed request only, that window is `createdAtMs + 10 minutes`. It applies to automatic rule answers alone: it never limits a manual answer and is never shown as a countdown. It is anchored to the request's own creation time, so every re-offer of the same request gets the same window and the receipt-pruning floor keeps holding. An untimed request older than the window is answered by hand. Timed requests keep their own `deadlineAtMs` as the window.
 
 ### Idle Gateway transport loss (T-457)
 

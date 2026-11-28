@@ -6323,6 +6323,85 @@ describe("exact native model configuration", () => {
     } finally { ui.dispose(); }
   });
 
+  it.each(["success", "failure"] as const)("a retired viewer's late catalog %s publishes nothing", async (ending) => {
+    const operatorA = { ...CONNECTED.status, writeAuthenticated: true,
+      localOperatorName: "Operator A", localOperatorProject: "default" };
+    const responses: Record<string, unknown> = { ...CONNECTED, status: operatorA, models: acpOptions };
+    const { ctx } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const before = ui.sessionModelSnapshot("hugo", lane);
+      let resolve!: (value: unknown) => void;
+      let reject!: (reason: Error) => void;
+      responses.models = () => new Promise((yes, no) => { resolve = yes; reject = no; });
+      const pending = ui.refreshSessionModelCatalog("hugo", lane).catch(() => {});
+      responses.status = { ...operatorA, localOperatorName: "Operator B" };
+      await ui.store.refresh();
+      if (ending === "success") resolve({ ...acpOptions, revision: 9 });
+      else reject(new Error("Operator A catalog read failed"));
+      await pending;
+      const after = ui.sessionModelSnapshot("hugo", lane);
+      expect(after.catalogError).toBeUndefined();
+      expect(after.acpCatalog).toBe(before.acpCatalog);
+    } finally { ui.dispose(); }
+  });
+
+  it("a retired viewer's late model reply leaves B's fresh option catalog and offer intact", async () => {
+    const operatorA = { ...CONNECTED.status, writeAuthenticated: true,
+      localOperatorName: "Operator A", localOperatorProject: "default" };
+    const model = { id: "model", name: "Model", category: "model", type: "select", currentValue: "m-a",
+      options: [{ value: "m-a", name: "A" }, { value: "m-b", name: "B" }] };
+    const mixed = { ...acpOptions, configOptions: [model, ...acpOptions.configOptions], selectors: [model],
+      configured: [{ configId: "model", value: "m-a" }] };
+    let finish!: (value: unknown) => void;
+    const responses: Record<string, unknown> = { ...CONNECTED, status: operatorA, models: mixed,
+      configure_model: () => new Promise((resolve) => { finish = resolve; }),
+      configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const choice = ui.sessionModelSnapshot("hugo", lane).acpCatalog!.choices.find((value) => value.id === "m-b")!;
+      const switchA = ui.configureSessionModel("hugo", choice, undefined, lane);
+      responses.status = { ...operatorA, localOperatorName: "Operator B" };
+      responses.models = { ...mixed, revision: 8 };
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const optionB = ui.sessionModelSnapshot("hugo", lane).acpCatalog!.options[0]!;
+      expect(optionB.writable).toBe(true);
+      finish({ status: "acknowledged", method: "session/set_config_option", errorCode: null,
+        catalog: { ...mixed, revision: 9 }, configured: { configId: "model", value: "m-b" } });
+      await expect(switchA).rejects.toThrow(/viewer changed/);
+      const after = ui.sessionModelSnapshot("hugo", lane);
+      expect(after.acpCatalog?.revision).toBe(8);
+      expect(after.nativeSwitch).toBeUndefined();
+      await ui.configureSessionOption("hugo", optionB, "low", lane);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(1);
+    } finally { ui.dispose(); }
+  });
+
+  it("a retired viewer's failed model reply also leaves B's state alone", async () => {
+    const operatorA = { ...CONNECTED.status, writeAuthenticated: true,
+      localOperatorName: "Operator A", localOperatorProject: "default" };
+    let fail!: (reason: Error) => void;
+    const responses: Record<string, unknown> = { ...CONNECTED, status: operatorA, models: catalog,
+      configure_model: () => new Promise((_resolve, reject) => { fail = reject; }) };
+    const { ctx } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const switchA = ui.configureSessionModel("hugo", ui.sessionModelSnapshot("hugo", lane).acpCatalog!.choices[0]!, undefined, lane);
+      responses.status = { ...operatorA, localOperatorName: "Operator B" };
+      responses.models = { ...catalog, revision: 8 };
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      fail(new Error("transport"));
+      await expect(switchA).rejects.toThrow(/viewer changed/);
+      const after = ui.sessionModelSnapshot("hugo", lane);
+      expect(after.acpCatalog?.revision).toBe(8);
+      expect(after.nativeSwitch).toBeUndefined();
+    } finally { ui.dispose(); }
+  });
+
   it("refuses a control from an earlier load of an identical catalog", async () => {
     const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: acpOptions,
       configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } });

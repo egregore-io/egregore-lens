@@ -380,6 +380,8 @@ export class NexusUi {
    * offers are admitted only while that epoch is still the proven one, so an
    * operator/auth change retires them at once, before any catalog re-read. */
   private catalogSourceEpochs = new WeakMap<object, number>();
+  /** The source epoch each native model switch began under. */
+  private nativeSwitchEpochs = new Map<number, number | null>();
   private nativeModelConfirmations = new Map<string, {
     requestId: number; reads: number; refs: number; inFlight: boolean;
     timer: ReturnType<typeof setInterval> | null;
@@ -3961,7 +3963,7 @@ export class NexusUi {
           authority,
         )
       ) {
-        this.sessionModels.replaceCatalog(binding, null, error instanceof Error ? error.message : String(error));
+        this.publishSessionCatalog(binding, sourceEpoch, null, error instanceof Error ? error.message : String(error));
       }
       throw error;
     }
@@ -3983,9 +3985,7 @@ export class NexusUi {
         : EMPTY_SESSION_MODEL_SNAPSHOT;
     }
     // A catalog read under one viewer is never published for another.
-    if (sourceEpoch !== this.provenSourceEpoch()) return this.sessionModels.getSnapshot(binding);
-    this.sessionModels.replaceCatalog(binding, catalog);
-    this.stampCatalogSource(binding, sourceEpoch);
+    this.publishSessionCatalog(binding, sourceEpoch, catalog);
     return this.sessionModels.getSnapshot(binding);
   }
 
@@ -4036,6 +4036,15 @@ export class NexusUi {
     const modelSourceEpoch = this.provenSourceEpoch();
     const request = this.sessionModels.beginNativeSwitch(binding, choice, effort);
     if (!request) throw new Error("Model switching is unavailable or already awaiting confirmation");
+    this.nativeSwitchEpochs.set(request.id, modelSourceEpoch);
+    // A reply that lands after the viewer changed retires A's operation and
+    // touches nothing of B's: no receipt, catalog or settlement, no retry.
+    const retiredByViewerChange = () => {
+      if (this.sessionResultCurrent(modelSourceEpoch)) return false;
+      this.sessionModels.retireNativeSwitch(binding, request.id);
+      return true;
+    };
+    const viewerChanged = "The viewer changed while this model change was sent. Its outcome is unknown; it was not retried.";
     let value: unknown;
     try {
       value = await this.ctx.backend.invoke("configure_model", {
@@ -4044,6 +4053,7 @@ export class NexusUi {
         modelId: choice.id, ...(request.offerBindingId ? { nativeBindingId: request.offerBindingId } : {}), ...(choice.configId ? { configId: choice.configId } : {}), ...(effort ? { effort } : {}),
       });
     } catch {
+      if (retiredByViewerChange()) throw new Error(viewerChanged);
       if (!this.laneSourceCurrent(authority) || this.reconcileSessionModelBinding(target, undefined, authority) !== binding
         || this.sessionModels.getSnapshot(binding).nativeSwitch?.id !== request.id) return;
       // Invocation errors cannot prove that no native mutation occurred.
@@ -4053,6 +4063,7 @@ export class NexusUi {
       this.sessionModels.settleNativeSwitch(binding, request.id, "unknown");
       throw new Error("Model switch outcome is unknown. Check the agent terminal; it was not retried.");
     }
+    if (retiredByViewerChange()) throw new Error(viewerChanged);
     if (!this.laneSourceCurrent(authority) || this.reconcileSessionModelBinding(target, undefined, authority) !== binding
       || this.sessionModels.getSnapshot(binding).nativeSwitch?.id !== request.id) return;
     const result = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -4065,8 +4076,7 @@ export class NexusUi {
       const currentCatalog = this.sessionModels.getSnapshot(binding).acpCatalog;
       const returned = result.catalog as Record<string, unknown>;
       if (!currentCatalog || (typeof returned.revision === "number" && returned.revision >= currentCatalog.revision)) {
-        this.sessionModels.replaceCatalog(binding, result.catalog);
-        if (modelSourceEpoch === this.provenSourceEpoch()) this.stampCatalogSource(binding, modelSourceEpoch);
+        this.publishSessionCatalog(binding, modelSourceEpoch, result.catalog);
       }
     }
     if (status === "acknowledged") this.sessionModels.acceptNativeConfiguredReceipt(binding, request.id, result?.configured);
@@ -4100,7 +4110,9 @@ export class NexusUi {
       || sourceEpoch === null || this.catalogSourceEpochs.get(catalog) !== sourceEpoch) {
       throw new Error("This option is no longer offered by the exact session. Reopen the menu to see the current choices.");
     }
-    if (snapshot.nativeSwitch && snapshot.nativeSwitch.status !== "rejected") {
+    // Only a switch begun under this viewer locks the options.
+    if (snapshot.nativeSwitch && snapshot.nativeSwitch.status !== "rejected"
+      && this.nativeSwitchEpochs.get(snapshot.nativeSwitch.id) === sourceEpoch) {
       throw new Error("Wait for the model change to finish");
     }
     const key = `${binding.gateway}\u0000${binding.agentId}\u0000${binding.sessionId}`;
@@ -4121,15 +4133,14 @@ export class NexusUi {
     }
     if (!this.laneSourceCurrent(authority) || this.reconcileSessionModelBinding(target, undefined, authority) !== binding) return;
     // The viewer changed while sending: never publish the old viewer's result.
-    if (this.provenSourceEpoch() !== sourceEpoch) {
+    if (!this.sessionResultCurrent(sourceEpoch)) {
       throw new Error("The option change outcome is unknown. Check the agent terminal; it was not retried.");
     }
     if (result?.catalog) {
       const currentCatalog = this.sessionModels.getSnapshot(binding).acpCatalog;
       const returned = result.catalog as Record<string, unknown>;
       if (!currentCatalog || (typeof returned.revision === "number" && returned.revision >= currentCatalog.revision)) {
-        this.sessionModels.replaceCatalog(binding, result.catalog);
-        this.stampCatalogSource(binding, sourceEpoch);
+        this.publishSessionCatalog(binding, sourceEpoch, result.catalog);
       }
     }
     if (result?.status === "rejected") throw new Error("The agent rejected this option. Refresh and choose another.");
@@ -4147,9 +4158,23 @@ export class NexusUi {
     return snapshot.sourceEpoch;
   }
 
-  private stampCatalogSource(binding: SessionModelBinding, sourceEpoch: number | null): void {
+  /** The single fence for every async session-model result (catalog read
+   * success or failure, model reply, option reply): it may change state only
+   * while the proven source epoch it started under is still current. */
+  private sessionResultCurrent(sourceEpoch: number | null): boolean {
+    return sourceEpoch === this.provenSourceEpoch();
+  }
+
+  /** Every write of a native catalog (or its load error) goes through here:
+   * fenced by the epoch it was read under, and stamped with it. */
+  private publishSessionCatalog(
+    binding: SessionModelBinding, sourceEpoch: number | null, value: unknown, loadError?: string,
+  ): boolean {
+    if (!this.sessionResultCurrent(sourceEpoch)) return false;
+    this.sessionModels.replaceCatalog(binding, value, loadError);
     const catalog = this.sessionModels.getSnapshot(binding).acpCatalog;
     if (catalog && sourceEpoch !== null) this.catalogSourceEpochs.set(catalog, sourceEpoch);
+    return true;
   }
 
   setDesiredSessionModel(

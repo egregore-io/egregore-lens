@@ -308,9 +308,16 @@ published catalog is also bound to the store source epoch it was read under:
 an option is admitted only while that epoch is still the proven one
 (connected, no pending replacement authority, roster read under it). A
 same-Gateway operator or auth change therefore retires cached offers at the
-switch itself, before any catalog re-read. A catalog read, or an option
-result, that completes after the viewer changed is never published; the
-mutation's outcome is reported as unknown and not retried. The rendered control passes that offer with the pick, and admission
+switch itself, before any catalog re-read. Every async session-model
+result passes one fence: catalog read success or failure, model reply
+(success, rejection or transport failure) and option reply may change state
+only while the source epoch they started under is still the proven one, and
+every catalog write goes through the one stamped publication. A late result
+from a retired viewer publishes nothing, leaves the newer viewer's catalog,
+error state and offers untouched, and retires its own model operation
+without claiming success or rejection; its outcome is reported as unknown
+and never retried. A model switch begun under a retired viewer does not lock
+the newer viewer's options. The rendered control passes that offer with the pick, and admission
 rechecks it against the current catalog. A control displayed for an earlier
 runtime or revision cannot write to a replacement that reuses the same IDs;
 it is refused with no IPC, and the current control issues at most one call.

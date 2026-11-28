@@ -8,6 +8,7 @@ from .errors import (
     NexusConfigError,
     NexusError,
     NexusProtocolError,
+    NexusModelConfigureRefused,
     NexusUpstreamError,
 )
 
@@ -18,6 +19,7 @@ __all__ = [
     "NexusConfigError",
     "NexusError",
     "NexusProtocolError",
+    "NexusModelConfigureRefused",
     "NexusUpstreamError",
     "ResolvedGateway",
     "models",

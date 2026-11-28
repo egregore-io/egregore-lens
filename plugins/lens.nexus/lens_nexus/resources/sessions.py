@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 from pydantic import ValidationError
 
-from ..errors import NexusProtocolError, NexusUpstreamError
+from ..errors import NexusModelConfigureRefused, NexusProtocolError, NexusUpstreamError
 from ..models import (
     CommandCatalog,
     FrozenSessionModelSelection,
@@ -23,8 +23,60 @@ from ..models import (
     SessionModelCatalogV1,
     SteerResult,
 )
+from ..models.sessions import ConfigureSessionModelResult, NativeConfiguredModel, NativeModelRequest
 from ..transport.websocket import SessionStream, SessionTarget
 from .base import Resource
+
+
+def _direct_native_request(result: dict[str, Any], model_id: str, effort: str | None) -> NativeModelRequest | None:
+    switch = result.get("modelSwitch")
+    raw = switch.get("requested") if isinstance(switch, dict) else None
+    if not isinstance(raw, dict) or ("effort" in raw and not isinstance(raw["effort"], str)):
+        return None
+    try:
+        request = NativeModelRequest.model_validate(raw)
+    except ValidationError:
+        return None
+    return request if (
+        switch.get("bindingId") == request.binding_id
+        and request.model_id == model_id and request.effort == effort
+    ) else None
+
+
+def _direct_configured_model(result: dict[str, Any], config_id: str, value: str) -> NativeConfiguredModel | None:
+    options = result.get("configOptions")
+    if not isinstance(options, list):
+        return None
+    matches = [option for option in options if isinstance(option, dict) and option.get("id") == config_id]
+    if len(matches) != 1:
+        return None
+    option = matches[0]
+    if (option.get("type") != "select" or option.get("category") != "model"
+            or not isinstance(option.get("name"), str) or option.get("currentValue") != value
+            or not isinstance(option.get("options"), list)):
+        return None
+    offered = []
+    for entry in option["options"]:
+        if not isinstance(entry, dict):
+            return None
+        if "group" in entry:
+            if (not isinstance(entry["group"], str) or not isinstance(entry.get("name"), str)
+                    or not isinstance(entry.get("options"), list)):
+                return None
+            choices = entry["options"]
+        else:
+            choices = [entry]
+        for choice in choices:
+            if (not isinstance(choice, dict) or not isinstance(choice.get("value"), str)
+                    or not isinstance(choice.get("name"), str)):
+                return None
+            offered.append(choice["value"])
+    if value not in offered:
+        return None
+    try:
+        return NativeConfiguredModel(configId=option["id"], value=option["currentValue"])
+    except ValidationError:
+        return None
 
 
 class SessionsResource(Resource):
@@ -325,6 +377,136 @@ class BoundSession:
                 "Nexus returned a model catalog for a different exact session"
             )
         return catalog
+
+    async def configure_model(
+        self, *, runtime_id: str, revision: int, model_id: str,
+        config_id: str | None = None, effort: str | None = None,
+        native_binding_id: str | None = None,
+    ) -> ConfigureSessionModelResult:
+        """Validate a fresh native catalog and issue at most one exact-bound RPC.
+
+        The Gateway has no atomic revision-CAS parameter. This read fence rejects
+        stale UI choices and a supplied displayed native binding; native dispatch
+        remains responsible for current ownership and offered values. An RPC
+        acknowledgement is not model-use evidence.
+        """
+        if (type(revision) is not int or not 0 <= revision <= 9007199254740991
+                or not isinstance(runtime_id, str) or not runtime_id):
+            raise NexusModelConfigureRefused("invalid native model catalog binding")
+        if native_binding_id is not None and (
+            not isinstance(native_binding_id, str) or not native_binding_id.strip()
+            or len(native_binding_id.encode("utf-8")) > 256
+        ):
+            raise NexusModelConfigureRefused("invalid native model binding")
+        catalog = await self.models()
+        if (not isinstance(catalog, SessionModelCatalogV1)
+                or catalog.runtime_id != runtime_id or catalog.revision != revision
+                or catalog.availability != "available"):
+            raise NexusModelConfigureRefused("native model catalog is stale or unavailable")
+        if native_binding_id is not None and (
+            catalog.backend != "headed" or not isinstance(catalog.model_switch, dict)
+            or catalog.model_switch.get("bindingId") != native_binding_id
+        ):
+            raise NexusModelConfigureRefused("native model binding changed since the displayed offer")
+        if (not self._client.sessions._active
+                or self._client.configured_gateway != self.target.gateway):
+            raise NexusModelConfigureRefused("native model configuration source is no longer current")
+        if (not isinstance(model_id, str) or not model_id
+                or len(model_id.encode("utf-8")) > 1024):
+            raise NexusModelConfigureRefused("invalid native model choice")
+        params: dict[str, Any] = {"sessionId": self.target.session_id}
+        if catalog.backend == "headed":
+            method = "_nexus/session/queue_model_switch"
+            options = catalog.model_catalog.options if catalog.model_catalog else []
+            matches = [option for option in options if option.model_id == model_id]
+            if (method not in catalog.methods or config_id is not None or len(matches) != 1
+                    or any(character.isspace() or unicodedata.category(character).startswith("C")
+                           for character in model_id)
+                    or (effort is not None and effort not in matches[0].efforts)):
+                raise NexusModelConfigureRefused("native model choice is not offered")
+            params["modelId"] = model_id
+            if effort is not None:
+                params["effort"] = effort
+        elif catalog.backend == "acp":
+            method = "session/set_config_option"
+            if method not in catalog.methods or effort is not None:
+                raise NexusModelConfigureRefused("native model setter is not offered")
+            matches = []
+            for selector in catalog.selectors:
+                if (selector.get("category") != "model" or selector.get("type") != "select"
+                        or not isinstance(selector.get("id"), str) or not selector["id"]
+                        or (config_id is not None and selector["id"] != config_id)):
+                    continue
+                options = selector.get("options")
+                if not isinstance(options, list):
+                    continue
+                values = []
+                for option in options:
+                    if not isinstance(option, dict):
+                        continue
+                    grouped = option.get("options") if "group" in option else [option]
+                    if isinstance(grouped, list):
+                        values.extend(item.get("value") for item in grouped if isinstance(item, dict))
+                if model_id in values:
+                    matches.append(selector["id"])
+            if len(matches) != 1:
+                raise NexusModelConfigureRefused("native model choice is absent or ambiguous")
+            params.update(configId=matches[0], value=model_id, type="select")
+        else:
+            raise NexusModelConfigureRefused("native model configuration is unsupported")
+        transport = await self._client._transport()
+        if (not self._client.sessions._active
+                or self._client.configured_gateway != self.target.gateway):
+            raise NexusModelConfigureRefused("native model configuration source is no longer current")
+        request_id = uuid.uuid4().hex
+        try:
+            response = await transport.post(
+                f"/api/v1/sessions/{quote(self.target.session_id, safe='')}/acp"
+                f"?agentId={quote(self.target.agent_id, safe='')}",
+                {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+            )
+        except Exception:
+            # Dispatch may have happened. No retries, and no raw upstream details.
+            return ConfigureSessionModelResult(status="unknown", method=method)
+        if (not isinstance(response, dict) or response.get("jsonrpc") != "2.0"
+                or response.get("id") != request_id
+                or ("result" in response) == ("error" in response)):
+            return ConfigureSessionModelResult(status="unknown", method=method)
+        error_code = None
+        status = "acknowledged"
+        if "error" in response:
+            error = response["error"]
+            if (not isinstance(error, dict) or type(error.get("code")) is not int
+                    or abs(error["code"]) > 9007199254740991
+                    or not isinstance(error.get("message"), str)):
+                return ConfigureSessionModelResult(status="unknown", method=method)
+            status, error_code = "rejected", error["code"]
+        elif not isinstance(response["result"], dict):
+            return ConfigureSessionModelResult(status="unknown", method=method)
+        native_request = None
+        configured = None
+        if status == "acknowledged":
+            if method == "_nexus/session/queue_model_switch":
+                native_request = _direct_native_request(response["result"], model_id, effort)
+                if native_binding_id is not None and (
+                    native_request is None or native_request.binding_id != native_binding_id
+                ):
+                    # The read fence is not an atomic owner CAS. Dispatch may have
+                    # crossed a replacement; never adopt that owner's receipt.
+                    status, native_request = "unknown", None
+            else:
+                configured = _direct_configured_model(response["result"], params["configId"], model_id)
+        refreshed = None
+        try:
+            current = await self.models()
+            if isinstance(current, SessionModelCatalogV1) and current.runtime_id == runtime_id:
+                refreshed = current
+        except Exception:
+            pass
+        return ConfigureSessionModelResult(
+            status=status, method=method, catalog=refreshed, errorCode=error_code,
+            nativeRequest=native_request, configured=configured,
+        )
 
     async def steer(
         self,

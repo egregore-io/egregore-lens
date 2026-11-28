@@ -40,7 +40,8 @@ desired choice, and reported active choice. State is never migrated by name.
 For each exact key Lens may store:
 
 - `catalog`: validated July configured-prompt catalog, or `null`;
-- `acpCatalog`: display projection from a valid v1 catalog, when supplied;
+- `acpCatalog`: native configuration and display projection from a valid v1 catalog, when supplied;
+- `nativeSwitch`: a pending or uncertain v1 configuration request, fenced to its runtime;
 - `desired`: the user's current choice for a future submit;
 - `reportedActive`: the last selection reported in a completed Nexus receipt
   from native acknowledgement.
@@ -81,9 +82,14 @@ current owner and clears on recovery. Loading and an absent model report
 do not by themselves produce warnings. Providers omitting `presentation`
 retain their existing chip and picker behavior.
 
+A native catalog marked `native_model_configuration_unverified` offers no
+switch choices even when selectors are advertised. Its read-only chip explains
+on hover that model switching is disabled until verified for that agent.
+
 If a catalog fetch fails transiently, the chip stays read-only with a
-warning. It has no retry action and stays that way until another catalog
-fetch succeeds.
+warning until another catalog fetch succeeds. Pending native changes show
+“Switching to …”; an uncertain change shows “Model change unconfirmed” with
+a safe warning available on hover and keyboard focus. Neither claims success.
 
 ### Installed Gateway v1
 
@@ -137,10 +143,10 @@ native config ID and value. `session/set_mode` changes mode and
 requires configure authority for a setter. See `docs/rest-api.md:128`,
 `:147`, and `:162` in Nexus.
 
-At this pin Lens stores `catalog: null` for v1. Its `setModel` consumes
-only a selectable July catalog. The v1 chip therefore stays read-only
-even when the Gateway advertises a setter and choices. It never opens the
-workspace picker as a fallback.
+The original v1 reader stored `catalog: null` and displayed this projection
+read-only. The native configuration path below adds switching through the
+methods advertised by the exact session. It never uses the workspace picker
+or the July configured-prompt protocol as a fallback.
 
 The readable catalog can name an observed model even with an empty
 `methods` array. Lens uses an unambiguous name from the model selectors or
@@ -174,6 +180,95 @@ continue to reject malformed report fields. The shared r8a source-shaped
 fixture is `plugins/lens.nexus/tests/fixtures/session-model-catalog-r8a.json`.
 This compatibility repair does not itself enable the v1 switching controls;
 those remain subject to the native acknowledgement and exact-binding rules.
+
+### Native v1 configuration
+
+The shared picker uses only unambiguous choices from the exact v1 catalog.
+For headed sessions, choices come from `modelCatalog.options` only when
+`_nexus/session/queue_model_switch` is offered. For ACP, choices come from
+model-category select options only when `session/set_config_option` is
+offered. Legacy `availableModels` alone never grants a setter. Unavailable,
+unsupported, ambiguous or absent choices remain read-only. A native
+`globalDefaultRisk` and its original `note` appear in the chip title before
+selection; they survive the Python bridge unchanged.
+
+The shared model menu prefers the space above the composer, with native
+collision fallback. Its search stays visible and the list shrinks to the
+available height with its own scrollbar; the outer menu must not clip
+unreachable model rows below the viewport.
+
+Every native model row carries an opaque source-owned `catalogOffer`. The
+shared picker forwards that exact row's value in `ModelSelection`, including
+across a provider/profile rerender. Lens validates the offer against the
+current exact binding, runtime, revision and offered model/config/efforts.
+The offer also includes a native binding incarnation when supplied. A menu
+displayed for an old runtime or native owner cannot select the same model ID
+on a replacement binding. Missing or stale native offers are refused; global
+workspace providers can omit the optional field and retain their existing
+behavior.
+
+`nexus.configure_model` captures Gateway, agent, session, runtime and catalog
+revision. The portable `BoundSession.configure_model` refreshes the catalog,
+checks that binding/revision, the captured optional `nativeBindingId`, and
+the offered method/model/effort, then makes
+one native JSON-RPC configuration call. The Gateway does not provide an
+atomic revision compare-and-set: the read fence rejects stale UI choices,
+while native dispatch still owns current binding and value validation.
+
+A headed request queues the native model/optional offered effort. An ACP
+request changes one exact model `configId`/value. It preserves the separate
+native reasoning selector; the shared workspace effort defaults are never
+sent as a second mutation. Neither route sends a prompt, changes a saved
+Lens profile, or manufactures an atomic model-plus-prompt transaction.
+
+Results distinguish RPC `acknowledged`, native `rejected` and `unknown`.
+Only the explicit local pre-dispatch validation refusal can return
+`rejected` with null method and code `-32602`. An invocation, transport or
+malformed response cannot claim that no mutation occurred. Unknown outcomes
+are never retried automatically, and a pending/uncertain request blocks a
+duplicate choice in the same lane.
+
+The picker binds a headed request only from the mutation's own validated
+JSON-RPC result: `nativeRequest {bindingId, requestId, modelId, effort?}`.
+The direct result's root and requested binding IDs must agree. Shared latest
+requested/confirmed facts never establish ownership, even for the same model.
+Native confirmation must match that owned binding/request ID, requested model
+and explicit effort. A native owner change retires the old operation without
+claiming success or replaying it; reused counters on a new owner cannot match.
+Legacy replies without this correlation remain unconfirmed. A shared rejection
+without an owned request ID cannot release the duplicate-write guard. When
+the direct receipt arrives, Lens immediately reconciles matching confirmation
+or rejection already retained in the current catalog; no extra read is required.
+
+ACP configured-state confirmation comes only from that setter's own native
+`configOptions` response: a unique model selector whose actual config ID,
+current value and offered choice match the request. It is returned as
+`configured {configId, value}`. A newer shared catalog alone cannot settle
+this caller's operation. Neither proof is accepted on rejected/unknown RPC
+results, and a direct receipt from a different captured owner is unknown. Requested/sent facts and RPC
+acknowledgement alone never confirm a switch or downgrade an already observed
+native rejection to pending or unknown, including on a late transport failure. ACP configuration is evidence
+of configured state, not of a response using that model. Model observations
+and configured-prompt apply receipts remain separate types. Late results
+cannot replace a newer runtime or retire another request. While mounted,
+confirmation shares at most twenty read-only catalog checks at one-second
+intervals per exact binding and pending request, across main/side seats and
+unmount/remount. An unmounted request pauses its schedule and retains its
+spent budget and pending operation across an ordinary pane release. Gateway,
+agent/session, runtime and native-owner replacement retain their existing
+invalidation fences. Reconnect and model-report revision changes refresh independently.
+No confirmation read replays the mutation. Mounted exact conversations load the
+catalog and continue those bounded confirmation reads even when focus belongs
+to an adjacent inspector or another pane; keyboard focus grants no model
+authority and is not a catalog readiness condition.
+
+The automated tests cover native catalog admission, exact source/identity
+fences, acknowledged/rejected/unknown classification, duplicate prevention,
+late-runtime results, fresh confirmation and the real shared picker. Real
+binary checks per harness/mode remain required before release; in particular,
+agy switching stays unapproved until an operator-approved authenticated
+private fixture verifies its native behavior. Unit fixtures are not that
+verification.
 
 ### Unversioned configured-prompt catalog
 
@@ -259,7 +354,8 @@ Lens Nexus integration backend:
 
 - owns host authentication and bridge marshalling only;
 - does not discover or apply models itself;
-- exposes no renderer-callable apply command.
+- exposes only the provider-neutral, exact-bound native configuration door
+  above; it contains no harness model discovery or direct terminal writes.
 
 Lens UI:
 

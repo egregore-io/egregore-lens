@@ -6159,3 +6159,211 @@ it.each(["addThreadMember", "removeThreadMember"] as const)("refuses a stale mem
     ui.dispose();
   }
 });
+
+describe("exact native model configuration", () => {
+  it("Bob: another client's legacy refusal must not admit a duplicate local write", async () => {
+    const resolvers: ((v:unknown)=>void)[]=[];
+    const {ctx,invoke}=fakeCtx({...CONNECTED,models:catalog,configure_model:()=>new Promise(r=>resolvers.push(r))});
+    const ui=new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo",lane);
+      const choice=ui.sessionModelSnapshot("hugo",lane).acpCatalog!.choices[0]!;
+      const first=ui.configureSessionModel("hugo",choice,undefined,lane).catch(()=>{});
+      ui.sessionModels.replaceCatalog({gateway:"http://g",agentId:lane.agentId,sessionId:lane.sessionId},
+        {...catalog,modelSwitch:{rejected:{modelId:choice.id,observedAt:500,reason:"foreign caller"}}});
+      const second=ui.configureSessionModel("hugo",choice,undefined,lane).catch(()=>{});
+      const count=invoke.mock.calls.filter(([v])=>v==="configure_model").length;
+      resolvers.forEach(r=>r({status:"unknown",method:"_nexus/session/queue_model_switch"}));
+      await Promise.all([first,second]); expect(count).toBe(1);
+    } finally {ui.dispose();}
+  });
+  it("Bob: a matching confirmation already on screen reconciles when its direct receipt arrives",async()=>{
+    let finish!:(v:unknown)=>void;
+    const {ctx}=fakeCtx({...CONNECTED,models:catalog,configure_model:()=>new Promise(r=>{finish=r})});
+    const ui=new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo",lane);
+      const choice=ui.sessionModelSnapshot("hugo",lane).acpCatalog!.choices[0]!;
+      const action=ui.configureSessionModel("hugo",choice,undefined,lane);
+      const receipt={bindingId:"A",requestId:5,modelId:choice.id};
+      ui.sessionModels.replaceCatalog({gateway:"http://g",agentId:lane.agentId,sessionId:lane.sessionId},
+        {...catalog,revision:9,modelSwitch:{bindingId:"A",confirmed:{...receipt,observedAt:110,source:"native"}}});
+      expect(ui.sessionModelSnapshot("hugo",lane).nativeSwitch).toBeDefined();
+      finish({method:"_nexus/session/queue_model_switch",status:"acknowledged",nativeRequest:receipt,catalog:null});
+      await action;
+      expect(ui.sessionModelSnapshot("hugo",lane).nativeSwitch).toBeUndefined();
+    } finally {ui.dispose();}
+  });
+  const lane = { agentId: "a_hugo", sessionId: "s_hugo", gatewayUrl: "http://g" };
+  const catalog = {
+    version: 1, binding: { agentId: lane.agentId, sessionId: lane.sessionId, runtimeId: "runtime-native" },
+    backend: "headed", revision: 7, availability: "available", reason: null,
+    modelCatalog: { source: "native", options: [{ modelId: "opaque-native", name: "Native model", efforts: [] }] },
+    configOptions: [], selectors: [], configured: [], reportedActive: null,
+    methods: ["_nexus/session/queue_model_switch"],
+  };
+
+  it("keeps one spent confirmation budget across subscribers and remounts", async () => {
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
+      configure_model: { status: "acknowledged", method: "_nexus/session/queue_model_switch" } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      await ui.configureSessionModel("hugo", ui.sessionModelSnapshot("hugo",lane).acpCatalog!.choices[0]!, undefined, lane);
+      const id = ui.sessionModelSnapshot("hugo",lane).nativeSwitch!.id;
+      const count = () => invoke.mock.calls.filter(([verb]) => verb === "models").length - 1;
+      vi.useFakeTimers();
+      const release = ui.watchNativeModelConfirmation("hugo",id,lane);
+      await vi.advanceTimersByTimeAsync(7000); expect(count()).toBe(7);
+      release(); release();
+      await vi.advanceTimersByTimeAsync(5000); expect(count()).toBe(7);
+      const main = ui.watchNativeModelConfirmation("hugo",id,lane);
+      const side = ui.watchNativeModelConfirmation("hugo",id,lane);
+      await vi.advanceTimersByTimeAsync(30000); expect(count()).toBe(20);
+      main(); side();
+      const remount = ui.watchNativeModelConfirmation("hugo",id,lane);
+      await vi.advanceTimersByTimeAsync(30000); expect(count()).toBe(20);
+      remount();
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(1);
+    } finally { ui.dispose(); vi.useRealTimers(); }
+  });
+
+  it.each(["acknowledged", "unknown", "local-refusal"])("sends one exact-bound native RPC and distinguishes %s", async status => {
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
+      configure_model: { status: status === "local-refusal" ? "rejected" : status,
+        method: status === "local-refusal" ? null : "_nexus/session/queue_model_switch",
+        errorCode: status === "local-refusal" ? -32602 : null, catalog: null } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      await ui.refreshSessionModelCatalog("hugo", lane);
+      const choice = ui.sessionModelSnapshot("hugo", lane).acpCatalog!.choices[0]!;
+      const change = ui.configureSessionModel("hugo", choice, undefined, lane);
+      if (status === "acknowledged") await change;
+      else await expect(change).rejects.toThrow(status === "unknown" ? /unknown/ : /rejected/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toEqual([["configure_model", {
+        name: "hugo", agentId: "a_hugo", sessionId: "s_hugo", expectedGatewayUrl: "http://g",
+        runtimeId: "runtime-native", revision: 7, modelId: "opaque-native",
+      }]]);
+      expect(ui.sessionModelSnapshot("hugo", lane).nativeSwitch?.status)
+        .toBe(status === "acknowledged" ? "pending" : status === "local-refusal" ? "rejected" : "unknown");
+      expect(ui.sessionModelSnapshot("hugo", lane).reportedActive).toBeNull();
+      expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toEqual([]);
+      if (status !== "local-refusal") {
+        await expect(ui.configureSessionModel("hugo", choice, undefined, lane)).rejects.toThrow(/awaiting/);
+        expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(1);
+      }
+    } finally { ui.dispose(); }
+  });
+
+  it("review: an entry listed on R1 cannot write R2 when the offered id is reused", async () => {
+    const { createNexusSessionModelProfile } = await import("./chatContract");
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
+      configure_model: { status:"acknowledged", method:"_nexus/session/queue_model_switch" } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const snap = () => ui.sessionModelSnapshot("hugo", lane);
+      const profile = createNexusSessionModelProfile({snapshot:snap(), refreshCatalog:async()=>snap(),
+        readSnapshot:snap, setDesired:()=>false, configureNative:(c,e)=>ui.configureSessionModel("hugo",c,e,lane)});
+      const item = (await profile.listModelGroups!())[0]!.models[0]!;
+      ui.sessionModels.replaceCatalog({gateway:"http://g",agentId:lane.agentId,sessionId:lane.sessionId},
+        {...catalog, revision:8, binding:{...catalog.binding,runtimeId:"runtime-replacement"}});
+      try { await profile.setModel({provider:item.id,reasoningEffort:"auto",catalogOffer:item.catalogOffer}); } catch {}
+      expect(invoke.mock.calls.filter(([v])=>v==="configure_model")).toEqual([]);
+    } finally { ui.dispose(); }
+  });
+  it("review: a queue acknowledgement cannot downgrade native rejection in the same reply", async () => {
+    const receipt = {bindingId:"owner-a",requestId:7,modelId:"opaque-native"};
+    const rejectedCatalog = {...catalog, modelSwitch:{bindingId:"owner-a",rejected:{...receipt,observedAt:99}}};
+    const { ctx } = fakeCtx({ ...CONNECTED, models: catalog,
+      configure_model: {status:"acknowledged",method:"_nexus/session/queue_model_switch",nativeRequest:receipt,catalog:rejectedCatalog}});
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      try { await ui.configureSessionModel("hugo", ui.sessionModelSnapshot("hugo",lane).acpCatalog!.choices[0]!, undefined,lane); } catch {}
+      expect(ui.sessionModelSnapshot("hugo",lane).nativeSwitch?.status).toBe("rejected");
+    } finally { ui.dispose(); }
+  });
+  it("review: evidence for a different effort cannot confirm the requested effort", async () => {
+    const withEfforts = {...catalog, modelCatalog:{source:"native",options:[{modelId:"opaque-native",name:"Native",efforts:["high","low"]}]}};
+    const {ctx,invoke}=fakeCtx({...CONNECTED,models:withEfforts, configure_model:{status:"acknowledged",method:"_nexus/session/queue_model_switch"}});
+    const ui=new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo",lane);
+      await ui.configureSessionModel("hugo",ui.sessionModelSnapshot("hugo",lane).acpCatalog!.choices[0]!,"high",lane);
+      expect(invoke.mock.calls.find(([v])=>v==="configure_model")?.[1]).toMatchObject({effort:"high"});
+      ui.sessionModels.replaceCatalog({gateway:"http://g",agentId:lane.agentId,sessionId:lane.sessionId},
+        {...withEfforts,modelSwitch:{confirmed:{modelId:"opaque-native",effort:"low",requestId:22,observedAt:99,source:"codex.appserver.thread/settings"}}});
+      expect(ui.sessionModelSnapshot("hugo",lane).nativeSwitch?.status).toBe("pending");
+    } finally { ui.dispose(); }
+  });
+  it("settles an acknowledged headed switch only with its direct native receipt", async () => {
+    const confirmed = { bindingId: "owner-a", requestId: 7, modelId: "opaque-native", observedAt: 99, source: "native" };
+    const { ctx } = fakeCtx({ ...CONNECTED, models: catalog, configure_model: {
+      status: "acknowledged", method: "_nexus/session/queue_model_switch",
+      nativeRequest: { bindingId: "owner-a", requestId: 7, modelId: "opaque-native" },
+      catalog: { ...catalog, modelSwitch: { bindingId: "owner-a", confirmed } },
+    } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      await ui.configureSessionModel("hugo", ui.sessionModelSnapshot("hugo", lane).acpCatalog!.choices[0]!, undefined, lane);
+      expect(ui.sessionModelSnapshot("hugo", lane).nativeSwitch).toBeUndefined();
+      expect(ui.sessionModelSnapshot("hugo", lane).reportedActive).toBeNull();
+    } finally { ui.dispose(); }
+  });
+
+  it("review: another client's request on the shared catalog cannot swallow this call's refusal", async () => {
+    let done!: (v: unknown) => void;
+    const {ctx}=fakeCtx({...CONNECTED,models:catalog,configure_model:()=>new Promise(r=>{done=r})});
+    const ui=new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo",lane);
+      const action=ui.configureSessionModel("hugo",ui.sessionModelSnapshot("hugo",lane).acpCatalog!.choices[0]!,undefined,lane);
+      const foreign={modelId:"opaque-native",source:"codex.appserver.thread/settings/updated",requestId:8,observedAt:104};
+      ui.sessionModels.replaceCatalog({gateway:"http://g",agentId:lane.agentId,sessionId:lane.sessionId},
+        {...catalog,modelSwitch:{requested:foreign,confirmed:foreign}});
+      done({method:null,status:"rejected",errorCode:-32602});
+      await expect(action).rejects.toThrow(/rejected/);
+      expect(ui.sessionModelSnapshot("hugo",lane).nativeSwitch?.status).toBe("rejected");
+    } finally {ui.dispose();}
+  });
+  it("review: transport failure cannot reverse an already established native rejection", async () => {
+    let fail!: (e:Error) => void;
+    const {ctx}=fakeCtx({...CONNECTED,models:catalog,configure_model:()=>new Promise((_,r)=>{fail=r})});
+    const ui=new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo",lane);
+      const choice=ui.sessionModelSnapshot("hugo",lane).acpCatalog!.choices[0]!;
+      const action=ui.configureSessionModel("hugo",choice,undefined,lane);
+      const binding = {gateway:"http://g",agentId:lane.agentId,sessionId:lane.sessionId};
+      const request = ui.sessionModelSnapshot("hugo",lane).nativeSwitch!;
+      const receipt = {bindingId:"owner-a",requestId:7,modelId:choice.id};
+      // Establish ownership explicitly; a legacy shared rejection cannot do so.
+      ui.sessionModels.bindNativeMutationReceipt(binding,request.id,receipt);
+      ui.sessionModels.replaceCatalog(binding,
+        {...catalog,modelSwitch:{bindingId:"owner-a",rejected:{...receipt,source:"native",observedAt:104}}});
+      expect(ui.sessionModelSnapshot("hugo",lane).nativeSwitch?.status).toBe("rejected");
+      fail(new Error("late transport loss")); await action.catch(()=>{});
+      expect(ui.sessionModelSnapshot("hugo",lane).nativeSwitch?.status).toBe("rejected");
+    } finally {ui.dispose();}
+  });
+  it("does not apply a late mutation response to a replacement runtime", async () => {
+    let finish!: (value: unknown) => void;
+    const { ctx } = fakeCtx({ ...CONNECTED, models: catalog,
+      configure_model: () => new Promise(resolve => { finish = resolve; }) });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      await ui.refreshSessionModelCatalog("hugo", lane);
+      const change = ui.configureSessionModel("hugo", ui.sessionModelSnapshot("hugo", lane).acpCatalog!.choices[0]!, undefined, lane);
+      ui.sessionModels.replaceCatalog({ gateway: "http://g", agentId: lane.agentId, sessionId: lane.sessionId },
+        { ...catalog, binding: { ...catalog.binding, runtimeId: "replacement" } });
+      finish({ status: "acknowledged", method: "_nexus/session/queue_model_switch", catalog });
+      await change;
+      expect(ui.sessionModelSnapshot("hugo", lane).acpCatalog?.runtimeId).toBe("replacement");
+      expect(ui.sessionModelSnapshot("hugo", lane).nativeSwitch).toBeUndefined();
+    } finally { ui.dispose(); }
+  });
+});

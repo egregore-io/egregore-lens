@@ -1,4 +1,4 @@
-import { parseAcpModelCatalog, type AcpModelCatalog } from "./acpModelCatalog";
+import { parseAcpModelCatalog, type AcpModelCatalog, type NativeChoice } from "./acpModelCatalog";
 
 export type SessionModelBinding = Readonly<{
   gateway: string;
@@ -99,7 +99,14 @@ export type NexusTerminalCommandReceipt = Readonly<{
   error?: ConfiguredPromptError;
 }>;
 
+export type NativeModelSwitchRequest = Readonly<{
+  id: number; runtimeId: string; revision: number; modelId: string; configId?: string; effort?: string;
+  nativeRequestId?: number; nativeBindingId?: string; offerBindingId?: string; afterNativeRequestId: number;
+  observedAfter: number; status: "sending" | "pending" | "unknown" | "rejected";
+}>;
+
 export type SessionModelSnapshot = Readonly<{
+  nativeSwitch?: NativeModelSwitchRequest;
   catalog: SessionModelCatalog | null;
   acpCatalog?: AcpModelCatalog;
   catalogError?: string;
@@ -129,6 +136,7 @@ const encoder = new TextEncoder();
 
 export class NexusSessionModelState {
   private records = new Map<string, SessionModelSnapshot>();
+  private nativeSwitchSequence = 0;
   private pending = new Map<string, FrozenSessionModelPrompt>();
   private pendingCallerScope = "";
   private retryPending = new Set<string>();
@@ -188,6 +196,7 @@ export class NexusSessionModelState {
       if (acpCatalog) {
         this.commit(binding, {
           catalog: null, acpCatalog, desired: null,
+          ...reconcileNativeSwitch(current.nativeSwitch, acpCatalog),
           reportedActive: current.reportedActive, retryDraft: current.retryDraft,
         });
         return true;
@@ -198,6 +207,7 @@ export class NexusSessionModelState {
       this.commit(binding, {
         catalog: null,
         catalogError: loadError || INVALID_SESSION_MODEL_CATALOG,
+        ...(current.nativeSwitch ? { nativeSwitch: current.nativeSwitch } : {}),
         desired: null,
         reportedActive: current.reportedActive,
         retryDraft: current.retryDraft,
@@ -250,6 +260,58 @@ export class NexusSessionModelState {
       retryDraft: current.retryDraft,
     });
     return true;
+  }
+
+  beginNativeSwitch(binding: SessionModelBinding, choice: NativeChoice, effort?: string): NativeModelSwitchRequest | null {
+    const snapshot = this.getSnapshot(binding);
+    const catalog = snapshot.acpCatalog;
+    if (!catalog || (snapshot.nativeSwitch && snapshot.nativeSwitch.status !== "rejected")
+      || !choice.offerKey || !catalog.choices.some(value => value.id === choice.id && value.offerKey === choice.offerKey)
+      || (effort !== undefined && !choice.efforts?.includes(effort))) return null;
+    const request: NativeModelSwitchRequest = {
+      id: ++this.nativeSwitchSequence, runtimeId: catalog.runtimeId, revision: catalog.revision,
+      modelId: choice.id, ...(catalog.nativeBindingId ? { offerBindingId: catalog.nativeBindingId } : {}), ...(choice.configId ? { configId: choice.configId } : {}), ...(effort ? { effort } : {}),
+      afterNativeRequestId: Math.max(0, ...Object.values(catalog.switchFacts).map(fact => fact.requestId ?? 0)),
+      observedAfter: Math.max(-Infinity, ...Object.values(catalog.switchFacts).map(fact => fact.observedAt)),
+      status: "sending",
+    };
+    this.commit(binding, { ...snapshot, nativeSwitch: request });
+    return request;
+  }
+
+  bindNativeMutationReceipt(binding: SessionModelBinding, id: number, value: unknown): void {
+    const snapshot = this.getSnapshot(binding);
+    const request = snapshot.nativeSwitch;
+    const proof = record(value);
+    if (!request || request.id !== id || request.status === "rejected" || request.configId
+      || !proof || !Number.isSafeInteger(proof.requestId) || Number(proof.requestId) < 1
+      || typeof proof.bindingId !== "string" || !proof.bindingId.trim() || proof.bindingId.length > 256
+      || (request.offerBindingId !== undefined && proof.bindingId !== request.offerBindingId)
+      || proof.modelId !== request.modelId || (request.effort !== undefined && proof.effort !== request.effort)) return;
+    const correlated = { ...request, nativeRequestId: Number(proof.requestId), nativeBindingId: proof.bindingId };
+    const { nativeSwitch: _previous, ...current } = snapshot;
+    // A stream/catalog update may precede this RPC result. Reconsider retained
+    // evidence as soon as the mutation's own receipt establishes ownership.
+    this.commit(binding, { ...current, ...(snapshot.acpCatalog
+      ? reconcileNativeSwitch(correlated, snapshot.acpCatalog) : { nativeSwitch: correlated }) });
+  }
+
+  acceptNativeConfiguredReceipt(binding: SessionModelBinding, id: number, value: unknown): void {
+    const snapshot = this.getSnapshot(binding);
+    const request = snapshot.nativeSwitch;
+    const proof = record(value);
+    if (!request || request.id !== id || request.status === "rejected" || !request.configId
+      || !proof || proof.configId !== request.configId || proof.value !== request.modelId) return;
+    const { nativeSwitch: _retired, ...current } = snapshot;
+    this.commit(binding, current);
+  }
+
+  settleNativeSwitch(binding: SessionModelBinding, id: number, status: "pending" | "unknown" | "rejected"): void {
+    const snapshot = this.getSnapshot(binding);
+    if (snapshot.nativeSwitch?.id !== id) return;
+    if (snapshot.nativeSwitch.status === "rejected" && status !== "rejected") return;
+    if (status === "pending" && snapshot.nativeSwitch.status !== "sending" && snapshot.nativeSwitch.status !== "pending") return;
+    this.commit(binding, { ...snapshot, nativeSwitch: { ...snapshot.nativeSwitch, status } });
   }
 
   setDesired(
@@ -1124,4 +1186,31 @@ function deepFreeze<T>(value: T): T {
     deepFreeze(nested);
   }
   return value;
+}
+
+// Native facts, never the RPC acknowledgement, settle an outstanding choice.
+function reconcileNativeSwitch(request: NativeModelSwitchRequest | undefined, catalog: AcpModelCatalog): { nativeSwitch?: NativeModelSwitchRequest } {
+  if (!request || request.runtimeId !== catalog.runtimeId) return {};
+  const expectedOwner = request.offerBindingId ?? request.nativeBindingId;
+  if (expectedOwner && catalog.nativeBindingId && expectedOwner !== catalog.nativeBindingId) return {};
+  const pending: NativeModelSwitchRequest = request;
+  if (pending.status === "rejected") return { nativeSwitch: pending };
+  const matches = (fact: import("./acpModelCatalog").NativeSwitchFact) =>
+    (fact.requestedModelId ?? fact.modelId) === pending.modelId
+    && (pending.effort === undefined || fact.effort === pending.effort);
+  const fresh = (fact: import("./acpModelCatalog").NativeSwitchFact) =>
+    fact.observedAt > pending.observedAfter || (fact.requestId !== undefined && fact.requestId > pending.afterNativeRequestId);
+  // Only this mutation's own RPC result can bind a native request id. Shared
+  // latest-request facts may belong to a different client choosing the same ID.
+  const owned = (fact: import("./acpModelCatalog").NativeSwitchFact) => pending.nativeRequestId !== undefined
+    && fact.requestId === pending.nativeRequestId && fact.bindingId === pending.nativeBindingId;
+  const confirmed = catalog.switchFacts.confirmed;
+  if (confirmed && matches(confirmed) && owned(confirmed)) return {};
+  const rejected = catalog.switchFacts.rejected;
+  if (rejected && matches(rejected) && fresh(rejected) && owned(rejected)) {
+    return { nativeSwitch: { ...pending, status: "rejected" } };
+  }
+  // Shared ACP configured state is display evidence. Only the setter's own
+  // native configOptions response can settle this caller's operation.
+  return { nativeSwitch: pending };
 }

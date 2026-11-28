@@ -54,6 +54,8 @@ import {
   type SessionModelSnapshot,
 } from "./sessionModelState";
 
+import type { NativeChoice } from "./acpModelCatalog";
+
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
 
@@ -373,6 +375,10 @@ export class NexusUi {
   private sessionModelBindings = new Map<string, SessionModelBinding>();
   private sessionModelCatalogRequests = new Map<string, number>();
   private sessionModelCatalogRequestCounter = 0;
+  private nativeModelConfirmations = new Map<string, {
+    requestId: number; reads: number; refs: number; inFlight: boolean;
+    timer: ReturnType<typeof setInterval> | null;
+  }>();
   private sessionObserverRefs = new Map<
     string,
     {
@@ -715,6 +721,10 @@ export class NexusUi {
     this.sessionRecordingListeners.clear();
     this.sessionBindings.clear();
     this.sessionModelBindings.clear();
+    for (const confirmation of this.nativeModelConfirmations.values()) {
+      if (confirmation.timer !== null) clearInterval(confirmation.timer);
+    }
+    this.nativeModelConfirmations.clear();
     this.sessionModelCatalogRequests.clear();
     this.sessionModelCatalogRequestCounter = 0;
     this.sessionModels.clear();
@@ -1058,6 +1068,7 @@ export class NexusUi {
           pending.sessionId,
           pending.authority,
           pending.gateway,
+          true,
         );
         void this.ctx.backend
           .invoke("observe_stop", {
@@ -3969,6 +3980,92 @@ export class NexusUi {
     return this.sessionModels.getSnapshot(binding);
   }
 
+  watchNativeModelConfirmation(target: string, requestId: number, authority?: NexusSessionLaneAuthority): () => void {
+    const binding = this.reconcileSessionModelBinding(target, undefined, authority);
+    if (this.disposed || !this.laneSourceCurrent(authority) || !binding
+      || this.sessionModels.getSnapshot(binding).nativeSwitch?.id !== requestId) return () => {};
+    const key = sessionModelBindingKey(binding);
+    let confirmation = this.nativeModelConfirmations.get(key);
+    if (!confirmation || confirmation.requestId !== requestId) {
+      if (confirmation && confirmation.timer !== null) clearInterval(confirmation.timer);
+      confirmation = { requestId, reads: 0, refs: 0, inFlight: false, timer: null };
+      this.nativeModelConfirmations.set(key, confirmation);
+    }
+    const shared = confirmation;
+    const exact = { agentId: binding.agentId, sessionId: binding.sessionId, gatewayUrl: binding.gateway };
+    const stop = () => { if (shared.timer !== null) clearInterval(shared.timer); shared.timer = null; };
+    shared.refs++;
+    if (shared.timer === null && shared.reads < 20) {
+      shared.timer = setInterval(() => {
+        const request = this.sessionModels.getSnapshot(binding).nativeSwitch;
+        if (this.disposed || !this.laneSourceCurrent(exact)
+          || this.reconcileSessionModelBinding(target, undefined, exact) !== binding
+          || request?.id !== requestId || request.status === "rejected") { stop(); return; }
+        if (shared.inFlight) return;
+        shared.reads++;
+        shared.inFlight = true;
+        void this.refreshSessionModelCatalog(target, exact).catch(() => {}).finally(() => { shared.inFlight = false; });
+        if (shared.reads >= 20) stop();
+      }, 1000);
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (--shared.refs === 0) stop();
+      // Retain the spent budget for this request across unmounts/refocus.
+    };
+  }
+
+  async configureSessionModel(
+    target: string, choice: NativeChoice, effort?: string, authority?: NexusSessionLaneAuthority,
+  ): Promise<void> {
+    if (!this.laneSourceCurrent(authority)) throw new Error("This conversation is linked on another Gateway");
+    const binding = this.reconcileSessionModelBinding(target, undefined, authority);
+    const args = binding ? this.sessionReadArgs(target, authority) : null;
+    if (!binding || !args) throw new Error("Model switching requires the connected exact session");
+    const request = this.sessionModels.beginNativeSwitch(binding, choice, effort);
+    if (!request) throw new Error("Model switching is unavailable or already awaiting confirmation");
+    let value: unknown;
+    try {
+      value = await this.ctx.backend.invoke("configure_model", {
+        name: target, agentId: binding.agentId, sessionId: binding.sessionId,
+        expectedGatewayUrl: binding.gateway, runtimeId: request.runtimeId, revision: request.revision,
+        modelId: choice.id, ...(request.offerBindingId ? { nativeBindingId: request.offerBindingId } : {}), ...(choice.configId ? { configId: choice.configId } : {}), ...(effort ? { effort } : {}),
+      });
+    } catch {
+      if (!this.laneSourceCurrent(authority) || this.reconcileSessionModelBinding(target, undefined, authority) !== binding
+        || this.sessionModels.getSnapshot(binding).nativeSwitch?.id !== request.id) return;
+      // Invocation errors cannot prove that no native mutation occurred.
+      if (this.sessionModels.getSnapshot(binding).nativeSwitch?.status === "rejected") {
+        throw new Error("The agent rejected this model change.");
+      }
+      this.sessionModels.settleNativeSwitch(binding, request.id, "unknown");
+      throw new Error("Model switch outcome is unknown. Check the agent terminal; it was not retried.");
+    }
+    if (!this.laneSourceCurrent(authority) || this.reconcileSessionModelBinding(target, undefined, authority) !== binding
+      || this.sessionModels.getSnapshot(binding).nativeSwitch?.id !== request.id) return;
+    const result = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+    const expectedMethod = choice.configId ? "session/set_config_option" : "_nexus/session/queue_model_switch";
+    const status = result?.method === null && result.status === "rejected" && result.errorCode === -32602 ? "rejected"
+      : result?.method === expectedMethod && (result.status === "acknowledged" || result.status === "rejected")
+        ? result.status : "unknown";
+    if (status === "acknowledged") this.sessionModels.bindNativeMutationReceipt(binding, request.id, result?.nativeRequest);
+    if (result?.catalog) {
+      const currentCatalog = this.sessionModels.getSnapshot(binding).acpCatalog;
+      const returned = result.catalog as Record<string, unknown>;
+      if (!currentCatalog || (typeof returned.revision === "number" && returned.revision >= currentCatalog.revision)) {
+        this.sessionModels.replaceCatalog(binding, result.catalog);
+      }
+    }
+    if (status === "acknowledged") this.sessionModels.acceptNativeConfiguredReceipt(binding, request.id, result?.configured);
+    this.sessionModels.settleNativeSwitch(binding, request.id, status === "acknowledged" ? "pending" : status);
+    if (status === "rejected") throw new Error("The agent rejected this model change. Refresh the model list and choose another model.");
+    if (status === "unknown" && this.sessionModels.getSnapshot(binding).nativeSwitch?.id === request.id) {
+      throw new Error("Model switch outcome is unknown. Check the agent terminal; it was not retried.");
+    }
+  }
+
   setDesiredSessionModel(
     target: string,
     selection: DesiredSessionModelSelection | null,
@@ -4676,7 +4773,7 @@ export class NexusUi {
     const snapshot = this.store.getSnapshot();
     const gateway = snapshot.status?.gatewayUrl?.trim() ?? "";
     const connected = snapshot.status?.connected === true;
-    for (const [key, binding] of this.sessionModelBindings) {
+    for (const binding of this.sessionModelBindings.values()) {
       const stillExact =
         connected &&
         binding.gateway === gateway &&
@@ -4686,9 +4783,7 @@ export class NexusUi {
             member.sessionId === binding.sessionId,
         );
       if (stillExact) continue;
-      this.sessionModelBindings.delete(key);
-      this.sessionModelCatalogRequests.delete(sessionModelBindingKey(binding));
-      this.sessionModels.discard(binding);
+      this.removeSessionModelBindingReference(binding);
     }
   }
 
@@ -4742,6 +4837,7 @@ export class NexusUi {
     sessionId: string | null,
     authority?: NexusSessionLaneAuthority,
     gateway?: string,
+    preservePending = false,
   ): void {
     const exact = normalizeSessionLaneAuthority(authority);
     const exactGateway = gateway?.trim() || null;
@@ -4766,6 +4862,14 @@ export class NexusUi {
             );
           })();
     if (matches.length !== 1) return;
+    const binding = matches[0];
+    const pending = this.sessionModels.getSnapshot(binding).nativeSwitch;
+    const snapshot = this.store.getSnapshot();
+    // Closing a pane cannot cancel an already dispatched native operation.
+    // Source/owner invalidation uses the unconditional discard path instead.
+    if (preservePending && pending && pending.status !== "rejected"
+      && snapshot.status?.connected && snapshot.status.gatewayUrl === binding.gateway
+      && snapshot.members.some(member => member.agentId === binding.agentId && member.sessionId === binding.sessionId)) return;
     this.removeSessionModelBindingReference(matches[0]);
   }
 
@@ -4787,8 +4891,12 @@ export class NexusUi {
   private removeSessionModelBindingReference(
     binding: SessionModelBinding,
   ): void {
-    this.sessionModelBindings.delete(sessionModelBindingKey(binding));
-    this.sessionModelCatalogRequests.delete(sessionModelBindingKey(binding));
+    const key = sessionModelBindingKey(binding);
+    this.sessionModelBindings.delete(key);
+    const confirmation = this.nativeModelConfirmations.get(key);
+    if (confirmation && confirmation.timer !== null) clearInterval(confirmation.timer);
+    this.nativeModelConfirmations.delete(key);
+    this.sessionModelCatalogRequests.delete(key);
     this.sessionModels.discard(binding);
   }
 

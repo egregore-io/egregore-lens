@@ -1,10 +1,19 @@
 import type { SessionModelBinding } from "./sessionModelState";
 
 type NativeValue = { id: string; label: string };
-type NativeChoice = NativeValue & { configId: string };
+export type NativeChoice = NativeValue & { configId?: string; efforts?: string[]; offerKey?: string };
+export type NativeModelObservation = { kind: "configured" | "responseReported"; modelId: string; source: string; observedAt: number; effort?: string };
+export type NativeSwitchFact = { modelId: string; observedAt: number; requestedModelId?: string; effort?: string; requestId?: number; bindingId?: string };
+export type NativeSwitchFacts = { requested?: NativeSwitchFact; sent?: NativeSwitchFact; confirmed?: NativeSwitchFact; rejected?: NativeSwitchFact };
 
 export type AcpModelCatalog = {
   runtimeId: string;
+  backend: "acp" | "headed" | "unsupported";
+  reported: NativeModelObservation | null;
+  switchFacts: NativeSwitchFacts;
+  globalDefaultRisk: boolean;
+  nativeBindingId?: string;
+  note?: string;
   revision: number;
   current: NativeValue | null;
   effort: NativeValue | null;
@@ -45,6 +54,23 @@ function validReportedActive(value: unknown): boolean {
     && (report.effort === undefined || typeof report.effort === "string");
 }
 
+function switchFacts(value: unknown): NativeSwitchFacts {
+  const state = object(value);
+  const facts: NativeSwitchFacts = {};
+  for (const slot of ["requested", "sent", "confirmed", "rejected"] as const) {
+    const fact = object(state?.[slot]);
+    if (fact && text(fact.modelId) && Number.isSafeInteger(fact.observedAt)
+      && (slot !== "confirmed" || text(fact.source))) {
+      facts[slot] = { modelId: fact.modelId, observedAt: Number(fact.observedAt),
+        ...(text(fact.requestedModelId) ? { requestedModelId: fact.requestedModelId } : {}),
+        ...(typeof fact.effort === "string" ? { effort: fact.effort } : {}),
+        ...(text(fact.bindingId) && fact.bindingId.length <= 256 ? { bindingId: fact.bindingId } : {}),
+        ...(Number.isSafeInteger(fact.requestId) && Number(fact.requestId) > 0 ? { requestId: Number(fact.requestId) } : {}) };
+    }
+  }
+  return facts;
+}
+
 function displayed(id: unknown, options: NativeValue[]): NativeValue | null {
   return text(id) ? options.find(option => option.id === id) ?? { id, label: id } : null;
 }
@@ -63,6 +89,21 @@ export function parseAcpModelCatalog(
     || !payload.methods.every(method => typeof method === "string")) return null;
 
   const choices: NativeChoice[] = [];
+  const headed = object(payload.modelCatalog);
+  if (payload.backend === "headed" && headed) {
+    if (!text(headed.source) || !Array.isArray(headed.options)
+      || (headed.globalDefaultRisk !== undefined && typeof headed.globalDefaultRisk !== "boolean")
+      || (headed.note !== undefined && typeof headed.note !== "string")) return null;
+    for (const raw of headed.options) {
+      const option = object(raw);
+      if (!option || !text(option.modelId) || typeof option.name !== "string"
+        || !Array.isArray(option.efforts) || !option.efforts.every(v => typeof v === "string")
+        || (option.alias !== undefined && typeof option.alias !== "boolean")) return null;
+      if (payload.availability === "available" && payload.methods.includes("_nexus/session/queue_model_switch")) {
+        choices.push({ id: option.modelId, label: option.name || option.modelId, efforts: option.efforts });
+      }
+    }
+  }
   const currentIds: string[] = [];
   const names = new Map<string, string | null>();
   function recordName(id: string, label: string) {
@@ -96,16 +137,36 @@ export function parseAcpModelCatalog(
       if (text(model?.modelId) && text(model.name)) recordName(model.modelId, model.name);
     }
   }
+  if (headed && Array.isArray(headed.options)) {
+    for (const raw of headed.options) {
+      const option = object(raw);
+      if (option && text(option.modelId) && typeof option.name === "string") recordName(option.modelId, option.name || option.modelId);
+    }
+  }
+  // Ambiguous selector IDs cannot be selected through a model-only chip.
+  const switchOwner = object(payload.modelSwitch)?.bindingId;
+  const nativeBindingId = text(switchOwner) && switchOwner.length <= 256 ? switchOwner : undefined;
+  const choiceCounts = new Map<string, number>();
+  for (const choice of choices) choiceCounts.set(choice.id, (choiceCounts.get(choice.id) ?? 0) + 1);
+  const uniqueChoices = choices.filter(choice => choiceCounts.get(choice.id) === 1).map(choice => ({ ...choice,
+    offerKey: JSON.stringify([binding.gateway, binding.agentId, binding.sessionId, source.runtimeId, payload.revision,
+      choice.id, choice.configId ?? null, choice.efforts ?? [], nativeBindingId ?? null]),
+  }));
   const displayModels = Array.from(names).flatMap(([id, label]) => label === null ? [] : [{ id, label }]);
   const currentId = currentIds.length === 0 ? legacyId
-    : currentIds.length === 1 && (!text(legacyId) || currentIds[0] === legacyId) ? currentIds[0] : null;
+    : currentIds.length === 1 ? currentIds[0] : null;
   const effort = payload.configOptions.map(object).find(option => option?.type === "select" &&
     (option.category === "thought_level" ||
       (option.category == null && (option.id === "reasoning" || option.id === "effort"))));
   return {
-    runtimeId: source.runtimeId, revision: Number(payload.revision),
+    runtimeId: source.runtimeId, backend: payload.backend, revision: Number(payload.revision),
+    reported: payload.reportedActive as NativeModelObservation | null,
+    switchFacts: switchFacts(payload.modelSwitch), ...(nativeBindingId ? { nativeBindingId } : {}), globalDefaultRisk: headed?.globalDefaultRisk === true,
+    ...(typeof headed?.note === "string" ? { note: headed.note } : {}),
     current: displayed(currentId, displayModels), displayModels,
-    effort: displayed(effort?.currentValue, values(effort ?? null)), choices,
-    readOnlyReason: choices.length ? null : "Switching models from Lens is not wired for this agent yet",
+    effort: displayed(effort?.currentValue, values(effort ?? null)), choices: uniqueChoices,
+    readOnlyReason: uniqueChoices.length ? null : payload.reason === "native_model_configuration_unverified"
+      ? "Model switching is disabled until it is verified for this agent."
+      : "Switching models from Lens is not wired for this agent yet",
   };
 }

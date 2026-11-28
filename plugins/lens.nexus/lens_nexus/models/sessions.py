@@ -321,6 +321,77 @@ class SessionModelCatalogV1(WireModel):
         return self.binding.runtime_id
 
 
+NativeModelConfigureMethod = Literal[
+    "_nexus/session/queue_model_switch", "session/set_config_option"
+]
+
+
+class NativeModelRequest(WireModel):
+    """Correlation from this native mutation's direct receipt, not a shared read."""
+
+    binding_id: StrictStr = Field(alias="bindingId", min_length=1, max_length=256)
+    request_id: StrictInt = Field(alias="requestId", ge=1, le=9007199254740991)
+    model_id: StrictStr = Field(alias="modelId", min_length=1, max_length=1024)
+    effort: StrictStr | None = Field(default=None, min_length=1, max_length=1024, exclude_if=lambda value: value is None)
+
+    @field_validator("binding_id")
+    @classmethod
+    def _bounded_binding_id(cls, value: str) -> str:
+        if not value.strip() or _byte_length(value) > 256:
+            raise ValueError("native binding id must be nonblank and at most 256 bytes")
+        return value
+
+    @field_validator("model_id", "effort")
+    @classmethod
+    def _bounded_receipt_value(cls, value: str | None) -> str | None:
+        if value is not None and _byte_length(value) > 1024:
+            raise ValueError("native request value exceeds 1024 bytes")
+        return value
+
+
+class NativeConfiguredModel(WireModel):
+    """Configured-state acknowledgement from this ACP setter's native result."""
+
+    config_id: StrictStr = Field(alias="configId", min_length=1, max_length=1024)
+    value: StrictStr = Field(min_length=1, max_length=1024)
+
+    @field_validator("config_id", "value")
+    @classmethod
+    def _bounded_config_value(cls, value: str) -> str:
+        if _byte_length(value) > 1024:
+            raise ValueError("native configured value exceeds 1024 bytes")
+        return value
+
+
+class ConfigureSessionModelResult(WireModel):
+    """RPC delivery outcome, never proof that the requested model ran a turn."""
+
+    status: Literal["acknowledged", "rejected", "unknown"]
+    method: NativeModelConfigureMethod | None = None
+    catalog: SessionModelCatalogV1 | None = None
+    native_request: NativeModelRequest | None = Field(
+        default=None, alias="nativeRequest", exclude_if=lambda value: value is None
+    )
+    configured: NativeConfiguredModel | None = Field(default=None, exclude_if=lambda value: value is None)
+    error_code: StrictInt | None = Field(
+        default=None, alias="errorCode", ge=-9007199254740991, le=9007199254740991
+    )
+
+    @model_validator(mode="after")
+    def _proven_local_refusal(self) -> "ConfigureSessionModelResult":
+        if self.method is None and (self.status != "rejected" or self.error_code != -32602):
+            raise ValueError("only a proven local refusal may omit the native method")
+        if self.native_request is not None and (
+            self.status != "acknowledged" or self.method != "_nexus/session/queue_model_switch"
+        ):
+            raise ValueError("native request correlation requires a direct headed acknowledgement")
+        if self.configured is not None and (
+            self.status != "acknowledged" or self.method != "session/set_config_option"
+        ):
+            raise ValueError("configured evidence requires a direct ACP setter acknowledgement")
+        return self
+
+
 class FrozenSessionModelSelection(WireModel):
     catalog_revision: StrictStr = Field(alias="catalogRevision")
     model_id: StrictStr = Field(alias="modelId")

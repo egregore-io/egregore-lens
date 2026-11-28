@@ -4210,3 +4210,217 @@ def test_retired_topic_reader_cannot_report_connection_loss(monkeypatch, tmp_pat
     assert second.stopped
     _run(replacement.emit(event))
     assert len(events) == 2
+
+
+def _configure_model_args(**overrides):
+    return bridge_models_module.NexusConfigureModelArgs(**{
+        'agentId': 'a_target', 'sessionId': 's_target',
+        'expectedGatewayUrl': 'http://localhost:19999', 'runtimeId': 'r_target',
+        'revision': 4, 'modelId': 'opus', **overrides,
+    })
+
+
+def _configure_model_fixture():
+    fixture = Path(__file__).resolve().parents[2] / 'tests/fixtures/session-model-catalog-r8a.json'
+    return json.loads(fixture.read_text())
+
+
+def test_configure_model_routes_one_exact_rpc_and_preserves_native_evidence(monkeypatch):
+    from lens.json_safety import to_jsonable
+    backend = _backend(monkeypatch)
+    catalog = _configure_model_fixture()
+    calls = []
+
+    def receive(request):
+        calls.append(request)
+        assert dict(request.url.params) == {'agentId': 'a_target'}
+        if request.method == 'GET':
+            return httpx.Response(200, json=catalog)
+        body = json.loads(request.content)
+        assert body['method'] == '_nexus/session/queue_model_switch'
+        assert body['params'] == {'sessionId': 's_target', 'modelId': 'opus'}
+        return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': {'private': 'not forwarded'}})
+
+    _mock_async_client(monkeypatch, receive)
+    wire = to_jsonable(_run(backend.configure_model(_configure_model_args(), object())))
+    assert wire == {'status': 'acknowledged', 'method': '_nexus/session/queue_model_switch',
+                    'catalog': catalog, 'errorCode': None}
+    assert [call.method for call in calls] == ['GET', 'POST', 'GET']
+
+
+def test_configure_model_foreign_gateway_refuses_before_any_read_or_write(monkeypatch):
+    backend = _backend(monkeypatch)
+    calls = []
+    _mock_async_client(monkeypatch, lambda request: calls.append(request) or httpx.Response(200, json={}))
+    with pytest.raises(backend_module.PluginCommandError, match='gateway'):
+        _run(backend.configure_model(_configure_model_args(expectedGatewayUrl='http://localhost:29999'), object()))
+    assert calls == []
+
+
+def test_configure_model_gateway_change_during_catalog_read_prevents_rpc(monkeypatch):
+    backend = _backend(monkeypatch)
+    calls = []
+    gateway = ['http://localhost:19999']
+
+    async def resolve():
+        return gateway[0], 'test'
+
+    def receive(request):
+        calls.append(request)
+        gateway[0] = 'http://localhost:29999'
+        return httpx.Response(200, json=_configure_model_fixture())
+
+    monkeypatch.setattr(backend, '_resolve_gateway', resolve)
+    _mock_async_client(monkeypatch, receive)
+    with pytest.raises(backend_module.PluginCommandError, match='unknown'):
+        _run(backend.configure_model(_configure_model_args(), object()))
+    assert [call.method for call in calls] == ['GET']
+
+
+def test_configure_model_transport_loss_returns_unknown_without_retry(monkeypatch):
+    backend = _backend(monkeypatch)
+    calls = []
+
+    def receive(request):
+        calls.append(request)
+        if request.method == 'GET':
+            return httpx.Response(200, json=_configure_model_fixture())
+        raise httpx.ReadTimeout('private native transport detail', request=request)
+
+    _mock_async_client(monkeypatch, receive)
+    result = _run(backend.configure_model(_configure_model_args(), object()))
+    assert result.status == 'unknown'
+    assert result.catalog is None
+    assert [call.method for call in calls] == ['GET', 'POST']
+    assert 'private' not in result.model_dump_json()
+
+
+def test_configure_model_source_generation_change_discards_old_result(monkeypatch):
+    backend = _backend(monkeypatch)
+
+    def receive(request):
+        if request.method == 'GET':
+            return httpx.Response(200, json=_configure_model_fixture())
+        backend._invalidate_session_sources()
+        body = json.loads(request.content)
+        return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': {}})
+
+    _mock_async_client(monkeypatch, receive)
+    result = _run(backend.configure_model(_configure_model_args(), object()))
+    assert result.status == 'unknown'
+    assert result.catalog is None
+
+
+@pytest.mark.parametrize('overrides', [
+    {'revision': True}, {'revision': -1}, {'revision': 9007199254740992},
+    {'expectedGatewayUrl': ''}, {'runtimeId': ''}, {'modelId': ''},
+])
+def test_configure_model_bridge_rejects_invalid_exact_mutation_args(overrides):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        _configure_model_args(**overrides)
+
+
+@pytest.mark.parametrize('overrides', [{'revision': 3}, {'runtimeId': 'stale-runtime'}, {'modelId': 'not-offered'}])
+def test_configure_model_proven_local_refusal_is_typed_rejection_not_unknown(monkeypatch, overrides):
+    backend = _backend(monkeypatch)
+    calls = []
+
+    def receive(request):
+        calls.append(request)
+        return httpx.Response(200, json=_configure_model_fixture())
+
+    _mock_async_client(monkeypatch, receive)
+    result = _run(backend.configure_model(_configure_model_args(**overrides), object()))
+    assert result.status == 'rejected'
+    assert result.method is None
+    assert result.error_code == -32602
+    assert result.catalog is None
+    assert [call.method for call in calls] == ['GET']
+
+
+def test_configure_model_catalog_read_failure_is_not_classified_as_local_validation(monkeypatch):
+    backend = _backend(monkeypatch)
+    calls = []
+
+    def receive(request):
+        calls.append(request)
+        raise httpx.ReadTimeout('private read detail', request=request)
+
+    _mock_async_client(monkeypatch, receive)
+    with pytest.raises(backend_module.PluginCommandError, match='unknown'):
+        _run(backend.configure_model(_configure_model_args(), object()))
+    assert [call.method for call in calls] == ['GET']
+
+
+def test_configure_model_post_ack_read_failure_never_becomes_proven_local_refusal(monkeypatch):
+    backend = _backend(monkeypatch)
+    calls = []
+
+    def receive(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(200, json=_configure_model_fixture())
+        if request.method == 'POST':
+            body = json.loads(request.content)
+            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': {}})
+        raise httpx.ReadTimeout('private refresh detail', request=request)
+
+    _mock_async_client(monkeypatch, receive)
+    result = _run(backend.configure_model(_configure_model_args(), object()))
+    assert result.status == 'acknowledged'
+    assert result.catalog is None
+    assert result.method == '_nexus/session/queue_model_switch'
+    assert [call.method for call in calls] == ['GET', 'POST', 'GET']
+
+
+def test_configure_model_retains_direct_request_receipt_apart_from_foreign_shared_state(monkeypatch):
+    from lens.json_safety import to_jsonable
+    backend = _backend(monkeypatch)
+    calls = []
+    catalog = _configure_model_fixture()
+
+    def receive(request):
+        calls.append(request)
+        if request.method == 'GET':
+            current = dict(catalog)
+            if len(calls) > 2:
+                current['modelSwitch'] = {'requested': {'bindingId': 'binding-owner', 'requestId': 99, 'modelId': 'opus'},
+                                          'confirmed': {'bindingId': 'binding-owner', 'requestId': 99, 'modelId': 'opus'}}
+            return httpx.Response(200, json=current)
+        body = json.loads(request.content)
+        return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': {
+            'modelSwitch': {'bindingId': 'binding-owner', 'requested': {'bindingId': 'binding-owner', 'requestId': 7, 'modelId': 'opus', 'observedAt': 123}}
+        }})
+
+    _mock_async_client(monkeypatch, receive)
+    wire = to_jsonable(_run(backend.configure_model(_configure_model_args(), object())))
+    assert wire['nativeRequest'] == {'bindingId': 'binding-owner', 'requestId': 7, 'modelId': 'opus'}
+    assert wire['catalog']['modelSwitch']['confirmed']['requestId'] == 99
+    assert 'configured' not in wire
+
+
+def test_configure_model_displayed_owner_change_returns_proven_refusal_before_post(monkeypatch):
+    backend = _backend(monkeypatch)
+    calls = []
+    catalog = _configure_model_fixture()
+    catalog['modelSwitch']['bindingId'] = 'revived-owner'
+
+    def receive(request):
+        calls.append(request)
+        return httpx.Response(200, json=catalog)
+
+    _mock_async_client(monkeypatch, receive)
+    result = _run(backend.configure_model(_configure_model_args(nativeBindingId='displayed-owner'), object()))
+    assert result.status == 'rejected'
+    assert result.method is None
+    assert result.error_code == -32602
+    assert result.native_request is None
+    assert [call.method for call in calls] == ['GET']
+
+
+@pytest.mark.parametrize('binding', ['', ' ', 7, 'a' * 257, 'é' * 129])
+def test_configure_model_bridge_bounds_displayed_native_binding(binding):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        _configure_model_args(nativeBindingId=binding)

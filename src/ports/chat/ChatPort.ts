@@ -79,6 +79,8 @@ export type ChatMediaAttachment = {
 };
 
 export type ModelSelection = {
+  /** Opaque source-owned offer from the displayed live catalog entry. */
+  catalogOffer?: string;
   provider: string;
   reasoningEffort: ReasoningEffort;
 };

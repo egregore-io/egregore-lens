@@ -6203,6 +6203,42 @@ describe("exact native model configuration", () => {
     methods: ["_nexus/session/queue_model_switch"],
   };
 
+  const acpOptions = {
+    ...catalog, backend: "acp", revision: 3, modelCatalog: undefined,
+    configOptions: [{ id: "thought_level", name: "Thinking Level", category: "thought_level", type: "select",
+      currentValue: "high", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] }],
+    methods: ["session/set_config_option", "session/cancel"],
+  };
+
+  it.each([
+    ["acknowledged", "session/set_config_option", null],
+    ["rejected", "session/set_config_option", /rejected/],
+    ["unknown", "session/set_config_option", /unknown/],
+  ] as const)("sets one session option once and reports %s", async (status, method, error) => {
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: acpOptions,
+      configure_option: { status, method, errorCode: status === "rejected" ? -32602 : null, catalog: null } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const run = ui.configureSessionOption("hugo", "thought_level", "low", lane);
+      if (error) await expect(run).rejects.toThrow(error); else await run;
+      const sent = invoke.mock.calls.filter(([verb]) => verb === "configure_option");
+      expect(sent).toHaveLength(1);
+      expect(sent[0][1]).toMatchObject({ agentId: "a_hugo", sessionId: "s_hugo", runtimeId: "runtime-native",
+        revision: 3, configId: "thought_level", value: "low" });
+    } finally { ui.dispose(); }
+  });
+
+  it("refuses an option value the session does not offer without sending", async () => {
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: acpOptions });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      await expect(ui.configureSessionOption("hugo", "thought_level", "max", lane)).rejects.toThrow(/no longer offered/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(0);
+    } finally { ui.dispose(); }
+  });
+
   it("keeps one spent confirmation budget across subscribers and remounts", async () => {
     const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
       configure_model: { status: "acknowledged", method: "_nexus/session/queue_model_switch" } });

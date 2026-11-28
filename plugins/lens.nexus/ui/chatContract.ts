@@ -32,7 +32,7 @@ import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { ChatControlRequestsAddOnCapability } from "@/ui/workbench/contracts/types";
 import { parseCompactCommand, type CompactCommand } from "./composerCompact";
-import type { NativeChoice } from "./acpModelCatalog";
+import type { AcpModelCatalog, NativeChoice } from "./acpModelCatalog";
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
 import { NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
@@ -104,6 +104,8 @@ export type NexusSessionModelProfile = NonNullable<
     Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]
   >["profile"]
 >;
+type ChatModelOptions = NonNullable<NexusSessionModelProfile["modelOptions"]>;
+type ChatModelOptionControl = ChatModelOptions["controls"][number];
 export type NexusComposerTelemetry = NonNullable<NonNullable<
   Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]
 >["telemetry"]>;
@@ -670,6 +672,10 @@ export function createNexusSessionModelProfile(options: {
   readSnapshot(): SessionModelSnapshot;
   setDesired(selection: DesiredSessionModelSelection): boolean;
   configureNative?(choice: NativeChoice, effort?: string): Promise<void>;
+  /** Set a non-model session option such as an ACP thought level or mode. */
+  configureOption?(configId: string, value: string): Promise<void>;
+  /** Display name of the agent program, such as "Claude Code". */
+  programLabel?: string;
 }): NexusSessionModelProfile {
   // The model report is display evidence, not a catalog or native apply ack.
   // Omitted preserves the legacy applied-ack path; null means no live report.
@@ -703,10 +709,13 @@ export function createNexusSessionModelProfile(options: {
   const catalogWarning = catalogError === undefined
     ? nativeRequest?.status === "unknown" ? "Model switch outcome is unknown. Check the agent terminal; it was not retried."
       : nativeRequest?.status === "rejected" ? "The agent rejected this model change. Choose another model."
-        : nativeSelectable && catalog?.globalDefaultRisk ? catalog.note || "Changing the model may also change the program's global default." : undefined
+        : undefined
     : catalogError === INVALID_SESSION_MODEL_CATALOG
       ? "The session returned an invalid model catalog."
       : "The session model catalog request failed.";
+  // T3-style: the consequence of a pick is said where the pick is made.
+  const choiceNote = catalogError === undefined && nativeSelectable && catalog?.globalDefaultRisk
+    ? globalDefaultNote(options.programLabel) : undefined;
   const binding = options.runtimeSnapshot?.report.binding;
   const boundCatalog = julyCatalog && binding?.runtimeId === julyCatalog.runtimeId
     && binding.agentId === julyCatalog.agentId && catalogRuntimeCurrent(julyCatalog.runtimeId, options.runtimeSnapshot)
@@ -731,6 +740,9 @@ export function createNexusSessionModelProfile(options: {
   else currentTitle = readOnly ? "No model reported." : "No model selected.";
   if (reported && configured && reported.modelId !== configured.id) currentTitle += ` Configured ${configured.label} for the next turn.`;
   if (effort) currentTitle += ` Configured effort is ${effort.label}.`;
+  const headedEffort = !effort && catalog?.backend === "headed" && catalog.reported?.effort
+    && catalog.reported.modelId === activeId ? catalog.reported.effort : undefined;
+  if (headedEffort) currentTitle += ` Effort is ${effortLabel(headedEffort)}.`;
   if (nativeRequest) {
     const choiceLabel = catalog?.displayModels.find(value => value.id === nativeRequest.modelId)?.label ?? nativeRequest.modelId;
     currentTitle += nativeRequest.status === "unknown" ? " Model switch outcome is unknown; check the agent terminal."
@@ -753,10 +765,21 @@ export function createNexusSessionModelProfile(options: {
   return {
     presentation: {
       label: nativeStatusLabel ?? desiredLabel ?? currentLabel ?? undefined,
-      title: `${selectedTitle}${currentTitle} ${actionTitle}`,
+      title: `${selectedTitle}${currentTitle} ${actionTitle}${choiceNote && catalog?.note ? ` ${catalog.note}` : ""}`,
       readOnly,
       ...(catalogWarning && { catalogWarning }),
+      ...(choiceNote && { choiceNote }),
     },
+    ...(catalog && catalogRuntimeCurrent(catalog.runtimeId, options.runtimeSnapshot) && !catalogError ? {
+      modelOptions: sessionModelOptions({
+        catalog,
+        modelId: configured?.id ?? activeId ?? null,
+        busyReason: nativeBusy ? "Wait for the model change to finish." : undefined,
+        configureNative: options.configureNative,
+        configureOption: options.configureOption,
+        programLabel: options.programLabel,
+      }),
+    } : {}),
     activeModel: activeId
       ? { provider: activeId, reasoningEffort: profileEffort(effort?.id) }
       : null,
@@ -813,6 +836,92 @@ export function createNexusSessionModelProfile(options: {
     switchProfile() {
       throw new Error("Nexus session model routing has no profile authority");
     },
+  };
+}
+
+function globalDefaultNote(program: string | undefined): string {
+  const name = program ?? "the agent";
+  return `Picking a model runs /model in ${name}. ${program ? "It" : "That"} may also save the model as ${program ? "its" : "the agent's"} default for new sessions.`;
+}
+
+const EFFORT_LABELS: Readonly<Record<string, string>> = {
+  none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High",
+  xhigh: "Extra High", max: "Max", ultra: "Ultra",
+};
+
+function effortLabel(id: string): string {
+  return EFFORT_LABELS[id] ?? (id ? id[0].toUpperCase() + id.slice(1) : id);
+}
+
+/** The current model's options: headed per-model efforts, or ACP config selects. */
+export function sessionModelOptions(input: {
+  catalog: AcpModelCatalog;
+  modelId: string | null;
+  busyReason?: string;
+  configureNative?(choice: NativeChoice, effort?: string): Promise<void>;
+  configureOption?(configId: string, value: string): Promise<void>;
+  programLabel?: string;
+}): ChatModelOptions {
+  const { catalog, modelId, busyReason } = input;
+  const modelLabel = modelId
+    ? catalog.displayModels.find(model => model.id === modelId)?.label ?? modelId : undefined;
+  const controls: ChatModelOptionControl[] = [];
+  let reasoningUnavailableReason: string | undefined;
+  if (catalog.backend === "headed") {
+    const choice = modelId ? catalog.choices.find(value => value.id === modelId) : undefined;
+    const efforts = choice?.efforts ?? [];
+    const configureNative = input.configureNative;
+    if (choice && efforts.length > 0 && configureNative) {
+      const current = catalog.reported?.modelId === modelId && catalog.reported.effort
+        ? catalog.reported.effort
+        : catalog.switchFacts.confirmed?.modelId === modelId ? catalog.switchFacts.confirmed.effort ?? null : null;
+      controls.push({
+        id: "effort", label: "Reasoning", role: "reasoning",
+        current: current && efforts.includes(current) ? current : null,
+        choices: efforts.map(id => ({ id, label: effortLabel(id) })),
+        ...(busyReason ? { disabledReason: busyReason } : {}),
+        select: (effort) => configureNative(choice, effort),
+      });
+    } else if (catalog.choices.length > 0 && catalog.choices.every(value => !value.efforts?.length)) {
+      reasoningUnavailableReason = `${input.programLabel ?? "This agent"} doesn't tell Lens its effort levels, so effort can't be set from here yet.`;
+    } else if (!choice) {
+      reasoningUnavailableReason = modelLabel
+        ? `Lens can't set effort for ${modelLabel}. Pick a listed model first.`
+        : "Effort levels appear once the agent reports its model.";
+    } else {
+      reasoningUnavailableReason = `${modelLabel ?? "This model"} has no effort levels.`;
+    }
+  } else if (catalog.backend === "acp") {
+    for (const option of catalog.options) {
+      const configureOption = input.configureOption;
+      const disabledReason = !option.writable || !configureOption
+        ? "This agent doesn't let Lens change it."
+        : busyReason;
+      controls.push({
+        id: option.configId,
+        label: option.label,
+        ...(option.role ? { role: option.role } : {}),
+        current: option.current?.id ?? null,
+        choices: option.values.map(value => ({
+          id: value.id, label: value.label, ...(value.description ? { description: value.description } : {}),
+        })),
+        ...(disabledReason ? { disabledReason } : {}),
+        select: (value) => {
+          if (!configureOption) throw new Error("This agent doesn't let Lens change it.");
+          return configureOption(option.configId, value);
+        },
+      });
+    }
+    if (!controls.some(control => control.role === "reasoning")) {
+      reasoningUnavailableReason = `${input.programLabel ?? "This agent"} doesn't offer effort levels.`;
+    }
+  } else {
+    reasoningUnavailableReason = "This agent doesn't offer effort levels.";
+  }
+  return {
+    ...(modelLabel ? { modelLabel } : {}),
+    controls,
+    ...(reasoningUnavailableReason ? { reasoningUnavailableReason } : {}),
   };
 }
 

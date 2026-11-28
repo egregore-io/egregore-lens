@@ -399,3 +399,59 @@ async def test_captured_owner_cannot_adopt_mixed_owner_direct_requested_fact():
     result = await bound.configure_model(runtime_id='r_target', revision=4, model_id='opus', native_binding_id='displayed-owner')
     assert result.status == 'unknown'
     assert result.native_request is None
+
+
+def _acp_with_options():
+    catalog = copy.deepcopy(ACP)
+    catalog["configOptions"] = [
+        catalog["configOptions"][0],
+        {"id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select",
+         "currentValue": "high", "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]},
+        {"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
+         "options": [{"value": "default", "name": "Default"}, {"value": "plan", "name": "Plan"}]},
+    ]
+    return catalog
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config_id,value", [("thought_level", "low"), ("mode", "plan")])
+async def test_acp_option_is_one_set_config_option_rpc(config_id, value):
+    _, bound, calls = client_for(_acp_with_options())
+    result = await bound.configure_option(runtime_id="r_target", revision=1, config_id=config_id, value=value)
+    assert result.status == "acknowledged"
+    assert result.method == "session/set_config_option"
+    assert [request.method for request in calls] == ["GET", "POST", "GET"]
+    assert json.loads(calls[1].content)["params"] == {
+        "sessionId": "s_target", "configId": config_id, "value": value, "type": "select",
+    }
+    assert "private" not in result.model_dump_json()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change,kwargs", [
+    ({}, {"runtime_id": "foreign"}), ({}, {"revision": 3}),
+    ({}, {"config_id": "provider-model", "value": "m/b"}),  # model selectors stay on configure_model
+    ({}, {"config_id": "missing"}), ({}, {"value": "xhigh"}),
+    ({"methods": ["session/cancel"]}, {}), ({"availability": "unavailable"}, {}),
+    ({"backend": "headed"}, {}),
+])
+async def test_unoffered_or_stale_options_never_dispatch(change, kwargs):
+    _, bound, calls = client_for({**_acp_with_options(), **change})
+    args = {"runtime_id": "r_target", "revision": 1, "config_id": "thought_level", "value": "low", **kwargs}
+    with pytest.raises(NexusModelConfigureRefused):
+        await bound.configure_option(**args)
+    assert [request.method for request in calls] == ["GET"]
+
+
+@pytest.mark.asyncio
+async def test_option_rejection_and_uncertain_delivery_never_retry():
+    def rejected(body):
+        return {"jsonrpc": "2.0", "id": body["id"], "error": {"code": -32602, "message": "no"}}
+    _, bound, calls = client_for(_acp_with_options(), reply=rejected)
+    result = await bound.configure_option(runtime_id="r_target", revision=1, config_id="mode", value="plan")
+    assert (result.status, result.error_code) == ("rejected", -32602)
+    assert [request.method for request in calls].count("POST") == 1
+    _, bound, calls = client_for(_acp_with_options(), reply=httpx.ConnectError("down"))
+    result = await bound.configure_option(runtime_id="r_target", revision=1, config_id="mode", value="plan")
+    assert result.status == "unknown"
+    assert [request.method for request in calls].count("POST") == 1

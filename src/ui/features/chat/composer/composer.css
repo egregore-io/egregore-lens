@@ -318,11 +318,13 @@
     visibility: hidden;
   }
 
+  /* Drawn on document.body (T-522): the composer frame clips its overflow.
+     ComposerInput sets left/bottom from the input; the gap keeps the old
+     space-4 offset above it. */
   .lens-composer-command-menu {
-    position: absolute;
-    inset-block-end: calc(100% + var(--lens-space-4));
-    inset-inline-start: 0;
-    width: min(21rem, 100%);
+    position: fixed;
+    margin-block-end: var(--lens-space-4);
+    width: 24rem;
     min-width: 0;
     max-height: min(16rem, 35vh);
     padding: var(--lens-space-1);
@@ -372,6 +374,113 @@
     min-width: 320px;
     overflow: hidden;
     padding: var(--lens-space-1);
+  }
+
+  /* Model list and, when the chat offers them, the options column beside it
+     (T3 Code's docked effort column). */
+  .lens-composer-model-panes {
+    display: flex;
+    min-height: 0;
+  }
+
+  .lens-composer-model-pane {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .lens-composer-model-menu[data-with-options="true"] {
+    min-width: min(34rem, calc(100vw - var(--lens-space-8)));
+  }
+
+  .lens-composer-model-options {
+    display: flex;
+    flex: 0 0 13rem;
+    flex-direction: column;
+    min-width: 0;
+    margin-inline-start: var(--lens-space-1);
+    padding-inline-start: var(--lens-space-1);
+    border-inline-start: var(--lens-border-width) solid var(--lens-border-subtle);
+    overflow-y: auto;
+  }
+
+  .lens-composer-model-options-head {
+    display: flex;
+    align-items: baseline;
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-1) var(--lens-space-2) var(--lens-space-2);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-composer-model-options-head > span:first-child {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .lens-composer-model-options-model {
+    margin-inline-start: auto;
+    min-width: 0;
+    font-size: var(--lens-text-tiny);
+  }
+
+  .lens-composer-model-options-reason {
+    padding: var(--lens-space-1) var(--lens-space-2) var(--lens-space-2);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+    line-height: 1.4;
+  }
+
+  .lens-composer-model-option-copy {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .lens-composer-model-option-menu {
+    max-width: 18rem;
+  }
+
+  .lens-composer-model-note {
+    /* Wraps to the list's width instead of widening the menu. */
+    contain: inline-size;
+    display: flex;
+    align-items: flex-start;
+    gap: var(--lens-space-2);
+    margin-bottom: var(--lens-space-1);
+    padding: var(--lens-space-1) var(--lens-space-2);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    background: color-mix(in srgb, var(--lens-warning) 10%, transparent);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    line-height: 1.4;
+  }
+
+  .lens-composer-model-note-icon {
+    flex-shrink: 0;
+    width: 0.875rem;
+    height: 0.875rem;
+    margin-top: 0.1rem;
+    color: var(--lens-warning);
+  }
+
+  .lens-composer-chip-effort {
+    color: var(--lens-text-muted);
+  }
+
+  @media (max-width: 40rem) {
+    .lens-composer-model-panes {
+      flex-direction: column;
+    }
+
+    .lens-composer-model-options {
+      flex-basis: auto;
+      margin: var(--lens-space-1) 0 0;
+      padding: var(--lens-space-1) 0 0;
+      border-inline-start: 0;
+      border-top: var(--lens-border-width) solid var(--lens-border-subtle);
+    }
   }
 
   .lens-composer-model-search {

@@ -603,6 +603,34 @@ export type ChatCoreContract = {
   lifecycle: ChatLifecycleContract;
 };
 
+export type ChatModelOptionChoice = {
+  id: string;
+  label: string;
+  description?: string;
+  /** Shown in place of selecting; the choice stays visible. */
+  disabledReason?: string;
+};
+
+export type ChatModelOptionControl = {
+  id: string;
+  label: string;
+  /** "reasoning" is the effort control; the chip names its current level. */
+  role?: "reasoning";
+  current: string | null;
+  choices: readonly ChatModelOptionChoice[];
+  /** The whole control is locked, for example while a switch settles. */
+  disabledReason?: string;
+  select(choiceId: string): Promise<void> | void;
+};
+
+export type ChatModelOptions = {
+  /** Display name of the model these options belong to. */
+  modelLabel?: string;
+  controls: readonly ChatModelOptionControl[];
+  /** Why there is no reasoning control, shown in its place. */
+  reasoningUnavailableReason?: string;
+};
+
 export type ChatProfileAddOnCapability = {
   /** Runtime/native-reported model truth. Never infer from a desired choice. */
   activeModel: ModelSelection | null;
@@ -619,7 +647,13 @@ export type ChatProfileAddOnCapability = {
     title: string;
     readOnly: boolean;
     catalogWarning?: string;
+    /** A consequence of choosing here, shown as text at the point of choice
+     * in the open picker (never as a bare icon on the closed chip). */
+    choiceNote?: string;
   };
+  /** Options of the current model shown beside the model list: reasoning
+   * levels first, then other agent options such as a mode. */
+  modelOptions?: ChatModelOptions;
   /** Optional future-submit choice. Undefined preserves legacy/global
    * behavior; null means this chat has no desired next-turn choice. */
   desiredModel?: ModelSelection | null;

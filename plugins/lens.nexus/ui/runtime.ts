@@ -375,6 +375,7 @@ export class NexusUi {
   private sessionModelBindings = new Map<string, SessionModelBinding>();
   private sessionModelCatalogRequests = new Map<string, number>();
   private sessionModelCatalogRequestCounter = 0;
+  private nativeOptionWrites = new Set<string>();
   private nativeModelConfirmations = new Map<string, {
     requestId: number; reads: number; refs: number; inFlight: boolean;
     timer: ReturnType<typeof setInterval> | null;
@@ -4063,6 +4064,53 @@ export class NexusUi {
     if (status === "rejected") throw new Error("The agent rejected this model change. Refresh the model list and choose another model.");
     if (status === "unknown" && this.sessionModels.getSnapshot(binding).nativeSwitch?.id === request.id) {
       throw new Error("Model switch outcome is unknown. Check the agent terminal; it was not retried.");
+    }
+  }
+
+  /** One non-model session option (ACP thought level, mode). One RPC, never retried. */
+  async configureSessionOption(
+    target: string, configId: string, value: string, authority?: NexusSessionLaneAuthority,
+  ): Promise<void> {
+    if (!this.laneSourceCurrent(authority)) throw new Error("This conversation is linked on another Gateway");
+    const binding = this.reconcileSessionModelBinding(target, undefined, authority);
+    const args = binding ? this.sessionReadArgs(target, authority) : null;
+    if (!binding || !args) throw new Error("Changing this option requires the connected exact session");
+    const snapshot = this.sessionModels.getSnapshot(binding);
+    const catalog = snapshot.acpCatalog;
+    const option = catalog?.options.find(candidate => candidate.configId === configId);
+    if (!catalog || !option?.writable || !option.values.some(candidate => candidate.id === value)) {
+      throw new Error("This option is no longer offered by the exact session");
+    }
+    if (snapshot.nativeSwitch && snapshot.nativeSwitch.status !== "rejected") {
+      throw new Error("Wait for the model change to finish");
+    }
+    const key = `${binding.gateway}\u0000${binding.agentId}\u0000${binding.sessionId}`;
+    if (this.nativeOptionWrites.has(key)) throw new Error("Another option change is still being sent");
+    this.nativeOptionWrites.add(key);
+    let result: Record<string, unknown> | null = null;
+    try {
+      const raw = await this.ctx.backend.invoke("configure_option", {
+        name: target, agentId: binding.agentId, sessionId: binding.sessionId,
+        expectedGatewayUrl: binding.gateway, runtimeId: catalog.runtimeId, revision: catalog.revision,
+        configId, value,
+      });
+      result = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
+    } catch {
+      throw new Error("The option change outcome is unknown. Check the agent terminal; it was not retried.");
+    } finally {
+      this.nativeOptionWrites.delete(key);
+    }
+    if (!this.laneSourceCurrent(authority) || this.reconcileSessionModelBinding(target, undefined, authority) !== binding) return;
+    if (result?.catalog) {
+      const currentCatalog = this.sessionModels.getSnapshot(binding).acpCatalog;
+      const returned = result.catalog as Record<string, unknown>;
+      if (!currentCatalog || (typeof returned.revision === "number" && returned.revision >= currentCatalog.revision)) {
+        this.sessionModels.replaceCatalog(binding, result.catalog);
+      }
+    }
+    if (result?.status === "rejected") throw new Error("The agent rejected this option. Refresh and choose another.");
+    if (result?.status !== "acknowledged" || result.method !== "session/set_config_option") {
+      throw new Error("The option change outcome is unknown. Check the agent terminal; it was not retried.");
     }
   }
 

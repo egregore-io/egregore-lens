@@ -1,10 +1,22 @@
 import type { SessionModelBinding } from "./sessionModelState";
 
-type NativeValue = { id: string; label: string };
+type NativeValue = { id: string; label: string; description?: string };
 export type NativeChoice = NativeValue & { configId?: string; efforts?: string[]; offerKey?: string };
 export type NativeModelObservation = { kind: "configured" | "responseReported"; modelId: string; source: string; observedAt: number; effort?: string };
 export type NativeSwitchFact = { modelId: string; observedAt: number; requestedModelId?: string; effort?: string; requestId?: number; bindingId?: string };
 export type NativeSwitchFacts = { requested?: NativeSwitchFact; sent?: NativeSwitchFact; confirmed?: NativeSwitchFact; rejected?: NativeSwitchFact };
+
+/** A session select option beside the model, such as an ACP thought level or mode. */
+export type NativeConfigOption = {
+  configId: string;
+  label: string;
+  /** "reasoning" marks the effort control, whatever id the agent gave it. */
+  role?: "reasoning";
+  current: NativeValue | null;
+  values: NativeValue[];
+  /** The exact session offers session/set_config_option for it. */
+  writable: boolean;
+};
 
 export type AcpModelCatalog = {
   runtimeId: string;
@@ -17,6 +29,8 @@ export type AcpModelCatalog = {
   revision: number;
   current: NativeValue | null;
   effort: NativeValue | null;
+  /** Non-model select options in the agent's order; the reasoning one first. */
+  options: NativeConfigOption[];
   displayModels: NativeValue[];
   choices: NativeChoice[];
   readOnlyReason: string | null;
@@ -40,7 +54,8 @@ function values(option: Record<string, unknown> | null): NativeValue[] {
   });
   return rows.flatMap(raw => {
     const row = object(raw);
-    return row && text(row.value) && text(row.name) ? [{ id: row.value, label: row.name }] : [];
+    return row && text(row.value) && text(row.name)
+      ? [{ id: row.value, label: row.name, ...(text(row.description) ? { description: row.description } : {}) }] : [];
   });
 }
 
@@ -155,16 +170,39 @@ export function parseAcpModelCatalog(
   const displayModels = Array.from(names).flatMap(([id, label]) => label === null ? [] : [{ id, label }]);
   const currentId = currentIds.length === 0 ? legacyId
     : currentIds.length === 1 ? currentIds[0] : null;
-  const effort = payload.configOptions.map(object).find(option => option?.type === "select" &&
+  const isEffort = (option: Record<string, unknown> | null) => option?.type === "select" &&
     (option.category === "thought_level" ||
-      (option.category == null && (option.id === "reasoning" || option.id === "effort"))));
+      (option.category == null && (option.id === "reasoning" || option.id === "effort")));
+  const effort = payload.configOptions.map(object).find(isEffort);
+  // Every other select the agent offers besides its model, such as a mode.
+  // Model selectors stay on the model list; booleans need a native opt-in.
+  const modelConfigIds = new Set(payload.selectors.flatMap(raw => {
+    const selector = object(raw);
+    return selector && text(selector.id) ? [selector.id] : [];
+  }));
+  const optionIds = new Set<string>();
+  const options = payload.configOptions.map(object).flatMap((option): NativeConfigOption[] => {
+    if (option?.type !== "select" || !text(option.id) || option.category === "model"
+      || modelConfigIds.has(option.id) || optionIds.has(option.id)) return [];
+    const offered = values(option);
+    if (offered.length === 0) return [];
+    optionIds.add(option.id);
+    return [{
+      configId: option.id,
+      label: text(option.name) ? option.name : option.id,
+      ...(isEffort(option) ? { role: "reasoning" as const } : {}),
+      current: displayed(option.currentValue, offered),
+      values: offered,
+      writable: canConfigure,
+    }];
+  }).sort((left, right) => Number(right.role === "reasoning") - Number(left.role === "reasoning"));
   return {
     runtimeId: source.runtimeId, backend: payload.backend, revision: Number(payload.revision),
     reported: payload.reportedActive as NativeModelObservation | null,
     switchFacts: switchFacts(payload.modelSwitch), ...(nativeBindingId ? { nativeBindingId } : {}), globalDefaultRisk: headed?.globalDefaultRisk === true,
     ...(typeof headed?.note === "string" ? { note: headed.note } : {}),
     current: displayed(currentId, displayModels), displayModels,
-    effort: displayed(effort?.currentValue, values(effort ?? null)), choices: uniqueChoices,
+    effort: displayed(effort?.currentValue, values(effort ?? null)), options, choices: uniqueChoices,
     readOnlyReason: uniqueChoices.length ? null : payload.reason === "native_model_configuration_unverified"
       ? "Model switching is disabled until it is verified for this agent."
       : "Switching models from Lens is not wired for this agent yet",

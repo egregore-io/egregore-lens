@@ -4,12 +4,14 @@ import {
   useDeferredValue,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type KeyboardEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   AtSign,
   ArrowUp,
@@ -39,7 +41,13 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuPortal,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
   IconButton,
   Input,
@@ -62,7 +70,12 @@ import {
 } from "./modelPickerFilter";
 import { useProviderPort } from "@/stores/ai/providers";
 import { useChatContract } from "../chatContractContext";
-import type { ChatComposerCommand, ChatContract } from "@/ui/workbench/contracts";
+import type {
+  ChatComposerCommand,
+  ChatContract,
+  ChatModelOptionControl,
+  ChatModelOptions,
+} from "@/ui/workbench/contracts";
 import { fireUserAction, surfaceUserActionError } from "@/stores/userActions";
 import type { ReasoningEffort } from "@/ports";
 import type { ChatMediaAttachment } from "@/runtime/types/chat";
@@ -197,6 +210,29 @@ export function ComposerInput({
       ) ?? []
     : [];
   const enabledCommands = matchingCommands.filter((command) => !command.disabledReason);
+  // T-522: the composer frame (.lens-composer-auxbar) clips its overflow, so a
+  // list drawn above the input inside it was cut away. It now sits on the
+  // document, placed over the input the way the model menu's portal is.
+  const commandInputRef = useRef<HTMLDivElement>(null);
+  const showCommandMenu = matchingCommands.length > 0;
+  const [commandMenuBox, setCommandMenuBox] = useState<{ left: number; bottom: number; width: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!showCommandMenu) {
+      setCommandMenuBox(null);
+      return;
+    }
+    const place = () => {
+      const box = commandInputRef.current?.getBoundingClientRect();
+      if (box) setCommandMenuBox({ left: box.left, bottom: window.innerHeight - box.top, width: box.width });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [showCommandMenu]);
   const activeCommand = enabledCommands.find((command) => command.name === selectedCommandName) ?? enabledCommands[0];
   const activeCommandId = activeCommand && `${commandMenuId}-${activeCommand.name}`;
   const draftCommandName = draft.match(/^\/(\S+)[ \t]*$/)?.[1];
@@ -521,15 +557,23 @@ export function ComposerInput({
     />
   );
   const composerInput = commandCatalog ? (
-    <div className="lens-composer-command-input" data-slim={slim}>
+    <div className="lens-composer-command-input" data-slim={slim} ref={commandInputRef}>
       {textarea}
       {inputHint ? (
         <span className="lens-composer-command-hint" id={commandHintId}>
           <span aria-hidden="true">{draft}</span>{inputHint}
         </span>
       ) : null}
-      {matchingCommands.length > 0 ? (
-        <div className="lens-menu-content lens-composer-command-menu">
+      {showCommandMenu && typeof document !== "undefined" ? createPortal(
+        <div
+          className="lens-menu-content lens-composer-command-menu"
+          data-testid="composer-command-menu"
+          style={commandMenuBox ? {
+            left: commandMenuBox.left,
+            bottom: commandMenuBox.bottom,
+            maxWidth: Math.max(commandMenuBox.width, 240),
+          } : { visibility: "hidden" }}
+        >
           <div className="lens-menu-label">{commandCatalog.label ?? "Commands"}</div>
           <div role="listbox" aria-label={commandCatalog.label ?? "Commands"} id={commandMenuId}>
             {matchingCommands.map((command) => {
@@ -558,7 +602,8 @@ export function ComposerInput({
               );
             })}
           </div>
-        </div>
+        </div>,
+        document.body,
       ) : null}
     </div>
   ) : textarea;
@@ -880,6 +925,12 @@ function ModelChip() {
   const activeModel = profile.available ? profile.activeModel : null;
   const modelDescription = profile.available ? profile.activeModelDescription : undefined;
   const presentation = profile.available ? profile.presentation : undefined;
+  const modelOptions = profile.available ? profile.modelOptions : undefined;
+  const reasoningControl = modelOptions?.controls.find((control) => control.role === "reasoning");
+  // T3-style: the chip names the current effort after the model.
+  const effortWord = reasoningControl?.current
+    ? reasoningControl.choices.find((choice) => choice.id === reasoningControl.current)?.label
+    : undefined;
   const listModelGroups =
     profile.available && typeof profile.listModelGroups === "function"
       ? profile.listModelGroups
@@ -961,7 +1012,15 @@ function ModelChip() {
       {provider ? <ProviderLogo providerKey={modelBrand ?? provider} size={14} />
         : !warning && <span aria-hidden>◆</span>}
       {(provider || presentation?.label || !warning) && <span>{label}</span>}
+      {effortWord ? (
+        // Visual only: the chip's title already states the effort, and its
+        // accessible name stays the model's.
+        <span className="lens-composer-chip-effort" data-testid="composer-chip-effort" aria-hidden>{effortWord}</span>
+      ) : null}
     </>
+  );
+  const menuNotes = [presentation?.catalogWarning, presentation?.choiceNote].filter(
+    (note): note is string => Boolean(note),
   );
 
   if (presentation?.readOnly) {
@@ -1005,7 +1064,14 @@ function ModelChip() {
         </Button>
       </DropdownMenuTrigger>
       {warning}
-      <DropdownMenuContent align="start" side="top" className="lens-composer-model-menu">
+      <DropdownMenuContent
+        align="start"
+        side="top"
+        className="lens-composer-model-menu"
+        data-with-options={modelOptions ? "true" : undefined}
+      >
+        <div className="lens-composer-model-panes">
+        <div className="lens-composer-model-pane">
         <div
           className="lens-composer-model-search u-relative"
           onKeyDown={(event) => {
@@ -1036,6 +1102,13 @@ function ModelChip() {
             </IconButton>
           )}
         </div>
+        {menuNotes.map((note) => (
+          // Said where the choice is made, not as a bare icon on the chip.
+          <div key={note} className="lens-composer-model-note" role="note" data-testid="composer-model-note">
+            <TriangleAlert className="lens-composer-model-note-icon" aria-hidden />
+            <span>{note}</span>
+          </div>
+        ))}
         {loading && (
           <DropdownMenuItem disabled>Loading models...</DropdownMenuItem>
         )}
@@ -1139,8 +1212,129 @@ function ModelChip() {
             )}
           </>
         )}
+        </div>
+        {modelOptions ? <ModelOptionsColumn options={modelOptions} /> : null}
+        </div>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+// The model menu's options column, after T3 Code's effort column: the current
+// model's reasoning levels under a heading naming the model, then any other
+// agent option (such as a mode) as one row that opens its choices beside it.
+function ModelOptionsColumn({ options }: { options: ChatModelOptions }) {
+  const reasoning = options.controls.find((control) => control.role === "reasoning");
+  const others = options.controls.filter((control) => control !== reasoning);
+  return (
+    <div className="lens-composer-model-options" data-testid="composer-model-options">
+      <div className="lens-composer-model-options-head">
+        <span>{reasoning?.label ?? "Reasoning"}</span>
+        {options.modelLabel ? (
+          <span className="lens-composer-model-options-model u-truncate">{options.modelLabel}</span>
+        ) : null}
+      </div>
+      {reasoning ? (
+        <ModelOptionLevels control={reasoning} />
+      ) : (
+        <div className="lens-composer-model-options-reason" role="note">
+          {options.reasoningUnavailableReason ?? "No effort levels"}
+        </div>
+      )}
+      {others.length > 0 ? <DropdownMenuSeparator /> : null}
+      {others.map((control) => (
+        <ModelOptionRow key={control.id} control={control} />
+      ))}
+    </div>
+  );
+}
+
+function pickModelOption(control: ChatModelOptionControl, choiceId: string) {
+  if (choiceId === control.current || control.disabledReason) return;
+  const choice = control.choices.find((value) => value.id === choiceId);
+  if (!choice || choice.disabledReason) return;
+  fireUserAction(() => control.select(choiceId), {
+    area: "composer",
+    action: control.role === "reasoning" ? "reasoning.change" : "model.option.change",
+    details: { option: control.id, value: choiceId },
+    message: `Could not change ${control.label.toLowerCase()} to ${choice.label}.`,
+  });
+}
+
+function ModelOptionLevels({ control }: { control: ChatModelOptionControl }) {
+  return (
+    <>
+      {control.disabledReason ? (
+        <div className="lens-composer-model-options-reason" role="note">{control.disabledReason}</div>
+      ) : null}
+      <DropdownMenuRadioGroup
+        aria-label={control.label}
+        value={control.current ?? ""}
+        onValueChange={(next) => pickModelOption(control, next)}
+      >
+        {control.choices.map((choice) => (
+          <DropdownMenuRadioItem
+            key={choice.id}
+            value={choice.id}
+            disabled={Boolean(control.disabledReason || choice.disabledReason)}
+            title={choice.disabledReason ?? choice.description}
+            // Stays open: the check moving to the level confirms the change.
+            onSelect={(event) => event.preventDefault()}
+            className="lens-composer-model-level"
+          >
+            {choice.label}
+          </DropdownMenuRadioItem>
+        ))}
+      </DropdownMenuRadioGroup>
+    </>
+  );
+}
+
+function ModelOptionRow({ control }: { control: ChatModelOptionControl }) {
+  const current = control.choices.find((choice) => choice.id === control.current)?.label ?? "Not set";
+  return (
+    <>
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger
+          disabled={Boolean(control.disabledReason)}
+          aria-label={`${control.label}: ${current}`}
+          className="lens-composer-model-option-row"
+        >
+          <span className="lens-composer-model-option-copy">
+            <span className="lens-composer-model-id">{control.label}</span>
+            <span className="u-truncate">{current}</span>
+          </span>
+        </DropdownMenuSubTrigger>
+        <DropdownMenuPortal>
+          <DropdownMenuSubContent className="lens-composer-model-option-menu" sideOffset={6}>
+            <DropdownMenuRadioGroup
+              aria-label={control.label}
+              value={control.current ?? ""}
+              onValueChange={(next) => pickModelOption(control, next)}
+            >
+              {control.choices.map((choice) => (
+                <DropdownMenuRadioItem
+                  key={choice.id}
+                  value={choice.id}
+                  disabled={Boolean(choice.disabledReason)}
+                  title={choice.disabledReason}
+                >
+                  <span className="lens-composer-model-option-copy">
+                    <span>{choice.label}</span>
+                    {choice.description ? (
+                      <span className="lens-composer-model-id">{choice.description}</span>
+                    ) : null}
+                  </span>
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuSubContent>
+        </DropdownMenuPortal>
+      </DropdownMenuSub>
+      {control.disabledReason ? (
+        <div className="lens-composer-model-options-reason" role="note">{control.disabledReason}</div>
+      ) : null}
+    </>
   );
 }
 

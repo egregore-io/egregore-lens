@@ -133,7 +133,7 @@ describe("exact-session ACP model projection", () => {
     expect(profile().activeModel?.provider).toBe("claude-opus-4-1");
   });
 
-  it("shows the native global-default warning before enabling a headed choice", () => {
+  it("says the native global-default risk at the point of choice, not as a chip warning", () => {
     const store = new NexusSessionModelState();
     const target = { ...r8aFixture.binding, gateway: binding.gateway };
     store.replaceCatalog(target, r8aFixture);
@@ -142,8 +142,12 @@ describe("exact-session ACP model projection", () => {
       refreshCatalog: async () => snapshot, readSnapshot: () => snapshot, setDesired: vi.fn() });
     expect(profile.presentation?.readOnly).toBe(false);
     expect(profile.presentation?.title).toContain(r8aFixture.modelCatalog.note);
-    expect(profile.presentation?.catalogWarning).toBe(r8aFixture.modelCatalog.note);
+    expect(profile.presentation?.catalogWarning).toBeUndefined();
+    expect(profile.presentation?.choiceNote).toMatch(/runs \/model .*default for new sessions/);
     expect(profile.presentation?.title).toContain("response-reported");
+    // Claude's headed catalog reports no effort levels; the column says why.
+    expect(profile.modelOptions?.controls).toEqual([]);
+    expect(profile.modelOptions?.reasoningUnavailableReason).toMatch(/effort/);
   });
 
   it("accepts the r8a headed catalog shared with the portable-client regression", () => {
@@ -372,5 +376,77 @@ describe("exact-session ACP model projection", () => {
     expect(profile.presentation?.catalogWarning).toMatch(/invalid.*catalog/i);
     expect(profile.activeModel).toBeNull();
     await expect(profile.listModelGroups?.()).rejects.toThrow(/catalog/i);
+  });
+});
+
+describe("composer model options (T3-style effort column)", () => {
+  // agy 1.5.14 session/new shape: model, thought_level and mode selects.
+  const agy = {
+    ...fixture,
+    configOptions: [
+      fixture.configOptions[0],
+      { id: "thought_level", name: "Thinking Level", category: "thought_level", type: "select", currentValue: "high",
+        options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }, { value: "xhigh", name: "Extra" }] },
+      { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "default",
+        options: [{ value: "default", name: "Default", description: "Ask before edits" }, { value: "plan", name: "Plan" }] },
+    ],
+  };
+
+  function profileFor(payload: unknown, extra: Partial<Parameters<typeof createNexusSessionModelProfile>[0]> = {}) {
+    const store = new NexusSessionModelState();
+    const target = { ...(payload as typeof fixture).binding, gateway: binding.gateway };
+    store.replaceCatalog(target, payload);
+    const snapshot = store.getSnapshot(target);
+    return { snapshot, profile: createNexusSessionModelProfile({ snapshot, refreshCatalog: async () => snapshot,
+      readSnapshot: () => snapshot, setDesired: vi.fn(), configureNative: vi.fn(), ...extra }) };
+  }
+
+  it("lists ACP reasoning first and other selects after it, never the model selector", () => {
+    const { snapshot } = profileFor(agy);
+    expect(snapshot.acpCatalog?.options.map(option => [option.configId, option.role ?? null, option.current?.id]))
+      .toEqual([["thought_level", "reasoning", "high"], ["mode", null, "default"]]);
+    expect(snapshot.acpCatalog?.options[1].values[0].description).toBe("Ask before edits");
+  });
+
+  it("sets an ACP level through configureOption with the option's own id", async () => {
+    const configureOption = vi.fn(async () => {});
+    const { profile } = profileFor(agy, { configureOption, programLabel: "Antigravity" });
+    const [reasoning, mode] = profile.modelOptions!.controls;
+    expect(reasoning).toMatchObject({ id: "thought_level", label: "Thinking Level", role: "reasoning", current: "high" });
+    expect(reasoning.choices.map(choice => choice.label)).toEqual(["Low", "High", "Extra"]);
+    expect(mode).toMatchObject({ id: "mode", current: "default" });
+    await reasoning.select("xhigh");
+    expect(configureOption).toHaveBeenCalledWith("thought_level", "xhigh");
+  });
+
+  it("disables ACP options with a reason when the session offers no setter", () => {
+    const { profile } = profileFor({ ...agy, methods: ["session/cancel"] }, { configureOption: vi.fn() });
+    expect(profile.modelOptions!.controls[0].disabledReason).toBe("This agent doesn't let Lens change it.");
+  });
+
+  it("offers a headed model's own efforts and sends them with that model", async () => {
+    const codex = { ...r8aFixture,
+      modelCatalog: { source: "codex.appserver.model/list", options: [
+        { modelId: "gpt-5.5", name: "GPT-5.5", efforts: ["low", "medium", "high", "xhigh"] },
+        { modelId: "gpt-5.4-mini", name: "GPT-5.4 Mini", efforts: [] },
+      ] },
+      reportedActive: { kind: "configured", modelId: "gpt-5.5", source: "codex", observedAt: 9, effort: "medium" },
+    };
+    const configureNative = vi.fn(async () => {});
+    const { profile } = profileFor(codex, { configureNative, programLabel: "Codex" });
+    expect(profile.presentation?.choiceNote).toBeUndefined();
+    const [reasoning] = profile.modelOptions!.controls;
+    expect(reasoning).toMatchObject({ role: "reasoning", current: "medium" });
+    expect(reasoning.choices.map(choice => choice.label)).toEqual(["Low", "Medium", "High", "Extra High"]);
+    await reasoning.select("high");
+    expect(configureNative).toHaveBeenCalledWith(expect.objectContaining({ id: "gpt-5.5" }), "high");
+  });
+
+  it("names Claude Code in the global-default note and the missing-effort reason", () => {
+    const { profile } = profileFor(r8aFixture, { programLabel: "Claude Code" });
+    expect(profile.presentation?.choiceNote).toBe(
+      "Picking a model runs /model in Claude Code. It may also save the model as its default for new sessions.");
+    expect(profile.modelOptions?.reasoningUnavailableReason)
+      .toBe("Claude Code doesn't tell Lens its effort levels, so effort can't be set from here yet.");
   });
 });

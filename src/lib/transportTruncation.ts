@@ -12,6 +12,16 @@ export function countTransportTruncationMarkers(text: string): number {
   return text.match(TRANSPORT_TRUNCATION_MARKER)?.length ?? 0;
 }
 
+/**
+ * A buffer to save is a shortened copy when it carries a truncation note its
+ * baseline did not or, for a baseline no door verified (a preview, a project
+ * document), when the baseline carries one at all. Fails closed: such a text
+ * is never sent to a writer.
+ */
+export function isShortenedText(baseline: string, next: string): boolean {
+  return countTransportTruncationMarkers(baseline) > 0 || addsTransportTruncation(baseline, next);
+}
+
 /** `next` carries a truncation note its baseline did not: a shortened copy. */
 export function addsTransportTruncation(baseline: string, next: string): boolean {
   return countTransportTruncationMarkers(next) > countTransportTruncationMarkers(baseline);
@@ -46,7 +56,12 @@ export async function editBaselineIsWhole(opened: {
     bytes.set(body, UTF8_BOM.length);
   }
   if (bytes.length !== opened.size_bytes) return false;
-  const digest = await sha256Hex(bytes);
-  // Without Web Crypto the byte count still proves nothing was cut off.
-  return digest === null || digest === opened.sha256.replace(/^sha256:/, "");
+  let digest: string | null;
+  try {
+    digest = await sha256Hex(bytes);
+  } catch {
+    digest = null;
+  }
+  // Fails closed: a baseline whose digest cannot be computed is not proven whole.
+  return digest !== null && digest === opened.sha256.replace(/^sha256:/, "");
 }

@@ -798,13 +798,14 @@ export interface WorkspaceFileEditSaveResult {
 }
 
 export const EDIT_BASELINE_INCOMPLETE =
-  "Lens received only part of this file, so it cannot be edited here. Use an external editor for this file.";
+  "Lens could not confirm it received the whole file, so it cannot be edited here. Use an external editor for this file.";
 
 /**
  * `path` is the path the user selected in Files, not the resolved preview.
  * The baseline becomes the editor's buffer and, saved, the whole file: it is
  * accepted only when its bytes match the size and SHA-256 the door measured,
- * so a transport-shortened text can never be edited and saved (T-517).
+ * so a transport-shortened text can never be edited and saved (T-517). A
+ * digest that cannot be computed refuses Edit too.
  */
 export async function beginWorkspaceFileEdit(
   path: string,

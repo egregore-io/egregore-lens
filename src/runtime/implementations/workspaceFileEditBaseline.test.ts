@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../transports/nativeBackend", () => ({
   hasBackendBridge: vi.fn(() => true),
@@ -28,6 +28,7 @@ const doorResult = {
 
 describe("beginWorkspaceFileEdit baseline fidelity", () => {
   beforeEach(() => vi.mocked(invokeBackend).mockReset());
+  afterEach(() => vi.unstubAllGlobals());
 
   it("opens a whole baseline above the bridge's string cap for editing", async () => {
     vi.mocked(invokeBackend).mockResolvedValueOnce(doorResult);
@@ -49,6 +50,13 @@ describe("beginWorkspaceFileEdit baseline fidelity", () => {
       text: null,
       reason: EDIT_BASELINE_INCOMPLETE,
     });
+  });
+
+  it("refuses Edit when the digest cannot be computed (no Web Crypto)", async () => {
+    vi.stubGlobal("crypto", undefined);
+    vi.mocked(invokeBackend).mockResolvedValueOnce(doorResult);
+    const opened = await beginWorkspaceFileEdit("/notes/large.ts", "visit-1");
+    expect(opened).toMatchObject({ editable: false, grant_id: null, text: null, reason: EDIT_BASELINE_INCOMPLETE });
   });
 
   it("passes the door's own refusal through unchanged", async () => {

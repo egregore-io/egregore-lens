@@ -347,6 +347,18 @@ def _fits_whole(value: Any, max_chars: int) -> bool:
     return True
 
 
+def _marked_incomplete(result: Any) -> Any:
+    """A "whole_or_marked" result that will be bounded: ``truncated`` true and no
+    ``content_hash``. Only results that declared the policy are marked; another
+    payload's ``truncated`` may mean something else (a tree's depth, a list's rows)."""
+    if not isinstance(result, dict):
+        return result
+    marked = {**result, "truncated": True}
+    if "content_hash" in marked:
+        marked["content_hash"] = None
+    return marked
+
+
 def _encode_whole(payload: dict[str, Any], policy: str) -> str | None:
     """A response whose result must not be shortened silently: its line, whole,
     or None when it cannot be sent whole (the caller applies ``policy``)."""
@@ -371,13 +383,14 @@ def write_line(payload: dict[str, Any]) -> None:
             encoded = json.dumps({
                 "type": "response", "id": payload.get("id"), "ok": False,
                 "error": (
-                    "Lens could not send the whole file to the editor, so it was not opened "
-                    "for editing. Use an external editor for this file."
+                    "Lens could not send the whole file to the editor, so it was not opened. "
+                    "Use an external editor for this file."
                 ),
             }, separators=(",", ":"))
     if encoded is None:
-        # Everything else, and "whole_or_marked" that could not go whole: bounded
-        # here, and a shortened result is marked truncated (compact_for_bridge).
+        if policy == "whole_or_marked" and payload.get("type") == "response":
+            # It may now be shortened: it says so itself, and names no revision.
+            payload = {**payload, "result": _marked_incomplete(payload.get("result"))}
         encoded = _encode_compacted(payload)
     with _STDOUT_LOCK:
         sys.stdout.write(encoded + "\n")
@@ -421,11 +434,8 @@ def compact_for_bridge(
     depth: int = 0,
 ) -> Any:
     """Bound UI transport payloads before they enter Electron's V8 heap (display guard
-    only — never mutates backend state).
-
-    A dict that carries its own ``truncated: false`` and has a string field
-    shortened here is marked ``truncated: true`` (and its ``content_hash``, if
-    any, dropped): a shortened text must never pass for the whole one (T-517)."""
+    only — never mutates backend state). File text that must not pass shortened
+    declares ``lens_transport`` and is handled by ``write_line`` (T-517)."""
     if depth > MAX_BRIDGE_DEPTH:
         return {"lens_truncated": True, "reason": "max_bridge_depth"}
     if isinstance(value, BaseModel):
@@ -443,14 +453,7 @@ def compact_for_bridge(
     if isinstance(value, (tuple, set)):
         return compact_for_bridge(list(value), max_string_chars=max_string_chars, max_list_items=max_list_items, depth=depth + 1)
     if isinstance(value, dict):
-        out = {str(k): compact_for_bridge(v, max_string_chars=max_string_chars, max_list_items=max_list_items, depth=depth + 1) for k, v in value.items()}
-        if out.get("truncated") is False and any(
-            isinstance(v, str) and len(v) > max_string_chars for v in value.values()
-        ):
-            out["truncated"] = True
-            if "content_hash" in out:
-                out["content_hash"] = None
-        return out
+        return {str(k): compact_for_bridge(v, max_string_chars=max_string_chars, max_list_items=max_list_items, depth=depth + 1) for k, v in value.items()}
     if hasattr(value, "model_dump"):
         try:
             return compact_for_bridge(value.model_dump(), max_string_chars=max_string_chars, max_list_items=max_list_items, depth=depth + 1)

@@ -63,6 +63,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   useOpenExtensionSurface: () => vi.fn(),
 }));
 
+import { readProjectDoc } from "@/ui/extensions/host";
 import { ProjectCodingSurface } from "./ProjectCodingSurface";
 
 function codingContract(initialContent = "console.log('hi')") {
@@ -108,6 +109,39 @@ function codingContract(initialContent = "console.log('hi')") {
   };
 }
 
+// T-517 (Bob's hold of c21db3c3): a 552,029-byte plan saved as its 500,089-byte transport preview.
+const PLAN_TAIL = "END-OF-PLAN-T517\n";
+function largePlan(): string {
+  const head = "# Work plan\n";
+  const body = "notes for the next step\n".repeat(23_100).slice(0, 552_029 - head.length - PLAN_TAIL.length);
+  return head + body + PLAN_TAIL;
+}
+
+async function savePlanEdit(content: string) {
+  Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  mockListProjectDocs.mockResolvedValueOnce({ docs: [{ slug: "work", title: "Work plan" }] });
+  vi.mocked(readProjectDoc).mockResolvedValue({
+    project_id: "p1", slug: "work", kind: "plans", title: "Work plan", path: "/repo/plans/work.md",
+    updated_at: 1, content, body: content,
+  } as Awaited<ReturnType<typeof readProjectDoc>>);
+  const { container } = render(<ProjectCodingSurface chat={null} contract={codingContract() as any}
+    extension={{ id: "lens.projects" } as any} pane={{ params: { projectId: "p1", sessionId: "s1" } } as any}
+    surface={{ id: "project-coding" } as any} updateParams={vi.fn()} />);
+  const view = await waitFor(() => {
+    const el = container.querySelector<HTMLElement>(".cm-editor");
+    expect(el).not.toBeNull();
+    return EditorView.findFromDOM(el!)!;
+  });
+  act(() => view.dispatch({ changes: { from: 0, insert: "plain edit\n" }, userEvent: "input.type" }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
+  return {
+    container,
+    writes: mockInvokeScaffold.mock.calls
+      .filter(([call]) => call.operation === "write")
+      .map(([call]) => call.params.content as string),
+  };
+}
+
 describe("ProjectCodingSurface", () => {
   afterEach(() => {
     cleanup();
@@ -124,6 +158,35 @@ describe("ProjectCodingSurface", () => {
         ? Promise.reject(new Error("backend close failed"))
         : Promise.resolve(null),
     );
+  });
+
+  it("saves a 552 KB Coding Mode plan keeping every byte", async () => {
+    const original = largePlan();
+    expect(new TextEncoder().encode(original).length).toBe(552_029);
+    try {
+      const { writes } = await savePlanEdit(original);
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toBe("plain edit\n" + original);
+      expect(writes[0].endsWith(PLAN_TAIL)).toBe(true);
+    } finally {
+      vi.mocked(readProjectDoc).mockResolvedValue(null as never);
+    }
+  });
+
+  it("never writes back a shortened Coding Mode plan, through either writer", async () => {
+    const original = largePlan();
+    const preview = original.slice(0, 500_000)
+      + "\n...[truncated " + (original.length - 500_000).toLocaleString("en-US")
+      + " chars for Electron UI transport; backend data unchanged]";
+    try {
+      const { container, writes } = await savePlanEdit(preview);
+      expect(writes).toEqual([]);
+      const { writeProjectDoc } = await import("@/ui/extensions/host");
+      expect(vi.mocked(writeProjectDoc)).not.toHaveBeenCalled();
+      expect(container.textContent).toMatch(/shortened preview, not the whole file/);
+    } finally {
+      vi.mocked(readProjectDoc).mockResolvedValue(null as never);
+    }
   });
 
   it("keeps a Vim mark through a Coding Mode file save", async () => {

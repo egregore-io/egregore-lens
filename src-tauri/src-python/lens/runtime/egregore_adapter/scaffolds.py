@@ -9,8 +9,11 @@ appspace state manager). The ``get_scaffold_state`` / ``invoke_scaffold`` comman
 from __future__ import annotations
 
 import inspect
+import os
 import uuid
 from typing import TYPE_CHECKING, Any
+
+from lens.json_safety import count_transport_truncation_markers
 
 if TYPE_CHECKING:
     from lens.runtime.egregore_adapter.agent import LensAgent
@@ -64,6 +67,7 @@ class Scaffolds:
             "rename",
         }
         if affects_filesystem:
+            _refuse_shortened_text(operation, params)
             if not callable(filesystem_action):
                 raise RuntimeError(
                     "filesystem mutation requires the session PACT action seam"
@@ -96,6 +100,36 @@ class Scaffolds:
         if isinstance(result, dict):
             return {"ok": True, "result": result}
         return {"ok": True, "result": str(result) if result is not None else None}
+
+
+# A UI write is refused when its text carries more Electron transport truncation
+# notes than the file it replaces (T-517): that text is a shortened preview, and
+# writing it would cut the file's tail. A file Lens cannot read counts as none.
+_SHORTENED_TEXT_CEILING = 16 * 1024 * 1024
+
+
+def _refuse_shortened_text(operation: str, params: dict[str, Any]) -> None:
+    if operation not in {"write", "create", "edit", "edit_exact"}:
+        return
+    text = params.get("content")
+    if not isinstance(text, str):
+        return
+    added = count_transport_truncation_markers(text)
+    if not added:
+        return
+    current = ""
+    path = params.get("path")
+    if isinstance(path, str) and os.path.isabs(path):
+        try:
+            if os.path.isfile(path) and os.path.getsize(path) <= _SHORTENED_TEXT_CEILING:
+                with open(path, encoding="utf-8", errors="replace") as stream:
+                    current = stream.read()
+        except OSError:
+            current = ""
+    if added > count_transport_truncation_markers(current):
+        raise RuntimeError(
+            "This text is a shortened preview, not the whole file, so it was not saved."
+        )
 
 
 async def _invoke(method: Any, params: dict[str, Any]) -> Any:

@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   addsTransportTruncation,
   countTransportTruncationMarkers,
   editBaselineIsWhole,
+  isShortenedText,
 } from "./transportTruncation";
 
 // The note lens/json_safety.py transport_truncation_marker appends.
@@ -24,6 +25,8 @@ const large = Array.from({ length: 16000 }, (_, index) => `export const value${i
   "// END-OF-FILE-MARKER-T517\n";
 
 describe("transport truncation", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   it("counts the bridge's notes and nothing else", () => {
     expect(countTransportTruncationMarkers("plain text")).toBe(0);
     expect(countTransportTruncationMarkers(`a${note(176908)}`)).toBe(1);
@@ -58,6 +61,26 @@ describe("transport truncation", () => {
     const bytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("héllo\n", "utf8")]);
     await expect(editBaselineIsWhole(opened(bytes, "héllo\n", true))).resolves.toBe(true);
     await expect(editBaselineIsWhole(opened(bytes, "héllo\n", false))).resolves.toBe(false);
+  });
+
+  // Bob's P2 (c21db3c3): the size and the digest must both be proved.
+  it("fails closed when Web Crypto is unavailable, even for the whole text", async () => {
+    vi.stubGlobal("crypto", undefined);
+    const whole = Buffer.from("abcdef", "utf8");
+    await expect(editBaselineIsWhole(opened(whole, "abcdef"))).resolves.toBe(false);
+    await expect(editBaselineIsWhole({ ...opened(whole, "abcdef"), text: "abcdeX" })).resolves.toBe(false);
+  });
+
+  it("fails closed when the digest cannot be computed", async () => {
+    vi.stubGlobal("crypto", { subtle: { digest: () => Promise.reject(new Error("no digest")) } });
+    const whole = Buffer.from("abcdef", "utf8");
+    await expect(editBaselineIsWhole(opened(whole, "abcdef"))).resolves.toBe(false);
+  });
+
+  it("treats a note in an unverified baseline as shortened", () => {
+    expect(isShortenedText("plain", "plain edit")).toBe(false);
+    expect(isShortenedText(`preview${note(9)}`, `edit preview${note(9)}`)).toBe(true);
+    expect(isShortenedText("plain", `plain${note(9)}`)).toBe(true);
   });
 
   it("rejects a baseline with no text, size or digest", async () => {

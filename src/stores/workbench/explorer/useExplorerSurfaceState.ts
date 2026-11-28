@@ -21,6 +21,7 @@ import { hasFileManagerOpenPath } from "@/lib/fileManagerContextPaths";
 import {
   addsTransportTruncation,
   countTransportTruncationMarkers,
+  isShortenedText,
 } from "@/lib/transportTruncation";
 import { runUserAction, surfaceUserActionError } from "@/stores/userActions";
 import { toast as showToast } from "@/stores/toasts";
@@ -611,8 +612,9 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       // The workspace baseline was proven whole at Edit; the session baseline
       // is the preview, so a truncation note anywhere in it refuses too.
       if (
-        addsTransportTruncation(binding.baseContents, contents) ||
-        (binding.writer === "session" && countTransportTruncationMarkers(binding.baseContents) > 0)
+        binding.writer === "session"
+          ? isShortenedText(binding.baseContents, contents)
+          : addsTransportTruncation(binding.baseContents, contents)
       ) {
         throw new Error(
           "This text is a shortened preview, not the whole file, so it was not saved. Your text is still here.",

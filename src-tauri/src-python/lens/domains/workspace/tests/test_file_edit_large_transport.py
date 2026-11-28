@@ -144,16 +144,14 @@ def test_a_read_that_cannot_cross_whole_says_it_is_truncated(tmp_path, monkeypat
     assert result["content_hash"] is None  # a shortened text never names the file's revision
 
 
-def test_compaction_marks_any_payload_whose_own_flag_said_complete() -> None:
-    text = "x" * 30
-    compacted = electron_bridge.compact_for_bridge(
-        {"contents": text, "truncated": False, "content_hash": "sha256:abc", "nested": {"note": "short", "truncated": False}},
-        max_string_chars=10,
-    )
-    assert compacted["truncated"] is True
-    assert compacted["content_hash"] is None
+def test_compaction_leaves_undeclared_flags_alone() -> None:
+    # Only results that declare ``lens_transport`` are marked; another payload's
+    # ``truncated`` may mean a tree's depth or a list's rows (Bob, c21db3c3).
+    payload = {"contents": "x" * 30, "truncated": False, "content_hash": "sha256:abc"}
+    compacted = electron_bridge.compact_for_bridge(payload, max_string_chars=10)
+    assert compacted["truncated"] is False
+    assert compacted["content_hash"] == "sha256:abc"
     assert compacted["contents"] == "x" * 10 + transport_truncation_marker(20)
-    assert compacted["nested"] == {"note": "short", "truncated": False}
 
 
 def test_save_refuses_a_buffer_carrying_the_truncation_note(tmp_path) -> None:

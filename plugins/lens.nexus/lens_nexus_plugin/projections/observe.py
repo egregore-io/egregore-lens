@@ -2331,7 +2331,12 @@ class ObserveReader:
                             receipt, cid
                         )
                         pending_inputs = getattr(self, "_pending_inputs", {})
-                        if is_active_turn_required_rejection(event):
+                        # This refusal settles its steer, not a newer native
+                        # turn. Only ownerless peers need the legacy correction.
+                        if (
+                            is_active_turn_required_rejection(event)
+                            and not (self._queue_snapshot.get("observation") or {}).get("owner")
+                        ):
                             self.turn_active = False
                             self._queue_snapshot = {
                                 **self._queue_snapshot,

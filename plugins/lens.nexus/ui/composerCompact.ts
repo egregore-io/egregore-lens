@@ -3,6 +3,8 @@
  * sent as a chat message. These helpers carry no UI: they recognise the command, decide how a
  * lane can compact, route the request, and derive the state the composer shows.
  */
+import type { NexusMember } from "./model";
+import type { NexusUi } from "./runtime";
 import type { NexusLaneCompactionState } from "./sessionStreamStore";
 
 /** `/compact`, or `/compact <note>`: what to keep when summarising. */
@@ -33,6 +35,37 @@ export type CompactRequestOutcome =
   | { kind: "requested" }
   | { kind: "failed"; reason: string };
 
+export async function compactLane(
+  ui: NexusUi,
+  name: string,
+  member: Pick<NexusMember, "agentId" | "sessionId"> | null,
+  capturedGateway: string | null | undefined,
+): Promise<void> {
+  const agentId = member?.agentId;
+  const sessionId = member?.sessionId;
+  const requireCapturedBinding = () => {
+    const current = ui.store.getSnapshot();
+    const matches = current.members.filter((candidate) => candidate.name === name);
+    if (
+      current.gatewayOffline || !capturedGateway ||
+      capturedGateway !== current.status?.gatewayUrl ||
+      !agentId?.trim() || !sessionId?.trim() ||
+      matches.length !== 1 ||
+      matches[0].agentId !== agentId || matches[0].sessionId !== sessionId
+    ) {
+      throw new Error("Compact requires the uniquely resolved displayed session binding");
+    }
+  };
+  try {
+    requireCapturedBinding();
+    await ui.ctx.backend.invoke("compact", { name, agentId, sessionId, expectedGatewayUrl: capturedGateway });
+    requireCapturedBinding();
+  } catch (error) {
+    ui.ctx.fail(`nexus.compact(${name})`, error);
+    throw error;
+  }
+}
+
 /**
  * Send one compaction request. A note on a `full` lane goes through the lane's ordinary prompt
  * path (Nexus types `/compact <note>` into Claude); otherwise the plugin's compact call. A note a
@@ -54,7 +87,8 @@ export async function requestCompact(
     else await io.compact();
     return { kind: "requested" };
   } catch (error) {
-    return { kind: "failed", reason: error instanceof Error && error.message ? error.message : "Could not compact." };
+    const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+    return { kind: "failed", reason: message.trim() || "Could not compact." };
   }
 }
 

@@ -185,7 +185,7 @@ describe("CompactionTranscriptMarker", () => {
     expect(chip.getAttribute("data-state")).toBe("active");
   });
 
-  it("renders completed left-aligned chip with duration and tooltip, omitting unknown fields", () => {
+  it("renders the completed chip and tooltip without duration", () => {
     const endedAt = new Date(2026, 10, 27, 14, 32, 0).getTime();
     const { rerender } = render(
       <CompactionTranscriptMarker
@@ -206,8 +206,8 @@ describe("CompactionTranscriptMarker", () => {
     const chip = screen.getByTestId("nexus-compaction-marker");
     expect(chip.textContent).toContain("Context compacted");
     expect(chip.textContent).toContain("auto");
-    expect(chip.textContent).toContain("1m 12s");
-    expect(chip.getAttribute("title")).toMatch(/Compacted automatically at 14:32 · took 1m 12s/);
+    expect(chip.textContent).not.toContain("1m 12s");
+    expect(chip.getAttribute("title")).toBe("Compacted automatically at 14:32");
 
     // Unknown fields omitted cleanly
     rerender(

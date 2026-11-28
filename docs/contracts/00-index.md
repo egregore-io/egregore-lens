@@ -2342,3 +2342,9 @@ record-free transcript policy.
 - 2026-11-27 — T-457/C32: a shared Nexus topic-stream loss requests an exact
   Gateway status confirmation even while idle. Reader/auth generations fence
   stale signals; existing offline retention/retry preserves unsent drafts.
+
+- 2026-11-28 — T-395/C13: the [composer command catalog](./chat-pane-binding.md#composer-command-catalog)
+  exposes the bound lane's commands to the shared picker. Nexus dispatches
+  compaction on that exact session, waits for an active turn to end, and
+  draws progress from keyed compaction events. Compaction notes use the
+  lane's prompt path with their user echo omitted from the transcript.

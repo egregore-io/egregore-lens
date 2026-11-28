@@ -31,6 +31,7 @@ import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { ChatControlRequestsAddOnCapability } from "@/ui/workbench/contracts/types";
+import { parseCompactCommand, type CompactCommand } from "./composerCompact";
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
 import { NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
@@ -349,6 +350,8 @@ export function buildNexusChatContract(options: {
   identity?: NexusConversationIdentity;
   replyTarget?: NexusReplyTarget | null;
   prepareSubmit?: (input: ChatInput) => ChatInput;
+  commands?: NonNullable<Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]>["commands"];
+  onCompact?: (text: string, command: CompactCommand) => void;
   /** `sourceKey`: the text carries answers bound to that source visit. */
   onSubmit: (text: string, clientMessageId?: string, sourceKey?: string) => Promise<void>;
   /** Explicit mid-turn injection when supported by the target harness.
@@ -594,6 +597,11 @@ export function buildNexusChatContract(options: {
         : {}),
       submit: async (input) => {
         const text = input.text.trim();
+        const compact = options.onCompact && parseCompactCommand(text);
+        if (compact) {
+          options.onCompact!(text, compact);
+          return;
+        }
         const body = formatNexusAttachmentBody(text, input.attachments);
         if (body) {
           if (input.sourceKey) {
@@ -610,6 +618,11 @@ export function buildNexusChatContract(options: {
         ? {
             steer: async (input: ChatInput) => {
               const text = input.text.trim();
+              const compact = options.onCompact && parseCompactCommand(text);
+              if (compact) {
+                options.onCompact!(text, compact);
+                return;
+              }
               const body = formatNexusAttachmentBody(text, input.attachments);
               if (body) await options.onSteer!(body);
             },
@@ -625,6 +638,7 @@ export function buildNexusChatContract(options: {
         kinds: ["image"],
       },
       ...(options.queue ? { queue: options.queue } : {}),
+      ...(options.mode === "session" && options.commands ? { commands: options.commands } : {}),
       ...(options.mode === "session" && options.controlRequests ? { controlRequests: options.controlRequests } : {}),
       // Thread mode only: the posting-identity chip is Nexus chrome.
       // Exact-session model state uses the generic profile seat and cannot

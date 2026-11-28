@@ -4,17 +4,6 @@ import { compactingTooltip } from "./CompactingStrip";
 
 export const NEXUS_COMPACTION_KIND = "nexus_compaction";
 
-export function formatCompactionDuration(durationMs: number | null | undefined): string | null {
-  if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) {
-    return null;
-  }
-  const totalSeconds = Math.round(durationMs / 1000);
-  if (totalSeconds < 60) return `${totalSeconds}s`;
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
-}
-
 function formatClockTime(timestampMs: number | null | undefined): string | null {
   if (typeof timestampMs !== "number" || !Number.isFinite(timestampMs) || timestampMs <= 0) {
     return null;
@@ -34,15 +23,13 @@ export function completedCompactionTooltip(episode: NexusCompactionEpisode): str
         ? "manually"
         : null;
   const time = formatClockTime(episode.endedAt);
-  const duration = formatCompactionDuration(episode.durationMs);
-  if (!adverb && !time && !duration) {
+  if (!adverb && !time) {
     return "Context compacted";
   }
   const leadParts = ["Compacted"];
   if (adverb) leadParts.push(adverb);
   if (time) leadParts.push(`at ${time}`);
-  const lead = leadParts.join(" ");
-  return duration ? `${lead} · took ${duration}` : lead;
+  return leadParts.join(" ");
 }
 
 function FoldIcon() {
@@ -103,7 +90,6 @@ export function CompactionTranscriptMarker({ metadata }: SpecialChatRowRendererP
     );
   }
 
-  const duration = formatCompactionDuration(episode.durationMs);
   return (
     <div className="nx-compact-marker-row">
       <div
@@ -118,12 +104,6 @@ export function CompactionTranscriptMarker({ metadata }: SpecialChatRowRendererP
           <>
             <span className="nx-compact-marker-dot" aria-hidden="true" />
             <span className="nx-compact-marker-meta">{episode.trigger}</span>
-          </>
-        ) : null}
-        {duration ? (
-          <>
-            <span className="nx-compact-marker-dot" aria-hidden="true" />
-            <span className="nx-compact-marker-meta">{duration}</span>
           </>
         ) : null}
       </div>

@@ -1,0 +1,132 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import type { ChatComposerCommand } from "@/ui/workbench/contracts";
+import { ChatContractProvider } from "../chatContractContext";
+import { ComposerInput } from "./ComposerInput";
+
+vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => null }));
+vi.mock("@/stores/ai/providers", () => ({
+  useProviderPort: () => ({ listProviders: vi.fn().mockResolvedValue({ groups: [] }) }),
+}));
+
+const compact: ChatComposerCommand = {
+  name: "compact",
+  icon: "compact",
+  description: "Swap the conversation so far for a summary",
+  argument: "[what to keep]",
+  inputHint: "what to keep (optional)",
+};
+const model = { name: "model", description: "Change the model" };
+const clear = { name: "clear", description: "Start over with an empty conversation" };
+
+function renderComposer(items: readonly ChatComposerCommand[] = [compact, model, clear]) {
+  const submit = vi.fn();
+  const contract = createChatPlaneContract().buildConversation({
+    identity: { chatId: "command-picker", scope: "primary" },
+    transcript: { messages: [], rows: [] },
+    composer: { submit },
+    addOns: { commands: { label: "Commands for trisha", items } },
+  });
+  render(
+    <ChatContractProvider contract={contract}>
+      <ComposerInput />
+    </ChatContractProvider>,
+  );
+  const textbox = screen.getByRole("textbox");
+  return {
+    textbox,
+    submit,
+    type: (text: string) => fireEvent.change(textbox, { target: { value: text } }),
+    key: (key: string) => fireEvent.keyDown(textbox, { key }),
+  };
+}
+
+describe("ComposerInput slash command picker", () => {
+  afterEach(cleanup);
+
+  it("opens the full lane catalog on / at the start and filters by prefix", () => {
+    const composer = renderComposer();
+    composer.type("explain /compact");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    composer.type("/");
+    expect(screen.getByRole("listbox", { name: "Commands for trisha" })).toBeTruthy();
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    composer.type("/MO");
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(screen.getByRole("option", { name: /\/model/ })).toBeTruthy();
+    composer.type("/unknown");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it.each(["Enter", "Tab"])("uses Up/Down and %s to fill the draft", (key) => {
+    const composer = renderComposer();
+    composer.type("/");
+    composer.key("ArrowUp");
+    expect(screen.getByRole("option", { name: /\/clear/ }).getAttribute("aria-selected")).toBe("true");
+    composer.key("ArrowDown");
+    composer.key("ArrowDown");
+    expect(screen.getByRole("option", { name: /\/model/ }).getAttribute("aria-selected")).toBe("true");
+    composer.key(key);
+    expect(composer.textbox).toHaveProperty("value", "/model ");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(composer.submit).not.toHaveBeenCalled();
+  });
+
+  it("closes on Escape without changing the draft", () => {
+    const composer = renderComposer();
+    composer.type("/mo");
+    composer.key("Escape");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(composer.textbox).toHaveProperty("value", "/mo");
+  });
+
+  it("opens the same picker from the Add content menu", async () => {
+    const composer = renderComposer();
+    composer.type("/unknown");
+    const addContent = screen.getByRole("button", { name: "Add content" });
+    fireEvent.pointerDown(addContent, { button: 0, ctrlKey: false });
+    fireEvent.click(addContent);
+    fireEvent.click(screen.getByRole("menuitem", { name: /Insert \/ command/ }));
+    await screen.findByRole("listbox");
+    expect(document.activeElement).toBe(composer.textbox);
+    expect(composer.textbox).toHaveProperty("value", "/unknown");
+    fireEvent.click(screen.getByRole("option", { name: /\/clear/ }));
+    expect(composer.textbox).toHaveProperty("value", "/clear ");
+  });
+
+  it("shows Claude's note hint after picking compact and removes it once a note is typed", () => {
+    const composer = renderComposer();
+    composer.type("/c");
+    composer.key("Enter");
+    expect(composer.textbox).toHaveProperty("value", "/compact ");
+    expect(screen.getByText("what to keep (optional)")).toBeTruthy();
+    composer.type("/compact keep the decisions");
+    expect(screen.queryByText("what to keep (optional)")).toBeNull();
+  });
+
+  it("shows Codex's hint after typing compact", () => {
+    const composer = renderComposer([
+      { ...compact, argument: undefined, inputHint: "no note for Codex · Enter" },
+    ]);
+    composer.type("/compact ");
+    expect(screen.getByText("no note for Codex · Enter")).toBeTruthy();
+  });
+
+  it("shows Antigravity's disabled compact with its hover reason and skips it when picking", () => {
+    const reason = "This agent can't compact from Lens.";
+    const composer = renderComposer([
+      { ...compact, description: "Not available for Antigravity", disabledReason: reason },
+      model,
+    ]);
+    composer.type("/");
+    const option = screen.getByRole("option", { name: /\/compact/ });
+    expect(option.getAttribute("aria-disabled")).toBe("true");
+    expect(option.getAttribute("title")).toBe(reason);
+    fireEvent.click(option);
+    expect(composer.textbox).toHaveProperty("value", "/");
+    composer.key("Enter");
+    expect(composer.textbox).toHaveProperty("value", "/model ");
+  });
+});

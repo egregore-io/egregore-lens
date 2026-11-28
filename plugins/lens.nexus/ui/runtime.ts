@@ -9,6 +9,7 @@ import { nexusPaneContextFromParams } from "./nexusPaneContext";
 import { RailUnreadTracker } from "./railUnread";
 import { LaneInboxReads } from "./laneInboxReads";
 import { HookRequestStore } from "./hookRequests";
+import { compactLane, parseCompactCommand, requestCompact, type CompactCommand, type CompactSupport } from "./composerCompact";
 import type { PendingMessage } from "@/ports/chat/ChatPort";
 import {
   NexusSessionStreamStore,
@@ -232,6 +233,12 @@ export type NexusCommandCatalog = {
   commands: readonly NexusCommandDescriptor[];
 };
 
+function isCompactNote(text: string): boolean {
+  if (!text.startsWith("/compact ")) return false;
+  const note = parseCompactCommand(text)?.note;
+  return Boolean(note) && text === `/compact ${note}`;
+}
+
 export type ComposerRoute =
   | { kind: "input" }
   | { kind: "command"; name: string; args: Record<string, string> };
@@ -302,6 +309,7 @@ export class NexusUi {
   private messageInFlight = new Set<string>();
   private messageFailed = new Set<string>();
   private eventUnsubscribers: (() => void)[] = [];
+  private compactWaits = new Set<() => void>();
   private sessionBootstraps = new Map<
     string,
     { generation: number; promise: Promise<void> }
@@ -635,6 +643,7 @@ export class NexusUi {
 
   dispose(): void {
     this.disposed = true;
+    for (const check of this.compactWaits) check();
     this.reconcileOfflineRetry();
     this.hookRequests.dispose();
     this.unread.dispose();
@@ -2204,6 +2213,7 @@ export class NexusUi {
         push({ ...base, ...agentFields, body: data.text, tool: null,
           ...(kind === "thinking" ? { channel: "reasoning" as const } : {}) });
       } else if (kind === "user_input" && typeof data.text === "string") {
+        if (isCompactNote(data.text)) continue;
         push({ ...base, author: me, authorKind: "human", mine: true, presence: null,
           currentWork: null, body: data.text, tool: null });
       } else if (kind === "tool_call" && typeof data.id === "string" && data.id) {
@@ -2239,7 +2249,8 @@ export class NexusUi {
   ): readonly HistoryRow[] {
     const key = this.sessionLaneKey(target, authority);
     const state = this.sessionStream.getSnapshot(key);
-    const events = [...state.rows.values()];
+    const events = [...state.rows.values()].filter((event) =>
+      event.role !== "operator" || !isCompactNote(event.text));
     // Saved rows after an unread stretch of history: one divider each, drawn
     // between the windows, never a seamless run of old and new rows.
     const breaks = this.sessionStream.historyBreaks(key);
@@ -2373,6 +2384,7 @@ export class NexusUi {
           (command) =>
             command.state !== "completed" &&
             command.state !== "cancelled" &&
+            !isCompactNote(command.text) &&
             !this.sessionStream.isQueueCommandDismissed(
               key,
               command.localProjectionId ?? command.commandId,
@@ -3501,6 +3513,12 @@ export class NexusUi {
     { owner: CommandCatalogOwner; catalog: NexusCommandCatalog | null }
   >();
   private commandCatalogFetches = new Map<string, CommandCatalogOwner>();
+  private commandCatalogListeners = new Set<() => void>();
+
+  subscribeCommandCatalog = (listener: () => void) => {
+    this.commandCatalogListeners.add(listener);
+    return () => { this.commandCatalogListeners.delete(listener); };
+  };
 
   /** The catalog identity and request args a lane may use right now, or null
    * when it may not read one: captured on another Gateway, or an exact
@@ -3592,6 +3610,7 @@ export class NexusUi {
       )
         return;
       this.commandCatalogs.set(key, { owner, catalog });
+      for (const listener of this.commandCatalogListeners) listener();
     };
     void this.ctx.backend
       .invoke<NexusCommandCatalog>("commands", args)
@@ -3611,6 +3630,59 @@ export class NexusUi {
     const request = this.commandCatalogRequest(target, authority);
     const cached = request ? this.commandCatalogs.get(request.key) : undefined;
     return cached && this.commandCatalogLive(cached.owner) ? cached.catalog : null;
+  }
+
+  runComposerCompact(
+    target: string,
+    authority: NexusSessionLaneAuthority | undefined,
+    command: CompactCommand,
+    support: CompactSupport,
+    clientMessageId: string | undefined,
+    onDispatch: () => void,
+  ) {
+    const deliver = async (send: (authority: NexusSessionLaneAuthority) => Promise<void>) => {
+      const status = this.store.getSnapshot().status;
+      if (!status?.writeAuthenticated) throw new Error("Sign in to compact this agent.");
+      const lane = this.captureSessionMutation(target, authority);
+      const bound = {
+        agentId: lane.args.agentId,
+        sessionId: lane.args.sessionId,
+        gatewayUrl: lane.args.expectedGatewayUrl,
+      };
+      const key = this.sessionLaneKey(target, bound);
+      const isCurrent = () => !this.disposed && !this.sessionLoginPending &&
+        this.store.getSnapshot().status?.writeAuthenticated === true && lane.isCurrent();
+      const isBusy = () => {
+        const state = this.sessionStream.getSnapshot(key);
+        return state.turnActive || state.compaction.active !== null;
+      };
+      while (isCurrent() && isBusy()) {
+        await new Promise<void>((resolve) => {
+          const check = () => {
+            if (isCurrent() && isBusy()) return;
+            unsubscribeStream();
+            unsubscribeStore();
+            this.compactWaits.delete(check);
+            resolve();
+          };
+          const unsubscribeStream = this.sessionStream.subscribe(check);
+          const unsubscribeStore = this.store.subscribe(check);
+          this.compactWaits.add(check);
+          check();
+        });
+      }
+      if (!isCurrent()) throw new Error("The captured session changed before compaction could start.");
+      onDispatch();
+      await send(bound);
+    };
+    return requestCompact(command, support, {
+      compact: () => deliver((bound) => compactLane(this, target, bound, bound.gatewayUrl)),
+      sendPrompt: (text) => deliver((bound) => this.send("session", target, text, {
+        sessionAuthority: bound,
+        clientMessageId,
+        compactNote: true,
+      })),
+    });
   }
 
   sessionModelSnapshot(
@@ -3784,6 +3856,8 @@ export class NexusUi {
     body: string,
     options: {
       clientMessageId?: string;
+      /** A headed Claude compaction note is sent through the prompt path. */
+      compactNote?: boolean;
       modelPrompt?: FrozenSessionModelPrompt;
       sessionAuthority?: NexusSessionLaneAuthority;
       /** The Gateway a thread post or a DM is fenced to (a linked thread, or
@@ -3828,7 +3902,7 @@ export class NexusUi {
         this.commandCatalogFor(target, options.sessionAuthority),
         body,
       );
-      if (routed.kind === "command") {
+      if (routed.kind === "command" && !options.compactNote) {
         if (options.modelPrompt) {
           throw new Error(
             "configured model selection cannot be applied to a harness command",
@@ -3909,16 +3983,20 @@ export class NexusUi {
           ...(modelPrompt ? { modelSelection: modelPrompt.selection } : {}),
         });
       } catch (error) {
+        const reason = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+        // The portable prompt raises this only when enqueue itself rejects.
+        // Keep receipt recovery for a bridge failure after possible admission.
+        if (options.compactNote && reason.includes("Nexus session prompt was rejected:")) {
+          if (lane.isCurrent()) this.markQueueFailed(target, body, clientMessageId, new Error(reason), options.sessionAuthority);
+          throw error;
+        }
         // Invocation may have crossed enqueue even when its reply is lost.
         // Only validation above this boundary can restore a fresh-ID draft.
         outcome = {
           disposition: "ack_pending_uncertain",
           sessionId: lane.args.sessionId,
           clientMessageId,
-          error:
-            error instanceof Error
-              ? error.message.slice(0, 1000)
-              : "Submission reply unavailable",
+          error: reason.slice(0, 1000) || "Submission reply unavailable",
         };
       }
       const wire =
@@ -4016,6 +4094,8 @@ export class NexusUi {
                     state: terminal.state,
                     revision: terminal.revision,
                     sequence: terminal.seq,
+                    error: terminal.error?.message,
+                    errorCode: terminal.error?.code,
                     correlationOwned: true,
                   }
                 : {}),

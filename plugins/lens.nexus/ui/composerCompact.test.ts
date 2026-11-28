@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { compactPhase, compactSupport, parseCompactCommand, requestCompact } from "./composerCompact";
+import { compactLane, compactPhase, compactSupport, parseCompactCommand, requestCompact } from "./composerCompact";
+import type { NexusUi } from "./runtime";
 
 describe("parseCompactCommand", () => {
   it("recognises /compact with and without a note, and nothing else", () => {
@@ -19,6 +20,48 @@ describe("compactSupport", () => {
     expect(compactSupport("codex", "codex-appserver")).toBe("no-note");
     expect(compactSupport("agy", "pty")).toBe("unsupported");
     expect(compactSupport(undefined)).toBe("unsupported");
+  });
+});
+
+describe("compactLane", () => {
+  const gatewayUrl = "http://nexus";
+  const member = { name: "hugo", agentId: "a_hugo", sessionId: "s_hugo" };
+
+  function lane() {
+    const invoke = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn();
+    const snapshot = { gatewayOffline: false, status: { gatewayUrl }, members: [member] };
+    const getSnapshot = vi.fn().mockReturnValue(snapshot);
+    const ui = { store: { getSnapshot }, ctx: { backend: { invoke }, fail } } as unknown as NexusUi;
+    return { ui, invoke, fail, snapshot, getSnapshot };
+  }
+
+  it("uses the plugin verb with the captured binding", async () => {
+    const { ui, invoke } = lane();
+    await compactLane(ui, member.name, member, gatewayUrl);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("compact", {
+      name: member.name,
+      agentId: member.agentId,
+      sessionId: member.sessionId,
+      expectedGatewayUrl: gatewayUrl,
+    });
+  });
+
+  it("refuses a new session under the captured name", async () => {
+    const { ui, invoke, fail, snapshot, getSnapshot } = lane();
+    getSnapshot.mockReturnValue({ ...snapshot, members: [{ ...member, sessionId: "s_new" }] });
+    await expect(compactLane(ui, member.name, member, gatewayUrl)).rejects.toThrow("displayed session binding");
+    expect(invoke).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledWith("nexus.compact(hugo)", expect.any(Error));
+  });
+
+  it("rejects a completed call from a Gateway that is no longer current", async () => {
+    const { ui, invoke, snapshot, getSnapshot } = lane();
+    invoke.mockImplementationOnce(async () => {
+      getSnapshot.mockReturnValue({ ...snapshot, status: { gatewayUrl: "http://replacement" } });
+    });
+    await expect(compactLane(ui, member.name, member, gatewayUrl)).rejects.toThrow("displayed session binding");
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -45,6 +88,8 @@ describe("requestCompact", () => {
     const c = io();
     c.compact.mockRejectedValue(new Error("unsupported slash command /compact for claude"));
     expect(await requestCompact({}, "no-note", c)).toEqual({ kind: "failed", reason: "unsupported slash command /compact for claude" });
+    c.compact.mockRejectedValue("Gateway disconnected");
+    expect(await requestCompact({}, "no-note", c)).toEqual({ kind: "failed", reason: "Gateway disconnected" });
   });
 });
 

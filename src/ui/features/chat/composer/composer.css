@@ -282,6 +282,90 @@
     font-size: var(--lens-text-tiny);
   }
 
+  .lens-composer-command-input {
+    position: relative;
+    min-width: 0;
+  }
+
+  .lens-composer-command-input[data-slim="true"] {
+    flex: 1 1 0%;
+  }
+
+  .lens-composer-command-input > textarea {
+    display: block;
+    width: 100%;
+  }
+
+  .lens-composer-command-hint {
+    position: absolute;
+    inset: var(--lens-space-1) calc(var(--lens-space-1) * 1.5) auto;
+    overflow: hidden;
+    color: var(--lens-text-faint);
+    font-size: var(--lens-text-sm);
+    line-height: 1.625;
+    pointer-events: none;
+    text-overflow: ellipsis;
+    white-space: pre;
+  }
+
+  .lens-composer-command-input[data-slim="true"] .lens-composer-command-hint {
+    inset: 0 var(--lens-space-3) auto;
+    line-height: 1.75rem;
+  }
+
+  .lens-composer-command-hint > span {
+    margin-inline-end: var(--lens-space-1);
+    visibility: hidden;
+  }
+
+  .lens-composer-command-menu {
+    position: absolute;
+    inset-block-end: calc(100% + var(--lens-space-4));
+    inset-inline-start: 0;
+    width: min(21rem, 100%);
+    min-width: 0;
+    max-height: min(16rem, 35vh);
+    padding: var(--lens-space-1);
+  }
+
+  .lens-composer-command-option {
+    display: grid;
+    grid-template-columns: 1rem minmax(0, 1fr) auto;
+    padding-block: var(--lens-space-1);
+    width: 100%;
+    border: 0;
+    background: transparent;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .lens-composer-command-option[aria-selected="true"],
+  .lens-composer-command-option:hover:not([aria-disabled="true"]) {
+    background: var(--lens-bg-active);
+  }
+
+  .lens-composer-command-option[aria-disabled="true"] {
+    cursor: default;
+    opacity: 0.55;
+  }
+
+  .lens-composer-command-option .lens-composer-menu-copy > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-composer-command-option .lens-composer-menu-copy > span:first-child,
+  .lens-composer-command-option code {
+    font-family: var(--lens-font-mono);
+  }
+
+  .lens-composer-command-option code {
+    color: var(--lens-text-faint);
+    font-size: var(--lens-text-tiny);
+    white-space: nowrap;
+  }
+
   .lens-composer-model-menu {
     min-width: 320px;
     overflow: hidden;

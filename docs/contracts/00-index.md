@@ -2342,3 +2342,7 @@ record-free transcript policy.
 - 2026-11-27 — T-457/C32: a shared Nexus topic-stream loss requests an exact
   Gateway status confirmation even while idle. Reader/auth generations fence
   stale signals; existing offline retention/retry preserves unsent drafts.
+
+- 2026-11-28 — T-501 (C35): Projects Center removes its local working-status
+  chip, duplicate Needs you chip and side-panel toggle. The active-project
+  count, queue/card projections and shared H0/T-308 agent/chat controls remain.

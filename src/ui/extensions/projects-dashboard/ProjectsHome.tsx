@@ -1,10 +1,9 @@
 import { Chip, SectionHeaderCount } from "@/ui/design/patterns";
-import { IconButton } from "@/ui/design/primitives";
 import { PROJECTS_CENTER_TITLE } from "./projectsDashboardNavigation";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
-import { Folder, MessageSquareWarning, PanelRight } from "lucide-react";
+import { Folder } from "lucide-react";
 import {
-  TaskDiscussionSummaries, projectActionables, useActionColumnScopes, useActionColumnsRevision, useLayoutMax,
+  TaskDiscussionSummaries, projectActionables, useActionColumnScopes, useActionColumnsRevision,
   type PersistedActionItem, type ProjectMeta,
 } from "@/ui/extensions/host";
 import { useLensRuntime } from "@/runtime";
@@ -79,7 +78,6 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, projectsLo
   onOpenItem(key: string, title: string): void;
 }) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const { sideOpen, toggleSide } = useLayoutMax();
   const [now, setNow] = useState(Date.now);
   const [sessions, setSessions] = useState<SessionMeta[] | null>(null);
   const runtime = useLensRuntime();
@@ -129,7 +127,6 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, projectsLo
   const counts = useMemo(() => Object.fromEntries(projections.map(p => [
     p.card.project.id, p.rows.filter(row => !pendingKeys.has(row.key)).length,
   ])), [projections, pendingKeys]);
-  const needsCount = Object.values(counts).reduce((sum, value) => sum + value, 0);
   const fleets = useMemo(() => new Map(projections.map(p => [p.card.project.id, p.fleet])), [projections]);
   usePublishProjectsHomeCounts(homePaneId, counts, fleets);
   const pending = !projectsLoaded || projections.length < active.length;
@@ -137,8 +134,6 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, projectsLo
   const cards = projections.map(({ card }) => ({
     ...card, needs: card.needs === null ? null : counts[card.project.id] ?? 0,
   })).sort((a, b) => Number(!!b.working) - Number(!!a.working));
-  const working = cards.filter(card => !!card.working).length;
-  const workingUnknown = pending || cards.some(card => card.working === null);
   const activeCard = active.some(p => p.id === expandedId) ? expandedId : null;
 
   return <div className="lens-projects-home">
@@ -149,13 +144,7 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, projectsLo
       onOpenItem={key => { const row = rows.find(r => r.key === key); if (row) onOpenItem(key, row.title); }}>
       <SectionHeaderCount as="header" className="ph-header" title={PROJECTS_CENTER_TITLE} titleAs="h1" countClassName="ph-chips" count={<>
         <Chip title="Active projects" aria-label={`${active.length} active projects`}><Folder />{projectsLoaded ? active.length : "–"}</Chip>
-        <Chip title="Projects with agents working" aria-label={`${working} projects with agents working`}>
-          <i data-working={working > 0} />{workingUnknown ? working ? `${working}+` : "–" : working}</Chip>
-        <Chip title="Needs you" data-needs={needsCount > 0}><MessageSquareWarning />{partial ? needsCount ? `${needsCount}+` : "–" : needsCount}</Chip>
-      </>}>
-        <IconButton size="icon-sm" variant="outline" className="ph-side-toggle" aria-label="Side panel" aria-pressed={sideOpen}
-          title={sideOpen ? "Close side panel" : "Open side panel"} onClick={toggleSide}><PanelRight size={14} /></IconButton>
-      </SectionHeaderCount>
+      </>} />
       <ProjectsHomeNeeds scope="queue" unknown={partial} />
       <ProjectsHomeCards rows={cards} archived={archived} expandedId={activeCard}
         onExpand={setExpandedId} onGo={onOpenProject} onRestore={restoreProjectsHomeProject}

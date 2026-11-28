@@ -104,6 +104,7 @@ export type NexusQueueState =
 export type NexusRedirectMode = "native_steer" | "interrupt_and_send" | "none";
 
 export type NexusQueueCommand = {
+  nativeQueued?: boolean;
   deliveryEvidence?:
     "ack_pending_uncertain" | "terminal_uncertain" | "reconciling";
   commandId: string;
@@ -2486,7 +2487,7 @@ function trimQueueCommands(commands: Map<string, NexusQueueCommand>): void {
   if (commands.size <= SESSION_QUEUE_COMMAND_LIMIT) return;
   for (const [id, command] of commands) {
     if (
-      command.state === "completed" ||
+      (command.state === "completed" && command.nativeQueued !== true) ||
       command.state === "failed" ||
       command.state === "cancelled"
     ) {

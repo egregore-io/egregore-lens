@@ -3622,6 +3622,74 @@ describe("conversation", () => {
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(1);
   });
 
+  it("shows the native queue until the matching input is delivered", async () => {
+    const { ctx, bound, emitEvent } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: { events: [], live: true, sourceGeneration: "fixture-source" },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(<Conversation params={{ mode: "session", target: "hugo", view: "chat" }}
+      updateParams={() => {}} active />);
+    await screen.findByPlaceholderText(/Prompt session.*hugo/u);
+
+    const clientMessageId = "native-queue-client";
+    emitEvent("session-stream", exactHugoStreamMutation({
+      op: "queue_snapshot",
+      sourceGeneration: "fixture-source",
+      queueRevision: 4,
+      queueSequence: 4,
+      correlationCurrent: true,
+      commands: [{
+        commandId: "native-queue-command",
+        clientMessageId,
+        sessionId: "s_475",
+        correlationOwned: true,
+        text: "native queue test",
+        state: "completed",
+        nativeQueued: true,
+        mode: "queue",
+        revision: 4,
+        sequence: 4,
+      }],
+    }));
+    await screen.findByLabelText("Queue state: Queued");
+    expect(screen.queryByRole("button", { name: "Cancel queued message" })).toBeNull();
+    expect(document.querySelector(".lens-chat-user-text")).toBeNull();
+
+    emitEvent("session-stream", exactHugoStreamMutation({
+      op: "upsert",
+      row: {
+        id: "unrelated",
+        messageId: "unrelated",
+        streamEventId: "unrelated-native-hook",
+        role: "operator",
+        when: Date.now(),
+        text: "native queue test",
+      },
+    }));
+    expect(screen.getByLabelText("Queue state: Queued")).toBeTruthy();
+
+    emitEvent("session-stream", exactHugoStreamMutation({
+      op: "upsert",
+      row: {
+        id: clientMessageId,
+        messageId: clientMessageId,
+        streamEventId: "exact-native-hook",
+        role: "operator",
+        when: Date.now(),
+        text: "native queue test",
+      },
+    }));
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Queue state: Queued")).toBeNull();
+      expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(2);
+    });
+  });
+
   it("shows a fail-loud queue-authority banner while degraded and clears it on restore", async () => {
     // Bob/Paul queue wire contract: a typed recoverable queue.err must be
     // VISIBLE to the human (queued sends may be stale), and the affordance
@@ -4388,7 +4456,7 @@ describe("session inspect claims (thread lane)", () => {
         active
       />,
     );
-    await screen.findByPlaceholderText("Prompt session — injects a turn into hugo's session…");
+    await screen.findByPlaceholderText(/Prompt session.*hugo/u);
     await waitFor(() => {
       const event = new CustomEvent("lens:session-inspect", {
         cancelable: true,

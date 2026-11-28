@@ -2453,11 +2453,21 @@ export class NexusUi {
     const state = this.sessionStream.getSnapshot(key);
     const commands = state.queueCommands ?? new Map();
     const compactPrompts = this.compactPrompts.get(key);
+    const awaitingNativeSubmit = (command: NexusQueueCommand): boolean => {
+      const clientId = command.clientMessageId;
+      if (command.nativeQueued !== true || !clientId || !this.isCurrentQueueCorrelation(command, clientId)) {
+        return false;
+      }
+      return ![...state.rows.values()].some((row) => {
+        const input = operatorInput(row);
+        return input?.clientMessageId === clientId && input.text === command.text;
+      });
+    };
     return {
       messages: [...commands.values()]
         .filter(
           (command) =>
-            command.state !== "completed" &&
+            (command.state !== "completed" || awaitingNativeSubmit(command)) &&
             command.state !== "cancelled" &&
             !(command.clientMessageId &&
               this.isCurrentQueueCorrelation(command, command.clientMessageId) &&
@@ -2487,7 +2497,9 @@ export class NexusUi {
             ? { sequence: command.sequence }
             : {}),
           ...(command.error ? { error: command.error } : {}),
-          ...(command.deliveryEvidence
+          ...(command.nativeQueued === true
+            ? { deliveryEvidence: "native_queued" as const }
+            : command.deliveryEvidence
             ? { deliveryEvidence: command.deliveryEvidence }
             : command.state === "started"
               ? { deliveryEvidence: "dispatching" as const }
@@ -5232,6 +5244,9 @@ function normalizeQueueSnapshot(
         : {}),
       text: typeof command.text === "string" ? command.text : "",
       state: command.state,
+      ...(command.state === "completed" && command.nativeQueued === true
+        ? { nativeQueued: true }
+        : {}),
       ...(typeof command.mode === "string" ? { mode: command.mode } : {}),
       createdAt: finiteNumber(command.createdAt),
       revision: finiteNumber(command.revision),

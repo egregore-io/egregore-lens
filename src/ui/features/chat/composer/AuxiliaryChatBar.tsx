@@ -582,7 +582,9 @@ function DurableQueueRow({
           ? "Dispatching"
           : message.deliveryEvidence === "sent"
             ? "Sent"
-            : durableQueueStateLabel(displayState);
+            : message.deliveryEvidence === "native_queued"
+              ? "Queued"
+              : durableQueueStateLabel(displayState);
   const mutable = state === "queued" && !redirected;
   const canEdit = mutable && Boolean(onEdit);
   const effectiveEditing = editing && canEdit;

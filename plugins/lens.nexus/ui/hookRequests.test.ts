@@ -118,14 +118,18 @@ function fixture() {
 }
 import { usePermissionControls } from "./permissionControls";
 
+const codexForm = (secret = false) => ({
+  ...item("r"), harness: "codex", method: "elicitation/create",
+  params: { mode: "form", message: "Deploy target", requestedSchema: { type: "object", properties: {
+    target: { type: "string", title: "Target", ...(secret ? { _meta: { isSecret: true } } : {}) },
+  } } },
+});
+
 async function bobExpired(secret = false) {
   const f = fixture();
   await f.start();
   const [watch] = f.watches();
-  f.emit(watch, snap([{ ...item("r"), harness: "codex", method: "elicitation/create",
-    params: { mode: "form", message: "Deploy target", requestedSchema: { type: "object", properties: {
-      target: { type: "string", title: "Target", ...(secret ? { _meta: { isSecret: true } } : {}) },
-    } } } }]));
+  f.emit(watch, snap([codexForm(secret)]));
   expect(f.store.forLane(lane)[0]?.state).toBe("pending");
   f.emit(watch, { ...settlement("r", 1), state: "expired", resolvedBy: "timeout" });
   expect(f.store.forLane(lane)[0]?.state).toBe("expired");
@@ -164,6 +168,32 @@ it("review: two panes with one timed out offer dispatch one ordinary message", a
     expect(send).toHaveBeenCalledTimes(1);
   } finally { a.unmount(); b.unmount(); f.store.dispose(); }
 });
+
+const nativeEvidence = { trackerContinuous: false, keyInputAfterAsk: null, emptyAnswers: true, elapsedMs: 32.5 };
+it.each([
+  { resolvedBy: "native", evidence: { ...nativeEvidence, extra: "ignored" }, expected: nativeEvidence },
+  { resolvedBy: "future-resolver", evidence: undefined, expected: undefined },
+  { resolvedBy: "native", evidence: { ...nativeEvidence, keyInputAfterAsk: "false" }, expected: undefined },
+])("settles Codex forms from $resolvedBy with optional diagnostic evidence", async ({ resolvedBy, evidence, expected }) => {
+  const f = fixture();
+  await f.start();
+  const [watch] = f.watches();
+  try {
+    f.emit(watch, snap([codexForm(), item("other")]));
+    f.emit(watch, { ...settlement("r", 1), state: "dismissed", resolvedBy, nativeEvidence: evidence });
+    expect(f.store.forLane(lane)).toMatchObject([
+      {
+        state: "dismissed", resolvedBy, message: "Deploy target", requestedSchema: undefined,
+        lateAnswer: { fields: [{ id: "target", label: "Target" }] },
+      },
+      { requestId: "other", state: "pending" },
+    ]);
+    expect(f.store.forLane(lane)[0].nativeEvidence).toEqual(expected);
+  } finally {
+    f.store.dispose();
+  }
+});
+
 describe("hook request ownership", () => {
   it("watches current agy lanes before selection, after event registration, and shares attention across mounts", async () => {
     const f = fixture();

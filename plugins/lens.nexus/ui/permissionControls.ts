@@ -9,7 +9,13 @@ import {
   extractControlRequestDetails,
 } from "@/ui/features/chat/controlRequestFormat";
 import type { ExactAgentIdentity } from "./exactAgentSideChat";
-import { codexGaveUp, type FormElicitation } from "./hookRequestTypes";
+import {
+  codexGaveUp,
+  isCodexNeutralResolution,
+  isUnknownHookResolver,
+  type FormElicitation,
+  type NativeEvidence,
+} from "./hookRequestTypes";
 import type { HookRequestStore, LaneHookRequest, RuleDispatchOutcome } from "./hookRequests";
 import { parseRequestedSchema } from "./requestFormSchema";
 
@@ -98,6 +104,9 @@ function buildSettledNotice(rows: readonly LaneHookRequest[]): ControlRequestSet
         detail: "Check the terminal",
         settledAtMs: row.settledAtMs,
       };
+    }
+    if (row.resolvedBy === "native" || isUnknownHookResolver(row.resolvedBy)) {
+      continue;
     }
     if (row.state === "expired") {
       return {
@@ -276,7 +285,32 @@ export function lateAnswerText(request: FormElicitation, content: Record<string,
     parts.push(`${field.label}: ${text}`);
   }
   const answer = parts.length > 0 ? parts.join("; ") : "(no answer)";
-  return `Your question "${request.message}" timed out before I answered. My answer: ${answer}`;
+  const outcome = isCodexNeutralResolution(request)
+    ? "was resolved in Codex before I answered"
+    : "timed out before I answered";
+  return `Your question "${request.message}" ${outcome}. My answer: ${answer}`;
+}
+
+const evidenceSeconds = new Intl.NumberFormat("en", {
+  style: "unit",
+  unit: "second",
+  unitDisplay: "long",
+});
+
+function describeNativeEvidence(evidence: NativeEvidence): string {
+  const typing = evidence.keyInputAfterAsk === null
+    ? "Typing could not be checked"
+    : evidence.keyInputAfterAsk
+      ? "Typing seen after it was asked"
+      : "No typing seen since it was asked";
+  return [
+    evidence.trackerContinuous ? "Terminal tracked throughout" : "Terminal tracking was interrupted or unavailable",
+    typing,
+    evidence.emptyAnswers === null
+      ? "Answers were not reported"
+      : evidence.emptyAnswers ? "Answers were empty" : "Answers contained content",
+    `Resolved after ${evidenceSeconds.format(evidence.elapsedMs / 1000)}`,
+  ].join("\n");
 }
 
 function lateAnswerControl(
@@ -288,9 +322,13 @@ function lateAnswerControl(
   const prompt = request.lateAnswer;
   const canSend = Boolean(sendLateAnswer && prompt?.fields.length &&
     prompt.fields.every((field) => field.secret === false && (!field.otherField || field.otherField.secret === false)));
+  const neutral = isCodexNeutralResolution(request);
+  const title = neutral
+    ? "Resolved in Codex"
+    : canSend ? "Codex gave up waiting" : "Codex gave up waiting · answer in the terminal";
   return {
     id: request.requestId,
-    key: `${controlRequestKey(request)}:gave-up`,
+    key: `${controlRequestKey(request)}:${neutral ? "resolved-in-codex" : "gave-up"}`,
     targetId: request.agentId,
     sessionId: request.sessionId,
     purpose: "elicitation_form",
@@ -304,11 +342,12 @@ function lateAnswerControl(
     presentation: {
       kind: "form",
       kicker: `${agentLabel} · codex`,
-      title: canSend ? "Codex gave up waiting" : "Codex gave up waiting · answer in the terminal",
+      title,
       detail: canSend ? `${request.message} · your answer will be sent as a message` : request.message,
       actionLabels: { accept: "Send late answer", decline: "Dismiss" },
       actionTones: { accept: "primary", decline: "default" },
       formPrompt: canSend ? prompt : { fields: [] },
+      ...(request.nativeEvidence ? { details: { formattedArgs: describeNativeEvidence(request.nativeEvidence) } } : {}),
     },
     async respond(action, payload) {
       requireCurrentOffer();
@@ -318,7 +357,9 @@ function lateAnswerControl(
         return;
       }
       if (action !== "accept" || !canSend || !sendLateAnswer) {
-        throw new Error("This question can only be answered in the terminal.");
+        throw new Error(neutral
+          ? "This conversation cannot send a late answer."
+          : "This question can only be answered in the terminal.");
       }
       setLateAnswerState(request, "sending");
       try {
@@ -337,7 +378,7 @@ export function usePermissionControls(
   lane: ExactAgentIdentity | null,
   agentLabel: string,
   canAnswer: boolean,
-  /** Sends a message to this lane's agent; enables late answers after Codex gave up waiting. */
+  /** Sends late answers to this lane's agent as ordinary messages. */
   sendLateAnswer?: SendLateAnswer,
   lateAnswerRuntimeId?: string,
 ) {
@@ -370,8 +411,9 @@ export function usePermissionControls(
         (request.method === "session/request_permission" ||
           (request.method === "elicitation/create" && request.mode === "form")),
     );
-    const gaveUp = rows.filter(
-      (row): row is FormElicitation => codexGaveUp(row) && lateAnswerStates.get(row) !== "handled",
+    const lateAnswers = rows.filter(
+      (row): row is FormElicitation =>
+        (codexGaveUp(row) || isCodexNeutralResolution(row)) && lateAnswerStates.get(row) !== "handled",
     );
     const requests = [
       ...pending.map((request) =>
@@ -379,7 +421,7 @@ export function usePermissionControls(
           ? permissionControl(request, agentLabel, canAnswer, reply)
           : formElicitationControl(request, agentLabel, canAnswer, reply),
       ),
-      ...gaveUp.map((request) => {
+      ...lateAnswers.map((request) => {
         const send = canAnswer && sendLateAnswer &&
           (lateAnswerRuntimeId === undefined || request.runtimeId === lateAnswerRuntimeId)
           ? async (text: string) => {

@@ -23,6 +23,7 @@ ITEM = {**SCOPE, "requestId": "q1", "harness": "agy", "method": METHOD,
         "params": {"sessionId": "s_test", "toolCall": {"toolCallId": "call1", "title": "Review fixture", "rawInput": {"command": "demo"}},
                    "options": [{"kind": "allow_once", "optionId": "o1", "name": "Allow once"}]}}
 RECEIPT = {"requestId": "q1", "state": "settled", "resolvedBy": "tui", "settledAtMs": 50}
+NATIVE_EVIDENCE = {"trackerContinuous": False, "keyInputAfterAsk": None, "emptyAnswers": True, "elapsedMs": 50.5}
 
 
 def test_registered_commands():
@@ -226,6 +227,56 @@ def test_rule_context_stripped_on_elicitation():
     }
     result = parse_snapshot({**SCOPE, "items": [item]}, agent_id="a_test", session_id="s_test")
     assert "ruleContext" not in result["items"][0]
+
+
+@pytest.mark.parametrize("key_input", [True, False, None])
+def test_native_settlement_projects_only_documented_evidence_fields(key_input):
+    evidence = {**NATIVE_EVIDENCE, "keyInputAfterAsk": key_input}
+    raw = {
+        **SCOPE, "t": "acp.request.settled", "streamIncarnation": "inc", "seq": 1,
+        **RECEIPT, "state": "dismissed", "resolvedBy": "native",
+        "nativeEvidence": {**evidence, "unexpected": "PRIVATE_ANSWER"},
+    }
+    assert parse_frame(raw, "a_test", "s_test") == {**raw, "nativeEvidence": evidence}
+
+
+@pytest.mark.parametrize("bad_evidence", [
+    [],
+    {"trackerContinuous": True, "emptyAnswers": False, "elapsedMs": 50},
+    {**NATIVE_EVIDENCE, "trackerContinuous": "false"},
+    {**NATIVE_EVIDENCE, "keyInputAfterAsk": 0},
+    {**NATIVE_EVIDENCE, "emptyAnswers": 1},
+    {key: value for key, value in NATIVE_EVIDENCE.items() if key != "emptyAnswers"},
+    {**NATIVE_EVIDENCE, "elapsedMs": True},
+    {**NATIVE_EVIDENCE, "elapsedMs": -1},
+    {**NATIVE_EVIDENCE, "elapsedMs": float("inf")},
+])
+def test_malformed_native_evidence_does_not_discard_the_settlement(bad_evidence):
+    settlement = {
+        **SCOPE, "t": "acp.request.settled", "streamIncarnation": "inc", "seq": 1,
+        **RECEIPT, "state": "dismissed", "resolvedBy": "native",
+    }
+    assert parse_frame({**settlement, "nativeEvidence": bad_evidence}, "a_test", "s_test") == settlement
+
+
+@pytest.mark.parametrize("resolver", ["native", "future_resolver"])
+def test_conflict_returns_native_or_future_winning_receipt(resolver):
+    from lens_nexus.transport.hook_requests import send_hook_reply
+    url = "http://127.0.0.1:1"
+    reply = HookReply(watchId="w", gatewayUrl=url, **SCOPE, requestId="q1", streamIncarnation="inc", offerSeq=0,
+                      method="elicitation/create", action="accept", content={"choice": "fixture"})
+    settlement = {**RECEIPT, "state": "dismissed", "resolvedBy": resolver, "nativeEvidence": NATIVE_EVIDENCE}
+
+    async def handler(_request):
+        return httpx.Response(409, json={**settlement, "error": "already_settled"})
+
+    async def scenario():
+        async with httpx.AsyncClient(base_url=url, transport=httpx.MockTransport(handler)) as client:
+            evidence = await send_hook_reply(client, reply)
+        assert evidence.first_winner is False
+        assert evidence.receipt.model_dump(by_alias=True, exclude_none=True) == settlement
+
+    asyncio.run(scenario())
 
 
 def test_200_cancelled_outcome_accepts_resolved_by_cancelled():
@@ -846,3 +897,14 @@ def test_malformed_deadline_still_rejected(bad):
     cursor = {**SCOPE, "streamIncarnation": "inc"}
     with pytest.raises(Exception):
         parse_frame({"t": "acp.request", **cursor, "seq": 1, **ITEM, **bad}, "a_test", "s_test")
+
+
+
+@pytest.mark.parametrize("empty_answers", [True, False, None])
+def test_native_settlement_accepts_reported_or_unreported_answers(empty_answers):
+    evidence = {**NATIVE_EVIDENCE, "emptyAnswers": empty_answers}
+    raw = {
+        **SCOPE, "t": "acp.request.settled", "streamIncarnation": "inc", "seq": 1,
+        **RECEIPT, "state": "dismissed", "resolvedBy": "native", "nativeEvidence": evidence,
+    }
+    assert parse_frame(raw, "a_test", "s_test") == raw

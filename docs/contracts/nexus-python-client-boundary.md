@@ -393,12 +393,27 @@ The Python client binds the authenticated Gateway session and validates ACP requ
 
 A reply names the watch, Gateway, agent, session, runtime, stream incarnation, offer sequence, request and method. The adapter verifies the live backend-observed offer identity (`runtimeId`, `streamIncarnation`, `offerSeq`) before admitting a reply and again before recording any post-await receipt, so a stale reply from an earlier incarnation or sequence can neither dispatch against nor retire a replacement offer sharing the same `requestId`. A terminal-first conflict (`409 already_settled`) supplies the winning receipt, and HTTP `503` (`persistence_failed` or `request_detached`) resolves that single matching offer as `delivery_unknown` ("Check the terminal") without corrupting other queued or replacement requests. Permission bodies, form schemas, and form answers stay out of transcript recording and persistent UI state and are scrubbed on settlement.
 
-A Codex form with an authoritative expiry attributed to timeout can keep its
-displayed question heading and a bounded in-memory form projection for the
+The Gateway settles a Codex question as `expired` with `resolvedBy: "timeout"`
+when it can attribute the dismissal to Codex's timer. This attribution requires
+the same tracker to cover the full interval from ask to settlement with no
+meaningful key input. When the question resolves in Codex and the cause is
+unknown, the Gateway emits `dismissed` with `resolvedBy: "native"`. Consumers
+accept unrecognized resolution source strings and present them neutrally.
+
+A settlement can include `nativeEvidence` with boolean `trackerContinuous`
+and `emptyAnswers`, `keyInputAfterAsk` as a boolean or `null`, and finite,
+nonnegative `elapsedMs`. A `null` key observation means typing evidence was
+unavailable. Focus, mouse and terminal protocol replies do not count as key
+input. Consumers ignore a malformed evidence object and retain the settlement.
+Evidence is diagnostic and never changes the settlement or authorizes a reply.
+
+A timed-out or neutrally resolved Codex form can keep its displayed question
+heading and a bounded in-memory form projection for the
 [late-answer card](./chat-pane-binding.md#lane-control-requests). The projection
 carries field IDs, labels, option values and labels, secrecy flags and the
 structure needed to render the fields. It drops defaults, descriptions, raw
-schema and answer content.
+schema and answer content. A late answer uses the ordinary message path and
+leaves the settled request intact.
 
 ## Lens-owned approval rules
 

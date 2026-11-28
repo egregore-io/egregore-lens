@@ -8,7 +8,7 @@ import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { ChatContractProvider } from "@/ui/features/chat/chatContractContext";
 import { AuxiliaryChatBar } from "@/ui/features/chat/composer/AuxiliaryChatBar";
 import { lateAnswerText, usePermissionControls } from "./permissionControls";
-import { retired, type HookSettlement, type LaneHookRequest } from "./hookRequestTypes";
+import { readSettlement, retired, type HookSettlement, type LaneHookRequest } from "./hookRequestTypes";
 
 afterEach(cleanup);
 const lane = { gatewayUrl: "http://example.invalid", sessionId: "s", agentId: "a" };
@@ -18,6 +18,7 @@ function gaveUpRow(opts: {
   secret?: boolean;
   state?: "expired" | "dismissed";
   resolvedBy?: HookSettlement["resolvedBy"];
+  nativeEvidence?: unknown;
   schema?: Record<string, unknown>;
 } = {}) {
   const row: LaneHookRequest = {
@@ -31,12 +32,15 @@ function gaveUpRow(opts: {
       question_0_other: { type: "string", title: "Target (Other)" },
     } },
   };
-  return retired(row, {
+  const settlement = readSettlement({
     requestId: row.requestId,
     state: opts.state ?? "expired",
     resolvedBy: opts.resolvedBy ?? "timeout",
     settledAtMs: 5,
+    nativeEvidence: opts.nativeEvidence,
   });
+  if (!settlement) throw new Error("Invalid test settlement");
+  return retired(row, settlement);
 }
 
 function mount(row: LaneHookRequest, sendLateAnswer?: (text: string) => Promise<void>) {
@@ -66,6 +70,57 @@ it("keeps the card as 'Codex gave up waiting' and sends a late answer as a messa
   expect(send.mock.calls[0][0]).toBe('Your question "Deploy target" timed out before I answered. My answer: Target: production');
   expect(reply).not.toHaveBeenCalled();
   await waitFor(() => expect(screen.queryByText("Codex gave up waiting")).toBeNull());
+});
+
+it.each(["native", "future-resolver"])("renders %s as a neutral Codex resolution", (resolvedBy) => {
+  const { view } = mount(gaveUpRow({ state: "dismissed", resolvedBy }));
+  expect(screen.getByText("Resolved in Codex").classList.contains("lens-composer-auxbar-label")).toBe(true);
+  expect(view.container.querySelector("[data-settled-state], .lens-composer-auxbar-countdown")).toBeNull();
+  expect(screen.queryByText(/gave up|answered|answer in the terminal/i)).toBeNull();
+  expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Send late answer" })).toBeNull();
+});
+
+it.each([
+  [true, false, true, "Terminal tracked throughout", "No typing seen since it was asked", "Answers were empty"],
+  [true, true, false, "Terminal tracked throughout", "Typing seen after it was asked", "Answers contained content"],
+  [false, null, true, "Terminal tracking was interrupted or unavailable", "Typing could not be checked", "Answers were empty"],
+  [true, false, null, "Terminal tracked throughout", "No typing seen since it was asked", "Answers were not reported"],
+] as const)("keeps native evidence in details (%s, %s, %s)", (trackerContinuous, keyInputAfterAsk, emptyAnswers, terminal, typing, answers) => {
+  const { view } = mount(gaveUpRow({
+    state: "dismissed",
+    resolvedBy: "native",
+    nativeEvidence: { trackerContinuous, keyInputAfterAsk, emptyAnswers, elapsedMs: 1240 },
+  }));
+  const title = screen.getByText("Resolved in Codex");
+  expect(title.textContent).toBe("Resolved in Codex");
+  const expand = screen.getByRole("button", { name: "Expand details" });
+  expect(expand.getAttribute("aria-expanded")).toBe("false");
+  expect(view.container.querySelector(".lens-composer-auxbar-details")?.getAttribute("data-open")).toBe("false");
+  fireEvent.click(expand);
+  const details = view.container.querySelector(".lens-composer-auxbar-details[data-open='true']");
+  expect(details?.textContent?.split("\n")).toEqual([terminal, typing, answers, "Resolved after 1.24 seconds"]);
+});
+
+it("ignores malformed native evidence and still shows the neutral resolution", () => {
+  mount(gaveUpRow({
+    state: "dismissed",
+    resolvedBy: "native",
+    nativeEvidence: { trackerContinuous: true, keyInputAfterAsk: "yes", emptyAnswers: true, elapsedMs: 1240 },
+  }));
+  expect(screen.getByText("Resolved in Codex")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Expand details" })).toBeNull();
+});
+
+it("sends a late answer after a native resolution through the ordinary composer", async () => {
+  const send = vi.fn().mockResolvedValue(undefined);
+  const { reply } = mount(gaveUpRow({ state: "dismissed", resolvedBy: "native" }), send);
+  fireEvent.click(screen.getByLabelText("production"));
+  fireEvent.click(screen.getByRole("button", { name: "Send late answer" }));
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  expect(send.mock.calls[0][0]).toBe('Your question "Deploy target" was resolved in Codex before I answered. My answer: Target: production');
+  expect(reply).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.queryByText("Resolved in Codex")).toBeNull());
 });
 
 it("a secret question can only be answered in the terminal", async () => {

@@ -2347,3 +2347,8 @@ record-free transcript policy.
 - 2026-11-28 — T-465/C13/C32: Codex timeout cards keep a scrubbed in-memory
   form projection. Late sends require the current exact offer and a writable
   matching composer. All panes share the send claim and dismissal.
+
+- 2026-11-28 — T-465/C13/C32: [Codex question cards](./chat-pane-binding.md#lane-control-requests)
+  show “Resolved in Codex” for a native dismissal and use neutral wording for
+  an unrecognized resolution source. [Settlement evidence](./nexus-python-client-boundary.md#terminal-control-requests)
+  stays in hover or details. Neutral cards share the ordinary late-answer path.

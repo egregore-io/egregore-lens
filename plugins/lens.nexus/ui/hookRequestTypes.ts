@@ -40,13 +40,22 @@ type Elicitation = {
 
 export type HookDeliveryError = "persistence_failed" | "request_detached";
 
+export type NativeEvidence = {
+  trackerContinuous: boolean;
+  keyInputAfterAsk: boolean | null;
+  /** Null when Codex reported no answers (its standard notification carries only ids). */
+  emptyAnswers: boolean | null;
+  elapsedMs: number;
+};
+
 export type HookSettlement = {
   requestId: string;
   state: "settled" | "dismissed" | "expired" | "delivery_unknown";
-  resolvedBy: "tui" | "lens" | "policy" | "timeout" | "cancelled";
+  resolvedBy: string;
   selectedOptionId?: string;
   settledAtMs: number;
   error?: HookDeliveryError;
+  nativeEvidence?: NativeEvidence;
 };
 export type HookOfferWitness = { streamIncarnation: string; offerSeq: number; offerInstance?: number };
 
@@ -65,6 +74,7 @@ export type LaneHookRequest = ExactAgentIdentity &
     selectedOptionId?: string;
     settledAtMs?: number;
     error?: HookDeliveryError;
+    nativeEvidence?: NativeEvidence;
     approvalRuleId?: string;
     submitting: boolean;
   };
@@ -73,6 +83,18 @@ export type FormElicitation = Extract<LaneHookRequest, { method: "elicitation/cr
 export function codexGaveUp(row: LaneHookRequest): row is FormElicitation {
   return row.harness === "codex" && row.method === "elicitation/create" && row.mode === "form" &&
     row.state === "expired" && row.resolvedBy === "timeout";
+}
+
+const knownResolvers = new Set(["tui", "lens", "policy", "timeout", "cancelled", "native"]);
+
+export function isUnknownHookResolver(resolvedBy: string | undefined): boolean {
+  return resolvedBy !== undefined && !knownResolvers.has(resolvedBy);
+}
+
+export function isCodexNeutralResolution(row: LaneHookRequest): row is FormElicitation {
+  return row.harness === "codex" && row.method === "elicitation/create" && row.mode === "form" &&
+    row.state !== "pending" && row.state !== "delivery_unknown" &&
+    ((row.state === "dismissed" && row.resolvedBy === "native") || isUnknownHookResolver(row.resolvedBy));
 }
 
 export type HookRequestAnswer =
@@ -192,19 +214,23 @@ export function readHookRequest(
   };
 }
 
+function readNativeEvidence(value: unknown): NativeEvidence | undefined {
+  if (!object(value)) return undefined;
+  const { trackerContinuous, keyInputAfterAsk, emptyAnswers, elapsedMs } = value;
+  if (typeof trackerContinuous !== "boolean" ||
+      (typeof keyInputAfterAsk !== "boolean" && keyInputAfterAsk !== null) ||
+      (typeof emptyAnswers !== "boolean" && emptyAnswers !== null) ||
+      typeof elapsedMs !== "number" || !Number.isFinite(elapsedMs) || elapsedMs < 0) return undefined;
+  return { trackerContinuous, keyInputAfterAsk, emptyAnswers, elapsedMs };
+}
+
 export function readSettlement(v: unknown): HookSettlement | null {
   if (!object(v) || !nonempty(v.requestId) || !finite(v.settledAtMs)) return null;
   const { state, resolvedBy } = v;
   if (state !== "settled" && state !== "dismissed" && state !== "expired" && state !== "delivery_unknown")
     return null;
-  if (
-    resolvedBy !== "tui" &&
-    resolvedBy !== "lens" &&
-    resolvedBy !== "policy" &&
-    resolvedBy !== "timeout" &&
-    resolvedBy !== "cancelled"
-  )
-    return null;
+  if (!nonempty(resolvedBy)) return null;
+  const nativeEvidence = readNativeEvidence(v.nativeEvidence);
   return {
     requestId: v.requestId,
     state,
@@ -213,10 +239,11 @@ export function readSettlement(v: unknown): HookSettlement | null {
     selectedOptionId: typeof v.selectedOptionId === "string" ? v.selectedOptionId : undefined,
     error:
       v.error === "persistence_failed" || v.error === "request_detached" ? v.error : undefined,
+    ...(nativeEvidence ? { nativeEvidence } : {}),
   };
 }
 
-/** Scrub the live body. A Codex timeout can keep only its late card's display fields. */
+/** Scrub the live body. A late-answer card keeps only its display fields. */
 export function retired(row: LaneHookRequest, receipt: HookSettlement): LaneHookRequest {
   const status = {
     state: receipt.state,
@@ -224,6 +251,7 @@ export function retired(row: LaneHookRequest, receipt: HookSettlement): LaneHook
     resolvedBy: receipt.resolvedBy,
     selectedOptionId: receipt.selectedOptionId,
     error: receipt.error,
+    ...(receipt.nativeEvidence ? { nativeEvidence: receipt.nativeEvidence } : {}),
     submitting: false,
   };
   const settled = { ...row, ...status };
@@ -235,11 +263,11 @@ export function retired(row: LaneHookRequest, receipt: HookSettlement): LaneHook
       ruleOffer: undefined,
     };
   }
-  const gaveUp = codexGaveUp(settled);
+  const canAnswerLate = codexGaveUp(settled) || isCodexNeutralResolution(settled);
   return {
     ...settled,
-    message: gaveUp ? settled.message : "Request",
-    lateAnswer: gaveUp ? lateAnswerForm(settled.requestedSchema) : undefined,
+    message: canAnswerLate ? settled.message : "Request",
+    lateAnswer: canAnswerLate ? lateAnswerForm(settled.requestedSchema) : undefined,
     url: undefined,
     requestedSchema: undefined,
     elicitationId: undefined,

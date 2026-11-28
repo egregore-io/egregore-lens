@@ -2273,6 +2273,76 @@ def test_lower_queue_cursor_preserves_newer_native_observation():
     assert mutations[-1]["observation"]["revision"] == 3
 
 
+def test_native_idle_clears_reader_activity_without_a_run_finished():
+    mutations = []
+    reader = _reader(mutations)
+    frame = {**_queue_snapshot_frame(10), "observation": {
+        "sessionId": "s_otto", "state": "nativeOpen", "owner": "A",
+        "revision": 1, "steerCapability": "none",
+    }}
+    _feed(reader, {"type": "RUN_STARTED", "streamEventId": "101"})
+    _feed(reader, frame)
+    assert reader.turn_active is True
+    # Native revision, not queue sequence or an assistant text end, owns idle.
+    _feed(reader, {**frame, "seq": 9, "observation": {
+        **frame["observation"], "state": "verifiedIdle", "revision": 2,
+    }})
+    assert reader.turn_active is False
+    _feed(reader, {"type": "RUN_STARTED", "streamEventId": "102"})
+    _feed(reader, {"type": "RUN_FINISHED", "streamEventId": "103"})
+    assert reader.turn_active is False
+    assert [m["turnActive"] for m in mutations if m["op"] == "turn_active"] == [True]
+    _feed(reader, {**frame, "observation": {**frame["observation"], "revision": 3}})
+    assert reader.turn_active is True
+    _feed(reader, {"type": "RUN_FINISHED", "streamEventId": "104"})
+    assert reader.turn_active is True
+    _feed(reader, {**frame, "observation": {
+        **frame["observation"], "state": "unknown", "revision": 4,
+    }})
+    _feed(reader, {**frame, "observation": {
+        **frame["observation"], "state": "verifiedIdle", "revision": 2,
+    }})
+    assert reader.turn_active is True
+
+
+@pytest.mark.parametrize("new_state,active", [
+    ("nativeOpen", True), ("unknown", True), ("verifiedIdle", False),
+])
+def test_t126_delayed_no_active_steer_refusal_cannot_clear_new_stamped_open(
+    monkeypatch, new_state, active,
+):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    emitted = []
+    reader = ObserveReader(
+        "http://localhost:19999", {}, "otto", expected_agent_id="a_otto",
+        expected_session_id="s_otto", on_mutation=emitted.append,
+    )
+
+    def frame(state, rev, busy):
+        return {**_queue_snapshot_frame(rev), "turnActive": busy, "observation": {
+            "sessionId": "s_otto", "state": state, "owner": "A",
+            "revision": rev, "steerCapability": "native_steer",
+        }}
+
+    _feed(reader, frame("nativeOpen", 1, True))
+    reader.send_steer("draft", client_message_id="s1")
+    _feed(reader, frame("verifiedIdle", 2, False))
+    if new_state == "unknown":
+        _feed(reader, frame("nativeOpen", 3, True))
+    _feed(reader, frame(new_state, 4, active))
+    emitted.clear()
+    _feed(reader, {"t": "steer.err", "clientMessageId": "s1",
+        "status": 409, "error": "no active turn to steer"})
+    assert "s1" not in reader._pending_inputs
+    assert reader.steer_result("s1") is not None
+    assert reader.queue_snapshot()["observation"]["revision"] == 4
+    assert reader.turn_active is active
+    assert reader.queue_snapshot()["turnActive"] is active
+    assert not any(event["op"] == "turn_active" for event in emitted)
+    assert any(event["op"] == "input_error" and event["clientMessageId"] == "s1"
+               for event in emitted)
+
+
 def test_contract_run_loop_applies_growing_backoff(monkeypatch) -> None:
     # Actual _run loop proof: repeated socket failures retry with growing
     # backoff (base, then doubled) and leave live=False between attempts.

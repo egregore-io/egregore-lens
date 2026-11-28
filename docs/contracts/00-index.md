@@ -1,5 +1,11 @@
 # Lens Contracts — the registry
 
+T-126 clarifies [C32 lane working-state ownership](./nexus-python-client-boundary.md#lane-working-state-ownership-t-126):
+stamped native idle clears the indicator on tool-only turns; delayed bare run
+brackets cannot reopen it. A newer native open restarts it; ownerless bracket
+behavior and row/input authority are unchanged. A delayed steer refusal settles
+its own operation without clearing newer stamped activity.
+
 **This document is the basis for all of Lens's contracts** (Earl's mandate,
 egregore-lens-contgracts, 2026-07-05). The operator and every lead OPERATE on
 the assumption that main behaves according to the contracts listed here.

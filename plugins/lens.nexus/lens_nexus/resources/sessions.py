@@ -523,9 +523,15 @@ class BoundSession:
                 or not isinstance(value, str) or not value or len(value.encode("utf-8")) > 1024):
             raise NexusModelConfigureRefused("invalid native option choice")
         catalog = await self.models()
+        # Option writability is separate from model writability: the Gateway's
+        # model-only gate leaves advertised non-model options writable.
+        options_available = catalog.availability == "available" or (
+            catalog.availability == "unavailable"
+            and catalog.reason == "native_model_configuration_unverified"
+        ) if isinstance(catalog, SessionModelCatalogV1) else False
         if (not isinstance(catalog, SessionModelCatalogV1)
                 or catalog.runtime_id != runtime_id or catalog.revision != revision
-                or catalog.availability != "available"):
+                or not options_available):
             raise NexusModelConfigureRefused("native option catalog is stale or unavailable")
         method = "session/set_config_option"
         if catalog.backend != "acp" or method not in catalog.methods:

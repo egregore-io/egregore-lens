@@ -455,3 +455,31 @@ async def test_option_rejection_and_uncertain_delivery_never_retry():
     result = await bound.configure_option(runtime_id="r_target", revision=1, config_id="mode", value="plan")
     assert result.status == "unknown"
     assert [request.method for request in calls].count("POST") == 1
+
+
+@pytest.mark.asyncio
+async def test_model_only_gate_still_allows_an_advertised_option():
+    catalog = {**_acp_with_options(), "availability": "unavailable",
+               "reason": "native_model_configuration_unverified"}
+    _, bound, calls = client_for(catalog)
+    result = await bound.configure_option(runtime_id="r_target", revision=1, config_id="mode", value="plan")
+    assert result.status == "acknowledged"
+    assert [request.method for request in calls] == ["GET", "POST", "GET"]
+    # The model door stays shut under the same gate.
+    _, bound, calls = client_for(catalog)
+    with pytest.raises(NexusModelConfigureRefused):
+        await bound.configure_model(runtime_id="r_target", revision=1, model_id="m/b", config_id="provider-model")
+    assert [request.method for request in calls] == ["GET"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    {"availability": "unavailable", "reason": "native_session_offline"},
+    {"availability": "unsupported", "reason": None},
+    {"availability": "unavailable", "reason": "native_model_configuration_unverified", "methods": ["session/cancel"]},
+])
+async def test_unproven_or_offline_options_never_dispatch(change):
+    _, bound, calls = client_for({**_acp_with_options(), **change})
+    with pytest.raises(NexusModelConfigureRefused):
+        await bound.configure_option(runtime_id="r_target", revision=1, config_id="mode", value="plan")
+    assert [request.method for request in calls] == ["GET"]

@@ -94,6 +94,15 @@ function displayed(id: unknown, options: NativeValue[]): NativeValue | null {
   return text(id) ? options.find(option => option.id === id) ?? { id, label: id } : null;
 }
 
+// Each parse mints a load number that never repeats in this page. An option
+// offer carries it, so a control rendered from an earlier load is refused even
+// when a later load has the same wire tuple (A -> B -> A source retirement).
+let catalogLoads = 0;
+
+/** Gateway reason that gates native model switching only; other advertised
+ * native options stay writable under it. */
+const MODEL_ONLY_UNAVAILABLE = "native_model_configuration_unverified";
+
 export function parseAcpModelCatalog(
   payload: Record<string, unknown>, binding: SessionModelBinding,
 ): AcpModelCatalog | null {
@@ -134,6 +143,13 @@ export function parseAcpModelCatalog(
     return [entry?.configId, entry?.value];
   }));
   const canConfigure = payload.availability === "available" && payload.methods.includes("session/set_config_option");
+  // Option writability is separate from model writability: a model-only gate
+  // leaves the session's advertised non-model selects writable. Any other
+  // unavailable/unsupported state keeps them read-only.
+  const canConfigureOptions = payload.backend === "acp" && payload.methods.includes("session/set_config_option")
+    && (payload.availability === "available"
+      || (payload.availability === "unavailable" && payload.reason === MODEL_ONLY_UNAVAILABLE));
+  const load = ++catalogLoads;
   for (const raw of payload.selectors) {
     const selector = object(raw);
     if (selector?.type !== "select" || selector.category !== "model" || !text(selector.id)) continue;
@@ -197,8 +213,8 @@ export function parseAcpModelCatalog(
       ...(isEffort(option) ? { role: "reasoning" as const } : {}),
       current: displayed(option.currentValue, offered),
       values: offered,
-      writable: canConfigure,
-      offerKey: JSON.stringify([binding.gateway, binding.agentId, binding.sessionId, source.runtimeId,
+      writable: canConfigureOptions,
+      offerKey: JSON.stringify([load, binding.gateway, binding.agentId, binding.sessionId, source.runtimeId,
         payload.revision, option.id, offered.map(value => value.id)]),
     }];
   }).sort((left, right) => Number(right.role === "reasoning") - Number(left.role === "reasoning"));

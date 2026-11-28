@@ -292,15 +292,23 @@ option the chip stays a closed label.
   catalog revision; the portable `BoundSession.configure_option` refreshes
   the catalog, requires backend `acp`, the advertised
   `session/set_config_option`, exactly one matching non-model select and an
-  offered value, then makes one JSON-RPC call. Results classify as for model
+  offered value, then makes one JSON-RPC call. Availability gates the two
+  doors separately: `available` opens both, while the Gateway's model-only
+  `unavailable`/`native_model_configuration_unverified` keeps the model door
+  shut and leaves advertised non-model options writable. Every other
+  unavailable or unsupported state keeps options read-only. Results classify as for model
   configuration; unknown outcomes are never retried.
 
-Every displayed option carries an opaque offer identity: Gateway, exact
-agent/session, native runtime, catalog revision, option ID and offered
-values. The rendered control passes that offer with the pick, and admission
+Every displayed option carries an opaque offer identity: a catalog load
+number that never repeats in the page, Gateway, exact agent/session, native
+runtime, catalog revision, option ID and offered values. The load number
+retires a rendered control across source changes that return to the same
+wire tuple (Gateway A, B, then A again) and across ordinary reloads. The rendered control passes that offer with the pick, and admission
 rechecks it against the current catalog. A control displayed for an earlier
 runtime or revision cannot write to a replacement that reuses the same IDs;
 it is refused with no IPC, and the current control issues at most one call.
+The open "/" command list follows its input every frame while open, so a
+floating pane moved by position alone carries the list with it.
 A pending native model switch locks the options with that reason.
 
 The closed chip names the current reasoning level after the model. A

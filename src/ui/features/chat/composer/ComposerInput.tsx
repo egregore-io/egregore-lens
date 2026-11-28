@@ -240,19 +240,30 @@ export function ComposerInput({
         previous && JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
     };
     place();
-    // Pane resizes, layout shifts and an autosizing input move the anchor
-    // without a window event, so observe the input and the menu too.
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
-    if (commandInputRef.current) observer?.observe(commandInputRef.current);
-    if (commandMenuRef.current) observer?.observe(commandMenuRef.current);
-    observer?.observe(document.documentElement);
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
+    // While open, follow the input every frame: a floating pane drag moves it
+    // by left/top alone (no resize or scroll), and pane resizes, layout
+    // shifts and an autosizing input move it without a window event.
+    let last = "";
+    let frame = 0;
+    const schedule = typeof window.requestAnimationFrame === "function"
+      ? (step: () => void) => window.requestAnimationFrame(step)
+      : (step: () => void) => window.setTimeout(step, 16);
+    const cancel = typeof window.cancelAnimationFrame === "function"
+      ? (id: number) => window.cancelAnimationFrame(id)
+      : (id: number) => window.clearTimeout(id);
+    const follow = () => {
+      const box = commandInputRef.current?.getBoundingClientRect();
+      const key = box
+        ? `${box.left},${box.top},${box.bottom},${window.innerWidth},${window.innerHeight},${commandMenuRef.current?.scrollHeight ?? 0}`
+        : "";
+      if (key !== last) {
+        last = key;
+        place();
+      }
+      frame = schedule(follow);
     };
+    frame = schedule(follow);
+    return () => cancel(frame);
   }, [showCommandMenu, matchingCommands.length]);
   const activeCommand = enabledCommands.find((command) => command.name === selectedCommandName) ?? enabledCommands[0];
   const activeCommandId = activeCommand && `${commandMenuId}-${activeCommand.name}`;

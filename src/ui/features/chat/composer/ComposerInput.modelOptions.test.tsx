@@ -137,6 +137,29 @@ describe("read-only model with writable options", () => {
 describe("slash command list (T-522)", () => {
   afterEach(cleanup);
 
+  it("moves an open list with a position-only floating pane drag", async () => {
+    let x = 100;
+    const old = HTMLElement.prototype.getBoundingClientRect;
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("lens-composer-command-input")
+        ? ({ x, y: 500, left: x, top: 500, width: 165, height: 30, right: x + 165, bottom: 530, toJSON() {} } as DOMRect)
+        : old.call(this);
+    });
+    try {
+      composer({});
+      const field = screen.getByRole("textbox");
+      field.focus();
+      fireEvent.change(field, { target: { value: "/" } });
+      const menu = screen.getByTestId("composer-command-menu");
+      expect(menu.style.left).toBe("100px");
+      // A floating drag changes only left/top: no resize, scroll or size change.
+      x = 200;
+      await waitFor(() => expect(menu.style.left).toBe("200px"), { timeout: 250 });
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
   it("keeps the list inside the window for a narrow input at the right edge", () => {
     const width = window.innerWidth;
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });

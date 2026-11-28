@@ -6241,6 +6241,79 @@ describe("exact native model configuration", () => {
     } finally { ui.dispose(); }
   });
 
+  it("never reauthorizes a rendered option after a Gateway A-B-A source change", async () => {
+    const { createNexusSessionModelProfile } = await import("./chatContract");
+    const responses: Record<string, unknown> = { ...CONNECTED, models: acpOptions,
+      configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    const snapshot = () => ui.sessionModelSnapshot("hugo", lane);
+    const control = () => createNexusSessionModelProfile({
+      snapshot: snapshot(), readSnapshot: snapshot, refreshCatalog: async () => snapshot(), setDesired: () => false,
+      configureOption: (offer, value) => ui.configureSessionOption("hugo", offer, value, lane),
+    }).modelOptions!.controls[0]!;
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const old = control();
+      const epoch = ui.store.getSnapshot().sourceEpoch!;
+      responses.status = { ...CONNECTED.status, gatewayUrl: "http://other" };
+      await ui.store.refresh();
+      responses.status = CONNECTED.status;
+      await ui.store.refresh();
+      expect(ui.store.getSnapshot().sourceEpoch!).toBeGreaterThan(epoch);
+      await ui.refreshSessionModelCatalog("hugo", lane);
+      // Same wire tuple as before, but a later load: the old control is refused.
+      await expect(Promise.resolve().then(() => old.select("low"))).rejects.toThrow(/Reopen the menu/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toEqual([]);
+      await control().select("low");
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(1);
+    } finally { ui.dispose(); }
+  });
+
+  it("refuses a control from an earlier load of an identical catalog", async () => {
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: acpOptions,
+      configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const first = ui.sessionModelSnapshot("hugo", lane).acpCatalog!.options[0]!;
+      await ui.refreshSessionModelCatalog("hugo", lane);
+      await expect(ui.configureSessionOption("hugo", first, "low", lane)).rejects.toThrow(/Reopen the menu/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(0);
+    } finally { ui.dispose(); }
+  });
+
+  it("keeps advertised options writable when the Gateway gates only model switching", async () => {
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED,
+      models: { ...acpOptions, availability: "unavailable", reason: "native_model_configuration_unverified" },
+      configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const models = ui.sessionModelSnapshot("hugo", lane).acpCatalog!;
+      expect(models.choices).toEqual([]);
+      expect(models.options).toMatchObject([{ configId: "thought_level", writable: true }]);
+      await ui.configureSessionOption("hugo", models.options[0]!, "low", lane);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(1);
+    } finally { ui.dispose(); }
+  });
+
+  it.each([
+    [{ availability: "unavailable", reason: "native_session_offline" }],
+    [{ availability: "unsupported", reason: null }],
+    [{ methods: ["session/cancel"] }],
+  ])("keeps options read-only for an unproven or offline session %#", async (change) => {
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: { ...acpOptions, ...change } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const option = ui.sessionModelSnapshot("hugo", lane).acpCatalog!.options[0]!;
+      expect(option.writable).toBe(false);
+      await expect(ui.configureSessionOption("hugo", option, "low", lane)).rejects.toThrow(/no longer offered/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(0);
+    } finally { ui.dispose(); }
+  });
+
   it.each([
     ["a replacement runtime", { binding: { ...acpOptions.binding, runtimeId: "replacement-native" }, revision: 4 }],
     ["a newer revision of the same runtime", { revision: 4 }],

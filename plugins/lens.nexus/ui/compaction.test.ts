@@ -346,7 +346,11 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     ui.dispose();
   });
 
-  it("saved started -> cancelled -> ended fails closed and never shows Context compacted", () => {
+  it.each([
+    ["cancelled", "thinking"],
+    ["cleared", "thinking"],
+    ["cleared", "compaction"],
+  ])("saved started -> %s -> ended in %s history never shows Context compacted", (clearPhase, keyedDocumentKind) => {
     const ctx = makeFakeCtx();
     const ui = new NexusUi(ctx);
     const makeSavedDoc = (id: string, rev: number, when: number, data: Record<string, unknown>): NexusStreamRow => ({
@@ -370,7 +374,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
             record_id: `rec_${rev}`,
             payload: {
               event: {
-                document: { kind: "thinking", data },
+                document: { kind: data.operationId ? keyedDocumentKind : "thinking", data },
               },
             },
           },
@@ -384,7 +388,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     ui.sessionStream.seed(
       laneKey,
       [
-        // Keyed by operationId: repeated start -> start -> cancelled -> ended
+        // Keyed by operationId: repeated start -> start -> clear -> ended
         makeSavedDoc("ev-start-1a", 1, 1_700_000_000_000, {
           status: "compaction",
           operationId: "cmp-cancelled-1",
@@ -405,7 +409,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
           status: "compaction",
           operationId: "cmp-cancelled-1",
           source: "agy-screen",
-          phase: "cancelled",
+          phase: clearPhase,
           text: "",
         }),
         makeSavedDoc("ev-end-1", 4, 1_700_000_010_000, {

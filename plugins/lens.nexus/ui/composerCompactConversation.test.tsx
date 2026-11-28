@@ -18,6 +18,76 @@ const note = "/compact keep the release plan";
 const manualEpisode = { operationId: "cmp_one", source: "claude-hook", trigger: "manual" } as const;
 const disposers: Array<() => void> = [];
 
+it("review: same owned episode recovered after disconnect still reports its keyed refusal", async () => {
+  const { apply, calls, send, input } = await mountLane();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  const compaction = { ...manualEpisode, phase: "started" as const };
+  apply({ op: "compaction_state", state: "active", compaction });
+  apply({ op: "compaction_state", state: "cleared", reason: "disconnect" });
+  apply({ op: "compaction_state", state: "active", compactionStartObserved: false, compaction });
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail: "Not enough messages" });
+  expect(screen.queryByText("Could not compact")).toBeTruthy();
+  expect(input.value).toBe(note);
+});
+
+it("review: terminal refusal preceding separate manual start survives one React batch", async () => {
+  const { apply, calls, send, input } = await mountLane();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  const clientMessageId = calls("prompt")[0]?.clientMessageId as string;
+  act(() => {
+    apply({ op: "queue_transition", runtimeSessionId: ids.sessionId, correlationCurrent: true,
+      command: { commandId: "c_prompt", clientMessageId, sessionId: ids.sessionId, text: note,
+        state: "failed", error: "Native refused before compaction", createdAt: 1, revision: 2,
+        sequence: 2, correlationOwned: true } });
+    apply({ op: "compaction_state", state: "active",
+      compaction: { ...manualEpisode, operationId: "separate-terminal-operation", phase: "started" } });
+  });
+  expect(screen.queryByText("Could not compact")).toBeTruthy();
+  expect(input.value).toBe(note);
+});
+
+it.each([
+  { acknowledged: false, trigger: "manual", recovered: false, description: "a manual start without an admitted prompt" },
+  { acknowledged: true, trigger: undefined, recovered: false, description: "a triggerless start" },
+  { acknowledged: true, trigger: "manual", recovered: true, description: "an unknown recovered operation" },
+] as const)("leaves $description independent of the request", async ({ acknowledged, trigger, recovered }) => {
+  const { apply, calls, send, input } = await mountLane({ acknowledgePrompt: acknowledged });
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  const clientMessageId = calls("prompt")[0]?.clientMessageId as string;
+  const compaction = { ...manualEpisode, trigger, phase: "started" as const };
+  apply({ op: "compaction_state", state: "active", compaction,
+    compactionStartObserved: !recovered });
+  apply({ op: "compaction_state", state: "completed", compaction: { ...compaction, phase: "ended" } });
+  expect(screen.getByText("Compact sent to one")).toBeTruthy();
+  apply({ op: "queue_transition", runtimeSessionId: ids.sessionId, correlationCurrent: true,
+    command: { commandId: "c_prompt", clientMessageId, sessionId: ids.sessionId, text: note,
+      state: "failed", error: "Native refused the prompt", createdAt: 1, revision: 2,
+      sequence: 2, correlationOwned: true } });
+  expect(screen.getByText("Could not compact").closest("[title]")?.getAttribute("title")).toBe("Native refused the prompt");
+  expect(input.value).toBe(note);
+});
+
+it("retains an owned episode across a gap and ignores a recovered episode from a different source", async () => {
+  const { apply, calls, send, input } = await mountLane();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  const compaction = { ...manualEpisode, phase: "started" as const };
+  apply({ op: "compaction_state", state: "active", compaction });
+  apply({ op: "compaction_state", state: "cleared", reason: "disconnect" });
+  apply({ op: "compaction_state", state: "active", compactionStartObserved: false,
+    compaction: { ...compaction, source: "other-source" } });
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail: "Separate refusal" });
+  expect(screen.queryByText("Could not compact")).toBeNull();
+  expect(input.value).toBe("");
+  apply({ op: "compaction_state", state: "active", compactionStartObserved: false, compaction });
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail: "Own refusal" });
+  expect(screen.getByText("Could not compact").closest("[title]")?.getAttribute("title")).toBe("Own refusal");
+  expect(input.value).toBe(note);
+});
+
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 });
@@ -28,11 +98,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mountLane({ harness = "claude", transport = "pty", compactError, lateCatalog = false }: {
+async function mountLane({ harness = "claude", transport = "pty", compactError, lateCatalog = false, acknowledgePrompt = true }: {
   harness?: string;
   transport?: string;
   compactError?: string;
   lateCatalog?: boolean;
+  acknowledgePrompt?: boolean;
 } = {}) {
   const catalog: NexusCommandCatalog = {
     harness,
@@ -65,13 +136,13 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
         return { ok: true };
       }
       case "prompt": return {
-        disposition: "acknowledged",
+        disposition: acknowledgePrompt ? "acknowledged" : "ack_pending_uncertain",
         sessionId: ids.sessionId,
         clientMessageId: args?.clientMessageId,
-        receipt: {
+        ...(acknowledgePrompt ? { receipt: {
           commandId: "c_prompt", clientMessageId: args?.clientMessageId, sessionId: ids.sessionId,
           state: "queued", seq: 1, revision: 1,
-        },
+        } } : {}),
       };
       default: return {};
     }
@@ -254,6 +325,21 @@ it.each([
   await waitFor(() => expect(calls("compact")).toEqual([selectors]));
   expect(calls("prompt")).toEqual([]);
   expect(calls("command")).toEqual([]);
+});
+
+it("releases a Codex request on its command reply and leaves triggerless episodes independent", async () => {
+  const { calls, apply, send, input } = await mountLane({ harness: "codex" });
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toEqual([selectors]));
+  expect(screen.queryByText("Compact sent to one")).toBeNull();
+  apply({ op: "compaction_state", state: "active",
+    compaction: { operationId: "codex-item", source: "codex", phase: "started" } });
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail: "Separate refusal" });
+  expect(screen.queryByText("Could not compact")).toBeNull();
+  expect(screen.queryByText("Compact sent to one")).toBeNull();
+  expect(input.value).toBe("");
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toEqual([selectors, selectors]));
 });
 
 it("sends a headed Claude note as a prompt without a queue bubble or operator echo", async () => {

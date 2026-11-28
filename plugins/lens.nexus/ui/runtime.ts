@@ -10,7 +10,7 @@ import { RailUnreadTracker } from "./railUnread";
 import { LaneInboxReads } from "./laneInboxReads";
 import { HookRequestStore } from "./hookRequests";
 import {
-  compactLane, compactPhase, requestCompact,
+  compactLane, requestCompact,
   type CompactCommand, type CompactRequestOutcome, type CompactSupport, type ComposerCompactRequest,
 } from "./composerCompact";
 import type { PendingMessage } from "@/ports/chat/ChatPort";
@@ -21,8 +21,9 @@ import {
   isSourceNewer,
   normalizeTurnObservation,
   rowIdentity,
+  sameCompactionKey,
   type NexusCompactionEpisode,
-  type NexusLaneCompactionState,
+  type NexusCompactionObservation,
   type NexusQueueCommand,
   type NexusQueueDismissal,
   type NexusQueueState,
@@ -244,6 +245,10 @@ type DispatchedCompactPrompt = {
 
 type ComposerCompactEntry = {
   request: ComposerCompactRequest;
+  sessionId: string;
+  viaPrompt: boolean;
+  commandAcknowledged?: boolean;
+  dispatchedAt?: number;
   wake?: () => void;
 };
 
@@ -578,6 +583,12 @@ export class NexusUi {
           this.sessionModels.retireTerminal(binding, command.clientMessageId);
       },
       (laneKey, compaction) => this.observeComposerCompact(laneKey, compaction),
+      (laneKey, clientMessageId, reason) => {
+        const entry = this.composerCompactRequests.get(laneKey);
+        if (entry?.viaPrompt && entry.request.dispatchRevision !== null) {
+          this.failUnobservedComposerCompact(laneKey, clientMessageId, reason || "Could not compact.");
+        }
+      },
     );
     let recoveryConnected = false;
     let historySource = "";
@@ -2160,6 +2171,7 @@ export class NexusUi {
           }
           push(row);
         } else if (
+          rawPhase === "cleared" ||
           rawPhase === "cancelled" ||
           rawPhase === "unknown" ||
           rawPhase === "expired" ||
@@ -3712,26 +3724,43 @@ export class NexusUi {
     this.notifyComposerCompact();
   }
 
-  failUnobservedComposerCompact(laneKey: string, id: string, reason: string): void {
+  private failUnobservedComposerCompact(laneKey: string, id: string, reason: string): void {
     const entry = this.composerCompactRequests.get(laneKey);
     if (entry?.request.id !== id || entry.request.outcome.kind === "failed" ||
-        entry.request.episodeStartRevision !== undefined) return;
+        entry.request.episode || entry.request.settled) return;
     entry.request = { ...entry.request, outcome: { kind: "failed", reason } };
     this.notifyComposerCompact();
   }
 
-  private observeComposerCompact(laneKey: string, { active, lastCleared }: NexusLaneCompactionState): void {
+  private observeComposerCompact(laneKey: string, observation: NexusCompactionObservation): void {
     const entry = this.composerCompactRequests.get(laneKey);
     if (!entry) return;
     const { request } = entry;
-    if (request.outcome.kind === "failed" || request.dispatchRevision === null) return;
-    if (request.episodeStartRevision === undefined) {
-      const startRevision = active?.startRevision;
-      if (startRevision === undefined || startRevision <= request.dispatchRevision || active?.trigger === "auto") return;
-      entry.request = { ...request, episodeStartRevision: startRevision };
+    if (request.outcome.kind === "failed" || request.settled || request.dispatchRevision === null) return;
+    const { episode } = observation;
+    if (request.episode) {
+      if (observation.kind === "started" || !sameCompactionKey(request.episode, episode)) return;
+      const reason = observation.kind === "cleared" ? observation.detail : "";
+      entry.request = {
+        ...request,
+        settled: true,
+        outcome: reason ? { kind: "failed", reason } : request.outcome,
+      };
     } else {
-      if (lastCleared?.startRevision !== request.episodeStartRevision) return;
-      entry.request = { ...request, outcome: { kind: "failed", reason: lastCleared.detail } };
+      if (observation.kind !== "started" || observation.episode.trigger !== "manual" ||
+          observation.revision <= request.dispatchRevision) return;
+      const { startedAt } = observation.episode;
+      if (startedAt != null && entry.dispatchedAt != null && startedAt < entry.dispatchedAt) return;
+      // The native episode is unkeyed to the dispatch. Require an explicitly
+      // manual live start and a caller-bound admission already seen on this lane.
+      const admitted = entry.viaPrompt
+        ? [...this.sessionStream.getSnapshot(laneKey).queueCommands.values()].some((command) =>
+            command.clientMessageId === request.id && command.sessionId === entry.sessionId &&
+            command.correlationOwned === true && (command.sequence ?? 0) > 0 &&
+            ["queued", "claimed", "started", "completed"].includes(command.state))
+        : entry.commandAcknowledged;
+      if (!admitted) return;
+      entry.request = { ...request, episode: { operationId: episode.operationId, source: episode.source } };
     }
     this.notifyComposerCompact();
   }
@@ -3755,13 +3784,12 @@ export class NexusUi {
     const key = this.sessionLaneKey(target, bound);
     const initial = this.sessionStream.getSnapshot(key);
     const request = this.composerCompactRequest(key);
-    if (request?.outcome.kind === "requested") {
-      const phase = compactPhase({ request, compaction: initial.compaction, now: Date.now() });
-      if (phase === "requested" || phase === "compacting") return null;
-    }
+    if (request?.outcome.kind === "requested" && !request.settled) return null;
     const id = this.createSessionMessageId(target);
     const entry: ComposerCompactEntry = {
       request: { ...draft, id, dispatchRevision: null, outcome: { kind: "requested" } },
+      sessionId: bound.sessionId,
+      viaPrompt: Boolean(command.note),
     };
     // Reserve the exact lane synchronously, including across pane remounts.
     this.composerCompactRequests.set(key, entry);
@@ -3808,12 +3836,23 @@ export class NexusUi {
       }
       if (!isCurrent()) throw new Error("The captured session changed before compaction could start.");
       await send(bound, () => {
+        entry.dispatchedAt = Date.now();
         entry.request = { ...entry.request, dispatchRevision: this.sessionStream.getSnapshot(key).revision };
         this.notifyComposerCompact();
       });
     };
     return requestCompact(command, support, {
-      compact: () => deliver((bound, dispatched) => compactLane(this, target, bound, bound.gatewayUrl, dispatched)),
+      compact: () => deliver(async (bound, dispatched) => {
+        await compactLane(this, target, bound, bound.gatewayUrl, dispatched);
+        entry.commandAcknowledged = true;
+        if (support === "no-note" && this.composerCompactRequests.get(key) === entry) {
+          // Codex does not identify whether a native episode was manual.
+          // Its correlated command reply releases the request, while native
+          // episodes continue to drive the strip and the transcript.
+          entry.request = { ...entry.request, settled: true };
+          this.notifyComposerCompact();
+        }
+      }),
       sendPrompt: (text) => deliver((bound, dispatched) => this.send("session", target, text, {
         sessionAuthority: bound,
         clientMessageId: id,
@@ -3823,7 +3862,7 @@ export class NexusUi {
     }).then((outcome) => {
       if (outcome.kind === "failed") {
         this.failUnobservedComposerCompact(key, id, outcome.reason);
-        if (entry.request.episodeStartRevision !== undefined) return entry.request.outcome;
+        if (entry.request.episode) return entry.request.outcome;
       }
       return outcome;
     });

@@ -5,7 +5,7 @@
  */
 import type { NexusMember } from "./model";
 import type { NexusUi } from "./runtime";
-import type { NexusLaneCompactionState } from "./sessionStreamStore";
+import { sameCompactionKey, type NexusCompactionKey, type NexusLaneCompactionState } from "./sessionStreamStore";
 
 /** `/compact`, or `/compact <note>`: what to keep when summarising. */
 export type CompactCommand = { note?: string };
@@ -51,8 +51,8 @@ export type ComposerCompactRequest = {
   draftKey: number;
   draftRevision: number;
   dispatchRevision: number | null;
-  /** The first live non-automatic episode observed after dispatch. */
-  episodeStartRevision?: number;
+  episode?: NexusCompactionKey;
+  settled?: boolean;
   outcome: CompactRequestOutcome;
 };
 
@@ -126,21 +126,19 @@ export const COMPACT_DONE_HOLD_MS = 1800;
  * a verified end shows `done` briefly.
  */
 export function compactPhase(input: {
-  request: Pick<ComposerCompactRequest, "episodeStartRevision" | "outcome"> | null;
+  request: Pick<ComposerCompactRequest, "episode" | "outcome" | "settled"> | null;
   compaction: NexusLaneCompactionState;
   now: number;
 }): CompactPhase {
   const { request, compaction, now } = input;
   if (request?.outcome.kind === "failed") return "failed";
   const belongsToRequest = (episode: NexusLaneCompactionState["active"]) =>
-    episode !== null && (!request || (
-      request.episodeStartRevision !== undefined && episode.startRevision === request.episodeStartRevision
-    ));
-  if (belongsToRequest(compaction.active)) return "compacting";
+    episode !== null && (!request || Boolean(request.episode && sameCompactionKey(request.episode, episode)));
+  if (!request?.settled && belongsToRequest(compaction.active)) return "compacting";
   const done = compaction.lastCompleted;
   const doneAt = done?.observedAtMs ?? done?.endedAt ?? null;
   if (belongsToRequest(done)) {
     return doneAt !== null && now - doneAt < COMPACT_DONE_HOLD_MS ? "done" : "idle";
   }
-  return request && request.episodeStartRevision === undefined ? "requested" : "idle";
+  return request && !request.episode && !request.settled ? "requested" : "idle";
 }

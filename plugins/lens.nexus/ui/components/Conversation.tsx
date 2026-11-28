@@ -662,12 +662,6 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     const compactPrompt = request && [...streamSnapshot.queueCommands.values()].find(
       (command) => command.clientMessageId === request.id,
     );
-    useEffect(() => {
-      if (request?.outcome.kind !== "requested") return;
-      if (compactPrompt?.state === "failed" || compactPrompt?.state === "cancelled") {
-        ui.failUnobservedComposerCompact(sessionLaneKey, request.id, compactPrompt.error || "Could not compact.");
-      }
-    }, [compactPrompt, request, sessionLaneKey, ui]);
     const retryCompact = () => {
       if (!compactFailure) return;
       const { text } = compactFailure;

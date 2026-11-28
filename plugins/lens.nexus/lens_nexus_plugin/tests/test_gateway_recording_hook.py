@@ -13,6 +13,7 @@ SCHEMA = "nexus.recording.hook.v1"
 DOCUMENTS = [
     {"kind": "text", "data": {"text": "", "image": {"data": "AA=="}, "optional": None}},
     {"kind": "thinking", "data": {"text": "🦀"}},
+    {"kind": "compaction", "data": {"operationId": "cmp-test", "phase": "cleared", "source": "claude-hook"}},
     {"kind": "user_input", "data": {"text": "source input"}},
     {"kind": "tool_call", "data": {"id": "\n", "status": "failed", "output": "", "content": []}},
     {"kind": "plan", "data": {"text": "delta"}},

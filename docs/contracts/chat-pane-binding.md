@@ -243,13 +243,17 @@ baseline captured at submission. Status reads leave that baseline intact. For
 the same native owner, a newer non-idle
 observation from the live stream or a current status read vetoes older idle
 proof. Only live idle at a revision newer than the veto can release the hold.
-Observer loss leaves the request held while the binding remains valid. An
-episode can resolve the request only after dispatch and a live start on
-that lane. Once Lens observes the request's own episode, its compaction events
-determine the outcome. Before Lens observes an episode, a failed or cancelled
-prompt marks the request failed, including a terminal `-32011`. The composer
-restores the command for an explicit retry. Queue inspection keeps the original
-prompt identity and its delivery evidence.
+Observer loss leaves the request held while the binding remains valid. To
+associate a native episode with the request, Lens requires a live, explicitly
+manual start after dispatch and caller-bound admission on that lane. The
+observer processes prompt failures and compaction starts in source order, even
+within one batch. A failed or cancelled prompt before an owned start marks the
+request failed, including a terminal `-32011`. After association, the episode's
+operation ID and source survive observer gaps and only its terminal event can
+settle the request. A recovered snapshot can re-establish its display. An
+unidentified native start, such as a triggerless Codex start, remains a lane
+observation. The correlated Codex command reply releases the composer request.
+Queue inspection keeps the original prompt identity and its delivery evidence.
 
 Keyed `nexus.compaction` events use `started`, `ended` and `cleared`. Lens also
 accepts `unknown`, `cancelled`, `expired` and `retired` as clear phases. A keyed
@@ -260,3 +264,5 @@ failure reason on hover, and restores the command with a resend control. A clear
 without detail returns the request to idle. Automatic episodes and recovered
 snapshots drive the compaction strip. Nexus suppresses a prompt echo only when
 its text and client message ID match the request dispatched on that lane.
+Saved history also treats a keyed `cleared` as terminal and ignores a later
+`ended` for that operation.

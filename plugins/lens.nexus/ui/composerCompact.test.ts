@@ -98,12 +98,12 @@ describe("compactPhase", () => {
   const none = { active: null, lastCompleted: null };
   const episode = (over: Record<string, unknown>) => ({ operationId: "cc-1", phase: "started", ...over }) as never;
   const request = { outcome: { kind: "requested" as const } };
-  const observedRequest = { ...request, episodeStartRevision: 4 };
+  const observedRequest = { ...request, episode: { operationId: "cc-1", source: "claude-hook" } };
 
   it("requested until the lane reports compacting, then done briefly after the verified end", () => {
     expect(compactPhase({ request, compaction: none, now: 1100 })).toBe("requested");
-    expect(compactPhase({ request: observedRequest, compaction: { active: episode({ startRevision: 4 }), lastCompleted: null }, now: 1200 })).toBe("compacting");
-    const ended = { active: null, lastCompleted: episode({ phase: "ended", startRevision: 4, observedAtMs: 5000 }) };
+    expect(compactPhase({ request: observedRequest, compaction: { active: episode({ source: "claude-hook" }), lastCompleted: null }, now: 1200 })).toBe("compacting");
+    const ended = { active: null, lastCompleted: episode({ phase: "ended", source: "claude-hook", observedAtMs: 5000 }) };
     expect(compactPhase({ request: observedRequest, compaction: ended, now: 5500 })).toBe("done");
     expect(compactPhase({ request: observedRequest, compaction: ended, now: 9000 })).toBe("idle");
   });
@@ -122,9 +122,9 @@ describe("compactPhase", () => {
       expect(compactPhase({ request, compaction, now: 6 })).toBe("requested");
     }
     for (const lastCompleted of [
-      episode({ phase: "ended", startRevision: 2, observedAtMs: 5 }),
-      episode({ phase: "ended", startRevision: 5, trigger: "auto", observedAtMs: 5 }),
-      episode({ phase: "ended", trigger: "manual", observedAtMs: 5 }),
+      episode({ phase: "ended", operationId: "older", source: "claude-hook", observedAtMs: 5 }),
+      episode({ phase: "ended", operationId: "automatic", source: "claude-hook", trigger: "auto", observedAtMs: 5 }),
+      episode({ phase: "ended", source: "other-source", trigger: "manual", observedAtMs: 5 }),
     ]) {
       expect(compactPhase({ request: observedRequest, compaction: { active: null, lastCompleted }, now: 6 })).toBe("idle");
     }

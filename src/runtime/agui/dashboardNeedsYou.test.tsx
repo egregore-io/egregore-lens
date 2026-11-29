@@ -397,6 +397,7 @@ describe("Needs you through the real path", () => {
               projects={[]}
               actions={actions}
               actionsUnavailable={actionsUnavailable}
+              actionItemsSource={customSource}
               projectsLoaded
               homePaneId="home-pane"
               onOpenProject={() => {}}
@@ -428,5 +429,90 @@ describe("Needs you through the real path", () => {
     rejectFresh = true;
     view.rerender(<Bridge><HomeAndBadge open={false} /></Bridge>);
     await waitFor(() => expect(screen.getByTestId("handoff-badge").textContent).toBe("0"));
+  });
+
+  it("refuses to retain a HomeSnapshot count from a different source and treats known current empty snapshots as empty", async () => {
+    const { ProjectsHome } = await import("@/ui/extensions/projects-dashboard/ProjectsHome");
+    const { useProjectActionItems } = await import("@/ui/extensions/projects-dashboard/useProjectActionItems");
+    type BoardSource = NonNullable<ReturnType<typeof createActionBoardProjectIntegration>["actionItems"]>;
+    const unscopedTicket = {
+      id: "earl-src-a",
+      ref: "T-902",
+      title: "Earl: from source A",
+      description: "Now: READY.",
+      status: "todo",
+      egregoreProjectId: "",
+      assignee: { type: "user", id: "earl" },
+      origin: { type: "agent", id: "quill" },
+      metadata: {},
+      createdAt: 10,
+      updatedAt: 20,
+    };
+    let snapA: typeof unscopedTicket[] = [unscopedTicket];
+    const sourceA = {
+      getSnapshot: () => snapA,
+      subscribe: () => () => {},
+      refresh: () => Promise.resolve([...snapA]),
+      readStatus: () => ({ state: "current" as const }),
+    } as unknown as BoardSource;
+    let resolveB!: (items: typeof unscopedTicket[]) => void;
+    const sourceB = {
+      getSnapshot: () => [],
+      subscribe: () => () => {},
+      refresh: () => new Promise<typeof unscopedTicket[]>((r) => { resolveB = r; }),
+      readStatus: () => ({ state: "current" as const }),
+    } as unknown as BoardSource;
+
+    const setRegisteredSource = (src: BoardSource) => {
+      registry.integrations.splice(0, Infinity, {
+        extension: { id: "lens.action-board" },
+        integration: { ...createActionBoardProjectIntegration(), actionItems: src },
+      });
+      registry.revision += 1;
+      for (const listener of [...registry.listeners]) listener();
+    };
+
+    setRegisteredSource(sourceA);
+    function View({ homeSource, open }: { homeSource: BoardSource; open: boolean }) {
+      const { actions, actionsUnavailable } = useProjectActionItems(homeSource);
+      return (
+        <>
+          {open && (
+            <ProjectsHome
+              projects={[]}
+              actions={actions}
+              actionsUnavailable={actionsUnavailable}
+              actionItemsSource={homeSource}
+              projectsLoaded
+              homePaneId="home-pane"
+              onOpenProject={() => {}}
+              onOpenItem={() => {}}
+            />
+          )}
+          <ProjectsNeedsBadge homePaneId={open ? "home-pane" : null} projects={[]} sessions={[]}>
+            {(count) => <span data-testid="source-badge">{count}</span>}
+          </ProjectsNeedsBadge>
+        </>
+      );
+    }
+
+    const view = render(<Bridge><View homeSource={sourceA} open /></Bridge>);
+    await waitFor(() => expect(screen.getByTestId("source-badge").textContent).toBe("1"));
+
+    // Register a DIFFERENT source B in the badge while HomeSnapshot is still stamped with source A ->
+    // badge must refuse source A's count both while open-handoff occurs and after closing!
+    setRegisteredSource(sourceB);
+    view.rerender(<Bridge><View homeSource={sourceA} open /></Bridge>);
+    expect(screen.getByTestId("source-badge").textContent).toBe("0");
+    view.rerender(<Bridge><View homeSource={sourceA} open={false} /></Bridge>);
+    expect(screen.getByTestId("source-badge").textContent).toBe("0");
+    await act(async () => resolveB([]));
+
+    // Known current empty snapshot on source A stays empty on remount even if sourceA previously had 1 item.
+    view.unmount();
+    snapA = [];
+    setRegisteredSource(sourceA);
+    render(<Bridge><View homeSource={sourceA} open={false} /></Bridge>);
+    expect(screen.getByTestId("source-badge").textContent).toBe("0");
   });
 });

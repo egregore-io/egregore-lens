@@ -115,4 +115,31 @@ describe("projectActionables", () => {
     expect(approvedMeta.installWindowRequest).toBe("Install r8g package");
     expect(ticketWaitsOnPerson({ ...dated, metadata: approvedMeta }, NOW)).toBe(false);
   });
+
+  it("preserves existing single-line install approvals for unchanged multiline Now briefs while catching real changes", () => {
+    const multiline = ticket("multi-install", {
+      egregoreProjectId: "",
+      status: "todo",
+      scheduledStart: "2026-11-29T13:00",
+      description: "Now (2026-11-29 ~13:00): Install reviewed patch.\nKeep prior configuration.\nLeft:\n1. Verify.",
+      metadata: {
+        installWindowDecision: "approved",
+        installWindowRequest: "Install reviewed patch.",
+        installWindowStart: "2026-11-29T13:00",
+        installWindowEnd: "",
+        installWindowDeferredUntil: null,
+      },
+      statusChangedAt: NOW - HOUR,
+    });
+    expect(ticketWaitsOnPerson(multiline, NOW)).toBe(false);
+
+    // Real request change or window change still returns the ticket to Needs you.
+    const changedRequest = {
+      ...multiline,
+      description: "Now (2026-11-29 ~13:00): Install v2 patch.\nKeep prior configuration.",
+    };
+    expect(ticketWaitsOnPerson(changedRequest, NOW)).toBe(true);
+    const changedWindow = { ...multiline, scheduledStart: "2026-11-29T15:00" };
+    expect(ticketWaitsOnPerson(changedWindow, NOW)).toBe(true);
+  });
 });

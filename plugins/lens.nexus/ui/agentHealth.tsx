@@ -121,7 +121,11 @@ export function createAgentHealthSource(ui: NexusUi) {
     }) : [];
     for (const key of firstSeen.keys()) if (!keys.has(key)) firstSeen.delete(key);
     const same = next.length === snapshot.length && next.every((alert, i) =>
-      alert.key === snapshot[i]!.key && alert.title === snapshot[i]!.title && alert.agent.seed === snapshot[i]!.agent.seed);
+      alert.key === snapshot[i]!.key &&
+      alert.title === snapshot[i]!.title &&
+      alert.detail === snapshot[i]!.detail &&
+      alert.agent.seed === snapshot[i]!.agent.seed &&
+      Boolean(alert.open) === Boolean(snapshot[i]!.open));
     if (same) return;
     snapshot = next.length ? next : NO_ALERTS;
     for (const listener of listeners) listener();

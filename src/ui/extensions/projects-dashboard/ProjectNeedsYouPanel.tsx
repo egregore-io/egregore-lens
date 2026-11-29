@@ -22,7 +22,7 @@ import {
 } from "./projectDecisions";
 import { useProjectOpenDecisions, type ProjectOpenDecisions } from "./useProjectOpenDecisions";
 import { renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
-import { useProjectWaitingRequests } from "./projectWaitingRequests";
+import { useProjectWaitingRequests, type ProjectDetailWitness } from "./projectWaitingRequests";
 
 /** Bob's honest-empty ruling: nothing can create a decision for the user yet. */
 const EMPTY_REASON = "Decisions can't arrive yet: import and agent requests aren't built.";
@@ -43,18 +43,20 @@ export function ProjectNeedsYouPanel({
   decisions,
   projectId,
   detail,
+  detailWitness,
   discuss,
   useNoteSender,
 }: {
   decisions: ProjectOpenDecisions;
   projectId?: string;
   detail?: ProjectDetail | null;
+  detailWitness?: ProjectDetailWitness;
   discuss?: DecisionDiscussRender;
   useNoteSender?: UseDecisionNoteSender;
 }) {
   const baseId = useId();
   const headingId = `${baseId}-heading`;
-  const requests = useProjectWaitingRequests(projectId, detail);
+  const requests = useProjectWaitingRequests(projectId, detail, detailWitness);
   const waiting = requests.length > 0;
   const view = decisions.view;
   const count = view.state === "current" || view.state === "stale" ? view.openTotal : 0;

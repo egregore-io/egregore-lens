@@ -23,12 +23,13 @@ import {
   type ProjectsHomeNeed,
 } from "./ProjectsHomeNeedsModel";
 import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
-import { useProjectWaitingRequests } from "./projectWaitingRequests";
+import { useProjectWaitingRequests, type ProjectDetailWitness } from "./projectWaitingRequests";
 import "./OverviewNeeds.css";
 
 type Input = {
   projectId: string;
   detail: ProjectDetail | null;
+  detailWitness?: ProjectDetailWitness;
   actions: readonly PersistedActionItem[];
   actionsUnavailable: boolean;
   decisions: ProjectOpenDecisions;
@@ -39,6 +40,7 @@ type Input = {
 export function useOverviewNeeds({
   projectId,
   detail,
+  detailWitness,
   actions,
   actionsUnavailable,
   decisions,
@@ -56,7 +58,7 @@ export function useOverviewNeeds({
   const view = decisions.view;
   const entries = view.state === "current" || view.state === "stale" ? view.decisions : null;
   const name = detail?.project.id === projectId ? detail.project.name : null;
-  const requests = useProjectWaitingRequests(projectId, detail);
+  const requests = useProjectWaitingRequests(projectId, detail, detailWitness);
   const rows = useMemo(() => {
     const tickets = actionsUnavailable ? [] : actions;
     const items = projectActionables({

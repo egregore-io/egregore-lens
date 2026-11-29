@@ -2406,6 +2406,47 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.getByText("Waiting for project activity")).toBeTruthy();
   });
 
+  it("recovers Needs you when an initial stale Action Board read is followed by a current subscription snapshot", async () => {
+    let stale = true;
+    let items: Array<Record<string, unknown>> = [];
+    const listeners = new Set<() => void>();
+    mockActionSourceRefresh.mockRejectedValueOnce(new Error("Board offline"));
+    projectIntegrations.push({
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board", contract: "lens.project-action-board", version: 1, title: "Action Board",
+        goToLabel: "Go to Action Board", Render: () => null,
+        open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+        actionItems: {
+          getSnapshot: () => items,
+          subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); },
+          refresh: mockActionSourceRefresh,
+          readStatus: () => (stale ? { state: "stale", error: "Board offline" } : { state: "current" }),
+        },
+        ticketReview: { Description: ({ text }: { text: string }) => <p>{text}</p> },
+      },
+    });
+    render(homeSurface());
+    await waitFor(() => expect(mockActionSourceRefresh).toHaveBeenCalled());
+    expect(screen.getByText("Waiting for project activity")).toBeTruthy();
+
+    stale = false;
+    items = [{
+      id: "earl-recovered",
+      ref: "T-548",
+      title: "Earl: recovered ticket",
+      description: "Now: READY.",
+      status: "todo",
+      project: "",
+      egregoreProjectId: "",
+      assignee: { type: "user", id: "earl" },
+      metadata: {},
+      updatedAt: 30,
+    }];
+    act(() => listeners.forEach((fn) => fn()));
+    expect(await screen.findByRole("button", { name: /Action Board, Earl: recovered ticket/ })).toBeTruthy();
+  });
+
   function homeSurface() {
     const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
     return (
@@ -3181,5 +3222,60 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     });
     expect(latest("nexus").projectId).toBe("project-2");
     expect(latest("nexus").runtimeLinks).toEqual([link("link-2", "project-2")]);
+  });
+
+  it("drops project-scoped runtime-link provenance while a detail refresh is pending or fails", async () => {
+    const openLane = vi.fn();
+    waiting.rows = [{
+      key: "pending-q1",
+      kind: "question",
+      title: "Choose strategy",
+      openedAtMs: 1000,
+      projectId: null,
+      runtimeLink: { kind: "nexus-thread", source: "http://127.0.0.1:8765", targetId: "ops" },
+      agent: { name: "Pliny", harnessLabel: "Claude" },
+      openLane,
+      control: {
+        id: "pending-q1", key: "pending-q1", purpose: "elicitation_form", targetId: "pliny", sessionId: "s_pliny",
+        audience: "user", instructions: "Choose strategy", placement: "dock", allowedActions: ["accept"],
+        metadata: {}, resolution: null, respond: vi.fn(async () => {}),
+      },
+    }];
+    const pendingRefresh = deferred<ReturnType<typeof projectDetail>>();
+    mockGetProject
+      .mockResolvedValueOnce(projectDetail("project-1", [link("link-1", "project-1")]))
+      .mockReturnValueOnce(pendingRefresh.promise)
+      .mockRejectedValueOnce(new Error("Detail read failed"));
+    registerIntegrations();
+    storageState.set("overview:layout:v1", "glance");
+    try {
+      render(surfaceFor("project-1"));
+      const row = await screen.findByRole("button", { name: /Choose strategy/ });
+      expect(row).toBeTruthy();
+      fireEvent.click(row);
+      const openBtn = await screen.findByRole("button", { name: "Open in the side panel" });
+      const propsKey = Object.keys(openBtn).find((k) => k.startsWith("__reactProps$"))!;
+      const retainedOpen = (openBtn as unknown as Record<string, { onClick: () => void }>)[propsKey]!.onClick;
+
+      // Refresh begins (pending): project-scoped queue immediately drops stale link provenance,
+      // and retained Open falls back to global lane without removed projectId.
+      act(() => {
+        window.dispatchEvent(new CustomEvent("lens:projects-refresh", { detail: { id: "project-1" } }));
+      });
+      retainedOpen();
+      expect(openLane).toHaveBeenLastCalledWith();
+      await waitFor(() => expect(screen.queryByRole("button", { name: /Choose strategy/ })).toBeNull());
+
+      // Refresh completes with link -> restored; then failed refresh clears stale link provenance again.
+      await act(async () => pendingRefresh.resolve(projectDetail("project-1", [link("link-1", "project-1")])));
+      expect(await screen.findByRole("button", { name: /Choose strategy/ })).toBeTruthy();
+      act(() => {
+        window.dispatchEvent(new CustomEvent("lens:projects-refresh", { detail: { id: "project-1" } }));
+      });
+      await waitFor(() => expect(mockGetProject).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(screen.queryByRole("button", { name: /Choose strategy/ })).toBeNull());
+    } finally {
+      waiting.rows = [];
+    }
   });
 });

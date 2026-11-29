@@ -161,10 +161,18 @@ export function ProjectsDashboardSurface({
   const editRequested = surfaceParams.edit === "1";
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
-  const [loadedDetail, setProjectDetail] = useState<ProjectDetail | null>(null);
+  const [detailState, setDetailState] = useState<{
+    visit: ProjectVisit | null;
+    detail: ProjectDetail | null;
+    sequence: number;
+    current: boolean;
+  }>({ visit: null, detail: null, sequence: 0, current: false });
+  const detailReads = useRef({ started: 0, applied: 0 });
+  const detailLatest = useRef(detailState);
+  detailLatest.current = detailState;
   const [loadedDigest, setStatusDigest] =
     useState<ProjectStatusDigestResult | null>(null);
-  const projectDetail = loadedDetail?.project.id === projectId ? loadedDetail : null;
+  const projectDetail = detailState.detail?.project.id === projectId ? detailState.detail : null;
   const statusDigest = loadedDigest?.project_id === projectId ? loadedDigest : null;
   const [error, setError] = useState<string>("");
   const [nerveRoot, setNerveRoot] = useState("");
@@ -282,7 +290,28 @@ export function ProjectsDashboardSurface({
   }, [dropLanding, projectGeneration]);
   const loadProjectDetail = useSequencedProjectDetail(
     currentProjectGeneration,
-    setProjectDetail,
+    detailReads,
+    setDetailState,
+  );
+  const projectDetailCurrent =
+    detailState.visit === projectGeneration &&
+    detailState.current &&
+    detailState.detail?.project.id === projectId;
+  const detailWitness = useMemo(
+    () => ({
+      current: projectDetailCurrent,
+      isCurrent: () => {
+        const state = detailLatest.current;
+        return (
+          state.visit !== null &&
+          currentProjectGeneration.current === state.visit &&
+          state.current &&
+          detailReads.current.started === state.sequence &&
+          state.detail?.project.id === state.visit.projectId
+        );
+      },
+    }),
+    [projectDetailCurrent],
   );
   const runtime = useLensRuntime();
   const [roster, setRoster] = useState<{
@@ -399,7 +428,8 @@ export function ProjectsDashboardSurface({
   useEffect(() => {
     const visit = projectGeneration;
     if (!visit.projectId) {
-      setProjectDetail(null);
+      detailReads.current.started += 1;
+      setDetailState({ visit: null, detail: null, sequence: 0, current: false });
       setStatusDigest(null);
       return;
     }
@@ -456,6 +486,7 @@ export function ProjectsDashboardSurface({
     window.addEventListener("lens:sessions-refresh", sessionChanged);
     return () => {
       projectionRead++;
+      detailReads.current.started += 1;
       window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, changed);
       window.removeEventListener("lens:sessions-refresh", sessionChanged);
     };
@@ -711,8 +742,10 @@ export function ProjectsDashboardSurface({
       onOpenProjectWiki={() => openProjectWiki()}
       codingModeAvailable={codingModeAvailable}
       onProjectUpdated={(project) =>
-        setProjectDetail((current) =>
-          current?.project.id === project.id ? { ...current, project } : current,
+        setDetailState((current) =>
+          current.detail?.project.id === project.id
+            ? { ...current, detail: { ...current.detail, project } }
+            : current,
         )
       }
     />
@@ -738,6 +771,7 @@ export function ProjectsDashboardSurface({
           <ProjectsHome
             actions={actions}
             actionsUnavailable={!actionItemsSource || actionsUnavailable || loadedActionSource !== actionItemsSource || actionItemsSource.readStatus?.()?.state === "stale"}
+            actionItemsSource={actionItemsSource ?? null}
             projects={projects}
             projectsLoaded={projectsLoaded}
             homePaneId={pane.id}
@@ -813,7 +847,7 @@ export function ProjectsDashboardSurface({
           >
             {atAGlance ? (
               <ProjectOverviewAtAGlance key={scope.projectId}
-                projectId={scope.projectId} detail={projectDetail} sessions={projectSessions} statusDigest={statusDigest}
+                projectId={scope.projectId} detail={projectDetail} detailWitness={detailWitness} sessions={projectSessions} statusDigest={statusDigest}
                 actions={scopedActions} actionsUnavailable={boardUnavailable || loadedActionSource !== actionItemsSource}
                 decisions={openDecisions} integrations={projectIntegrations}
                 discussionThreads={commentsUnavailable ? null : discussions.threads}
@@ -827,6 +861,7 @@ export function ProjectsDashboardSurface({
                 projectId={scope.projectId}
                 projectName={selectedProject?.name}
                 detail={projectDetail}
+                detailWitness={detailWitness}
                 statusDigest={statusDigest}
                 sessions={projectSessions}
                 actions={scopedActions}
@@ -881,6 +916,7 @@ export function ProjectsDashboardSurface({
                   decisions={openDecisions}
                   projectId={scope.projectId}
                   detail={projectDetail}
+                  detailWitness={detailWitness}
                   discuss={renderDecisionDiscuss}
                   useNoteSender={useDecisionCardSender}
                 />
@@ -1230,13 +1266,29 @@ function ProjectVisitFence({
  */
 function useSequencedProjectDetail(
   currentVisit: MutableRefObject<ProjectVisit | null>,
-  setProjectDetail: (detail: ProjectDetail | null) => void,
+  reads: MutableRefObject<{ started: number; applied: number }>,
+  setDetailState: (next: {
+    visit: ProjectVisit | null;
+    detail: ProjectDetail | null;
+    sequence: number;
+    current: boolean;
+  } | ((prev: {
+    visit: ProjectVisit | null;
+    detail: ProjectDetail | null;
+    sequence: number;
+    current: boolean;
+  }) => {
+    visit: ProjectVisit | null;
+    detail: ProjectDetail | null;
+    sequence: number;
+    current: boolean;
+  })) => void,
 ): (projectId: string) => Promise<ProjectDetail | null> {
-  const reads = useRef({ started: 0, applied: 0 });
   return useCallback(
     async (projectId: string) => {
       const visit = currentVisit.current;
       const sequence = ++reads.current.started;
+      setDetailState((prev) => (prev.current ? { ...prev, current: false } : prev));
       const detail = await getProject(projectId);
       const current =
         visit !== null &&
@@ -1245,10 +1297,15 @@ function useSequencedProjectDetail(
         (detail === null || detail?.project?.id === projectId);
       if (!current || sequence <= reads.current.applied) return null;
       reads.current.applied = sequence;
-      setProjectDetail(detail);
+      setDetailState({
+        visit,
+        detail,
+        sequence,
+        current: sequence === reads.current.started,
+      });
       return detail;
     },
-    [currentVisit, setProjectDetail],
+    [currentVisit, reads, setDetailState],
   );
 }
 

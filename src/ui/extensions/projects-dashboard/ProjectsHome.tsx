@@ -3,6 +3,7 @@ import { PROJECTS_CENTER_TITLE } from "./projectsDashboardNavigation";
 import { useEffect, useMemo, useState } from "react";
 import { Folder } from "lucide-react";
 import { useAgentHealthAlerts, useWaitingAgentRequests, type PersistedActionItem, type ProjectMeta } from "@/ui/extensions/host";
+import type { ProjectActionItemsSource } from "@/ports/extensions/ProjectIntegrationPort";
 import { useLensRuntime } from "@/runtime";
 import type { SessionMeta } from "@/runtime/types/sessions";
 import { ProjectsHomeCards } from "./ProjectsHomeCards";
@@ -16,10 +17,11 @@ import { useProjectsHomeNow, useProjectsHomeProjection } from "./ProjectsHomePro
 import { presentWaitingRequests, usePublishWaitingRequestProjects } from "./projectWaitingRequests";
 import "./ProjectsHome.css";
 
-export function ProjectsHome({ projects, actions, actionsUnavailable, projectsLoaded, homePaneId, homeActive, onOpenProject, onOpenItem }: {
+export function ProjectsHome({ projects, actions, actionsUnavailable, actionItemsSource = null, projectsLoaded, homePaneId, homeActive, onOpenProject, onOpenItem }: {
   projects: readonly ProjectMeta[];
   actions: readonly PersistedActionItem[];
   actionsUnavailable: boolean;
+  actionItemsSource?: ProjectActionItemsSource | null;
   projectsLoaded: boolean;
   homePaneId: string;
   homeActive?: boolean;
@@ -61,7 +63,7 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, projectsLo
   const boardCount = Object.values(counts).reduce((total, count) => total + count, 0);
   const pending = !projectsLoaded || projections.length < active.length;
   const partial = pending || actionsUnavailable || projections.some(p => p.partial);
-  usePublishProjectsHomeCounts(homePaneId, allCounts, fleets, boardCount + requests.length + alerts.length, boardCount, !partial);
+  usePublishProjectsHomeCounts(homePaneId, allCounts, fleets, boardCount + requests.length + alerts.length, boardCount, !partial, actionItemsSource);
   const cards = projections.map(({ card }) => {
     const count = allCounts[card.project.id] ?? 0;
     return { ...card, needs: card.needs === null && !count ? null : count };

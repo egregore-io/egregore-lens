@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
+import type { ProjectActionItemsSource } from "@/ports/extensions/ProjectIntegrationPort";
 import type { ProjectsHomeFleet } from "./ProjectsHomeFleet";
 
 type Counts = Readonly<Record<string, number>>;
@@ -8,9 +9,10 @@ type HomeSnapshot = {
   total: number;
   boardCount: number;
   boardKnown: boolean;
+  source: ProjectActionItemsSource | null;
 };
 const panes = new Map<string, HomeSnapshot>();
-const empty: HomeSnapshot = { counts: Object.freeze({}), fleets: new Map(), total: 0, boardCount: 0, boardKnown: false };
+const empty: HomeSnapshot = { counts: Object.freeze({}), fleets: new Map(), total: 0, boardCount: 0, boardKnown: false, source: null };
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach(listener => listener());
 const subscribe = (listener: () => void) => {
@@ -26,9 +28,10 @@ export function usePublishProjectsHomeCounts(
   total = Object.values(counts).reduce((sum, count) => sum + count, 0),
   boardCount = total,
   boardKnown = true,
+  source: ProjectActionItemsSource | null = null,
 ) {
   useEffect(() => {
-    const snapshot = { counts, fleets, total, boardCount, boardKnown };
+    const snapshot = { counts, fleets, total, boardCount, boardKnown, source };
     panes.set(paneId, snapshot);
     notify();
     return () => {
@@ -37,7 +40,7 @@ export function usePublishProjectsHomeCounts(
         notify();
       }
     };
-  }, [paneId, counts, fleets, total, boardCount, boardKnown]);
+  }, [paneId, counts, fleets, total, boardCount, boardKnown, source]);
 }
 
 export function useProjectsHomeRail(paneId: string | null) {

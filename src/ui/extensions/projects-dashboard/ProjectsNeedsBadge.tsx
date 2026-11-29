@@ -36,16 +36,19 @@ export function ProjectsNeedsBadge({ homePaneId, projects, sessions, children }:
   const retainedRef = useRef<RetainedBoardCount | null>(null);
   const onBoardKnown = useCallback((next: RetainedBoardCount | null) => { retainedRef.current = next; }, []);
   const stale = !source || source.readStatus?.()?.state === "stale";
+  const railMatchesSource = rail.boardKnown && source && rail.source === source;
   if (stale) {
     retainedRef.current = null;
-  } else if (homePaneId && rail.boardKnown) {
+  } else if (homePaneId && railMatchesSource) {
     retainedRef.current = { source, boardCount: rail.boardCount };
   } else if (retainedRef.current && retainedRef.current.source !== source) {
     retainedRef.current = null;
   }
-  const openBoardCount = !stale && !rail.boardKnown && retainedRef.current?.source === source
-    ? retainedRef.current.boardCount
-    : rail.boardCount;
+  const openBoardCount = railMatchesSource
+    ? rail.boardCount
+    : !stale && source && retainedRef.current?.source === source
+      ? retainedRef.current.boardCount
+      : 0;
   if (homePaneId) return children(openBoardCount + requestCount);
   return <ProjectsNeedsBadgeReader
     projects={projects}

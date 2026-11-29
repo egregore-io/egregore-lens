@@ -43,7 +43,7 @@ import { OverviewWidgetFrame } from "./OverviewWidgetFrame";
 import { ProjectActivityPanel } from "./ProjectActivityPanel";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
 import { OverviewActionablesBlock, useOverviewActionables, type OverviewActionables } from "./OverviewActionables";
-import { useProjectWaitingRequests } from "./projectWaitingRequests";
+import { useProjectWaitingRequests, type ProjectDetailWitness } from "./projectWaitingRequests";
 import type { ProjectTaskCommentThread } from "@/ports/comments/CommentsPort";
 import { ProjectManagerControl } from "./ProjectManagerControl";
 import { DecisionNoticeLine, EmptyNeedsYou, NeedsYouAdornment, NeedsYouBody } from "./ProjectNeedsYouPanel";
@@ -82,6 +82,7 @@ export type ProjectOverviewProps = {
   projectId: string;
   projectName?: string;
   detail: ProjectDetail | null;
+  detailWitness?: ProjectDetailWitness;
   sessions: ProjectDetail["sessions"] | null;
   statusDigest: ProjectStatusDigestResult | null;
   /** This project's action items, from the official Action Board source. */
@@ -353,7 +354,7 @@ export function ProjectOverview(props: ProjectOverviewProps) {
         control={control}
       />
     ),
-    "needs-you": (control) => <NeedsYouWidget decisions={props.decisions} projectId={projectId} detail={detail} control={control} />,
+    "needs-you": (control) => <NeedsYouWidget decisions={props.decisions} projectId={projectId} detail={detail} detailWitness={props.detailWitness} control={control} />,
     agents: (control) => <AgentsWidget {...props} control={control} />,
     repos: (control) => (
       <ProjectReposPanel
@@ -561,14 +562,15 @@ function AgentsWidget(props: ProjectOverviewProps & { control: ReactNode }) {
   );
 }
 
-function NeedsYouWidget({ decisions, projectId, detail, control }: {
+function NeedsYouWidget({ decisions, projectId, detail, detailWitness, control }: {
   decisions: ProjectOpenDecisions;
   projectId: string;
   detail: ProjectDetail | null;
+  detailWitness?: ProjectDetailWitness;
   control: ReactNode;
 }) {
   const baseId = useId();
-  const requests = useProjectWaitingRequests(projectId, detail);
+  const requests = useProjectWaitingRequests(projectId, detail, detailWitness);
   const view = decisions.view;
   const count = view.state === "current" || view.state === "stale" ? view.openTotal : 0;
   const noneOpen = view.state === "current" && count === 0;

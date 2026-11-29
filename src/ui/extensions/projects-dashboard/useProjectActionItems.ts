@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import type { ProjectActionItemsSource } from "@/ports/extensions/ProjectIntegrationPort";
 import type { PersistedActionItem } from "@/ui/extensions/host";
 
-const knownItemsBySource = new WeakMap<ProjectActionItemsSource, PersistedActionItem[]>();
+type KnownItems = {
+  items: PersistedActionItem[];
+  snapshotAuthoritative: boolean;
+};
+
+const knownItemsBySource = new WeakMap<ProjectActionItemsSource, KnownItems>();
 
 function isSourceStale(source: ProjectActionItemsSource | undefined): boolean {
   return source?.readStatus?.()?.state === "stale";
@@ -11,9 +16,10 @@ function isSourceStale(source: ProjectActionItemsSource | undefined): boolean {
 function seedItems(source: ProjectActionItemsSource | undefined): PersistedActionItem[] {
   if (!source || isSourceStale(source)) return [];
   const snap = [...source.getSnapshot()];
-  if (snap.length > 0) return snap;
   const known = knownItemsBySource.get(source);
-  return known ? [...known] : [];
+  if (!known) return snap;
+  if (known.snapshotAuthoritative) return snap;
+  return snap.length > 0 ? snap : [...known.items];
 }
 
 function seedLoadedSource(source: ProjectActionItemsSource | undefined): ProjectActionItemsSource | undefined {
@@ -51,14 +57,32 @@ export function useProjectActionItems(actionItemsSource: ProjectActionItemsSourc
     }
     const syncSnapshot = (fromSubscription: boolean) => {
       if (cancelled) return;
-      if (isSourceStale(actionItemsSource)) {
-        knownItemsBySource.delete(actionItemsSource);
-      }
+      const stale = isSourceStale(actionItemsSource);
       const next = [...actionItemsSource.getSnapshot()];
+      if (stale) {
+        knownItemsBySource.delete(actionItemsSource);
+        settled = false;
+        setActions(next);
+        setLoadedActionSource(undefined);
+        setActionsUnavailable(true);
+        return;
+      }
+      if (fromSubscription) {
+        settled = true;
+        knownItemsBySource.set(actionItemsSource, { items: next, snapshotAuthoritative: true });
+        setActions(next);
+        setLoadedActionSource(actionItemsSource);
+        setActionsUnavailable(false);
+        return;
+      }
       if (settled) {
-        if (fromSubscription || next.length > 0) {
+        const known = knownItemsBySource.get(actionItemsSource);
+        if (known?.snapshotAuthoritative || next.length > 0) {
           setActions(next);
-          if (!isSourceStale(actionItemsSource)) knownItemsBySource.set(actionItemsSource, next);
+          knownItemsBySource.set(actionItemsSource, {
+            items: next,
+            snapshotAuthoritative: Boolean(known?.snapshotAuthoritative || next.length > 0),
+          });
         }
       } else {
         setActions(next);
@@ -70,13 +94,17 @@ export function useProjectActionItems(actionItemsSource: ProjectActionItemsSourc
       (items) => {
         if (!cancelled) {
           const next = [...items];
-          settled = true;
           if (isSourceStale(actionItemsSource)) {
+            settled = false;
             knownItemsBySource.delete(actionItemsSource);
             setLoadedActionSource(undefined);
             setActionsUnavailable(true);
           } else {
-            knownItemsBySource.set(actionItemsSource, next);
+            settled = true;
+            knownItemsBySource.set(actionItemsSource, {
+              items: next,
+              snapshotAuthoritative: next.length === 0 || actionItemsSource.getSnapshot().length > 0,
+            });
             setActions(next);
             setLoadedActionSource(actionItemsSource);
             setActionsUnavailable(false);
@@ -85,6 +113,7 @@ export function useProjectActionItems(actionItemsSource: ProjectActionItemsSourc
       },
       () => {
         if (!cancelled) {
+          settled = false;
           knownItemsBySource.delete(actionItemsSource);
           setLoadedActionSource(undefined);
           setActionsUnavailable(true);

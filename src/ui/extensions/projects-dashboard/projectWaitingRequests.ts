@@ -54,26 +54,47 @@ export function withRequestProject(
   };
 }
 
-export function useProjectWaitingRequests(projectId: string | undefined, detail: ProjectDetail | null | undefined) {
+export type ProjectDetailWitness = {
+  current: boolean;
+  isCurrent?: () => boolean;
+};
+
+export function useProjectWaitingRequests(
+  projectId: string | undefined,
+  detail: ProjectDetail | null | undefined,
+  detailWitness?: ProjectDetailWitness,
+) {
   const waiting = useWaitingAgentRequests();
-  const latestRef = useRef({ active: true, projectId, detail });
+  const latestRef = useRef({ active: true, projectId, detail, detailWitness });
   latestRef.current.projectId = projectId;
   latestRef.current.detail = detail;
+  latestRef.current.detailWitness = detailWitness;
   useEffect(() => {
     latestRef.current.active = true;
     return () => {
       latestRef.current.active = false;
     };
   }, []);
+  const detailCurrent = detailWitness?.current ?? true;
   return useMemo(() => {
     if (!projectId) return noRequests;
     const project = detail?.project.id === projectId ? detail.project : null;
-    const scope = { project: project ?? { id: projectId, name: "" }, links: project ? detail?.runtime_links ?? [] : [] };
+    const scope = {
+      project: project ?? { id: projectId, name: "" },
+      links: project && detailCurrent ? detail?.runtime_links ?? [] : [],
+    };
     return waiting.filter((request) => requestWaitsInProject(request, scope))
       .map((request) => project
         ? withRequestProject(request, project, () => {
             const current = latestRef.current;
             if (!current.active || current.projectId !== project.id) return false;
+            if (
+              current.detailWitness &&
+              (!current.detailWitness.current ||
+                (current.detailWitness.isCurrent && !current.detailWitness.isCurrent()))
+            ) {
+              return false;
+            }
             const currentProject = current.detail?.project.id === project.id ? current.detail.project : null;
             return !!currentProject && requestWaitsInProject(request, {
               project: currentProject,
@@ -81,7 +102,7 @@ export function useProjectWaitingRequests(projectId: string | undefined, detail:
             });
           })
         : request);
-  }, [detail, projectId, waiting]);
+  }, [detail, detailCurrent, projectId, waiting]);
 }
 
 export function presentWaitingRequests(

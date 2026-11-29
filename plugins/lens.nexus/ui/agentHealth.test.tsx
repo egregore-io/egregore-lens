@@ -121,4 +121,34 @@ describe("agent health alerts (T-480 item 4)", () => {
     expect(ui.openConversation).not.toHaveBeenCalled();
     source.dispose();
   });
+
+  it("publishes open availability changes when the same unhealthy member gains or loses a session lane", () => {
+    const noSession = { ...member("Pliny", "needs_setup"), sessionId: "" };
+    const { ui, set } = fakeUi([noSession], "http://gw");
+    const source = createAgentHealthSource(ui);
+    const listener = vi.fn();
+    source.subscribe(listener);
+
+    expect(source.getSnapshot()[0]!.open).toBeUndefined();
+
+    // Gains exact sessionId while still unhealthy -> listener notified, open appears.
+    set([member("Pliny", "needs_setup")]);
+    expect(listener).toHaveBeenCalledTimes(1);
+    const withOpen = source.getSnapshot()[0]!;
+    expect(withOpen.open).toBeTypeOf("function");
+    withOpen.open!();
+    expect(ui.openConversation).toHaveBeenCalledExactlyOnceWith("session", "Pliny", {
+      agentId: "a_Pliny",
+      sessionId: "s_Pliny",
+    });
+
+    // Loses sessionId while still unhealthy -> listener notified, open removed, retained open is a safe no-op.
+    ui.openConversation.mockClear();
+    set([{ ...member("Pliny", "needs_setup"), sessionId: " " }]);
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(source.getSnapshot()[0]!.open).toBeUndefined();
+    withOpen.open!();
+    expect(ui.openConversation).not.toHaveBeenCalled();
+    source.dispose();
+  });
 });

@@ -1242,7 +1242,7 @@ function ModelChip() {
                     ) : null}
                     {group.models.map((model) => {
                       const mark = modelMarkKey(group.provider, model.id);
-                      const gap = !headed && previousMark !== null && previousMark !== mark;
+                      const gap = !headed && !normalizedQuery && previousMark !== null && previousMark !== mark;
                       previousMark = mark;
                       return (
                         <div key={model.id}>
@@ -1407,11 +1407,27 @@ function pickModelOption(control: ChatModelOptionControl, choiceId: string) {
 }
 
 function ModelOptionLevels({ control }: { control: ChatModelOptionControl }) {
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>(
+        '[role="menuitemradio"]:not([data-disabled]):not([aria-disabled="true"])',
+      ),
+    );
+    const current = (event.target as HTMLElement | null)?.closest<HTMLElement>('[role="menuitemradio"]');
+    const index = current ? items.indexOf(current) : -1;
+    if (index < 0 || items.length < 2) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const step = event.key === "ArrowRight" ? 1 : -1;
+    items[(index + step + items.length) % items.length].focus();
+  };
   return (
     <DropdownMenuRadioGroup
       aria-label={optionLabel(control)}
       value={control.current ?? ""}
       onValueChange={(next) => pickModelOption(control, next)}
+      onKeyDown={onKeyDown}
       className="lens-composer-model-seg"
       data-off={control.disabledReason ? "true" : undefined}
     >

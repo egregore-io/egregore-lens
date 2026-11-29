@@ -123,6 +123,47 @@ describe("composer model options column", () => {
     await waitFor(() => expect(setModel).toHaveBeenCalledWith(expect.objectContaining({ provider: "gpt-5.5-mini" })));
   });
 
+  it("hides maker hairline gaps while searching", async () => {
+    composer({
+      listModelGroups: async () => [
+        { provider: "gemini-4-neon", available: true, models: [{ id: "gemini-4-neon", label: "Gemini 4 Neon", model: "gemini-4-neon" }] },
+        { provider: "claude-opus-5-5", available: true, models: [{ id: "claude-opus-5-5", label: "Claude Opus 5.5", model: "claude-opus-5-5" }] },
+      ],
+    });
+    openMenu();
+    await screen.findByRole("menuitemcheckbox", { name: /Claude Opus/ });
+    const list = document.body.querySelector(".lens-composer-model-list")!;
+    expect(list.querySelectorAll(".lens-composer-model-gap")).toHaveLength(1);
+    fireEvent.change(screen.getByRole("textbox", { name: "Search models" }), { target: { value: "-" } });
+    await waitFor(() => expect(list.getAttribute("data-query")).toBe("true"));
+    expect(list.querySelectorAll(".lens-composer-model-gap")).toHaveLength(0);
+  });
+
+  it("moves focus across enabled effort segments with ArrowLeft and ArrowRight", async () => {
+    const options = levels();
+    composer({
+      modelOptions: {
+        ...options,
+        controls: [{
+          ...options.controls[0],
+          choices: [
+            { id: "low", label: "Low" },
+            { id: "medium", label: "Medium", disabledReason: "Unavailable" },
+            { id: "high", label: "High" },
+          ],
+        }],
+      },
+    });
+    openMenu();
+    const low = await screen.findByRole("menuitemradio", { name: "Low" });
+    const high = screen.getByRole("menuitemradio", { name: "High" });
+    low.focus();
+    fireEvent.keyDown(low, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(high);
+    fireEvent.keyDown(high, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(low);
+  });
+
   it("says why there are no levels instead of hiding the row", async () => {
     composer({ modelOptions: { controls: [], reasoningUnavailableReason: "Claude Code doesn't tell Lens its effort levels." } });
     openMenu();

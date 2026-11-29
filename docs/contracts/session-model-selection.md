@@ -273,8 +273,10 @@ verification.
 ### Native session options (non-model door)
 
 The model picker carries a separate door for the current model's other
-native options, shown beside the model list: reasoning levels first, then
-any other non-model select such as an ACP mode. Model writability and option
+native options, shown under the model list: reasoning levels first (as a
+segmented row), then any other non-model select such as an ACP mode (split
+into a Permissions menu chip and, when offered, a Plan mode switch with a
+composer plan bar). Model writability and option
 writability are independent. A read-only model list (no offered model
 choices, an unverified switch, a pending switch) never disables a writable
 option, and a writable option never enables model switching. When the model

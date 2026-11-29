@@ -1,5 +1,11 @@
 /** Kernel-owned interop adapter. This module is deliberately not in the public barrel. */
-import { getLensRuntime, type PluginInteropWireCommandId } from "@/runtime";
+import {
+  getLensRuntime,
+  lensRuntimeVisit,
+  lensRuntimeVisitFor,
+  type LensRuntimeContract,
+  type PluginInteropWireCommandId,
+} from "@/runtime";
 import { PLUGIN_ID_PATTERN, type PluginManifest } from "./manifest";
 import { PluginInteropError } from "./interopError";
 import type {
@@ -62,32 +68,91 @@ export interface PluginInteropHandle {
   retire(options?: { failed?: boolean }): Promise<void>;
 }
 const key = (contract: string, version: number, operation: string) => JSON.stringify([contract, version, operation]);
-const defaultInteropTransport: InteropTransport = (wire, args) =>
-  getLensRuntime().plugins.invokeInterop(wire, args);
+
+type InteropOwner =
+  | { readonly kind: "fixed"; readonly transport: InteropTransport }
+  | { readonly kind: "runtime"; readonly runtime: LensRuntimeContract; readonly visit: number };
+
+function isOwnerCurrent(owner: InteropOwner): boolean {
+  return (
+    owner.kind === "fixed" ||
+    (lensRuntimeVisitFor(owner.runtime) === owner.visit && lensRuntimeVisit() === owner.visit)
+  );
+}
+
+function isSameOwner(a: InteropOwner, b: InteropOwner): boolean {
+  if (a.kind === "fixed" && b.kind === "fixed") return a.transport === b.transport;
+  if (a.kind === "runtime" && b.kind === "runtime") {
+    return a.runtime === b.runtime && a.visit === b.visit;
+  }
+  return false;
+}
+
+function tryGetInstalledRuntime(): LensRuntimeContract | undefined {
+  if (lensRuntimeVisit() === 0) return undefined;
+  try {
+    return getLensRuntime();
+  } catch {
+    return undefined;
+  }
+}
 
 /** Injectable transport is a kernel composition seam, never a plugin context member. */
-export function createPluginInteropRuntime(transport: InteropTransport = defaultInteropTransport) {
+export function createPluginInteropRuntime(transport?: InteropTransport) {
+  const explicitTransport = transport;
   let reviewNavigation: ((pair: PluginAccessReviewPair) => void) | undefined;
   function bindReviewAccessNavigation(navigate: (pair: PluginAccessReviewPair) => void) {
     reviewNavigation = navigate;
     return () => { if (reviewNavigation === navigate) reviewNavigation = undefined; };
   }
-  let bootstrapPromise: Promise<PrivateInteropBootstrap> | undefined;
-  const providers = new Map<string, { handle: PluginInteropHandle; dispatch(invocationId: string): Promise<void> }>();
+  type BootstrapEntry = { readonly owner: InteropOwner; readonly promise: Promise<PrivateInteropBootstrap> };
+  let bootstrapEntry: BootstrapEntry | undefined;
+  const providers = new Map<string, { handle: PluginInteropHandle; owner: InteropOwner; dispatch(invocationId: string): Promise<void> }>();
   const owners = new Map<string, PluginInteropHandle>();
   const lifecycle = new Map<string, Promise<unknown>>();
+  function captureCurrentOwner(): InteropOwner {
+    if (explicitTransport) return { kind: "fixed", transport: explicitTransport };
+    let activeRuntime: LensRuntimeContract;
+    try {
+      activeRuntime = getLensRuntime();
+    } catch {
+      throw new PluginInteropError("transport_failed");
+    }
+    const visit = lensRuntimeVisitFor(activeRuntime);
+    if (visit === null || visit !== lensRuntimeVisit()) {
+      throw new PluginInteropError("transport_failed");
+    }
+    return { kind: "runtime", runtime: activeRuntime, visit };
+  }
   function sequence<T>(pluginId: string, action: () => Promise<T>): Promise<T> {
     const pending = (lifecycle.get(pluginId) ?? Promise.resolve()).then(action, action);
     lifecycle.set(pluginId, pending);
     void pending.finally(() => { if (lifecycle.get(pluginId) === pending) lifecycle.delete(pluginId); }).catch(() => undefined);
     return pending;
   }
-  async function call<T>(verb: string, args: Record<string, unknown> = {}, outcomeUnknown = false): Promise<T> {
+  async function callOnOwner<T>(
+    owner: InteropOwner,
+    verb: string,
+    args: Record<string, unknown> = {},
+    outcomeUnknown = false,
+    preSendOutcomeUnknown = outcomeUnknown,
+  ): Promise<T> {
+    if (!isOwnerCurrent(owner)) {
+      throw new PluginInteropError("invalid_lease", preSendOutcomeUnknown);
+    }
     let raw: unknown;
     try {
-      raw = await transport(`plugins.interop_${verb}`, args);
+      raw = owner.kind === "fixed"
+        ? await owner.transport(`plugins.interop_${verb}`, args)
+        : await owner.runtime.plugins.invokeInterop(`plugins.interop_${verb}`, args);
     } catch {
+      if (!isOwnerCurrent(owner)) {
+        throw new PluginInteropError("invalid_lease", outcomeUnknown);
+      }
       throw new PluginInteropError("transport_failed", outcomeUnknown);
+    }
+    if (!isOwnerCurrent(owner)) {
+      throw new PluginInteropError("invalid_lease", outcomeUnknown);
     }
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new PluginInteropError("transport_failed", outcomeUnknown);
     const reply = raw as { ok?: unknown; value?: T; error?: { code?: unknown; outcomeUnknown?: unknown } };
@@ -97,27 +162,42 @@ export function createPluginInteropRuntime(transport: InteropTransport = default
     if (reply.ok !== true || !Object.prototype.hasOwnProperty.call(reply, "value")) throw new PluginInteropError("transport_failed", outcomeUnknown);
     return reply.value as T;
   }
-  function bootstrap() {
-    return bootstrapPromise ??= call<PrivateInteropBootstrap>("bootstrap").catch(error => {
-      bootstrapPromise = undefined;
+  function bootstrapFor(owner: InteropOwner): Promise<PrivateInteropBootstrap> {
+    if (!isOwnerCurrent(owner)) {
+      return Promise.reject(new PluginInteropError("invalid_lease"));
+    }
+    if (bootstrapEntry && isSameOwner(bootstrapEntry.owner, owner)) {
+      return bootstrapEntry.promise;
+    }
+    const promise = callOnOwner<PrivateInteropBootstrap>(owner, "bootstrap").catch(error => {
+      if (bootstrapEntry?.promise === promise) bootstrapEntry = undefined;
       throw error;
     });
+    bootstrapEntry = { owner, promise };
+    return promise;
+  }
+  async function manageOnOwner<T>(owner: InteropOwner, verb: string, args: Record<string, unknown> = {}): Promise<T> {
+    const { managementLease } = await bootstrapFor(owner);
+    return callOnOwner<T>(owner, verb, { ...args, managementLease });
   }
   async function manage<T>(verb: string, args: Record<string, unknown> = {}): Promise<T> {
-    const { managementLease } = await bootstrap();
-    return call<T>(verb, { ...args, managementLease });
+    const owner = captureCurrentOwner();
+    return manageOnOwner<T>(owner, verb, args);
   }
   const management = {
     catalog: (options: { cursor?: string } = {}) => manage<InteropManagementCatalogPage>("catalog", options),
     decisions: (callerPluginId: string, pluginId: string, options: { cursor?: string } = {}) => manage<InteropPairDecisionPage>("decisions", { callerPluginId, pluginId, ...options }),
     async decide(input: { callerPluginId: string; pluginId: string; contract: string; version: number; operations: string[]; decision: InteropDecision }) {
       const { operations, ...pair } = input;
-      for (const operation of operations) await manage("set_decision", { ...pair, operation });
+      if (operations.length === 0) return;
+      const owner = captureCurrentOwner();
+      for (const operation of operations) await manageOnOwner(owner, "set_decision", { ...pair, operation });
     },
     decideDiscovery: (callerPluginId: string, decision: InteropDecision) => manage<void>("set_discovery", { callerPluginId, decision }),
   };
   function create(manifest: Readonly<PluginManifest>): PluginInteropHandle {
     void owners.get(manifest.id)?.retire().catch(() => undefined);
+    const createdRuntime = explicitTransport ? undefined : tryGetInstalledRuntime();
     const handlers = new Map<string, PluginInteropHandler>();
     const declared = (manifest.interop?.exports ?? []).flatMap(exp => exp.operations.filter(op => op.handler === "frontend").map(op => ({ contract: exp.contractId, version: exp.majorVersion, operation: op.id })));
     const declaredKeys = new Set(declared.map(op => key(op.contract, op.version, op.operation)));
@@ -127,36 +207,74 @@ export function createPluginInteropRuntime(transport: InteropTransport = default
     let bindingError = false;
     let activationPromise: Promise<void> | undefined;
     let retirementPromise: Promise<void> | undefined;
-    let leasesPromise: Promise<{ callerLease: string; ownerLease: string }> | undefined;
+    let handleOwner: InteropOwner | undefined;
+    type BoundLeases = { readonly owner: InteropOwner; readonly callerLease: string; readonly ownerLease: string };
+    let leasesPromise: Promise<BoundLeases> | undefined;
     const live = () => { if (retired) throw new PluginInteropError("retired"); };
-    const leases = () => leasesPromise ??= bootstrap().then(data => {
-      const scoped = data.plugins[manifest.id];
-      if (!scoped) throw new PluginInteropError("unavailable");
-      return scoped;
-    });
+    const isHandleStale = (): boolean => {
+      if (handleOwner) return !isOwnerCurrent(handleOwner);
+      if (createdRuntime) {
+        const current = tryGetInstalledRuntime();
+        return current !== undefined && current !== createdRuntime;
+      }
+      return false;
+    };
+    const bindHandleOwner = (): InteropOwner => {
+      if (handleOwner) {
+        if (!isOwnerCurrent(handleOwner)) throw new PluginInteropError("invalid_lease");
+        return handleOwner;
+      }
+      const current = captureCurrentOwner();
+      if (createdRuntime && current.kind === "runtime" && current.runtime !== createdRuntime) {
+        throw new PluginInteropError("invalid_lease");
+      }
+      handleOwner = current;
+      return current;
+    };
+    const leases = async (): Promise<BoundLeases> => {
+      const owner = bindHandleOwner();
+      if (!leasesPromise) {
+        leasesPromise = bootstrapFor(owner).then(data => {
+          if (!isOwnerCurrent(owner)) throw new PluginInteropError("invalid_lease");
+          const scoped = data.plugins[manifest.id];
+          if (!scoped) throw new PluginInteropError("unavailable");
+          return { owner, callerLease: scoped.callerLease, ownerLease: scoped.ownerLease };
+        });
+      }
+      const bound = await leasesPromise;
+      if (!isOwnerCurrent(bound.owner)) throw new PluginInteropError("invalid_lease");
+      return bound;
+    };
 
     async function dispatch(invocationId: string): Promise<void> {
-      const { ownerLease } = await leases();
-      if (!active || retired) return;
+      const { owner, ownerLease } = await leases();
+      if (!active || retired || !isOwnerCurrent(owner)) return;
       // Admission is not dispatch: a denied or revoked dispatch must never call plugin code.
-      const input = await call<PrivateInteropDispatch>("dispatch", { ownerLease, invocationId });
+      const input = await callOnOwner<PrivateInteropDispatch>(owner, "dispatch", { ownerLease, invocationId });
+      if (!active || retired || !isOwnerCurrent(owner)) return;
       const controller = new AbortController();
       controllers.add(controller);
       let done = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const deadline = setTimeout(() => controller.abort(), input.deadlineMs);
       const status = async () => {
+        if (done || controller.signal.aborted || !isOwnerCurrent(owner)) {
+          controller.abort();
+          return;
+        }
         try {
-          const state = await call<{ cancelled: boolean }>("status", { ownerLease, invocationId });
+          const state = await callOnOwner<{ cancelled: boolean }>(owner, "status", { ownerLease, invocationId });
           if (state.cancelled) controller.abort();
         } catch { controller.abort(); }
-        if (!done && !controller.signal.aborted) timer = setTimeout(() => void status(), 50);
+        if (!done && !controller.signal.aborted && isOwnerCurrent(owner)) {
+          timer = setTimeout(() => void status(), 50);
+        }
       };
       timer = setTimeout(() => void status(), 50);
       let value: InteropJson | undefined;
       let failed = true;
       try {
-        if (retired) controller.abort();
+        if (retired || !isOwnerCurrent(owner)) controller.abort();
         const handler = handlers.get(key(input.contract, input.version, input.operation));
         if (!handler || controller.signal.aborted) throw new PluginInteropError("unavailable");
         value = await handler(input.args, { signal: controller.signal, callerPluginId: input.callerPluginId, deadlineMs: input.deadlineMs });
@@ -168,7 +286,9 @@ export function createPluginInteropRuntime(transport: InteropTransport = default
         clearTimeout(deadline);
         controllers.delete(controller);
         // Actual settlement only. Aborting a handler does not release its host slot.
-        await call("complete", { ownerLease, invocationId, ...(failed ? { failed: true } : { value }) });
+        if (isOwnerCurrent(owner)) {
+          await callOnOwner(owner, "complete", { ownerLease, invocationId, ...(failed ? { failed: true } : { value }) });
+        }
       }
     }
 
@@ -183,14 +303,16 @@ export function createPluginInteropRuntime(transport: InteropTransport = default
         if (!fixed && !dependencies.some(dependency => dependency.provider === "select")) throw new PluginInteropError("undeclared");
         const navigate = reviewNavigation;
         if (!navigate) throw new PluginInteropError("unavailable");
+        const owner = bindHandleOwner();
         // Host metadata only. This is not public discovery and confers no grant.
         const entries: InteropManagementCatalogPage["items"] = [];
         const seen = new Set<string>();
         let cursor: string | undefined;
         for (let page = 0; ; page++) {
           if (page >= 256) throw new PluginInteropError("invalid_cursor");
-          const result = await management.catalog(cursor ? { cursor } : {});
+          const result = await manageOnOwner<InteropManagementCatalogPage>(owner, "catalog", cursor ? { cursor } : {});
           live();
+          if (!isOwnerCurrent(owner)) throw new PluginInteropError("invalid_lease");
           if (reviewNavigation !== navigate) throw new PluginInteropError("unavailable");
           entries.push(...result.items);
           if (!result.nextCursor) break;
@@ -209,19 +331,27 @@ export function createPluginInteropRuntime(transport: InteropTransport = default
           throw new PluginInteropError("undeclared");
         }
         live();
+        if (!isOwnerCurrent(owner)) throw new PluginInteropError("invalid_lease");
         navigate({ consumerId: manifest.id, providerId: pluginId });
       },
       async list(options = {}) {
         live();
-        const { callerLease } = await leases();
+        const { owner, callerLease } = await leases();
         live();
-        return call("list", { ...options, callerLease });
+        return callOnOwner(owner, "list", { ...options, callerLease });
       },
       bind(contract: string, version: number, operation: string, handler: PluginInteropHandler) {
         const id = key(contract, version, operation);
-        if (retired || active || !declaredKeys.has(id) || handlers.has(id) || typeof handler !== "function") {
+        const stale = isHandleStale();
+        if (retired || stale || active || !declaredKeys.has(id) || handlers.has(id) || typeof handler !== "function") {
           bindingError = true;
-          const rejection = Promise.reject<void>(retired ? new PluginInteropError("retired") : new Error("Plugin interface binding must exactly match declared frontend operations"));
+          const rejection = Promise.reject<void>(
+            retired
+              ? new PluginInteropError("retired")
+              : stale
+                ? new PluginInteropError("invalid_lease")
+                : new Error("Plugin interface binding must exactly match declared frontend operations"),
+          );
           // Activation checks the recorded error even if plugin code omitted await.
           void rejection.catch(() => undefined);
           return rejection;
@@ -235,21 +365,23 @@ export function createPluginInteropRuntime(transport: InteropTransport = default
         portable(request.args, "invalid_input");
         // Copy the validated arguments so callers cannot mutate data while bootstrap is pending.
         const captured: PluginInteropRequest = { pluginId: request.pluginId, contract: request.contract, version: request.version, operation: request.operation, args: JSON.parse(JSON.stringify(request.args)) as InteropJson };
-        const { callerLease } = await leases();
+        const { owner, callerLease } = await leases();
         live();
         if (options.signal?.aborted) throw new PluginInteropError("cancelled");
-        const begin = await call<PrivateInteropBeginResult>("begin", { callerLease, request: captured }, true);
+        const begin = await callOnOwner<PrivateInteropBeginResult>(owner, "begin", { callerLease, request: captured }, true, false);
         if (typeof begin?.invocationId !== "string" || !begin.invocationId || (begin.handler !== "frontend" && begin.handler !== "backend")) {
           throw new PluginInteropError("transport_failed", true);
         }
         let cancellation: Promise<void> | undefined;
         const cancel = () => cancellation ??= (async () => {
+          if (!isOwnerCurrent(owner)) return;
           // Cancellation can race consumed results or retirement. Cleanup errors must
           // not replace the caller's honest outcome-unknown cancellation report.
-          await call("cancel", { callerLease, invocationId: begin.invocationId }).catch(() => undefined);
+          await callOnOwner(owner, "cancel", { callerLease, invocationId: begin.invocationId }).catch(() => undefined);
+          if (!isOwnerCurrent(owner)) return;
           // Consume the terminal cancellation result; running work still retains its
           // host capacity until actual provider settlement, not an arbitrary deadline.
-          await call("result", { callerLease, invocationId: begin.invocationId }).catch(() => undefined);
+          await callOnOwner(owner, "result", { callerLease, invocationId: begin.invocationId }).catch(() => undefined);
         })();
         let wake: (() => void) | undefined;
         let cancelled = options.signal?.aborted === true;
@@ -259,8 +391,11 @@ export function createPluginInteropRuntime(transport: InteropTransport = default
         const expires = Date.now() + 15000;
         try {
           if (!cancelled && !retired && begin.handler === "frontend") {
+            if (!isOwnerCurrent(owner)) {
+              throw new PluginInteropError("invalid_lease", true);
+            }
             const provider = providers.get(captured.pluginId);
-            if (!provider) {
+            if (!provider || !isSameOwner(provider.owner, owner)) {
               await cancel();
               throw new PluginInteropError("unavailable");
             }
@@ -268,11 +403,17 @@ export function createPluginInteropRuntime(transport: InteropTransport = default
             void provider.dispatch(begin.invocationId).catch(() => undefined);
           }
           for (;;) {
+            if (!isOwnerCurrent(owner)) {
+              throw new PluginInteropError("invalid_lease", true);
+            }
             if (cancelled || retired || Date.now() >= expires) {
               await cancel();
               throw new PluginInteropError(retired ? "retired" : cancelled ? "cancelled" : "timeout", true);
             }
-            const result = await call<PrivateInteropResult>("result", { callerLease, invocationId: begin.invocationId }, true);
+            const result = await callOnOwner<PrivateInteropResult>(owner, "result", { callerLease, invocationId: begin.invocationId }, true, true);
+            if (!isOwnerCurrent(owner)) {
+              throw new PluginInteropError("invalid_lease", true);
+            }
             if (cancelled || retired) continue;
             if (result?.state === "completed" && Object.prototype.hasOwnProperty.call(result, "value")) return result.value;
             if (result?.state !== "pending" || !Number.isFinite(result.retryAfterMs) || result.retryAfterMs <= 0) throw new PluginInteropError("transport_failed", true);
@@ -296,18 +437,20 @@ export function createPluginInteropRuntime(transport: InteropTransport = default
       },
       async activate() {
         live();
+        if (isHandleStale()) throw new PluginInteropError("invalid_lease");
         if (active) return;
         handle.validateBindings();
         return activationPromise ??= sequence(manifest.id, async () => {
           live();
-          const { ownerLease } = await leases();
+          const { owner, ownerLease } = await leases();
           live();
-          await call("bind_frontend", { ownerLease, operations: declared });
+          await callOnOwner(owner, "bind_frontend", { ownerLease, operations: declared });
           live();
-          await call("activate", { ownerLease });
+          await callOnOwner(owner, "activate", { ownerLease });
           live();
+          if (!isOwnerCurrent(owner)) throw new PluginInteropError("invalid_lease");
           active = true;
-          providers.set(manifest.id, { handle, dispatch });
+          providers.set(manifest.id, { handle, owner, dispatch });
         });
       },
       async retire(options = {}) {
@@ -318,15 +461,22 @@ export function createPluginInteropRuntime(transport: InteropTransport = default
         if (owners.get(manifest.id) === handle) owners.delete(manifest.id);
         for (const controller of controllers) controller.abort();
         return retirementPromise = sequence(manifest.id, async () => {
+          let ownerForCleanup = handleOwner;
           try {
+            if (isHandleStale()) {
+              throw new PluginInteropError("invalid_lease");
+            }
             if (leasesPromise || manifest.interop || manifest.capabilities.some(capability => capability === "plugins:invoke" || capability === "plugins:discover")) {
-              const { ownerLease } = await leases();
-              await call("deactivate", { ownerLease, ...(options.failed ? { failed: true } : {}) });
+              const { owner, ownerLease } = await leases();
+              ownerForCleanup = owner;
+              await callOnOwner(owner, "deactivate", { ownerLease, ...(options.failed ? { failed: true } : {}) });
             }
           } finally {
             // Reinstall may rotate host leases. Existing handles keep their captured identity;
             // a replacement must obtain a fresh bootstrap, never retry an old invocation.
-            bootstrapPromise = undefined;
+            if (ownerForCleanup && bootstrapEntry && isSameOwner(bootstrapEntry.owner, ownerForCleanup)) {
+              bootstrapEntry = undefined;
+            }
           }
         });
       },

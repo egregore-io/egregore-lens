@@ -24,6 +24,9 @@ export type NativeConfigOption = {
 
 export type AcpModelCatalog = {
   runtimeId: string;
+  /** Stable binding key for the exact Gateway/agent/session/runtime owner
+   * across catalog reads and revisions. */
+  bindingKey?: string;
   backend: "acp" | "headed" | "unsupported";
   reported: NativeModelObservation | null;
   switchFacts: NativeSwitchFacts;
@@ -221,7 +224,9 @@ export function parseAcpModelCatalog(
     }];
   }).sort((left, right) => Number(right.role === "reasoning") - Number(left.role === "reasoning"));
   return {
-    runtimeId: source.runtimeId, backend: payload.backend, revision: Number(payload.revision),
+    runtimeId: source.runtimeId,
+    bindingKey: JSON.stringify([binding.gateway, binding.agentId, binding.sessionId, source.runtimeId]),
+    backend: payload.backend, revision: Number(payload.revision),
     reported: payload.reportedActive as NativeModelObservation | null,
     switchFacts: switchFacts(payload.modelSwitch), ...(nativeBindingId ? { nativeBindingId } : {}), globalDefaultRisk: headed?.globalDefaultRisk === true,
     ...(typeof headed?.note === "string" ? { note: headed.note } : {}),

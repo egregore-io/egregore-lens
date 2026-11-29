@@ -862,6 +862,7 @@ export function sessionModelOptions(input: {
   programLabel?: string;
 }): ChatModelOptions {
   const { catalog, modelId, busyReason } = input;
+  const bindingKey = catalog.bindingKey ?? (catalog.runtimeId ? JSON.stringify([catalog.runtimeId]) : undefined);
   const modelLabel = modelId
     ? catalog.displayModels.find(model => model.id === modelId)?.label ?? modelId : undefined;
   const controls: ChatModelOptionControl[] = [];
@@ -877,6 +878,7 @@ export function sessionModelOptions(input: {
       controls.push({
         id: "effort", label: "Reasoning", role: "reasoning",
         ...(choice.offerKey ? { offerKey: choice.offerKey } : {}),
+        ...(bindingKey ? { bindingKey } : {}),
         current: current && efforts.includes(current) ? current : null,
         choices: efforts.map(id => ({ id, label: effortLabel(id) })),
         ...(busyReason ? { disabledReason: busyReason } : {}),
@@ -902,6 +904,7 @@ export function sessionModelOptions(input: {
         label: option.label,
         ...(option.role ? { role: option.role } : {}),
         ...(option.offerKey ? { offerKey: option.offerKey } : {}),
+        ...(bindingKey ? { bindingKey } : {}),
         current: option.current?.id ?? null,
         choices: option.values.map(value => ({
           id: value.id, label: value.label, ...(value.description ? { description: value.description } : {}),

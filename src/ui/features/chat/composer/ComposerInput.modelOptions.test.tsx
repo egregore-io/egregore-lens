@@ -69,7 +69,7 @@ const levels = (select = vi.fn()): ChatModelOptions => ({
   controls: [
     { id: "effort", label: "Reasoning", role: "reasoning", current: "medium", select,
       choices: [{ id: "low", label: "Low" }, { id: "medium", label: "Medium" }, { id: "high", label: "High" }] },
-    { id: "mode", label: "Mode", current: "default", select: vi.fn(),
+    { id: "mode", label: "Mode", bindingKey: "rt-1", current: "default", select: vi.fn(),
       choices: [{ id: "default", label: "Default", description: "Ask before edits" }, { id: "plan", label: "Plan" }] },
   ],
 });
@@ -149,21 +149,147 @@ describe("composer model options column", () => {
       { id: "plan", label: "Plan" },
     ];
     const view = composer(
-      { modelOptions: { controls: [{ id: "mode", label: "Mode", current: "accept_edits", select, choices: choicesWithAccept }] } },
+      { modelOptions: { controls: [{ id: "mode", label: "Mode", bindingKey: "rt-one", current: "accept_edits", select, choices: choicesWithAccept }] } },
       { sessionId: "s_one" },
     );
     view.rerenderProfile(
-      { modelOptions: { controls: [{ id: "mode", label: "Mode", current: "plan", select, choices: choicesWithAccept }] } },
+      { modelOptions: { controls: [{ id: "mode", label: "Mode", bindingKey: "rt-one", current: "plan", select, choices: choicesWithAccept }] } },
       { sessionId: "s_one" },
     );
     // Changing session identity invalidates the prior mode from s_one.
     view.rerenderProfile(
-      { modelOptions: { controls: [{ id: "mode", label: "Mode", current: "plan", select, choices: choicesWithAccept }] } },
+      { modelOptions: { controls: [{ id: "mode", label: "Mode", bindingKey: "rt-one", current: "plan", select, choices: choicesWithAccept }] } },
       { sessionId: "s_two" },
     );
     fireEvent.click(screen.getByRole("button", { name: "Exit" }));
     expect(select).not.toHaveBeenCalled();
     await screen.findByTestId("composer-model-options");
+  });
+
+  it("does not restore a prior permission from a different model runtime bindingKey or without a bindingKey", async () => {
+    const selectA = vi.fn();
+    const selectB = vi.fn();
+    const modeChoices = [
+      { id: "auto", label: "Auto" },
+      { id: "plan", label: "Plan" },
+      { id: "manual", label: "Manual" },
+    ];
+    const identity = { chatId: "same-chat", sessionId: "s_same", sourceKey: "gw|a|s_same" };
+    const view = composer(
+      {
+        modelOptions: {
+          controls: [{ id: "mode", label: "Mode", bindingKey: "rt-a", current: "auto", select: selectA, choices: modeChoices }],
+        },
+      },
+      identity,
+    );
+    // Same mounted chat/session/sourceKey, replaced by runtime B in Plan mode.
+    view.rerenderProfile(
+      {
+        modelOptions: {
+          controls: [{ id: "mode", label: "Mode", bindingKey: "rt-b", current: "plan", select: selectB, choices: modeChoices }],
+        },
+      },
+      identity,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    expect(selectA).not.toHaveBeenCalled();
+    expect(selectB).not.toHaveBeenCalled();
+    await screen.findByTestId("composer-model-options");
+
+    // Without any bindingKey on the mode control, prior non-plan evidence is not retained across reads.
+    cleanup();
+    const selectNoBind = vi.fn();
+    const viewNoBind = composer(
+      { modelOptions: { controls: [{ id: "mode", label: "Mode", current: "auto", select: selectNoBind, choices: modeChoices }] } },
+      identity,
+    );
+    viewNoBind.rerenderProfile(
+      { modelOptions: { controls: [{ id: "mode", label: "Mode", current: "plan", select: selectNoBind, choices: modeChoices }] } },
+      identity,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    expect(selectNoBind).not.toHaveBeenCalled();
+    await screen.findByTestId("composer-model-options");
+  });
+
+  it("does not select a model when Enter is held/repeated across fallback Plan Exit, while fresh search Enter still works", async () => {
+    const setModel = vi.fn();
+    const select = vi.fn();
+    const modeChoices = [
+      { id: "auto", label: "Auto" },
+      { id: "plan", label: "Plan" },
+      { id: "manual", label: "Manual" },
+    ];
+    composer({
+      setModel,
+      listModelGroups: async () => [
+        { provider: "gpt-5.5-mini", available: true, models: [{ id: "gpt-5.5-mini", label: "GPT-5.5 Mini", model: "gpt-5.5-mini", catalogOffer: "offer-1" }] },
+      ],
+      modelOptions: {
+        controls: [{ id: "mode", label: "Mode", bindingKey: "rt-a", current: "plan", select, choices: modeChoices }],
+      },
+    });
+    const exitBtn = screen.getByRole("button", { name: "Exit" });
+    exitBtn.focus();
+    fireEvent.keyDown(exitBtn, { key: "Enter", repeat: false });
+    fireEvent.click(exitBtn);
+
+    await screen.findByTestId("composer-model-options");
+    await screen.findByRole("menuitemcheckbox", { name: /GPT-5.5 Mini/ });
+    const search = screen.getByRole("textbox", { name: "Search models" });
+    expect(document.activeElement).not.toBe(search);
+
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Enter", repeat: true });
+    fireEvent.keyDown(search, { key: "Enter", repeat: true });
+    expect(setModel).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
+
+    // Fresh Enter in a deliberately focused search still selects the first enabled model.
+    search.focus();
+    fireEvent.keyDown(search, { key: "Enter", repeat: false });
+    await waitFor(() =>
+      expect(setModel).toHaveBeenCalledWith(expect.objectContaining({ provider: "gpt-5.5-mini", catalogOffer: "offer-1" })),
+    );
+  });
+
+  it("lands keyboard focus on enabled Permissions during option-only Plan Exit fallback and hands ArrowDown from empty search to option controls", async () => {
+    const setModel = vi.fn();
+    const select = vi.fn();
+    const modeChoices = [
+      { id: "auto", label: "Auto" },
+      { id: "plan", label: "Plan" },
+      { id: "manual", label: "Manual" },
+    ];
+    composer({
+      setModel,
+      listModelGroups: async () => [],
+      modelOptions: {
+        controls: [{ id: "mode", label: "Mode", bindingKey: "rt-a", current: "plan", select, choices: modeChoices }],
+      },
+    });
+    const exitBtn = screen.getByRole("button", { name: "Exit" });
+    exitBtn.focus();
+    fireEvent.keyDown(exitBtn, { key: "Enter", repeat: false });
+    fireEvent.click(exitBtn);
+
+    await screen.findByTestId("composer-model-options");
+    const permTrigger = await screen.findByRole("menuitem", { name: "Permissions: Choose…" });
+    await waitFor(() => expect(document.activeElement).toBe(permTrigger));
+
+    // Also when search is focused with no model rows, ArrowDown hands focus to enabled option controls.
+    const search = screen.getByRole("textbox", { name: "Search models" });
+    search.focus();
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(permTrigger);
+
+    // Complete keyboard-only path into Permissions submenu -> Manual.
+    fireEvent.keyDown(permTrigger, { key: "Enter", repeat: false });
+    const manualItem = await screen.findByRole("menuitemradio", { name: "Ask first" });
+    fireEvent.keyDown(manualItem, { key: "Enter", repeat: false });
+    fireEvent.click(manualItem);
+    await waitFor(() => expect(select).toHaveBeenCalledWith("manual"));
+    expect(setModel).not.toHaveBeenCalled();
   });
 
   it("rejects a held gesture on an effort segment when the offer is replaced before release, while a fresh press succeeds", async () => {
@@ -486,6 +612,29 @@ describe("read-only model with writable options", () => {
     });
     expect(screen.queryByRole("button", { name: /GPT-5.5/ })).toBeNull();
     expect(screen.getByRole("group", { name: "Configured GPT-5.5." })).toBeTruthy();
+  });
+
+  it("switches cleanly between readOnly/locked and writable states without hook-order violations", async () => {
+    const options = levels();
+    const locked = { ...options, controls: options.controls.map((control) => ({ ...control, disabledReason: "Locked." })) };
+    const view = composer({
+      presentation: { label: "GPT-5.5", title: "Configured GPT-5.5.", readOnly: true },
+      modelOptions: locked,
+    });
+    expect(screen.getByRole("group", { name: "Configured GPT-5.5." })).toBeTruthy();
+
+    view.rerenderProfile({
+      presentation: { label: "GPT-5.5", title: "Configured GPT-5.5.", readOnly: false },
+      modelOptions: options,
+    });
+    openMenu();
+    await screen.findByTestId("composer-model-options");
+
+    view.rerenderProfile({
+      presentation: { label: "GPT-5.5", title: "Configured GPT-5.5.", readOnly: true },
+      modelOptions: locked,
+    });
+    await waitFor(() => expect(screen.getByRole("group", { name: "Configured GPT-5.5." })).toBeTruthy());
   });
 });
 

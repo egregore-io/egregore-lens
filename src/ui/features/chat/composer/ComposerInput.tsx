@@ -10,6 +10,7 @@ import {
   useState,
   useSyncExternalStore,
   type KeyboardEvent,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -719,6 +720,15 @@ export function ComposerInput({
     );
 
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [focusPermissionsOnOpen, setFocusPermissionsOnOpen] = useState(false);
+  const handleModelMenuOpenChange = useCallback((next: boolean) => {
+    if (!next) setFocusPermissionsOnOpen(false);
+    setModelMenuOpen(next);
+  }, []);
+  const openPlanExitPicker = useCallback(() => {
+    setFocusPermissionsOnOpen(true);
+    setModelMenuOpen(true);
+  }, []);
   const optionGestureGuard = useHeldOptionGestureGuard();
   const identity = contract.core.identity;
   const modeBindingKey = [
@@ -732,13 +742,15 @@ export function ComposerInput({
     ? contract.addOns.profile.modelOptions
     : undefined;
   const observedModeControl = planModeOf(observedModelOptions, undefined)?.control;
+  const observedRuntimeBindingKey = observedModeControl?.bindingKey?.trim() ?? "";
   const [priorNonPlanMode, setPriorNonPlanMode] = useState<{
     bindingKey: string;
     controlId: string;
+    runtimeBindingKey: string;
     choiceId: string;
   } | null>(null);
   useEffect(() => {
-    if (!observedModeControl) {
+    if (!observedModeControl || !observedRuntimeBindingKey) {
       setPriorNonPlanMode((prev) => (prev === null ? prev : null));
       return;
     }
@@ -756,11 +768,13 @@ export function ComposerInput({
         prev &&
         prev.bindingKey === modeBindingKey &&
         prev.controlId === observedModeControl.id &&
+        prev.runtimeBindingKey === observedRuntimeBindingKey &&
         prev.choiceId === current
           ? prev
           : {
               bindingKey: modeBindingKey,
               controlId: observedModeControl.id,
+              runtimeBindingKey: observedRuntimeBindingKey,
               choiceId: current,
             },
       );
@@ -771,6 +785,7 @@ export function ComposerInput({
       if (
         prev.bindingKey !== modeBindingKey ||
         prev.controlId !== observedModeControl.id ||
+        prev.runtimeBindingKey !== observedRuntimeBindingKey ||
         !observedModeControl.choices.some(
           (choice) =>
             choice.id === prev.choiceId &&
@@ -782,12 +797,14 @@ export function ComposerInput({
       }
       return prev;
     });
-  }, [modeBindingKey, observedModeControl]);
+  }, [modeBindingKey, observedModeControl, observedRuntimeBindingKey]);
   const confirmedPriorModeId =
     priorNonPlanMode &&
     priorNonPlanMode.bindingKey === modeBindingKey &&
     observedModeControl &&
-    priorNonPlanMode.controlId === observedModeControl.id
+    observedRuntimeBindingKey &&
+    priorNonPlanMode.controlId === observedModeControl.id &&
+    priorNonPlanMode.runtimeBindingKey === observedRuntimeBindingKey
       ? priorNonPlanMode.choiceId
       : undefined;
 
@@ -797,7 +814,7 @@ export function ComposerInput({
         <PlanModeBar
           confirmedPriorModeId={confirmedPriorModeId}
           gestureGuard={optionGestureGuard}
-          onRequireExplicitModeChoice={() => setModelMenuOpen(true)}
+          onRequireExplicitModeChoice={openPlanExitPicker}
         />
         {imageFileInput}
         {attachmentPreview}
@@ -807,7 +824,8 @@ export function ComposerInput({
           {composerInput}
           <ModelChip
             open={modelMenuOpen}
-            onOpenChange={setModelMenuOpen}
+            onOpenChange={handleModelMenuOpenChange}
+            focusPermissionsOnOpen={focusPermissionsOnOpen}
             confirmedPriorModeId={confirmedPriorModeId}
             gestureGuard={optionGestureGuard}
           />
@@ -830,7 +848,7 @@ export function ComposerInput({
       <PlanModeBar
         confirmedPriorModeId={confirmedPriorModeId}
         gestureGuard={optionGestureGuard}
-        onRequireExplicitModeChoice={() => setModelMenuOpen(true)}
+        onRequireExplicitModeChoice={openPlanExitPicker}
       />
       {imageFileInput}
       {composerInput}
@@ -852,7 +870,8 @@ export function ComposerInput({
         {contract.addOns.profile.available ? (
           <ModelChip
             open={modelMenuOpen}
-            onOpenChange={setModelMenuOpen}
+            onOpenChange={handleModelMenuOpenChange}
+            focusPermissionsOnOpen={focusPermissionsOnOpen}
             confirmedPriorModeId={confirmedPriorModeId}
             gestureGuard={optionGestureGuard}
           />
@@ -1053,11 +1072,13 @@ const MODEL_RESULT_CAP = 50;
 function ModelChip({
   open,
   onOpenChange,
+  focusPermissionsOnOpen,
   confirmedPriorModeId,
   gestureGuard,
 }: {
   open: boolean;
   onOpenChange: (next: boolean) => void;
+  focusPermissionsOnOpen?: boolean;
   confirmedPriorModeId?: string;
   gestureGuard: HeldOptionGestureGuard;
 }) {
@@ -1093,6 +1114,7 @@ function ModelChip({
   const [loading, setLoading] = useState(false);
   const [catalogError, setCatalogError] = useState(false);
   const [query, setQuery] = useState("");
+  const optionsRef = useRef<HTMLDivElement>(null);
   const refreshSeqRef = useRef(0);
   const refreshingRef = useRef(false);
   const hasLoadedOnOpenRef = useRef(false);
@@ -1242,6 +1264,33 @@ function ModelChip({
       onOpenChange(false);
     }
   }, [open, modelListReadOnly, optionsWritable, onOpenChange]);
+
+  const enabledOptionControls = useCallback(
+    () =>
+      Array.from(
+        optionsRef.current?.querySelectorAll<HTMLElement>(
+          '[role="menuitemradio"]:not([data-disabled]):not([aria-disabled="true"]), [role="menuitem"]:not([data-disabled]):not([aria-disabled="true"]), [role="menuitemcheckbox"]:not([data-disabled]):not([aria-disabled="true"])',
+        ) ?? [],
+      ),
+    [],
+  );
+
+  useEffect(() => {
+    if (!open || !focusPermissionsOnOpen) return;
+    const focusTarget = () => {
+      const target =
+        optionsRef.current?.querySelector<HTMLElement>(
+          '[data-plan-exit-target="true"]:not([data-disabled]):not([aria-disabled="true"]):not([disabled])',
+        ) ?? enabledOptionControls()[0];
+      if (target && document.activeElement !== target) {
+        target.focus();
+      }
+    };
+    focusTarget();
+    const frame = window.requestAnimationFrame(focusTarget);
+    return () => window.cancelAnimationFrame(frame);
+  }, [open, focusPermissionsOnOpen, enabledOptionControls]);
+
   if (presentation?.readOnly && !optionsWritable) {
     return (
       <span className="lens-composer-chip" role="group" aria-label={presentation.title} title={presentation.title}>
@@ -1313,14 +1362,14 @@ function ModelChip({
           className="lens-composer-model-search"
           onKeyDown={(event) => {
             if (event.key === "ArrowDown") {
-              // Hand the keyboard to the list; the menu moves between rows.
+              // Hand the keyboard to the list (or enabled options when empty).
               event.preventDefault();
               event.stopPropagation();
-              enabledRows()[0]?.focus();
+              (enabledRows()[0] ?? enabledOptionControls()[0])?.focus();
             } else if (event.key === "Enter") {
               event.preventDefault();
               event.stopPropagation();
-              enabledRows()[0]?.click();
+              if (!event.repeat) enabledRows()[0]?.click();
             } else if (event.key === "Escape" && query) {
               // The first Escape clears the search; the next closes the menu.
               event.preventDefault();
@@ -1333,7 +1382,7 @@ function ModelChip({
         >
           <Search className="lens-composer-model-search-icon" aria-hidden />
           <Input
-            autoFocus
+            autoFocus={!focusPermissionsOnOpen}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search models"
@@ -1465,6 +1514,7 @@ function ModelChip({
         )}
         {modelOptions ? (
           <ModelOptionsPanel
+            panelRef={optionsRef}
             options={modelOptions}
             confirmedPriorModeId={confirmedPriorModeId}
             gestureGuard={gestureGuard}
@@ -1747,10 +1797,12 @@ function optionPressHandlers(
 const PLACEHOLDER_LEVELS = ["Low", "Medium", "High", "Extra"];
 
 function ModelOptionsPanel({
+  panelRef,
   options,
   confirmedPriorModeId,
   gestureGuard,
 }: {
+  panelRef?: RefObject<HTMLDivElement>;
   options: ChatModelOptions;
   confirmedPriorModeId?: string;
   gestureGuard: HeldOptionGestureGuard;
@@ -1758,7 +1810,7 @@ function ModelOptionsPanel({
   const reasoning = options.controls.find((control) => control.role === "reasoning");
   const others = options.controls.filter((control) => control !== reasoning);
   return (
-    <div className="lens-composer-model-options" data-testid="composer-model-options">
+    <div ref={panelRef} className="lens-composer-model-options" data-testid="composer-model-options">
       <div className="lens-composer-model-opt">
         <span className="lens-composer-model-opt-label">{reasoning ? optionLabel(reasoning) : "Effort"}</span>
         {reasoning ? (
@@ -1888,6 +1940,13 @@ function ModelOptionRows({
           <DropdownMenuSubTrigger
             disabled={Boolean(control.disabledReason)}
             aria-label={`${label}: ${shown.label}`}
+            data-plan-exit-target={isModeControl(control) ? "true" : undefined}
+            onKeyDown={(event) => {
+              if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            }}
             className="lens-composer-model-opt-chip"
           >
             <span className="u-truncate">{shown.label}</span>

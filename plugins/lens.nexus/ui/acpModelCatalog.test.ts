@@ -460,4 +460,17 @@ describe("composer model options (T3-style effort column)", () => {
     expect(profile.modelOptions?.reasoningUnavailableReason)
       .toBe("Claude Code doesn't tell Lens its effort levels, so effort can't be set from here yet.");
   });
+
+  it("keeps control bindingKey identical across reads on one runtime and changes it on runtime replacement", () => {
+    const { profile: read1 } = profileFor({ ...agy, binding: { ...agy.binding, runtimeId: "rt-a" } });
+    const { profile: read2 } = profileFor({ ...agy, revision: 2, binding: { ...agy.binding, runtimeId: "rt-a" } });
+    const { profile: runtimeB } = profileFor({ ...agy, revision: 1, binding: { ...agy.binding, runtimeId: "rt-b" } });
+
+    const key1 = read1.modelOptions?.controls.find(c => c.id === "mode")?.bindingKey;
+    const key2 = read2.modelOptions?.controls.find(c => c.id === "mode")?.bindingKey;
+    const keyB = runtimeB.modelOptions?.controls.find(c => c.id === "mode")?.bindingKey;
+    expect(key1).toBeTruthy();
+    expect(key1).toBe(key2);
+    expect(key1).not.toBe(keyB);
+  });
 });

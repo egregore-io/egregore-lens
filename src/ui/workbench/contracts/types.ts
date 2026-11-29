@@ -619,6 +619,9 @@ export type ChatModelOptionControl = {
   /** Opaque monotonic offer identity from the catalog read; when present,
    * the picker fences gestures against this exact offer across replacements. */
   offerKey?: string;
+  /** Stable binding identity of the underlying model runtime/owner (without
+   * read/revision stamps). Prior-mode return only applies across matching keys. */
+  bindingKey?: string;
   current: string | null;
   choices: readonly ChatModelOptionChoice[];
   /** The whole control is locked, for example while a switch settles. */

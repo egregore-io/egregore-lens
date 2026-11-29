@@ -1,6 +1,7 @@
 import type { ProjectDashboardScope } from "@/ui/extensions/host";
 import type {
   PresentationMark,
+  ProjectFleetCompaction,
   ProjectFleetDeclaration,
   ProjectFleetLinkActivity,
   ProjectFleetLinkRow,
@@ -65,6 +66,8 @@ export type ProjectFleetLinkMember = {
    * detail (else kindLabel) stays its fallback text. Live rows only.
    */
   detailMark?: PresentationMark;
+  /** Live compaction state when the exact bound target is compacting. */
+  compacting?: ProjectFleetCompaction;
   /** True only for a row reported by a ready provider. */
   live: boolean;
   /** Unresolved links (no source) are listed but not opened. */
@@ -198,12 +201,14 @@ export function buildProjectFleetLinkMembers({
         : "unavailable";
       const activity = readLinkActivity(row);
       const currentWork = state === "online" ? readCurrentWork(row) : null;
+      const compacting = state === "online" ? readCompacting(row) : undefined;
       members.push({
         ...base,
         label: boundedText(row.label) ?? stored,
         state,
         ...(activity ? { activity } : {}),
         ...(currentWork ? { currentWork } : {}),
+        ...(compacting ? { compacting } : {}),
         statusLabel: state,
         detail: boundedText(row.detail),
         // Read once and validated inside the containment; a malformed or
@@ -253,6 +258,31 @@ function withDetailMark(row: ProjectFleetLinkRow): { detailMark?: PresentationMa
   }
   const mark = validatePresentationMark(raw);
   return mark ? { detailMark: mark } : {};
+}
+
+function readCompacting(row: ProjectFleetLinkRow): ProjectFleetCompaction | undefined {
+  let raw: unknown;
+  try {
+    raw = (row as { compacting?: unknown }).compacting;
+  } catch {
+    return undefined;
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const record = raw as { trigger?: unknown; waitingCount?: unknown };
+  const trigger =
+    record.trigger === "auto" || record.trigger === "manual"
+      ? record.trigger
+      : undefined;
+  const waitingCount =
+    typeof record.waitingCount === "number" &&
+    Number.isSafeInteger(record.waitingCount) &&
+    record.waitingCount > 0
+      ? record.waitingCount
+      : undefined;
+  return Object.freeze({
+    ...(trigger ? { trigger } : {}),
+    ...(waitingCount !== undefined ? { waitingCount } : {}),
+  });
 }
 
 function linkStateWeight(state: ProjectFleetLinkState): number {

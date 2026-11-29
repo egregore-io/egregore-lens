@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import type { ProjectFleetCompaction } from "@/ports";
 import { useLensRuntime } from "@/runtime";
 import type { ProjectManagerState, ProjectRuntimeLink } from "@/runtime/types/projects";
 import { ProjectManagerAvatar } from "./ProjectIndicators";
@@ -42,6 +43,32 @@ export function useProjectsHomeFleet(projectId: string) {
 }
 
 export type ProjectsHomeFleet = ReturnType<typeof useProjectsHomeFleet>;
+
+export function fleetCompactingTooltip(compacting: ProjectFleetCompaction): string {
+  const base = compacting.trigger
+    ? `Compacting context · ${compacting.trigger}`
+    : "Compacting context";
+  return compacting.waitingCount && compacting.waitingCount > 0
+    ? `${base} · ${compacting.waitingCount} waiting`
+    : base;
+}
+
+export function ProjectsFleetCompactingBadge({
+  compacting,
+}: {
+  compacting: ProjectFleetCompaction;
+}) {
+  return (
+    <span
+      className="lens-projects-compacting"
+      data-testid="projects-fleet-compacting"
+      title={fleetCompactingTooltip(compacting)}
+    >
+      <span className="lens-projects-compacting-spin" aria-hidden="true" />
+      <span>Compacting</span>
+    </span>
+  );
+}
 
 export function ProjectsHomeManagerAvatar({ fleet, projectName, compact = false }: {
   fleet: ProjectsHomeFleet;

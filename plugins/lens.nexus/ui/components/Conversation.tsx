@@ -56,7 +56,7 @@ import { ThreadBrief } from "../threadBrief";
 import { GatewayOfflineMark } from "./StatusBanner";
 import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
-import { CompactingStrip } from "./CompactingStrip";
+import { CompactingStrip, compactingTooltip } from "./CompactingStrip";
 import {
   compactHint,
   compactPhase,
@@ -1933,17 +1933,34 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                       <span>Compact sent to {displayTarget}</span>
                     </div>
                   ) : mode === "session" &&
-                  streamSnapshot.compaction.active !== null &&
-                  waitingMessagesCount > 0 ? (
-                    <div
-                      className="nx-compact-held-cue"
-                      data-testid="nexus-compacting-held-cue"
-                      role="status"
-                      title="Waiting · sent when compaction ends"
-                    >
-                      <Clock className="nx-compact-held-cue-icon" aria-hidden="true" />
-                      <span>Waiting · sent when compaction ends</span>
-                    </div>
+                  !linkedSourceBlocked &&
+                  streamSnapshot.compaction.active !== null ? (
+                    waitingMessagesCount > 0 ? (
+                      <div
+                        className="nx-compact-held-cue"
+                        data-testid="nexus-compacting-held-cue"
+                        role="status"
+                        title="Waiting · sent when compaction ends"
+                      >
+                        <Clock className="nx-compact-held-cue-icon" aria-hidden="true" />
+                        <span>Waiting · sent when compaction ends</span>
+                      </div>
+                    ) : (
+                      <div
+                        className="nx-compact-held-cue"
+                        data-testid="nexus-compacting-composer-cue"
+                        role="status"
+                        title={compactingTooltip(streamSnapshot.compaction.active.trigger)}
+                      >
+                        <span className="nx-compact-spin" aria-hidden="true" />
+                        <span>Compacting context</span>
+                        {streamSnapshot.compaction.active.trigger ? (
+                          <span className="nx-compact-strip-trigger">
+                            {streamSnapshot.compaction.active.trigger}
+                          </span>
+                        ) : null}
+                      </div>
+                    )
                   ) : null}
                   <Composer
                     key={draft.key}

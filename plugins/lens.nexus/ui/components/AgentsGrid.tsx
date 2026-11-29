@@ -1,6 +1,8 @@
 // Agent cards on hugo's real contract: identity (agent.show) + runtime rows
 // (transport, heartbeat presence) + capability tags (attach inferred from
 // pty transport until the declared capabilities[] lands).
+import { useCallback, useRef, useSyncExternalStore } from "react";
+import { Mail } from "lucide-react";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
 import {
@@ -12,9 +14,28 @@ import {
 import { HarnessBadge, Presence } from "../shared";
 import { Identicon } from "../identicon";
 import { avatarForMember } from "../store";
+import { countWaitingMessagesDuringCompaction } from "../sessionStreamStore";
+import { compactingTooltip, waitingMessagesTooltip } from "./CompactingStrip";
+
+const NOOP_SUBSCRIBE = () => () => {};
 
 export function AgentsGrid({ ui }: { ui: NexusUi }) {
   const snapshot = useNexusSnapshot(ui.store);
+  const offline = Boolean(snapshot.gatewayOffline);
+  const streamSubscribe = ui.sessionStream?.subscribe ?? NOOP_SUBSCRIBE;
+  const streamVersionRef = useRef(0);
+  useSyncExternalStore(
+    useCallback(
+      (onStoreChange: () => void) =>
+        streamSubscribe(() => {
+          streamVersionRef.current += 1;
+          onStoreChange();
+        }),
+      [streamSubscribe],
+    ),
+    () => streamVersionRef.current,
+    () => 0,
+  );
   const members = visibleMembers(snapshot.members);
   const runtimesByName = new Map(
     snapshot.runtimes.map((runtime) => [runtime.name, runtime]),
@@ -23,6 +44,26 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
     <div className="nx-agents-grid">
       {members.map((member) => {
         const runtime = runtimesByName.get(member.name);
+        const laneKey =
+          !offline &&
+          isLivePresence(member.presence) &&
+          ui.sessionStream &&
+          typeof ui.sessionLaneKey === "function"
+            ? ui.sessionLaneKey(
+                member.name,
+                member.agentId && member.sessionId
+                  ? { agentId: member.agentId, sessionId: member.sessionId }
+                  : undefined,
+              )
+            : null;
+        const laneStream = laneKey ? ui.sessionStream.getSnapshot(laneKey) : null;
+        const activeCompaction = laneStream?.compaction.active ?? null;
+        const waitingCount =
+          laneKey && laneStream && activeCompaction
+            ? countWaitingMessagesDuringCompaction(laneStream, (id) =>
+                ui.sessionStream.isQueueCommandDismissed(laneKey, id),
+              )
+            : 0;
         return (
           <div
             className="nx-agent-card"
@@ -36,12 +77,35 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
               </span>
               <b>{member.name}</b>
               <HarnessBadge kind={member.agent} />
-              {!snapshot.gatewayOffline && <Presence on={isLivePresence(member.presence)} />}
+              {!offline && <Presence on={isLivePresence(member.presence)} />}
               {member.role ? (
                 <span className="nx-lane-tag">{member.role}</span>
               ) : null}
+              {activeCompaction ? (
+                <span
+                  className="nx-agent-card-compacting"
+                  data-testid="nexus-agent-card-compacting"
+                  title={compactingTooltip(activeCompaction.trigger)}
+                >
+                  <span
+                    className="nx-compact-spin nx-agent-card-compact-spin"
+                    aria-hidden="true"
+                  />
+                  <span>Compacting</span>
+                  {waitingCount > 0 ? (
+                    <span
+                      className="nx-compact-wait nx-agent-card-compact-wait"
+                      data-testid="nexus-agent-card-compacting-waiting"
+                      title={waitingMessagesTooltip(waitingCount)}
+                    >
+                      <Mail className="nx-compact-wait-icon" aria-hidden="true" />
+                      <span>{waitingCount}</span>
+                    </span>
+                  ) : null}
+                </span>
+              ) : null}
             </div>
-            {!snapshot.gatewayOffline && <div className="nx-agent-work">
+            {!offline && <div className="nx-agent-work">
               {member.currentWork ??
                 (member.presence === "busy" ? "busy" : "idle")}
             </div>}
@@ -64,7 +128,7 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
               >
                 Open session
               </button>
-              {!snapshot.gatewayOffline && <span className="nx-caps">
+              {!offline && <span className="nx-caps">
                 {runtime
                   ? runtimeCapabilities(runtime).join(" · ")
                   : "prompt · observe"}

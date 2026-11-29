@@ -696,3 +696,64 @@ it("does not dispatch a held compaction after its Gateway visit is replaced", as
   await act(async () => apply({ op: "turn_active", turnActive: false }));
   expect(calls("compact")).toEqual([]);
 });
+
+it("shows compacting composer cue with 0 waiting messages and held cue when messages wait, clearing on end or clear", async () => {
+  const { apply } = await mountLane();
+  apply({
+    op: "compaction_state",
+    state: "active",
+    compaction: { operationId: "cmp-cue", phase: "started", source: "claude", trigger: "auto" },
+  });
+
+  const cue = screen.getByTestId("nexus-compacting-composer-cue");
+  expect(cue.getAttribute("role")).toBe("status");
+  expect(cue.getAttribute("title")).toBe("Compacting context · auto");
+  expect(cue.textContent).toContain("Compacting context");
+  expect(cue.textContent).toContain("auto");
+  expect(cue.querySelector(".nx-compact-spin")).toBeTruthy();
+  expect(screen.queryByTestId("nexus-compacting-held-cue")).toBeNull();
+
+  // Queueing a message switches the composer cue to the held-messages cue.
+  apply({
+    op: "queue_snapshot",
+    runtimeSessionId: ids.sessionId,
+    queueRevision: 1,
+    queueSequence: 1,
+    commands: [
+      { commandId: "q1", text: "follow up", state: "queued", createdAt: 1, sequence: 1, revision: 1 },
+    ],
+  });
+  expect(screen.queryByTestId("nexus-compacting-composer-cue")).toBeNull();
+  const held = screen.getByTestId("nexus-compacting-held-cue");
+  expect(held.textContent).toContain("Waiting · sent when compaction ends");
+
+  // Completing compaction clears the composer cue.
+  apply({
+    op: "compaction_state",
+    state: "completed",
+    compaction: { operationId: "cmp-cue", phase: "ended", source: "claude", trigger: "auto" },
+  });
+  expect(screen.queryByTestId("nexus-compacting-composer-cue")).toBeNull();
+  expect(screen.queryByTestId("nexus-compacting-held-cue")).toBeNull();
+
+  // Fail-closed clear also removes the composer cue cleanly (with 0 waiting messages).
+  apply({
+    op: "queue_snapshot",
+    runtimeSessionId: ids.sessionId,
+    queueRevision: 2,
+    queueSequence: 2,
+    commands: [],
+  });
+  apply({
+    op: "compaction_state",
+    state: "active",
+    compaction: { operationId: "cmp-cue-2", phase: "started", source: "claude", trigger: "manual" },
+  });
+  expect(screen.getByTestId("nexus-compacting-composer-cue").getAttribute("title")).toBe("Compacting context · manual");
+  apply({
+    op: "compaction_state",
+    state: "cleared",
+    reason: "disconnect",
+  });
+  expect(screen.queryByTestId("nexus-compacting-composer-cue")).toBeNull();
+});

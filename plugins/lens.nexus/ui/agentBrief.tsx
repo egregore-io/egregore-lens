@@ -40,7 +40,15 @@ import {
 } from "./model";
 import { useNexusSnapshot } from "./hooks";
 import { Identicon } from "./identicon";
-import { harnessDescriptor } from "./harnesses";
+import {
+  NO_COMPACTION_SIGNAL_HARNESSES,
+  harnessDescriptor,
+} from "./harnesses";
+import { compactingTooltip } from "./components/CompactingStrip";
+import {
+  countWaitingMessagesDuringCompaction,
+  type NexusCompactionEpisode,
+} from "./sessionStreamStore";
 import {
   latestArtifactsFromStream,
   overlayLatestArtifacts,
@@ -56,6 +64,7 @@ import { compactLane } from "./composerCompact";
 type LifecycleVerb = "kill_agent" | "evict_agent" | "delete_agent";
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
+const NOOP_SUBSCRIBE = () => () => {};
 
 /** Reported state ONLY: the live wire report or null. A locally stored
  * pick is not "the model" — nothing here may fabricate one, so null renders
@@ -229,6 +238,35 @@ export function AgentBrief({
   });
   const artifactLane = sourceCurrent && (!authority || member)
     ? ui.sessionLaneKey(name, authority) : null;
+  const compactionLane =
+    liveSource && artifactLane
+      ? authority
+        ? artifactLane
+        : member?.agentId && member?.sessionId
+          ? ui.sessionLaneKey(member.name, {
+              agentId: member.agentId,
+              sessionId: member.sessionId,
+            })
+          : artifactLane
+      : null;
+  const compactionStream = useSyncExternalStore(
+    ui.sessionStream?.subscribe ?? NOOP_SUBSCRIBE,
+    () =>
+      compactionLane && ui.sessionStream
+        ? ui.sessionStream.getSnapshot(compactionLane)
+        : null,
+    () => null,
+  );
+  const activeCompaction =
+    liveSource && isLivePresence(member?.presence)
+      ? (compactionStream?.compaction.active ?? null)
+      : null;
+  const compactionWaitingCount =
+    compactionLane && compactionStream && activeCompaction && ui.sessionStream
+      ? countWaitingMessagesDuringCompaction(compactionStream, (id) =>
+          ui.sessionStream.isQueueCommandDismissed(compactionLane, id),
+        )
+      : 0;
   const liveArtifactRevision = useSyncExternalStore(
     ui.sessionStream.subscribe,
     () => artifactLane ? ui.sessionStream.getArtifactRevision(artifactLane) : 0,
@@ -270,6 +308,8 @@ export function AgentBrief({
         artifacts,
         liveArtifacts: liveArtifactProjection.artifacts,
         turnActive: liveArtifactProjection.turnActive,
+        activeCompaction,
+        compactionWaitingCount,
         refreshAfterLifecycle,
         onAttach: terminalGateway && terminalAgentId && terminalSessionId
           ? () => openAgentTerminal(ui, displayName, {
@@ -289,6 +329,8 @@ export function AgentBrief({
       gatewayUrl,
       sourceCurrent,
       liveArtifactProjection,
+      activeCompaction,
+      compactionWaitingCount,
       terminalGateway,
       terminalAgentId,
       terminalSessionId,
@@ -340,6 +382,8 @@ function buildAgentBriefContract({
   artifacts,
   liveArtifacts,
   turnActive,
+  activeCompaction,
+  compactionWaitingCount,
   refreshAfterLifecycle,
   onAttach,
 }: {
@@ -357,6 +401,8 @@ function buildAgentBriefContract({
   artifacts: EgregoreBriefArtifacts | null;
   liveArtifacts: readonly SessionBriefArtifact[];
   turnActive: boolean;
+  activeCompaction: NexusCompactionEpisode | null;
+  compactionWaitingCount: number;
   refreshAfterLifecycle: (verb: LifecycleVerb) => Promise<void>;
   onAttach?: () => void;
 }): SessionBriefContract {
@@ -497,9 +543,18 @@ function buildAgentBriefContract({
           ),
       },
       // currentWork is the roster's real activity line; the gateway does not
-      // report when the turn started, so no elapsed clock.
-      live:
-        live && member?.currentWork ? { label: member.currentWork } : undefined,
+      // report when the turn started, so no elapsed clock. Active compaction
+      // takes precedence over generic currentWork while compacting.
+      live: activeCompaction
+        ? {
+            label:
+              compactionWaitingCount > 0
+                ? `${compactingTooltip(activeCompaction.trigger)} · ${compactionWaitingCount} waiting`
+                : compactingTooltip(activeCompaction.trigger),
+          }
+        : live && member?.currentWork
+          ? { label: member.currentWork }
+          : undefined,
     },
     tasks: {
       subagents: [],
@@ -558,6 +613,16 @@ function buildAgentBriefContract({
           { label: "Heartbeat", value: relTime(lastSeen) },
           { label: "Started", value: absTime(runtime?.startedAt) },
           { label: "Runtimes", value: runtimes ? runtimes.length : "…" },
+          {
+            label: "Compaction",
+            value: activeCompaction
+              ? `Compacting (${activeCompaction.trigger ?? "live"})${compactionWaitingCount > 0 ? ` · ${compactionWaitingCount} waiting` : ""}`
+              : NO_COMPACTION_SIGNAL_HARNESSES.has(harness)
+                ? "not reported by harness"
+                : !unavailable && live
+                  ? "idle"
+                  : "—",
+          },
         ],
         storage: [
           {

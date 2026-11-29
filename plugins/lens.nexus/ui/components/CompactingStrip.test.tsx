@@ -370,10 +370,14 @@ describe("Lane header: Antigravity label and no-signal harness indicator", () =>
     expect(decl.items.find((i) => i.id === "compaction-unsupported")).toBeUndefined();
   });
 
-  it("shows no-signal telemetry icon with fold:3 for opencode", () => {
+  it.each([
+    ["opencode", "OpenCode does not report compaction"],
+    ["hermes", "Hermes does not report compaction"],
+    ["pi", "Pi does not report compaction"],
+  ] as const)("shows no-signal telemetry icon with fold:3 for %s", (agent, expectedLabel) => {
     const decl = buildLaneHeader({
-      member: baseMember({ name: "ray", agent: "opencode" }),
-      runtime: baseRuntime({ harness: "opencode" }),
+      member: baseMember({ name: "ray", agent }),
+      runtime: baseRuntime({ harness: agent }),
       turnActive: true,
       workingSince: 0,
       now: 60_000,
@@ -386,6 +390,24 @@ describe("Lane header: Antigravity label and no-signal harness indicator", () =>
     expect(indicator).toBeTruthy();
     expect(indicator?.display).toBe("icon");
     expect(indicator?.fold).toBe(3);
-    expect(indicator?.label).toBe("OpenCode does not report compaction");
+    expect(indicator?.label).toBe(expectedLabel);
   });
+
+  it.each(["claude", "codex", "agy"] as const)(
+    "omits no-signal telemetry icon for compaction-reporting harness %s",
+    (agent) => {
+      const decl = buildLaneHeader({
+        member: baseMember({ name: "ray", agent }),
+        runtime: baseRuntime({ harness: agent }),
+        turnActive: true,
+        workingSince: 0,
+        now: 60_000,
+        face: "chat",
+        setFace: vi.fn(),
+        onInterrupt: vi.fn(),
+        avatarSeed: "ray",
+      });
+      expect(decl.items.find((i) => i.id === "compaction-unsupported")).toBeUndefined();
+    },
+  );
 });

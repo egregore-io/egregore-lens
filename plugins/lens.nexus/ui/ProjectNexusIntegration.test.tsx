@@ -1390,6 +1390,69 @@ describe("Nexus project integration: fleet source", () => {
     });
     await expect(binding.fleet!.workdirs!([agentLink("a_ada")])).resolves.toEqual([]);
   });
+
+  it("projects compacting state only for active online lanes and notifies fleet subscribers on stream updates", async () => {
+    const { NexusSessionStreamStore } = await import("./sessionStreamStore");
+    const stream = new NexusSessionStreamStore();
+    const ui = fakeUi({
+      members: [
+        member({ name: "ada", agentId: "a_ada", sessionId: "s1", presence: "busy" }),
+        member({ name: "bo", agentId: "a_bo", sessionId: "s2", presence: "offline" }),
+      ],
+    });
+    const laneKey = (name: string, authority?: { agentId: string; sessionId: string; gatewayUrl?: string }) =>
+      authority ? `${authority.gatewayUrl ?? GATEWAY}::${authority.agentId}::${authority.sessionId}` : name;
+    const adaLane = laneKey("ada", { gatewayUrl: GATEWAY, agentId: "a_ada", sessionId: "s1" });
+    const boLane = laneKey("bo", { gatewayUrl: GATEWAY, agentId: "a_bo", sessionId: "s2" });
+    stream.bindRuntimeSession(adaLane, "s1");
+    stream.bindRuntimeSession(boLane, "s2");
+
+    const binding = createProjectNexusIntegrationBinding({
+      ...ui,
+      sessionStream: stream,
+      sessionLaneKey: laneKey,
+    });
+    const listener = vi.fn();
+    const unsubscribe = binding.fleet!.subscribe(listener);
+
+    // Idle/non-compacting rows omit compacting property completely.
+    const initialRows = binding.fleet!.getSnapshot([agentLink("a_ada"), agentLink("a_bo")])!;
+    expect("compacting" in initialRows[0]!).toBe(false);
+    expect("compacting" in initialRows[1]!).toBe(false);
+
+    stream.apply({
+      session: adaLane,
+      runtimeSessionId: "s1",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-fleet", phase: "started", source: "claude", trigger: "auto" },
+    });
+    stream.apply({
+      session: adaLane,
+      runtimeSessionId: "s1",
+      op: "queue_snapshot",
+      queueRevision: 1,
+      queueSequence: 1,
+      commands: [
+        { commandId: "q1", text: "wait", state: "queued", createdAt: 1, sequence: 1, revision: 1 },
+      ],
+    });
+    // Offline agent must never report compacting.
+    stream.apply({
+      session: boLane,
+      runtimeSessionId: "s2",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-bo", phase: "started", source: "codex", trigger: "manual" },
+    });
+
+    expect(listener).toHaveBeenCalled();
+    const activeRows = binding.fleet!.getSnapshot([agentLink("a_ada"), agentLink("a_bo")])!;
+    expect(activeRows[0]?.compacting).toEqual({ trigger: "auto", waitingCount: 1 });
+    expect("compacting" in activeRows[1]!).toBe(false);
+
+    unsubscribe();
+  });
 });
 
 describe("Nexus project integration: manifest entry", () => {

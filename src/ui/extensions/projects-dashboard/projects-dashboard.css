@@ -1176,6 +1176,44 @@
     color: var(--lens-text-muted);
   }
 
+  .lens-projects-compacting {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    flex: 0 0 auto;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-xs);
+    background: var(--lens-surface-raised);
+    padding: 0 var(--lens-space-2);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-secondary);
+    white-space: nowrap;
+  }
+
+  .lens-projects-compacting-spin {
+    width: 10px;
+    height: 10px;
+    border-radius: var(--lens-radius-full);
+    border: 1.5px solid var(--lens-border-strong);
+    border-top-color: var(--lens-text-secondary);
+    animation: lens-projects-spin 1.1s linear infinite;
+    flex: none;
+    display: inline-block;
+    box-sizing: border-box;
+  }
+
+  @keyframes lens-projects-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-projects-compacting-spin {
+      animation: none;
+    }
+  }
+
   .lens-projects-tail {
     margin-left: auto;
     flex: 0 0 auto;

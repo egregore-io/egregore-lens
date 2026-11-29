@@ -641,6 +641,73 @@ describe("AgentBrief", () => {
       { title: "hugo — shared terminal", placement: "split" },
     );
   });
+
+  it("projects live compaction with waiting count in drilldown and Runtime card, restoring currentWork on clear", async () => {
+    const { ui } = await fakeUi();
+    const authority = { agentId: "a_hugo", sessionId: "s_hugo" };
+    const lane = ui.sessionLaneKey("hugo", authority);
+    ui.sessionStream.bindRuntimeSession(lane, "s_hugo");
+
+    render(<AgentBrief ui={ui} name="hugo" authority={authority} gatewayUrl="http://nexus" />);
+    expect(await screen.findByText("deploying")).toBeTruthy();
+
+    act(() => {
+      ui.sessionStream.apply({
+        session: lane,
+        runtimeSessionId: "s_hugo",
+        op: "compaction_state",
+        state: "active",
+        compaction: { operationId: "cmp-brief", phase: "started", source: "claude", trigger: "auto" },
+      });
+      ui.sessionStream.apply({
+        session: lane,
+        runtimeSessionId: "s_hugo",
+        op: "queue_snapshot",
+        queueRevision: 1,
+        queueSequence: 1,
+        commands: [
+          { commandId: "q1", text: "wait", state: "queued", createdAt: 1, sequence: 1, revision: 1 },
+          { commandId: "q2", text: "wait 2", state: "claimed", createdAt: 2, sequence: 2, revision: 2 },
+        ],
+      });
+    });
+
+    expect(screen.getByText("Compacting context · auto · 2 waiting")).toBeTruthy();
+    expect(screen.queryByText("deploying")).toBeNull();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    expect(screen.getByText("Compaction")).toBeTruthy();
+    expect(screen.getByText("Compacting (auto) · 2 waiting")).toBeTruthy();
+
+    act(() => {
+      ui.sessionStream.apply({
+        session: lane,
+        runtimeSessionId: "s_hugo",
+        op: "compaction_state",
+        state: "cleared",
+        reason: "disconnect",
+      });
+    });
+    expect(screen.getByText("idle")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Drill down" }));
+    expect(screen.getByText("deploying")).toBeTruthy();
+    ui.dispose();
+  });
+
+  it.each(["opencode", "hermes", "pi"] as const)(
+    "reports 'not reported by harness' in Runtime Compaction row for %s",
+    async (harness) => {
+      const { ui } = await fakeUi({
+        runtime: { agentId: "a_hugo", runtimeId: "s_hugo", harness },
+      });
+      render(<AgentBrief ui={ui} name="hugo" />);
+      await screen.findByTestId("nexus-agent-brief");
+      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      expect(await screen.findByText("not reported by harness")).toBeTruthy();
+      ui.dispose();
+    },
+  );
 });
 
 async function fakeUi(

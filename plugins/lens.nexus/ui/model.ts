@@ -125,11 +125,15 @@ export function runtimeForMember(
 export function resolveAgentLiveSubagents(options: {
   runtime?: (Pick<NexusRuntime, "subagents" | "active" | "presence"> & { stoppedAt?: number | null }) | null;
   runtimePhase?: RuntimeSnapshotState["phase"];
+  runtimeAwaitingRecovery?: boolean;
   fleetRuntime?: (Pick<NexusRuntime, "subagents" | "active" | "presence"> & { stoppedAt?: number | null }) | null;
   member?: Pick<NexusMember, "subagents" | "presence"> | null;
 }): NexusSubagent[] {
   const phase = options.runtimePhase;
   if (phase !== undefined && phase !== "awaitingSnapshot" && phase !== "ready") {
+    return [];
+  }
+  if (phase === "awaitingSnapshot" && options.runtimeAwaitingRecovery) {
     return [];
   }
   if (phase === "ready") {

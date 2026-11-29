@@ -12,6 +12,7 @@ import {
 } from "./model";
 import { projectNexusFleetRows } from "./ProjectNexusIntegration";
 import { parseRuntimeSnapshotFrame, type RuntimeUnavailableReason } from "./runtimeSnapshot";
+import { createRuntimeSnapshotState, reduceRuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { PluginContext, ProjectIntegrationRuntimeLink } from "./plugin-api";
 import { NexusStore, type NexusSnapshot } from "./store";
 
@@ -745,6 +746,245 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
     expect(screen.getByTestId("contract-subagent-count").textContent).toBe("1");
     expect(screen.getByTestId("session-brief-subagents-bar").textContent).toBe("1 subagent running");
 
+    // R6 reconnect control: ready(1) -> unavailable(unauthorized/notFound/unavailable) -> connecting gen 2
+    // MUST keep stale fleet/member counts vetoed (0) until a fresh ready frame arrives, then accept fresh empty (0) and fresh new (1).
+    let gen = 2;
+    for (const reason of ["unauthorized", "notFound", "unavailable"] as RuntimeUnavailableReason[]) {
+      const subId = `sub_ada_gen_${gen}`;
+      const prevSubId = gen === 2 ? "sub_ada" : `sub_ada_gen_${gen - 1}`;
+      emitForAllWatches((watchId) => ({
+        watchId,
+        gatewayUrl: "http://nexus",
+        agentId: "a_ada",
+        connectionGeneration: gen - 1,
+        subscriptionId: prevSubId,
+        kind: "frame",
+        frame: {
+          t: "runtime.unavailable",
+          subscriptionId: prevSubId,
+          agentId: "a_ada",
+          sequence: sequence++,
+          reason,
+        },
+      }));
+      expect(screen.getByTestId("contract-subagent-count").textContent).toBe("0");
+      expect(screen.queryByTestId("session-brief-subagents-bar")).toBeNull();
+
+      // Reconnecting on next generation without a fresh frame MUST NOT revive stale fleet/member [child].
+      emitForAllWatches((watchId) => ({
+        watchId,
+        gatewayUrl: "http://nexus",
+        agentId: "a_ada",
+        connectionGeneration: gen,
+        subscriptionId: subId,
+        kind: "connecting",
+      }));
+      expect(screen.getByTestId("contract-subagent-count").textContent).toBe("0");
+      expect(screen.queryByTestId("session-brief-subagents-bar")).toBeNull();
+
+      // Fresh ready empty snapshot keeps count at 0 and clears awaitingRecovery.
+      emitForAllWatches((watchId) => ({
+        watchId,
+        gatewayUrl: "http://nexus",
+        agentId: "a_ada",
+        connectionGeneration: gen,
+        subscriptionId: subId,
+        kind: "frame",
+        frame: {
+          t: "runtime.snapshot",
+          subscriptionId: subId,
+          agentId: "a_ada",
+          sequence: 1,
+          runtimes: [
+            {
+              agentId: "a_ada",
+              runtimeId: "s_ada",
+              active: true,
+              presence: "online",
+              harness: "claude",
+              startedAt: now - 60_000,
+              subagents: [],
+            },
+          ],
+        },
+      }));
+      expect(screen.getByTestId("contract-subagent-count").textContent).toBe("0");
+      expect(screen.queryByTestId("session-brief-subagents-bar")).toBeNull();
+
+      // Fresh ready snapshot with a new child restores count cleanly.
+      const freshChild = {
+        id: `sub-fresh-${gen}`,
+        who: `fresh-${reason}`,
+        startedAt: now - 1_000,
+        live: true,
+      };
+      emitForAllWatches((watchId) => ({
+        watchId,
+        gatewayUrl: "http://nexus",
+        agentId: "a_ada",
+        connectionGeneration: gen,
+        subscriptionId: subId,
+        kind: "frame",
+        frame: {
+          t: "runtime.snapshot",
+          subscriptionId: subId,
+          agentId: "a_ada",
+          sequence: 2,
+          runtimes: [
+            {
+              agentId: "a_ada",
+              runtimeId: "s_ada",
+              active: true,
+              presence: "online",
+              harness: "claude",
+              startedAt: now - 60_000,
+              subagents: [freshChild],
+            },
+          ],
+        },
+      }));
+      expect(screen.getByTestId("contract-subagent-count").textContent).toBe("1");
+      expect(screen.getByTestId("session-brief-subagents-bar").textContent).toBe("1 subagent running");
+      gen += 1;
+    }
+
     ui.dispose();
+  });
+
+  it("R6 reducer + selector trace preserves initial handshake fallback while latching refusal across reconnect", () => {
+    const now = Date.now();
+    const binding = { gatewayUrl: "http://nexus", agentId: "a_ada", runtimeId: "s_ada" };
+    const staleChild = { id: "sub-stale", who: "stale-worker", startedAt: now - 5_000, live: true };
+    const freshChild = { id: "sub-new", who: "new-worker", startedAt: now - 1_000, live: true };
+    const staleFleet = { active: true, presence: "online", subagents: [staleChild] };
+    const staleMember = { presence: "online", subagents: [staleChild] };
+
+    const resolve = (snap: ReturnType<typeof createRuntimeSnapshotState>) =>
+      resolveAgentLiveSubagents({
+        runtime: snap.runtime ?? null,
+        runtimePhase: snap.phase,
+        runtimeAwaitingRecovery: snap.awaitingRecovery,
+        fleetRuntime: staleFleet,
+        member: staleMember,
+      });
+
+    // 1. Initial handshake connecting gen 1 -> awaitingSnapshot (not refused) preserves fleet fallback (count 1).
+    let state = reduceRuntimeSnapshotState(createRuntimeSnapshotState(binding), {
+      ...binding,
+      kind: "connecting",
+      connectionGeneration: 1,
+      subscriptionId: "s1",
+    });
+    expect(state.phase).toBe("awaitingSnapshot");
+    expect(resolve(state).map((s) => s.id)).toEqual(["sub-stale"]);
+
+    // 2. Ready snapshot with child -> count 1.
+    state = reduceRuntimeSnapshotState(state, {
+      ...binding,
+      kind: "frame",
+      connectionGeneration: 1,
+      subscriptionId: "s1",
+      frame: {
+        t: "runtime.snapshot",
+        subscriptionId: "s1",
+        agentId: "a_ada",
+        sequence: 1,
+        runtimes: [
+          {
+            agentId: "a_ada",
+            runtimeId: "s_ada",
+            active: true,
+            presence: "online",
+            harness: "claude",
+            startedAt: now - 60_000,
+            subagents: [staleChild],
+          },
+        ],
+      },
+    });
+    expect(state.phase).toBe("ready");
+    expect(resolve(state).map((s) => s.id)).toEqual(["sub-stale"]);
+
+    // 3. runtime.unavailable (unauthorized) -> count 0.
+    state = reduceRuntimeSnapshotState(state, {
+      ...binding,
+      kind: "frame",
+      connectionGeneration: 1,
+      subscriptionId: "s1",
+      frame: {
+        t: "runtime.unavailable",
+        subscriptionId: "s1",
+        agentId: "a_ada",
+        sequence: 2,
+        reason: "unauthorized",
+      },
+    });
+    expect(state.phase).toBe("unavailable");
+    expect(resolve(state)).toEqual([]);
+
+    // 4. Reconnecting gen 2 -> awaitingSnapshot MUST stay count 0 before fresh ready frame.
+    state = reduceRuntimeSnapshotState(state, {
+      ...binding,
+      kind: "connecting",
+      connectionGeneration: 2,
+      subscriptionId: "s2",
+    });
+    expect(state.phase).toBe("awaitingSnapshot");
+    expect(state.awaitingRecovery).toBe(true);
+    expect(resolve(state)).toEqual([]);
+
+    // 5. Fresh ready empty -> stays count 0.
+    state = reduceRuntimeSnapshotState(state, {
+      ...binding,
+      kind: "frame",
+      connectionGeneration: 2,
+      subscriptionId: "s2",
+      frame: {
+        t: "runtime.snapshot",
+        subscriptionId: "s2",
+        agentId: "a_ada",
+        sequence: 1,
+        runtimes: [
+          {
+            agentId: "a_ada",
+            runtimeId: "s_ada",
+            active: true,
+            presence: "online",
+            harness: "claude",
+            startedAt: now - 60_000,
+            subagents: [],
+          },
+        ],
+      },
+    });
+    expect(state.phase).toBe("ready");
+    expect(state.awaitingRecovery).toBe(false);
+    expect(resolve(state)).toEqual([]);
+
+    // 6. Fresh ready with new child -> count 1 (new child).
+    state = reduceRuntimeSnapshotState(state, {
+      ...binding,
+      kind: "frame",
+      connectionGeneration: 2,
+      subscriptionId: "s2",
+      frame: {
+        t: "runtime.snapshot",
+        subscriptionId: "s2",
+        agentId: "a_ada",
+        sequence: 2,
+        runtimes: [
+          {
+            agentId: "a_ada",
+            runtimeId: "s_ada",
+            active: true,
+            presence: "online",
+            harness: "claude",
+            startedAt: now - 60_000,
+            subagents: [freshChild],
+          },
+        ],
+      },
+    });
+    expect(resolve(state).map((s) => s.id)).toEqual(["sub-new"]);
   });
 });

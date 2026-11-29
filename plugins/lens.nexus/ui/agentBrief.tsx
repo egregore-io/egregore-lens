@@ -174,11 +174,12 @@ export function AgentBrief({
         ? resolveAgentLiveSubagents({
             runtime,
             runtimePhase: runtimeSnapshot?.phase,
+            runtimeAwaitingRecovery: runtimeSnapshot?.awaitingRecovery,
             fleetRuntime,
             member,
           })
         : [],
-    [fleetRuntime, liveSource, member, runtime, runtimeSnapshot?.phase],
+    [fleetRuntime, liveSource, member, runtime, runtimeSnapshot?.awaitingRecovery, runtimeSnapshot?.phase],
   );
 
   // Reported state only — derived straight from live runtime telemetry.

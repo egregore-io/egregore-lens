@@ -89,6 +89,47 @@ describe("runtime bridge connection and evidence order", () => {
     const broken = frame(2, 11); broken.frame.runtimes[0].presence = "bad";
     const state = reduceRuntimeSnapshotState(ready(), broken);
     expect(state.phase).toBe("unavailable");
+    expect(state.awaitingRecovery).toBe(true);
     expect(state.runtime?.modelReport?.reportRevision).toBe(10);
+  });
+  it("latches awaitingRecovery across reconnect after unavailable or disconnect until a fresh ready frame", () => {
+    const initial = createRuntimeSnapshotState(binding);
+    expect(initial.awaitingRecovery).toBe(false);
+    const firstConnecting = reduceRuntimeSnapshotState(initial, connecting(1, "one"));
+    expect(firstConnecting.phase).toBe("awaitingSnapshot");
+    expect(firstConnecting.awaitingRecovery).toBe(false);
+
+    const live = reduceRuntimeSnapshotState(firstConnecting, frame(1, 10, 1, "one"));
+    expect(live.phase).toBe("ready");
+    expect(live.awaitingRecovery).toBe(false);
+
+    const refused = reduceRuntimeSnapshotState(live, {
+      ...connecting(1, "one"),
+      kind: "frame",
+      frame: { t: "runtime.unavailable", subscriptionId: "one", agentId: "a", sequence: 2, reason: "unauthorized" },
+    });
+    expect(refused.phase).toBe("unavailable");
+    expect(refused.awaitingRecovery).toBe(true);
+
+    // Reconnecting without a fresh ready frame MUST keep awaitingRecovery latched
+    const reconnecting = reduceRuntimeSnapshotState(refused, connecting(2, "two"));
+    expect(reconnecting.phase).toBe("awaitingSnapshot");
+    expect(reconnecting.awaitingRecovery).toBe(true);
+
+    // Fresh ready frame clears awaitingRecovery
+    const recovered = reduceRuntimeSnapshotState(reconnecting, frame(1, 11, 2, "two"));
+    expect(recovered.phase).toBe("ready");
+    expect(recovered.awaitingRecovery).toBe(false);
+
+    // Disconnect -> reconnect also latches awaitingRecovery until fresh ready
+    const disconnected = reduceRuntimeSnapshotState(recovered, {
+      ...connecting(2, "two"),
+      kind: "disconnected",
+    });
+    expect(disconnected.phase).toBe("disconnected");
+    expect(disconnected.awaitingRecovery).toBe(true);
+    const reconnectingAfterDisconnect = reduceRuntimeSnapshotState(disconnected, connecting(3, "three"));
+    expect(reconnectingAfterDisconnect.phase).toBe("awaitingSnapshot");
+    expect(reconnectingAfterDisconnect.awaitingRecovery).toBe(true);
   });
 });

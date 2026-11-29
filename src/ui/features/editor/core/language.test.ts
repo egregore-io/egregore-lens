@@ -23,6 +23,7 @@ const ALL_SYNTAX_LANGUAGES: readonly SyntaxLanguage[] = [
   "yaml",
   "toml",
   "css",
+  "scss",
   "html",
   "rust",
   "go",
@@ -78,7 +79,7 @@ describe("syntaxLanguageForPath and languageForPath", () => {
     ["/repo/Cargo.toml", "toml"],
     // CSS / SCSS
     ["/repo/styles.css", "css"],
-    ["/repo/theme.scss", "css"],
+    ["/repo/theme.scss", "scss"],
     // HTML / XML / SVG
     ["/repo/index.html", "html"],
     ["/repo/legacy.htm", "html"],
@@ -111,6 +112,7 @@ describe("syntaxLanguageForPath and languageForPath", () => {
     expect(syntaxLanguageForPath("/repo/Build.SH")).toBe("shell");
     expect(syntaxLanguageForPath("/repo/Page.HTML")).toBe("html");
     expect(syntaxLanguageForPath("/repo/Theme.CSS")).toBe("css");
+    expect(syntaxLanguageForPath("/repo/Theme.SCSS")).toBe("scss");
     expect(syntaxLanguageForPath("/repo/App.TSX")).toBe("typescript");
     expect(syntaxLanguageForPath("/repo/Server.Go")).toBe("go");
     expect(syntaxLanguageForPath("/repo/Script.Py")).toBe("python");
@@ -127,12 +129,20 @@ describe("syntaxLanguageForPath and languageForPath", () => {
       "/repo/folder.rs/README",
       "/repo/.json",
       "/repo/trailing.",
+      "/repo/file.constructor",
+      "/repo/file.__proto__",
+      "/repo/file.toString",
       "",
     ];
     for (const filePath of plainPaths) {
       expect(syntaxLanguageForPath(filePath), filePath).toBeNull();
       expect(languageForPath(filePath), filePath).toBe("plain");
     }
+  });
+
+  it("ignores Object.prototype keys if forced into loadLanguageSupport", async () => {
+    expect(await loadLanguageSupport("constructor" as never)).toBeNull();
+    expect(await loadLanguageSupport("__proto__" as never)).toBeNull();
   });
 });
 
@@ -253,6 +263,10 @@ describe("built-in lazy language grammars produce syntax tokens without warnings
       code: "/* style */\n.panel { display: grid; gap: 12px; color: inherit; }\n",
       expectedTokens: ["/* style */", "display", "12"],
     },
+    scss: {
+      code: "// SCSS theme\n$accent: blue;\n@mixin badge {\n  /* block */\n  &:hover { color: $accent; padding: 8px; }\n}\n.card { @include badge; }\n",
+      expectedTokens: ["// SCSS theme", "$accent", "@mixin", "/* block */", "color", "8px", "@include"],
+    },
     html: {
       code: '<!-- doc -->\n<svg viewBox="0 0 10 10"><path d="M0 0" /></svg>\n',
       expectedTokens: ["<!-- doc -->", "svg", "viewBox", '"0 0 10 10"'],
@@ -305,5 +319,67 @@ describe("built-in lazy language grammars produce syntax tokens without warnings
       const tokens = collectTokens(gnarly, extension!);
       expect(Array.isArray(tokens)).toBe(true);
     }
+  });
+
+  it("resumes normal shell tokenization after quoted, unquoted, escaped, and tab-stripped heredocs", async () => {
+    const extension = await loadLanguageSupport("shell");
+    expect(extension).not.toBeNull();
+
+    const control = collectTokens("export MODE=prod\necho done\n", extension!);
+    const exportClass = control.find((t) => t.text === "export")?.classes;
+    const echoClass = control.find((t) => t.text === "echo")?.classes;
+    expect(exportClass).toBeTruthy();
+    expect(echoClass).toBeTruthy();
+
+    const heredocCases: ReadonlyArray<readonly [string, string]> = [
+      [
+        "single-quoted delimiter with apostrophe in body",
+        "cat <<'EOF'\nIt's literal text\nEOF\nexport MODE=prod\necho done\n",
+      ],
+      [
+        "double-quoted delimiter with unclosed double quote in body",
+        'cat <<"EOF"\n"unclosed literal\nEOF\nexport MODE=prod\necho done\n',
+      ],
+      [
+        "tab-stripped quoted delimiter (<<-'EOF')",
+        "cat <<-'EOF'\n\tIt's indented literal\n\tEOF\nexport MODE=prod\necho done\n",
+      ],
+      [
+        "tab-stripped unquoted delimiter (<<-EOF) ignores space-indented lookalike",
+        "cat <<-EOF\n  EOF\n\tIt's still inside\n\tEOF\nexport MODE=prod\necho done\n",
+      ],
+      [
+        "backslash-escaped delimiter (<<\\EOF)",
+        "cat <<\\EOF\nIt's escaped\nEOF\nexport MODE=prod\necho done\n",
+      ],
+      [
+        "piped heredoc opener and blank line inside body",
+        "cat <<'EOF' | grep literal\n\nIt's literal text\nEOF\nexport MODE=prod\necho done\n",
+      ],
+      [
+        "here-string (<<<) does not start a heredoc",
+        'grep x <<< "it\'s inline"\nexport MODE=prod\necho done\n',
+      ],
+    ];
+
+    for (const [label, script] of heredocCases) {
+      const tokens = collectTokens(script, extension!);
+      expect(tokens.find((t) => t.text === "export")?.classes, label).toBe(exportClass);
+      expect(tokens.find((t) => t.text === "echo")?.classes, label).toBe(echoClass);
+    }
+  });
+
+  it("highlights SCSS single-line comments with the same comment style as block comments", async () => {
+    const extension = await loadLanguageSupport("scss");
+    expect(extension).not.toBeNull();
+
+    const tokens = collectTokens(
+      "// SCSS theme\n/* block comment */\n$accent: blue;\n@use 'sass:math';\n",
+      extension!,
+    );
+    const lineComment = tokens.find((t) => t.text === "// SCSS theme");
+    const blockComment = tokens.find((t) => t.text === "/* block comment */");
+    expect(lineComment?.classes).toBeTruthy();
+    expect(lineComment?.classes).toBe(blockComment?.classes);
   });
 });

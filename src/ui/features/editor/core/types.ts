@@ -30,6 +30,7 @@ export type EditorLanguage =
   | "yaml"
   | "toml"
   | "css"
+  | "scss"
   | "html"
   | "rust"
   | "go"

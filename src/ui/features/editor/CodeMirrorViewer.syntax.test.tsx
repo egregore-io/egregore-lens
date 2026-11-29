@@ -150,6 +150,13 @@ describe("CodeMirrorViewer lazy syntax highlighting", () => {
       cssVar: "var(--lens-syntax-comment)",
     },
     {
+      path: "/repo/theme.scss",
+      language: "scss",
+      contents: "// SCSS theme\n$accent: blue;\n@mixin pill { color: $accent; }",
+      token: "// SCSS theme",
+      cssVar: "var(--lens-syntax-comment)",
+    },
+    {
       path: "/repo/index.html",
       language: "html",
       contents: '<section data-id="1">Hello</section>',
@@ -190,6 +197,22 @@ describe("CodeMirrorViewer lazy syntax highlighting", () => {
       expect(onSave).toHaveBeenCalledWith(`${contents}\n`);
     },
   );
+
+  it("resumes shell syntax highlighting cleanly after a quoted heredoc containing apostrophes", async () => {
+    const script = [
+      "cat <<'EOF'",
+      "It's literal text",
+      "EOF",
+      "export MODE=prod",
+      "echo done",
+    ].join("\n");
+    const { container } = render(<CodeMirrorViewer contents={script} path="/repo/heredoc.sh" />);
+
+    await waitFor(() => {
+      expect(ruleForText(container, "export")).toContain("var(--lens-syntax-keyword)");
+      expect(ruleForText(container, "echo")).toContain("var(--lens-syntax-function)");
+    });
+  });
 
   it("loads no grammar for plain text files and preserves editing and save", async () => {
     const onChange = vi.fn();

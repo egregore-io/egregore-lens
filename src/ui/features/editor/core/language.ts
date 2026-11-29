@@ -14,51 +14,53 @@ export interface LanguageRegistry {
   reset(): void;
 }
 
-const EXTENSION_TO_LANGUAGE: Readonly<Record<string, SyntaxLanguage>> = Object.freeze({
+// Map lookup is prototype-safe: suffixes like `.constructor` or `.__proto__`
+// never resolve through Object.prototype.
+const EXTENSION_TO_LANGUAGE: ReadonlyMap<string, SyntaxLanguage> = new Map<string, SyntaxLanguage>([
   // JavaScript / TypeScript
-  js: "javascript",
-  jsx: "javascript",
-  mjs: "javascript",
-  cjs: "javascript",
-  ts: "typescript",
-  tsx: "typescript",
-  mts: "typescript",
-  cts: "typescript",
+  ["js", "javascript"],
+  ["jsx", "javascript"],
+  ["mjs", "javascript"],
+  ["cjs", "javascript"],
+  ["ts", "typescript"],
+  ["tsx", "typescript"],
+  ["mts", "typescript"],
+  ["cts", "typescript"],
   // Markdown
-  md: "markdown",
-  mdx: "markdown",
-  markdown: "markdown",
+  ["md", "markdown"],
+  ["mdx", "markdown"],
+  ["markdown", "markdown"],
   // Python
-  py: "python",
-  pyi: "python",
+  ["py", "python"],
+  ["pyi", "python"],
   // JSON / JSONC
-  json: "json",
-  jsonc: "json",
+  ["json", "json"],
+  ["jsonc", "json"],
   // YAML
-  yml: "yaml",
-  yaml: "yaml",
+  ["yml", "yaml"],
+  ["yaml", "yaml"],
   // TOML
-  toml: "toml",
+  ["toml", "toml"],
   // CSS / SCSS
-  css: "css",
-  scss: "css",
+  ["css", "css"],
+  ["scss", "scss"],
   // HTML / XML / SVG
-  html: "html",
-  htm: "html",
-  xml: "html",
-  svg: "html",
+  ["html", "html"],
+  ["htm", "html"],
+  ["xml", "html"],
+  ["svg", "html"],
   // Rust
-  rs: "rust",
+  ["rs", "rust"],
   // Go
-  go: "go",
+  ["go", "go"],
   // Shell
-  sh: "shell",
-  bash: "shell",
-  zsh: "shell",
-  ksh: "shell",
+  ["sh", "shell"],
+  ["bash", "shell"],
+  ["zsh", "shell"],
+  ["ksh", "shell"],
   // SQL
-  sql: "sql",
-});
+  ["sql", "sql"],
+]);
 
 /**
  * Returns the syntax-highlighting language for a file path by extension, or
@@ -71,7 +73,7 @@ export function syntaxLanguageForPath(path: string): SyntaxLanguage | null {
   const lastDot = baseName.lastIndexOf(".");
   if (lastDot <= 0 || lastDot === baseName.length - 1) return null;
   const ext = baseName.slice(lastDot + 1).toLowerCase();
-  return EXTENSION_TO_LANGUAGE[ext] ?? null;
+  return EXTENSION_TO_LANGUAGE.get(ext) ?? null;
 }
 
 export function languageForPath(path: string): EditorLanguage {
@@ -90,6 +92,7 @@ const BUILTIN_LOADERS: Readonly<Record<SyntaxLanguage, LanguageLoaderFn>> = {
   yaml: () => import("./languages/yaml").then((m) => m.yamlLanguage()),
   toml: () => import("./languages/toml").then((m) => m.tomlLanguage()),
   css: () => import("./languages/css").then((m) => m.cssLanguage()),
+  scss: () => import("./languages/scss").then((m) => m.scssLanguage()),
   html: () => import("./languages/html").then((m) => m.htmlLanguage()),
   rust: () => import("./languages/rust").then((m) => m.rustLanguage()),
   go: () => import("./languages/go").then((m) => m.goLanguage()),
@@ -111,6 +114,9 @@ export function createLanguageRegistry(
 
     load(language: EditorLanguage): Promise<Extension | null> {
       if (language === "plain") return Promise.resolve(null);
+      if (!Object.prototype.hasOwnProperty.call(loaders, language)) {
+        return Promise.resolve(null);
+      }
       const hit = resolved.get(language);
       if (hit !== undefined) return Promise.resolve(hit);
       const pending = inFlight.get(language);

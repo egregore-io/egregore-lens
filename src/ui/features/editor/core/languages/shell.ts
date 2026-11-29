@@ -1,8 +1,15 @@
 import type { Extension } from "@codemirror/state";
 import { StreamLanguage, type StringStream } from "@codemirror/language";
 
+interface PendingHeredoc {
+  delimiter: string;
+  stripTabs: boolean;
+}
+
 interface ShellState {
   quote: '"' | "'" | null;
+  activeHeredoc: PendingHeredoc | null;
+  pendingHeredocs: PendingHeredoc[];
 }
 
 const SHELL_KEYWORDS = new Set([
@@ -88,11 +95,48 @@ function continueQuote(stream: StringStream, state: ShellState): string {
   return "string";
 }
 
+function unescapeHeredocDelimiter(raw: string): string {
+  return raw.replace(/\\(.)/g, "$1");
+}
+
+function isHeredocTerminator(line: string, heredoc: PendingHeredoc): boolean {
+  const candidate = heredoc.stripTabs ? line.replace(/^\t+/, "") : line;
+  return candidate === heredoc.delimiter;
+}
+
 const shellStream = StreamLanguage.define<ShellState>({
   name: "shell",
-  startState: () => ({ quote: null }),
-  copyState: (state) => ({ quote: state.quote }),
+  startState: () => ({
+    quote: null,
+    activeHeredoc: null,
+    pendingHeredocs: [],
+  }),
+  copyState: (state) => ({
+    quote: state.quote,
+    activeHeredoc: state.activeHeredoc ? { ...state.activeHeredoc } : null,
+    pendingHeredocs: state.pendingHeredocs.map((item) => ({ ...item })),
+  }),
+  blankLine(state) {
+    if (!state.activeHeredoc && state.pendingHeredocs.length > 0) {
+      state.activeHeredoc = state.pendingHeredocs.shift()!;
+    }
+  },
   token(stream, state) {
+    if (stream.sol()) {
+      if (!state.activeHeredoc && state.pendingHeredocs.length > 0) {
+        state.activeHeredoc = state.pendingHeredocs.shift()!;
+      }
+      if (state.activeHeredoc) {
+        if (isHeredocTerminator(stream.string, state.activeHeredoc)) {
+          state.activeHeredoc = null;
+          stream.skipToEnd();
+          return "meta";
+        }
+        stream.skipToEnd();
+        return "string";
+      }
+    }
+
     if (state.quote) {
       return continueQuote(stream, state);
     }
@@ -109,6 +153,27 @@ const shellStream = StreamLanguage.define<ShellState>({
     if (stream.peek() === "#") {
       stream.skipToEnd();
       return "lineComment";
+    }
+
+    // Here-string (`<<<`) must be matched before heredoc (`<<`)
+    if (stream.match("<<<")) {
+      return "operator";
+    }
+
+    // Heredoc opener (`<<EOF`, `<<'EOF'`, `<<"EOF"`, `<<\EOF`, `<<-'EOF'`, etc.)
+    const heredocMatch = stream.match(
+      /^<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|((?:\\.|[^\s'"#;|&()<>])+))/,
+    );
+    if (heredocMatch && Array.isArray(heredocMatch)) {
+      const stripTabs = heredocMatch[1] === "-";
+      const delimiter =
+        heredocMatch[2] ??
+        heredocMatch[3] ??
+        unescapeHeredocDelimiter(heredocMatch[4]);
+      if (delimiter) {
+        state.pendingHeredocs.push({ delimiter, stripTabs });
+      }
+      return "operator";
     }
 
     // Strings
@@ -151,7 +216,7 @@ const shellStream = StreamLanguage.define<ShellState>({
     }
 
     // Redirections and shell operators
-    if (stream.match(/^(?:&&|\|\||;;|<<-?|>>|<<<|\d?>&\d|\d?<>|[|&;<>!=+])/)) {
+    if (stream.match(/^(?:&&|\|\||;;|<<-?|>>|\d?>&\d|\d?<>|[|&;<>!=+])/)) {
       return "operator";
     }
     if (stream.eat(/[{}]/)) return "brace";

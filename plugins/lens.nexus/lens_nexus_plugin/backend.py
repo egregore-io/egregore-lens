@@ -3674,6 +3674,26 @@ class NexusBackend:
                 "send now is already in progress for this agent; try again", kind="busy"
             )
 
+        async def fenced(pending: asyncio.Task[NexusOkResult], generation: str) -> NexusOkResult:
+            """One completion fence for every waiter: a late success or failure that belongs to a
+            retired source reaches the caller as a neutral stale refusal, never the raw outcome."""
+            def stale() -> PluginCommandError:
+                return PluginCommandError(
+                    "Lens switched operator while send now ran; check the agent's queue", kind="stale"
+                )
+            try:
+                # Closing one seat must not release the lane or cancel other callers.
+                result = await asyncio.shield(pending)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                if generation != self._session_source_generation:
+                    raise stale() from error
+                raise
+            if generation != self._session_source_generation:
+                raise stale()
+            return result
+
         arrival_generation = self._session_source_generation
         gateway = body.expected_gateway_url
         reader = None
@@ -3702,8 +3722,7 @@ class NexusBackend:
                 # Admitted under an earlier source (operator/credentials changed): never share its
                 # result or let it carry the new authority. The lane stays reserved; refuse neutrally.
                 raise lane_busy()
-            # Closing one seat must not release the lane or cancel other callers.
-            return await asyncio.shield(pending)
+            return await fenced(pending, generation)
 
         generation = arrival_generation
         if generation != self._session_source_generation:
@@ -3722,13 +3741,7 @@ class NexusBackend:
                 done.exception()
 
         pending.add_done_callback(retire)
-        result = await asyncio.shield(pending)
-        if generation != self._session_source_generation:
-            # Completion belongs to the retired source; do not publish it into the new one.
-            raise PluginCommandError(
-                "Lens switched operator while send now ran; check the agent's queue", kind="stale"
-            )
-        return result
+        return await fenced(pending, generation)
 
     async def _session_command_reader(self, body: NexusCommandArgs):
         return await self._session_reader(

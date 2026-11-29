@@ -2115,6 +2115,43 @@ def test_send_now_retired_before_reader_acquisition_does_not_dispatch(monkeypatc
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("ok", [True, False], ids=["late_ack", "late_error"])
+def test_send_now_no_old_completion_in_replacement_view(monkeypatch, ok):
+    reader = _CommandReader()
+    backend = _command_backend(monkeypatch, reader)
+
+    async def exercise():
+        sent, joining = asyncio.Event(), asyncio.Event()
+        original_send = reader.send_command
+
+        def on_send(*args, **kwargs):
+            original_send(*args, **kwargs)
+            sent.set()
+
+        async def exact_reader(name, *_args, **_kwargs):
+            if name == "second-seat":
+                joining.set()
+            return reader
+
+        monkeypatch.setattr(reader, "send_command", on_send)
+        monkeypatch.setattr(backend, "_session_reader", exact_reader)
+        lane = {"agentId": "a_otto", "sessionId": "s_otto", "expectedGatewayUrl": reader.gateway}
+        first = asyncio.create_task(backend.send_now(NexusSendNowArgs(name="otto", **lane), object()))
+        await asyncio.wait_for(sent.wait(), 1)
+        second = asyncio.create_task(backend.send_now(NexusSendNowArgs(name="second-seat", **lane), object()))
+        await asyncio.wait_for(joining.wait(), 1)
+        assert not first.done() and not second.done()
+        backend._invalidate_session_sources()
+        reader._result = ({"t": "command.done", "ok": True} if ok else
+                          {"t": "command.err", "code": "invalid_args", "error": "A-only command result"})
+        results = await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 1)
+        assert len(reader.sent) == 1
+        assert [getattr(r, "kind", None) for r in results] == ["stale", "stale"]
+        assert all("A-only command result" not in str(r) for r in results)
+
+    asyncio.run(exercise())
+
+
 def test_commands_returns_the_session_catalog(monkeypatch):
     catalog = {
         "t": "commands.catalog",

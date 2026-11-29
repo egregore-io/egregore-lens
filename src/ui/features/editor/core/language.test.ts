@@ -1,0 +1,309 @@
+import { EditorState, type Extension } from "@codemirror/state";
+import { syntaxHighlighting, syntaxTree } from "@codemirror/language";
+import { highlightTree } from "@lezer/highlight";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  cachedLanguageSupport,
+  createLanguageRegistry,
+  languageForPath,
+  loadLanguageSupport,
+  resetLanguageCacheForTesting,
+  syntaxLanguageForPath,
+  type LanguageLoaderFn,
+  type SyntaxLanguage,
+} from "./language";
+import { lensHighlightStyle } from "./theme";
+
+const ALL_SYNTAX_LANGUAGES: readonly SyntaxLanguage[] = [
+  "javascript",
+  "typescript",
+  "markdown",
+  "python",
+  "json",
+  "yaml",
+  "toml",
+  "css",
+  "html",
+  "rust",
+  "go",
+  "shell",
+  "sql",
+];
+
+function collectTokens(code: string, extension: Extension): Array<{ text: string; classes: string }> {
+  const state = EditorState.create({
+    doc: code,
+    extensions: [extension, syntaxHighlighting(lensHighlightStyle)],
+  });
+  const tree = syntaxTree(state);
+  const tokens: Array<{ text: string; classes: string }> = [];
+  highlightTree(tree, lensHighlightStyle, (from, to, classes) => {
+    tokens.push({ text: code.slice(from, to), classes });
+  });
+  return tokens;
+}
+
+afterEach(() => {
+  resetLanguageCacheForTesting();
+});
+
+describe("syntaxLanguageForPath and languageForPath", () => {
+  const cases: ReadonlyArray<readonly [string, SyntaxLanguage]> = [
+    // JavaScript
+    ["/repo/app.js", "javascript"],
+    ["/repo/App.jsx", "javascript"],
+    ["/repo/mod.mjs", "javascript"],
+    ["/repo/legacy.cjs", "javascript"],
+    // TypeScript
+    ["/repo/app.ts", "typescript"],
+    ["/repo/App.tsx", "typescript"],
+    ["/repo/mod.mts", "typescript"],
+    ["/repo/legacy.cts", "typescript"],
+    ["/repo/types.d.ts", "typescript"],
+    // Markdown
+    ["/repo/README.md", "markdown"],
+    ["/repo/docs.mdx", "markdown"],
+    ["/repo/notes.markdown", "markdown"],
+    // Python
+    ["/repo/main.py", "python"],
+    ["/repo/stubs.pyi", "python"],
+    // JSON / JSONC
+    ["/repo/package.json", "json"],
+    ["/repo/tsconfig.jsonc", "json"],
+    ["/repo/.eslintrc.json", "json"],
+    // YAML
+    ["/repo/config.yml", "yaml"],
+    ["/repo/workflow.yaml", "yaml"],
+    // TOML
+    ["/repo/Cargo.toml", "toml"],
+    // CSS / SCSS
+    ["/repo/styles.css", "css"],
+    ["/repo/theme.scss", "css"],
+    // HTML / XML / SVG
+    ["/repo/index.html", "html"],
+    ["/repo/legacy.htm", "html"],
+    ["/repo/feed.xml", "html"],
+    ["/repo/logo.svg", "html"],
+    // Rust
+    ["/repo/lib.rs", "rust"],
+    // Go
+    ["/repo/server.go", "go"],
+    // Shell
+    ["/repo/deploy.sh", "shell"],
+    ["/repo/init.bash", "shell"],
+    ["/repo/env.zsh", "shell"],
+    ["/repo/compat.ksh", "shell"],
+    // SQL
+    ["/repo/schema.sql", "sql"],
+  ];
+
+  it.each(cases)("maps %s to %s", (filePath, expected) => {
+    expect(syntaxLanguageForPath(filePath)).toBe(expected);
+    expect(languageForPath(filePath)).toBe(expected);
+  });
+
+  it("matches extensions case-insensitively and across Windows path separators", () => {
+    expect(syntaxLanguageForPath("/repo/DATA.JSON")).toBe("json");
+    expect(syntaxLanguageForPath("C:\\src\\MAIN.RS")).toBe("rust");
+    expect(syntaxLanguageForPath("/repo/QUERY.SQL")).toBe("sql");
+    expect(syntaxLanguageForPath("/repo/Config.YAML")).toBe("yaml");
+    expect(syntaxLanguageForPath("/repo/Cargo.TOML")).toBe("toml");
+    expect(syntaxLanguageForPath("/repo/Build.SH")).toBe("shell");
+    expect(syntaxLanguageForPath("/repo/Page.HTML")).toBe("html");
+    expect(syntaxLanguageForPath("/repo/Theme.CSS")).toBe("css");
+    expect(syntaxLanguageForPath("/repo/App.TSX")).toBe("typescript");
+    expect(syntaxLanguageForPath("/repo/Server.Go")).toBe("go");
+    expect(syntaxLanguageForPath("/repo/Script.Py")).toBe("python");
+    expect(syntaxLanguageForPath("/repo/Notes.MD")).toBe("markdown");
+  });
+
+  it("returns null (plain) for unknown, plain-text, and extensionless paths", () => {
+    const plainPaths = [
+      "/repo/notes.txt",
+      "/repo/output.log",
+      "/repo/README",
+      "/repo/Makefile",
+      "/repo/archive.unknown",
+      "/repo/folder.rs/README",
+      "/repo/.json",
+      "/repo/trailing.",
+      "",
+    ];
+    for (const filePath of plainPaths) {
+      expect(syntaxLanguageForPath(filePath), filePath).toBeNull();
+      expect(languageForPath(filePath), filePath).toBe("plain");
+    }
+  });
+});
+
+describe("createLanguageRegistry lazy loading and caching", () => {
+  function makeStubLoaders() {
+    const calls: Record<SyntaxLanguage, number> = Object.fromEntries(
+      ALL_SYNTAX_LANGUAGES.map((lang) => [lang, 0]),
+    ) as Record<SyntaxLanguage, number>;
+    const loaders = Object.fromEntries(
+      ALL_SYNTAX_LANGUAGES.map((lang) => [
+        lang,
+        vi.fn<LanguageLoaderFn>(async () => {
+          calls[lang] += 1;
+          return [];
+        }),
+      ]),
+    ) as Record<SyntaxLanguage, ReturnType<typeof vi.fn<LanguageLoaderFn>>>;
+    return { calls, loaders };
+  }
+
+  it("does not invoke any loader for plain text and only loads requested languages", async () => {
+    const { calls, loaders } = makeStubLoaders();
+    const registry = createLanguageRegistry(loaders);
+
+    expect(await registry.load("plain")).toBeNull();
+    expect(registry.cached("plain")).toBeNull();
+    for (const lang of ALL_SYNTAX_LANGUAGES) {
+      expect(calls[lang]).toBe(0);
+    }
+
+    const rustExt = await registry.load("rust");
+    expect(rustExt).not.toBeNull();
+    expect(calls.rust).toBe(1);
+    expect(registry.cached("rust")).toBe(rustExt);
+
+    // Repeat loads return the cached extension without calling the loader again.
+    expect(await registry.load("rust")).toBe(rustExt);
+    expect(calls.rust).toBe(1);
+
+    // Unrequested languages were never loaded.
+    expect(calls.sql).toBe(0);
+    expect(calls.json).toBe(0);
+    expect(calls.go).toBe(0);
+  });
+
+  it("deduplicates concurrent loads for the same language", async () => {
+    let resolveSql!: (ext: Extension) => void;
+    const { loaders } = makeStubLoaders();
+    const sqlExt: Extension = [];
+    loaders.sql = vi.fn(
+      () =>
+        new Promise<Extension>((resolve) => {
+          resolveSql = resolve;
+        }),
+    );
+
+    const registry = createLanguageRegistry(loaders);
+    const first = registry.load("sql");
+    const second = registry.load("sql");
+    expect(loaders.sql).toHaveBeenCalledTimes(1);
+
+    resolveSql(sqlExt);
+    expect(await first).toBe(sqlExt);
+    expect(await second).toBe(sqlExt);
+  });
+
+  it("clears in-flight state on failure so a subsequent retry can succeed", async () => {
+    const { loaders } = makeStubLoaders();
+    let attempt = 0;
+    const recovered: Extension = [];
+    loaders.toml = vi.fn(async () => {
+      attempt += 1;
+      if (attempt === 1) throw new Error("chunk load failed");
+      return recovered;
+    });
+
+    const registry = createLanguageRegistry(loaders);
+    await expect(registry.load("toml")).rejects.toThrow("chunk load failed");
+    expect(registry.cached("toml")).toBeNull();
+
+    expect(await registry.load("toml")).toBe(recovered);
+    expect(loaders.toml).toHaveBeenCalledTimes(2);
+    expect(registry.cached("toml")).toBe(recovered);
+  });
+});
+
+describe("built-in lazy language grammars produce syntax tokens without warnings", () => {
+  const samples: Readonly<Record<SyntaxLanguage, { code: string; expectedTokens: readonly string[] }>> = {
+    javascript: {
+      code: '// js\nconst count = 42;\nexport function greet(name) { return "hi"; }',
+      expectedTokens: ["// js", "const", "42", '"hi"'],
+    },
+    typescript: {
+      code: '// ts\ninterface User { id: number; }\nconst ok: boolean = true;',
+      expectedTokens: ["// ts", "interface", "const", "true"],
+    },
+    markdown: {
+      code: "# Heading\n\nSome **bold** text and [link](https://example.com).",
+      expectedTokens: ["Heading", "bold", "https://example.com"],
+    },
+    python: {
+      code: '# py\ndef compute(n):\n    return True if n > 0 else "none"\n',
+      expectedTokens: ["# py", "def", "return", "True", '"none"'],
+    },
+    json: {
+      code: '{\n  // jsonc note\n  "name": "lens",\n  "count": 3,\n  "enabled": true,\n  "empty": null\n}',
+      expectedTokens: ["// jsonc note", '"name"', '"lens"', "3", "true", "null"],
+    },
+    yaml: {
+      code: "---\n# config\nservice: lens\nport: 1463\nenabled: true\nscript: |\n  echo hello\n",
+      expectedTokens: ["---", "# config", "service", "1463", "true", "  echo hello"],
+    },
+    toml: {
+      code: '# cargo\n[package]\nname = "lens"\nversion = 2\nactive = true\ndesc = """\nmulti\nline"""\n',
+      expectedTokens: ["# cargo", "package", "name", '"lens"', "2", "true"],
+    },
+    css: {
+      code: "/* style */\n.panel { display: grid; gap: 12px; color: inherit; }\n",
+      expectedTokens: ["/* style */", "display", "12"],
+    },
+    html: {
+      code: '<!-- doc -->\n<svg viewBox="0 0 10 10"><path d="M0 0" /></svg>\n',
+      expectedTokens: ["<!-- doc -->", "svg", "viewBox", '"0 0 10 10"'],
+    },
+    rust: {
+      code: '/* outer /* nested */ */\n#[derive(Debug)]\npub fn main() -> Option<usize> {\n    let s = r#"raw"#;\n    println!("ok");\n    Some(42usize)\n}\n',
+      expectedTokens: ["/* outer /* nested */ */", "pub", "fn", "Option", "usize", 'r#"raw"#', "Some", "42usize"],
+    },
+    go: {
+      code: '// go\npackage main\nfunc run() error {\n\tmsg := `raw`\n\treturn nil\n}\n',
+      expectedTokens: ["// go", "package", "func", "error", "`raw`", "return", "nil"],
+    },
+    shell: {
+      code: '#!/usr/bin/env bash\n# deploy\nexport MODE="prod"\nif true; then\n  echo --verbose $MODE\nfi\n',
+      expectedTokens: ["#!/usr/bin/env bash", "# deploy", "export", "MODE", '"prod"', "if", "true", "echo", "--verbose", "$MODE", "fi"],
+    },
+    sql: {
+      code: "-- query\nSELECT id, COUNT(*) FROM users WHERE active = TRUE AND name != 'guest' LIMIT 10;\n",
+      expectedTokens: ["-- query", "SELECT", "COUNT", "FROM", "WHERE", "TRUE", "'guest'", "LIMIT", "10"],
+    },
+  };
+
+  it.each(ALL_SYNTAX_LANGUAGES)("loads and tokenizes %s cleanly", async (language) => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(cachedLanguageSupport(language)).toBeNull();
+      const extension = await loadLanguageSupport(language);
+      expect(extension).not.toBeNull();
+      expect(cachedLanguageSupport(language)).toBe(extension);
+
+      const { code, expectedTokens } = samples[language];
+      const tokens = collectTokens(code, extension!);
+      expect(tokens.length).toBeGreaterThan(0);
+
+      for (const expected of expectedTokens) {
+        const matched = tokens.some((token) => token.text.includes(expected));
+        expect(matched, `${language}: expected highlighted token containing ${JSON.stringify(expected)}`).toBe(true);
+      }
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("handles unterminated constructs and arbitrary punctuation cleanly without stalling", async () => {
+    const gnarly = '/* unterminated\n"""unterminated\nr###"raw\n\'single\n`backtick\n:::[[[###$$$';
+    for (const language of ALL_SYNTAX_LANGUAGES) {
+      const extension = await loadLanguageSupport(language);
+      expect(extension).not.toBeNull();
+      const tokens = collectTokens(gnarly, extension!);
+      expect(Array.isArray(tokens)).toBe(true);
+    }
+  });
+});

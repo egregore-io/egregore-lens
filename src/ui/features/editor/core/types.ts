@@ -21,7 +21,21 @@ export type C39FileRange = Readonly<{
 
 export type FacilityStatus = Readonly<{ available: boolean; reason?: string }>;
 
-export type EditorLanguage = "markdown" | "javascript" | "typescript" | "python" | "plain";
+export type EditorLanguage =
+  | "javascript"
+  | "typescript"
+  | "markdown"
+  | "python"
+  | "json"
+  | "yaml"
+  | "toml"
+  | "css"
+  | "html"
+  | "rust"
+  | "go"
+  | "shell"
+  | "sql"
+  | "plain";
 
 export type LineBreakKind = "none" | "lf" | "crlf" | "cr" | "mixed";
 export type LineEnding = LineBreakKind;

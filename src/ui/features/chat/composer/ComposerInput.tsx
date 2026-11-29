@@ -1278,10 +1278,9 @@ function ModelChip({
   useEffect(() => {
     if (!open || !focusPermissionsOnOpen) return;
     const focusTarget = () => {
-      const target =
-        optionsRef.current?.querySelector<HTMLElement>(
-          '[data-plan-exit-target="true"]:not([data-disabled]):not([aria-disabled="true"]):not([disabled])',
-        ) ?? enabledOptionControls()[0];
+      const target = optionsRef.current?.querySelector<HTMLElement>(
+        '[data-plan-exit-target="true"]:not([data-disabled]):not([aria-disabled="true"]):not([disabled])',
+      );
       if (target && document.activeElement !== target) {
         target.focus();
       }
@@ -1289,7 +1288,7 @@ function ModelChip({
     focusTarget();
     const frame = window.requestAnimationFrame(focusTarget);
     return () => window.cancelAnimationFrame(frame);
-  }, [open, focusPermissionsOnOpen, enabledOptionControls]);
+  }, [open, focusPermissionsOnOpen]);
 
   if (presentation?.readOnly && !optionsWritable) {
     return (
@@ -1569,6 +1568,11 @@ function exitPlanChoiceOf(
   );
 }
 
+function eligibleNonPlanChoicesOf(control: ChatModelOptionControl) {
+  const plan = planChoiceOf(control);
+  return control.choices.filter((choice) => choice !== plan && !choice.disabledReason);
+}
+
 /** The plan-mode state of the current options, for the composer's plan bar. */
 function planModeOf(
   options: ChatModelOptions | undefined,
@@ -1582,6 +1586,7 @@ function planModeOf(
     plan,
     active: control.current === plan.id,
     exit: exitPlanChoiceOf(control, confirmedPriorChoiceId),
+    hasAlternative: eligibleNonPlanChoicesOf(control).length > 0,
   };
 }
 
@@ -1929,7 +1934,9 @@ function ModelOptionRows({
   const planActive = plan !== undefined && control.current === plan.id;
   const exit = exitPlanChoiceOf(control, confirmedPriorModeId);
   const menuChoices = plan ? control.choices.filter((choice) => choice !== plan) : control.choices;
-  const hasMenuChoices = menuChoices.some((choice) => !choice.disabledReason);
+  const hasMenuChoices = plan
+    ? eligibleNonPlanChoicesOf(control).length > 0
+    : menuChoices.some((choice) => !choice.disabledReason);
   const menuUnavailableReason = !hasMenuChoices
     ? (plan ? "No other permission modes are available." : "No choices are available.")
     : undefined;
@@ -2053,25 +2060,29 @@ function PlanModeBar({
     confirmedPriorModeId,
   );
   if (!state?.active) return null;
-  const { control, exit } = state;
+  const { control, exit, hasAlternative } = state;
+  const exitDisabledReason =
+    control.disabledReason ??
+    (!hasAlternative ? "No other permission modes are available." : undefined);
   const exitTarget = exit?.id ?? "__choose__";
   return (
     <div className="lens-composer-plan-bar" role="status" data-testid="composer-plan-bar">
       <ListChecks className="lens-composer-plan-bar-icon" aria-hidden />
       <b>Plan mode</b>
-      <small className="u-truncate">Plans only, changes nothing</small>
+      <small className="u-truncate">{exitDisabledReason ?? "Plans only, changes nothing"}</small>
       <button
         type="button"
         className="lens-composer-plan-bar-exit"
-        disabled={Boolean(control.disabledReason)}
+        disabled={Boolean(exitDisabledReason)}
         title={
-          control.disabledReason ??
+          exitDisabledReason ??
           (exit
             ? `Leave plan mode for ${permissionCopy(exit).label}`
             : "Choose a permission mode to exit Plan mode")
         }
         {...optionPressHandlers(gestureGuard, control, exitTarget)}
         onClick={() => {
+          if (exitDisabledReason) return;
           if (!gestureGuard.consumeOptionActivation(control, exitTarget)) return;
           if (exit) pickModelOption(control, exit.id);
           else onRequireExplicitModeChoice();

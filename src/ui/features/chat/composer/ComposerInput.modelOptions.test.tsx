@@ -439,12 +439,56 @@ describe("composer model options column", () => {
       },
     });
     openMenu();
-    await screen.findByTestId("composer-model-options");
+    const panel = await screen.findByTestId("composer-model-options");
     const permTrigger = await screen.findByRole("menuitem", { name: "Permissions: Choose…" });
     expect(permTrigger.getAttribute("aria-disabled")).toBe("true");
-    expect(screen.getByText("No other permission modes are available.")).toBeTruthy();
+    expect(panel.textContent).toContain("No other permission modes are available.");
     fireEvent.click(permTrigger);
     expect(screen.queryByRole("menuitemradio", { name: "Auto" })).toBeNull();
+  });
+
+  it("disables PlanModeBar Exit with reason and does not open picker onto Low effort when no non-plan alternative is eligible", () => {
+    const selectEffort = vi.fn();
+    const selectMode = vi.fn();
+    composer({
+      modelOptions: {
+        controls: [
+          {
+            id: "effort",
+            label: "Reasoning",
+            role: "reasoning",
+            current: "high",
+            select: selectEffort,
+            choices: [
+              { id: "low", label: "Low" },
+              { id: "high", label: "High" },
+            ],
+          },
+          {
+            id: "mode",
+            label: "Mode",
+            bindingKey: "rt-a",
+            current: "plan",
+            select: selectMode,
+            choices: [
+              { id: "plan", label: "Plan" },
+              { id: "auto", label: "Auto", disabledReason: "Locked by policy" },
+            ],
+          },
+        ],
+      },
+    });
+    const bar = screen.getByTestId("composer-plan-bar");
+    expect(bar.textContent).toContain("No other permission modes are available.");
+    const exitBtn = screen.getByRole("button", { name: "Exit" }) as HTMLButtonElement;
+    expect(exitBtn.disabled).toBe(true);
+    expect(exitBtn.getAttribute("title")).toBe("No other permission modes are available.");
+
+    fireEvent.click(exitBtn);
+    expect(screen.queryByTestId("composer-model-options")).toBeNull();
+    expect(screen.queryByRole("menuitemradio", { name: "Low" })).toBeNull();
+    expect(selectEffort).not.toHaveBeenCalled();
+    expect(selectMode).not.toHaveBeenCalled();
   });
 
   it("rejects a held gesture on an effort segment when the offer is replaced before release, while a fresh press succeeds", async () => {

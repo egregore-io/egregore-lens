@@ -112,6 +112,9 @@ type ChatModelOptionControl = ChatModelOptions["controls"][number];
 export type NexusComposerTelemetry = NonNullable<NonNullable<
   Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]
 >["telemetry"]>;
+export type NexusComposerSubagents = NonNullable<NonNullable<
+  Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]
+>["subagents"]>;
 
 const NEXUS_ATTACHMENT_HEADER = "Attachments:";
 
@@ -371,6 +374,7 @@ export function buildNexusChatContract(options: {
   queue?: ChatQueueAddOnCapability;
   profile?: NexusSessionModelProfile;
   telemetry?: NexusComposerTelemetry;
+  subagents?: NexusComposerSubagents;
   workingDirectory?: NexusComposerWorkingDirectory;
   runtimeMode?: NexusSessionRuntimeMode;
   controlRequests?: ChatControlRequestsAddOnCapability;
@@ -668,6 +672,7 @@ export function buildNexusChatContract(options: {
           : [],
       profile: options.mode === "session" ? options.profile : undefined,
       ...(options.mode === "session" && options.telemetry ? { telemetry: options.telemetry } : {}),
+      ...(options.mode === "session" && options.subagents ? { subagents: options.subagents } : {}),
     },
   });
 }

@@ -1260,7 +1260,7 @@ describe("Nexus project integration: fleet source", () => {
       ]),
     ).toEqual([
       // Amendment 1: the mark carries harness + state; the detail is its fallback.
-      { linkId: "link-a_ada", label: "ada-renamed", state: "online", activity: "working", currentWork: "reviewing", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" } },
+      { linkId: "link-a_ada", label: "ada-renamed", state: "online", activity: "working", currentWork: "reviewing", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" }, agentId: "a_ada", sessionId: "s1" },
       { linkId: "link-a_bo", label: "bo", state: "offline", detail: "codex", detailMark: { id: "codex", label: "Codex, offline", tooltip: "Offline", emphasis: "muted" } },
       { linkId: "link-a_cy", label: "cy", state: "unavailable", detail: "codex", detailMark: { id: "codex", label: "Codex, status unknown", tooltip: "Status unknown", emphasis: "muted" } },
       { linkId: "link-a_gone", label: "gone", state: "unavailable" },
@@ -1282,10 +1282,10 @@ describe("Nexus project integration: fleet source", () => {
     expect(
       binding.fleet!.getSnapshot([agentLink("a_cl"), agentLink("a_odd"), agentLink("a_none")]),
     ).toEqual([
-      { linkId: "link-a_cl", label: "cl", state: "online", detail: "claude", detailMark: { id: "claude-code", label: "Claude, online", tooltip: "Online", emphasis: "normal" } },
+      { linkId: "link-a_cl", label: "cl", state: "online", detail: "claude", detailMark: { id: "claude-code", label: "Claude, online", tooltip: "Online", emphasis: "normal" }, agentId: "a_cl", sessionId: "s1" },
       // No mark for an unmapped harness: the plain text stays.
-      { linkId: "link-a_odd", label: "odd", state: "online", detail: "other" },
-      { linkId: "link-a_none", label: "none", state: "online" },
+      { linkId: "link-a_odd", label: "odd", state: "online", detail: "other", agentId: "a_odd", sessionId: "s2" },
+      { linkId: "link-a_none", label: "none", state: "online", agentId: "a_none", sessionId: "s3" },
     ]);
   });
 
@@ -1302,9 +1302,9 @@ describe("Nexus project integration: fleet source", () => {
     expect(
       binding.fleet!.getSnapshot([agentLink("a_oc"), agentLink("a_he"), agentLink("a_pi")]),
     ).toEqual([
-      { linkId: "link-a_oc", label: "oc", state: "online", detail: "opencode", detailMark: { id: "opencode", label: "OpenCode, online", tooltip: "Online", emphasis: "normal" } },
-      { linkId: "link-a_he", label: "he", state: "online", detail: "hermes" },
-      { linkId: "link-a_pi", label: "pi", state: "online", detail: "pi" },
+      { linkId: "link-a_oc", label: "oc", state: "online", detail: "opencode", detailMark: { id: "opencode", label: "OpenCode, online", tooltip: "Online", emphasis: "normal" }, agentId: "a_oc", sessionId: "s1" },
+      { linkId: "link-a_he", label: "he", state: "online", detail: "hermes", agentId: "a_he", sessionId: "s2" },
+      { linkId: "link-a_pi", label: "pi", state: "online", detail: "pi", agentId: "a_pi", sessionId: "s3" },
     ]);
   });
 
@@ -1354,7 +1354,7 @@ describe("Nexus project integration: fleet source", () => {
     binding.fleet!.subscribe(listener);
     expect(subscribe).toHaveBeenCalledWith(listener);
     await expect(binding.fleet!.refresh([agentLink("a_ada")])).resolves.toEqual([
-      { linkId: "link-a_ada", label: "ada", state: "online", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" } },
+      { linkId: "link-a_ada", label: "ada", state: "online", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" }, agentId: "a_ada", sessionId: "s1" },
     ]);
     expect(refresh).toHaveBeenCalledTimes(1);
   });

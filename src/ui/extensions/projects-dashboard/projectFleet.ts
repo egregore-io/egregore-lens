@@ -8,6 +8,7 @@ import type {
   ProjectIntegrationId,
 } from "@/ports";
 import { validatePresentationMark } from "@/ui/workbench/chrome/header/PresentationMark";
+import type { NexusSubagent } from "@/runtime/nexus/contract/types";
 import type {
   ProjectDetail,
   ProjectMeta,
@@ -15,6 +16,10 @@ import type {
   ProjectRuntimeLink,
 } from "@/runtime/types/projects";
 import type { SessionMeta } from "@/runtime/types/sessions";
+import {
+  liveSubagentsOf,
+  normalizeNexusSubagents,
+} from "@/ui/extensions/host";
 
 /** A native Lens session in the Fleet. */
 export type ProjectFleetSessionMember = {
@@ -53,6 +58,9 @@ export type ProjectFleetLinkMember = {
   /** Registered provider title (the plugin's registered name). */
   providerTitle: string;
   state: ProjectFleetLinkState;
+  agentId?: string;
+  sessionId?: string;
+  subagents?: readonly NexusSubagent[];
   /** Optional provider-reported live work state (working / waiting / idle). */
   activity?: ProjectFleetLinkActivity;
   currentWork?: string;
@@ -198,10 +206,16 @@ export function buildProjectFleetLinkMembers({
         : "unavailable";
       const activity = readLinkActivity(row);
       const currentWork = state === "online" ? readCurrentWork(row) : null;
+      const agentId = readRowIdentity(row, "agentId");
+      const sessionId = readRowIdentity(row, "sessionId");
+      const subagents = state === "online" ? readRowSubagents(row) : [];
       members.push({
         ...base,
         label: boundedText(row.label) ?? stored,
         state,
+        ...(agentId ? { agentId } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        ...(subagents.length > 0 ? { subagents } : {}),
         ...(activity ? { activity } : {}),
         ...(currentWork ? { currentWork } : {}),
         statusLabel: state,
@@ -229,6 +243,25 @@ function readCurrentWork(row: ProjectFleetLinkRow): string | null {
     return boundedText(row.currentWork)?.trim() || null;
   } catch {
     return null;
+  }
+}
+
+function readRowIdentity(
+  row: ProjectFleetLinkRow,
+  key: "agentId" | "sessionId",
+): string | undefined {
+  try {
+    return boundedText((row as Record<string, unknown>)[key])?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readRowSubagents(row: ProjectFleetLinkRow): NexusSubagent[] {
+  try {
+    return liveSubagentsOf(normalizeNexusSubagents((row as { subagents?: unknown }).subagents));
+  } catch {
+    return [];
   }
 }
 

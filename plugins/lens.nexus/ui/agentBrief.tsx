@@ -30,12 +30,14 @@ import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { SessionArtifactGroup } from "@/runtime/implementations/tauriCommands";
 import type { NexusUi, NexusSessionLaneAuthority } from "./runtime";
 import { avatarForMember, type NexusAvatar } from "./store";
-import type { NexusMember, NexusRuntime, NexusThread } from "./model";
+import type { NexusMember, NexusRuntime, NexusSubagent, NexusThread } from "./model";
 import {
   harnessKind,
   isLivePresence,
   memberIdentity,
+  resolveAgentLiveSubagents,
   runtimeCapabilities,
+  runtimeForMember,
   shortSession,
 } from "./model";
 import { useNexusSnapshot } from "./hooks";
@@ -111,6 +113,7 @@ export function AgentBrief({
   gatewayUrl,
   backLabel,
   onBack,
+  initialTab,
 }: {
   ui: NexusUi;
   name: string;
@@ -118,6 +121,7 @@ export function AgentBrief({
   gatewayUrl?: string;
   backLabel?: string;
   onBack?: () => void;
+  initialTab?: "drilldown" | "tasks" | "session" | "details";
 }) {
   const snapshot = useNexusSnapshot(ui.store);
   const sourceCurrent = !gatewayUrl || snapshot.status?.gatewayUrl === gatewayUrl;
@@ -171,6 +175,20 @@ export function AgentBrief({
   }, [readRuntimes, setRuntimes]);
 
   const runtime = runtimeSnapshot ? runtimeSnapshot.runtime ?? null : selectRuntime(runtimes);
+  const fleetRuntime = runtimeForMember(member, snapshot.runtimes);
+  const liveSubagents = useMemo(
+    () =>
+      liveSource
+        ? resolveAgentLiveSubagents({
+            runtime,
+            runtimePhase: runtimeSnapshot?.phase,
+            runtimeAwaitingRecovery: runtimeSnapshot?.awaitingRecovery,
+            fleetRuntime,
+            member,
+          })
+        : [],
+    [fleetRuntime, liveSource, member, runtime, runtimeSnapshot?.awaitingRecovery, runtimeSnapshot?.phase],
+  );
 
   const modelAuthority = useMemo<NexusSessionLaneAuthority | undefined>(() => {
     if (authority) return authority;
@@ -355,6 +373,7 @@ export function AgentBrief({
         runtimePhase: runtimeSnapshot?.phase,
         runtimeInvalid: runtimeSnapshot?.report.invalid,
         runtimes,
+        liveSubagents,
         avatar,
         modelSnapshot,
         streamSnapshot,
@@ -396,6 +415,7 @@ export function AgentBrief({
       runtimeSnapshot?.phase,
       runtimeSnapshot?.report.invalid,
       runtimes,
+      liveSubagents,
       snapshot.threads,
       snapshot.status?.gatewayUrl,
       snapshot.status?.connected,
@@ -408,6 +428,7 @@ export function AgentBrief({
       contract={contract}
       backLabel={backLabel}
       onBack={onBack}
+      initialTab={initialTab}
       testId="nexus-agent-brief"
     />
   );
@@ -436,6 +457,7 @@ function buildAgentBriefContract({
   runtimePhase,
   runtimeInvalid,
   runtimes,
+  liveSubagents,
   avatar,
   modelSnapshot,
   streamSnapshot,
@@ -458,6 +480,7 @@ function buildAgentBriefContract({
   runtimePhase?: RuntimeSnapshotState["phase"];
   runtimeInvalid?: boolean;
   runtimes: readonly NexusRuntime[] | null;
+  liveSubagents: readonly NexusSubagent[];
   avatar: NexusAvatar;
   modelSnapshot: ReturnType<NexusUi["sessionModelSnapshot"]>;
   streamSnapshot: ReturnType<NexusUi["sessionStream"]["getSnapshot"]> | null;
@@ -616,7 +639,15 @@ function buildAgentBriefContract({
       live: liveFacts.liveActivity ? { label: liveFacts.liveActivity } : undefined,
     },
     tasks: {
-      subagents: [],
+      subagents: liveSubagents.map((subagent) => ({
+        id: subagent.id,
+        label: subagent.who,
+        live: subagent.live,
+        ...(subagent.task ? { detail: subagent.task } : {}),
+        ...(subagent.model ? { model: subagent.model } : {}),
+        startedAt: subagent.startedAt,
+        open: () => {},
+      })),
       background: [],
     },
     session: [

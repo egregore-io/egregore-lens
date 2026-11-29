@@ -30,6 +30,22 @@ export type NexusTransport =
   | "opencode-plugin"
   | "codex-appserver";
 
+export type NexusSubagentKind =
+  | "claude_subagent"
+  | "codex_thread"
+  | "codex_exec"
+  | "agy_subagent";
+
+export type NexusSubagent = {
+  id: string;
+  who: string;
+  kind?: NexusSubagentKind | string;
+  task?: string;
+  startedAt: number;
+  model?: string;
+  live: boolean;
+};
+
 /** Lens roster projection: Gateway presence plus metadata.lens affordances. */
 export type NexusMember = {
   agentId: string;
@@ -41,6 +57,7 @@ export type NexusMember = {
   project?: string | null;
   presence: NexusPresence;
   currentWork: string | null;
+  subagents?: readonly NexusSubagent[];
 };
 
 /** Lens agent projection over GET /agents/:id plus metadata.lens. */
@@ -70,6 +87,7 @@ export type NexusRuntime = {
   /** Declared ACP capability set — pending hugo's agent.runtimes addition;
    * absent today (attach inferred from transport). */
   capabilities?: readonly ("prompt" | "observe" | "attach")[];
+  subagents?: readonly NexusSubagent[];
 };
 
 /** Thread summary — read `thread.list` (observed live). */

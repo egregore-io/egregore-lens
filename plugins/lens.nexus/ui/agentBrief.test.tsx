@@ -1040,31 +1040,13 @@ describe("AgentBrief", () => {
                 subscriptionId: scenario === "awaitingSnapshot" ? "r1-watch-2" : "r1-watch",
                 agentId: "a_hugo",
                 sequence: 3,
-                runtimes: [liveRow],
+                runtimes: [scenario === "readyAbsent" ? {
+                  ...liveRow,
+                  modelReport: { ...liveRow.modelReport, reportRevision: liveRow.modelReport.reportRevision + 1 },
+                } : liveRow],
               },
             });
           });
-        }
-
-        if (scenario === "readyAbsent") {
-          expect(screen.queryByText("Compacting context · auto")).toBeNull();
-          act(() => {
-            ui.sessionStream.apply({
-              session: laneKey,
-              runtimeSessionId: "s_hugo",
-              op: "compaction_state",
-              state: "active",
-              compaction: {
-                operationId: "cmp-fresh",
-                phase: "started",
-                source: "claude",
-                trigger: "auto",
-              },
-            });
-          });
-          expect(await screen.findByText("Compacting context · auto")).toBeTruthy();
-          expect(document.querySelector('.lens-brief-dot[data-state="running"]')).toBeTruthy();
-          return;
         }
 
         expect(await screen.findByText("Compacting context · auto")).toBeTruthy();

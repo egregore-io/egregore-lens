@@ -8,9 +8,11 @@ import type {
   NexusMember,
   NexusRuntime,
   NexusStatus,
+  NexusSubagent,
   NexusThread,
 } from "./model";
 import { memberIdentity } from "./model";
+import { normalizeNexusSubagents } from "@/ui/features/subagents";
 
 export type NexusAvatar = {
   kind: "identicon";
@@ -103,6 +105,13 @@ export class NexusStore {
       revision: number;
       presence?: string;
       currentWork?: string | null;
+    }
+  >();
+  private runtimeLivePatches = new Map<
+    string,
+    {
+      revision: number;
+      subagents: readonly NexusSubagent[];
     }
   >();
 
@@ -239,11 +248,12 @@ export class NexusStore {
     lifecycle?: string;
     sessionId?: string;
     currentWork?: string | null;
+    subagents?: unknown;
     thread?: string;
     dm?: string;
     gatewayUrl?: string;
     state?: string;
-    data?: { presence?: string };
+    data?: { presence?: string; subagents?: unknown };
   }): void {
     if (event.kind === "gateway_connection") {
       // A dropped socket requests evidence; it cannot itself retire a viewer.
@@ -296,19 +306,39 @@ export class NexusStore {
       event,
       "currentWork",
     );
-    if (!event.sessionId || (typeof presence !== "string" && !hasCurrentWork)) {
+    const rawHasSubagents =
+      Object.prototype.hasOwnProperty.call(event, "subagents") ||
+      (event.data !== undefined && Object.prototype.hasOwnProperty.call(event.data, "subagents"));
+    const rawSubagents =
+      event.data !== undefined && Object.prototype.hasOwnProperty.call(event.data, "subagents")
+        ? event.data.subagents
+        : event.subagents;
+    const nextSubagents = rawHasSubagents
+      ? normalizeNexusSubagents(rawSubagents)
+      : undefined;
+    const hasSubagents = nextSubagents !== undefined;
+    if (!event.sessionId || (typeof presence !== "string" && !hasCurrentWork && !hasSubagents)) {
       return;
     }
     const revision = ++this.fleetRevision;
-    if (this.memberLivePatches.size >= 2048) this.memberLivePatches.clear();
-    const previousPatch = this.memberLivePatches.get(event.sessionId);
-    this.memberLivePatches.set(event.sessionId, {
-      ...previousPatch,
-      revision,
-      ...(typeof presence === "string" ? { presence } : {}),
-      ...(hasCurrentWork ? { currentWork: event.currentWork ?? null } : {}),
-    });
-    let changed = false;
+    if (typeof presence === "string" || hasCurrentWork) {
+      if (this.memberLivePatches.size >= 2048) this.memberLivePatches.clear();
+      const previousPatch = this.memberLivePatches.get(event.sessionId);
+      this.memberLivePatches.set(event.sessionId, {
+        ...previousPatch,
+        revision,
+        ...(typeof presence === "string" ? { presence } : {}),
+        ...(hasCurrentWork ? { currentWork: event.currentWork ?? null } : {}),
+      });
+    }
+    if (hasSubagents) {
+      if (this.runtimeLivePatches.size >= 2048) this.runtimeLivePatches.clear();
+      this.runtimeLivePatches.set(event.sessionId, {
+        revision,
+        subagents: nextSubagents,
+      });
+    }
+    let membersChanged = false;
     let matched = false;
     const members = this.snapshot.members.map((member) => {
       if (member.sessionId !== event.sessionId) {
@@ -320,24 +350,49 @@ export class NexusStore {
       const nextCurrentWork = hasCurrentWork
         ? (event.currentWork ?? null)
         : member.currentWork;
+      const resolvedSubagents = hasSubagents ? nextSubagents : member.subagents;
       if (
         member.presence === nextPresence &&
-        member.currentWork === nextCurrentWork
+        member.currentWork === nextCurrentWork &&
+        sameValue(member.subagents, resolvedSubagents) === member.subagents
       ) {
         return member;
       }
-      changed = true;
+      membersChanged = true;
       return {
         ...member,
         presence: nextPresence,
         currentWork: nextCurrentWork,
+        ...(hasSubagents ? { subagents: resolvedSubagents } : {}),
       };
     });
+    let runtimesChanged = false;
+    const runtimes = hasSubagents
+      ? this.snapshot.runtimes.map((runtime) => {
+          if (runtime.runtimeId !== event.sessionId) {
+            return runtime;
+          }
+          if (sameValue(runtime.subagents, nextSubagents) === runtime.subagents) {
+            return runtime;
+          }
+          runtimesChanged = true;
+          return {
+            ...runtime,
+            subagents: nextSubagents,
+          };
+        })
+      : this.snapshot.runtimes;
     if (!matched) {
+      if (runtimesChanged) this.commit({ runtimes });
       void this.refresh();
       return;
     }
-    if (changed) this.commit({ members });
+    if (membersChanged || runtimesChanged) {
+      this.commit({
+        ...(membersChanged ? { members } : {}),
+        ...(runtimesChanged ? { runtimes } : {}),
+      });
+    }
   }
 
   /** One refresh cycle: status first (gateway down = first-class state that
@@ -454,16 +509,42 @@ export class NexusStore {
       this.recoveryProbes.clear();
       this.offlineReadEpoch = undefined;
     }
-    const refreshedMembers = members?.members ?? this.snapshot.members;
+    const refreshedMembers = (members?.members ?? this.snapshot.members).map((member) => {
+      if (member.subagents === undefined) return member;
+      const subagents = normalizeNexusSubagents(member.subagents);
+      if (subagents) return { ...member, subagents };
+      const { subagents: _dropped, ...rest } = member;
+      return rest;
+    });
     const reconciledMembers = refreshedMembers.map((member) => {
       const live = this.memberLivePatches.get(member.sessionId);
-      if (!live || live.revision <= fleetRevisionAtStart) return member;
+      const subagentsPatch = this.runtimeLivePatches.get(member.sessionId);
+      const applyLive = Boolean(live && live.revision > fleetRevisionAtStart);
+      const applySubagents = Boolean(
+        subagentsPatch && subagentsPatch.revision > fleetRevisionAtStart,
+      );
+      if (!applyLive && !applySubagents) return member;
       return {
         ...member,
-        ...(live.presence !== undefined ? { presence: live.presence } : {}),
-        ...(Object.prototype.hasOwnProperty.call(live, "currentWork")
+        ...(applyLive && live?.presence !== undefined ? { presence: live.presence } : {}),
+        ...(applyLive && live && Object.prototype.hasOwnProperty.call(live, "currentWork")
           ? { currentWork: live.currentWork ?? null }
           : {}),
+        ...(applySubagents && subagentsPatch
+          ? { subagents: subagentsPatch.subagents }
+          : {}),
+      };
+    });
+    const reconciledRuntimes = runtimes.map((runtime) => {
+      const runtimeId = runtime.runtimeId;
+      if (!runtimeId) return runtime;
+      const subagentsPatch = this.runtimeLivePatches.get(runtimeId);
+      if (!subagentsPatch || subagentsPatch.revision <= fleetRevisionAtStart) {
+        return runtime;
+      }
+      return {
+        ...runtime,
+        subagents: subagentsPatch.subagents,
       };
     });
     // Unchanged answers keep the shown identities (the list, and each row
@@ -477,7 +558,7 @@ export class NexusStore {
         status: sameValue(previous.status, status),
         threads: threads ? sameRows(previous.threads, threads.threads, threadRowKey) : previous.threads,
         members: nextMembers,
-        runtimes: sameValue(previous.runtimes, runtimes),
+        runtimes: sameValue(previous.runtimes, reconciledRuntimes),
         avatars: nextMembers === previous.members ? previous.avatars : buildAvatars(nextMembers),
         errors: sameValue(previous.errors, errors),
       },
@@ -560,7 +641,14 @@ export class NexusStore {
       const rows = payload && Array.isArray(payload.runtimes) ? payload.runtimes : [];
       return rows
         .filter((row): row is NexusRuntime => Boolean(row) && typeof row === "object")
-        .slice(0, MAX_RUNTIME_ROWS);
+        .slice(0, MAX_RUNTIME_ROWS)
+        .map((row) => {
+          if (row.subagents === undefined) return row;
+          const subagents = normalizeNexusSubagents(row.subagents);
+          if (subagents) return { ...row, subagents };
+          const { subagents: _dropped, ...rest } = row;
+          return rest;
+        });
     } catch {
       return [];
     }

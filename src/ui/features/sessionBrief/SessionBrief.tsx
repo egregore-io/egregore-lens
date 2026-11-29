@@ -1,5 +1,10 @@
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
+import { Users } from "lucide-react";
+import {
+  formatSubagentElapsed,
+  formatSubagentsRunningLabel,
+} from "@/ui/features/subagents";
 import {
   Button,
   DropdownMenu,
@@ -42,15 +47,23 @@ export function SessionBrief({
   contract,
   backLabel,
   onBack,
+  initialTab,
   testId = "session-brief",
 }: {
   contract: SessionBriefContract;
   backLabel?: string;
   onBack?: () => void;
+  initialTab?: SessionBriefTab;
   testId?: string;
 }) {
-  const [tab, setTab] = useState<SessionBriefTab>("drilldown");
+  const [tab, setTab] = useState<SessionBriefTab>(initialTab ?? "drilldown");
   const [scaffold, setScaffold] = useState<SessionBriefScaffold | null>(null);
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
+  const liveSubagentCount = !contract.members
+    ? contract.tasks.subagents.filter((task) => task.live).length
+    : 0;
   const liveTaskCount =
     contract.tasks.subagents.filter((task) => task.live).length +
     contract.tasks.background.filter((task) => task.live).length;
@@ -96,6 +109,20 @@ export function SessionBrief({
         <SessionBriefHero contract={contract} />
         {contract.telemetry && <TelemetrySummary telemetry={contract.telemetry} />}
         <ContextStrip context={contract.context} actionsOnly={Boolean(contract.telemetry)} />
+        {liveSubagentCount > 0 ? (
+          <button
+            type="button"
+            className="lens-subagents-trigger lens-brief-subagents-bar"
+            data-variant="bar"
+            data-testid="session-brief-subagents-bar"
+            onClick={() => setTab("tasks")}
+          >
+            <Users className="lens-subagents-icon" aria-hidden="true" />
+            <span className="lens-subagents-trigger-label">
+              {formatSubagentsRunningLabel(liveSubagentCount)}
+            </span>
+          </button>
+        ) : null}
         <TabStrip
           className="lens-brief-tabs"
           activeId={tab}
@@ -633,6 +660,13 @@ function TaskFold({
   const live = rows.filter((row) => row.live);
   const done = rows.length - live.length;
   const ordered = [...live, ...rows.filter((row) => !row.live)];
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (live.length === 0) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [live.length]);
   return (
     <Disclosure
       label={label}
@@ -660,9 +694,14 @@ function TaskFold({
               <span data-warn={row.live ? "true" : "false"}>{row.label}</span>
               {row.detail ? <> — {row.detail}</> : null}
             </button>
+            {row.model ? (
+              <code className="lens-brief-krow-model">{row.model}</code>
+            ) : null}
             <span className="lens-brief-sub">
               {row.turn != null ? `turn ${row.turn} · ` : ""}
-              {row.live ? elapsed(row.startedAt) : duration(row.durationMs)}
+              {row.live
+                ? formatSubagentElapsed(row.startedAt, nowMs)
+                : duration(row.durationMs)}
             </span>
             {row.live && row.stop ? (
               <Button variant="outline" size="xs" onClick={() => void row.stop!()}>

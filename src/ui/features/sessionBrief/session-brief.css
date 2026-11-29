@@ -821,4 +821,15 @@
     align-items: flex-start;
     padding: var(--lens-space-4) var(--lens-space-3);
   }
+
+  .lens-brief-subagents-bar {
+    flex: 0 0 auto;
+  }
+
+  .lens-brief-krow-model {
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+    flex: none;
+  }
 }

@@ -21,6 +21,8 @@ import type {
 import {
   harnessKind,
   isLivePresence,
+  resolveAgentLiveSubagents,
+  runtimeForMember,
   visibleMembers,
   type NexusMember,
   type NexusThread,
@@ -283,10 +285,15 @@ export function projectNexusFleetRows(
         : null;
       const detail = harness ? { detail: harness, ...(mark ? { detailMark: mark } : {}) } : {};
       if (isLivePresence(member.presence)) {
+        const runtime = currentRoster ? runtimeForMember(member, snapshot.runtimes) : null;
+        const subagents = currentRoster ? resolveAgentLiveSubagents({ runtime, member }) : [];
         return {
           linkId: link.id,
           label: member.name,
           state: "online",
+          ...(member.agentId ? { agentId: member.agentId } : {}),
+          ...(member.sessionId ? { sessionId: member.sessionId } : {}),
+          ...(subagents.length > 0 ? { subagents } : {}),
           ...(currentRoster && member.presence === "busy" ? { activity: "working" as const } : {}),
           ...(currentRoster && member.currentWork?.trim() ? { currentWork: member.currentWork.trim() } : {}),
           ...detail,

@@ -2052,6 +2052,10 @@
       transition: none;
     }
   }
+
+  .lens-composer-subagents-row {
+    padding: 0 var(--lens-space-1) var(--lens-space-1);
+  }
 }
 
 /* Contract addOns.custom chips (identity / mode affordances). */

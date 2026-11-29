@@ -2,12 +2,13 @@ import { Chip, SectionHeaderCount } from "@/ui/design/patterns";
 import { PROJECTS_CENTER_TITLE } from "./projectsDashboardNavigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Folder } from "lucide-react";
-import { useAgentHealthAlerts, useWaitingAgentRequests, type PersistedActionItem, type ProjectMeta } from "@/ui/extensions/host";
+import { SubagentListPopover, useAgentHealthAlerts, useWaitingAgentRequests, type PersistedActionItem, type ProjectMeta } from "@/ui/extensions/host";
 import type { ProjectActionItemsSource } from "@/ports/extensions/ProjectIntegrationPort";
 import { useLensRuntime } from "@/runtime";
 import type { SessionMeta } from "@/runtime/types/sessions";
 import { ProjectsHomeCards } from "./ProjectsHomeCards";
 import { restoreProjectsHomeProject } from "./ProjectsHomeCardsModel";
+import { machineSubagentsFromFleets } from "./ProjectsHomeFleet";
 import {
   ProjectsHomeNeedDetail, ProjectsHomeNeeds, ProjectsHomeNeedsProvider,
 } from "./ProjectsHomeNeeds";
@@ -57,6 +58,7 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, actionItem
   const { readers, projections, results, rows, counts, fleets } = useProjectsHomeProjection({
     projects: active, actions, actionsUnavailable, now, sessions,
   });
+  const machineSubagents = useMemo(() => machineSubagentsFromFleets(fleets.values()), [fleets]);
   const waiting = useWaitingAgentRequests();
   const alerts = useAgentHealthAlerts();
   const inventoryWitness = useMemo<InventoryWitness>(
@@ -100,6 +102,14 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, actionItem
       onOpenItem={key => { const row = rows.find(r => r.key === key); if (row) onOpenItem(key, row.title); }}>
       <SectionHeaderCount as="header" className="ph-header" title={PROJECTS_CENTER_TITLE} titleAs="h1" countClassName="ph-chips" count={<>
         <Chip title="Active projects" aria-label={`${active.length} active projects`}><Folder />{projectsLoaded ? active.length : "–"}</Chip>
+        {machineSubagents.length > 0 ? (
+          <SubagentListPopover
+            items={machineSubagents}
+            showParentAgent
+            triggerVariant="chip"
+            testId="projects-home-subagents"
+          />
+        ) : null}
       </>} />
       <ProjectsHomeNeeds scope="queue" unknown={partial} requests={requests} alerts={alerts} active={homeActive} />
       <ProjectsHomeCards rows={cards} archived={archived} expandedId={activeCard}

@@ -768,6 +768,7 @@ export type ChatReasoningAddOnCapability = {
 };
 
 export type ChatComposerCommandSource = "builtin" | "project" | "user" | "plugin";
+export type ChatComposerCommandPrefix = "/" | "$";
 
 export type ChatComposerCommand = {
   name: string;
@@ -775,6 +776,10 @@ export type ChatComposerCommand = {
   icon?: "compact" | "model" | "clear";
   source?: ChatComposerCommandSource;
   sourceLabel?: string;
+  /** Leading invocation sigil displayed in the menu (defaults to "/"). */
+  displayPrefix?: ChatComposerCommandPrefix;
+  /** Exact text inserted into the composer on selection (defaults to `/${name} `). */
+  insertText?: string;
   recent?: boolean;
   argument?: string;
   inputHint?: string;

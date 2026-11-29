@@ -123,26 +123,31 @@ describe("composerCommands", () => {
       sourceLabel: "Built-in command",
     });
 
-    // Project skill wins over user skill with same name
+    // Project skill wins over user skill with same name and uses Claude /<name>
     expect(byName.get("nexus-bus")).toMatchObject({
       name: "nexus-bus",
       description: "Project bus skill",
       source: "project",
       sourceLabel: "Project skill",
+      displayPrefix: "/",
+      insertText: "/nexus-bus ",
     });
 
     expect(byName.get("code-review")).toMatchObject({
       name: "code-review",
       source: "plugin",
       sourceLabel: "Plugin skill",
+      displayPrefix: "/",
+      insertText: "/code-review ",
       argument: "[depth]",
     });
   });
 
-  it("preserves Codex no-note compact hint and Antigravity unsupported compact disabledReason", () => {
+  it("encodes Codex $skill invocation, gates PTY-only built-ins off headless/app-server lanes, and stays honest on agy/opencode/hermes", () => {
     const codex = buildComposerCommands({
       harness: "codex",
       transport: "codex-appserver",
+      skills: [{ name: "nexus-bus", description: "Bus skill", source: "project" }],
     });
     const codexCompact = codex.items.find((c) => c.name === "compact");
     expect(codexCompact).toMatchObject({
@@ -150,16 +155,74 @@ describe("composerCommands", () => {
       acceptsAttachments: false,
     });
     expect(codexCompact?.argument).toBeUndefined();
-    expect(codex.items.some((c) => c.name === "diff")).toBe(true);
+    // Unverified TUI-only slash commands are never advertised on Codex app-server
+    for (const tuiOnly of ["clear", "diff", "mcp", "init", "status", "model", "review"]) {
+      expect(codex.items.some((c) => c.name === tuiOnly)).toBe(false);
+    }
+    expect(codex.items.find((c) => c.name === "nexus-bus")).toMatchObject({
+      name: "nexus-bus",
+      displayPrefix: "$",
+      insertText: "$nexus-bus ",
+      source: "project",
+    });
 
+    // Headless Claude ACP without native command advertisement omits PTY-only built-ins
+    const claudeAcp = buildComposerCommands({
+      harness: "claude",
+      transport: "acp",
+      skills: [{ name: "deploy", description: "Deploy", source: "project" }],
+    });
+    expect(claudeAcp.items.map((c) => c.name)).toEqual(["compact", "deploy"]);
+    expect(claudeAcp.items[1]).toMatchObject({
+      displayPrefix: "/",
+      insertText: "/deploy ",
+    });
+
+    // Headed AGY exposes real AGY slash commands + explicit skill prompt; headless omits PTY built-ins
+    const agyPty = buildComposerCommands({
+      harness: "antigravity",
+      transport: "pty",
+      skills: [{ name: "hyperframes", description: "Video skill", source: "user" }],
+    });
+    expect(agyPty.items.some((c) => c.name === "plan")).toBe(true);
+    expect(agyPty.items.some((c) => c.name === "grill-me")).toBe(true);
+    expect(agyPty.items.some((c) => c.name === "rewind")).toBe(false);
+    expect(agyPty.items.find((c) => c.name === "hyperframes")).toMatchObject({
+      displayPrefix: "/",
+      insertText: "Use the hyperframes skill: ",
+    });
+
+    const agyAcp = buildComposerCommands({
+      harness: "agy",
+      transport: "acp",
+      skills: [{ name: "hyperframes", description: "Video skill", source: "user" }],
+    });
+    expect(agyAcp.items.map((c) => c.name)).toEqual(["compact", "hyperframes"]);
+
+    // OpenCode & Hermes expose /compact disabledReason + Gateway catalog + skills, no speculative built-ins
     const opencode = buildComposerCommands({
       harness: "opencode",
       transport: "opencode-plugin",
+      skills: [{ name: "oc-skill", description: "OpenCode skill", source: "project" }],
     });
     expect(opencode.items.find((c) => c.name === "compact")).toMatchObject({
       disabledReason: "This agent can't compact from Lens.",
       description: "Not available for this agent",
     });
+    expect(opencode.items.map((c) => c.name)).toEqual(["compact", "oc-skill"]);
+    expect(opencode.items[1]).toMatchObject({
+      insertText: "Use the oc-skill skill: ",
+    });
+
+    const hermes = buildComposerCommands({
+      harness: "hermes",
+      transport: "pty",
+      skills: [{ name: "hm-skill", description: "Hermes skill", source: "user" }],
+    });
+    expect(hermes.items.find((c) => c.name === "compact")?.disabledReason).toBe(
+      "This agent can't compact from Lens.",
+    );
+    expect(hermes.items.map((c) => c.name)).toEqual(["compact", "hm-skill"]);
   });
 
   it("tracks recents per agent/harness bounded to 5 and orders recent items first", () => {
@@ -170,7 +233,7 @@ describe("composerCommands", () => {
     for (const name of ["init", "status", "clear", "review", "nexus-bus", "model"]) {
       recordRecentCommand(storage, claudeKey, name);
     }
-    recordRecentCommand(storage, codexKey, "diff");
+    recordRecentCommand(storage, codexKey, "nexus-bus");
 
     // Bounded to last 5, newest first; init fell off
     expect(readRecentCommands(storage, claudeKey)).toEqual([
@@ -181,10 +244,11 @@ describe("composerCommands", () => {
       "status",
     ]);
     // Per-agent isolation
-    expect(readRecentCommands(storage, codexKey)).toEqual(["diff"]);
+    expect(readRecentCommands(storage, codexKey)).toEqual(["nexus-bus"]);
 
     const merged = buildComposerCommands({
       harness: "claude",
+      transport: "pty",
       recentNames: readRecentCommands(storage, claudeKey),
       skills: [{ name: "nexus-bus", description: "Bus skill", source: "project" }],
     });

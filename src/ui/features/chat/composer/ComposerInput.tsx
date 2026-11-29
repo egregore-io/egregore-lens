@@ -110,6 +110,50 @@ const sourceIcons = {
   plugin: Puzzle,
 } as const;
 
+function commandPrefix(command: ChatComposerCommand): "/" | "$" {
+  return command.displayPrefix === "$" ? "$" : "/";
+}
+
+function commandOptionId(menuId: string, command: ChatComposerCommand): string {
+  const prefixKey = commandPrefix(command) === "$" ? "dollar" : "slash";
+  return `${menuId}-${prefixKey}-${command.name}`;
+}
+
+function parseCommandTrigger(
+  draft: string,
+  allowDollar: boolean,
+): { prefix: "/" | "$"; query: string } | null {
+  const slashMatch = draft.match(/^\/(\S*)$/);
+  if (slashMatch) return { prefix: "/", query: slashMatch[1] };
+  if (allowDollar) {
+    const dollarMatch = draft.match(/^\$(\S*)$/);
+    if (dollarMatch) return { prefix: "$", query: dollarMatch[1] };
+  }
+  return null;
+}
+
+function findDraftCommand(
+  items: readonly ChatComposerCommand[] | undefined,
+  draft: string,
+): { command: ChatComposerCommand; prefix: "/" | "$" } | undefined {
+  if (!items || items.length === 0) return undefined;
+  const slashMatch = draft.match(/^\/(\S+)[ \t]*$/);
+  if (slashMatch) {
+    const command = items.find(
+      (item) => commandPrefix(item) === "/" && item.name === slashMatch[1],
+    );
+    if (command) return { command, prefix: "/" };
+  }
+  const dollarMatch = draft.match(/^\$(\S+)[ \t]*$/);
+  if (dollarMatch) {
+    const command = items.find(
+      (item) => commandPrefix(item) === "$" && item.name === dollarMatch[1],
+    );
+    if (command) return { command, prefix: "$" };
+  }
+  return undefined;
+}
+
 function filterAndOrderCommands(
   items: readonly ChatComposerCommand[],
   query: string,
@@ -243,15 +287,25 @@ export function ComposerInput({
   const commandMenuId = useId();
   const commandHintId = `${commandMenuId}-hint`;
   const [commandMenuMode, setCommandMenuMode] = useState<"typing" | "menu" | null>(null);
-  const [selectedCommandName, setSelectedCommandName] = useState<string>();
-  const query = commandMenuMode === "menu" ? "" : draft.match(/^\/(\S*)$/)?.[1];
-  const matchingCommands = useMemo(
-    () =>
-      commandCatalog && commandMenuMode && !submissionUnavailable && query !== undefined
-        ? filterAndOrderCommands(commandCatalog.items, query)
-        : [],
-    [commandCatalog, commandMenuMode, query, submissionUnavailable],
+  const [selectedCommandKey, setSelectedCommandKey] = useState<string>();
+  const hasDollarCommands = Boolean(
+    commandCatalog?.items.some((command) => commandPrefix(command) === "$"),
   );
+  const trigger =
+    commandMenuMode === "typing"
+      ? parseCommandTrigger(draft, hasDollarCommands)
+      : null;
+  const query = commandMenuMode === "menu" ? "" : trigger?.query;
+  const matchingCommands = useMemo(() => {
+    if (!commandCatalog || !commandMenuMode || submissionUnavailable || query === undefined) {
+      return [];
+    }
+    const candidates =
+      trigger?.prefix === "$"
+        ? commandCatalog.items.filter((command) => commandPrefix(command) === "$")
+        : commandCatalog.items;
+    return filterAndOrderCommands(candidates, query);
+  }, [commandCatalog, commandMenuMode, query, submissionUnavailable, trigger?.prefix]);
   const enabledCommands = matchingCommands.filter((command) => !command.disabledReason);
   // T-522: the composer frame (.lens-composer-auxbar) clips its overflow, so a
   // list drawn above the input inside it was cut away. It now sits on the
@@ -312,12 +366,16 @@ export function ComposerInput({
     frame = schedule(follow);
     return () => cancel(frame);
   }, [showCommandMenu, matchingCommands.length, query]);
-  const activeCommand = enabledCommands.find((command) => command.name === selectedCommandName) ?? enabledCommands[0];
-  const activeCommandId = activeCommand && `${commandMenuId}-${activeCommand.name}`;
-  const draftCommandName = draft.match(/^\/(\S+)[ \t]*$/)?.[1];
-  const inputHint = commandCatalog?.items.find((command) =>
-    command.name === draftCommandName && !command.disabledReason,
-  )?.inputHint;
+  const activeCommand =
+    enabledCommands.find(
+      (command) => `${commandPrefix(command)}:${command.name}` === selectedCommandKey,
+    ) ?? enabledCommands[0];
+  const activeCommandId = activeCommand && commandOptionId(commandMenuId, activeCommand);
+  const draftCommandMatch = findDraftCommand(commandCatalog?.items, draft);
+  const inputHint =
+    draftCommandMatch && !draftCommandMatch.command.disabledReason
+      ? draftCommandMatch.command.inputHint
+      : undefined;
   const setDraft = useCallback(
     (next: string) => {
       draftRevisionRef.current += 1;
@@ -331,14 +389,16 @@ export function ComposerInput({
 
   const editDraft = (next: string) => {
     setDraft(next);
-    setSelectedCommandName(undefined);
-    setCommandMenuMode(commandCatalog && /^\/\S*$/.test(next) ? "typing" : null);
+    setSelectedCommandKey(undefined);
+    setCommandMenuMode(
+      commandCatalog && parseCommandTrigger(next, hasDollarCommands) ? "typing" : null,
+    );
   };
 
   const pickCommand = (command: ChatComposerCommand) => {
     if (command.disabledReason) return;
     setCommandMenuMode(null);
-    setDraft(`/${command.name} `);
+    setDraft(command.insertText ?? `/${command.name} `);
     commandCatalog?.onSelect?.(command);
     textareaRef.current?.focus();
   };
@@ -427,7 +487,10 @@ export function ComposerInput({
     }
     const commandName = commandCatalog && text.match(/^\/(\S+)/)?.[1];
     const textOnlyCommand = !onSubmit && commandCatalog?.items.some(
-      (command) => command.name === commandName && command.acceptsAttachments === false,
+      (command) =>
+        commandPrefix(command) === "/" &&
+        command.name === commandName &&
+        command.acceptsAttachments === false,
     );
     if (outgoingAttachments.length > 0 && !canAttachImages && !textOnlyCommand) {
       discardUnsupportedAttachments();
@@ -550,11 +613,15 @@ export function ComposerInput({
         const index = enabledCommands.indexOf(activeCommand);
         const direction = e.key === "ArrowDown" ? 1 : -1;
         const next = (index + direction + enabledCommands.length) % enabledCommands.length;
-        setSelectedCommandName(enabledCommands[next].name);
+        const nextCommand = enabledCommands[next];
+        setSelectedCommandKey(`${commandPrefix(nextCommand)}:${nextCommand.name}`);
         return;
       }
       if (!e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
-        const hasExactCommand = matchingCommands.some((command) => command.name === draftCommandName);
+        const hasExactCommand = Boolean(
+          draftCommandMatch &&
+            matchingCommands.some((command) => command === draftCommandMatch.command),
+        );
         if (activeCommand && (e.key === "Tab" || (e.key === "Enter" && !hasExactCommand))) {
           e.preventDefault();
           pickCommand(activeCommand);
@@ -608,7 +675,7 @@ export function ComposerInput({
       unavailableReason={imageAttachmentUnavailableReason}
       onPickImage={handlePickImage}
       onOpenCommands={commandCatalog && !submissionUnavailable ? () => {
-        setSelectedCommandName(undefined);
+        setSelectedCommandKey(undefined);
         setCommandMenuMode("menu");
         textareaRef.current?.focus();
       } : undefined}
@@ -676,11 +743,12 @@ export function ComposerInput({
             </div>
           ) : matchingCommands.length === 0 ? (
             <div className="lens-composer-command-empty">
-              Nothing matches “/{query}”.
+              Nothing matches “{trigger?.prefix ?? "/"}{query}”.
             </div>
           ) : (
             <div role="listbox" aria-label={commandMenuLabel} id={commandMenuId}>
               {matchingCommands.map((command, index) => {
+                const prefix = commandPrefix(command);
                 const Icon = command.disabledReason
                   ? Ban
                   : (command.source && sourceIcons[command.source]) ||
@@ -694,14 +762,14 @@ export function ComposerInput({
                       : null
                   : null;
                 return (
-                  <Fragment key={command.name}>
+                  <Fragment key={`${prefix}-${command.name}`}>
                     {groupHeader ? (
                       <div className="lens-menu-label lens-composer-command-group">
                         {groupHeader}
                       </div>
                     ) : null}
                     <button
-                      id={`${commandMenuId}-${command.name}`}
+                      id={commandOptionId(commandMenuId, command)}
                       className="lens-menu-item lens-composer-command-option"
                       role="option"
                       type="button"
@@ -720,7 +788,7 @@ export function ComposerInput({
                       </span>
                       <span className="lens-composer-menu-copy">
                         <span className="lens-composer-command-title">
-                          <span>/{command.name}</span>
+                          <span>{prefix}{command.name}</span>
                           {command.argument ? <code>{command.argument}</code> : null}
                         </span>
                         <span className="lens-composer-command-desc">

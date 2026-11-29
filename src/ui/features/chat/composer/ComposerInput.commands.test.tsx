@@ -305,4 +305,63 @@ describe("ComposerInput slash command picker", () => {
     populated.type("/foo ");
     expect(screen.queryByTestId("composer-command-menu")).toBeNull();
   });
+
+  it("supports Codex $skill displayPrefix/insertText, opens on both / and $, and dispatches once", async () => {
+    const codexSkill: ChatComposerCommand = {
+      name: "nexus-bus",
+      description: "Read and send on the bus",
+      source: "project",
+      sourceLabel: "Project skill",
+      displayPrefix: "$",
+      insertText: "$nexus-bus ",
+    };
+    const composer = renderComposer([compact, codexSkill], { subtitle: "Codex" });
+
+    // Typing / shows both /compact and $nexus-bus
+    composer.type("/");
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      expect.stringMatching(/^\/compact/),
+      expect.stringMatching(/^\$nexus-bus/),
+    ]);
+
+    // Typing $ opens and filters only $-prefixed skills (excludes /compact)
+    composer.type("$");
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      expect.stringMatching(/^\$nexus-bus/),
+    ]);
+
+    composer.type("$nex");
+    composer.key("Enter");
+    expect(composer.textbox).toHaveProperty("value", "$nexus-bus ");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(composer.submit).not.toHaveBeenCalled();
+
+    // Completing the prompt and pressing Enter dispatches once cleanly
+    composer.type("$nexus-bus check inbox");
+    await act(async () => composer.key("Enter"));
+    expect(composer.submit).toHaveBeenCalledExactlyOnceWith({ text: "$nexus-bus check inbox" });
+
+    // Unmatched $ query shows $ prefix in empty state
+    composer.type("$nope");
+    expect(screen.getByText("Nothing matches “$nope”.")).toBeTruthy();
+  });
+
+  it("does not open the command menu on $ when no $-prefixed skills exist, and inserts custom insertText", () => {
+    const agySkill: ChatComposerCommand = {
+      name: "hyperframes",
+      description: "Build video compositions",
+      source: "user",
+      sourceLabel: "Your skill",
+      displayPrefix: "/",
+      insertText: "Use the hyperframes skill: ",
+    };
+    const composer = renderComposer([compact, agySkill]);
+
+    composer.type("$100");
+    expect(screen.queryByTestId("composer-command-menu")).toBeNull();
+
+    composer.type("/hyper");
+    composer.key("Tab");
+    expect(composer.textbox).toHaveProperty("value", "Use the hyperframes skill: ");
+  });
 });

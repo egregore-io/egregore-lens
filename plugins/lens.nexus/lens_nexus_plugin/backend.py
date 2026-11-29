@@ -67,7 +67,11 @@ from lens_nexus_plugin.projections.observe import (
     is_steer_acceptance_timeout,
 )
 from lens_nexus_plugin import harnesses as harness_policies
-from lens_nexus_plugin.agent_skills import discover_agent_skills, normalize_harness
+from lens_nexus_plugin.agent_skills import (
+    discover_agent_skills,
+    is_local_gateway_url,
+    normalize_harness,
+)
 from lens_nexus_plugin.terminal.local_agent import read_local_terminal_agent
 from lens_nexus_plugin.terminal import (
     SubprocessTerminalAttach,
@@ -3684,17 +3688,62 @@ class NexusBackend:
             kind="upstream",
         )
 
+    def _configured_gateway(self) -> str | None:
+        """Best-known configured or active Gateway URL without probing network."""
+        env_url = os.environ.get("LENS_NEXUS_GATEWAY_URL")
+        if isinstance(env_url, str) and env_url.strip():
+            return env_url.strip()
+        storage = getattr(self._host, "storage", None)
+        if storage is not None and hasattr(storage, "get"):
+            stored_url = storage.get("gatewayUrl")
+            if isinstance(stored_url, str) and stored_url.strip():
+                return stored_url.strip()
+        scope = getattr(self, "_portable_scope", None)
+        if isinstance(scope, tuple) and scope and isinstance(scope[0], str) and scope[0].strip():
+            return scope[0].strip()
+        prior = getattr(self, "_last_gateway_selection", None)
+        if (
+            isinstance(prior, tuple)
+            and len(prior) >= 2
+            and isinstance(prior[1], tuple)
+            and prior[1]
+            and isinstance(prior[1][0], str)
+            and prior[1][0].strip()
+        ):
+            return prior[1][0].strip()
+        discovered = _gateway_discovery().get("url")
+        if isinstance(discovered, str) and discovered.strip():
+            return discovered.strip()
+        legacy_path = _legacy_config_path()
+        if legacy_path.is_file():
+            try:
+                legacy = json.loads(legacy_path.read_text())
+            except (OSError, json.JSONDecodeError):
+                return None
+            if isinstance(legacy, dict):
+                legacy_url = legacy.get("gatewayUrl")
+                if isinstance(legacy_url, str) and legacy_url.strip():
+                    return legacy_url.strip()
+        return None
+
     async def session_skills(
         self, body: NexusSessionSkillsArgs, app_handle: "AppHandle | None" = None
     ) -> NexusSessionSkillsResult:
         """Read-only, local-gateway-scoped discovery of local skills and
         slash commands for a specific (harness, cwd, expectedGatewayUrl)."""
         normalized = normalize_harness(body.harness)
+        configured_gateway = self._configured_gateway()
+        if body.expected_gateway_url and not is_local_gateway_url(body.expected_gateway_url):
+            effective_gateway_url = body.expected_gateway_url
+        elif configured_gateway and not is_local_gateway_url(configured_gateway):
+            effective_gateway_url = configured_gateway
+        else:
+            effective_gateway_url = body.expected_gateway_url or configured_gateway
         discovered = await asyncio.to_thread(
             discover_agent_skills,
             body.harness,
             body.cwd,
-            body.expected_gateway_url,
+            effective_gateway_url,
         )
         return NexusSessionSkillsResult(
             harness=normalized,

@@ -55,9 +55,16 @@ const HARNESS_LABELS: Record<HarnessKey, string> = {
   hermes: "Hermes",
 };
 
-const HARNESS_BUILTIN_COMMANDS: Record<
-  HarnessKey,
-  readonly Omit<ChatComposerCommand, "source" | "sourceLabel">[]
+function isHeadedTransport(transport: string | null | undefined): boolean {
+  const normalized = (transport ?? "").trim().toLowerCase();
+  return normalized === "pty" || normalized === "tmux";
+}
+
+// Native TUI slash commands only runnable when Nexus owns a headed PTY/tmux
+// terminal session. Headless/ACP and app-server lanes never advertise
+// unverified PTY-only built-ins.
+const HARNESS_PTY_BUILTIN_COMMANDS: Partial<
+  Record<HarnessKey, readonly Omit<ChatComposerCommand, "source" | "sourceLabel">[]>
 > = {
   claude: [
     {
@@ -101,108 +108,39 @@ const HARNESS_BUILTIN_COMMANDS: Record<
       description: "List connected MCP tool servers",
     },
   ],
-  codex: [
-    {
-      name: "review",
-      description: "Review the working tree",
-      argument: "[target]",
-    },
-    {
-      name: "diff",
-      description: "Show pending changes in the working tree",
-    },
-    {
-      name: "status",
-      description: "Show session settings and limits",
-    },
-    {
-      name: "model",
-      icon: "model",
-      description: "Change the model",
-      argument: "[model]",
-    },
-    {
-      name: "mcp",
-      description: "List connected tool servers",
-    },
-    {
-      name: "init",
-      description: "Create the agent instructions file",
-    },
-    {
-      name: "clear",
-      icon: "clear",
-      description: "Start a fresh conversation",
-    },
-  ],
   agy: [
     {
       name: "plan",
       description: "Draft a plan before changing anything",
     },
     {
-      name: "rewind",
-      description: "Go back to an earlier point",
+      name: "goal",
+      description: "Run an autonomous goal until complete",
+    },
+    {
+      name: "schedule",
+      description: "Schedule a timer or recurring task",
     },
     {
       name: "browser",
-      description: "Open the built-in browser on a page",
+      description: "Open or interact with the built-in browser",
       argument: "[url]",
     },
     {
-      name: "clear",
-      icon: "clear",
-      description: "Start a fresh conversation",
-    },
-  ],
-  opencode: [
-    {
-      name: "init",
-      description: "Create or update AGENTS.md for this project",
+      name: "grill-me",
+      description: "Interview to align on a plan and design decisions",
     },
     {
-      name: "clear",
-      icon: "clear",
-      description: "Start a fresh conversation",
+      name: "teamwork",
+      description: "Coordinate multiple agents on a larger task",
     },
     {
-      name: "model",
-      icon: "model",
-      description: "Change the model",
-      argument: "[model]",
+      name: "learn",
+      description: "Persist a learned workflow or correction",
     },
     {
-      name: "sessions",
-      description: "List or switch recent sessions",
-    },
-    {
-      name: "share",
-      description: "Share the current session",
-    },
-    {
-      name: "help",
-      description: "Show available commands and shortcuts",
-    },
-  ],
-  hermes: [
-    {
-      name: "model",
-      icon: "model",
-      description: "Change the model",
-      argument: "[model]",
-    },
-    {
-      name: "clear",
-      icon: "clear",
-      description: "Start a fresh conversation",
-    },
-    {
-      name: "status",
-      description: "Show session status and limits",
-    },
-    {
-      name: "help",
-      description: "Show available commands",
+      name: "boost",
+      description: "Run deep planning and verification",
     },
   ],
 };
@@ -303,9 +241,10 @@ function buildCompactCommand(
   harness: string | null | undefined,
   transport: string | null | undefined,
 ): ChatComposerCommand {
-  const support = compactSupport(harness, transport);
+  const normalizedHarness = normalizeHarnessName(harness);
+  const support = compactSupport(normalizedHarness ?? harness, transport);
   const hint =
-    harness === "codex"
+    normalizedHarness === "codex"
       ? "no note for Codex · Enter"
       : compactHint(support);
   return {
@@ -352,13 +291,34 @@ function mapCatalogCommand(
   };
 }
 
-function mapSkillEntry(skill: AgentSkillEntry): ChatComposerCommand {
+function skillInvocation(
+  name: string,
+  harness: HarnessKey | null,
+): { displayPrefix: "/" | "$"; insertText: string } {
+  if (harness === "codex") {
+    return { displayPrefix: "$", insertText: `$${name} ` };
+  }
+  if (harness === "claude" || harness === null) {
+    return { displayPrefix: "/", insertText: `/${name} ` };
+  }
+  // Antigravity, OpenCode, and Hermes invoke SKILL.md skills explicitly in prompt
+  // text rather than via unverified /<skill-name> slash parsing.
+  return { displayPrefix: "/", insertText: `Use the ${name} skill: ` };
+}
+
+function mapSkillEntry(
+  skill: AgentSkillEntry,
+  harness: HarnessKey | null,
+): ChatComposerCommand {
   const source: ChatComposerCommandSource = skill.source;
+  const invocation = skillInvocation(skill.name, harness);
   return {
     name: skill.name,
     description: skill.description,
     source,
     sourceLabel: SKILL_SOURCE_LABELS[source],
+    displayPrefix: invocation.displayPrefix,
+    insertText: invocation.insertText,
     ...(skill.argument ? { argument: skill.argument } : {}),
   };
 }
@@ -395,9 +355,9 @@ export function buildComposerCommands(options: {
     pushUnique(mapCatalogCommand(descriptor));
   }
 
-  // 3. Harness-aware built-in slash commands.
-  if (normalizedHarness) {
-    for (const builtin of HARNESS_BUILTIN_COMMANDS[normalizedHarness]) {
+  // 3. Headed-only (pty/tmux) harness built-in slash commands.
+  if (normalizedHarness && isHeadedTransport(options.transport)) {
+    for (const builtin of HARNESS_PTY_BUILTIN_COMMANDS[normalizedHarness] ?? []) {
       pushUnique({
         ...builtin,
         source: "builtin",
@@ -411,7 +371,7 @@ export function buildComposerCommands(options: {
     (a, b) => SKILL_SOURCE_ORDER[a.source] - SKILL_SOURCE_ORDER[b.source],
   );
   for (const skill of orderedSkills) {
-    pushUnique(mapSkillEntry(skill));
+    pushUnique(mapSkillEntry(skill, normalizedHarness));
   }
 
   // Mark and hoist recents (up to 5, ordered by recency).

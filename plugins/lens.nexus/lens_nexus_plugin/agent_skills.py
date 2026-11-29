@@ -7,7 +7,9 @@ remote agents. Never imports or depends on kernel modules.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
+from itertools import islice
 import os
 from pathlib import Path
 import re
@@ -20,6 +22,9 @@ SkillSource = Literal["project", "user", "plugin"]
 MAX_FILE_BYTES = 4096
 MAX_SKILLS = 128
 MAX_PLUGIN_DEPTH = 4
+MAX_PLUGIN_DIRS = 512
+MAX_DIR_ENTRIES = 512
+MAX_ANCESTOR_DEPTH = 64
 MAX_DESCRIPTION_CHARS = 160
 MAX_ARGUMENT_CHARS = 120
 
@@ -303,6 +308,45 @@ def _record_skill(
     )
 
 
+def _bounded_sorted_entries(directory: Path) -> list[Path]:
+    with os.scandir(directory) as entries:
+        names = sorted(islice((entry.name for entry in entries), MAX_DIR_ENTRIES))
+    return [directory / name for name in names]
+
+
+def _has_git_marker(directory: Path) -> bool:
+    marker = directory / ".git"
+    try:
+        return marker.is_dir() or marker.is_file()
+    except OSError:
+        return False
+
+
+def _project_scan_dirs(cwd_real: Path, home_real: Path) -> list[Path]:
+    """Walk ``cwd_real`` upward to the repository root (``.git`` dir or file).
+
+    Returns directories in closest-first order ``[cwd_real, ..., repo_root]``.
+    If no ``.git`` marker is found before reaching ``home_real`` or the
+    filesystem root, returns ``[cwd_real]`` so unrelated ancestor directories
+    are never scanned.
+    """
+    chain: list[Path] = []
+    current: Path | None = cwd_real
+    for _ in range(MAX_ANCESTOR_DEPTH):
+        if current is None:
+            break
+        if current != cwd_real and current == home_real:
+            break
+        chain.append(current)
+        if _has_git_marker(current):
+            return chain
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+    return [cwd_real]
+
+
 def _scan_skill_dirs(
     skills_dir: Path,
     source: SkillSource,
@@ -321,7 +365,7 @@ def _scan_skill_dirs(
         root_real = boundary_real or skills_real
         if not skills_real.is_relative_to(root_real):
             return
-        entries = sorted(skills_dir.iterdir(), key=lambda p: p.name)
+        entries = _bounded_sorted_entries(skills_dir)
     except OSError:
         return
 
@@ -360,7 +404,7 @@ def _scan_command_files(
         if not commands_dir.is_dir():
             return
         root_real = commands_dir.resolve(strict=True)
-        entries = sorted(commands_dir.iterdir(), key=lambda p: p.name)
+        entries = _bounded_sorted_entries(commands_dir)
     except OSError:
         return
 
@@ -396,10 +440,10 @@ def _scan_claude_plugins(
         return
 
     visited_dirs: set[tuple[int, int]] = set()
-    queue: list[tuple[Path, int]] = [(plugins_real, 0)]
+    queue: deque[tuple[Path, int]] = deque([(plugins_real, 0)])
 
-    while queue and len(out) < MAX_SKILLS:
-        current, depth = queue.pop(0)
+    while queue and len(out) < MAX_SKILLS and len(visited_dirs) < MAX_PLUGIN_DIRS:
+        current, depth = queue.popleft()
         try:
             current_real = current.resolve(strict=True)
             if not current_real.is_relative_to(plugins_real):
@@ -429,7 +473,7 @@ def _scan_claude_plugins(
             continue
 
         try:
-            children = sorted(current_real.iterdir(), key=lambda p: p.name)
+            children = _bounded_sorted_entries(current_real)
         except OSError:
             continue
         for child in children:
@@ -453,7 +497,7 @@ def discover_agent_skills(
     """Discover local skills & slash commands for ``(harness, cwd, gateway_url)``.
 
     Returns ``[]`` for unknown harnesses or remote gateways.
-    Precedence: ``project`` > ``user`` > ``plugin``.
+    Precedence: closer ``project`` ancestor (``cwd`` -> ``repo_root``) > ``user`` > ``plugin``.
     """
     normalized = normalize_harness(harness)
     if normalized is None:
@@ -463,31 +507,38 @@ def discover_agent_skills(
 
     project_dir = _valid_dir(cwd)
     home_dir = (home or Path.home()).expanduser()
+    try:
+        home_real = home_dir.resolve(strict=False)
+    except OSError:
+        home_real = home_dir
+    project_dirs = (
+        _project_scan_dirs(project_dir, home_real) if project_dir is not None else []
+    )
     seen_names: set[str] = set()
     seen_inodes: set[tuple[int, int]] = set()
     discovered: list[DiscoveredSkill] = []
 
     if normalized == "claude":
-        if project_dir is not None:
-            _scan_skill_dirs(project_dir / ".claude" / "skills", "project", seen_names, seen_inodes, discovered)
-            _scan_command_files(project_dir / ".claude" / "commands", "project", seen_names, seen_inodes, discovered)
-            _scan_skill_dirs(project_dir / ".agents" / "skills", "project", seen_names, seen_inodes, discovered)
+        for pdir in project_dirs:
+            _scan_skill_dirs(pdir / ".claude" / "skills", "project", seen_names, seen_inodes, discovered)
+            _scan_command_files(pdir / ".claude" / "commands", "project", seen_names, seen_inodes, discovered)
+            _scan_skill_dirs(pdir / ".agents" / "skills", "project", seen_names, seen_inodes, discovered)
         _scan_skill_dirs(home_dir / ".claude" / "skills", "user", seen_names, seen_inodes, discovered)
         _scan_command_files(home_dir / ".claude" / "commands", "user", seen_names, seen_inodes, discovered)
         _scan_skill_dirs(home_dir / ".agents" / "skills", "user", seen_names, seen_inodes, discovered)
         _scan_claude_plugins(home_dir / ".claude" / "plugins", seen_names, seen_inodes, discovered)
 
     elif normalized == "codex":
-        if project_dir is not None:
-            _scan_skill_dirs(project_dir / ".codex" / "skills", "project", seen_names, seen_inodes, discovered)
-            _scan_skill_dirs(project_dir / ".agents" / "skills", "project", seen_names, seen_inodes, discovered)
+        for pdir in project_dirs:
+            _scan_skill_dirs(pdir / ".codex" / "skills", "project", seen_names, seen_inodes, discovered)
+            _scan_skill_dirs(pdir / ".agents" / "skills", "project", seen_names, seen_inodes, discovered)
         _scan_skill_dirs(home_dir / ".codex" / "skills", "user", seen_names, seen_inodes, discovered)
         _scan_skill_dirs(home_dir / ".agents" / "skills", "user", seen_names, seen_inodes, discovered)
 
     elif normalized == "agy":
-        if project_dir is not None:
-            _scan_skill_dirs(project_dir / ".agents" / "skills", "project", seen_names, seen_inodes, discovered)
-            _scan_skill_dirs(project_dir / ".gemini" / "skills", "project", seen_names, seen_inodes, discovered)
+        for pdir in project_dirs:
+            _scan_skill_dirs(pdir / ".agents" / "skills", "project", seen_names, seen_inodes, discovered)
+            _scan_skill_dirs(pdir / ".gemini" / "skills", "project", seen_names, seen_inodes, discovered)
         _scan_skill_dirs(home_dir / ".agents" / "skills", "user", seen_names, seen_inodes, discovered)
         _scan_skill_dirs(home_dir / ".gemini" / "skills", "user", seen_names, seen_inodes, discovered)
         _scan_skill_dirs(
@@ -499,16 +550,16 @@ def discover_agent_skills(
         )
 
     elif normalized == "opencode":
-        if project_dir is not None:
-            _scan_skill_dirs(project_dir / ".opencode" / "skills", "project", seen_names, seen_inodes, discovered)
-            _scan_skill_dirs(project_dir / ".agents" / "skills", "project", seen_names, seen_inodes, discovered)
+        for pdir in project_dirs:
+            _scan_skill_dirs(pdir / ".opencode" / "skills", "project", seen_names, seen_inodes, discovered)
+            _scan_skill_dirs(pdir / ".agents" / "skills", "project", seen_names, seen_inodes, discovered)
         _scan_skill_dirs(home_dir / ".opencode" / "skills", "user", seen_names, seen_inodes, discovered)
         _scan_skill_dirs(home_dir / ".config" / "opencode" / "skills", "user", seen_names, seen_inodes, discovered)
         _scan_skill_dirs(home_dir / ".agents" / "skills", "user", seen_names, seen_inodes, discovered)
 
     elif normalized == "hermes":
-        if project_dir is not None:
-            _scan_skill_dirs(project_dir / ".hermes" / "skills", "project", seen_names, seen_inodes, discovered)
+        for pdir in project_dirs:
+            _scan_skill_dirs(pdir / ".hermes" / "skills", "project", seen_names, seen_inodes, discovered)
         _scan_skill_dirs(home_dir / ".hermes" / "skills", "user", seen_names, seen_inodes, discovered)
 
     return [item.to_dict() for item in discovered]

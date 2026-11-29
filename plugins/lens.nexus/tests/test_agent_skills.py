@@ -308,3 +308,156 @@ def test_session_skills_rpc_wired_and_camel_case(tmp_path: Path, monkeypatch) ->
         )
     )
     assert remote_res.model_dump() == {"harness": "codex", "skills": []}
+
+
+def test_repo_ancestor_discovery_precedence_and_outside_root_fence(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    outside = tmp_path / "outside"
+    repo = outside / "repo"
+    nested = repo / "packages" / "api"
+    nested.mkdir(parents=True)
+    (repo / ".git").mkdir()
+
+    # Outside repo root must NEVER be discovered from nested cwd
+    _write_skill(
+        outside,
+        ".agents/skills/leak/SKILL.md",
+        "---\nname: leak\ndescription: Above repo root\n---\n",
+    )
+    # Repo-root skills (both .agents and .codex)
+    _write_skill(
+        repo,
+        ".agents/skills/root-skill/SKILL.md",
+        "---\nname: root-skill\ndescription: At repo root\n---\n",
+    )
+    _write_skill(
+        repo,
+        ".agents/skills/shared/SKILL.md",
+        "---\nname: shared\ndescription: Ancestor version\n---\n",
+    )
+    # Closer nested cwd overrides repo root
+    _write_skill(
+        nested,
+        ".agents/skills/shared/SKILL.md",
+        "---\nname: shared\ndescription: Nested version wins\n---\n",
+    )
+    _write_skill(
+        nested,
+        ".claude/skills/claude-nested/SKILL.md",
+        "---\nname: claude-nested\ndescription: Nested claude skill\n---\n",
+    )
+    _write_skill(
+        repo,
+        ".claude/commands/root-cmd.md",
+        "Repo root claude command\n",
+    )
+
+    codex_found = discover_agent_skills("codex", str(nested), None, home=home)
+    codex_by_name = {s["name"]: s for s in codex_found}
+    assert set(codex_by_name) == {"shared", "root-skill"}
+    assert codex_by_name["shared"]["description"] == "Nested version wins"
+    assert codex_by_name["root-skill"]["source"] == "project"
+    assert "leak" not in codex_by_name
+
+    claude_found = discover_agent_skills("claude", str(nested), None, home=home)
+    claude_by_name = {s["name"]: s for s in claude_found}
+    assert set(claude_by_name) == {"claude-nested", "shared", "root-cmd", "root-skill"}
+    assert claude_by_name["shared"]["description"] == "Nested version wins"
+    assert "leak" not in claude_by_name
+
+
+def test_git_worktree_file_stops_ancestor_walk(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    outside = tmp_path / "outside"
+    worktree = outside / "wt"
+    nested = worktree / "apps" / "web"
+    nested.mkdir(parents=True)
+    # Git worktrees have a .git file pointing at the common gitdir
+    (worktree / ".git").write_text("gitdir: /tmp/main/.git/worktrees/wt\n", encoding="utf-8")
+
+    _write_skill(
+        outside,
+        ".agents/skills/outside-leak/SKILL.md",
+        "---\nname: outside-leak\ndescription: Must not escape worktree root\n---\n",
+    )
+    _write_skill(
+        worktree,
+        ".agents/skills/wt-skill/SKILL.md",
+        "---\nname: wt-skill\ndescription: Discovered inside worktree root\n---\n",
+    )
+
+    found = discover_agent_skills("codex", str(nested), None, home=home)
+    assert [s["name"] for s in found] == ["wt-skill"]
+
+
+def test_non_git_dir_scans_only_cwd_without_walking_ancestors(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    parent = tmp_path / "workspace"
+    cwd = parent / "sub"
+    cwd.mkdir(parents=True)
+
+    _write_skill(
+        parent,
+        ".agents/skills/parent-only/SKILL.md",
+        "---\nname: parent-only\ndescription: Unrelated parent dir\n---\n",
+    )
+    _write_skill(
+        cwd,
+        ".agents/skills/cwd-only/SKILL.md",
+        "---\nname: cwd-only\ndescription: Only cwd scanned\n---\n",
+    )
+
+    found = discover_agent_skills("codex", str(cwd), None, home=home)
+    assert [s["name"] for s in found] == ["cwd-only"]
+
+
+def test_session_skills_refuses_local_scan_when_configured_gateway_is_remote(
+    tmp_path: Path, monkeypatch
+) -> None:
+    home = tmp_path / "home"
+    cwd = tmp_path / "repo"
+    cwd.mkdir()
+    _write_skill(
+        cwd,
+        ".codex/skills/local-secret/SKILL.md",
+        "---\nname: local-secret\ndescription: Should not load on remote gateway\n---\n",
+    )
+    monkeypatch.setenv("HOME", str(home))
+
+    class _Storage:
+        def __init__(self, initial: dict[str, str]) -> None:
+            self._data = initial
+
+        def get(self, key: str):
+            return self._data.get(key)
+
+    class _RemoteHost:
+        def __init__(self) -> None:
+            self.commands = {}
+            self.storage = _Storage({"gatewayUrl": "https://remote.nexus.example:8443"})
+
+        def command(self, fn) -> None:
+            self.commands[fn.__name__] = fn
+
+    backend = backend_module.NexusBackend(_RemoteHost())
+
+    spoofed = asyncio.run(
+        backend.session_skills(
+            NexusSessionSkillsArgs(
+                harness="codex",
+                cwd=str(cwd),
+                expectedGatewayUrl="http://127.0.0.1:7777",
+            )
+        )
+    )
+    assert spoofed.model_dump() == {"harness": "codex", "skills": []}
+
+    omitted = asyncio.run(
+        backend.session_skills(
+            NexusSessionSkillsArgs(
+                harness="codex",
+                cwd=str(cwd),
+            )
+        )
+    )
+    assert omitted.model_dump() == {"harness": "codex", "skills": []}

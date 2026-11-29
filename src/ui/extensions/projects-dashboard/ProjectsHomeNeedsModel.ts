@@ -35,7 +35,7 @@ type Review = ProjectIntegrationContribution["ticketReview"];
 type NeedBody =
   | { kind: "ticket" | "install"; ticket: PersistedActionItem; review: Review }
   | { kind: "decision"; decision: AdmittedDecision; source: ProjectOpenDecisions }
-  | { kind: "discussion"; threadId: string }
+  | { kind: "discussion"; threadId: string; ticket: PersistedActionItem }
   | { kind: "archive"; prompt: ProjectsHomeArchivePrompt };
 
 export type ProjectsHomeNeed = {
@@ -46,6 +46,7 @@ export type ProjectsHomeNeed = {
   title: string;
   ref: string | null;
   askedBy: string | null;
+  askerId?: string | null;
   why: string;
   body: NeedBody;
 };
@@ -81,7 +82,9 @@ export function buildProjectsHomeNeeds({
       if (!ticket) continue;
       body = { kind: item.action === "install" ? "install" : "ticket", ticket, review };
     } else if (target.kind === "discussion") {
-      body = { kind: "discussion", threadId: target.threadId };
+      const ticket = ticketById.get(target.taskId);
+      if (!ticket) continue;
+      body = { kind: "discussion", threadId: target.threadId, ticket };
     } else {
       continue;
     }

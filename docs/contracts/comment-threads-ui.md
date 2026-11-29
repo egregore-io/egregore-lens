@@ -383,6 +383,10 @@ provider: the host passes a `CommentDelivery`
 - `targets`: the subject project's linked agents, each `{linkId, label,
   recipient (the exact runtime-link identity), state}`; `state` (online,
   offline, unavailable, unresolved) is shown, never a reason to send or not.
+- `askerLinkId` (optional): the target the asking agent names exactly by its
+  target id when unambiguous across current project links (names and
+  whitespace variants never match; duplicate target ids across sources match
+  none), else `null`.
 - `assigneeLinkId`: the target the task's assignee names exactly by its
   target id (names never match), else `null`.
 - `projectManagerLinkId`: the C41 designation's row id when its project,
@@ -407,21 +411,23 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
      - The thread's registered rows are counted BEFORE they are filtered to
        linked targets. ONE row whose agent is a linked target (matched by
        project, kind, source and target id) is the default.
-     - With no registered recipient, and membership KNOWN: the linked project
-       manager, then the exact assignee, either one only if not removed from
-       the thread; else "Save only". The manager or assignee is OFFERED, never
-       silently substituted: the action reads "Add <name> to thread and send"
-       (successor, ruling 1, Bob 2026-11-24). A hover is not consent to a
-       lasting registration. The same holds for a new thread's first comment
-       and for a saved comment's row action ("Add <name> to thread and send
-       TH-1#1", which sends that saved comment: no second comment).
+     - With no registered recipient, and membership KNOWN: the exact
+       unambiguous asking agent (`askerLinkId`), then the linked project
+       manager, then the exact assignee, each only if not removed from the
+       thread (exact-identity tombstones stay excluded); else "Save only".
+       Any automatic fallback is OFFERED, never silently substituted: the
+       action reads "Add <name> to thread and send" (successor, ruling 1,
+       Bob 2026-11-24). A hover is not consent to a lasting registration. The
+       same holds for a new thread's first comment and for a saved comment's
+       row action ("Add <name> to thread and send TH-1#1", which sends that
+       saved comment: no second comment).
      - "No removed record" proves nothing unless removed records were read:
        with an active-only membership port (no recipient context read), the
-       manager and the assignee are not offered.
+       asking agent, the manager and the assignee are not offered.
      - With several registered rows (even if only one is linked here): the
        thread shows them, and each comment needs a choice ("Several agents
        are on this thread. Choose who this comment goes to."). Never a group
-       send and never a substitute manager.
+       send and never a substitute asking agent or manager.
      - One registered row whose agent is not linked here: Save only.
      - Pending, failed or incomplete evidence is never "none": no automatic
        Send and no saved-row shortcut. The recipient list says why ("Lens
@@ -1144,17 +1150,27 @@ retains its text until its receipt arrives. If a peer opens the first thread
 while a reply has no destination, its author must choose a thread before
 posting the draft.
 
-### Compact discussion in expanded subject rows (T-388)
+### Compact discussion in expanded subject rows (T-388, T-572)
 
 The bundled `InlineSubjectDiscussion` host door reuses the reference peek's
-compact comment reader and reply implementation. It resolves the exact task or
-decision subject, reads the count without opening a thread, and creates a first
-thread only when the person posts. `SubjectDiscussionProvider` owns drafts for
-the current runtime and row collection. Collapsing a row keeps its draft;
-changing runtime or subject fences it. Escape clears the active unsent draft,
-closes the discussion and returns focus to Discuss before the surrounding row
-can close. Existing multiple-thread selection and write-refusal behavior apply.
-A discussion closed by a decided decision accepts a follow-up reply, reopening
+compact comment reader and reply implementation for decision rows and reference
+peeks. It resolves the exact task or decision subject, reads the count without
+opening a thread, and creates a first thread only when the person posts.
+Needs you ticket, install and discussion rows host the Ticket Rail's
+`CommentThreads` (`presentation="card"`) with `useProjectCommentDelivery`
+(including `askerId` for exact-id asking-agent preselection), giving recipient
+selection, explicit C40 delivery and receipts in place while keeping no-project
+tickets honestly save-only (`NO_PROJECT_REASON`). `SubjectDiscussionProvider`
+owns both compact-discussion and `CommentThreads` UI state (unsent drafts,
+explicit recipient choices and selected thread state) for the current runtime,
+comments port and subject above collapsible row and inspector boundaries.
+Collapsing a row or switching inspected rows keeps each subject's unsent draft
+and recipient/thread selection; changing runtime, comments port or subject
+fences it so drafts never bleed into another owner. For
+`InlineSubjectDiscussion`, Escape clears the active unsent draft, closes the
+discussion and returns focus to Discuss before the surrounding row can close.
+Existing multiple-thread selection and write-refusal behavior apply. A
+discussion closed by a decided decision accepts a follow-up reply, reopening
 that discussion only. The answer and decided state stay intact (T-392).
 
 The bundled `useDecisionOutcomeSender` door uses the project's existing C35

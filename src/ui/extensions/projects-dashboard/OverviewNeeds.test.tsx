@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { installLensRuntime } from "@/runtime";
@@ -13,7 +13,15 @@ import { OverviewNeeds, useOverviewNeeds } from "./OverviewNeeds";
 const save = vi.hoisted(() => vi.fn());
 const official = vi.hoisted(() => vi.fn());
 const waiting = vi.hoisted(() => ({ rows: [] as WaitingAgentRequest[], publish: () => {} }));
-const comments = vi.hoisted(() => ({ subjectKey: (s: { kind: string; taskId?: string; decisionId?: string }) => s.taskId ?? s.decisionId, listThreads: vi.fn(async () => ({threads: [], olderThreads: null})), listRecipients: vi.fn(async () => []), listEntries: vi.fn(), appendComment: vi.fn(), subscribe: () => () => {} }));
+const comments = vi.hoisted(() => ({
+  subjectKey: (s: { kind: string; taskId?: string; decisionId?: string }) => s.taskId ?? s.decisionId,
+  listThreads: vi.fn<() => Promise<{ threads: unknown[]; olderThreads: number | null }>>(async () => ({ threads: [], olderThreads: null })),
+  listRecipients: vi.fn(async () => []),
+  listRecipientContext: vi.fn<() => Promise<{ recipients: unknown[]; repliers: unknown[] }>>(async () => ({ recipients: [], repliers: [] })),
+  listEntries: vi.fn(),
+  appendComment: vi.fn(),
+  subscribe: () => () => {},
+}));
 vi.mock("@/ui/extensions/host", async (original) => {
   const { useSyncExternalStore } = await import("react");
   const subscribe = (notify: () => void) => {
@@ -85,6 +93,10 @@ function Panel(props: Parameters<typeof useOverviewNeeds>[0]) {
   );
 }
 beforeEach(() => {
+  comments.listThreads.mockReset().mockResolvedValue({ threads: [], olderThreads: null });
+  comments.listRecipients.mockReset().mockResolvedValue([]);
+  comments.listRecipientContext.mockReset().mockResolvedValue({ recipients: [], repliers: [] });
+  comments.appendComment.mockReset();
   installLensRuntime(createTestRuntime());
   official.mockReturnValue([
     {
@@ -269,7 +281,7 @@ it("shows install scheduling only for an actual install request", async () => {
   );
 });
 
-it("renders a real thread and sends its reply with an Undo interval", async () => {
+it("renders a real thread via CommentThreads and saves its reply", async () => {
   const task = { ...ticket, assignee: { type: "user", id: "trisha" } } as PersistedActionItem;
   const thread = {
     taskId: "one",
@@ -283,17 +295,23 @@ it("renders a real thread and sends its reply with an Undo interval", async () =
       addressedToPerson: true,
     },
   } as ProjectTaskCommentThread;
-  comments.listEntries.mockResolvedValue({
-    entries: [{ id: "entry", author: { kind: "agent", label: "Worker" }, body: "Which window?", createdAt: 2000 }],
+  comments.listThreads.mockResolvedValue({
+    threads: [{
+      thread: { id: "thread", alias: "TH-1", state: "open", title: null, subjectAlias: "T-1", entryCount: 1, createdAt: 2000, closedAt: null },
+      entries: [{ id: "entry", alias: "TH-1#1", number: 1, threadId: "thread", author: { kind: "agent", label: "Worker" }, provenance: "relay", body: "Which window?", createdAt: 2000, delivery: [] }],
+      olderEntries: null,
+    }],
+    olderThreads: null,
+  });
+  comments.appendComment.mockResolvedValue({
+    id: "entry-2", alias: "TH-1#2", number: 2, threadId: "thread", author: { kind: "user", label: "User" }, provenance: "local", body: "Tonight", createdAt: 3000, delivery: [],
   });
   render(<Panel {...base} actions={[task]} discussionThreads={[thread]} />);
   fireEvent.click(screen.getByRole("button", { name: /T-1 Review package/ }));
   expect(await screen.findByText("Which window?")).toBeTruthy();
-  vi.useFakeTimers();
-  fireEvent.change(screen.getByRole("textbox", { name: /Reply/ }), { target: { value: "Tonight" } });
-  fireEvent.click(screen.getByRole("button", { name: /submit reply/i }));
-  await act(() => vi.advanceTimersByTimeAsync(5001));
-  expect(comments.appendComment).toHaveBeenCalledWith("thread", "Tonight");
+  fireEvent.change(screen.getByRole("textbox", { name: "Comment on TH-1" }), { target: { value: "Tonight" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+  await waitFor(() => expect(comments.appendComment).toHaveBeenCalledWith("thread", "Tonight"));
 });
 
 it("keeps an unread or stale source distinct from a clear project", () => {
@@ -371,7 +389,22 @@ it("opens inline discussion on either kind without answering or accepting", asyn
   fireEvent.click(screen.getByRole("button", { name: "Discussion" }));
   expect(await screen.findByRole("textbox", { name: "Reply or ask on D-2" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /T-1 Review package/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Discussion" }));
-  expect(await screen.findByRole("textbox", { name: "Reply or ask on T-1" })).toBeTruthy();
+  expect(await screen.findByRole("textbox", { name: "Start a comment thread" })).toBeTruthy();
   expect(save).not.toHaveBeenCalled();
+});
+
+it("keeps a ticket row draft across collapse and fences it on runtime replacement", async () => {
+  const { rerender } = render(<Panel {...base} actions={[ticket]} />);
+  const toggle = screen.getByRole("button", { name: /T-1 Review package/ });
+  fireEvent.click(toggle);
+  fireEvent.change(await screen.findByRole("textbox", { name: "Start a comment thread" }), {
+    target: { value: "Overview draft" },
+  });
+  fireEvent.click(toggle);
+  expect(screen.queryByRole("textbox", { name: "Start a comment thread" })).toBeNull();
+  fireEvent.click(toggle);
+  expect((await screen.findByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Overview draft");
+  installLensRuntime(createTestRuntime());
+  rerender(<Panel {...base} actions={[ticket]} />);
+  expect((await screen.findByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("");
 });

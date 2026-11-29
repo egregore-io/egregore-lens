@@ -84,7 +84,7 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-function renderDelivery(props: { projectId: string | null; assigneeId?: string | null }) {
+function renderDelivery(props: { projectId: string | null; assigneeId?: string | null; askerId?: string | null }) {
   return renderHook((current: typeof props) => useProjectCommentDelivery(current), { initialProps: props });
 }
 
@@ -154,6 +154,30 @@ describe("useProjectCommentDelivery", () => {
     expect(result.current!.assigneeLinkId).toBeNull();
     rerender({ projectId: "p1", assigneeId: "" });
     expect(result.current!.assigneeLinkId).toBeNull();
+  });
+
+  it("preselects the asking agent only by its exact unambiguous target id, never by a name or duplicate", async () => {
+    registry.integrations = [provider().entry];
+    runtimeStub.get.mockResolvedValue({
+      project: { id: "p1" },
+      runtime_links: [
+        link("t"),
+        link("b"),
+        link("dup-1", { target_id: "a_dup", source: "http://127.0.0.1:4100" }),
+        link("dup-2", { target_id: "a_dup", source: "http://127.0.0.1:4200" }),
+      ],
+    });
+    const { result, rerender } = renderDelivery({ projectId: "p1", askerId: "a_b" });
+    await waitFor(() => expect(result.current?.targets).toHaveLength(4));
+    expect(result.current!.askerLinkId).toBe("b");
+    rerender({ projectId: "p1", askerId: " a_b " });
+    expect(result.current!.askerLinkId).toBeNull();
+    rerender({ projectId: "p1", askerId: "live-a_b" });
+    expect(result.current!.askerLinkId).toBeNull();
+    rerender({ projectId: "p1", askerId: "a_dup" });
+    expect(result.current!.askerLinkId).toBeNull();
+    rerender({ projectId: "p1", askerId: "" });
+    expect(result.current!.askerLinkId).toBeNull();
   });
 
   const manager = {

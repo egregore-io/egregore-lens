@@ -22,6 +22,8 @@ vi.mock("@wterm/dom", () => ({
     resize(): void {}
     focus(): void {}
     destroy(): void {}
+    _doRender(): void {}
+    _setupRenderer(): void {}
   },
 }));
 

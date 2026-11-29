@@ -12,6 +12,8 @@ export type TerminalEngineOptions = {
   onData(data: string): void;
   onResize?: (cols: number, rows: number) => void;
   onTitle(title: string): void;
+  /** A failed renderer cannot accept any more output until it is replaced. */
+  onError?: (error: unknown) => void;
 };
 
 export type TerminalViewportSize = {

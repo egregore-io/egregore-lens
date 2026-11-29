@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import { GhosttyCore } from "@wterm/ghostty";
 import type { LayoutPort } from "@/ports";
 import { createDefaultLayout, createIdFactory, openSurface, type WorkbenchPane } from "@/ui/workbench/protocol";
 import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
@@ -9,7 +10,7 @@ import { registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import { TerminalPane } from "../TerminalPane";
 import { clearTerminalSessionsForTest } from "../terminalSessionRegistry";
-import { clearTerminalProvidersForTest, registerTerminalProvider } from "../provider/terminalProviderRegistry";
+import { clearTerminalProvidersForTest, registerTerminalProvider, type TerminalConnection } from "../provider/terminalProviderRegistry";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -102,6 +103,154 @@ describe("wtermGhosttyAdapter", () => {
     adapter.dispose();
     host.remove();
   });
+
+  it("paints alternate-screen switches and a split full-screen clear without stale cells", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const adapter = await createWtermGhosttyAdapter(host, {
+      cols: 24, rows: 5, autoResize: false, writable: false, onData: vi.fn(), onTitle: vi.fn(),
+    });
+    const bytes = new TextEncoder();
+    const expectScreen = async (expected: string) => {
+      await waitFor(() => expect(renderedScreen(host)).toBe(expected));
+      expect(adapter.snapshotText()).toBe(expected);
+    };
+    try {
+      adapter.write(bytes.encode("\x1b[4mPrimary first\x1b[0m\r\nPrimary second"));
+      await expectScreen("Primary first\nPrimary second");
+      const grid = host.querySelector(".term-grid");
+
+      adapter.write(bytes.encode("\x1b[?10"));
+      adapter.write(bytes.encode("49h\x1b[H\x1b[2JAlternate dialog\r\nButtons"));
+      await expectScreen("Alternate dialog\nButtons");
+
+      adapter.write(bytes.encode("\x1b[H\x1b["));
+      adapter.write(bytes.encode("2JReplacement"));
+      await expectScreen("Replacement");
+
+      adapter.write(bytes.encode("\x1b[?1049l"));
+      await expectScreen("Primary first\nPrimary second");
+      expect(host.querySelector(".term-grid")).toBe(grid);
+    } finally {
+      adapter.dispose();
+      host.remove();
+    }
+  });
+});
+
+function renderedScreen(host: Element): string {
+  return Array.from(host.querySelectorAll(".term-row:not(.term-scrollback-row)"), (row) =>
+    (row.textContent ?? "").trimEnd(),
+  ).join("\n").replace(/\n+$/u, "");
+}
+
+it.each(["deferred WASM trap", "integrity violation", "write WASM trap"])("repaints the exact source snapshot and live bytes after a %s", async (fault) => {
+  const originalGetCell = GhosttyCore.prototype.getCell;
+  const originalWrite = GhosttyCore.prototype.writeRaw;
+  let lastCore: GhosttyCore | undefined;
+  let faultPending = false;
+  const getCell = vi.spyOn(GhosttyCore.prototype, "getCell").mockImplementation(function (this: GhosttyCore, row, col) {
+    lastCore = this;
+    if (faultPending && fault !== "write WASM trap") {
+      faultPending = false;
+      if (fault === "deferred WASM trap") throw new WebAssembly.RuntimeError("unreachable");
+      console.log("[ghostty-vt]", "error(page): page integrity violation err=MissingHyperlinkData");
+    }
+    return originalGetCell.call(this, row, col);
+  });
+  const writeRaw = vi.spyOn(GhosttyCore.prototype, "writeRaw").mockImplementation(function (this: GhosttyCore, data) {
+    if (faultPending && fault === "write WASM trap") {
+      faultPending = false;
+      throw new WebAssembly.RuntimeError("unreachable");
+    }
+    originalWrite.call(this, data);
+  });
+
+  const endpoint = {
+    providerId: "lens.plugins.nexus.terminal",
+    endpointId: 'session:["http://gateway","agent-id","session-id"]',
+    writable: true,
+    resizePty: true,
+  };
+  const bytes = new TextEncoder();
+  const close = vi.fn();
+  const write = vi.fn();
+  const resize = vi.fn();
+  let confirmRecoveryReady!: () => void;
+  const recoveryReady = new Promise<void>((resolve) => { confirmRecoveryReady = resolve; });
+  let liveOutput: ((data: Uint8Array) => void) | undefined;
+  const connect = vi.fn(async (): Promise<TerminalConnection> => {
+    const recovering = connect.mock.calls.length > 1;
+    let output: ((data: Uint8Array) => void) | undefined;
+    let size: ((value: { cols: number; rows: number }) => void) | undefined;
+    return {
+      replayStrategy: "fresh-connection",
+      onOutput(listener) {
+        output = liveOutput = listener;
+        return () => { output = undefined; };
+      },
+      onSize(listener) {
+        size = listener;
+        return () => { size = undefined; };
+      },
+      async start() {
+        size!(recovering ? { cols: 18, rows: 4 } : { cols: 24, rows: 5 });
+        output!(bytes.encode(recovering ? "\x1b[2J\x1b[HRecovered dialog\r\n" : "Old dialog\r\nStale line"));
+        if (recovering) {
+          output!(bytes.encode("Current status" + (fault === "write WASM trap" ? "\x1b[6n" : "")));
+          await recoveryReady;
+        }
+      },
+      write,
+      resize,
+      close,
+    };
+  });
+  registerTerminalProvider(endpoint.providerId, { connect });
+  const view = render(<TerminalPane pane={{
+    id: "terminal", kind: "terminal", slot: "main", chrome: "main", active: true,
+    title: "Terminal", terminalBinding: { endpoint },
+  }} />);
+  try {
+    await waitFor(() => expect(renderedScreen(view.container)).toBe("Old dialog\nStale line"));
+    const trappedCore = lastCore;
+    const trappedGrid = view.container.querySelector(".term-grid");
+    faultPending = true;
+    expect(() => liveOutput!(bytes.encode("\x1b[HIncomplete redraw"))).not.toThrow();
+    expect(faultPending).toBe(fault !== "write WASM trap");
+
+    const expected = "Recovered dialog\nCurrent status";
+    await waitFor(() => expect(renderedScreen(view.container)).toBe(expected));
+    expect(faultPending).toBe(false);
+    expect(connect.mock.calls).toEqual([[endpoint], [endpoint]]);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(trappedGrid?.isConnected).toBe(false);
+    expect(view.container.querySelectorAll(".term-grid")).toHaveLength(1);
+    expect(lastCore).not.toBe(trappedCore);
+    const core = lastCore!;
+    expect([core.getCols(), core.getRows()]).toEqual([18, 4]);
+    const parsed = Array.from({ length: core.getRows() }, (_, row) =>
+      Array.from({ length: core.getCols() }, (_, col) => String.fromCodePoint(originalGetCell.call(core, row, col).char))
+        .join("").trimEnd(),
+    ).join("\n").replace(/\n+$/u, "");
+    expect(parsed).toBe(expected);
+    const input = view.container.querySelector("textarea")!;
+    fireEvent.keyDown(input, { key: "k", ctrlKey: true });
+    expect(write).not.toHaveBeenCalled();
+    expect(resize).not.toHaveBeenCalled();
+
+    await act(async () => confirmRecoveryReady());
+    fireEvent.keyDown(input, { key: "k", ctrlKey: true });
+    liveOutput!(bytes.encode("\x1b[6n"));
+    expect(write.mock.calls).toEqual([["\x0b"], ["\x1b[2;15R"]]);
+  } finally {
+    view.unmount();
+    confirmRecoveryReady();
+    clearTerminalSessionsForTest();
+    clearTerminalProvidersForTest();
+    getCell.mockRestore();
+    writeRaw.mockRestore();
+  }
 });
 
 it.each(["frame", "other field"])("keeps focus on the %s when the popped-out WTerm finishes loading", async (target) => {

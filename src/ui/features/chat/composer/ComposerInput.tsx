@@ -1,5 +1,6 @@
 import type { ComposerDraft } from "./ComposerDraft";
 import {
+  Fragment,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -21,16 +22,20 @@ import {
   ChevronDown,
   ChevronsDownUp,
   Eraser,
+  FileText,
   Glasses,
   Hash,
   Image as ImageIcon,
   Mic,
   Paperclip,
   Plus,
+  Puzzle,
   Search,
   Slash,
   Square,
+  Terminal,
   TriangleAlert,
+  User,
   Wrench,
   X,
 } from "lucide-react";
@@ -98,6 +103,41 @@ import {
 const noDraft = () => null;
 const noSubscription = () => () => {};
 const commandIcons = { compact: ChevronsDownUp, model: Box, clear: Eraser };
+const sourceIcons = {
+  builtin: Terminal,
+  project: FileText,
+  user: User,
+  plugin: Puzzle,
+} as const;
+
+function filterAndOrderCommands(
+  items: readonly ChatComposerCommand[],
+  query: string,
+): readonly ChatComposerCommand[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) {
+    return items.some((command) => command.recent)
+      ? [
+          ...items.filter((command) => command.recent),
+          ...items.filter((command) => !command.recent),
+        ]
+      : items;
+  }
+  const prefixMatches: ChatComposerCommand[] = [];
+  const nameMatches: ChatComposerCommand[] = [];
+  const descriptionMatches: ChatComposerCommand[] = [];
+  for (const command of items) {
+    const nameLower = command.name.toLowerCase();
+    if (nameLower.startsWith(needle)) {
+      prefixMatches.push(command);
+    } else if (nameLower.includes(needle)) {
+      nameMatches.push(command);
+    } else if (command.description.toLowerCase().includes(needle)) {
+      descriptionMatches.push(command);
+    }
+  }
+  return [...prefixMatches, ...nameMatches, ...descriptionMatches];
+}
 
 export function ComposerInput({
   autoFocus = false,
@@ -205,18 +245,25 @@ export function ComposerInput({
   const [commandMenuMode, setCommandMenuMode] = useState<"typing" | "menu" | null>(null);
   const [selectedCommandName, setSelectedCommandName] = useState<string>();
   const query = commandMenuMode === "menu" ? "" : draft.match(/^\/(\S*)$/)?.[1];
-  const matchingCommands = commandMenuMode && !submissionUnavailable && query !== undefined
-    ? commandCatalog?.items.filter((command) =>
-        command.name.toLowerCase().startsWith(query.toLowerCase()),
-      ) ?? []
-    : [];
+  const matchingCommands = useMemo(
+    () =>
+      commandCatalog && commandMenuMode && !submissionUnavailable && query !== undefined
+        ? filterAndOrderCommands(commandCatalog.items, query)
+        : [],
+    [commandCatalog, commandMenuMode, query, submissionUnavailable],
+  );
   const enabledCommands = matchingCommands.filter((command) => !command.disabledReason);
   // T-522: the composer frame (.lens-composer-auxbar) clips its overflow, so a
   // list drawn above the input inside it was cut away. It now sits on the
   // document, placed over the input the way the model menu's portal is.
   const commandInputRef = useRef<HTMLDivElement>(null);
   const commandMenuRef = useRef<HTMLDivElement>(null);
-  const showCommandMenu = matchingCommands.length > 0;
+  const showCommandMenu =
+    Boolean(commandCatalog) &&
+    !submissionUnavailable &&
+    commandMenuMode !== null &&
+    query !== undefined &&
+    (commandMenuMode === "menu" ? true : (commandCatalog?.items.length ?? 0) > 0);
   const [commandMenuBox, setCommandMenuBox] = useState<CommandMenuPlacement | null>(null);
   useLayoutEffect(() => {
     if (!showCommandMenu) {
@@ -228,9 +275,9 @@ export function ComposerInput({
       if (!input) return;
       const box = input.getBoundingClientRect();
       const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-      const cap = Math.min(16 * rem, window.innerHeight * 0.35);
+      const cap = Math.min(20 * rem, window.innerHeight * 0.44);
       const next = placeCommandMenu(box, { width: window.innerWidth, height: window.innerHeight }, {
-        preferredWidth: 24 * rem,
+        preferredWidth: 28 * rem,
         maxHeight: cap,
         desiredHeight: commandMenuRef.current?.scrollHeight || cap,
         gap: rem,
@@ -264,7 +311,7 @@ export function ComposerInput({
     };
     frame = schedule(follow);
     return () => cancel(frame);
-  }, [showCommandMenu, matchingCommands.length]);
+  }, [showCommandMenu, matchingCommands.length, query]);
   const activeCommand = enabledCommands.find((command) => command.name === selectedCommandName) ?? enabledCommands[0];
   const activeCommandId = activeCommand && `${commandMenuId}-${activeCommand.name}`;
   const draftCommandName = draft.match(/^\/(\S+)[ \t]*$/)?.[1];
@@ -292,6 +339,7 @@ export function ComposerInput({
     if (command.disabledReason) return;
     setCommandMenuMode(null);
     setDraft(`/${command.name} `);
+    commandCatalog?.onSelect?.(command);
     textareaRef.current?.focus();
   };
 
@@ -490,13 +538,13 @@ export function ComposerInput({
     if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
       return;
     }
+    if (showCommandMenu && !e.nativeEvent.isComposing && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setCommandMenuMode(null);
+      return;
+    }
     if (matchingCommands.length > 0 && !e.nativeEvent.isComposing) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setCommandMenuMode(null);
-        return;
-      }
       if (activeCommand && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         e.preventDefault();
         const index = enabledCommands.indexOf(activeCommand);
@@ -559,7 +607,7 @@ export function ComposerInput({
     <AttachmentMenu
       unavailableReason={imageAttachmentUnavailableReason}
       onPickImage={handlePickImage}
-      onOpenCommands={commandCatalog?.items.length && !submissionUnavailable ? () => {
+      onOpenCommands={commandCatalog && !submissionUnavailable ? () => {
         setSelectedCommandName(undefined);
         setCommandMenuMode("menu");
         textareaRef.current?.focus();
@@ -588,6 +636,9 @@ export function ComposerInput({
       className={slim ? "lens-composer-slim-input" : "lens-composer-input"}
     />
   );
+  const commandMenuLabel = commandCatalog?.label ?? "Commands and skills";
+  const hasRecentGroups =
+    !query?.trim() && matchingCommands.some((command) => command.recent);
   const composerInput = commandCatalog ? (
     <div className="lens-composer-command-input" data-slim={slim} ref={commandInputRef}>
       {textarea}
@@ -610,34 +661,78 @@ export function ComposerInput({
             ...(commandMenuBox.side === "above" ? { bottom: commandMenuBox.bottom } : { top: commandMenuBox.top }),
           } : { visibility: "hidden" }}
         >
-          <div className="lens-menu-label">{commandCatalog.label ?? "Commands"}</div>
-          <div role="listbox" aria-label={commandCatalog.label ?? "Commands"} id={commandMenuId}>
-            {matchingCommands.map((command) => {
-              const Icon = command.disabledReason ? Ban : (command.icon && commandIcons[command.icon]) || Slash;
-              return (
-                <button
-                  key={command.name}
-                  id={`${commandMenuId}-${command.name}`}
-                  className="lens-menu-item lens-composer-command-option"
-                  role="option"
-                  type="button"
-                  tabIndex={-1}
-                  aria-selected={command === activeCommand}
-                  aria-disabled={Boolean(command.disabledReason)}
-                  title={command.disabledReason}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => pickCommand(command)}
-                >
-                  <Icon className="lens-composer-menu-icon" aria-hidden="true" />
-                  <span className="lens-composer-menu-copy">
-                    <span>/{command.name}</span>
-                    <span>{command.description}</span>
-                  </span>
-                  {command.argument ? <code>{command.argument}</code> : null}
-                </button>
-              );
-            })}
+          <div className="lens-composer-command-header">
+            <span className="lens-menu-label">{commandMenuLabel}</span>
+            {commandCatalog.subtitle ? (
+              <span className="lens-composer-command-subtitle">
+                {commandCatalog.subtitle}
+              </span>
+            ) : null}
           </div>
+          {commandCatalog.items.length === 0 ? (
+            <div className="lens-composer-command-empty">
+              {commandCatalog.emptyMessage ??
+                "This agent has not reported any commands or skills."}
+            </div>
+          ) : matchingCommands.length === 0 ? (
+            <div className="lens-composer-command-empty">
+              Nothing matches “/{query}”.
+            </div>
+          ) : (
+            <div role="listbox" aria-label={commandMenuLabel} id={commandMenuId}>
+              {matchingCommands.map((command, index) => {
+                const Icon = command.disabledReason
+                  ? Ban
+                  : (command.source && sourceIcons[command.source]) ||
+                    (command.icon && commandIcons[command.icon]) ||
+                    Slash;
+                const groupHeader = hasRecentGroups
+                  ? index === 0
+                    ? "Recent"
+                    : !command.recent && matchingCommands[index - 1]?.recent
+                      ? "All"
+                      : null
+                  : null;
+                return (
+                  <Fragment key={command.name}>
+                    {groupHeader ? (
+                      <div className="lens-menu-label lens-composer-command-group">
+                        {groupHeader}
+                      </div>
+                    ) : null}
+                    <button
+                      id={`${commandMenuId}-${command.name}`}
+                      className="lens-menu-item lens-composer-command-option"
+                      role="option"
+                      type="button"
+                      tabIndex={-1}
+                      aria-selected={command === activeCommand}
+                      aria-disabled={Boolean(command.disabledReason)}
+                      title={command.disabledReason}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => pickCommand(command)}
+                    >
+                      <span
+                        className="lens-composer-command-source"
+                        title={command.sourceLabel}
+                      >
+                        <Icon className="lens-composer-menu-icon" aria-hidden="true" />
+                      </span>
+                      <span className="lens-composer-menu-copy">
+                        <span className="lens-composer-command-title">
+                          <span>/{command.name}</span>
+                          {command.argument ? <code>{command.argument}</code> : null}
+                        </span>
+                        <span className="lens-composer-command-desc">
+                          {command.description}
+                        </span>
+                      </span>
+                    </button>
+                  </Fragment>
+                );
+              })}
+            </div>
+          )}
         </div>,
         document.body,
       ) : null}

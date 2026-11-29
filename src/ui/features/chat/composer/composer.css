@@ -324,19 +324,56 @@
   .lens-composer-command-menu {
     position: fixed;
     min-width: 0;
-    max-height: min(16rem, 35vh);
+    max-height: min(20rem, 44vh);
     padding: var(--lens-space-1);
+  }
+
+  .lens-composer-command-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--lens-space-2);
+    padding-inline-end: var(--lens-space-2);
+  }
+
+  .lens-composer-command-subtitle {
+    color: var(--lens-text-faint);
+    font-size: var(--lens-text-tiny);
+    white-space: nowrap;
+  }
+
+  .lens-composer-command-group {
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--lens-text-faint);
+    padding-block-start: var(--lens-space-1);
+  }
+
+  .lens-composer-command-empty {
+    padding: var(--lens-space-3) var(--lens-space-2);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
   }
 
   .lens-composer-command-option {
     display: grid;
-    grid-template-columns: 1rem minmax(0, 1fr) auto;
+    grid-template-columns: 1rem minmax(0, 1fr);
+    align-items: start;
     padding-block: var(--lens-space-1);
     width: 100%;
     border: 0;
     background: transparent;
     text-align: start;
     cursor: pointer;
+  }
+
+  .lens-composer-command-source {
+    display: inline-grid;
+    place-items: center;
+    height: var(--lens-space-4);
+    color: var(--lens-text-faint);
   }
 
   .lens-composer-command-option[aria-selected="true"],
@@ -349,19 +386,34 @@
     opacity: 0.55;
   }
 
-  .lens-composer-command-option .lens-composer-menu-copy > span {
+  .lens-composer-command-title {
+    display: flex;
+    align-items: baseline;
+    gap: var(--lens-space-2);
+    min-width: 0;
     overflow: hidden;
-    text-overflow: ellipsis;
+  }
+
+  .lens-composer-command-title > span:first-child {
+    color: var(--lens-text-primary);
+    font-family: var(--lens-font-mono);
+    font-weight: 600;
     white-space: nowrap;
   }
 
-  .lens-composer-command-option .lens-composer-menu-copy > span:first-child,
-  .lens-composer-command-option code {
-    font-family: var(--lens-font-mono);
+  .lens-composer-command-desc {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-tiny);
   }
 
   .lens-composer-command-option code {
+    overflow: hidden;
+    text-overflow: ellipsis;
     color: var(--lens-text-faint);
+    font-family: var(--lens-font-mono);
     font-size: var(--lens-text-tiny);
     white-space: nowrap;
   }

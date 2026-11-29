@@ -67,6 +67,7 @@ from lens_nexus_plugin.projections.observe import (
     is_steer_acceptance_timeout,
 )
 from lens_nexus_plugin import harnesses as harness_policies
+from lens_nexus_plugin.agent_skills import discover_agent_skills, normalize_harness
 from lens_nexus_plugin.terminal.local_agent import read_local_terminal_agent
 from lens_nexus_plugin.terminal import (
     SubprocessTerminalAttach,
@@ -108,6 +109,9 @@ from lens_nexus_plugin.bridge_models import (
     NexusPostArgs,
     NexusCommandArgs,
     NexusCommandCatalogResult,
+    NexusSessionSkillsArgs,
+    NexusAgentSkill,
+    NexusSessionSkillsResult,
     NexusCompactArgs,
     NexusPromptArgs,
     NexusQueueMutationArgs,
@@ -3680,6 +3684,23 @@ class NexusBackend:
             kind="upstream",
         )
 
+    async def session_skills(
+        self, body: NexusSessionSkillsArgs, app_handle: "AppHandle | None" = None
+    ) -> NexusSessionSkillsResult:
+        """Read-only, local-gateway-scoped discovery of local skills and
+        slash commands for a specific (harness, cwd, expectedGatewayUrl)."""
+        normalized = normalize_harness(body.harness)
+        discovered = await asyncio.to_thread(
+            discover_agent_skills,
+            body.harness,
+            body.cwd,
+            body.expected_gateway_url,
+        )
+        return NexusSessionSkillsResult(
+            harness=normalized,
+            skills=[NexusAgentSkill.model_validate(item) for item in discovered],
+        )
+
     async def command(
         self, body: NexusCommandArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
@@ -4175,6 +4196,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.queue_mutate)
     host.command(backend.queue_snapshot)
     host.command(backend.commands)
+    host.command(backend.session_skills)
     host.command(backend.command)
     host.command(backend.compact)
     host.command(backend.agent_launch)

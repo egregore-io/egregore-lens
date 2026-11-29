@@ -1,0 +1,514 @@
+"""Read-only, bounded local skill and slash-command discovery per agent harness.
+
+Strictly local-gateway-scoped: when ``gateway_url`` is non-local (not loopback
+or None/empty), discovery returns ``[]`` so host-local skills never leak onto
+remote agents. Never imports or depends on kernel modules.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import re
+import stat
+from typing import Literal
+from urllib.parse import urlsplit
+
+SkillSource = Literal["project", "user", "plugin"]
+
+MAX_FILE_BYTES = 4096
+MAX_SKILLS = 128
+MAX_PLUGIN_DEPTH = 4
+MAX_DESCRIPTION_CHARS = 160
+MAX_ARGUMENT_CHARS = 120
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_HARNESS_ALIASES = {
+    "claude": "claude",
+    "codex": "codex",
+    "agy": "agy",
+    "antigravity": "agy",
+    "opencode": "opencode",
+    "hermes": "hermes",
+}
+_FRONTMATTER_KEY_RE = re.compile(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$")
+_BLOCK_INDICATORS = frozenset({"|", "|-", "|+", ">", ">-", ">+"})
+
+
+@dataclass(frozen=True, slots=True)
+class DiscoveredSkill:
+    name: str
+    description: str
+    source: SkillSource
+    argument: str | None = None
+
+    def to_dict(self) -> dict[str, str]:
+        payload: dict[str, str] = {
+            "name": self.name,
+            "description": self.description,
+            "source": self.source,
+        }
+        if self.argument:
+            payload["argument"] = self.argument
+        return payload
+
+
+def normalize_harness(harness: str | None) -> str | None:
+    if not isinstance(harness, str):
+        return None
+    normalized = harness.strip().lower()
+    return _HARNESS_ALIASES.get(normalized)
+
+
+def is_local_gateway_url(gateway_url: str | None) -> bool:
+    """True only when ``gateway_url`` is None/empty or a loopback URL."""
+    if gateway_url is None:
+        return True
+    stripped = gateway_url.strip()
+    if not stripped:
+        return True
+    try:
+        parsed = urlsplit(stripped)
+    except ValueError:
+        return False
+    hostname = parsed.hostname
+    if not hostname:
+        return False
+    return hostname.lower() in _LOOPBACK_HOSTS
+
+
+def _valid_dir(path_str: str | None) -> Path | None:
+    if not isinstance(path_str, str) or not path_str.strip():
+        return None
+    try:
+        candidate = Path(path_str.strip()).expanduser()
+        if not candidate.is_dir():
+            return None
+        return candidate.resolve(strict=True)
+    except OSError:
+        return None
+
+
+def _collapse_ws(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _truncate(text: str, limit: int) -> str:
+    collapsed = _collapse_ws(text)
+    if len(collapsed) <= limit:
+        return collapsed
+    return collapsed[: limit - 1].rstrip() + "…"
+
+
+def _unquote_scalar(raw: str) -> str:
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
+        inner = raw[1:-1]
+        if raw[0] == '"':
+            inner = (
+                inner.replace('\\"', '"')
+                .replace("\\n", " ")
+                .replace("\\t", " ")
+                .replace("\\\\", "\\")
+            )
+        else:
+            inner = inner.replace("''", "'")
+        return inner
+    return raw
+
+
+def _parse_frontmatter(lines: list[str]) -> dict[str, str]:
+    result: dict[str, str] = {}
+    i = 0
+    total = len(lines)
+    while i < total:
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+        if line[0].isspace():
+            i += 1
+            continue
+        match = _FRONTMATTER_KEY_RE.match(line)
+        if not match:
+            i += 1
+            continue
+        key = match.group(1).strip()
+        raw_val = match.group(2).strip()
+
+        if raw_val in _BLOCK_INDICATORS:
+            i += 1
+            parts: list[str] = []
+            while i < total:
+                nxt = lines[i]
+                if not nxt.strip():
+                    i += 1
+                    continue
+                if nxt[0].isspace():
+                    parts.append(nxt.strip())
+                    i += 1
+                else:
+                    break
+            result[key] = " ".join(parts)
+            continue
+
+        if raw_val == "":
+            i += 1
+            parts = []
+            while i < total:
+                nxt = lines[i]
+                if not nxt.strip():
+                    i += 1
+                    continue
+                if nxt[0].isspace():
+                    parts.append(nxt.strip())
+                    i += 1
+                else:
+                    break
+            result[key] = " ".join(parts)
+            continue
+
+        if raw_val[0] in ('"', "'"):
+            quote = raw_val[0]
+            if len(raw_val) >= 2 and raw_val.endswith(quote) and not (
+                quote == '"' and len(raw_val) >= 3 and raw_val[-2] == "\\"
+            ):
+                result[key] = _unquote_scalar(raw_val)
+                i += 1
+                continue
+            buf = [raw_val[1:]]
+            i += 1
+            while i < total:
+                nxt = lines[i]
+                nxt_strip = nxt.rstrip()
+                if nxt_strip.endswith(quote) and not (
+                    quote == '"' and len(nxt_strip) >= 2 and nxt_strip[-2] == "\\"
+                ):
+                    buf.append(nxt_strip[:-1].strip())
+                    i += 1
+                    break
+                buf.append(nxt.strip())
+                i += 1
+            joined = " ".join(part for part in buf if part)
+            if quote == '"':
+                joined = (
+                    joined.replace('\\"', '"')
+                    .replace("\\n", " ")
+                    .replace("\\t", " ")
+                    .replace("\\\\", "\\")
+                )
+            else:
+                joined = joined.replace("''", "'")
+            result[key] = joined
+            continue
+
+        parts = [raw_val]
+        i += 1
+        while i < total:
+            nxt = lines[i]
+            if nxt.strip() and nxt[0].isspace():
+                parts.append(nxt.strip())
+                i += 1
+            else:
+                break
+        result[key] = " ".join(parts)
+    return result
+
+
+def parse_skill_markdown(text: str, fallback_name: str) -> tuple[str, str, str | None]:
+    """Parse frontmatter and fallback metadata from a bounded markdown snippet."""
+    cleaned = text.lstrip("\ufeff")
+    lines = cleaned.splitlines()
+    meta: dict[str, str] = {}
+    body_lines = lines
+
+    if lines and lines[0].strip() == "---":
+        for idx in range(1, len(lines)):
+            if lines[idx].strip() in ("---", "..."):
+                meta = _parse_frontmatter(lines[1:idx])
+                body_lines = lines[idx + 1 :]
+                break
+
+    raw_name = (meta.get("name") or "").strip().lstrip("/")
+    name = _collapse_ws(raw_name) if raw_name else fallback_name
+
+    raw_desc = (meta.get("description") or "").strip()
+    if not raw_desc:
+        for line in body_lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            raw_desc = stripped
+            break
+    description = _truncate(raw_desc, MAX_DESCRIPTION_CHARS) if raw_desc else ""
+
+    raw_arg = (meta.get("argument-hint") or meta.get("argumentHint") or "").strip()
+    argument = _truncate(raw_arg, MAX_ARGUMENT_CHARS) if raw_arg else None
+    return name, description, argument
+
+
+def _safe_read_bounded(
+    file_path: Path,
+    root_real: Path,
+    seen_inodes: set[tuple[int, int]],
+) -> str | None:
+    try:
+        resolved = file_path.resolve(strict=True)
+        if not resolved.is_relative_to(root_real):
+            return None
+        st = os.stat(resolved)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        inode = (st.st_dev, st.st_ino)
+        if inode in seen_inodes:
+            return None
+        seen_inodes.add(inode)
+        with open(resolved, "rb") as handle:
+            raw = handle.read(MAX_FILE_BYTES)
+        return raw.decode("utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _record_skill(
+    *,
+    file_path: Path,
+    root_real: Path,
+    fallback_name: str,
+    source: SkillSource,
+    seen_names: set[str],
+    seen_inodes: set[tuple[int, int]],
+    out: list[DiscoveredSkill],
+) -> None:
+    if len(out) >= MAX_SKILLS:
+        return
+    content = _safe_read_bounded(file_path, root_real, seen_inodes)
+    if content is None:
+        return
+    name, description, argument = parse_skill_markdown(content, fallback_name)
+    if not name:
+        return
+    key = name.lower()
+    if key in seen_names:
+        return
+    seen_names.add(key)
+    out.append(
+        DiscoveredSkill(
+            name=name,
+            description=description,
+            source=source,
+            argument=argument,
+        )
+    )
+
+
+def _scan_skill_dirs(
+    skills_dir: Path,
+    source: SkillSource,
+    seen_names: set[str],
+    seen_inodes: set[tuple[int, int]],
+    out: list[DiscoveredSkill],
+    *,
+    boundary_real: Path | None = None,
+) -> None:
+    if len(out) >= MAX_SKILLS:
+        return
+    try:
+        if not skills_dir.is_dir():
+            return
+        skills_real = skills_dir.resolve(strict=True)
+        root_real = boundary_real or skills_real
+        if not skills_real.is_relative_to(root_real):
+            return
+        entries = sorted(skills_dir.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return
+
+    for entry in entries:
+        if len(out) >= MAX_SKILLS:
+            return
+        try:
+            entry_real = entry.resolve(strict=True)
+            if not entry_real.is_relative_to(root_real):
+                continue
+            if not entry_real.is_dir():
+                continue
+        except OSError:
+            continue
+        _record_skill(
+            file_path=entry / "SKILL.md",
+            root_real=root_real,
+            fallback_name=entry.name,
+            source=source,
+            seen_names=seen_names,
+            seen_inodes=seen_inodes,
+            out=out,
+        )
+
+
+def _scan_command_files(
+    commands_dir: Path,
+    source: SkillSource,
+    seen_names: set[str],
+    seen_inodes: set[tuple[int, int]],
+    out: list[DiscoveredSkill],
+) -> None:
+    if len(out) >= MAX_SKILLS:
+        return
+    try:
+        if not commands_dir.is_dir():
+            return
+        root_real = commands_dir.resolve(strict=True)
+        entries = sorted(commands_dir.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return
+
+    for entry in entries:
+        if len(out) >= MAX_SKILLS:
+            return
+        if entry.suffix.lower() != ".md":
+            continue
+        _record_skill(
+            file_path=entry,
+            root_real=root_real,
+            fallback_name=entry.stem,
+            source=source,
+            seen_names=seen_names,
+            seen_inodes=seen_inodes,
+            out=out,
+        )
+
+
+def _scan_claude_plugins(
+    plugins_dir: Path,
+    seen_names: set[str],
+    seen_inodes: set[tuple[int, int]],
+    out: list[DiscoveredSkill],
+) -> None:
+    if len(out) >= MAX_SKILLS:
+        return
+    try:
+        if not plugins_dir.is_dir():
+            return
+        plugins_real = plugins_dir.resolve(strict=True)
+    except OSError:
+        return
+
+    visited_dirs: set[tuple[int, int]] = set()
+    queue: list[tuple[Path, int]] = [(plugins_real, 0)]
+
+    while queue and len(out) < MAX_SKILLS:
+        current, depth = queue.pop(0)
+        try:
+            current_real = current.resolve(strict=True)
+            if not current_real.is_relative_to(plugins_real):
+                continue
+            st = os.stat(current_real)
+            if not stat.S_ISDIR(st.st_mode):
+                continue
+            dir_inode = (st.st_dev, st.st_ino)
+            if dir_inode in visited_dirs:
+                continue
+            visited_dirs.add(dir_inode)
+        except OSError:
+            continue
+
+        skills_subdir = current_real / "skills"
+        if skills_subdir.is_dir():
+            _scan_skill_dirs(
+                skills_subdir,
+                "plugin",
+                seen_names,
+                seen_inodes,
+                out,
+                boundary_real=plugins_real,
+            )
+
+        if depth >= MAX_PLUGIN_DEPTH or len(out) >= MAX_SKILLS:
+            continue
+
+        try:
+            children = sorted(current_real.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for child in children:
+            if child.name == "skills" or child.is_symlink():
+                continue
+            try:
+                child_real = child.resolve(strict=True)
+                if child_real.is_relative_to(plugins_real) and child_real.is_dir():
+                    queue.append((child_real, depth + 1))
+            except OSError:
+                continue
+
+
+def discover_agent_skills(
+    harness: str | None,
+    cwd: str | None,
+    gateway_url: str | None,
+    *,
+    home: Path | None = None,
+) -> list[dict[str, str]]:
+    """Discover local skills & slash commands for ``(harness, cwd, gateway_url)``.
+
+    Returns ``[]`` for unknown harnesses or remote gateways.
+    Precedence: ``project`` > ``user`` > ``plugin``.
+    """
+    normalized = normalize_harness(harness)
+    if normalized is None:
+        return []
+    if not is_local_gateway_url(gateway_url):
+        return []
+
+    project_dir = _valid_dir(cwd)
+    home_dir = (home or Path.home()).expanduser()
+    seen_names: set[str] = set()
+    seen_inodes: set[tuple[int, int]] = set()
+    discovered: list[DiscoveredSkill] = []
+
+    if normalized == "claude":
+        if project_dir is not None:
+            _scan_skill_dirs(project_dir / ".claude" / "skills", "project", seen_names, seen_inodes, discovered)
+            _scan_command_files(project_dir / ".claude" / "commands", "project", seen_names, seen_inodes, discovered)
+            _scan_skill_dirs(project_dir / ".agents" / "skills", "project", seen_names, seen_inodes, discovered)
+        _scan_skill_dirs(home_dir / ".claude" / "skills", "user", seen_names, seen_inodes, discovered)
+        _scan_command_files(home_dir / ".claude" / "commands", "user", seen_names, seen_inodes, discovered)
+        _scan_skill_dirs(home_dir / ".agents" / "skills", "user", seen_names, seen_inodes, discovered)
+        _scan_claude_plugins(home_dir / ".claude" / "plugins", seen_names, seen_inodes, discovered)
+
+    elif normalized == "codex":
+        if project_dir is not None:
+            _scan_skill_dirs(project_dir / ".codex" / "skills", "project", seen_names, seen_inodes, discovered)
+            _scan_skill_dirs(project_dir / ".agents" / "skills", "project", seen_names, seen_inodes, discovered)
+        _scan_skill_dirs(home_dir / ".codex" / "skills", "user", seen_names, seen_inodes, discovered)
+        _scan_skill_dirs(home_dir / ".agents" / "skills", "user", seen_names, seen_inodes, discovered)
+
+    elif normalized == "agy":
+        if project_dir is not None:
+            _scan_skill_dirs(project_dir / ".agents" / "skills", "project", seen_names, seen_inodes, discovered)
+            _scan_skill_dirs(project_dir / ".gemini" / "skills", "project", seen_names, seen_inodes, discovered)
+        _scan_skill_dirs(home_dir / ".agents" / "skills", "user", seen_names, seen_inodes, discovered)
+        _scan_skill_dirs(home_dir / ".gemini" / "skills", "user", seen_names, seen_inodes, discovered)
+        _scan_skill_dirs(
+            home_dir / ".gemini" / "antigravity-cli" / "builtin" / "skills",
+            "plugin",
+            seen_names,
+            seen_inodes,
+            discovered,
+        )
+
+    elif normalized == "opencode":
+        if project_dir is not None:
+            _scan_skill_dirs(project_dir / ".opencode" / "skills", "project", seen_names, seen_inodes, discovered)
+            _scan_skill_dirs(project_dir / ".agents" / "skills", "project", seen_names, seen_inodes, discovered)
+        _scan_skill_dirs(home_dir / ".opencode" / "skills", "user", seen_names, seen_inodes, discovered)
+        _scan_skill_dirs(home_dir / ".config" / "opencode" / "skills", "user", seen_names, seen_inodes, discovered)
+        _scan_skill_dirs(home_dir / ".agents" / "skills", "user", seen_names, seen_inodes, discovered)
+
+    elif normalized == "hermes":
+        if project_dir is not None:
+            _scan_skill_dirs(project_dir / ".hermes" / "skills", "project", seen_names, seen_inodes, discovered)
+        _scan_skill_dirs(home_dir / ".hermes" / "skills", "user", seen_names, seen_inodes, discovered)
+
+    return [item.to_dict() for item in discovered]

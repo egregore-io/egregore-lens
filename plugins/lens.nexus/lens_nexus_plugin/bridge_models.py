@@ -843,6 +843,28 @@ class NexusCommandCatalogResult(_Camel):
     commands: list[NexusCommandDescriptor] = Field(default_factory=list)
 
 
+class NexusSessionSkillsArgs(_Camel):
+    harness: StrictStr | None = Field(default=None, max_length=128)
+    cwd: StrictStr | None = Field(default=None, max_length=4096)
+    expected_gateway_url: StrictStr | None = Field(
+        default=None, alias="expectedGatewayUrl", max_length=4096
+    )
+
+
+class NexusAgentSkill(_Camel):
+    name: StrictStr
+    description: StrictStr = ""
+    source: Literal["project", "user", "plugin"]
+    argument: StrictStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class NexusSessionSkillsResult(_Camel):
+    harness: str | None = None
+    skills: list[NexusAgentSkill] = Field(default_factory=list)
+
+
 class NexusAgentLifecycleArgs(_Camel):
     name: str
 

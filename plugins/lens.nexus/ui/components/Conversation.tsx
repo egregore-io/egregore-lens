@@ -27,7 +27,6 @@ import { projectNexusInteractive } from "../interactiveElements";
 import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
-import type { ChatComposerCommand } from "@/ui/workbench/contracts/types";
 import type { SurfaceRenderProps } from "../plugin-api";
 import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
 import { conversationTitle } from "../runtime";
@@ -58,12 +57,16 @@ import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
 import { CompactingStrip } from "./CompactingStrip";
 import {
-  compactHint,
   compactPhase,
   compactSupport,
   parseCompactCommand,
   type CompactCommand,
 } from "../composerCompact";
+import {
+  buildComposerCommands,
+  recentScopeKey,
+  type AgentSkillEntry,
+} from "../composerCommands";
 import { countWaitingMessagesDuringCompaction } from "../sessionStreamStore";
 import type { RailConversation, RailSeenAnchor } from "../railUnread";
 import { anchorFor, inboxItemsFromRows, isGatewayMessageId, type InboxItem } from "../laneInbox";
@@ -71,6 +74,8 @@ import { anchorFor, inboxItemsFromRows, isGatewayMessageId, type InboxItem } fro
 /** How long a lane's rows must stay unchanged before the inbox's first sight
  * places its anchor (a live lane replays its history when it attaches). */
 const INBOX_ANCHOR_SETTLE_MS = 2_000;
+const EMPTY_SKILLS: readonly AgentSkillEntry[] = [];
+const EMPTY_RECENTS: readonly string[] = [];
 import { LaneInbox, useLaneInboxState } from "../LaneInbox";
 
 /** The Lens window is visible and focused: what is on screen is being seen. */
@@ -600,37 +605,40 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       row.agentId === sessionAuthority.agentId && row.runtimeId === sessionAuthority.sessionId);
     const laneRuntime = runtimeSnapshot?.runtime ?? fleetRuntime;
     const harness = laneRuntime?.harness ?? laneMember?.agent;
+    const runtimeCwd = laneRuntime?.cwd ?? null;
     const support = compactSupport(harness, laneRuntime?.transport);
+    const skills = useSyncExternalStore(
+      ui.subscribeSessionSkills,
+      () =>
+        mode === "session" && !linkedSourceBlocked
+          ? ui.sessionSkillsFor(target, sessionAuthority, { harness, cwd: runtimeCwd })
+          : EMPTY_SKILLS,
+      () => EMPTY_SKILLS,
+    );
+    useEffect(() => {
+      if (mode === "session" && sessionAuthority && catalogGateway && !linkedSourceBlocked && harness) {
+        ui.ensureSessionSkills(target, sessionAuthority, { harness, cwd: runtimeCwd });
+      }
+    }, [catalogGateway, harness, linkedSourceBlocked, mode, runtimeCwd, sessionAuthority, snapshot.sourceEpoch, target, ui]);
+    const recentKey = recentScopeKey(catalogAgentId, harness);
+    const recentNames = useSyncExternalStore(
+      ui.subscribeRecentCommands,
+      () => (mode === "session" && recentKey ? ui.recentCommandsFor(recentKey) : EMPTY_RECENTS),
+      () => EMPTY_RECENTS,
+    );
     const commands = useMemo(() => {
       if (mode !== "session") return undefined;
-      const compact = {
-        name: "compact",
-        icon: "compact" as const,
-        acceptsAttachments: false as const,
-        description: support === "unsupported"
-          ? "Not available for this agent"
-          : "Swap the conversation so far for a summary",
-        ...(support === "unsupported" ? { disabledReason: "This agent can't compact from Lens." } : {}),
-        ...(harness === "codex"
-          ? { inputHint: "no note for Codex · Enter" }
-          : compactHint(support) ? { inputHint: compactHint(support) } : {}),
-        ...(support === "full" ? { argument: "[what to keep]" } : {}),
-        ...(support === "message" ? { argument: "[message]" } : {}),
-      };
-      return {
-        label: `Commands for ${displayTarget}`,
-        items: [compact, ...(commandCatalog?.commands ?? []).filter((command) => command.name !== "compact")
-          .map((command): ChatComposerCommand => ({
-            name: command.name,
-            description: command.description || command.title || (
-              command.name === "model" ? "Change the model"
-                : command.name === "clear" ? "Start over with an empty conversation" : ""
-            ),
-            icon: command.name === "model" || command.name === "clear" ? command.name : undefined,
-            argument: command.args.map(({ name, required }) => required ? `<${name}>` : `[${name}]`).join(" "),
-          }))],
-      };
-    }, [commandCatalog, displayTarget, harness, mode, support]);
+      return buildComposerCommands({
+        harness,
+        transport: laneRuntime?.transport,
+        commandCatalog,
+        skills,
+        recentNames,
+        onSelect: (command) => {
+          if (recentKey) ui.recordRecentCommand(recentKey, command.name);
+        },
+      });
+    }, [commandCatalog, harness, laneRuntime?.transport, mode, recentKey, recentNames, skills, ui]);
     const [compactRefusal, setCompactRefusal] = useState<{
       draftKey: number; laneKey: string; text: string; reason: string;
     } | null>(null);

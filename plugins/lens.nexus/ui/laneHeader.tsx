@@ -35,7 +35,9 @@ import {
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 import {
   harnessKind,
+  harnessLabel,
   isLivePresence,
+  isWaitingPresence,
   runtimeCapabilities,
   type NexusMember,
   type NexusRuntime,
@@ -67,36 +69,26 @@ export type LaneState = Readonly<{
 }>;
 
 /** Presence words the Gateway may use for "the agent is asking you". */
-const WAITING_PRESENCE = new Set(["waiting", "needs_input", "awaiting_input"]);
 
 /** Colour and shape first; the word drops when the row is narrow. Unknown never reads as offline. */
 export function laneState(member: NexusMember | null, turnActive: boolean, attention: LaneAttention | null = null): LaneState {
   const presence = member?.presence ?? null;
   if (presence === "offline") return { id: "offline", label: "offline", tone: "neutral" };
-  if (attention === "waiting" || (presence && WAITING_PRESENCE.has(presence))) return { id: "waiting", label: "waiting on you", tone: "warning" };
+  if (attention === "waiting" || isWaitingPresence(presence)) return { id: "waiting", label: "waiting on you", tone: "warning" };
   if (attention === "held" || presence === "held") return { id: "held", label: "held", tone: "warning" };
   if (turnActive || presence === "busy") return { id: "working", label: "working", tone: "positive" };
   if (isLivePresence(presence)) return { id: "idle", label: "idle", tone: "neutral" };
   return { id: "unknown", label: "status unknown", tone: "neutral" };
 }
 
-const HARNESS_LABEL: Readonly<Partial<Record<string, string>>> = {
-  agy: "Antigravity",
-  claude: "Claude Code",
-  codex: "Codex",
-  opencode: "OpenCode",
-  hermes: "Hermes",
-};
-
 /** Harnesses known not to report live compaction start/end signals. */
 const NO_COMPACTION_SIGNAL_HARNESSES: ReadonlySet<string> = new Set([
   "opencode",
 ]);
 
-function harnessLabel(member: NexusMember | null): string | null {
-  const raw = member?.agent?.trim();
-  if (!raw || raw === "human") return null;
-  return HARNESS_LABEL[harnessKind(raw)] ?? raw;
+function memberHarnessLabel(member: NexusMember | null): string | null {
+  const harness = member?.agent?.trim();
+  return harness && harness !== "human" ? harnessLabel(harness) : null;
 }
 
 function minutesSince(since: number | null, now: number): string | undefined {
@@ -141,7 +133,7 @@ export function buildLaneHeader({
 }): SurfaceHeaderDeclaration & { items: SurfaceHeaderItem[] } {
   const name = member?.name ?? avatarSeed;
   const state: LaneState = gatewayOffline ? {id:"unknown", label:"Gateway offline", tone:"neutral"} : laneState(member, turnActive, attention);
-  const harness = harnessLabel(member);
+  const harness = memberHarnessLabel(member);
   const headed = runtime ? runtimeCapabilities(runtime).includes("attach") : false;
   const offline = state.id === "offline" || runtime?.presence === "offline";
   const mark = member && !gatewayOffline ? memberPresenceMark(member) : null;
@@ -431,7 +423,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     <LaneDetailsCard
       name={member.name}
       avatarSeed={avatarSeed}
-      harness={harnessLabel(member)}
+      harness={memberHarnessLabel(member)}
       headed={headed}
       state={state.id === "working" ? `working ${minutesSince(since.current, now) ?? ""}`.trim() : state.label}
       model={model}

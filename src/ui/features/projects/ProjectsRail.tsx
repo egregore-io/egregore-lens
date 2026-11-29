@@ -1,4 +1,5 @@
 import { PROJECTS_CENTER_TITLE } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
+import { ProjectsNeedsBadge } from "@/ui/extensions/projects-dashboard/ProjectsNeedsBadge";
 import { useEffect } from "react";
 import { listInlineRailSections } from "./projectRailSlots";
 import { Button, Separator } from "@/ui/design/primitives";
@@ -121,6 +122,9 @@ export function ProjectsRail({
     activeMainSurface?.kind === "extension" &&
     activeMainSurface.extensionId === "lens.projects" &&
     activeMainSurface.extensionSurfaceId === "projects-dashboard";
+  const projectsShortcut = rail.surfaces.find((entry) =>
+    entry.ownerId === "lens.projects" && entry.surfaceId === "projects-dashboard",
+  );
 
   // The panel follows extension takeovers: an extension surface active in main
   // points the panel at that extension's rail (nexus channels stay up while a
@@ -350,6 +354,19 @@ export function ProjectsRail({
         activeExtensionOwnerId={activeOwnerId}
         ready={rail.ready}
         running={rail.runningSessions.length}
+        projects={projectsShortcut && {
+          entry: projectsShortcut,
+          active: projectsConsoleActive,
+          renderCount: (render) => <ProjectsNeedsBadge
+            homePaneId={rail.projectsHomeActive ? activeMainSurfaceId : null}
+            projects={rail.projects}
+            projectsInventoryWitness={rail.projectsInventoryWitness}
+            sessions={rail.sessionsLoading || rail.sessionsError ? null : rail.sessions}
+          >{render}</ProjectsNeedsBadge>,
+          open: () => rail.openRailSurface("lens.projects", "projects-dashboard", {}, {
+            chrome: "main", slot: "main", title: PROJECTS_CENTER_TITLE,
+          }),
+        }}
         renderPeek={
           shell.mode === "spine"
             ? (domain) => (

@@ -84,6 +84,12 @@ export function isLivePresence(presence: string | null | undefined): boolean {
   return presence === "online" || presence === "busy";
 }
 
+const WAITING_PRESENCE = new Set(["waiting", "needs_input", "awaiting_input"]);
+
+export function isWaitingPresence(presence: string | null | undefined): boolean {
+  return Boolean(presence && WAITING_PRESENCE.has(presence));
+}
+
 /** Launchable harnesses. pi is NOT offered — unsupported for now (Earl
  * 2026-07-10; the daemon has the enum but no working arm: headed → "no TUI
  * binary", headless → "not found: Pi"). */
@@ -138,6 +144,19 @@ export function harnessKind(raw: string | null | undefined): HarnessKind {
   return (KNOWN_HARNESSES as readonly string[]).includes(raw ?? "")
     ? (raw as HarnessKind)
     : "other";
+}
+
+const HARNESS_LABEL: Readonly<Partial<Record<HarnessKind, string>>> = {
+  agy: "Antigravity",
+  claude: "Claude Code",
+  codex: "Codex",
+  opencode: "OpenCode",
+  hermes: "Hermes",
+};
+
+export function harnessLabel(harness: string): string {
+  const name = harness.trim();
+  return HARNESS_LABEL[harnessKind(name)] ?? name;
 }
 
 /** Attach is INFERRED from transport until the declared capabilities[]

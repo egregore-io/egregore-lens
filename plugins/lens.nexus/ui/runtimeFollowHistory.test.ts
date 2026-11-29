@@ -71,6 +71,38 @@ it("does not claim the lane is behind before the stream has had its chance", asy
   release();
 });
 
+it("reads real saved context for an unopened exact lane without starting an observer", async () => {
+  const { ui } = setup();
+  await ui.store.refresh();
+  const invoke = vi.mocked(ui.ctx.backend.invoke);
+  const context = await ui.waitingRequestContext("trisha", { ...authority, gatewayUrl: gateway }, Date.now());
+  const latestText = hooks().filter((row) => row.kind === "text").at(-1);
+  expect(latestText).toBeDefined();
+  expect(context.lastMessage).toBe(String(latestText!.data.text).trim().slice(0, 1200));
+  expect(context.steps).toHaveLength(4);
+  expect(context.steps).toContainEqual({ kind: "tool", text: expect.any(String) });
+  expect(context.contextTiming).toBe("recent");
+  expect(invoke).toHaveBeenCalledWith("session_transcript", {
+    name: "trisha",
+    ...authority,
+    gateway,
+    expectedGatewayUrl: gateway,
+    limit: 32,
+  });
+  expect(invoke).not.toHaveBeenCalledWith("observe_tail", expect.anything());
+});
+
+it("omits saved steps known to follow the offer", async () => {
+  const { ui, setTranscript } = setup();
+  await ui.store.refresh();
+  const textRows = fixture.transcript.events.filter((row) => row.evidence.kind === "text");
+  expect(textRows.length).toBeGreaterThan(1);
+  setTranscript({ ...fixture.transcript, events: textRows.map((row, i) => ({ ...row, when: 100 + i })) });
+  const context = await ui.waitingRequestContext("trisha", { ...authority, gatewayUrl: gateway }, 100);
+  expect(context.steps).toHaveLength(1);
+  expect(context.contextTiming).toBeUndefined();
+});
+
 it("draws the history's text, tool calls and user inputs in order once the live stream is stuck", async () => {
   const { ui, key, release } = await stuckLane();
   await vi.advanceTimersByTimeAsync(14_000);
@@ -82,7 +114,7 @@ it("draws the history's text, tool calls and user inputs in order once the live 
   const documents = hooks();
   const texts = documents.filter((doc) => doc.kind === "text").map((doc) => doc.data.text);
   const inputs = documents.filter((doc) => doc.kind === "user_input").map((doc) => doc.data.text);
-  expect(rows.filter((row) => !row.mine && !row.tool).map((row) => row.body)).toEqual(texts);
+  expect(rows.filter((row) => !row.mine && !row.tool && !row.channel).map((row) => row.body)).toEqual(texts);
   expect(rows.filter((row) => row.mine).map((row) => row.body)).toEqual(inputs);
   // One row per tool call, the start and the completion merged.
   const toolIds = [...new Set(documents.filter((doc) => doc.kind === "tool_call").map((doc) => doc.data.id))];

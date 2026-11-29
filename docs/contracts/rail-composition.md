@@ -110,3 +110,10 @@ The scoped rail has a **Projects Center** entry that returns to this page.
 The scoped project and default session rail keep their own navigation and
 Fleet controls. Behaviour is exercised by `ProjectsRail.composition.test.tsx`,
 `rail/projectDashboardReturn.test.tsx` and `rail/useProjectRailData.test.tsx`.
+
+T-480 seats one Projects shortcut in the spine while Projects is available.
+Its badge follows the [combined Needs you count](./project-runtime-link-port.md#agents-waiting-t-480)
+even when the dashboard is closed. The Nexus roster and linked agent rows
+mark waiting offers from the same exact-lane attention subscription as the
+conversation header. The mark follows that offer's settlement independently
+of the selected pane.

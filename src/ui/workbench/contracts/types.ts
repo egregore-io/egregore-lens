@@ -995,7 +995,7 @@ export type ControlRequestDetails = {
   formattedArgs?: string;
 };
 
-export type ControlRequestKind = "permission" | "form";
+export type ControlRequestKind = "permission" | "form" | "sign-in";
 
 export type ControlRequestFormFieldOption = {
   value: string;
@@ -1063,6 +1063,7 @@ export type ControlRequestContract = {
     deadlineMs?: number;
     details?: ControlRequestDetails;
     formPrompt?: ControlRequestFormPrompt;
+    signInUrl?: string;
   };
   respond(action: string, payload?: Record<string, unknown>): Promise<unknown>;
 };

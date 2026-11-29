@@ -34,6 +34,11 @@
   .project-need-detail p { margin: 0; color: var(--lens-text-secondary); line-height: var(--lens-line-normal); }
   .project-need-detail p > svg { display: inline; vertical-align: middle; }
   .project-need-description { max-width: 72ch; }
+  .project-need-brief { display: grid; gap: var(--lens-space-2); max-width: 72ch; color: var(--lens-text-secondary); line-height: var(--lens-line-normal); }
+  .project-need-brief strong { color: var(--lens-text-primary); font-weight: 600; margin-right: var(--lens-space-1); }
+  .project-need-brief ol { margin: var(--lens-space-1) 0 0; padding-left: 1.25rem; display: grid; gap: 2px; }
+  .project-need-full summary { cursor: pointer; color: var(--lens-text-muted); font-size: var(--lens-text-micro); width: max-content; }
+  .project-need-full[open] summary { margin-bottom: var(--lens-space-2); }
   .project-need-actions, .project-need-reply { display: flex; align-items: center; gap: var(--lens-space-2); }
   .project-need-actions { flex-wrap: wrap; }
   .project-need-reply { max-width: 30rem; }

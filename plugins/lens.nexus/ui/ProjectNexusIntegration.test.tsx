@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerScopedReferenceKind, type ReferencePeekData, type ScopedReferenceProvider } from "@/ui/features/references/references";
 import { resetReferenceDataForTests } from "@/ui/features/references/chips/referenceData";
 import { createNexusReferenceOwners, NexusLoadedMessages } from "./nexusReferences";
+import { agentAttentionEndpoint, reportLaneAttention } from "./laneAttention";
 import { NexusStore, type NexusSnapshot } from "./store";
 import type { NexusMember, NexusStatus, NexusThread } from "./model";
 import { ProjectWidgetManagerContext } from "@/ui/design/primitives/projectWidgetSlots";
@@ -146,6 +147,34 @@ describe("Fleet row hover", () => {
     expect(card.textContent).toMatch(/Ada.*codex.*online/i);
     fireEvent.click(row);
     expect(onSelect).toHaveBeenCalledWith(link.id);
+  });
+
+  it("shows the waiting marks on the row and its open hover card until the exact lane settles", async () => {
+    const ada = member({ name: "Ada", agentId: "a_ada", sessionId: "s_ada" });
+    const ui = fakeUi({ rosterEpoch: 1, sourceEpoch: 1, members: [ada] });
+    const { agent } = createNexusReferenceOwners({ store: ui.store, messages: new NexusLoadedMessages() });
+    cleanups.push(registerScopedReferenceKind({ id: "lens.nexus/agent", grammar: { type: "sigil-name", sigil: "@" },
+      provider: agent, open: () => true }));
+    render(view({ ui, runtimeLinks: [agentLink("a_ada")] }));
+    let settle: ReturnType<typeof reportLaneAttention> | undefined;
+    try {
+      act(() => { settle = reportLaneAttention(agentAttentionEndpoint(GATEWAY, ada)!, "waiting", 2); });
+      const row = screen.getByRole("button", { name: "Ada, waiting on you (2)" });
+      expect(row.querySelector(".nx-agent-ident-wrap > .nx-agent-waiting-dot")).toBeTruthy();
+      expect(row.querySelector(".nx-agent-waiting-mark")?.textContent).toBe("2");
+      fireEvent.pointerEnter(row, { pointerType: "mouse" });
+      fireEvent.pointerMove(row, { pointerType: "mouse" });
+      const card = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+      await waitFor(() => expect(card.querySelector(".lens-peek-state.lens-peek-st-wait svg")).toBeTruthy());
+      expect(card.querySelector('.lens-peek-lead[data-waiting="true"]')).toBeTruthy();
+      expect(card.textContent).toContain("Waiting on you");
+      act(() => settle?.());
+      expect(card.querySelector('[data-waiting="true"]')).toBeNull();
+      expect(card.textContent).not.toContain("Waiting on you");
+      expect(row.querySelector(".nx-agent-waiting-mark")).toBeNull();
+    } finally {
+      act(() => settle?.());
+    }
   });
 
   it("waits for channel details and displays the real name, membership and latest message", async () => {

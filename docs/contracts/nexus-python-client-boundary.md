@@ -444,6 +444,54 @@ structure needed to render the fields. It drops defaults, descriptions, raw
 schema and answer content. A late answer uses the ordinary message path and
 leaves the settled request intact.
 
+### Workbench attention (T-480)
+
+The main workbench activates providers declaring `events:hook-requests`
+without requiring a rendered plugin surface. This declaration enables one
+optional `ctx.waitingAgentRequests.bind` source and one optional
+`ctx.waitingAgentRequests.bindHealth` source per activation. The host
+admits each source after the activation checks and retires its projection
+and responders with the activation. The provider starts its existing
+authenticated roster read after the event listener is ready.
+Roster presence values reporting that a lane is waiting for input keep an
+otherwise eligible background watch active.
+
+For agent health (`bindHealth`), Nexus projects visible non-human roster
+members only when the store's roster matches its current viewer/Gateway
+(`rosterEpoch === sourceEpoch` and no replacement authority announced) and
+presence reports a setup/sign-in screen
+(`needs_setup`, `setup_required`, `needs_login`, `login_required`,
+`needs_sign_in` → `"setup"`) or a live agent not reading input (`unreachable`,
+`not_responding`, `unresponsive` → `"unreachable"`). Plain `offline` and
+internal `egregore` members are excluded. Each `(gatewayUrl, agentId, kind)`
+alert retains the first-seen `sinceMs` timestamp while that state persists,
+clears immediately when a replacement authority is announced, the member
+recovers, or the Gateway disconnects, and offers a read-only `open` action
+(omitted when `sessionId` is missing/blank) that revalidates current authority,
+live alert presence, and exact `(agentId, sessionId)` before opening that
+agent's own session lane (without claiming to open the terminal directly or
+answering on the user's behalf).
+
+The Nexus hook store remains the authority for the frontend's live offers.
+The in-lane composer and the global attention source share the same
+permission and elicitation adapters, including URL elicitations. Submission
+from every seat verifies the same live offer before dispatch. The attention
+snapshot includes pending offers only. A settlement from Lens, the terminal,
+or policy removes the request from the toast, Projects counts, and agent
+waiting indicators as soon as the watch applies it. Reconnect rebuilds from
+an authoritative snapshot and keeps at most one display entry per live offer.
+The attention surfaces show elapsed wait. The Gateway owns any deadline.
+
+Nexus supplies Lens project attribution from the approval-rule offer when
+present. Other offers carry the request's exact Gateway and agent ID for the
+host's runtime-link lookup. The roster project is a Nexus namespace. Lane
+opening uses the approval-rule project or the Lens project matched by the host.
+
+Context previews use bounded, exact-lane history where it is available to
+the current viewer. Untimestamped saved records are labeled as recent context.
+Missing steps or messages are omitted. A context preview
+never supplies identity, routing authority, or approval rule evidence.
+
 ## Lens-owned approval rules
 
 The authenticated Gateway is responsible for attesting the project, stable tool identity and complete executable action for each eligible permission request via the optional top-level `ruleContext` (`projectId`, `toolId`, optional `mcpServer`/`mcpTool`, `actionDigest`, `provenance: "native_hook" | "native_acp"`). The Gateway may omit `ruleContext` (for example on PTY-detected `agy` prompts); Lens preserves its absence and never fabricates it from display text. Requests without verifiable evidence require an operator decision. Display titles, chat navigation, terminal text and partial tool inputs cannot authorize a rule.

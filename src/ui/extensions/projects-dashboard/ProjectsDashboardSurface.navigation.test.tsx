@@ -4,12 +4,16 @@ import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { WaitingAgentRequest } from "@/ports/attention";
+import { useWaitingAgentRequests, WaitingAgentToast } from "@/ui/extensions/host";
+import { useOpenWaitingAgentRequest } from "./waitingRequestNavigation";
 
 vi.mock("@/ports/usage/UsagePort", () => ({
   useUsage: () => ({ accounts: [], warn: 40, alert: 15, loading: false, error: null }),
 }));
 
 const commentPort = vi.hoisted(() => ({ current: null as unknown }));
+const waiting = vi.hoisted(() => ({ rows: [] as WaitingAgentRequest[] }));
 vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort: () => commentPort.current }));
 
 const {
@@ -69,6 +73,7 @@ vi.mock("@/runtime", () => ({
     runtimeStub.current ??= {
       sessions: { list: mockListSessions },
       projects: {
+        list: (...args: unknown[]) => mockListProjects(...args),
         get: mockGetProject,
         addResource: mockAddResource,
         removeResource: vi.fn(),
@@ -125,6 +130,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
   };
   return {
     ...original,
+    useWaitingAgentRequests: () => waiting.rows,
     // Board columns (kinds) are real: counts read what a column means.
     actionColumnsFor: original.actionColumnsFor,
     countedActionItems: original.countedActionItems,
@@ -2185,6 +2191,64 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.queryByTestId("project-tile")).toBeNull();
   });
 
+  it.each(["question", "form"] as const)("lands a toast's %s on its exact Projects Center row", async (kind) => {
+    const target: WaitingAgentRequest = {
+      key: "target", kind, title: "Choose the boundary", openedAtMs: 2, projectId: "project-1",
+      agent: { name: "Ray", harnessLabel: "Claude" }, lastMessage: "The build is ready.",
+      control: {
+        id: "target", key: "target", purpose: "elicitation_form",
+        targetId: "ray", sessionId: "ray-exact", audience: "user", instructions: "Choose the boundary",
+        placement: "dock", allowedActions: ["accept"], metadata: {}, resolution: null,
+        presentation: {
+          kind: "form", kicker: "Ray", title: "Choose the boundary", actionLabels: { accept: "Send" },
+          formPrompt: { fields: [{ id: "scope", label: "Scope", type: "text", required: true }] },
+        },
+        respond: vi.fn(async () => {}),
+      },
+    };
+    const sibling = { ...target, key: "sibling", title: "Choose another boundary", openedAtMs: 1 };
+    waiting.rows = [target, sibling];
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    function FromAnySurface() {
+      const [home, setHome] = React.useState(false);
+      const open = useOpenWaitingAgentRequest();
+      const requests = useWaitingAgentRequests();
+      mockTo.mockImplementation(() => setHome(true));
+      return <>
+        <WaitingAgentToast requests={requests} onOpenRequest={open} />
+        {home && <Surface
+          contract={{
+            active: true, params: {},
+            actions: { updateParams: mockUpdateParams },
+            capabilities: { layout: { available: true }, project: { available: false }, session: { available: false } },
+          }}
+          extension={{ id: "lens.projects" }}
+          pane={{ id: "home", params: {} }}
+          updateParams={mockUpdateParams}
+        />}
+      </>;
+    }
+    try {
+      render(<FromAnySurface />);
+      expect(screen.queryByRole("heading", { name: "Projects Center" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+      expect(mockTo).toHaveBeenCalledExactlyOnceWith({
+        kind: "extension-surface", extensionId: "lens.projects", extensionSurfaceId: "projects-dashboard", params: {},
+      });
+      const group = within(await screen.findByRole("region", { name: "Agents waiting" }));
+      const selected = group.getByRole("button", { name: /Choose the boundary/ });
+      expect(selected.getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(selected);
+      expect(group.getByRole("button", { name: /Choose another boundary/ }).getAttribute("aria-expanded")).toBe("false");
+      expect(group.getByRole("textbox", { name: /Scope/ })).toBeTruthy();
+      fireEvent.click(selected);
+      fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+      expect(selected.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      waiting.rows = [];
+    }
+  });
+
   it("reads aggregate actions only through the official Action Board integration", async () => {
     const persistedAction = {
       id: "action-1",
@@ -2241,6 +2305,283 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     expect(await screen.findByText("Review canonical contract")).toBeTruthy();
     expect(mockActionSourceRefresh).toHaveBeenCalledOnce();
+  });
+
+  it("lists the person's tickets that have no project, with their Now and Left, Done and Open (T-480)", async () => {
+    mockActionSourceRefresh.mockResolvedValue([{
+      id: "earl-install",
+      ref: "T-541",
+      title: "Earl: test the r8g build",
+      description: "Now: READY. Lens-only.\nLeft:\n1. Earl runs it.\n2. trisha verifies.\n\nWhat it is: a test.",
+      status: "todo",
+      project: "",
+      egregoreProjectId: "",
+      assignee: { type: "user", id: "earl" },
+      metadata: {},
+      updatedAt: 20,
+    }, {
+      id: "someone-else",
+      title: "Not Earl's ticket",
+      description: "",
+      status: "todo",
+      project: "",
+      egregoreProjectId: "",
+      assignee: { type: "user", id: "trisha" },
+      metadata: {},
+      updatedAt: 20,
+    }]);
+    projectIntegrations.push({
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board", contract: "lens.project-action-board", version: 1, title: "Action Board",
+        goToLabel: "Go to Action Board", Render: () => null,
+        open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+        actionItems: { getSnapshot: () => [], subscribe: () => () => undefined, refresh: mockActionSourceRefresh },
+        ticketReview: { Description: ({ text }: { text: string }) => <p>{text}</p> },
+      },
+    });
+    render(homeSurface());
+    const row = await screen.findByRole("button", { name: /Action Board, Earl: test the r8g build/ });
+    expect(screen.queryByText("Not Earl's ticket")).toBeNull();
+    fireEvent.click(row);
+    const brief = await screen.findByTestId("project-need-brief");
+    expect(brief.textContent).toContain("READY. Lens-only.");
+    expect(within(brief).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Earl runs it.", "trisha verifies."]);
+    expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Send back" })).toBeNull();
+  });
+
+  it("offers Go and Later rather than ordinary Done for dated unscoped install requests (T-480)", async () => {
+    mockActionSourceRefresh.mockResolvedValue([{
+      id: "earl-dated-install",
+      ref: "T-542",
+      title: "Earl: install r8g package",
+      description: "Context.\n\nNow (2026-11-29 ~13:00): Install r8g package\nLeft:\n1. Verify version.",
+      status: "todo",
+      project: "",
+      egregoreProjectId: "",
+      assignee: { type: "user", id: "earl" },
+      scheduledStart: "2026-11-29T13:00",
+      metadata: {},
+      updatedAt: 20,
+    }]);
+    projectIntegrations.push({
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board", contract: "lens.project-action-board", version: 1, title: "Action Board",
+        goToLabel: "Go to Action Board", Render: () => null,
+        open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+        actionItems: { getSnapshot: () => [], subscribe: () => () => undefined, refresh: mockActionSourceRefresh },
+        ticketReview: { Description: ({ text }: { text: string }) => <p>{text}</p> },
+      },
+    });
+    render(homeSurface());
+    const row = await screen.findByRole("button", { name: /Action Board, Earl: install r8g package/ });
+    fireEvent.click(row);
+    expect(await screen.findByRole("button", { name: "Go" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Later" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+  });
+
+  it("marks Needs you partial rather than empty when zero active projects exist and the Action Board is stale", async () => {
+    mockListProjects.mockResolvedValue({ projects: [] });
+    mockActionSourceRefresh.mockRejectedValue(new Error("Board offline"));
+    projectIntegrations.push({
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board", contract: "lens.project-action-board", version: 1, title: "Action Board",
+        goToLabel: "Go to Action Board", Render: () => null,
+        open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+        actionItems: {
+          getSnapshot: () => [],
+          subscribe: () => () => undefined,
+          refresh: mockActionSourceRefresh,
+          readStatus: () => ({ state: "stale", error: "Board offline" }),
+        },
+      },
+    });
+    render(homeSurface());
+    await waitFor(() => expect(mockActionSourceRefresh).toHaveBeenCalled());
+    const needsHeading = await screen.findByRole("heading", { name: /Needs you/ });
+    expect(needsHeading.closest("header")?.textContent).toContain("0+");
+    expect(screen.queryByText("Nothing needs you")).toBeNull();
+    expect(screen.getByText("Waiting for project activity")).toBeTruthy();
+  });
+
+  it("recovers Needs you when an initial stale Action Board read is followed by a current subscription snapshot", async () => {
+    let stale = true;
+    let items: Array<Record<string, unknown>> = [];
+    const listeners = new Set<() => void>();
+    mockActionSourceRefresh.mockRejectedValueOnce(new Error("Board offline"));
+    projectIntegrations.push({
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board", contract: "lens.project-action-board", version: 1, title: "Action Board",
+        goToLabel: "Go to Action Board", Render: () => null,
+        open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+        actionItems: {
+          getSnapshot: () => items,
+          subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); },
+          refresh: mockActionSourceRefresh,
+          readStatus: () => (stale ? { state: "stale", error: "Board offline" } : { state: "current" }),
+        },
+        ticketReview: { Description: ({ text }: { text: string }) => <p>{text}</p> },
+      },
+    });
+    render(homeSurface());
+    await waitFor(() => expect(mockActionSourceRefresh).toHaveBeenCalled());
+    expect(screen.getByText("Waiting for project activity")).toBeTruthy();
+
+    stale = false;
+    items = [{
+      id: "earl-recovered",
+      ref: "T-548",
+      title: "Earl: recovered ticket",
+      description: "Now: READY.",
+      status: "todo",
+      project: "",
+      egregoreProjectId: "",
+      assignee: { type: "user", id: "earl" },
+      metadata: {},
+      updatedAt: 30,
+    }];
+    act(() => listeners.forEach((fn) => fn()));
+    expect(await screen.findByRole("button", { name: /Action Board, Earl: recovered ticket/ })).toBeTruthy();
+  });
+
+  it("drops global project provenance and retained openLane projectId while project inventory refresh is pending or fails", async () => {
+    const openLane = vi.fn();
+    waiting.rows = [{
+      key: "inv-q1",
+      kind: "question",
+      title: "Which strategy",
+      openedAtMs: 1000,
+      projectId: null,
+      runtimeLink: { kind: "nexus-agent", source: "http://gw", targetId: "a_pliny" },
+      agent: { name: "Pliny", harnessLabel: "Claude" },
+      openLane,
+      control: {
+        id: "inv-q1", key: "inv-q1", purpose: "elicitation_form", targetId: "pliny", sessionId: "s_pliny",
+        audience: "user", instructions: "Which strategy", placement: "dock", allowedActions: ["accept"],
+        metadata: {}, resolution: null, respond: vi.fn(async () => {}),
+      },
+    }];
+    const projectA = { id: "project-1", name: "Project A", status: "active", created_at: 1, updated_at: 1, session_count: 0 };
+    const projectB = { id: "project-2", name: "Project B", status: "archived", created_at: 1, updated_at: 1, session_count: 0 };
+    let releasePendingList!: (v: { projects: Array<typeof projectA> }) => void;
+    mockListProjects
+      .mockResolvedValueOnce({ projects: [projectA, projectB] })
+      .mockImplementationOnce(() => new Promise((resolve) => { releasePendingList = resolve; }))
+      .mockRejectedValueOnce(new Error("List offline"));
+    mockGetProject.mockImplementation(async (id: string) => ({
+      project: { id, name: id === "project-1" ? "Project A" : "Project B", description: "", trust_policy: { default_resource_trust: "trusted" } },
+      resources: [],
+      runtime_links: [{
+        id: `link-${id}`, project_id: id, kind: "nexus-agent", source: "http://gw", target_id: "a_pliny",
+        role: "member", metadata: {}, created_at: 1, updated_at: 1,
+      }],
+      sessions: [],
+    }));
+
+    try {
+      render(homeSurface());
+      const queue = await screen.findByRole("region", { name: "Agents waiting" });
+      await waitFor(() => expect(within(queue).getByTitle("Project A")).toBeTruthy());
+
+      // Open row and capture retained Open in the side panel callback.
+      fireEvent.click(within(queue).getByRole("button", { name: /Which strategy/ }));
+      const openBtn = await within(queue).findByRole("button", { name: "Open in the side panel" });
+      const propsKey = Object.keys(openBtn).find((k) => k.startsWith("__reactProps$"))!;
+      const retainedOpen = (openBtn as unknown as Record<string, { onClick: () => void }>)[propsKey]!.onClick;
+
+      // Trigger project-list refresh (e.g. archived B restored) while list read is still pending.
+      act(() => {
+        window.dispatchEvent(new CustomEvent("lens:projects-refresh", { detail: { id: "project-2" } }));
+      });
+      await waitFor(() => expect(within(queue).queryByTitle("Project A")).toBeNull());
+      retainedOpen();
+      expect(openLane).toHaveBeenLastCalledWith();
+
+      // Confirmed per-project card count for Project A stays intact.
+      const card = screen.getByRole("article");
+      expect(card.textContent).toContain("Project A");
+      expect(card.textContent).toContain("1");
+
+      // Failed list read keeps global provenance cleared.
+      await act(async () => releasePendingList({ projects: [projectA, projectB] }));
+      await waitFor(() => expect(within(queue).getByTitle("Project A")).toBeTruthy());
+      act(() => {
+        window.dispatchEvent(new CustomEvent("lens:projects-refresh", { detail: { id: "project-2" } }));
+      });
+      await waitFor(() => expect(mockListProjects).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(within(queue).queryByTitle("Project A")).toBeNull());
+    } finally {
+      waiting.rows = [];
+    }
+  });
+
+  it("never publishes provider A's inventory as current under provider B when runtime.projects switches", async () => {
+    const openLane = vi.fn();
+    waiting.rows = [{
+      key: "prov-q1",
+      kind: "question",
+      title: "Which provider",
+      openedAtMs: 1000,
+      projectId: null,
+      runtimeLink: { kind: "nexus-agent", source: "http://gw", targetId: "a_pliny" },
+      agent: { name: "Pliny", harnessLabel: "Claude" },
+      openLane,
+      control: {
+        id: "prov-q1", key: "prov-q1", purpose: "elicitation_form", targetId: "pliny", sessionId: "s_pliny",
+        audience: "user", instructions: "Which provider", placement: "dock", allowedActions: ["accept"],
+        metadata: {}, resolution: null, respond: vi.fn(async () => {}),
+      },
+    }];
+    const projectA = { id: "project-1", name: "Project A", status: "active", created_at: 1, updated_at: 1, session_count: 0 };
+    const projectB = { id: "project-2", name: "Project B", status: "active", created_at: 1, updated_at: 1, session_count: 0 };
+    mockListProjects.mockResolvedValueOnce({ projects: [projectA] });
+    let resolveB!: (v: { projects: Array<typeof projectB> }) => void;
+    const listB = vi.fn(() => new Promise<{ projects: Array<typeof projectB> }>((resolve) => {
+      resolveB = resolve;
+    }));
+    mockGetProject.mockImplementation(async (id: string) => ({
+      project: { id, name: id === "project-1" ? "Project A" : "Project B", description: "", trust_policy: { default_resource_trust: "trusted" } },
+      resources: [],
+      runtime_links: [{
+        id: `link-${id}`, project_id: id, kind: "nexus-agent", source: "http://gw", target_id: "a_pliny",
+        role: "member", metadata: {}, created_at: 1, updated_at: 1,
+      }],
+      sessions: [],
+    }));
+
+    const view = render(homeSurface());
+    const originalRuntime = runtimeStub.current as Record<string, any>;
+    try {
+      const queue = await screen.findByRole("region", { name: "Agents waiting" });
+      await waitFor(() => expect(within(queue).getByTitle("Project A")).toBeTruthy());
+      expect(screen.getByLabelText("1 active projects")).toBeTruthy();
+
+      // Switch runtime.projects from provider A to provider B while B's inventory read is still pending.
+      runtimeStub.current = {
+        ...originalRuntime,
+        projects: {
+          ...originalRuntime.projects,
+          list: listB,
+        },
+      };
+      view.rerender(homeSurface());
+      await waitFor(() => expect(listB).toHaveBeenCalledTimes(1));
+      expect(within(queue).queryByTitle("Project A")).toBeNull();
+      expect(screen.queryByLabelText("1 active projects")).toBeNull();
+
+      await act(async () => resolveB({ projects: [projectB] }));
+      await waitFor(() => expect(within(queue).getByTitle("Project B")).toBeTruthy());
+    } finally {
+      runtimeStub.current = originalRuntime;
+      waiting.rows = [];
+    }
   });
 
   function homeSurface() {
@@ -3018,5 +3359,161 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     });
     expect(latest("nexus").projectId).toBe("project-2");
     expect(latest("nexus").runtimeLinks).toEqual([link("link-2", "project-2")]);
+  });
+
+  it("drops project-scoped runtime-link provenance while a detail refresh is pending or fails", async () => {
+    const openLane = vi.fn();
+    waiting.rows = [{
+      key: "pending-q1",
+      kind: "question",
+      title: "Choose strategy",
+      openedAtMs: 1000,
+      projectId: null,
+      runtimeLink: { kind: "nexus-thread", source: "http://127.0.0.1:8765", targetId: "ops" },
+      agent: { name: "Pliny", harnessLabel: "Claude" },
+      openLane,
+      control: {
+        id: "pending-q1", key: "pending-q1", purpose: "elicitation_form", targetId: "pliny", sessionId: "s_pliny",
+        audience: "user", instructions: "Choose strategy", placement: "dock", allowedActions: ["accept"],
+        metadata: {}, resolution: null, respond: vi.fn(async () => {}),
+      },
+    }];
+    const pendingRefresh = deferred<ReturnType<typeof projectDetail>>();
+    mockGetProject
+      .mockResolvedValueOnce(projectDetail("project-1", [link("link-1", "project-1")]))
+      .mockReturnValueOnce(pendingRefresh.promise)
+      .mockRejectedValueOnce(new Error("Detail read failed"));
+    registerIntegrations();
+    storageState.set("overview:layout:v1", "glance");
+    try {
+      render(surfaceFor("project-1"));
+      const row = await screen.findByRole("button", { name: /Choose strategy/ });
+      expect(row).toBeTruthy();
+      fireEvent.click(row);
+      const openBtn = await screen.findByRole("button", { name: "Open in the side panel" });
+      const propsKey = Object.keys(openBtn).find((k) => k.startsWith("__reactProps$"))!;
+      const retainedOpen = (openBtn as unknown as Record<string, { onClick: () => void }>)[propsKey]!.onClick;
+
+      // Refresh begins (pending): project-scoped queue immediately drops stale link provenance,
+      // and retained Open falls back to global lane without removed projectId.
+      act(() => {
+        window.dispatchEvent(new CustomEvent("lens:projects-refresh", { detail: { id: "project-1" } }));
+      });
+      retainedOpen();
+      expect(openLane).toHaveBeenLastCalledWith();
+      await waitFor(() => expect(screen.queryByRole("button", { name: /Choose strategy/ })).toBeNull());
+
+      // Refresh completes with link -> restored; then failed refresh clears stale link provenance again.
+      await act(async () => pendingRefresh.resolve(projectDetail("project-1", [link("link-1", "project-1")])));
+      expect(await screen.findByRole("button", { name: /Choose strategy/ })).toBeTruthy();
+      act(() => {
+        window.dispatchEvent(new CustomEvent("lens:projects-refresh", { detail: { id: "project-1" } }));
+      });
+      await waitFor(() => expect(mockGetProject).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(screen.queryByRole("button", { name: /Choose strategy/ })).toBeNull());
+    } finally {
+      waiting.rows = [];
+    }
+  });
+
+  it("ignores a late folder-link completion from project A after switching to project B so B's detail and Needs you stay current", async () => {
+    const openLane = vi.fn();
+    waiting.rows = [{
+      key: "b-q1",
+      kind: "question",
+      title: "Choose strategy B",
+      openedAtMs: 1000,
+      projectId: null,
+      runtimeLink: { kind: "nexus-thread", source: "http://127.0.0.1:8765", targetId: "ops" },
+      agent: { name: "Pliny", harnessLabel: "Claude" },
+      openLane,
+      control: {
+        id: "b-q1", key: "b-q1", purpose: "elicitation_form", targetId: "pliny", sessionId: "s_pliny",
+        audience: "user", instructions: "Choose strategy B", placement: "dock", allowedActions: ["accept"],
+        metadata: {}, resolution: null, respond: vi.fn(async () => {}),
+      },
+    }];
+    const linkDeferred = deferred<{ status: "linked"; resource: { id: string; kind: string; path: string; label: string; trust: string; role: string } }>();
+    mockLinkFolder.mockReturnValueOnce(linkDeferred.promise);
+    mockGetProject.mockImplementation(async (id: string) =>
+      id === "project-2"
+        ? projectDetail("project-2", [link("link-2", "project-2")])
+        : projectDetail("project-1", []),
+    );
+    storageState.set("overview:shown:v1:project-2", ["agents", "needs-you"]);
+    registerIntegrations();
+    try {
+      const view = render(surfaceFor("project-1"));
+      const repos = await screen.findByRole("region", { name: "Folders" });
+      fireEvent.click(within(repos).getByRole("button", { name: "Link folder" }));
+      const input = within(repos).getByRole("textbox", { name: "Folder path" });
+      fireEvent.change(input, { target: { value: "/home/u/Projects/egregore" } });
+      fireEvent.submit(input.closest("form")!);
+      await waitFor(() => expect(mockLinkFolder).toHaveBeenCalledWith("project-1", "/home/u/Projects/egregore"));
+
+      // Switch to project B and wait for B's detail + linked Needs you row to settle.
+      view.rerender(surfaceFor("project-2"));
+      const rowB = await screen.findByRole("button", { name: /Choose strategy B/ });
+      expect(rowB).toBeTruthy();
+      const getCallsBeforeLateA = mockGetProject.mock.calls.length;
+
+      // Project A's folder link resolves late: must NOT re-read A or retire B's valid detail.
+      await act(async () => {
+        linkDeferred.resolve({
+          status: "linked",
+          resource: { id: "r1", kind: "folder", path: "/home/u/Projects/egregore", label: "egregore", trust: "trusted", role: "workspace" },
+        });
+      });
+      expect(mockGetProject.mock.calls.slice(getCallsBeforeLateA)).toEqual([]);
+      expect(screen.getByRole("button", { name: /Choose strategy B/ })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /Choose strategy B/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Open in the side panel" }));
+      expect(openLane).toHaveBeenCalledExactlyOnceWith("project-2");
+    } finally {
+      waiting.rows = [];
+    }
+  });
+
+  it("refuses a late Browse folder link after switching A -> B -> A before pickFolderPath resolves", async () => {
+    const pickDeferred = deferred<string | null>();
+    const pickCallsBefore = vi.mocked(pickFolderPath).mock.calls.length;
+    vi.mocked(pickFolderPath).mockReturnValueOnce(pickDeferred.promise as never);
+    mockGetProject.mockImplementation(async (id: string) => projectDetail(id, []));
+    registerIntegrations();
+
+    const view = render(surfaceFor("project-1"));
+    const repos = await screen.findByRole("region", { name: "Folders" });
+    fireEvent.click(within(repos).getByRole("button", { name: "Link folder" }));
+    fireEvent.click(within(repos).getByRole("button", { name: "Browse…" }));
+    await waitFor(() => expect(pickFolderPath).toHaveBeenCalledTimes(pickCallsBefore + 1));
+
+    // Switch A -> B -> A before pickFolderPath resolves.
+    view.rerender(surfaceFor("project-2"));
+    await waitFor(() => expect(mockGetProject).toHaveBeenCalledWith("project-2"));
+    view.rerender(surfaceFor("project-1"));
+    await waitFor(() => expect(mockGetProject).toHaveBeenLastCalledWith("project-1"));
+
+    const linkCallsBefore = mockLinkFolder.mock.calls.length;
+    await act(async () => pickDeferred.resolve("/home/u/late-picked-folder"));
+    expect(mockLinkFolder).toHaveBeenCalledTimes(linkCallsBefore);
+  });
+
+  it("links a folder chosen via Browse when the project visit stays current", async () => {
+    vi.mocked(pickFolderPath).mockResolvedValueOnce("/home/u/same-visit-folder");
+    mockLinkFolder.mockResolvedValueOnce({
+      status: "linked",
+      resource: { id: "r1", kind: "folder", path: "/home/u/same-visit-folder", label: "same-visit-folder", trust: "trusted", role: "workspace" },
+    });
+    mockGetProject.mockResolvedValue(projectDetail("project-1", []));
+    registerIntegrations();
+
+    render(surfaceFor("project-1"));
+    const repos = await screen.findByRole("region", { name: "Folders" });
+    const readsBefore = mockGetProject.mock.calls.length;
+    fireEvent.click(within(repos).getByRole("button", { name: "Link folder" }));
+    fireEvent.click(within(repos).getByRole("button", { name: "Browse…" }));
+
+    await waitFor(() => expect(mockLinkFolder).toHaveBeenCalledWith("project-1", "/home/u/same-visit-folder"));
+    await waitFor(() => expect(mockGetProject.mock.calls.length).toBeGreaterThan(readsBefore));
   });
 });

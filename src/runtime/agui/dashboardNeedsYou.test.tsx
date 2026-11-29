@@ -5,9 +5,9 @@
 // window event, the Action Board store's one listener re-reads each
 // subscribed owner through the real runtime binding, the real Action Board
 // contribution supplies the source, the real host door binds the reader and
-// the real host hook and panel render it. Only the extension registry is
-// scripted (so the provider can be retired mid-read).
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+// the real host hook and panel render it. The extension registry is scripted
+// so the provider can be retired mid-read.
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
@@ -16,6 +16,10 @@ import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobal
 import { createActionBoardProjectIntegration } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
 import { ProjectNeedsYouPanel } from "@/ui/extensions/projects-dashboard/ProjectNeedsYouPanel";
 import { useProjectOpenDecisions } from "@/ui/extensions/projects-dashboard/useProjectOpenDecisions";
+import { ProjectsNeedsBadge } from "@/ui/extensions/projects-dashboard/ProjectsNeedsBadge";
+import type { WaitingAgentRequest } from "@/ports/attention";
+import { registerWaitingAgentSource } from "@/stores/attention";
+import type { ProjectMeta } from "@/ports";
 import { installLensRuntime, LensRuntimeProvider } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
 import type { ActionDecisionsListResult } from "../implementations/tauriDomains";
@@ -26,11 +30,13 @@ const registry = vi.hoisted(() => ({
   revision: 0,
   listeners: new Set<() => void>(),
 }));
+const navigation = vi.hoisted(() => ({ to: vi.fn() }));
 
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   listRegisteredProjectIntegrations: () => registry.integrations,
   registeredExtensionsRevision: () => registry.revision,
+  useNavigation: () => navigation,
   subscribeRegisteredExtensions: (listener: () => void) => {
     registry.listeners.add(listener);
     return () => registry.listeners.delete(listener);
@@ -45,7 +51,7 @@ function Bridge({ children }: { children?: ReactNode }) {
 }
 
 function Tab({ scope }: { scope: ProjectDecisionsScope }) {
-  return <ProjectNeedsYouPanel decisions={useProjectOpenDecisions(scope)} />;
+  return <ProjectNeedsYouPanel decisions={useProjectOpenDecisions(scope)} projectId={scope.kind === "project" ? scope.projectId : undefined} />;
 }
 
 const p1: ProjectDecisionsScope = { kind: "project", projectId: "p1" };
@@ -103,6 +109,72 @@ afterEach(async () => {
 });
 
 describe("Needs you through the real path", () => {
+  const request: WaitingAgentRequest = {
+    key: "permission", kind: "command", title: "Run the checks", openedAtMs: 1, projectId: null,
+    agent: { name: "Ray", harnessLabel: "Codex" },
+    control: {
+      id: "permission", key: "permission", purpose: "tool_permission", targetId: "ray", sessionId: "ray-exact",
+      audience: "user", instructions: "Run the checks", placement: "dock", allowedActions: ["allow"],
+      metadata: {}, resolution: null, respond: vi.fn(async () => {}),
+    },
+  };
+
+  it("counts decisions and all waiting offers at the Projects icon with no lane or Center mounted", async () => {
+    const [decision] = seed(1);
+    let rows = [request];
+    let refresh = () => {};
+    const unbind = registerWaitingAgentSource({
+      getSnapshot: () => rows,
+      subscribe: (notify) => { refresh = notify; return () => {}; },
+    });
+    const projects = [{
+      id: "p1", name: "Lens", status: "active", updated_at: Date.now(), created_at: Date.now(), session_count: 0,
+    }] as ProjectMeta[];
+    try {
+      render(<Bridge>
+        <ProjectsNeedsBadge homePaneId={null} projects={projects} sessions={[]}>
+          {(count) => count > 0 && <span data-testid="projects-badge">{count}</span>}
+        </ProjectsNeedsBadge>
+      </Bridge>);
+      await waitFor(() => expect(screen.getByTestId("projects-badge").textContent).toBe("2"));
+      act(() => { rows = []; refresh(); });
+      expect(screen.getByTestId("projects-badge").textContent).toBe("1");
+      await act(async () => {
+        await backend.invoke("projects.action_decision_withdraw", { id: decision.id, expected_revision: 1 });
+      });
+      await waitFor(() => expect(screen.queryByTestId("projects-badge")).toBeNull());
+    } finally {
+      act(unbind);
+    }
+  });
+
+  it("keeps the project's requests above its open decisions and removes requests after a source settlement", async () => {
+    seed(1);
+    const other = { ...request, key: "other", title: "Other project's check", projectId: "p2" };
+    let rows = [{ ...request, projectId: "p1" }, other];
+    let refresh = () => {};
+    const unbind = registerWaitingAgentSource({
+      getSnapshot: () => rows,
+      subscribe: (notify) => { refresh = notify; return () => {}; },
+    });
+    try {
+      render(<Bridge><Tab scope={p1} /></Bridge>);
+      const decision = await screen.findByRole("article", { name: "D-1 Question 1" });
+      const panel = within(screen.getByRole("region", { name: "Needs you" }));
+      expect(panel.getByRole("img", { name: "2 need you" })).toBeTruthy();
+      const waiting = panel.getByRole("region", { name: "Agents waiting" });
+      expect(waiting.compareDocumentPosition(decision) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(within(waiting).getByRole("button", { name: /Run the checks/ })).toBeTruthy();
+      expect(panel.queryByRole("button", { name: /Other project's check/ })).toBeNull();
+
+      act(() => { rows = [other]; refresh(); });
+      expect(screen.queryByRole("region", { name: "Agents waiting" })).toBeNull();
+      expect(screen.getByRole("article", { name: "D-1 Question 1" })).toBe(decision);
+    } finally {
+      act(unbind);
+    }
+  });
+
   it("follows create and withdraw frames through the bridge", async () => {
     seed(1);
     render(
@@ -264,5 +336,183 @@ describe("Needs you through the real path", () => {
     window.dispatchEvent(new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, { detail: { kind: "decision" } }));
     await flush();
     expect(backend.state.calls.length).toBe(reads);
+  });
+
+  it("retains same-source known board counts across closing Projects Center without claiming stale counts", async () => {
+    const { ProjectsHome } = await import("@/ui/extensions/projects-dashboard/ProjectsHome");
+    const unscopedTicket = {
+      id: "earl-unscoped",
+      ref: "T-901",
+      title: "Earl: verify handoff",
+      description: "Now: READY.",
+      status: "todo",
+      egregoreProjectId: "",
+      assignee: { type: "user", id: "earl" },
+      origin: { type: "agent", id: "quill" },
+      metadata: {},
+      createdAt: 10,
+      updatedAt: 20,
+    };
+    let rejectFresh = false;
+    let resolveFresh!: (items: typeof unscopedTicket[]) => void;
+    let refreshCall = 0;
+    let snapshot: typeof unscopedTicket[] = [];
+    type BoardSource = NonNullable<ReturnType<typeof createActionBoardProjectIntegration>["actionItems"]>;
+    const customSource = {
+      getSnapshot: () => snapshot,
+      subscribe: () => () => {},
+      refresh: () => {
+        refreshCall += 1;
+        if (refreshCall === 1) {
+          snapshot = [unscopedTicket];
+          return Promise.resolve([unscopedTicket]);
+        }
+        return new Promise<typeof unscopedTicket[]>((resolve, reject) => {
+          resolveFresh = (items) => {
+            snapshot = items;
+            resolve(items);
+          };
+          if (rejectFresh) reject(new Error("Board offline"));
+        });
+      },
+      readStatus: () => (rejectFresh ? { state: "stale" as const, error: "Board offline" } : { state: "current" as const }),
+    } as unknown as BoardSource;
+    registry.integrations.splice(0, Infinity, {
+      extension: { id: "lens.action-board" },
+      integration: {
+        ...createActionBoardProjectIntegration(),
+        actionItems: customSource,
+      },
+    });
+    registry.revision += 1;
+    for (const listener of [...registry.listeners]) listener();
+
+    const { useProjectActionItems } = await import("@/ui/extensions/projects-dashboard/useProjectActionItems");
+    function HomeAndBadge({ open }: { open: boolean }) {
+      const { actions, actionsUnavailable } = useProjectActionItems(customSource);
+      return (
+        <>
+          {open && (
+            <ProjectsHome
+              projects={[]}
+              actions={actions}
+              actionsUnavailable={actionsUnavailable}
+              actionItemsSource={customSource}
+              projectsLoaded
+              homePaneId="home-pane"
+              onOpenProject={() => {}}
+              onOpenItem={() => {}}
+            />
+          )}
+          <ProjectsNeedsBadge homePaneId={open ? "home-pane" : null} projects={[]} sessions={[]}>
+            {(count) => <span data-testid="handoff-badge">{count}</span>}
+          </ProjectsNeedsBadge>
+        </>
+      );
+    }
+
+    const view = render(<Bridge><HomeAndBadge open /></Bridge>);
+    await waitFor(() => expect(screen.getByTestId("handoff-badge").textContent).toBe("1"));
+
+    // Close Projects Center while the closed-Center reader's fresh refresh is still pending.
+    view.rerender(<Bridge><HomeAndBadge open={false} /></Bridge>);
+    expect(screen.getByTestId("handoff-badge").textContent).toBe("1");
+
+    // Once the fresh refresh resolves with an update, the badge updates; if it fails/turns stale, it drops.
+    await act(async () => resolveFresh([]));
+    await waitFor(() => expect(screen.getByTestId("handoff-badge").textContent).toBe("0"));
+
+    // Seed a known count of 1 again while open, then turn stale/failed on handoff -> must not keep stale 1.
+    refreshCall = 0;
+    view.rerender(<Bridge><HomeAndBadge open /></Bridge>);
+    await waitFor(() => expect(screen.getByTestId("handoff-badge").textContent).toBe("1"));
+    rejectFresh = true;
+    view.rerender(<Bridge><HomeAndBadge open={false} /></Bridge>);
+    await waitFor(() => expect(screen.getByTestId("handoff-badge").textContent).toBe("0"));
+  });
+
+  it("refuses to retain a HomeSnapshot count from a different source and treats known current empty snapshots as empty", async () => {
+    const { ProjectsHome } = await import("@/ui/extensions/projects-dashboard/ProjectsHome");
+    const { useProjectActionItems } = await import("@/ui/extensions/projects-dashboard/useProjectActionItems");
+    type BoardSource = NonNullable<ReturnType<typeof createActionBoardProjectIntegration>["actionItems"]>;
+    const unscopedTicket = {
+      id: "earl-src-a",
+      ref: "T-902",
+      title: "Earl: from source A",
+      description: "Now: READY.",
+      status: "todo",
+      egregoreProjectId: "",
+      assignee: { type: "user", id: "earl" },
+      origin: { type: "agent", id: "quill" },
+      metadata: {},
+      createdAt: 10,
+      updatedAt: 20,
+    };
+    let snapA: typeof unscopedTicket[] = [unscopedTicket];
+    const sourceA = {
+      getSnapshot: () => snapA,
+      subscribe: () => () => {},
+      refresh: () => Promise.resolve([...snapA]),
+      readStatus: () => ({ state: "current" as const }),
+    } as unknown as BoardSource;
+    let resolveB!: (items: typeof unscopedTicket[]) => void;
+    const sourceB = {
+      getSnapshot: () => [],
+      subscribe: () => () => {},
+      refresh: () => new Promise<typeof unscopedTicket[]>((r) => { resolveB = r; }),
+      readStatus: () => ({ state: "current" as const }),
+    } as unknown as BoardSource;
+
+    const setRegisteredSource = (src: BoardSource) => {
+      registry.integrations.splice(0, Infinity, {
+        extension: { id: "lens.action-board" },
+        integration: { ...createActionBoardProjectIntegration(), actionItems: src },
+      });
+      registry.revision += 1;
+      for (const listener of [...registry.listeners]) listener();
+    };
+
+    setRegisteredSource(sourceA);
+    function View({ homeSource, open }: { homeSource: BoardSource; open: boolean }) {
+      const { actions, actionsUnavailable } = useProjectActionItems(homeSource);
+      return (
+        <>
+          {open && (
+            <ProjectsHome
+              projects={[]}
+              actions={actions}
+              actionsUnavailable={actionsUnavailable}
+              actionItemsSource={homeSource}
+              projectsLoaded
+              homePaneId="home-pane"
+              onOpenProject={() => {}}
+              onOpenItem={() => {}}
+            />
+          )}
+          <ProjectsNeedsBadge homePaneId={open ? "home-pane" : null} projects={[]} sessions={[]}>
+            {(count) => <span data-testid="source-badge">{count}</span>}
+          </ProjectsNeedsBadge>
+        </>
+      );
+    }
+
+    const view = render(<Bridge><View homeSource={sourceA} open /></Bridge>);
+    await waitFor(() => expect(screen.getByTestId("source-badge").textContent).toBe("1"));
+
+    // Register a DIFFERENT source B in the badge while HomeSnapshot is still stamped with source A ->
+    // badge must refuse source A's count both while open-handoff occurs and after closing!
+    setRegisteredSource(sourceB);
+    view.rerender(<Bridge><View homeSource={sourceA} open /></Bridge>);
+    expect(screen.getByTestId("source-badge").textContent).toBe("0");
+    view.rerender(<Bridge><View homeSource={sourceA} open={false} /></Bridge>);
+    expect(screen.getByTestId("source-badge").textContent).toBe("0");
+    await act(async () => resolveB([]));
+
+    // Known current empty snapshot on source A stays empty on remount even if sourceA previously had 1 item.
+    view.unmount();
+    snapA = [];
+    setRegisteredSource(sourceA);
+    render(<Bridge><View homeSource={sourceA} open={false} /></Bridge>);
+    expect(screen.getByTestId("source-badge").textContent).toBe("0");
   });
 });

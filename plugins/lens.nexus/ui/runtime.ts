@@ -9,6 +9,7 @@ import { nexusPaneContextFromParams } from "./nexusPaneContext";
 import { RailUnreadTracker } from "./railUnread";
 import { LaneInboxReads } from "./laneInboxReads";
 import { HookRequestStore } from "./hookRequests";
+import type { ExactAgentIdentity } from "./exactAgentSideChat";
 import {
   compactLane, requestCompact,
   type CompactCommand, type CompactRequestOutcome, type CompactSupport, type ComposerCompactRequest,
@@ -187,6 +188,13 @@ type HistoryRow = {
   markdownSettled?: boolean;
   /** Saved history this lane has not read lies just before this row. */
   gapBefore?: boolean;
+};
+
+type RequestContextStep = { kind: "agent" | "tool" | "user"; text: string };
+type RequestContext = {
+  lastMessage?: string;
+  steps?: readonly RequestContextStep[];
+  contextTiming?: "recent";
 };
 
 type NexusTranscriptPageWire = {
@@ -2381,6 +2389,54 @@ export class NexusUi {
       nextLive = end.live + 1;
     }
     return result;
+  }
+
+  /** Read the moments preceding an offer without mounting a lane or starting an observer. */
+  async waitingRequestContext(
+    target: string,
+    authority: ExactAgentIdentity,
+    openedAtMs: number,
+  ): Promise<RequestContext> {
+    const collect = (rows: readonly HistoryRow[], recorded = false): RequestContext => {
+      const items: { step: RequestContextStep; untimed: boolean }[] = [];
+      let lastMessage: (typeof items)[number] | undefined;
+      for (const row of rows) {
+        if (row.evidence || row.channel || row.compaction || row.sessionId !== authority.sessionId || row.when > openedAtMs) continue;
+        if (!recorded && row.when <= 0) continue;
+        const text = (row.tool?.name ?? row.body).trim().slice(0, 1200);
+        if (!text) continue;
+        const kind: RequestContextStep["kind"] = row.tool ? "tool" : row.mine ? "user" : "agent";
+        const item = { step: { kind, text }, untimed: row.when <= 0 };
+        if (kind === "agent") lastMessage = item;
+        items.push(item);
+      }
+      const tail = items.slice(-4);
+      return {
+        ...(lastMessage ? { lastMessage: lastMessage.step.text } : {}),
+        ...(tail.length ? { steps: tail.map(({ step }) => step) } : {}),
+        ...(lastMessage?.untimed || tail.some(({ untimed }) => untimed) ? { contextTiming: "recent" } : {}),
+      };
+    };
+    if (!this.laneSourceCurrent(authority) || !this.memberForAgent(target, authority)) return {};
+    const retained = collect(this.sessionConversationRows(target, this.identityName(), authority));
+    if (retained.lastMessage && retained.steps && retained.steps.length >= 4) return retained;
+    if (this.store.getSnapshot().status?.recordingMode !== "gateway") return retained;
+    const isCurrent = this.captureHistoryRead(target, authority);
+    try {
+      const page = await this.readSessionHistory(target, authority, { limit: 32 });
+      if (!isCurrent()) return {};
+      // Saved hook entries give record order, but may have no timestamp to compare with the offer.
+      const saved = collect(this.historyFollowRows(target, this.identityName(), authority, page.events), true);
+      if (!saved.steps?.length) return retained;
+      const useSavedSteps = saved.steps.length > (retained.steps?.length ?? 0);
+      return {
+        lastMessage: retained.lastMessage ?? saved.lastMessage,
+        steps: useSavedSteps ? saved.steps : retained.steps,
+        contextTiming: useSavedSteps || !retained.lastMessage ? saved.contextTiming : undefined,
+      };
+    } catch {
+      return isCurrent() ? retained : {};
+    }
   }
 
   private conversationRow(

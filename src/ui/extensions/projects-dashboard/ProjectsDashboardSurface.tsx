@@ -35,7 +35,6 @@ import {
   enterProjectCodingMode,
   getProject,
   listRegisteredProjectIntegrations,
-  listProjects,
   openProjectWorkspaceFolder,
   pickFolderPath,
   projectStatusDigest,
@@ -47,7 +46,6 @@ import {
   TaskDiscussionSummaries,
   PROJECT_CODING_WORKBENCH_VIEW_ID,
   type ExtensionSurfaceRenderProps,
-  type PersistedActionItem,
   type ProjectDetail,
   type ProjectMeta,
   type ProjectStatusDigestResult,
@@ -59,7 +57,7 @@ import type {
   PaneParams,
   SurfaceOpenInput,
 } from "@/ui/workbench/protocol";
-import { useLensRuntime } from "@/runtime";
+import { useLensRuntime, type LensRuntimeContract } from "@/runtime";
 import { RegionErrorBoundary } from "@/ui/workbench/layout/RegionErrorBoundary";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import {
@@ -92,6 +90,8 @@ import type {
   ProjectIntegrationOpenTarget,
 } from "@/ports";
 import { ProjectsHome } from "./ProjectsHome";
+import type { InventoryWitness } from "./projectWaitingRequests";
+import { useProjectActionItems } from "./useProjectActionItems";
 import { UsageStrip } from "./usage/UsageStrip";
 import { ProjectNeedsYouPanel } from "./ProjectNeedsYouPanel";
 import { renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
@@ -119,6 +119,10 @@ export function ProjectsDashboardSurface({
   pane,
   updateParams,
 }: ExtensionSurfaceRenderProps) {
+  const runtime = useLensRuntime();
+  const projectsSource = runtime.projects;
+  const projectsSourceLatest = useRef(projectsSource);
+  projectsSourceLatest.current = projectsSource;
   const projectsPane = useRef<HTMLDivElement>(null);
   const surfaceParams = contract.params ?? pane.params ?? {};
   const projectCapability = contract.capabilities.project.available
@@ -159,15 +163,54 @@ export function ProjectsDashboardSurface({
   // "Project settings" (rail) opens the dashboard with edit=1 to drop the
   // hero straight into its purpose/instructions editor.
   const editRequested = surfaceParams.edit === "1";
-  const [projects, setProjects] = useState<ProjectMeta[]>([]);
-  const [projectsLoaded, setProjectsLoaded] = useState(false);
-  const [loadedDetail, setProjectDetail] = useState<ProjectDetail | null>(null);
+  const [projectsInventoryState, setProjectsInventoryState] = useState<{
+    source: LensRuntimeContract["projects"] | null;
+    projects: ProjectMeta[];
+    loaded: boolean;
+    sequence: number;
+    current: boolean;
+  }>({
+    source: null,
+    projects: [],
+    loaded: false,
+    sequence: 0,
+    current: false,
+  });
+  const projectsInventoryReads = useRef({ started: 0 });
+  const projectsInventoryLatest = useRef(projectsInventoryState);
+  projectsInventoryLatest.current = projectsInventoryState;
+  const inventoryMatchesSource = projectsInventoryState.source === projectsSource;
+  const visibleProjects = inventoryMatchesSource ? projectsInventoryState.projects : [];
+  const visibleProjectsLoaded = inventoryMatchesSource && projectsInventoryState.loaded;
+  const projectsInventoryWitness = useMemo<InventoryWitness>(() => {
+    const capturedSequence = projectsInventoryState.sequence;
+    const capturedSource = projectsInventoryState.source;
+    const witnessCurrentAtRender =
+      projectsInventoryState.current && capturedSource === projectsSource;
+    return {
+      current: witnessCurrentAtRender,
+      isCurrent: () =>
+        witnessCurrentAtRender &&
+        projectsInventoryLatest.current.current &&
+        projectsInventoryLatest.current.sequence === capturedSequence &&
+        projectsInventoryLatest.current.source === capturedSource &&
+        projectsInventoryReads.current.started === capturedSequence &&
+        projectsSourceLatest.current === capturedSource,
+    };
+  }, [projectsInventoryState.current, projectsInventoryState.sequence, projectsInventoryState.source, projectsSource]);
+  const [detailState, setDetailState] = useState<{
+    visit: ProjectVisit | null;
+    detail: ProjectDetail | null;
+    sequence: number;
+    current: boolean;
+  }>({ visit: null, detail: null, sequence: 0, current: false });
+  const detailReads = useRef({ started: 0, applied: 0 });
+  const detailLatest = useRef(detailState);
+  detailLatest.current = detailState;
   const [loadedDigest, setStatusDigest] =
     useState<ProjectStatusDigestResult | null>(null);
-  const projectDetail = loadedDetail?.project.id === projectId ? loadedDetail : null;
+  const projectDetail = detailState.detail?.project.id === projectId ? detailState.detail : null;
   const statusDigest = loadedDigest?.project_id === projectId ? loadedDigest : null;
-  const [actions, setActions] = useState<PersistedActionItem[]>([]);
-  const [actionsUnavailable, setActionsUnavailable] = useState(false);
   const [error, setError] = useState<string>("");
   const [nerveRoot, setNerveRoot] = useState("");
   const autoOpenedWikiProjects = useRef<Set<string>>(new Set());
@@ -186,7 +229,7 @@ export function ProjectsDashboardSurface({
     ({ extension: owner, integration }) =>
       owner.id === "lens.action-board" && integration.id === "action-board",
   )?.integration.actionItems;
-  const [loadedActionSource, setLoadedActionSource] = useState<typeof actionItemsSource>();
+  const { actions, actionsUnavailable, loadedActionSource } = useProjectActionItems(actionItemsSource);
   // One visit token per project visit, derived during render (so a render
   // that never commits publishes nothing) and published at commit time by
   // <ProjectVisitFence>. Runtime link writes, detail reads, tab selection
@@ -284,9 +327,33 @@ export function ProjectsDashboardSurface({
   }, [dropLanding, projectGeneration]);
   const loadProjectDetail = useSequencedProjectDetail(
     currentProjectGeneration,
-    setProjectDetail,
+    detailReads,
+    setDetailState,
   );
-  const runtime = useLensRuntime();
+  const refreshVisitDetail = useCallback(
+    (targetProjectId: string) => loadProjectDetail(targetProjectId, projectGeneration),
+    [loadProjectDetail, projectGeneration],
+  );
+  const projectDetailCurrent =
+    detailState.visit === projectGeneration &&
+    detailState.current &&
+    detailState.detail?.project.id === projectId;
+  const detailWitness = useMemo(
+    () => ({
+      current: projectDetailCurrent,
+      isCurrent: () => {
+        const state = detailLatest.current;
+        return (
+          state.visit !== null &&
+          currentProjectGeneration.current === state.visit &&
+          state.current &&
+          detailReads.current.started === state.sequence &&
+          state.detail?.project.id === state.visit.projectId
+        );
+      },
+    }),
+    [projectDetailCurrent],
+  );
   const [roster, setRoster] = useState<{
     visit: ProjectVisit;
     sessions: ProjectDetail["sessions"];
@@ -381,57 +448,57 @@ export function ProjectsDashboardSurface({
   }, [dropLanding, effectiveDashboardTab, landingRef, openDecisions, projectId]);
 
   useEffect(() => {
-    let sequence = 0;
+    let active = true;
     const refresh = () => {
-      const request = ++sequence;
-      void listProjects().then(result => {
-        if (request !== sequence) return;
-        setProjects(result.projects);
-        setProjectsLoaded(true);
+      const request = ++projectsInventoryReads.current.started;
+      setProjectsInventoryState((prev) => ({
+        source: projectsSource,
+        projects: prev.source === projectsSource ? prev.projects : [],
+        loaded: prev.source === projectsSource ? prev.loaded : false,
+        sequence: request,
+        current: false,
+      }));
+      void projectsSource.list().then(result => {
+        if (!active || request !== projectsInventoryReads.current.started) return;
+        setProjectsInventoryState({
+          source: projectsSource,
+          projects: result.projects,
+          loaded: true,
+          sequence: request,
+          current: true,
+        });
       }, err => {
-        if (request === sequence) setError(errorMessage(err, "Could not load projects."));
+        if (!active || request !== projectsInventoryReads.current.started) return;
+        setProjectsInventoryState((prev) => ({
+          source: projectsSource,
+          projects: prev.source === projectsSource ? prev.projects : [],
+          loaded: prev.source === projectsSource ? prev.loaded : false,
+          sequence: request,
+          current: false,
+        }));
+        setError(errorMessage(err, "Could not load projects."));
       });
     };
     refresh();
     window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
-    return () => { sequence++; window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh); };
-  }, []);
-
-  useEffect(() => {
-    if (!actionItemsSource) {
-      setLoadedActionSource(undefined);
-      setActions([]);
-      setActionsUnavailable(true);
-      return;
-    }
-    let cancelled = false;
-    const syncSnapshot = () => {
-      if (!cancelled) setActions([...actionItemsSource.getSnapshot()]);
-    };
-    const unsubscribe = actionItemsSource.subscribe(syncSnapshot);
-    syncSnapshot();
-    void actionItemsSource.refresh().then(
-      (items) => {
-        if (!cancelled) {
-          setActions([...items]);
-          setLoadedActionSource(actionItemsSource);
-          setActionsUnavailable(false);
-        }
-      },
-      () => {
-        if (!cancelled) setActionsUnavailable(true);
-      },
-    );
     return () => {
-      cancelled = true;
-      unsubscribe();
+      active = false;
+      const cancelled = ++projectsInventoryReads.current.started;
+      setProjectsInventoryState((prev) => ({
+        ...prev,
+        sequence: cancelled,
+        current: false,
+      }));
+      window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
     };
-  }, [actionItemsSource]);
+  }, [projectsSource]);
+
 
   useEffect(() => {
     const visit = projectGeneration;
     if (!visit.projectId) {
-      setProjectDetail(null);
+      detailReads.current.started += 1;
+      setDetailState({ visit: null, detail: null, sequence: 0, current: false });
       setStatusDigest(null);
       return;
     }
@@ -467,7 +534,7 @@ export function ProjectsDashboardSurface({
     };
     const refresh = () => {
       otherSessionIds.clear();
-      void loadProjectDetail(visit.projectId).catch((err) => {
+      void loadProjectDetail(visit.projectId, visit).catch((err) => {
         if (currentProjectGeneration.current === visit) setError(errorMessage(err, "Could not load project."));
       });
       refreshObservations();
@@ -488,6 +555,7 @@ export function ProjectsDashboardSurface({
     window.addEventListener("lens:sessions-refresh", sessionChanged);
     return () => {
       projectionRead++;
+      detailReads.current.started += 1;
       window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, changed);
       window.removeEventListener("lens:sessions-refresh", sessionChanged);
     };
@@ -556,7 +624,7 @@ export function ProjectsDashboardSurface({
   }, [contract.bus, scope.kind, scope.kind === "project" ? scope.projectId : ""]);
 
   const selectedProject =
-    projectDetail?.project ?? projects.find((project) => project.id === projectId);
+    projectDetail?.project ?? visibleProjects.find((project) => project.id === projectId);
   const scopedActions = useMemo(() => {
     if (!projectId) return actions;
     return actions.filter((item) => item.egregoreProjectId === projectId);
@@ -618,17 +686,20 @@ export function ProjectsDashboardSurface({
       [...projectDetail.sessions].sort((a, b) => b.updated_at - a.updated_at)[0];
     let targetId: string | null = existing?.id ?? null;
     if (!targetId) {
+      const visit = currentProjectGeneration.current;
       // No session linked yet — coding mode binds to one, so mint it under
       // the project on the way in.
       try {
         targetId =
           (await sessionCapability?.newProjectSession?.(scope.projectId)) ?? null;
       } catch (err) {
-        setError(errorMessage(err, "Could not start a coding session."));
+        if (currentProjectGeneration.current === visit) {
+          setError(errorMessage(err, "Could not start a coding session."));
+        }
         return;
       }
-      if (!targetId) return;
-      loadProjectDetail(scope.projectId).catch(() => {});
+      if (!targetId || currentProjectGeneration.current !== visit) return;
+      loadProjectDetail(scope.projectId, visit).catch(() => {});
     }
     enterProjectCodingMode({
       projectId: scope.projectId,
@@ -660,11 +731,15 @@ export function ProjectsDashboardSurface({
   const detachFolder = useCallback(
     async (resourceId: string) => {
       if (scope.kind !== "project") return;
+      const visit = currentProjectGeneration.current;
       try {
         await runtime.projects.removeResource(resourceId);
-        await loadProjectDetail(scope.projectId);
+        if (currentProjectGeneration.current !== visit) return;
+        await loadProjectDetail(scope.projectId, visit);
       } catch (err) {
-        setError(errorMessage(err, "Could not detach the folder."));
+        if (currentProjectGeneration.current === visit) {
+          setError(errorMessage(err, "Could not detach the folder."));
+        }
       }
     },
     [loadProjectDetail, runtime, scope],
@@ -673,11 +748,17 @@ export function ProjectsDashboardSurface({
   // Repos widget's "Link repo") end here. The host validates the
   // path and decides repo or folder (a `.git` entry); nothing here runs git.
   const linkFolder = useCallback(
-    async (path: string): Promise<FolderLinkOutcome> => {
+    async (path: string, expectedVisit?: ProjectVisit | null): Promise<FolderLinkOutcome> => {
       if (scope.kind !== "project") return { status: "refused", reason: "No project is shown." };
+      const visit = expectedVisit === undefined ? currentProjectGeneration.current : expectedVisit;
+      if (!visit || currentProjectGeneration.current !== visit || visit.projectId !== scope.projectId) {
+        return { status: "refused", reason: "Project view changed." };
+      }
       try {
         const result = await runtime.projects.linkFolder(scope.projectId, path);
-        await loadProjectDetail(scope.projectId);
+        if (currentProjectGeneration.current === visit) {
+          await loadProjectDetail(scope.projectId, visit);
+        }
         return { status: result.status, resourceId: result.resource.id };
       } catch (err) {
         return { status: "refused", reason: hostRefusalText(err) };
@@ -687,6 +768,8 @@ export function ProjectsDashboardSurface({
   );
   const browseFolder = useCallback(async (): Promise<FolderLinkOutcome | null> => {
     if (scope.kind !== "project") return null;
+    const visit = currentProjectGeneration.current;
+    if (!visit || visit.projectId !== scope.projectId) return null;
     let folder: string | null = null;
     try {
       folder = await pickFolderPath(
@@ -696,8 +779,8 @@ export function ProjectsDashboardSurface({
     } catch {
       folder = null;
     }
-    if (!folder?.trim()) return null;
-    return linkFolder(folder);
+    if (!folder?.trim() || currentProjectGeneration.current !== visit) return null;
+    return linkFolder(folder, visit);
   }, [linkFolder, runtime, scope]);
   const startNewSession = useCallback(() => {
     if (scope.kind !== "project") {
@@ -718,14 +801,19 @@ export function ProjectsDashboardSurface({
       setError("Session capability is unavailable.");
       return;
     }
+    const visit = currentProjectGeneration.current;
     sessionCapability
       .newProjectSession(scope.projectId)
       .then((newSessionId) => {
-        if (!newSessionId) return;
+        if (!newSessionId || currentProjectGeneration.current !== visit) return;
         navigation.to({ kind: "session", sessionId: newSessionId });
-        loadProjectDetail(scope.projectId).catch(() => {});
+        loadProjectDetail(scope.projectId, visit).catch(() => {});
       })
-      .catch((err) => setError(errorMessage(err, "Could not start a session.")));
+      .catch((err) => {
+        if (currentProjectGeneration.current === visit) {
+          setError(errorMessage(err, "Could not start a session."));
+        }
+      });
   }, [loadProjectDetail, navigation, scope, sessionCapability]);
 
   const renderProjectHero = (glance?: GlanceHeaderContent) => (
@@ -743,8 +831,10 @@ export function ProjectsDashboardSurface({
       onOpenProjectWiki={() => openProjectWiki()}
       codingModeAvailable={codingModeAvailable}
       onProjectUpdated={(project) =>
-        setProjectDetail((current) =>
-          current?.project.id === project.id ? { ...current, project } : current,
+        setDetailState((current) =>
+          current.detail?.project.id === project.id
+            ? { ...current, detail: { ...current.detail, project } }
+            : current,
         )
       }
     />
@@ -770,9 +860,12 @@ export function ProjectsDashboardSurface({
           <ProjectsHome
             actions={actions}
             actionsUnavailable={!actionItemsSource || actionsUnavailable || loadedActionSource !== actionItemsSource || actionItemsSource.readStatus?.()?.state === "stale"}
-            projects={projects}
-            projectsLoaded={projectsLoaded}
+            actionItemsSource={actionItemsSource ?? null}
+            projects={visibleProjects}
+            projectsLoaded={visibleProjectsLoaded}
+            projectsInventoryWitness={projectsInventoryWitness}
             homePaneId={pane.id}
+            homeActive={contract.active}
             onOpenProject={openDashboardScope}
             onOpenItem={(itemKey, title) => {
               const params = { homePaneId: pane.id, itemKey };
@@ -844,7 +937,7 @@ export function ProjectsDashboardSurface({
           >
             {atAGlance ? (
               <ProjectOverviewAtAGlance key={scope.projectId}
-                projectId={scope.projectId} detail={projectDetail} sessions={projectSessions} statusDigest={statusDigest}
+                projectId={scope.projectId} detail={projectDetail} detailWitness={detailWitness} sessions={projectSessions} statusDigest={statusDigest}
                 actions={scopedActions} actionsUnavailable={boardUnavailable || loadedActionSource !== actionItemsSource}
                 decisions={openDecisions} integrations={projectIntegrations}
                 discussionThreads={commentsUnavailable ? null : discussions.threads}
@@ -858,6 +951,7 @@ export function ProjectsDashboardSurface({
                 projectId={scope.projectId}
                 projectName={selectedProject?.name}
                 detail={projectDetail}
+                detailWitness={detailWitness}
                 statusDigest={statusDigest}
                 sessions={projectSessions}
                 actions={scopedActions}
@@ -868,7 +962,7 @@ export function ProjectsDashboardSurface({
                 integrations={projectIntegrations}
                 visit={projectGeneration}
                 currentVisit={currentProjectGeneration}
-                refreshProjectDetail={loadProjectDetail}
+                refreshProjectDetail={refreshVisitDetail}
                 selectedActionId={selectedActionId}
                 selectedThreadId={selectedThreadId}
                 onSelectAction={setSelectedActionId}
@@ -910,6 +1004,9 @@ export function ProjectsDashboardSurface({
                 <ProjectNeedsYouPanel
                   key={scope.projectId}
                   decisions={openDecisions}
+                  projectId={scope.projectId}
+                  detail={projectDetail}
+                  detailWitness={detailWitness}
                   discuss={renderDecisionDiscuss}
                   useNoteSender={useDecisionCardSender}
                 />
@@ -925,7 +1022,7 @@ export function ProjectsDashboardSurface({
                 onNavigate={(target) => navigation.to(projectIntegrationViewRef(target))}
                 visit={projectGeneration}
                 currentVisit={currentProjectGeneration}
-                refreshProjectDetail={loadProjectDetail}
+                refreshProjectDetail={refreshVisitDetail}
               />
             ) : (
               <ProjectMetrics sessionCount={projectSessions?.length ?? null} />
@@ -1259,13 +1356,30 @@ function ProjectVisitFence({
  */
 function useSequencedProjectDetail(
   currentVisit: MutableRefObject<ProjectVisit | null>,
-  setProjectDetail: (detail: ProjectDetail | null) => void,
-): (projectId: string) => Promise<ProjectDetail | null> {
-  const reads = useRef({ started: 0, applied: 0 });
+  reads: MutableRefObject<{ started: number; applied: number }>,
+  setDetailState: (next: {
+    visit: ProjectVisit | null;
+    detail: ProjectDetail | null;
+    sequence: number;
+    current: boolean;
+  } | ((prev: {
+    visit: ProjectVisit | null;
+    detail: ProjectDetail | null;
+    sequence: number;
+    current: boolean;
+  }) => {
+    visit: ProjectVisit | null;
+    detail: ProjectDetail | null;
+    sequence: number;
+    current: boolean;
+  })) => void,
+): (projectId: string, expectedVisit?: ProjectVisit | null) => Promise<ProjectDetail | null> {
   return useCallback(
-    async (projectId: string) => {
-      const visit = currentVisit.current;
+    async (projectId: string, expectedVisit?: ProjectVisit | null) => {
+      const visit = expectedVisit === undefined ? currentVisit.current : expectedVisit;
+      if (!visit || currentVisit.current !== visit || visit.projectId !== projectId) return null;
       const sequence = ++reads.current.started;
+      setDetailState((prev) => (prev.current ? { ...prev, current: false } : prev));
       const detail = await getProject(projectId);
       const current =
         visit !== null &&
@@ -1274,10 +1388,15 @@ function useSequencedProjectDetail(
         (detail === null || detail?.project?.id === projectId);
       if (!current || sequence <= reads.current.applied) return null;
       reads.current.applied = sequence;
-      setProjectDetail(detail);
+      setDetailState({
+        visit,
+        detail,
+        sequence,
+        current: sequence === reads.current.started,
+      });
       return detail;
     },
-    [currentVisit, setProjectDetail],
+    [currentVisit, reads, setDetailState],
   );
 }
 

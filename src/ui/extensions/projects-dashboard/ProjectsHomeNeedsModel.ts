@@ -1,6 +1,9 @@
+import { useMemo, useSyncExternalStore } from "react";
 import {
+  actionItemKind,
   boardIntentCurrent,
   captureBoardIntent,
+  currentActionItemsVisit,
   dispatchBoardGesture,
   installWindowReviewMetadata,
   doneColumnOf,
@@ -114,6 +117,18 @@ export const subscribeNeedReceipts = (notify: () => void) => {
     listeners.delete(notify);
   };
 };
+
+export function useNeedReceipts() {
+  const all = useSyncExternalStore(subscribeNeedReceipts, readNeedReceipts, readNeedReceipts);
+  const visit = currentActionItemsVisit();
+  return useMemo(() => all.filter((receipt) => receipt.visit === visit), [all, visit]);
+}
+
+export function usePendingProjectsHomeKeys(): ReadonlySet<string> {
+  const receipts = useNeedReceipts();
+  return useMemo(() => new Set(receipts.map((receipt) => receipt.row.key)), [receipts]);
+}
+
 const publish = (next: readonly Receipt[]) => {
   receipts = next;
   for (const notify of listeners) notify();
@@ -265,7 +280,7 @@ export function changeNeedTicket(row: ProjectsHomeNeed, ticket: PersistedActionI
       return;
     }
     patch = { status: done };
-    label = "Accepting";
+    label = actionItemKind(ticket) === "review" ? "Accepting" : "Marking done";
   }
   const body = row.body;
   const review = body.kind === "ticket" || body.kind === "install" ? body.review : undefined;

@@ -28,9 +28,10 @@
   .lens-subagents-trigger[data-variant="bar"] {
     width: 100%;
     justify-content: flex-start;
-    padding: var(--lens-space-1) var(--lens-space-2);
-    border-radius: var(--lens-radius-md);
-    background: var(--lens-bg-secondary);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
   }
 
   .lens-subagents-trigger[data-variant="chip"] {
@@ -64,7 +65,7 @@
   }
 
   .lens-subagents-popover {
-    width: 22rem;
+    width: 24rem;
     max-width: calc(100vw - var(--lens-space-6));
     padding: var(--lens-space-3);
     display: flex;
@@ -149,7 +150,17 @@
     white-space: nowrap;
   }
 
+  .lens-subagents-row-bottom {
+    display: flex;
+    align-items: baseline;
+    gap: var(--lens-space-2);
+    min-width: 0;
+  }
+
   .lens-subagents-model {
+    margin-left: auto;
+    flex-shrink: 0;
+    max-width: 12rem;
     font-family: var(--lens-font-code);
     font-size: var(--lens-text-micro);
     color: var(--lens-text-muted);
@@ -167,6 +178,8 @@
   }
 
   .lens-subagents-task {
+    flex: 1 1 auto;
+    min-width: 0;
     font-size: var(--lens-text-xs);
     color: var(--lens-text-secondary);
     overflow: hidden;

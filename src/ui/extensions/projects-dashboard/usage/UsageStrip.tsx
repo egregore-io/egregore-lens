@@ -4,7 +4,7 @@ import { Bell, ChevronDown, ChevronUp, Clock3, Gauge, Maximize2 } from "lucide-r
 import { useUsage, type UsageAccount } from "@/ports/usage/UsagePort";
 import { useNavigation } from "@/ui/extensions/host";
 import { Tooltip, TooltipProvider } from "@/ui/design/primitives";
-import { amount, groupStripAccounts, profiles, profileName, proxyView, readingStatus, resetTime, sortedWindows, stripAccountLabel, tone, useUsageClock, weeklyWarning, type UsageData } from "./usagePresentation";
+import { currentPercent, groupStripAccounts, isWindowElapsed, primaryStripWindow, profiles, profileName, proxyView, readingStatus, resetTime, sortedWindows, stripAccountLabel, tone, useUsageClock, weeklyWarning, windowAmount, type UsageData } from "./usagePresentation";
 import { UsageDetails } from "./UsageDetails";
 import { allowanceBarWindows, allowanceChipLabel, UsageAllowanceBars } from "./UsageAllowanceBars";
 import "./usage.css";
@@ -22,8 +22,10 @@ function StripRow({ account, usage, now, nested = false, onOpen, onRowRef }: {
   const fullName = profileName(account, usage);
   const label = stripAccountLabel(account, usage, nested);
   const windows = sortedWindows(account);
-  const [main] = windows;
   const { selected } = allowanceBarWindows(windows);
+  const main = primaryStripWindow(selected, now);
+  const mainElapsed = main ? isWindowElapsed(main, now) : false;
+  const livePercent = !account.stale && !usage.readFailed && main ? currentPercent(main, now) : null;
   const warning = weeklyWarning(account, usage, now);
   const status = readingStatus(account, usage.readFailed);
   return (
@@ -32,21 +34,25 @@ function StripRow({ account, usage, now, nested = false, onOpen, onRowRef }: {
         <span className="usage-row-tip">
           <strong>{fullName} · {status}</strong>
           {account.auth_state === "ok" && account.windows.map(w => (
-            <span key={w.key}>{w.label} · {amount(w)} · {resetTime(w, now)}</span>
+            <span key={w.key}>
+              {isWindowElapsed(w, now)
+                ? `${w.label} · ${windowAmount(w, now)}`
+                : `${w.label} · ${windowAmount(w, now)} · ${resetTime(w, now)}`}
+            </span>
           ))}
         </span>
       }>
         <button ref={buttonRef} type="button" className="usage-strip-row" data-nested={nested || undefined} onClick={() => onOpen(accountKey)}
-          aria-label={fullName + " usage, " + (main ? main.label + " " + amount(main) + ", " : "") + status}
-          data-tone={tone(main?.percent_left ?? null, usage)}>
+          aria-label={fullName + " usage, " + (main ? main.label + " " + windowAmount(main, now) + ", " : "") + status}
+          data-tone={tone(livePercent, usage)}>
           {nested ? <span className="usage-strip-indent" aria-hidden="true" /> : <span className="usage-mark" aria-hidden="true">{mark}</span>}
           <span className="usage-strip-name">{label}</span>
           {main ? <>
             <span className="usage-strip-label" title={selected.map(w => w.label).join(" · ")}>{selected.map(allowanceChipLabel).join("·")}</span>
             <UsageAllowanceBars windows={windows} now={now} trackOnly />
-            <strong className="usage-strip-value">{main.resets_at !== null && main.resets_at <= now ? "Awaiting" : amount(main)}</strong>
+            <strong className="usage-strip-value">{windowAmount(main, now, true)}</strong>
             <span className="usage-countdown" title={resetTime(main, now)}>
-              {account.stale || usage.readFailed ? status : main.resets_at === null ? "—" : main.resets_at <= now ? "Awaiting" : <><Clock3 />{resetTime(main, now)}</>}
+              {account.stale || usage.readFailed ? status : main.resets_at === null || mainElapsed ? "—" : <><Clock3 />{resetTime(main, now)}</>}
             </span>
             <span className="usage-others" aria-hidden="true" />
             <span className="usage-bell">{warning && <Bell aria-label="Weekly allowance below threshold" />}</span>
@@ -62,7 +68,7 @@ export function UsageStrip({ paneRef }: {paneRef?: RefObject<HTMLDivElement | nu
   const now = useUsageClock();
   const navigation = useNavigation();
   const [opener, setOpener] = useState<StripOpener | null>(null);
-  const groups = groupStripAccounts(usage.accounts);
+  const groups = groupStripAccounts(usage.accounts, now);
   const headerButtonRef = useRef<HTMLButtonElement>(null);
   const rowButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const closeButton = useRef<HTMLButtonElement>(null);

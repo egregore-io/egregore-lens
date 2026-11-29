@@ -575,4 +575,151 @@ describe("UsageStrip vendor grouping", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close usage" }));
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Open usage quick view" }));
   });
+
+  it("derives compact percentage, reset countdown, tone, spoken label and ordering from the governing track windows only", async () => {
+    const t = Math.floor(Date.now() / 1000);
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        observed_at: t,
+        windows: [
+          { key: "seven_day_fable_5", label: "7-day Fable 5", weekly: true, percent_left: 2, remaining_amount: null, resets_at: t + 125 },
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 73, remaining_amount: null, resets_at: t + 4 * 86400 + 30 },
+          { key: "five_hour", label: "5-hour limit", weekly: false, percent_left: 70, remaining_amount: null, resets_at: t + 7230 },
+        ],
+      }),
+      account("codex", {
+        slot: 1,
+        observed_at: t,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 50, remaining_amount: null, resets_at: t + 3 * 86400 + 30 },
+        ],
+      }),
+    ];
+
+    render(<UsageStrip />);
+    const strip = screen.getByRole("region", { name: "Usage" });
+    const rows = within(strip).getAllByRole("button").filter(b => b.classList.contains("usage-strip-row"));
+    // Codex (50% governing) must sort ahead of Claude (70% governing) despite Claude's hover-only 2% Fable allowance.
+    expect(rows.map(r => r.querySelector(".usage-strip-name")?.textContent)).toEqual(["Codex", "Claude"]);
+
+    const claudeRow = rows[1];
+    expect(within(claudeRow).getByText("7d·5h")).toBeTruthy();
+    expect(claudeRow.querySelector(".usage-strip-value")?.textContent).toBe("70%");
+    expect(claudeRow.querySelector(".usage-countdown")?.textContent).toBe("2h 0m");
+    expect(claudeRow.getAttribute("data-tone")).toBe("neutral");
+    expect(claudeRow.getAttribute("aria-label")).toBe("Claude usage, 5-hour limit 70%, Signed in");
+    expect(claudeRow.getAttribute("aria-label")).not.toContain("Fable");
+    expect(claudeRow.getAttribute("aria-label")).not.toContain("2%");
+
+    // Hover/focus tooltip still keeps the extra scoped allowance visible.
+    fireEvent.focus(claudeRow);
+    const tip = await screen.findByRole("tooltip");
+    expect(tip.textContent).toContain("7-day Fable 5 · 2%");
+    expect(tip.textContent).toContain("7-day limit · 73%");
+    expect(tip.textContent).toContain("5-hour limit · 70%");
+  });
+
+  it("clears expired percentages from compact value, tone, spoken name, bell and tooltip", async () => {
+    const t = Math.floor(Date.now() / 1000);
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        observed_at: t,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 3, remaining_amount: null, resets_at: t - 10 },
+        ],
+      }),
+      account("codex", {
+        slot: 1,
+        observed_at: t,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 3, remaining_amount: null, resets_at: t - 10 },
+          { key: "five_hour", label: "5-hour limit", weekly: false, percent_left: 70, remaining_amount: null, resets_at: t + 7230 },
+        ],
+      }),
+    ];
+
+    render(<UsageStrip />);
+    const strip = screen.getByRole("region", { name: "Usage" });
+    const rows = within(strip).getAllByRole("button").filter(b => b.classList.contains("usage-strip-row"));
+    // Active Codex (70%) sorts ahead of elapsed Claude (no live percent).
+    expect(rows.map(r => r.querySelector(".usage-strip-name")?.textContent)).toEqual(["Codex", "Claude"]);
+
+    const codexRow = rows[0];
+    expect(codexRow.querySelector(".usage-strip-value")?.textContent).toBe("70%");
+    expect(codexRow.querySelector(".usage-countdown")?.textContent).toBe("2h 0m");
+    expect(codexRow.getAttribute("data-tone")).toBe("neutral");
+    expect(codexRow.getAttribute("aria-label")).toBe("Codex usage, 5-hour limit 70%, Signed in");
+    expect(within(codexRow).queryByLabelText("Weekly allowance below threshold")).toBeNull();
+
+    const claudeRow = rows[1];
+    expect(claudeRow.querySelector(".usage-strip-value")?.textContent).toBe("Awaiting");
+    expect(claudeRow.querySelector(".usage-countdown")?.textContent).toBe("—");
+    expect(claudeRow.getAttribute("data-tone")).toBe("neutral");
+    expect(claudeRow.getAttribute("aria-label")).toBe("Claude usage, 7-day limit Awaiting update, Signed in");
+    expect(claudeRow.getAttribute("aria-label")).not.toContain("3%");
+    expect(within(claudeRow).queryByLabelText("Weekly allowance below threshold")).toBeNull();
+
+    fireEvent.focus(claudeRow);
+    const tip = await screen.findByRole("tooltip");
+    expect(tip.textContent).toContain("7-day limit · Awaiting update");
+    expect(tip.textContent).not.toContain("3%");
+  });
+
+  it("renders stale and read-failed readings in neutral tone without live alerts while preserving last-known status", () => {
+    const t = Math.floor(Date.now() / 1000);
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        stale: true,
+        observed_at: t - 3600,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: t + 3600 },
+        ],
+      }),
+      account("codex", {
+        slot: 1,
+        stale: true,
+        observed_at: t - 3600,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: t - 10 },
+        ],
+      }),
+    ];
+
+    const view = render(<UsageStrip />);
+    const claudeRow = screen.getByRole("button", { name: "Claude usage, 7-day limit 5%, Last known" });
+    expect(claudeRow.getAttribute("data-tone")).toBe("neutral");
+    expect(claudeRow.querySelector(".usage-countdown")?.textContent).toBe("Last known");
+    expect(within(claudeRow).queryByLabelText("Weekly allowance below threshold")).toBeNull();
+
+    const codexRow = screen.getByRole("button", { name: "Codex usage, 7-day limit Awaiting update, Last known" });
+    expect(codexRow.getAttribute("data-tone")).toBe("neutral");
+    expect(codexRow.querySelector(".usage-strip-value")?.textContent).toBe("Awaiting");
+    expect(codexRow.querySelector(".usage-countdown")?.textContent).toBe("Last known");
+    expect(within(codexRow).queryByLabelText("Weekly allowance below threshold")).toBeNull();
+
+    // Also verify transport readFailed suppresses live tone and bell even when account.stale is false.
+    (usage as { readFailed?: boolean }).readFailed = true;
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        stale: false,
+        observed_at: t - 60,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: t + 3600 },
+        ],
+      }),
+    ];
+    try {
+      view.rerender(<UsageStrip />);
+      const failedRow = screen.getByRole("button", { name: "Claude usage, 7-day limit 5%, Last known" });
+      expect(failedRow.getAttribute("data-tone")).toBe("neutral");
+      expect(failedRow.querySelector(".usage-countdown")?.textContent).toBe("Last known");
+      expect(within(failedRow).queryByLabelText("Weekly allowance below threshold")).toBeNull();
+    } finally {
+      (usage as { readFailed?: boolean }).readFailed = false;
+    }
+  });
 });

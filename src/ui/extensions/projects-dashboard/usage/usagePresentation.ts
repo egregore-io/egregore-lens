@@ -40,15 +40,54 @@ export function duration(seconds: number) {
   if (n >= 60) return `${Math.floor(n / 60)}m ${n % 60}s`;
   return n + "s";
 }
+export function isWindowElapsed(w: UsageWindow, now: number) {
+  return w.resets_at !== null && w.resets_at <= now;
+}
+export function currentPercent(w: UsageWindow, now: number): number | null {
+  return isWindowElapsed(w, now) ? null : w.percent_left;
+}
 export function resetTime(w: UsageWindow, now: number) {
   if (w.resets_at === null) return "Reset time unavailable";
-  if (w.resets_at <= now) return "Awaiting an update";
+  if (isWindowElapsed(w, now)) return "Awaiting an update";
   return duration(w.resets_at - now);
 }
 export function amount(w: UsageWindow) {
   if (w.percent_left !== null) return Math.round(w.percent_left) + "%";
   if (w.remaining_amount !== null) return w.remaining_amount.toLocaleString() + " left";
   return "Unavailable";
+}
+export function windowAmount(w: UsageWindow, now: number, compact = false) {
+  if (isWindowElapsed(w, now)) return compact ? "Awaiting" : "Awaiting update";
+  return amount(w);
+}
+/** The track and its compact chip must name the exact same selected windows. */
+export function allowanceBarWindows(windows: UsageWindow[]) {
+  // Prefer the vendor's governing weekly + short window. Additional scoped
+  // model allowances remain visible in the legend rather than being discarded.
+  // Consumer order is not evidence: Details receives producer order, whereas
+  // other surfaces may sort by remaining quota. Prefer canonical windows,
+  // otherwise the most restrictive reported percentage of each kind, with a
+  // stable key tie-break. Count-only windows have no comparable percentage.
+  const ordered = [...windows].sort((a, b) =>
+    ((a.percent_left ?? Infinity) - (b.percent_left ?? Infinity)) || a.key.localeCompare(b.key));
+  const weekly = ordered.find(w => w.weekly && w.key === "seven_day") ?? ordered.find(w => w.weekly);
+  const short = ordered.find(w => w.key === "five_hour") ?? ordered.find(w => !w.weekly);
+  const selected = [weekly, short].filter((w): w is UsageWindow => !!w);
+  for (const window of ordered) if (selected.length < 2 && !selected.includes(window)) selected.push(window);
+  return { selected, shown: [...selected, ...ordered.filter(w => !selected.includes(w))] };
+}
+/** Pick the tighter active governing window from the track's selected windows. */
+export function primaryStripWindow(selected: readonly UsageWindow[], now: number): UsageWindow | undefined {
+  let best: UsageWindow | undefined;
+  let bestPercent = Infinity;
+  for (const w of selected) {
+    const pct = currentPercent(w, now) ?? Infinity;
+    if (!best || pct < bestPercent) {
+      best = w;
+      bestPercent = pct;
+    }
+  }
+  return best;
 }
 export function tone(value: number | null, usage: UsageData) {
   if (value === null) return "neutral";
@@ -85,12 +124,15 @@ export interface UsageVendorGroup {
   provider: UsageProvider;
   accounts: UsageAccount[];
 }
-export function groupStripAccounts(rawAccounts: readonly UsageAccount[]): UsageVendorGroup[] {
+export function groupStripAccounts(rawAccounts: readonly UsageAccount[], now = Math.floor(Date.now() / 1000)): UsageVendorGroup[] {
+  const rank = (a: UsageAccount) => {
+    const { selected } = allowanceBarWindows(sortedWindows(a));
+    const main = primaryStripWindow(selected, now);
+    return main ? (currentPercent(main, now) ?? Infinity) : Infinity;
+  };
   const sorted = rawAccounts
     .filter(a => a.enabled)
-    .sort((a, b) =>
-      ((sortedWindows(a)[0]?.percent_left ?? Infinity) - (sortedWindows(b)[0]?.percent_left ?? Infinity)) ||
-      (a.slot - b.slot));
+    .sort((a, b) => (rank(a) - rank(b)) || (a.slot - b.slot));
   const byProvider = new Map<UsageProvider, UsageAccount[]>();
   const groups: UsageVendorGroup[] = [];
   for (const account of sorted) {

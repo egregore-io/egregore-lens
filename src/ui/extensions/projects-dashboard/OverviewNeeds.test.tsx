@@ -153,6 +153,37 @@ it("puts the exact project's amber agent requests above decisions and removes th
   expect(screen.getByTestId("header-count").textContent).toBe("2");
 });
 
+it("drops retired project provenance when clicking a retained Open in the side panel after unlink", () => {
+  const openLane = vi.fn();
+  const request: WaitingAgentRequest = {
+    key: "permit-unlink", kind: "command", title: "Run local checks", openedAtMs: 1000, projectId: null,
+    runtimeLink: { kind: "nexus.agent", source: "https://gateway.example", targetId: "ray" },
+    agent: { name: "Ray", harnessLabel: "Claude" },
+    openLane,
+    control: {
+      id: "permit-unlink", key: "permit-unlink", purpose: "tool_permission",
+      targetId: "ray", sessionId: "ray-current", audience: "user", instructions: "Run local checks",
+      placement: "dock", allowedActions: ["allow"], metadata: {}, resolution: null, respond: vi.fn(async () => {}),
+    },
+  };
+  waiting.rows = [request];
+  const detail = {
+    ...base.detail,
+    runtime_links: [{
+      project_id: "p", id: "link-ray", kind: "nexus.agent", source: "https://gateway.example",
+      target_id: "ray", role: "member", created_at: 1, updated_at: 1, metadata: {},
+      provider_id: "lens.nexus", integration_id: "nexus",
+    }],
+  };
+  const view = render(<Panel {...base} detail={detail} />);
+  const btn = screen.getByRole("button", { name: "Open in the side panel" });
+  const propsKey = Object.keys(btn).find((k) => k.startsWith("__reactProps$"))!;
+  const retainedOnClick = (btn as unknown as Record<string, { onClick: () => void }>)[propsKey]!.onClick;
+  view.rerender(<Panel {...base} detail={{ ...base.detail, runtime_links: [] }} />);
+  retainedOnClick();
+  expect(openLane).toHaveBeenCalledExactlyOnceWith();
+});
+
 it("lists only the project's genuine asks with a single inline expansion, renders the description, and returns focus on Escape", async () => {
   render(
     <Panel

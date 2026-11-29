@@ -177,6 +177,7 @@ export {
   PERSON_ASSIGNEES,
   entryAsksPerson,
   installWindowReviewMetadata,
+  ticketBrief,
   ticketWaitsOnPerson,
   formatWaited,
   isPersonAssignee,

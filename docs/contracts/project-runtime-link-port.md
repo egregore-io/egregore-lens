@@ -1437,35 +1437,48 @@ and read-only roster health alerts in an **Agent health** group above
 **Decisions, reviews and tickets**. The project Overview and Needs you panels
 show the pending offers scoped to that project. Project membership uses the
 provider's authoritative Lens project attribution or, when attribution is
-absent, a current runtime link matching the project ID, kind, source, and
-target ID. Membership drives project counts and marks. The global queue and
-toast show a project mark only for a unique match. A project-scoped row opens
-the lane with that project's ID as provenance. Unattributed offers without a
-link stay available globally and open the lane without project provenance.
+absent, a current (non-retired) runtime link matching the project ID, kind,
+source, and target ID. Both projection and retained lane-open callbacks
+revalidate that currentness: retired or failed link captures clear the project
+mark and count, and retained callbacks open the exact lane globally without
+stale project provenance. Membership drives project counts and marks. The global
+queue and toast show a project mark only for a unique match. A project-scoped
+row opens the lane with that project's ID as provenance. Unattributed offers
+without a link stay available globally and open the lane without project
+provenance.
 
 Agent rows use the amber request-kind mark, agent and harness marks, and
 compact project mark. Each row opens its request controls and available
-context in place. Answer from the global toast lands on the exact offer in
-Projects Center using a transient focus intent. That intent has no effect
-on execution or persisted layout.
+context in place. Answer and See it in Needs you from the global toast are keyed
+and press-guarded to the active offer so a held press never navigates to a
+replacement offer, and land on the exact offer in Projects Center using a
+transient focus intent. That intent has no effect on execution or persisted
+layout.
 
 **Agent health** rows surface setup/sign-in and unreachable roster alerts in the
-Projects Center global queue with an **Open** control that opens the agent's own
-lane and terminal (nothing is answered from the health row).
+Projects Center global queue with an **Open** control (omitted when the member
+lacks a valid `sessionId`) that opens the agent's own session lane (from which
+an attach-capable lane can switch to its terminal; nothing is answered from the
+health row).
 
 Unscoped tickets assigned to the person with no project (`egregoreProjectId`
 empty, `"Action Board"` scope `""`) appear in the Projects Center global queue
-alongside project-scoped needs; ticket details surface the board's **Now** and
-**Left** summary first (with the full ticket under a disclosure) and offer
-**Done** and **Open** actions (plus **Send back** / **Later** for review or
-install tickets).
+alongside project-scoped needs; ticket details share the board-shape parser for
+the **Now** and **Left** summary (including dated headers such as `Now
+(date):`), install-window classification (`install` vs `do`) and metadata, and
+offer **Done** / **Open** (or **Go** / **Later** / **Open** for install
+tickets, plus **Send back** for reviews).
 
 The Projects icon counts pending agent offers plus agent health alerts plus
 the Projects Center Actionables total (including both active-project and
 unscoped no-project board needs). The queue and badge (`ProjectsNeedsBadge` /
 `ProjectsNeedsBadgeReader` when Projects Center is unmounted) use the same
 decision, review, and unscoped-ticket projection, including its handling of
-incomplete reads and pending writes.
+incomplete reads and pending writes. When the Action Board is unavailable or
+stale (even with zero active projects), the mounted global queue marks itself
+partial (`unknown`) rather than reporting `"Nothing needs you"`, and closing
+Projects Center retains the known board count across the same-source reader
+handoff until the fresh read settles (never retaining stale or failed counts).
 
 ### Project presentation and themes
 

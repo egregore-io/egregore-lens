@@ -23,6 +23,24 @@ export function healthKind(presence: string | null | undefined): AgentHealthAler
   return null;
 }
 
+function currentHealthSource(store: NexusUi["store"]) {
+  const snapshot = store.getSnapshot();
+  if (store.replacingPublishedAuthority) return null;
+  if (!snapshot.status?.connected || !snapshot.status.gatewayUrl) return null;
+  if (
+    (snapshot.sourceEpoch !== undefined || snapshot.rosterEpoch !== undefined) &&
+    snapshot.rosterEpoch !== (snapshot.sourceEpoch ?? 0)
+  ) {
+    return null;
+  }
+  return {
+    gateway: snapshot.status.gatewayUrl,
+    sourceEpoch: snapshot.sourceEpoch,
+    rosterEpoch: snapshot.rosterEpoch,
+    snapshot,
+  };
+}
+
 /** Window-lifetime projection of the roster's health states. */
 export function createAgentHealthSource(ui: NexusUi) {
   const { store } = ui;
@@ -32,49 +50,73 @@ export function createAgentHealthSource(ui: NexusUi) {
   let lastMembers: readonly NexusMember[] | undefined;
   let lastAvatars: unknown;
   let lastGateway: string | null | undefined;
+  let lastSourceEpoch: number | undefined;
+  let lastRosterEpoch: number | null | undefined;
+  let lastReplacing: boolean | undefined;
   let snapshot = NO_ALERTS;
   let active = true;
 
   function refresh() {
     if (!active) return;
-    const roster = store.getSnapshot();
-    const gateway = roster.status?.connected ? roster.status.gatewayUrl ?? null : null;
-    if (roster.members === lastMembers && roster.avatars === lastAvatars && gateway === lastGateway) return;
-    lastMembers = roster.members;
-    lastAvatars = roster.avatars;
+    const raw = store.getSnapshot();
+    const live = currentHealthSource(store);
+    const gateway = live?.gateway ?? null;
+    const replacing = Boolean(store.replacingPublishedAuthority);
+    if (
+      raw.members === lastMembers &&
+      raw.avatars === lastAvatars &&
+      gateway === lastGateway &&
+      raw.sourceEpoch === lastSourceEpoch &&
+      raw.rosterEpoch === lastRosterEpoch &&
+      replacing === lastReplacing
+    ) {
+      return;
+    }
+    lastMembers = raw.members;
+    lastAvatars = raw.avatars;
     lastGateway = gateway;
+    lastSourceEpoch = raw.sourceEpoch;
+    lastRosterEpoch = raw.rosterEpoch;
+    lastReplacing = replacing;
     const keys = new Set<string>();
     const now = Date.now();
-    const next = gateway ? visibleMembers(roster.members).flatMap((member): AgentHealthAlert[] => {
+    const next = live ? visibleMembers(live.snapshot.members).flatMap((member): AgentHealthAlert[] => {
       const kind = member.agent === "human" ? null : healthKind(member.presence);
       if (!kind || !member.agentId) return [];
-      const key = `health:${gateway}:${member.agentId}:${kind}`;
+      const key = `health:${live.gateway}:${member.agentId}:${kind}`;
       keys.add(key);
       if (!firstSeen.has(key)) firstSeen.set(key, now);
       const harness = member.agent;
+      const sessionId = member.sessionId?.trim() || "";
+      const capturedGateway = live.gateway;
+      const capturedEpoch = live.sourceEpoch;
       return [{
         key,
         kind,
         title: kind === "setup" ? `${member.name} needs setup in its terminal` : `${member.name} is running but not taking input`,
         detail: kind === "setup"
-          ? "Its harness is on a setup or sign-in screen. Finish it in the terminal; messages wait until it is back."
-          : "Messages to it are not being read. Open its terminal to see what it is stuck on.",
+          ? "Its harness is on a setup or sign-in screen. Open its lane and switch to its terminal to finish; messages wait until it is back."
+          : "Messages to it are not being read. Open its lane to check its status or switch to its terminal.",
         agent: {
           name: member.name,
-          seed: avatarForMember(member, roster.avatars).seed,
+          seed: avatarForMember(member, live.snapshot.avatars).seed,
           harnessLabel: harnessLabel(harness),
           ...(harness === "agy" ? {} : { harnessMark: <HarnessMark kind={harness} /> }),
         },
-        runtimeLink: { kind: NEXUS_AGENT_LINK_KIND, source: gateway, targetId: member.agentId },
+        runtimeLink: { kind: NEXUS_AGENT_LINK_KIND, source: live.gateway, targetId: member.agentId },
         sinceMs: firstSeen.get(key)!,
-        open: () => {
-          if (!active) return;
-          const rosterNow = store.getSnapshot();
-          if (!rosterNow.status?.connected || rosterNow.status.gatewayUrl !== gateway) return;
-          const current = visibleMembers(rosterNow.members).find((entry) => entry.agentId === member.agentId);
-          if (!current?.agentId || !current.sessionId?.trim()) return;
-          ui.openConversation("session", current.name, { agentId: current.agentId, sessionId: current.sessionId });
-        },
+        ...(sessionId ? {
+          open: () => {
+            if (!active) return;
+            const currentSource = currentHealthSource(store);
+            if (!currentSource || currentSource.gateway !== capturedGateway || currentSource.sourceEpoch !== capturedEpoch) return;
+            const current = visibleMembers(currentSource.snapshot.members).find((entry) => entry.agentId === member.agentId);
+            if (!current || current.agent === "human" || healthKind(current.presence) === null) return;
+            const currentSessionId = current.sessionId?.trim();
+            if (!current.agentId || !currentSessionId) return;
+            ui.openConversation("session", current.name, { agentId: current.agentId, sessionId: currentSessionId });
+          },
+        } : {}),
       }];
     }) : [];
     for (const key of firstSeen.keys()) if (!keys.has(key)) firstSeen.delete(key);

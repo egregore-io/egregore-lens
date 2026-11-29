@@ -1,5 +1,6 @@
-import { useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { ProjectMeta, SessionMeta } from "@/ports";
+import type { ProjectActionItemsSource } from "@/ports/extensions/ProjectIntegrationPort";
 import {
   listRegisteredProjectIntegrations,
   registeredExtensionsRevision,
@@ -20,31 +21,78 @@ type Props = {
   children(count: number): ReactNode;
 };
 
+type RetainedBoardCount = {
+  source: ProjectActionItemsSource;
+  boardCount: number;
+};
+
 /** Follow the visible Center when present, otherwise project the same queue beside the icon. */
 export function ProjectsNeedsBadge({ homePaneId, projects, sessions, children }: Props) {
+  useSyncExternalStore(subscribeRegisteredExtensions, registeredExtensionsRevision, registeredExtensionsRevision);
+  const source = officialProjectIntegration(listRegisteredProjectIntegrations(), "action-board")?.integration.actionItems;
   // Everything that needs the person: agent requests, health alerts, then the board.
   const requestCount = useWaitingAgentRequests().length + useAgentHealthAlerts().length;
-  const { boardCount } = useProjectsHomeRail(homePaneId);
-  if (homePaneId) return children(boardCount + requestCount);
-  return <ProjectsNeedsBadgeReader projects={projects} sessions={sessions}>
+  const rail = useProjectsHomeRail(homePaneId);
+  const retainedRef = useRef<RetainedBoardCount | null>(null);
+  const onBoardKnown = useCallback((next: RetainedBoardCount | null) => { retainedRef.current = next; }, []);
+  const stale = !source || source.readStatus?.()?.state === "stale";
+  if (stale) {
+    retainedRef.current = null;
+  } else if (homePaneId && rail.boardKnown) {
+    retainedRef.current = { source, boardCount: rail.boardCount };
+  } else if (retainedRef.current && retainedRef.current.source !== source) {
+    retainedRef.current = null;
+  }
+  const openBoardCount = !stale && !rail.boardKnown && retainedRef.current?.source === source
+    ? retainedRef.current.boardCount
+    : rail.boardCount;
+  if (homePaneId) return children(openBoardCount + requestCount);
+  return <ProjectsNeedsBadgeReader
+    projects={projects}
+    sessions={sessions}
+    source={source}
+    retained={retainedRef.current}
+    onBoardKnown={onBoardKnown}
+  >
     {(count) => children(count + requestCount)}
   </ProjectsNeedsBadgeReader>;
 }
 
-function ProjectsNeedsBadgeReader({ projects, sessions, children }: Omit<Props, "homePaneId">) {
-  useSyncExternalStore(subscribeRegisteredExtensions, registeredExtensionsRevision, registeredExtensionsRevision);
-  const source = officialProjectIntegration(listRegisteredProjectIntegrations(), "action-board")?.integration.actionItems;
+function ProjectsNeedsBadgeReader({
+  projects,
+  sessions,
+  source,
+  retained,
+  onBoardKnown,
+  children,
+}: Omit<Props, "homePaneId"> & {
+  source: ProjectActionItemsSource | undefined;
+  retained: RetainedBoardCount | null;
+  onBoardKnown(next: RetainedBoardCount | null): void;
+}) {
   const { actions, actionsUnavailable, loadedActionSource } = useProjectActionItems(source);
   const active = useMemo(() => projects.filter((project) => project.status !== "archived"), [projects]);
   const now = useProjectsHomeNow();
-  const { counts, readers, fleets } = useProjectsHomeProjection({
+  const boardStaleOrFailed = !source || actionsUnavailable || source.readStatus?.()?.state === "stale";
+  const { counts, readers, fleets, projections } = useProjectsHomeProjection({
     projects: active,
     actions,
-    actionsUnavailable: !source || actionsUnavailable || loadedActionSource !== source || source.readStatus?.()?.state === "stale",
+    actionsUnavailable: boardStaleOrFailed || loadedActionSource !== source,
     now,
     sessions,
   });
   usePublishWaitingRequestProjects(projects, fleets);
-  const count = Object.values(counts).reduce((total, value) => total + value, 0);
-  return <>{readers}{children(count)}</>;
+  const liveCount = Object.values(counts).reduce((total, value) => total + value, 0);
+  const settled = !boardStaleOrFailed
+    && loadedActionSource === source
+    && projections.length >= active.length
+    && !projections.some((projection) => projection.partial);
+  useEffect(() => {
+    if (boardStaleOrFailed) onBoardKnown(null);
+    else if (settled) onBoardKnown({ source, boardCount: liveCount });
+  }, [boardStaleOrFailed, liveCount, onBoardKnown, settled, source]);
+  const displayCount = !boardStaleOrFailed && !settled && retained?.source === source
+    ? retained.boardCount
+    : liveCount;
+  return <>{readers}{children(displayCount)}</>;
 }

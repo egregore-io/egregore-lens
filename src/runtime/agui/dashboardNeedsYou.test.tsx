@@ -337,4 +337,96 @@ describe("Needs you through the real path", () => {
     await flush();
     expect(backend.state.calls.length).toBe(reads);
   });
+
+  it("retains same-source known board counts across closing Projects Center without claiming stale counts", async () => {
+    const { ProjectsHome } = await import("@/ui/extensions/projects-dashboard/ProjectsHome");
+    const unscopedTicket = {
+      id: "earl-unscoped",
+      ref: "T-901",
+      title: "Earl: verify handoff",
+      description: "Now: READY.",
+      status: "todo",
+      egregoreProjectId: "",
+      assignee: { type: "user", id: "earl" },
+      origin: { type: "agent", id: "quill" },
+      metadata: {},
+      createdAt: 10,
+      updatedAt: 20,
+    };
+    let rejectFresh = false;
+    let resolveFresh!: (items: typeof unscopedTicket[]) => void;
+    let refreshCall = 0;
+    let snapshot: typeof unscopedTicket[] = [];
+    type BoardSource = NonNullable<ReturnType<typeof createActionBoardProjectIntegration>["actionItems"]>;
+    const customSource = {
+      getSnapshot: () => snapshot,
+      subscribe: () => () => {},
+      refresh: () => {
+        refreshCall += 1;
+        if (refreshCall === 1) {
+          snapshot = [unscopedTicket];
+          return Promise.resolve([unscopedTicket]);
+        }
+        return new Promise<typeof unscopedTicket[]>((resolve, reject) => {
+          resolveFresh = (items) => {
+            snapshot = items;
+            resolve(items);
+          };
+          if (rejectFresh) reject(new Error("Board offline"));
+        });
+      },
+      readStatus: () => (rejectFresh ? { state: "stale" as const, error: "Board offline" } : { state: "current" as const }),
+    } as unknown as BoardSource;
+    registry.integrations.splice(0, Infinity, {
+      extension: { id: "lens.action-board" },
+      integration: {
+        ...createActionBoardProjectIntegration(),
+        actionItems: customSource,
+      },
+    });
+    registry.revision += 1;
+    for (const listener of [...registry.listeners]) listener();
+
+    const { useProjectActionItems } = await import("@/ui/extensions/projects-dashboard/useProjectActionItems");
+    function HomeAndBadge({ open }: { open: boolean }) {
+      const { actions, actionsUnavailable } = useProjectActionItems(customSource);
+      return (
+        <>
+          {open && (
+            <ProjectsHome
+              projects={[]}
+              actions={actions}
+              actionsUnavailable={actionsUnavailable}
+              projectsLoaded
+              homePaneId="home-pane"
+              onOpenProject={() => {}}
+              onOpenItem={() => {}}
+            />
+          )}
+          <ProjectsNeedsBadge homePaneId={open ? "home-pane" : null} projects={[]} sessions={[]}>
+            {(count) => <span data-testid="handoff-badge">{count}</span>}
+          </ProjectsNeedsBadge>
+        </>
+      );
+    }
+
+    const view = render(<Bridge><HomeAndBadge open /></Bridge>);
+    await waitFor(() => expect(screen.getByTestId("handoff-badge").textContent).toBe("1"));
+
+    // Close Projects Center while the closed-Center reader's fresh refresh is still pending.
+    view.rerender(<Bridge><HomeAndBadge open={false} /></Bridge>);
+    expect(screen.getByTestId("handoff-badge").textContent).toBe("1");
+
+    // Once the fresh refresh resolves with an update, the badge updates; if it fails/turns stale, it drops.
+    await act(async () => resolveFresh([]));
+    await waitFor(() => expect(screen.getByTestId("handoff-badge").textContent).toBe("0"));
+
+    // Seed a known count of 1 again while open, then turn stale/failed on handoff -> must not keep stale 1.
+    refreshCall = 0;
+    view.rerender(<Bridge><HomeAndBadge open /></Bridge>);
+    await waitFor(() => expect(screen.getByTestId("handoff-badge").textContent).toBe("1"));
+    rejectFresh = true;
+    view.rerender(<Bridge><HomeAndBadge open={false} /></Bridge>);
+    await waitFor(() => expect(screen.getByTestId("handoff-badge").textContent).toBe("0"));
+  });
 });

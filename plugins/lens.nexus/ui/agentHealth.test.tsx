@@ -8,21 +8,39 @@ function member(name: string, presence: string, agent = "claude"): NexusMember {
   return { name, agentId: `a_${name}`, sessionId: `s_${name}`, agent, role: null, presence, currentWork: null } as NexusMember;
 }
 
-function fakeUi(members: NexusMember[], gatewayUrl = "http://gw") {
-  let snapshot = { members, avatars: new Map(), status: { connected: true, configured: true, gatewayUrl } };
+function fakeUi(members: NexusMember[], gatewayUrl = "http://gw", initialExtra: Record<string, unknown> = {}) {
+  let snapshot: Record<string, unknown> = {
+    members,
+    avatars: new Map(),
+    status: { connected: true, configured: true, gatewayUrl },
+    ...initialExtra,
+  };
   const listeners = new Set<() => void>();
   const ui = {
     store: {
       getSnapshot: () => snapshot,
+      replacingPublishedAuthority: false,
       subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener); },
     },
     openConversation: vi.fn(),
   };
-  const set = (next: NexusMember[], status?: Partial<typeof snapshot.status>) => {
-    snapshot = { ...snapshot, members: next, status: { ...snapshot.status, ...status } };
+  const set = (
+    next: NexusMember[],
+    status?: Partial<{ connected: boolean; configured: boolean; gatewayUrl: string }>,
+    extra?: Record<string, unknown>,
+  ) => {
+    snapshot = {
+      ...snapshot,
+      members: next,
+      status: { ...(snapshot.status as Record<string, unknown>), ...status },
+      ...extra,
+    };
     listeners.forEach((listener) => listener());
   };
-  return { ui: ui as unknown as NexusUi & { openConversation: ReturnType<typeof vi.fn> }, set };
+  return {
+    ui: ui as unknown as NexusUi & { openConversation: ReturnType<typeof vi.fn>; store: { replacingPublishedAuthority: boolean } },
+    set,
+  };
 }
 
 describe("agent health alerts (T-480 item 4)", () => {
@@ -61,21 +79,40 @@ describe("agent health alerts (T-480 item 4)", () => {
     source.dispose();
   });
 
-  it("excludes internal egregore agents and avoids opening a lane when sessionId is missing", () => {
+  it("excludes internal egregore agents and omits open when sessionId is missing", () => {
     const noSession = { ...member("Pliny", "needs_setup"), sessionId: " " };
     const { ui } = fakeUi([member("internal", "unreachable", "egregore"), noSession]);
     const source = createAgentHealthSource(ui);
     const alerts = source.getSnapshot();
     expect(alerts.map((alert) => alert.agent.name)).toEqual(["Pliny"]);
-    alerts[0]!.open?.();
-    expect(ui.openConversation).not.toHaveBeenCalled();
+    expect(alerts[0]!.open).toBeUndefined();
     source.dispose();
   });
 
-  it("refuses to open a retained alert after disconnecting or switching Gateways", () => {
-    const { ui, set } = fakeUi([member("Pliny", "needs_setup")], "http://gw-one");
+  it("refuses to open a retained alert after disconnecting, switching Gateways, or recovering", () => {
+    const { ui, set } = fakeUi([member("Pliny", "needs_setup")], "http://gw-one", { sourceEpoch: 1, rosterEpoch: 1 });
     const source = createAgentHealthSource(ui);
     const [stale] = source.getSnapshot();
+    // Replacement viewer announced before its roster finishes: clears alerts immediately and blocks retained open.
+    ui.store.replacingPublishedAuthority = true;
+    set([member("Pliny", "needs_setup")], undefined, { sourceEpoch: 2, rosterEpoch: null });
+    expect(source.getSnapshot()).toEqual([]);
+    stale!.open?.();
+    expect(ui.openConversation).not.toHaveBeenCalled();
+
+    // New roster arrives on same epoch with recovered member: retained open still refuses.
+    ui.store.replacingPublishedAuthority = false;
+    set([member("Pliny", "online")], { connected: true, gatewayUrl: "http://gw-one" }, { sourceEpoch: 2, rosterEpoch: 2 });
+    stale!.open?.();
+    expect(ui.openConversation).not.toHaveBeenCalled();
+
+    // Same epoch recovery check from a fresh alert.
+    set([member("Pliny", "needs_setup")], { connected: true, gatewayUrl: "http://gw-one" }, { sourceEpoch: 2, rosterEpoch: 2 });
+    const [live] = source.getSnapshot();
+    set([member("Pliny", "online")], { connected: true, gatewayUrl: "http://gw-one" }, { sourceEpoch: 2, rosterEpoch: 2 });
+    live!.open?.();
+    expect(ui.openConversation).not.toHaveBeenCalled();
+
     set([member("Pliny", "needs_setup")], { connected: false });
     stale!.open?.();
     expect(ui.openConversation).not.toHaveBeenCalled();

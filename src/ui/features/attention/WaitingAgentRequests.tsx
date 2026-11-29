@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   ArrowRight,
   CheckCheck,
@@ -224,6 +224,19 @@ export function WaitingAgentToast({
   const step = (direction: number) => select(ordered[(index + direction + total) % total]!.key);
   const inline = (request.kind === "command" || request.kind === "edit") && request.quickActions
     && (request.quickActions.allow || request.quickActions.deny);
+  const guardedOpenProps = (action: "see" | "answer") => ({
+    onPointerDown: () => pressGuard.beginPress(request.key, action),
+    onMouseDown: () => pressGuard.beginPress(request.key, action),
+    onKeyDown: (event: ReactKeyboardEvent) => {
+      if (event.key === " " || event.key === "Enter") {
+        pressGuard.beginPress(request.key, action);
+      }
+    },
+    onClick: () => {
+      if (!pressGuard.consumeClick(request.key, action)) return;
+      onOpenRequest(request.key);
+    },
+  });
   return (
     <Toast className="lens-waiting-toast" aria-label="Agents waiting">
       <div className="lens-waiting-switcher">
@@ -283,17 +296,24 @@ export function WaitingAgentToast({
             <WaitingControlRequest request={request.control} pressGuard={pressGuard} quickActions={request.quickActions} />
             <span className="lens-waiting-spacer" />
             <IconButton
+              key={`${request.key}:see`}
               variant="ghost"
               size="icon-xs"
               aria-label="See it in Needs you"
               title="See it in Needs you"
-              onClick={() => onOpenRequest(request.key)}
+              {...guardedOpenProps("see")}
             >
               <ArrowRight aria-hidden="true" />
             </IconButton>
           </>
         ) : (
-          <Button className="lens-waiting-toast-answer" variant="primary" size="xs" onClick={() => onOpenRequest(request.key)}>
+          <Button
+            key={`${request.key}:answer`}
+            className="lens-waiting-toast-answer"
+            variant="primary"
+            size="xs"
+            {...guardedOpenProps("answer")}
+          >
             <ArrowRight aria-hidden="true" />
             Answer
           </Button>
@@ -326,7 +346,7 @@ const HEALTH_MARKS = {
 };
 
 /** Agents that cannot go on until the person fixes their state (T-480 item 4). Nothing
- * is answered from here: the row opens the agent's own lane, where its terminal is. */
+ * is answered from here: the row opens the agent's own session lane. */
 export function AgentHealthGroup({ alerts }: { alerts: readonly AgentHealthAlert[] }) {
   const now = useWaitClock(alerts.length > 0);
   if (!alerts.length) return null;
@@ -355,12 +375,12 @@ export function AgentHealthGroup({ alerts }: { alerts: readonly AgentHealthAlert
                     className="lens-health-row-open"
                     size="xs"
                     variant="outline"
-                    title={`Open ${alert.agent.name}’s lane and terminal`}
+                    title={`Open ${alert.agent.name}’s lane`}
                     onClick={() => fireUserAction(() => alert.open?.(), {
                       area: "attention", action: "health.open", message: `Could not open ${alert.agent.name}.`,
                     })}
                   >
-                    <TerminalSquare aria-hidden="true" />
+                    <MessageSquare aria-hidden="true" />
                     Open
                   </Button>
                 )}

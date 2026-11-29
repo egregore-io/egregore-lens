@@ -1,4 +1,4 @@
-import { createElement, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { createElement, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { WaitingAgentRequest } from "@/ports/attention";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
@@ -13,9 +13,17 @@ type Scope = {
   project: ProjectPresentation;
   links: readonly ProjectRuntimeLink[];
 };
-type Fleets = ReadonlyMap<string, { links: readonly ProjectRuntimeLink[] }>;
+type FleetLinks = {
+  links: readonly ProjectRuntimeLink[];
+  loaded?: boolean;
+  isCurrent?: () => boolean;
+};
+type Fleets = ReadonlyMap<string, FleetLinks>;
 const noFleets: Fleets = new Map();
 const noRequests: readonly WaitingAgentRequest[] = [];
+
+const fleetCurrent = (fleet: FleetLinks | undefined): boolean =>
+  !!fleet && fleet.loaded !== false && (!fleet.isCurrent || fleet.isCurrent());
 
 export function requestWaitsInProject(request: WaitingAgentRequest, scope: Scope): boolean {
   if (request.projectId) return request.projectId === scope.project.id;
@@ -29,11 +37,15 @@ export function requestWaitsInProject(request: WaitingAgentRequest, scope: Scope
 export function withRequestProject(
   request: WaitingAgentRequest,
   project: ProjectPresentation,
+  isCurrentLink?: () => boolean,
 ): WaitingAgentRequest {
   const { openLane } = request;
   return {
     ...request,
-    openLane: openLane && (() => openLane(project.id)),
+    openLane: openLane && (() => {
+      if (request.projectId || !isCurrentLink || isCurrentLink()) openLane(project.id);
+      else openLane();
+    }),
     project: {
       name: project.name,
       color: project.color,
@@ -44,12 +56,31 @@ export function withRequestProject(
 
 export function useProjectWaitingRequests(projectId: string | undefined, detail: ProjectDetail | null | undefined) {
   const waiting = useWaitingAgentRequests();
+  const latestRef = useRef({ active: true, projectId, detail });
+  latestRef.current.projectId = projectId;
+  latestRef.current.detail = detail;
+  useEffect(() => {
+    latestRef.current.active = true;
+    return () => {
+      latestRef.current.active = false;
+    };
+  }, []);
   return useMemo(() => {
     if (!projectId) return noRequests;
     const project = detail?.project.id === projectId ? detail.project : null;
     const scope = { project: project ?? { id: projectId, name: "" }, links: project ? detail?.runtime_links ?? [] : [] };
     return waiting.filter((request) => requestWaitsInProject(request, scope))
-      .map((request) => project ? withRequestProject(request, project) : request);
+      .map((request) => project
+        ? withRequestProject(request, project, () => {
+            const current = latestRef.current;
+            if (!current.active || current.projectId !== project.id) return false;
+            const currentProject = current.detail?.project.id === project.id ? current.detail.project : null;
+            return !!currentProject && requestWaitsInProject(request, {
+              project: currentProject,
+              links: current.detail?.runtime_links ?? [],
+            });
+          })
+        : request);
   }, [detail, projectId, waiting]);
 }
 
@@ -60,16 +91,23 @@ export function presentWaitingRequests(
 ) {
   const byProject = new Map<string, WaitingAgentRequest[]>();
   const requests = waiting.map((request) => {
-    const matches = projects.filter((project) => requestWaitsInProject(request, {
-      project, links: fleets.get(project.id)?.links ?? [],
-    }));
-    for (const project of matches) {
+    const matches: Array<{ project: ProjectMeta; currentLink: () => boolean }> = [];
+    for (const project of projects) {
+      const fleet = fleets.get(project.id);
+      const links = fleetCurrent(fleet) ? fleet!.links : [];
+      if (!requestWaitsInProject(request, { project, links })) continue;
+      matches.push({
+        project,
+        currentLink: () => fleets.get(project.id) === fleet && fleetCurrent(fleet),
+      });
+    }
+    for (const { project, currentLink } of matches) {
       const group = byProject.get(project.id) ?? [];
-      group.push(withRequestProject(request, project));
+      group.push(withRequestProject(request, project, currentLink));
       byProject.set(project.id, group);
     }
-    const project = matches.length === 1 ? matches[0] : undefined;
-    return project ? withRequestProject(request, project) : request;
+    const single = matches.length === 1 ? matches[0] : undefined;
+    return single ? withRequestProject(request, single.project, single.currentLink) : request;
   });
   return { requests, byProject };
 }
@@ -104,7 +142,7 @@ export function usePresentedWaitingAgentRequests() {
   const available = useSyncExternalStore(subscribeCatalogs, readCatalogs, readCatalogs);
   const catalog = useMemo(() => {
     const projects = new Map<string, ProjectMeta>();
-    const fleets = new Map<string, { links: readonly ProjectRuntimeLink[] }>();
+    const fleets = new Map<string, FleetLinks>();
     for (const entry of available) {
       if (entry.source !== source) continue;
       for (const project of entry.projects) projects.set(project.id, project);

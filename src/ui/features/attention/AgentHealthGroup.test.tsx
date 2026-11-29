@@ -26,14 +26,17 @@ describe("Agent health group", () => {
     expect(screen.queryByTestId("agent-health-group")).toBeNull();
   });
 
-  it("lists each alert with its wait and opens the agent", () => {
+  it("lists each alert with its wait, omits Open when unavailable, and opens the agent lane", () => {
     const open = vi.fn();
     render(<AgentHealthGroup alerts={[alert({ open }), alert({ key: "k2", kind: "setup", title: "Pliny needs setup in its terminal", agent: { name: "Pliny", harnessLabel: "Claude" } })]} />);
     const group = within(screen.getByRole("region", { name: "Agent health" }));
     expect(group.getByText("neon is running but not taking input")).toBeTruthy();
     expect(group.getAllByText("5m")).toHaveLength(2);
     expect(group.getByRole("img", { name: "Needs setup or sign-in" })).toBeTruthy();
-    fireEvent.click(group.getAllByRole("button", { name: "Open" })[0]!);
+    const openButtons = group.getAllByRole("button", { name: "Open" });
+    expect(openButtons).toHaveLength(1);
+    expect(openButtons[0]!.getAttribute("title")).toBe("Open neon’s lane");
+    fireEvent.click(openButtons[0]!);
     expect(open).toHaveBeenCalledOnce();
   });
 

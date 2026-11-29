@@ -59,9 +59,9 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, projectsLo
     id, (counts[id] ?? 0) + (byProject.get(id)?.length ?? 0),
   ])), [active, byProject, counts]);
   const boardCount = Object.values(counts).reduce((total, count) => total + count, 0);
-  usePublishProjectsHomeCounts(homePaneId, allCounts, fleets, boardCount + requests.length + alerts.length, boardCount);
   const pending = !projectsLoaded || projections.length < active.length;
-  const partial = pending || projections.some(p => p.partial);
+  const partial = pending || actionsUnavailable || projections.some(p => p.partial);
+  usePublishProjectsHomeCounts(homePaneId, allCounts, fleets, boardCount + requests.length + alerts.length, boardCount, !partial);
   const cards = projections.map(({ card }) => {
     const count = allCounts[card.project.id] ?? 0;
     return { ...card, needs: card.needs === null && !count ? null : count };

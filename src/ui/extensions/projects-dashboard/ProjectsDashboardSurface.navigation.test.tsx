@@ -2348,6 +2348,64 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.queryByRole("button", { name: "Send back" })).toBeNull();
   });
 
+  it("offers Go and Later rather than ordinary Done for dated unscoped install requests (T-480)", async () => {
+    mockActionSourceRefresh.mockResolvedValue([{
+      id: "earl-dated-install",
+      ref: "T-542",
+      title: "Earl: install r8g package",
+      description: "Context.\n\nNow (2026-11-29 ~13:00): Install r8g package\nLeft:\n1. Verify version.",
+      status: "todo",
+      project: "",
+      egregoreProjectId: "",
+      assignee: { type: "user", id: "earl" },
+      scheduledStart: "2026-11-29T13:00",
+      metadata: {},
+      updatedAt: 20,
+    }]);
+    projectIntegrations.push({
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board", contract: "lens.project-action-board", version: 1, title: "Action Board",
+        goToLabel: "Go to Action Board", Render: () => null,
+        open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+        actionItems: { getSnapshot: () => [], subscribe: () => () => undefined, refresh: mockActionSourceRefresh },
+        ticketReview: { Description: ({ text }: { text: string }) => <p>{text}</p> },
+      },
+    });
+    render(homeSurface());
+    const row = await screen.findByRole("button", { name: /Action Board, Earl: install r8g package/ });
+    fireEvent.click(row);
+    expect(await screen.findByRole("button", { name: "Go" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Later" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+  });
+
+  it("marks Needs you partial rather than empty when zero active projects exist and the Action Board is stale", async () => {
+    mockListProjects.mockResolvedValue({ projects: [] });
+    mockActionSourceRefresh.mockRejectedValue(new Error("Board offline"));
+    projectIntegrations.push({
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board", contract: "lens.project-action-board", version: 1, title: "Action Board",
+        goToLabel: "Go to Action Board", Render: () => null,
+        open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+        actionItems: {
+          getSnapshot: () => [],
+          subscribe: () => () => undefined,
+          refresh: mockActionSourceRefresh,
+          readStatus: () => ({ state: "stale", error: "Board offline" }),
+        },
+      },
+    });
+    render(homeSurface());
+    await waitFor(() => expect(mockActionSourceRefresh).toHaveBeenCalled());
+    const needsHeading = await screen.findByRole("heading", { name: /Needs you/ });
+    expect(needsHeading.closest("header")?.textContent).toContain("0+");
+    expect(screen.queryByText("Nothing needs you")).toBeNull();
+    expect(screen.getByText("Waiting for project activity")).toBeTruthy();
+  });
+
   function homeSurface() {
     const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
     return (

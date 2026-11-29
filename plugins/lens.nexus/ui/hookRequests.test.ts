@@ -274,6 +274,27 @@ describe("hook request ownership", () => {
       unlinked.requests[0].openLane!();
       expect(f.openSurface.mock.lastCall?.[1]).toMatchObject(lane);
       expect(f.openSurface.mock.lastCall?.[1]).not.toHaveProperty("projectId");
+
+      // Retired capture: cached links remain on the fleet object while loaded=false / isCurrent()=false.
+      let linkCurrent = true;
+      const retiringFleets = new Map([[linked.id, { links: [projectLink], loaded: true, isCurrent: () => linkCurrent }]]);
+      const retained = presentWaitingRequests([request], projects, retiringFleets);
+      expect(retained.byProject.get(linked.id)).toHaveLength(1);
+      expect(retained.requests[0].project?.name).toBe(linked.name);
+
+      // Retire before projection re-runs: mark and count clear, exact lane stays globally available.
+      linkCurrent = false;
+      const whileRetiring = presentWaitingRequests([request], projects, new Map([[linked.id, { links: [projectLink], loaded: false, isCurrent: () => false }]]));
+      expect(whileRetiring.byProject.size).toBe(0);
+      expect(whileRetiring.requests[0].project).toBeUndefined();
+      whileRetiring.requests[0].openLane!();
+      expect(f.openSurface.mock.lastCall?.[1]).toMatchObject(lane);
+      expect(f.openSurface.mock.lastCall?.[1]).not.toHaveProperty("projectId");
+
+      // Retained callback clicked after retirement: opens exact lane WITHOUT removed projectId.
+      retained.requests[0].openLane!();
+      expect(f.openSurface.mock.lastCall?.[1]).toMatchObject(lane);
+      expect(f.openSurface.mock.lastCall?.[1]).not.toHaveProperty("projectId");
     } finally {
       waiting.dispose();
       f.store.dispose();

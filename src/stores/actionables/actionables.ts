@@ -125,10 +125,42 @@ const OPEN: ReadonlySet<ActionColumnKind> = new Set(["not_started", "active", "w
 
 const kindOf = (ticket: ActionableTicket) => itemKind({ status: ticket.status, egregoreProjectId: ticket.egregoreProjectId ?? "" });
 
-/** The description's "Now:" line (the board's four-part shape), plain. */
+/** The board's four-part shape: the "Now:" paragraph and the "Left:" items, plain. */
+export function ticketBrief(description: string): { now: string; left: string[] } | null {
+  const lines = description.split("\n");
+  const strip = (text: string) => text.replace(/\*\*|__/g, "").trim();
+  const head = (line: string, word: string) =>
+    new RegExp(`^\\s*(?:\\*\\*|__)?${word}(?:\\s*\\([^)\\n]*\\))?\\s*:(?:\\*\\*|__)?\\s*(.*)$`, "i").exec(line);
+  const sectionHead = /^\s*(?:---|(?:\*\*|__)?[A-Z][\w ]{0,30}(?:\s*\([^)\n]*\))?\s*:(?:\*\*|__)?)/;
+  const nowAt = lines.findIndex((line) => head(line, "now"));
+  const leftAt = lines.findIndex((line) => head(line, "left"));
+  if (nowAt < 0 && leftAt < 0) return null;
+  const nowParts: string[] = [];
+  if (nowAt >= 0) {
+    const firstNow = strip(head(lines[nowAt]!, "now")![1]!);
+    if (firstNow) nowParts.push(firstNow);
+    for (const line of lines.slice(nowAt + 1)) {
+      if (!line.trim() || sectionHead.test(line)) break;
+      nowParts.push(strip(line));
+    }
+  }
+  const now = nowParts.join(" ");
+  const left: string[] = [];
+  if (leftAt >= 0) {
+    const first = strip(head(lines[leftAt]!, "left")![1]!);
+    if (first) left.push(first);
+    for (const line of lines.slice(leftAt + 1)) {
+      // The list runs until a blank line or the next section.
+      if (!line.trim() || sectionHead.test(line)) break;
+      left.push(strip(line.replace(/^\s*(?:\d+[.)]|[-*•])\s*/, "")));
+    }
+  }
+  return now || left.length ? { now, left } : null;
+}
+
+/** The description's "Now:" summary (including dated headers such as "Now (date):"), plain. */
 function nowLine(description: string): string {
-  const match = /^\s*(?:\*\*|__)?now:(?:\*\*|__)?\s*(.*)$/im.exec(description);
-  return match ? match[1]!.replace(/\*\*|__/g, "").trim() : "";
+  return ticketBrief(description)?.now ?? "";
 }
 
 function ticketAction(ticket: ActionableTicket): { action: ActionableAction; reason: string; why: string } {

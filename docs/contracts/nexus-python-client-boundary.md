@@ -457,15 +457,20 @@ Roster presence values reporting that a lane is waiting for input keep an
 otherwise eligible background watch active.
 
 For agent health (`bindHealth`), Nexus projects visible non-human roster
-members on the connected Gateway whose presence reports a setup/sign-in screen
+members only when the store's roster matches its current viewer/Gateway
+(`rosterEpoch === sourceEpoch` and no replacement authority announced) and
+presence reports a setup/sign-in screen
 (`needs_setup`, `setup_required`, `needs_login`, `login_required`,
 `needs_sign_in` → `"setup"`) or a live agent not reading input (`unreachable`,
 `not_responding`, `unresponsive` → `"unreachable"`). Plain `offline` and
 internal `egregore` members are excluded. Each `(gatewayUrl, agentId, kind)`
 alert retains the first-seen `sinceMs` timestamp while that state persists,
-clears when the member recovers or disconnects, and offers a read-only `open`
-action to open that agent's own session lane (when `agentId` and a non-blank
-`sessionId` are present) without answering on the user's behalf.
+clears immediately when a replacement authority is announced, the member
+recovers, or the Gateway disconnects, and offers a read-only `open` action
+(omitted when `sessionId` is missing/blank) that revalidates current authority,
+live alert presence, and exact `(agentId, sessionId)` before opening that
+agent's own session lane (without claiming to open the terminal directly or
+answering on the user's behalf).
 
 The Nexus hook store remains the authority for the frontend's live offers.
 The in-lane composer and the global attention source share the same

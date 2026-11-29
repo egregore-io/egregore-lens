@@ -1,7 +1,7 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { Check, Clock3, CornerUpLeft, ExternalLink, Send, X } from "lucide-react";
 import { useDecisionCardSender } from "./DecisionDiscussSlot";
-import { actionItemKind, InlineSubjectDiscussion, openReferenceOverlay, openTicketAnywhere } from "@/ui/extensions/host";
+import { actionItemKind, InlineSubjectDiscussion, openReferenceOverlay, openTicketAnywhere, ticketBrief } from "@/ui/extensions/host";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import type { CommentEntryView } from "@/ports/comments/CommentsPort";
 import { Button, IconButton, Identicon, Input } from "@/ui/design/primitives";
@@ -13,6 +13,8 @@ import {
   recordNeed,
   type ProjectsHomeNeed,
 } from "./ProjectsHomeNeedsModel";
+
+export { ticketBrief };
 
 function Reply({
   label,
@@ -291,36 +293,4 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
     {(body.kind === "ticket" || body.kind === "install") && <InlineSubjectDiscussion alias={body.ticket.ref ?? body.ticket.title}
       subject={{ kind: "task", taskId: body.ticket.id, alias: body.ticket.ref ?? undefined }} />}
   </div>;
-}
-
-/** The board's four-part shape: the "Now:" paragraph and the "Left:" items, plain. */
-export function ticketBrief(description: string): { now: string; left: string[] } | null {
-  const lines = description.split("\n");
-  const strip = (text: string) => text.replace(/\*\*|__/g, "").trim();
-  const head = (line: string, word: string) => new RegExp(`^\\s*(?:\\*\\*|__)?${word}(?:\\s*\\([^)\\n]*\\))?\\s*:(?:\\*\\*|__)?\\s*(.*)$`, "i").exec(line);
-  const sectionHead = /^\s*(?:---|(?:\*\*|__)?[A-Z][\w ]{0,30}(?:\s*\([^)\n]*\))?\s*:(?:\*\*|__)?)/;
-  const nowAt = lines.findIndex((line) => head(line, "now"));
-  const leftAt = lines.findIndex((line) => head(line, "left"));
-  if (nowAt < 0 && leftAt < 0) return null;
-  const nowParts: string[] = [];
-  if (nowAt >= 0) {
-    const firstNow = strip(head(lines[nowAt]!, "now")![1]!);
-    if (firstNow) nowParts.push(firstNow);
-    for (const line of lines.slice(nowAt + 1)) {
-      if (!line.trim() || sectionHead.test(line)) break;
-      nowParts.push(strip(line));
-    }
-  }
-  const now = nowParts.join(" ");
-  const left: string[] = [];
-  if (leftAt >= 0) {
-    const first = strip(head(lines[leftAt]!, "left")![1]!);
-    if (first) left.push(first);
-    for (const line of lines.slice(leftAt + 1)) {
-      // The list runs until a blank line or the next section.
-      if (!line.trim() || sectionHead.test(line)) break;
-      left.push(strip(line.replace(/^\s*(?:\d+[.)]|[-*•])\s*/, "")));
-    }
-  }
-  return now || left.length ? { now, left } : null;
 }

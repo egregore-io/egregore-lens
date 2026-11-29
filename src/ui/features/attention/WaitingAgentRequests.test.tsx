@@ -136,6 +136,32 @@ describe("WaitingAgentToast", () => {
     expect(first.control.respond).not.toHaveBeenCalled();
     expect(second.control.respond).not.toHaveBeenCalled();
   });
+
+  it("does not let a held Answer or See it in Needs you click open a replacement offer", () => {
+    const firstQ = waiting("a", "question", { openedAtMs: 1 });
+    const secondQ = waiting("b", "question", { openedAtMs: 2 });
+    const onOpenRequest = vi.fn();
+    const { rerender } = render(<WaitingAgentToast requests={[firstQ, secondQ]} onOpenRequest={onOpenRequest} />);
+    fireEvent.mouseDown(screen.getByRole("button", { name: "Answer" }));
+    rerender(<WaitingAgentToast requests={[firstQ]} onOpenRequest={onOpenRequest} />);
+    fireEvent.mouseUp(screen.getByRole("button", { name: "Answer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+    expect(onOpenRequest).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+    expect(onOpenRequest).toHaveBeenCalledExactlyOnceWith(firstQ.key);
+
+    onOpenRequest.mockClear();
+    const firstCmd = waiting("c", "command", { openedAtMs: 3 });
+    const secondCmd = waiting("d", "command", { openedAtMs: 4 });
+    rerender(<WaitingAgentToast requests={[firstCmd, secondCmd]} onOpenRequest={onOpenRequest} />);
+    fireEvent.mouseDown(screen.getByRole("button", { name: "See it in Needs you" }));
+    rerender(<WaitingAgentToast requests={[firstCmd]} onOpenRequest={onOpenRequest} />);
+    fireEvent.mouseUp(screen.getByRole("button", { name: "See it in Needs you" }));
+    fireEvent.click(screen.getByRole("button", { name: "See it in Needs you" }));
+    expect(onOpenRequest).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "See it in Needs you" }));
+    expect(onOpenRequest).toHaveBeenCalledExactlyOnceWith(firstCmd.key);
+  });
 });
 
 describe("WaitingAgentGroup", () => {

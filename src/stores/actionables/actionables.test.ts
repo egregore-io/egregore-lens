@@ -4,7 +4,7 @@
 // the one action it needs. A pure source: the Overview, the inbox and a
 // header mark read the same list.
 import { describe, expect, it } from "vitest";
-import { isPersonAssignee, projectActionables, type ActionableTicket } from "./actionables";
+import { installWindowReviewMetadata, isPersonAssignee, projectActionables, ticketWaitsOnPerson, type ActionableTicket } from "./actionables";
 
 const HOUR = 3_600_000;
 const NOW = 1_800_000_000_000;
@@ -98,5 +98,21 @@ describe("projectActionables", () => {
     expect(isPersonAssignee("EARL")).toBe(true);
     expect(isPersonAssignee("neon")).toBe(false);
     expect(isPersonAssignee("")).toBe(false);
+  });
+
+  it("classifies dated Now install tickets via the shared brief parser and preserves install-window metadata", () => {
+    const dated = ticket("dated-install", {
+      egregoreProjectId: "",
+      status: "todo",
+      scheduledStart: "2026-11-29T13:00",
+      description: "Context line.\n\nNow (2026-11-29 ~13:00): Install r8g package\nLeft:\n1. Earl runs it.",
+      statusChangedAt: NOW - HOUR,
+    });
+    const [entry] = projectActionables({ projectId: "", now: NOW, tickets: [dated], decisions: [], discussions: [] });
+    expect(entry?.action).toBe("install");
+    expect(entry?.why).toContain("install");
+    const approvedMeta = installWindowReviewMetadata(dated, "approved");
+    expect(approvedMeta.installWindowRequest).toBe("Install r8g package");
+    expect(ticketWaitsOnPerson({ ...dated, metadata: approvedMeta }, NOW)).toBe(false);
   });
 });

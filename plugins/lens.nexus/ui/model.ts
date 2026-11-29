@@ -2,6 +2,16 @@
 // the surfaces render. Pure functions — the whole file is unit-testable
 // without React or a host.
 
+import {
+  dedupeMachineSubagents,
+  liveSubagentsOf,
+  type NexusSubagent,
+  type RunningSubagentItem,
+  type SubagentParentSource,
+} from "@/ui/features/subagents";
+
+export type { NexusSubagent, RunningSubagentItem };
+
 export type HarnessKind =
   | "claude"
   | "codex"
@@ -35,6 +45,7 @@ export type NexusMember = {
   project?: string | null;
   presence: string;
   currentWork: string | null;
+  subagents?: readonly NexusSubagent[];
 };
 
 export function memberIdentity(member: NexusMember): string {
@@ -58,7 +69,113 @@ export type NexusRuntime = {
   model?: string | null;
   /** Canonical optional report; decode before using IPC data as display evidence. */
   modelReport?: unknown;
+  subagents?: readonly NexusSubagent[];
 };
+
+function isRuntimeLiveForSubagents(
+  runtime: Pick<NexusRuntime, "active" | "presence"> & { stoppedAt?: number | null },
+): boolean {
+  if (runtime.active === false) return false;
+  if (runtime.stoppedAt != null) return false;
+  return isLivePresence(runtime.presence);
+}
+
+export function runtimeForMember(
+  member: Pick<NexusMember, "agentId" | "sessionId" | "name"> | null | undefined,
+  runtimes: readonly NexusRuntime[] | null | undefined,
+): NexusRuntime | null {
+  if (!member || !runtimes?.length) return null;
+  if (member.agentId && member.sessionId) {
+    const exact = runtimes.find(
+      (row) => row.agentId === member.agentId && row.runtimeId === member.sessionId,
+    );
+    if (exact) return exact;
+  }
+  if (member.agentId) {
+    const byAgent =
+      runtimes.find(
+        (row) => row.agentId === member.agentId && isRuntimeLiveForSubagents(row),
+      ) ??
+      runtimes.find((row) => row.agentId === member.agentId && row.active === true) ??
+      runtimes.find((row) => row.agentId === member.agentId);
+    if (byAgent) return byAgent;
+  }
+  return (
+    runtimes.find((row) => row.name === member.name && isRuntimeLiveForSubagents(row)) ??
+    runtimes.find((row) => row.name === member.name) ??
+    null
+  );
+}
+
+export function resolveAgentLiveSubagents(options: {
+  runtime?: (Pick<NexusRuntime, "subagents" | "active" | "presence"> & { stoppedAt?: number | null }) | null;
+  fleetRuntime?: (Pick<NexusRuntime, "subagents" | "active" | "presence"> & { stoppedAt?: number | null }) | null;
+  member?: Pick<NexusMember, "subagents" | "presence"> | null;
+}): NexusSubagent[] {
+  if (options.runtime) {
+    if (!isRuntimeLiveForSubagents(options.runtime)) return [];
+    if (options.runtime.subagents !== undefined) {
+      return liveSubagentsOf(options.runtime.subagents);
+    }
+  }
+  if (options.fleetRuntime) {
+    if (!isRuntimeLiveForSubagents(options.fleetRuntime)) return [];
+    if (options.fleetRuntime.subagents !== undefined) {
+      return liveSubagentsOf(options.fleetRuntime.subagents);
+    }
+  }
+  if (options.member && !isLivePresence(options.member.presence)) {
+    return [];
+  }
+  return liveSubagentsOf(options.member?.subagents);
+}
+
+export function machineSubagentsFromSnapshot(snapshot: {
+  gatewayOffline?: boolean;
+  members: readonly NexusMember[];
+  runtimes: readonly NexusRuntime[];
+}): RunningSubagentItem[] {
+  if (snapshot.gatewayOffline) return [];
+  const members = visibleMembers(snapshot.members);
+  const matchedRuntimes = new Set<NexusRuntime>();
+  const hiddenAgentIds = new Set(
+    snapshot.members
+      .filter((member) => harnessKind(member.agent) === "egregore")
+      .map((member) => member.agentId)
+      .filter((id): id is string => Boolean(id)),
+  );
+  const sources: SubagentParentSource[] = [];
+  for (const member of members) {
+    const runtime = runtimeForMember(member, snapshot.runtimes);
+    if (runtime) matchedRuntimes.add(runtime);
+    if (!isLivePresence(member.presence)) continue;
+    const subagents = resolveAgentLiveSubagents({ runtime, member });
+    if (subagents.length > 0) {
+      sources.push({
+        agentId: member.agentId,
+        sessionId: member.sessionId,
+        parentAgent: member.name,
+        subagents,
+      });
+    }
+  }
+  for (const runtime of snapshot.runtimes) {
+    if (matchedRuntimes.has(runtime)) continue;
+    if (!isRuntimeLiveForSubagents(runtime)) continue;
+    if (harnessKind(runtime.harness) === "egregore") continue;
+    if (runtime.agentId && hiddenAgentIds.has(runtime.agentId)) continue;
+    const subagents = liveSubagentsOf(runtime.subagents);
+    if (subagents.length > 0) {
+      sources.push({
+        agentId: runtime.agentId,
+        sessionId: runtime.runtimeId,
+        parentAgent: runtime.name ?? runtime.agentId ?? undefined,
+        subagents,
+      });
+    }
+  }
+  return dedupeMachineSubagents(sources);
+}
 
 export type NexusStatus = {
   localOperatorName?: string | null;

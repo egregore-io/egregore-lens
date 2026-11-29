@@ -1,4 +1,5 @@
 import { parseRuntimeModelReport, type RuntimeModelReport } from "./runtimeTelemetry";
+import { normalizeNexusSubagents, type NexusSubagent } from "@/ui/features/subagents";
 
 export type RuntimeSnapshotRow = {
   runtimeId: string; agentId: string; harness: string;
@@ -6,6 +7,7 @@ export type RuntimeSnapshotRow = {
   presence: "online" | "busy" | "offline"; active: boolean;
   startedAt: number; stoppedAt?: number; lastHeartbeat?: number;
   modelReport?: RuntimeModelReport;
+  subagents?: NexusSubagent[];
 };
 export type RuntimeUnavailableReason = "unauthorized" | "notFound" | "unavailable" | "invalidSnapshot";
 type Envelope = { subscriptionId: string; agentId: string; sequence: number };
@@ -48,6 +50,10 @@ function row(value: unknown): RuntimeSnapshotRow {
   for (const key of ["stoppedAt", "lastHeartbeat"] as const)
     if (wire[key] != null) parsed[key] = number(wire[key], key);
   if (wire.modelReport != null) parsed.modelReport = parseRuntimeModelReport(wire.modelReport);
+  if (wire.subagents != null) {
+    const subagents = normalizeNexusSubagents(wire.subagents);
+    if (subagents) parsed.subagents = subagents;
+  }
   return parsed;
 }
 

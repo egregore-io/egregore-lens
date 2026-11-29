@@ -39,6 +39,7 @@ import {
 import { useNexusSnapshot } from "../hooks";
 import type { NexusSnapshot } from "../store";
 import type { NexusStatus } from "../model";
+import { resolveAgentLiveSubagents, runtimeForMember } from "../model";
 import {
   buildNexusChatContract,
   createNexusSessionModelProfile,
@@ -522,11 +523,13 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       mode === "session" && target && params.view === "brief" ? target : null,
     );
     const [briefFromChat, setBriefFromChat] = useState(false);
+    const [briefInitialTab, setBriefInitialTab] = useState<"drilldown" | "tasks" | "session" | "details">("drilldown");
     useEffect(() => {
       setBrief(
         mode === "session" && target && params.view === "brief" ? target : null,
       );
       setBriefFromChat(false);
+      setBriefInitialTab("drilldown");
     }, [mode, target, params.view]);
     const [replyTarget, setReplyTarget] = useState<NexusReplyTarget | null>(
       null,
@@ -596,9 +599,22 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         ui.ensureCommandCatalog(target, sessionAuthority);
       }
     }, [catalogGateway, linkedSourceBlocked, sessionAuthority, snapshot.sourceEpoch, target, ui]);
-    const fleetRuntime = sessionAuthority && snapshot.runtimes.find((row) =>
-      row.agentId === sessionAuthority.agentId && row.runtimeId === sessionAuthority.sessionId);
+    const fleetRuntime = sessionAuthority
+      ? snapshot.runtimes.find((row) =>
+          row.agentId === sessionAuthority.agentId && row.runtimeId === sessionAuthority.sessionId)
+      : runtimeForMember(laneMember, snapshot.runtimes);
     const laneRuntime = runtimeSnapshot?.runtime ?? fleetRuntime;
+    const liveSubagents = useMemo(
+      () =>
+        mode === "session" && !linkedSourceBlocked && status?.connected === true && !snapshot.gatewayOffline
+          ? resolveAgentLiveSubagents({
+              runtime: runtimeSnapshot?.runtime ?? null,
+              fleetRuntime,
+              member: laneMember,
+            })
+          : [],
+      [fleetRuntime, laneMember, linkedSourceBlocked, mode, runtimeSnapshot?.runtime, snapshot.gatewayOffline, status?.connected],
+    );
     const harness = laneRuntime?.harness ?? laneMember?.agent;
     const support = compactSupport(harness, laneRuntime?.transport);
     const commands = useMemo(() => {
@@ -1488,6 +1504,18 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
             : {}),
           ...(sessionModelProfile ? { profile: sessionModelProfile } : {}),
           ...(composerTelemetry ? { telemetry: composerTelemetry } : {}),
+          ...(mode === "session" && liveSubagents.length > 0
+            ? {
+                subagents: {
+                  items: liveSubagents,
+                  onOpenBriefTasks: () => {
+                    setBriefInitialTab("tasks");
+                    setBrief(displayTarget);
+                    setBriefFromChat(true);
+                  },
+                },
+              }
+            : {}),
           ...(composerWorkingDirectory ? { workingDirectory: composerWorkingDirectory } : {}),
           ...(mode === "session" ? { commands, onCompact: submitCompact, onCompactRefused: refuseCompact } : {}),
           controlRequests,
@@ -1640,6 +1668,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         sessionModelProfile,
         displayTarget,
         composerTelemetry,
+        liveSubagents,
         composerWorkingDirectory,
         commands,
         refuseCompact,
@@ -1752,8 +1781,15 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
             name={brief}
             authority={sessionAuthority}
             gatewayUrl={capturedBriefGateway.current.gatewayUrl}
+            initialTab={briefInitialTab}
             {...(briefFromChat
-              ? { backLabel: "Chat", onBack: () => setBrief(null) }
+              ? {
+                  backLabel: "Chat",
+                  onBack: () => {
+                    setBrief(null);
+                    setBriefInitialTab("drilldown");
+                  },
+                }
               : {})}
           />
         </div>

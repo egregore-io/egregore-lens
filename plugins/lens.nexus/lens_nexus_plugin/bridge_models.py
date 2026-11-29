@@ -29,6 +29,8 @@ from lens_nexus.models import (
     FrozenSessionModelSelection,
     SessionModelCatalog,
     SessionModelCatalogV1,
+    Subagent,
+    parse_subagents_field,
 )
 from lens_nexus.models.sessions import ConfigureSessionModelResult, QueueTurnObservation, PromptOutcome
 from lens_nexus.models.runtime_telemetry import RuntimeModelReport
@@ -155,6 +157,9 @@ class NexusHistoryResult(_Camel):
     has_before: bool | None = Field(default=None, alias="hasBefore")
 
 
+NexusSubagent = Subagent
+
+
 class NexusMember(_Camel):
     # Live gateway (re-pinned 2026-07-03) has no agentId on member rows;
     # derived from sessionId when absent. kind/tier are new live fields.
@@ -173,6 +178,14 @@ class NexusMember(_Camel):
     project: str | None = None
     presence: str
     current_work: str | None = Field(default=None, alias="currentWork")
+    subagents: list[NexusSubagent] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @field_validator("subagents", mode="before")
+    @classmethod
+    def _parse_subagents(cls, value: Any) -> list[Subagent] | None:
+        return parse_subagents_field(value)
 
 
 class NexusMembersResult(_Camel):
@@ -214,6 +227,14 @@ class NexusRuntime(_Camel):
     # render as "not reported" — nothing downstream may fabricate one.
     model: str | None = None
     model_report: RuntimeModelReport | None = Field(default=None, alias="modelReport")
+    subagents: list[NexusSubagent] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @field_validator("subagents", mode="before")
+    @classmethod
+    def _parse_subagents(cls, value: Any) -> list[Subagent] | None:
+        return parse_subagents_field(value)
 
 
 class NexusRuntimesResult(_Camel):

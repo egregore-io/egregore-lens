@@ -50,6 +50,7 @@ import {
 } from "../controlRequestFormat";
 import { ProjectScopeBar } from "./ProjectScopeBar";
 import { WorkingDirectoryScopeBar } from "./WorkingDirectoryScopeBar";
+import { SubagentListPopover, liveSubagentsOf } from "@/ui/features/subagents";
 
 /** T-479: the write-in box on every question card, in place of the harness description. */
 const WRITE_IN_PROMPT = "Type your own answer...";
@@ -173,6 +174,11 @@ export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
     !sessionBacked && controls.available
       ? (controls.settledNotice ?? null)
       : null;
+  const subagentsAddOn = contract.addOns.subagents;
+  const liveSubagents = useMemo(
+    () => liveSubagentsOf(subagentsAddOn?.items),
+    [subagentsAddOn?.items],
+  );
 
   useEffect(() => {
     if (!settledNotice || visibleRequests.length > 0) return;
@@ -231,6 +237,18 @@ export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
           />
         ) : null}
         {runtimeQueue ? <DurableQueueRows queue={runtimeQueue} /> : null}
+        {liveSubagents.length > 0 ? (
+          <div className="lens-composer-subagents-row" data-testid="composer-subagents-row">
+            <SubagentListPopover
+              items={liveSubagents}
+              triggerVariant="bar"
+              side="top"
+              align="start"
+              onOpenBriefTasks={subagentsAddOn?.onOpenBriefTasks}
+              testId="composer-subagents-trigger"
+            />
+          </div>
+        ) : null}
         {props.children}
         {contract.core.composer.workingDirectory ? (
           <WorkingDirectoryScopeBar directory={contract.core.composer.workingDirectory} />
@@ -250,8 +268,14 @@ function SessionAuxiliaryChatBar({
   onToggleTranscript,
   pressGuard,
 }: AuxiliaryChatBarProps & { pressGuard: ControlPressGuard }) {
+  const contract = useChatContract();
   const chat = useChatPort();
   const { sessionId } = chat;
+  const subagentsAddOn = contract.addOns.subagents;
+  const liveSubagents = useMemo(
+    () => liveSubagentsOf(subagentsAddOn?.items),
+    [subagentsAddOn?.items],
+  );
   const { inFlight, pendingMessages: pending, toolCalls } = chat;
   const runtime = useLensRuntime();
   const scaffolds = useScaffoldPort();
@@ -448,6 +472,19 @@ function SessionAuxiliaryChatBar({
           </div>
         </>
       )}
+
+      {liveSubagents.length > 0 ? (
+        <div className="lens-composer-subagents-row" data-testid="composer-subagents-row">
+          <SubagentListPopover
+            items={liveSubagents}
+            triggerVariant="bar"
+            side="top"
+            align="start"
+            onOpenBriefTasks={subagentsAddOn?.onOpenBriefTasks}
+            testId="composer-subagents-trigger"
+          />
+        </div>
+      ) : null}
 
       {children}
 

@@ -5,10 +5,13 @@ import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
 import {
   isLivePresence,
+  resolveAgentLiveSubagents,
   runtimeCapabilities,
+  runtimeForMember,
   shortSession,
   visibleMembers,
 } from "../model";
+import { SubagentListPopover } from "@/ui/features/subagents";
 import { HarnessBadge, Presence } from "../shared";
 import { Identicon } from "../identicon";
 import { avatarForMember } from "../store";
@@ -16,13 +19,13 @@ import { avatarForMember } from "../store";
 export function AgentsGrid({ ui }: { ui: NexusUi }) {
   const snapshot = useNexusSnapshot(ui.store);
   const members = visibleMembers(snapshot.members);
-  const runtimesByName = new Map(
-    snapshot.runtimes.map((runtime) => [runtime.name, runtime]),
-  );
   return (
     <div className="nx-agents-grid">
       {members.map((member) => {
-        const runtime = runtimesByName.get(member.name);
+        const runtime = runtimeForMember(member, snapshot.runtimes);
+        const subagents = snapshot.gatewayOffline
+          ? []
+          : resolveAgentLiveSubagents({ runtime, member });
         return (
           <div
             className="nx-agent-card"
@@ -49,6 +52,13 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
               <code>{shortSession(member.sessionId)}</code>
               {runtime ? (
                 <span className="nx-lane-tag">{runtime.transport}</span>
+              ) : null}
+              {subagents.length > 0 ? (
+                <SubagentListPopover
+                  items={subagents}
+                  triggerVariant="badge"
+                  testId={`nexus-agent-card-subagents-${member.name}`}
+                />
               ) : null}
             </div>
             <div className="nx-agent-foot">

@@ -18,6 +18,7 @@ import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBind
 import type { ScopedReferenceProvider } from "@/ui/features/references/references";
 import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 import type { ExtensionHeaderControlsProps } from "@/ports/extensions/ExtensionPort";
+import type { NexusSubagent } from "@/runtime/nexus/contract/types";
 import type { PersistedActionItem } from "@/runtime/types/projects";
 
 export type {
@@ -224,6 +225,9 @@ export type ProjectFleetLinkRow = Readonly<{
   linkId: string;
   label: string;
   state: ProjectFleetLinkState;
+  agentId?: string;
+  sessionId?: string;
+  subagents?: readonly NexusSubagent[];
   activity?: ProjectFleetLinkActivity;
   currentWork?: string;
   detail?: string;

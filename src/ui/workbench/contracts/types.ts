@@ -24,6 +24,7 @@ import type {
   SendMode,
 } from "@/ports/chat/ChatPort";
 import type { ScaffoldInvocation } from "@/ports/scaffolds/ScaffoldPort";
+import type { RunningSubagentItem } from "@/ui/features/subagents";
 import type {
   FloatingWindowState,
   PaneParams,
@@ -803,10 +804,16 @@ export type ChatTelemetryAddOnCapability = {
   };
 };
 
+export type ChatSubagentsAddOnCapability = {
+  items: readonly RunningSubagentItem[];
+  onOpenBriefTasks?: () => void;
+};
+
 export type ChatAddOnsContract = {
   /** Lane-owned catalog for inserting text into the shared composer. */
   commands?: { label?: string; items: readonly ChatComposerCommand[] };
   telemetry?: ChatTelemetryAddOnCapability;
+  subagents?: ChatSubagentsAddOnCapability;
   profile: Capability<ChatProfileAddOnCapability>;
   context: Capability<ChatContextAddOnCapability>;
   scaffolds: Capability<ChatScaffoldAddOnCapability>;

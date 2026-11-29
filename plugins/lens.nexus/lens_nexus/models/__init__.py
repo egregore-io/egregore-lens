@@ -3,6 +3,7 @@ from .common import Ok, Status, WireModel
 from .events import Event, ToolCall
 from .identity import Identity, Member, MembersPage
 from .messages import Message, MessageSent, SearchPage
+from .subagents import Subagent, parse_subagents_field
 from .sessions import (
     AppliedSessionModel,
     CommandCatalog,
@@ -69,8 +70,10 @@ __all__ = [
     "SessionModelOptionDescriptor",
     "Status",
     "SteerResult",
+    "Subagent",
     "Thread",
     "ThreadsPage",
     "ToolCall",
     "WireModel",
+    "parse_subagents_field",
 ]

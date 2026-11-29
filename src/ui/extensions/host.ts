@@ -353,3 +353,13 @@ export { InlineSubjectDiscussion } from "@/ui/features/references/chips/PeekDisc
 export { PeekReplyProvider as SubjectDiscussionProvider } from "@/ui/features/references/chips/peekReplyDraft";
 
 export { useDecisionOutcomeSender } from "@/ui/features/comments/useDecisionOutcomeSender";
+export {
+  SubagentListPopover,
+  dedupeMachineSubagents,
+  formatSubagentElapsed,
+  formatSubagentsRunningLabel,
+  liveSubagentsOf,
+  normalizeNexusSubagents,
+  type RunningSubagentItem,
+  type SubagentParentSource,
+} from "@/ui/features/subagents";

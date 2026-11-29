@@ -1,4 +1,5 @@
 import type { ComponentType, ReactNode } from "react";
+import type { NexusSubagent } from "@/runtime/nexus/contract/types";
 import type {
   ActionDecision,
   ActionTrack,
@@ -207,6 +208,9 @@ export type ProjectFleetLinkRow = Readonly<{
   linkId: string;
   label: string;
   state: ProjectFleetLinkState;
+  agentId?: string;
+  sessionId?: string;
+  subagents?: readonly NexusSubagent[];
   /** Optional live work state ("working", "waiting", or "idle"). */
   activity?: ProjectFleetLinkActivity;
   /** Provider-reported work description of this exact online member. */

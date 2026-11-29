@@ -39,11 +39,15 @@ import {
   filterAndSortMembers,
   groupUnlinkedThreads,
   isLivePresence,
+  resolveAgentLiveSubagents,
+  runtimeForMember,
   shortSession,
   visibleMembers,
   type AgentRailFilter,
   type NexusMember,
+  type NexusSubagent,
 } from "../model";
+import { SubagentListPopover } from "@/ui/features/subagents";
 import { Identicon } from "../identicon";
 import { Presence } from "../shared";
 import {
@@ -450,6 +454,12 @@ export function makeRailSection(ui: NexusUi) {
                       ui.sessionStream.isQueueCommandDismissed(laneKey, id),
                     )
                   : 0;
+              const subagents = offline
+                ? []
+                : resolveAgentLiveSubagents({
+                    runtime: runtimeForMember(member, snapshot.runtimes),
+                    member,
+                  });
               return (
               <AgentRow
                 key={`${member.agentId ?? "agent"}:${member.sessionId}`}
@@ -458,6 +468,7 @@ export function makeRailSection(ui: NexusUi) {
                 readOnly={offline}
                 compaction={activeCompaction}
                 waitingCount={waitingCount}
+                subagents={subagents}
                 renaming={offline ? null : agentRenaming}
                 onOpen={() =>
                   ui.openAgentSession(member.name, {
@@ -797,6 +808,7 @@ function AgentRow({
   peekScope = null,
   compaction = null,
   waitingCount = 0,
+  subagents = [],
   renaming,
   onOpen,
   onRename,
@@ -812,6 +824,7 @@ function AgentRow({
   peekScope?: ReferenceScopeValue | null;
   compaction?: NexusCompactionEpisode | null;
   waitingCount?: number;
+  subagents?: readonly NexusSubagent[];
   renaming: AgentRenameState;
   onOpen: () => void;
   onRename: () => void;
@@ -912,6 +925,18 @@ function AgentRow({
           </ContextMenuItem>
         </ContextMenuContent>}
       </ContextMenu>
+      {!readOnly && subagents.length > 0 ? (
+        <SubagentListPopover
+          items={subagents}
+          compactCountOnly
+          triggerVariant="badge"
+          triggerClassName="nx-rail-subagents-badge"
+          align="end"
+          side="right"
+          stopPropagationOnTrigger
+          testId={`nexus-rail-subagents-${member.name}`}
+        />
+      ) : null}
     </div>
   );
 }

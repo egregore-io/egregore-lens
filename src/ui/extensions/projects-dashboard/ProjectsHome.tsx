@@ -3,6 +3,7 @@ import { PROJECTS_CENTER_TITLE } from "./projectsDashboardNavigation";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Folder } from "lucide-react";
 import {
+  SubagentListPopover,
   TaskDiscussionSummaries, projectActionables, useActionColumnScopes, useActionColumnsRevision,
   type PersistedActionItem, type ProjectMeta,
 } from "@/ui/extensions/host";
@@ -10,7 +11,12 @@ import { useLensRuntime } from "@/runtime";
 import type { SessionMeta } from "@/runtime/types/sessions";
 import { ProjectsHomeCards, type ProjectsHomeCardRow } from "./ProjectsHomeCards";
 import { projectsHomeArchivePrompt, projectsHomeTicketCounts, restoreProjectsHomeProject, useProjectsHomeArchiveDeferral } from "./ProjectsHomeCardsModel";
-import { ProjectsHomeManagerAvatar, useProjectsHomeFleet, type ProjectsHomeFleet } from "./ProjectsHomeFleet";
+import {
+  ProjectsHomeManagerAvatar,
+  machineSubagentsFromFleets,
+  useProjectsHomeFleet,
+  type ProjectsHomeFleet,
+} from "./ProjectsHomeFleet";
 import {
   buildProjectsHomeNeeds, ProjectsHomeNeedDetail, ProjectsHomeNeeds, ProjectsHomeNeedsProvider, usePendingProjectsHomeKeys, type ProjectsHomeNeed,
 } from "./ProjectsHomeNeeds";
@@ -128,6 +134,7 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, projectsLo
     p.card.project.id, p.rows.filter(row => !pendingKeys.has(row.key)).length,
   ])), [projections, pendingKeys]);
   const fleets = useMemo(() => new Map(projections.map(p => [p.card.project.id, p.fleet])), [projections]);
+  const machineSubagents = useMemo(() => machineSubagentsFromFleets(fleets.values()), [fleets]);
   usePublishProjectsHomeCounts(homePaneId, counts, fleets);
   const pending = !projectsLoaded || projections.length < active.length;
   const partial = pending || projections.some(p => p.partial);
@@ -144,6 +151,14 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, projectsLo
       onOpenItem={key => { const row = rows.find(r => r.key === key); if (row) onOpenItem(key, row.title); }}>
       <SectionHeaderCount as="header" className="ph-header" title={PROJECTS_CENTER_TITLE} titleAs="h1" countClassName="ph-chips" count={<>
         <Chip title="Active projects" aria-label={`${active.length} active projects`}><Folder />{projectsLoaded ? active.length : "–"}</Chip>
+        {machineSubagents.length > 0 ? (
+          <SubagentListPopover
+            items={machineSubagents}
+            showParentAgent
+            triggerVariant="chip"
+            testId="projects-home-subagents"
+          />
+        ) : null}
       </>} />
       <ProjectsHomeNeeds scope="queue" unknown={partial} />
       <ProjectsHomeCards rows={cards} archived={archived} expandedId={activeCard}

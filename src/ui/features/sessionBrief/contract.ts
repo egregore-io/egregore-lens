@@ -105,6 +105,7 @@ export type SessionBriefTaskRow = {
   label: string;
   live: boolean;
   detail?: string;
+  model?: string;
   turn?: number;
   startedAt: number;
   durationMs?: number;

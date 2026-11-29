@@ -8,9 +8,11 @@ import type {
   NexusMember,
   NexusRuntime,
   NexusStatus,
+  NexusSubagent,
   NexusThread,
 } from "./model";
 import { memberIdentity } from "./model";
+import { normalizeNexusSubagents } from "@/ui/features/subagents";
 
 export type NexusAvatar = {
   kind: "identicon";
@@ -103,6 +105,7 @@ export class NexusStore {
       revision: number;
       presence?: string;
       currentWork?: string | null;
+      subagents?: readonly NexusSubagent[];
     }
   >();
 
@@ -239,11 +242,12 @@ export class NexusStore {
     lifecycle?: string;
     sessionId?: string;
     currentWork?: string | null;
+    subagents?: unknown;
     thread?: string;
     dm?: string;
     gatewayUrl?: string;
     state?: string;
-    data?: { presence?: string };
+    data?: { presence?: string; subagents?: unknown };
   }): void {
     if (event.kind === "gateway_connection") {
       // A dropped socket requests evidence; it cannot itself retire a viewer.
@@ -296,7 +300,14 @@ export class NexusStore {
       event,
       "currentWork",
     );
-    if (!event.sessionId || (typeof presence !== "string" && !hasCurrentWork)) {
+    const rawHasSubagents =
+      Object.prototype.hasOwnProperty.call(event, "subagents") ||
+      (event.data !== undefined && Object.prototype.hasOwnProperty.call(event.data, "subagents"));
+    const nextSubagents = rawHasSubagents
+      ? normalizeNexusSubagents(event.data?.subagents ?? event.subagents)
+      : undefined;
+    const hasSubagents = nextSubagents !== undefined;
+    if (!event.sessionId || (typeof presence !== "string" && !hasCurrentWork && !hasSubagents)) {
       return;
     }
     const revision = ++this.fleetRevision;
@@ -307,6 +318,7 @@ export class NexusStore {
       revision,
       ...(typeof presence === "string" ? { presence } : {}),
       ...(hasCurrentWork ? { currentWork: event.currentWork ?? null } : {}),
+      ...(hasSubagents ? { subagents: nextSubagents } : {}),
     });
     let changed = false;
     let matched = false;
@@ -320,9 +332,11 @@ export class NexusStore {
       const nextCurrentWork = hasCurrentWork
         ? (event.currentWork ?? null)
         : member.currentWork;
+      const resolvedSubagents = hasSubagents ? nextSubagents : member.subagents;
       if (
         member.presence === nextPresence &&
-        member.currentWork === nextCurrentWork
+        member.currentWork === nextCurrentWork &&
+        sameValue(member.subagents, resolvedSubagents) === member.subagents
       ) {
         return member;
       }
@@ -331,6 +345,7 @@ export class NexusStore {
         ...member,
         presence: nextPresence,
         currentWork: nextCurrentWork,
+        ...(hasSubagents ? { subagents: resolvedSubagents } : {}),
       };
     });
     if (!matched) {
@@ -454,7 +469,13 @@ export class NexusStore {
       this.recoveryProbes.clear();
       this.offlineReadEpoch = undefined;
     }
-    const refreshedMembers = members?.members ?? this.snapshot.members;
+    const refreshedMembers = (members?.members ?? this.snapshot.members).map((member) => {
+      if (member.subagents === undefined) return member;
+      const subagents = normalizeNexusSubagents(member.subagents);
+      if (subagents) return { ...member, subagents };
+      const { subagents: _dropped, ...rest } = member;
+      return rest;
+    });
     const reconciledMembers = refreshedMembers.map((member) => {
       const live = this.memberLivePatches.get(member.sessionId);
       if (!live || live.revision <= fleetRevisionAtStart) return member;
@@ -463,6 +484,9 @@ export class NexusStore {
         ...(live.presence !== undefined ? { presence: live.presence } : {}),
         ...(Object.prototype.hasOwnProperty.call(live, "currentWork")
           ? { currentWork: live.currentWork ?? null }
+          : {}),
+        ...(Object.prototype.hasOwnProperty.call(live, "subagents")
+          ? { subagents: live.subagents }
           : {}),
       };
     });
@@ -560,7 +584,14 @@ export class NexusStore {
       const rows = payload && Array.isArray(payload.runtimes) ? payload.runtimes : [];
       return rows
         .filter((row): row is NexusRuntime => Boolean(row) && typeof row === "object")
-        .slice(0, MAX_RUNTIME_ROWS);
+        .slice(0, MAX_RUNTIME_ROWS)
+        .map((row) => {
+          if (row.subagents === undefined) return row;
+          const subagents = normalizeNexusSubagents(row.subagents);
+          if (subagents) return { ...row, subagents };
+          const { subagents: _dropped, ...rest } = row;
+          return rest;
+        });
     } catch {
       return [];
     }

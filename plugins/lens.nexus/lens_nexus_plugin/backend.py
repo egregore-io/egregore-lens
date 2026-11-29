@@ -797,7 +797,9 @@ class NexusBackend:
         self._observers = ObserveRegistry()
         self._runtime_watches = RuntimeWatchRegistry()
         self._hook_watches = HookWatchRegistry()
-        self._send_now_inflight: dict[tuple[str, str, str], asyncio.Task[NexusOkResult]] = {}
+        # One in-flight send_now per exact lane, tagged with the session source generation it was
+        # admitted under: a caller under a newer source never joins (or inherits) an older task.
+        self._send_now_inflight: dict[tuple[str, str, str], tuple[str, asyncio.Task[NexusOkResult]]] = {}
         # Live terminal attaches, keyed by generated attachId.
         self._terminals: dict[str, TerminalAttach] = {}
         # Process-wide reserved-topic subscriber (the generic bus lane);
@@ -3667,40 +3669,54 @@ class NexusBackend:
         if body.command != "send_now":
             return await self._run_session_command(body)
 
+        def lane_busy() -> PluginCommandError:
+            return PluginCommandError(
+                "send now is already in progress for this agent; try again", kind="busy"
+            )
+
+        arrival_generation = self._session_source_generation
         gateway = body.expected_gateway_url
         reader = None
+        overlapped: dict[tuple[str, str, str], tuple[str, asyncio.Task[NexusOkResult]]] = {}
         if gateway is None:
-            # Legacy callers resolve the current Gateway. Keep any task they
-            # overlapped while that authenticated reader was being acquired.
-            active = {
-                lane: task for lane, task in self._send_now_inflight.items()
-                if lane[1:] == (body.agent_id, body.session_id) and not task.done()
+            # Legacy callers resolve the current Gateway first. Keep any send they overlapped while that
+            # authenticated reader was being acquired (it may finish meanwhile; they still join it).
+            overlapped = {
+                lane: entry for lane, entry in self._send_now_inflight.items()
+                if lane[1:] == (body.agent_id, body.session_id) and not entry[1].done()
             }
             reader = await self._session_command_reader(body)
             gateway = reader.gateway
-            pending = active.get((gateway.rstrip("/"), body.agent_id, body.session_id))
-            if pending is not None:
-                return await asyncio.shield(pending)
-
         lane = (gateway.rstrip("/"), body.agent_id, body.session_id)
-        pending = self._send_now_inflight.get(lane)
-        if pending is None or pending.done():
-            pending = asyncio.create_task(self._run_session_command(body, reader))
-            self._send_now_inflight[lane] = pending
 
-            def retire(done: asyncio.Task[NexusOkResult]) -> None:
-                if self._send_now_inflight.get(lane) is done:
-                    self._send_now_inflight.pop(lane)
-                # Retrieve failures even if every renderer stopped waiting.
-                if not done.cancelled():
-                    done.exception()
+        current = overlapped.get(lane)
+        live = self._send_now_inflight.get(lane)
+        if live is not None and not live[1].done():
+            current = live
+        if current is not None:
+            generation, pending = current
+            if reader is None:
+                # Authenticate a joining seat (with its own reader) before anything is shared.
+                await self._session_command_reader(body)
+            if generation != self._session_source_generation or generation != arrival_generation:
+                # Admitted under an earlier source (operator/credentials changed): never share its
+                # result or let it carry the new authority. The lane stays reserved; refuse neutrally.
+                raise lane_busy()
+            # Closing one seat must not release the lane or cancel other callers.
+            return await asyncio.shield(pending)
 
-            pending.add_done_callback(retire)
-        elif reader is None:
-            # Authenticate a joining seat while keeping its original task,
-            # even if the command settles during authentication.
-            await self._session_command_reader(body)
-        # Closing one seat must not release the lane or cancel other callers.
+        generation = self._session_source_generation
+        pending = asyncio.create_task(self._run_session_command(body, reader))
+        self._send_now_inflight[lane] = (generation, pending)
+
+        def retire(done: asyncio.Task[NexusOkResult]) -> None:
+            if (self._send_now_inflight.get(lane) or (None, None))[1] is done:
+                self._send_now_inflight.pop(lane)
+            # Retrieve failures even if every renderer stopped waiting.
+            if not done.cancelled():
+                done.exception()
+
+        pending.add_done_callback(retire)
         return await asyncio.shield(pending)
 
     async def _session_command_reader(self, body: NexusCommandArgs):

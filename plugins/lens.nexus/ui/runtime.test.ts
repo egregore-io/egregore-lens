@@ -359,6 +359,23 @@ describe("NexusUi session runtime contract", () => {
         } finally { ui.dispose(); }
       });
 
+      it("Bob 3cf90871: a seat under a new operator source never joins or inherits the old in-flight send", async () => {
+        const command = nativeCommand(1);
+        const releases: Array<(value: unknown) => void> = [];
+        const { ui, invoke } = await queuedLane({
+          ...CONNECTED, send_now: () => new Promise(resolve => releases.push(resolve)),
+        }, command);
+        try {
+          const first = ui.sendQueuedNow(target, authority);
+          await vi.waitFor(() => expect(sendNowCalls(invoke)).toHaveLength(1));
+          ui.store.noteAuthorityChange();
+          await expect(ui.sendQueuedNow(target, { ...authority })).rejects.toThrow(/already in progress/u);
+          expect(sendNowCalls(invoke)).toHaveLength(1);
+          for (const release of releases) release({ ok: true });
+          await first.catch(() => undefined);
+        } finally { ui.dispose(); }
+      });
+
       it("Bob: a retained native row cannot send while queue authority is unavailable", async () => {
         const command = nativeCommand(1);
         const { ui, lane, invoke } = await queuedLane({ ...CONNECTED, send_now: { ok: true } }, command);

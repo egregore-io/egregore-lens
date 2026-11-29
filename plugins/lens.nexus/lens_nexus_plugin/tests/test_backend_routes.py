@@ -2048,6 +2048,44 @@ def test_send_now_joins_after_slow_reader_acquisition(monkeypatch, second_gatewa
     asyncio.run(exercise())
 
 
+def test_send_now_does_not_share_a_receipt_after_operator_replacement(monkeypatch):
+    reader_a, reader_b = _CommandReader(), _CommandReader()
+    backend = _command_backend(monkeypatch, reader_a)
+
+    async def exercise():
+        sent, joined = asyncio.Event(), asyncio.Event()
+        generation_a = backend._session_source_generation
+        original_send = reader_a.send_command
+
+        def send_a(*args, **kwargs):
+            original_send(*args, **kwargs)
+            sent.set()
+
+        async def exact_authenticated_reader(*args, **kwargs):
+            if backend._session_source_generation == generation_a:
+                return reader_a
+            joined.set()
+            return reader_b
+
+        monkeypatch.setattr(reader_a, "send_command", send_a)
+        monkeypatch.setattr(backend, "_session_reader", exact_authenticated_reader)
+        args = NexusSendNowArgs(name="otto", agentId="a_otto", sessionId="s_otto",
+                               expectedGatewayUrl="http://localhost:19999")
+        first = asyncio.create_task(backend.send_now(args, object()))
+        await asyncio.wait_for(sent.wait(), 1)
+        # Same exact wire lane; a replacement credentials source and observer.
+        backend._invalidate_session_sources()
+        second = asyncio.create_task(backend.send_now(args, object()))
+        await asyncio.wait_for(joined.wait(), 1)
+        reader_b._result = {"t": "command.done", "ok": True}
+        reader_a._result = {"t": "command.err", "code": "invalid_args", "error": "A-only command result"}
+        results = await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 1)
+        assert "A-only command result" not in str(results[1])
+        assert not (getattr(results[1], "ok", False) and not reader_b.sent)
+
+    asyncio.run(exercise())
+
+
 def test_commands_returns_the_session_catalog(monkeypatch):
     catalog = {
         "t": "commands.catalog",

@@ -396,7 +396,9 @@ export class NexusUi {
   private sessionSourceGeneration: string | null = null;
   private sessionLoginPending = false;
   private readonly compactPrompts = new Map<string, Map<string, DispatchedCompactPrompt>>();
-  private readonly queuedSends = new Map<string, Promise<unknown>>();
+  // One in-flight send per exact lane, tagged with the source epoch it started under: a caller under a
+  // newer source never joins (or inherits the result of) an older send.
+  private readonly queuedSends = new Map<string, { epoch: unknown; send: Promise<unknown> }>();
   private readonly submissionRecovery = new SubmissionRecoveryLoop();
   private readonly submissionRecoveryWatches = new Map<
     string,
@@ -2612,12 +2614,23 @@ export class NexusUi {
     }
     const { agentId, sessionId, expectedGatewayUrl: gateway } = lane.args;
     const key = sessionModelBindingKey({ gateway, agentId, sessionId });
-    let send = this.queuedSends.get(key);
-    if (!send) {
-      send = this.ctx.backend.invoke("send_now", lane.args).finally(() => {
-        this.queuedSends.delete(key);
-      });
-      this.queuedSends.set(key, send);
+    const epoch = this.store.getSnapshot().sourceEpoch;
+    const inflight = this.queuedSends.get(key);
+    let send: Promise<unknown>;
+    if (inflight) {
+      if (inflight.epoch !== epoch) {
+        throw new Error("Send now is already in progress for this agent; try again");
+      }
+      send = inflight.send;
+    } else {
+      const entry = {
+        epoch,
+        send: this.ctx.backend.invoke("send_now", lane.args).finally(() => {
+          if (this.queuedSends.get(key) === entry) this.queuedSends.delete(key);
+        }),
+      };
+      this.queuedSends.set(key, entry);
+      send = entry.send;
     }
     await send;
     if (!lane.isCurrent()) {

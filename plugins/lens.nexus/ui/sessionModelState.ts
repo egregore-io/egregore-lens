@@ -1219,6 +1219,10 @@ function reconcileNativeSwitch(request: NativeModelSwitchRequest | undefined, ca
   if (rejected && matches(rejected) && fresh(rejected) && owned(rejected)) {
     return { nativeSwitch: { ...pending, status: "rejected" } };
   }
+  const unconfirmed = catalog.switchFacts.unconfirmed;
+  if (unconfirmed && matches(unconfirmed) && fresh(unconfirmed) && owned(unconfirmed)) {
+    return { nativeSwitch: { ...pending, status: "unknown" } };
+  }
   // Shared ACP configured state is display evidence. Only the setter's own
   // native configOptions response can settle this caller's operation.
   return { nativeSwitch: pending };

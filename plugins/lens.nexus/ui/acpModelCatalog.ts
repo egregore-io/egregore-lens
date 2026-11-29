@@ -4,7 +4,7 @@ type NativeValue = { id: string; label: string; description?: string };
 export type NativeChoice = NativeValue & { configId?: string; efforts?: string[]; offerKey?: string };
 export type NativeModelObservation = { kind: "configured" | "responseReported"; modelId: string; source: string; observedAt: number; effort?: string };
 export type NativeSwitchFact = { modelId: string; observedAt: number; requestedModelId?: string; effort?: string; requestId?: number; bindingId?: string };
-export type NativeSwitchFacts = { requested?: NativeSwitchFact; sent?: NativeSwitchFact; confirmed?: NativeSwitchFact; rejected?: NativeSwitchFact };
+export type NativeSwitchFacts = { requested?: NativeSwitchFact; sent?: NativeSwitchFact; confirmed?: NativeSwitchFact; rejected?: NativeSwitchFact; unconfirmed?: NativeSwitchFact };
 
 /** A session select option beside the model, such as an ACP thought level or mode. */
 export type NativeConfigOption = {
@@ -79,7 +79,7 @@ function validReportedActive(value: unknown): boolean {
 function switchFacts(value: unknown): NativeSwitchFacts {
   const state = object(value);
   const facts: NativeSwitchFacts = {};
-  for (const slot of ["requested", "sent", "confirmed", "rejected"] as const) {
+  for (const slot of ["requested", "sent", "confirmed", "rejected", "unconfirmed"] as const) {
     const fact = object(state?.[slot]);
     if (fact && text(fact.modelId) && Number.isSafeInteger(fact.observedAt)
       && (slot !== "confirmed" || text(fact.source))) {

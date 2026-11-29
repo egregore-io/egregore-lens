@@ -85,6 +85,21 @@ describe("native model switch authority and confirmation", () => {
     expect(store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!)).not.toBeNull();
   });
 
+  it("shows a terminal switch outcome only for the caller’s own request", () => {
+    const store = state();
+    const request = store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!)!;
+    const own = { bindingId: "owner-a", requestId: 9, modelId: "opus" };
+    store.bindNativeMutationReceipt(binding, request.id, own);
+    store.settleNativeSwitch(binding, request.id, "pending");
+    const catalog = (unconfirmed: object) => ({
+      ...headed, modelSwitch: { bindingId: "owner-a", unconfirmed },
+    });
+    store.replaceCatalog(binding, catalog({ ...own, requestId: 8, observedAt: 40 }));
+    expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("pending");
+    store.replaceCatalog(binding, catalog({ ...own, observedAt: 41 }));
+    expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("unknown");
+  });
+
   it("confirms only the requested native effort and request id", () => {
     const payload = { ...headed, modelCatalog: { source: "native", options: [{ modelId: "opus", name: "Opus", efforts: ["high", "low"] }] } };
     const store = state(payload);

@@ -364,7 +364,6 @@ export function AgentBrief({
         threads: snapshot.threads,
         artifacts,
         liveArtifacts: liveArtifactProjection.artifacts,
-        turnActive: liveArtifactProjection.turnActive,
         refreshAfterLifecycle,
         onAttach: terminalGateway && terminalAgentId && terminalSessionId
           ? () => openAgentTerminal(ui, displayName, {
@@ -446,7 +445,6 @@ function buildAgentBriefContract({
   threads,
   artifacts,
   liveArtifacts,
-  turnActive,
   refreshAfterLifecycle,
   onAttach,
 }: {
@@ -469,7 +467,6 @@ function buildAgentBriefContract({
   threads: readonly NexusThread[];
   artifacts: EgregoreBriefArtifacts | null;
   liveArtifacts: readonly SessionBriefArtifact[];
-  turnActive: boolean;
   refreshAfterLifecycle: (verb: LifecycleVerb) => Promise<void>;
   onAttach?: () => void;
 }): SessionBriefContract {
@@ -552,6 +549,13 @@ function buildAgentBriefContract({
         }
       : null;
 
+  const runtimeStopped = Boolean(
+    runtime &&
+      (runtime.active === false ||
+        (runtime as { stoppedAt?: number | null }).stoppedAt != null ||
+        (runtime.presence != null && !isLivePresence(runtime.presence))),
+  );
+
   return {
     hero: {
       name,
@@ -563,13 +567,17 @@ function buildAgentBriefContract({
       status: {
         state: unavailable
           ? "unknown"
-          : presence === "busy" || liveFacts.compactionActive || liveFacts.turnActive
-            ? "running"
-            : live
-              ? "online"
-              : "offline",
+          : runtimeStopped
+            ? "offline"
+            : presence === "busy" || liveFacts.compactionActive || liveFacts.turnActive
+              ? "running"
+              : live
+                ? "online"
+                : "offline",
         label:
           unavailable ? `${unavailable} · ${member ? `last reported ${presence}` : "presence unknown"}`
+          : runtimeStopped
+            ? `stopped · last reported ${presence}`
           : presence === "busy"
             ? "busy"
             : live
@@ -607,7 +615,7 @@ function buildAgentBriefContract({
       ...overlayLatestArtifacts(
         buildDrilldown(artifacts),
         liveArtifacts,
-        turnActive,
+        liveFacts.turnActive,
       ),
       harnessLink: {
         label: `${descriptor?.name ?? harness} harness · status`,

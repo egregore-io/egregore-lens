@@ -149,3 +149,14 @@ same canonical stores (`runtimeSnapshot`, `sessionModels`, `sessionStream`, and
   waiting message count, or `"Not reported by harness"` for no-signal
   harnesses), pending queue counts, waiting approval/question requests, and
   active turn status for the exact bound `(agentId, sessionId)` lane only.
+- **Uniform current-evidence veto**: a single authoritative current-evidence
+  gate governs `liveAvailable`, hero running state, model, context, compaction,
+  queue counts, waiting requests, turn activity, and live-status cues together.
+  Positive contradictory lifecycle evidence—disconnected/unavailable/invalid
+  source, `awaitingSnapshot`, `ready` with authoritative runtime absence,
+  stopped/inactive/mismatched exact runtime (`active === false`, `stoppedAt != null`,
+  or non-live runtime presence), or an offline roster member—vetoes all cached
+  stream/queue/request activity without fabricating completion or mutating
+  historical telemetry/transcript rows. When the host does not support runtime
+  watches (`runtimePhase === undefined` and `runtime == null`) on a connected,
+  live roster lane, legacy lane projections remain intact.

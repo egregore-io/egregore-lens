@@ -102,25 +102,33 @@ function runtimeExactIdsMatch(member: NexusMember, runtime: NexusRuntime): boole
 type BriefRuntime = NexusRuntime & { stoppedAt?: number | null };
 
 function isRuntimeStopped(runtime: BriefRuntime): boolean {
-  return runtime.active === false || runtime.presence === "offline" || runtime.stoppedAt != null;
+  return (
+    runtime.active === false ||
+    runtime.stoppedAt != null ||
+    (runtime.presence != null && !isLivePresence(runtime.presence))
+  );
 }
 
 export function resolveBriefModelFact({
   member,
   runtime,
   runtimePhase,
+  runtimeInvalid = false,
   modelSnapshot,
   connected = true,
 }: {
   member: NexusMember | null;
   runtime?: BriefRuntime | null;
   runtimePhase?: RuntimeSnapshotState["phase"];
+  runtimeInvalid?: boolean;
   modelSnapshot?: SessionModelSnapshot | null;
   connected?: boolean;
 }): BriefModelFact {
   if (
     !connected ||
     !member ||
+    runtimeInvalid ||
+    !isLivePresence(member.presence) ||
     runtimePhase === "disconnected" ||
     runtimePhase === "unavailable" ||
     runtimePhase === "awaitingSnapshot"
@@ -526,6 +534,7 @@ export function resolveBriefLiveFacts({
     member,
     runtime,
     runtimePhase,
+    runtimeInvalid,
     modelSnapshot,
     connected: effectiveConnected,
   });
@@ -544,17 +553,25 @@ export function resolveBriefLiveFacts({
     connected: effectiveConnected,
   });
 
+  const memberLive = Boolean(member && isLivePresence(member.presence));
+  const runtimeStoppedOrMismatched = Boolean(
+    member && runtime && (!runtimeMatchesIdentity(member, runtime) || isRuntimeStopped(runtime)),
+  );
+  const runtimePhaseVetoed =
+    (runtimePhase !== undefined && runtimePhase !== "ready") ||
+    (runtimePhase === "ready" && !runtime);
+  // Single authoritative current-evidence gate for ALL live activity, queue,
+  // request, compaction, and turn fields. Positive stopped/absent/awaiting/
+  // offline evidence vetoes cached stream/queue/request state while preserving
+  // legitimate legacy fallback (runtimePhase === undefined && runtime == null).
   const laneLive =
     effectiveConnected &&
-    runtimePhase !== "disconnected" &&
-    runtimePhase !== "unavailable" &&
     !runtimeInvalid &&
-    Boolean(member);
-  const liveAvailable =
-    laneLive &&
-    runtimePhase !== "awaitingSnapshot";
+    memberLive &&
+    !runtimePhaseVetoed &&
+    !runtimeStoppedOrMismatched;
+  const liveAvailable = laneLive;
 
-  const memberLive = Boolean(member && isLivePresence(member.presence));
   const activeCompaction = laneLive ? (streamSnapshot?.compaction.active ?? null) : null;
   const compactionActive = activeCompaction !== null;
   const waitingMessagesCount =
@@ -565,7 +582,7 @@ export function resolveBriefLiveFacts({
   const exactRuntime =
     runtime && member && runtimeExactIdsMatch(member, runtime) ? runtime : null;
   const harness = harnessKind(exactRuntime?.harness ?? member?.agent);
-  const noCompactionSignal = laneLive && memberLive && NO_COMPACTION_SIGNAL_HARNESSES.has(harness);
+  const noCompactionSignal = laneLive && NO_COMPACTION_SIGNAL_HARNESSES.has(harness);
 
   const compactionLabel = compactionActive
     ? activeCompaction.trigger
@@ -657,13 +674,17 @@ export function resolveBriefLiveFacts({
       ? "awaiting snapshot"
       : runtimePhase === "unavailable" || runtimeInvalid
         ? "unavailable"
-        : compactionActive
-          ? "compacting"
-          : waitingRequestsCount > 0
-            ? "waiting"
-            : turnActive
-              ? "working"
-              : composerTelemetry.context.state.toLowerCase();
+        : runtimePhase === "ready" && !runtime
+          ? "runtime absent"
+          : runtimeStoppedOrMismatched || !memberLive
+            ? "stale"
+            : compactionActive
+                ? "compacting"
+                : waitingRequestsCount > 0
+                  ? "waiting"
+                  : turnActive
+                    ? "working"
+                    : composerTelemetry.context.state.toLowerCase();
 
   return {
     model,

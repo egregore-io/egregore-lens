@@ -527,4 +527,172 @@ describe("briefLiveFacts parity with composer", () => {
     expect(modelFact.displayModel).toBeNull();
     expect(modelFact.modelId).toBeNull();
   });
+
+  it.each(["stopped", "readyAbsent", "awaitingSnapshot", "offline"] as const)(
+    "vetoes cached compaction, queue, requests, and active turn on %s and recovers on fresh live evidence",
+    (scenario) => {
+      const streamStore = new NexusSessionStreamStore();
+      const laneKey = "hugo-lane-r1";
+      streamStore.bindRuntimeSession(laneKey, MEMBER.sessionId);
+      streamStore.apply({
+        session: laneKey,
+        runtimeSessionId: MEMBER.sessionId,
+        op: "queue_snapshot",
+        queueRevision: 1,
+        queueSequence: 1,
+        commands: [
+          {
+            commandId: "q-1",
+            clientMessageId: "c-1",
+            sessionId: MEMBER.sessionId,
+            text: "queued prompt",
+            state: "queued",
+            createdAt: 100,
+            revision: 1,
+            sequence: 1,
+          },
+        ],
+      });
+      streamStore.apply({
+        session: laneKey,
+        runtimeSessionId: MEMBER.sessionId,
+        op: "compaction_state",
+        state: "active",
+        compaction: {
+          operationId: "cmp-1",
+          phase: "started",
+          source: "claude",
+          trigger: "auto",
+        },
+      });
+      const populatedStream = {
+        ...streamStore.getSnapshot(laneKey),
+        turnActive: true,
+      };
+      const queueMessages = [
+        {
+          id: "q-1",
+          commandId: "q-1",
+          content: "queued prompt",
+          timestamp: 100,
+          state: "queued" as const,
+        },
+      ];
+      const hookRequests = [makePermission()];
+
+      // Baseline live lane confirms populated activity/counts are active
+      const liveRuntime = makeRuntimeSnapshot().runtime!;
+      const baseline = resolveBriefLiveFacts({
+        member: MEMBER,
+        runtime: liveRuntime,
+        runtimePhase: "ready",
+        connected: true,
+        streamSnapshot: populatedStream,
+        queueMessages,
+        hookRequests,
+      });
+      expect(baseline.liveAvailable).toBe(true);
+      expect(baseline.compactionActive).toBe(true);
+      expect(baseline.queueCount).toBe(1);
+      expect(baseline.waitingRequestsCount).toBe(1);
+      expect(baseline.turnActive).toBe(true);
+      expect(baseline.liveActivity).toBe("Compacting context · auto · 1 message waiting");
+
+      // Contradictory current-evidence transition must veto ALL live flags/counts/cues
+      const nextMember =
+        scenario === "offline" ? { ...MEMBER, presence: "offline" as const } : MEMBER;
+      const nextRuntime =
+        scenario === "stopped"
+          ? { ...liveRuntime, active: false, presence: "offline" as const, stoppedAt: 2 }
+          : scenario === "readyAbsent"
+            ? null
+            : liveRuntime;
+      const nextPhase = scenario === "awaitingSnapshot" ? "awaitingSnapshot" : "ready";
+
+      const vetoed = resolveBriefLiveFacts({
+        member: nextMember,
+        runtime: nextRuntime,
+        runtimePhase: nextPhase,
+        connected: true,
+        streamSnapshot: populatedStream,
+        queueMessages,
+        hookRequests,
+      });
+      expect(vetoed.liveAvailable).toBe(false);
+      expect(vetoed.compactionActive).toBe(false);
+      expect(vetoed.compactionLabel).toBeNull();
+      expect(vetoed.waitingMessagesCount).toBe(0);
+      expect(vetoed.queueCount).toBe(0);
+      expect(vetoed.queueAvailable).toBe(false);
+      expect(vetoed.queueLabel).toBeNull();
+      expect(vetoed.waitingRequestsCount).toBe(0);
+      expect(vetoed.waitingRequestsLabel).toBeNull();
+      expect(vetoed.turnActive).toBe(false);
+      expect(vetoed.liveActivity).toBeNull();
+      expect(vetoed.context).toEqual({});
+      expect(vetoed.model.displayModel).toBeNull();
+      expect(vetoed.liveStatusRows.find((r) => r.label === "Compaction")).toBeUndefined();
+      expect(vetoed.liveStatusRows.find((r) => r.label === "Queue")).toBeUndefined();
+      expect(vetoed.liveStatusRows.find((r) => r.label === "Waiting on you")).toBeUndefined();
+
+      // Recovery on genuinely fresh live evidence restores live facts
+      const recovered = resolveBriefLiveFacts({
+        member: MEMBER,
+        runtime: liveRuntime,
+        runtimePhase: "ready",
+        connected: true,
+        streamSnapshot: populatedStream,
+        queueMessages,
+        hookRequests,
+      });
+      expect(recovered.liveAvailable).toBe(true);
+      expect(recovered.compactionActive).toBe(true);
+      expect(recovered.queueCount).toBe(1);
+      expect(recovered.waitingRequestsCount).toBe(1);
+      expect(recovered.turnActive).toBe(true);
+      expect(recovered.liveActivity).toBe("Compacting context · auto · 1 message waiting");
+    },
+  );
+
+  it("preserves legacy unsupported-watch fallback when runtimePhase is undefined and runtime is absent on an online lane", () => {
+    const streamStore = new NexusSessionStreamStore();
+    const laneKey = "hugo-lane-legacy";
+    streamStore.bindRuntimeSession(laneKey, MEMBER.sessionId);
+    streamStore.apply({
+      session: laneKey,
+      runtimeSessionId: MEMBER.sessionId,
+      op: "compaction_state",
+      state: "active",
+      compaction: {
+        operationId: "cmp-legacy",
+        phase: "started",
+        source: "claude",
+        trigger: "manual",
+      },
+    });
+    const streamSnapshot = { ...streamStore.getSnapshot(laneKey), turnActive: true };
+    const facts = resolveBriefLiveFacts({
+      member: MEMBER,
+      runtime: null,
+      runtimePhase: undefined,
+      connected: true,
+      streamSnapshot,
+      queueMessages: [
+        {
+          id: "q-legacy",
+          commandId: "q-legacy",
+          content: "queued",
+          timestamp: 100,
+          state: "queued",
+        },
+      ],
+      hookRequests: [makePermission()],
+    });
+    expect(facts.liveAvailable).toBe(true);
+    expect(facts.compactionActive).toBe(true);
+    expect(facts.queueCount).toBe(1);
+    expect(facts.waitingRequestsCount).toBe(1);
+    expect(facts.turnActive).toBe(true);
+    expect(facts.liveActivity).toBe("Compacting context · manual");
+  });
 });

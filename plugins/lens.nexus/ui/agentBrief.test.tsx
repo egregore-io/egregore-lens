@@ -811,6 +811,223 @@ describe("AgentBrief", () => {
     expect(screen.getAllByText("Disconnected")).toHaveLength(3);
     ui.dispose();
   });
+
+  it.each(["stopped", "readyAbsent", "awaitingSnapshot", "offline"] as const)(
+    "vetoes cached compaction, queue, requests, and hero running state on %s and recovers when live",
+    async (scenario) => {
+      const { ui, invoke, emit } = await fakeUi({ runtimeStream: true, hookStream: true });
+      const authority = { agentId: "a_hugo", sessionId: "s_hugo" };
+      const laneKey = ui.sessionLaneKey("hugo", authority);
+      const rendered = render(
+        <AgentBrief ui={ui} name="hugo" authority={authority} gatewayUrl="http://nexus" />,
+      );
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything()));
+      const watchId = (invoke.mock.calls.find(([verb]) => verb === "runtime_watch")! as unknown as [
+        string,
+        { watchId: string },
+      ])[1].watchId;
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("hook_requests_watch", expect.anything()),
+      );
+      const hookWatchId = (invoke.mock.calls as unknown as [string, { watchId?: string }][]).find(
+        ([verb]) => verb === "hook_requests_watch",
+      )?.[1]?.watchId;
+
+      const common = {
+        watchId,
+        gatewayUrl: "http://nexus",
+        agentId: "a_hugo",
+        connectionGeneration: 1,
+        subscriptionId: "r1-watch",
+      };
+      const liveRow = structuredClone(telemetryFixture);
+      liveRow.agentId = "a_hugo";
+      liveRow.runtimeId = "s_hugo";
+
+      // Seed live lane with active compaction, active turn, queued command, and pending hook request
+      act(() => {
+        emit("runtime-snapshot", { ...common, kind: "connecting" });
+        emit("runtime-snapshot", {
+          ...common,
+          kind: "frame",
+          frame: {
+            t: "runtime.snapshot",
+            subscriptionId: "r1-watch",
+            agentId: "a_hugo",
+            sequence: 1,
+            runtimes: [liveRow],
+          },
+        });
+        ui.sessionStream.bindRuntimeSession(laneKey, "s_hugo");
+        ui.sessionStream.apply({
+          session: laneKey,
+          runtimeSessionId: "s_hugo",
+          op: "queue_snapshot",
+          queueRevision: 1,
+          queueSequence: 1,
+          commands: [
+            {
+              commandId: "q-1",
+              clientMessageId: "c-1",
+              sessionId: "s_hugo",
+              text: "hello",
+              state: "queued",
+              createdAt: 10,
+              revision: 1,
+              sequence: 1,
+            },
+          ],
+        });
+        ui.sessionStream.apply({
+          session: laneKey,
+          runtimeSessionId: "s_hugo",
+          op: "compaction_state",
+          state: "active",
+          compaction: {
+            operationId: "cmp-1",
+            phase: "started",
+            source: "claude",
+            trigger: "auto",
+          },
+        });
+        ui.sessionStream.apply({
+          session: laneKey,
+          runtimeSessionId: "s_hugo",
+          op: "turn_active",
+          turnActive: true,
+        });
+        emit("hook-requests", {
+          gatewayUrl: "http://nexus",
+          agentId: "a_hugo",
+          sessionId: "s_hugo",
+          watchId: hookWatchId,
+          kind: "frame",
+          frame: {
+            t: "acp.requests.snapshot",
+            agentId: "a_hugo",
+            sessionId: "s_hugo",
+            runtimeId: "s_hugo",
+            streamIncarnation: "inc-1",
+            seq: 0,
+            items: [
+              {
+                requestId: "req-1",
+                harness: "claude",
+                agentId: "a_hugo",
+                sessionId: "s_hugo",
+                runtimeId: "s_hugo",
+                createdAtMs: 1000,
+                method: "session/request_permission",
+                params: {
+                  sessionId: "s_hugo",
+                  toolCall: { toolCallId: "tc-1", title: "Run shell" },
+                  options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+                },
+              },
+            ],
+          },
+        });
+      });
+
+      expect(await screen.findByText("Compacting context · auto · 1 message waiting")).toBeTruthy();
+      expect(document.querySelector('.lens-brief-dot[data-state="running"]')).toBeTruthy();
+
+      let restoreStore: (() => void) | undefined;
+      if (scenario === "offline") {
+        const snap = ui.store.getSnapshot();
+        const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
+          ...snap,
+          members: snap.members.map((m) => ({ ...m, presence: "offline" })),
+        });
+        restoreStore = () => spy.mockRestore();
+        rendered.rerender(
+          <AgentBrief ui={ui} name="hugo" authority={authority} gatewayUrl="http://nexus" />,
+        );
+      } else {
+        act(() => {
+          if (scenario === "stopped") {
+            emit("runtime-snapshot", {
+              ...common,
+              kind: "frame",
+              frame: {
+                t: "runtime.snapshot",
+                subscriptionId: "r1-watch",
+                agentId: "a_hugo",
+                sequence: 2,
+                runtimes: [{ ...liveRow, active: false, presence: "offline", stoppedAt: 2 }],
+              },
+            });
+          } else if (scenario === "readyAbsent") {
+            emit("runtime-snapshot", {
+              ...common,
+              kind: "frame",
+              frame: {
+                t: "runtime.snapshot",
+                subscriptionId: "r1-watch",
+                agentId: "a_hugo",
+                sequence: 2,
+                runtimes: [],
+              },
+            });
+          } else if (scenario === "awaitingSnapshot") {
+            emit("runtime-snapshot", {
+              ...common,
+              connectionGeneration: 2,
+              subscriptionId: "r1-watch-2",
+              kind: "connecting",
+            });
+          }
+        });
+      }
+
+      try {
+        expect(document.querySelector('.lens-brief-dot[data-state="running"]')).toBeNull();
+        expect(screen.queryByText("Compacting context · auto · 1 message waiting")).toBeNull();
+        expect(screen.queryByRole("meter", { name: "Remaining context · native" })).toBeNull();
+
+        fireEvent.click(screen.getByRole("tab", { name: "Session" }));
+        expect(screen.queryByText("Compacting context · auto")).toBeNull();
+        expect(screen.queryByText("1 held")).toBeNull();
+        expect(screen.queryByText("1 queued")).toBeNull();
+        expect(screen.queryByText("1 pending request")).toBeNull();
+
+        // Recovery on genuinely fresh live evidence restores live cues & hero running state
+        if (restoreStore) {
+          restoreStore();
+          restoreStore = undefined;
+          rendered.rerender(
+            <AgentBrief ui={ui} name="hugo" authority={authority} gatewayUrl="http://nexus" />,
+          );
+        } else {
+          act(() => {
+            emit("runtime-snapshot", {
+              ...common,
+              ...(scenario === "awaitingSnapshot"
+                ? { connectionGeneration: 2, subscriptionId: "r1-watch-2" }
+                : {}),
+              kind: "frame",
+              frame: {
+                t: "runtime.snapshot",
+                subscriptionId: scenario === "awaitingSnapshot" ? "r1-watch-2" : "r1-watch",
+                agentId: "a_hugo",
+                sequence: 3,
+                runtimes: [liveRow],
+              },
+            });
+          });
+        }
+
+        expect(await screen.findByText("Compacting context · auto")).toBeTruthy();
+        expect(screen.getByText("1 held")).toBeTruthy();
+        expect(screen.getByText("1 pending request")).toBeTruthy();
+        expect(document.querySelector('.lens-brief-dot[data-state="running"]')).toBeTruthy();
+      } finally {
+        restoreStore?.();
+        rendered.unmount();
+        ui.dispose();
+      }
+    },
+  );
 });
 
 async function fakeUi(

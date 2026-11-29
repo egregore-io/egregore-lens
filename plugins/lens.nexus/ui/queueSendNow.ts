@@ -10,10 +10,12 @@ export function sendNowDisabledReason(lane: {
   bound: boolean;
   harness: string | null | undefined;
   queueAuthorityAvailable: boolean;
+  daemonAvailable: boolean;
 }): string | undefined {
   if (!lane.queueAuthorityAvailable) return "Queue state unavailable";
   if (!lane.connected) return "Nexus is not connected";
   if (!lane.bound) return "This chat is not bound to one agent session";
   if (!sendNowSupported(lane.harness)) return "This agent has no send-now key";
+  if (!lane.daemonAvailable) return "Send queued now is unavailable on this Nexus daemon";
   return undefined;
 }

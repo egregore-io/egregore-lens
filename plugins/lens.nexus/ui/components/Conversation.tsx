@@ -1376,6 +1376,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
           bound: Boolean(sessionAuthority && queueSendNowGateway && laneMember),
           harness,
           queueAuthorityAvailable: streamSnapshot.queueAuthority.available,
+          daemonAvailable: status?.sendNowAvailable === true && status.gatewayUrl === queueSendNowGateway,
         })
       : undefined;
     const contract = useMemo(

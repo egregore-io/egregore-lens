@@ -288,6 +288,7 @@ describe("NexusUi session runtime contract", () => {
       };
 
       async function queuedLane(responses: Record<string, unknown>, ...commands: NexusQueueCommand[]) {
+        responses.status = { sendNowAvailable: true, ...(responses.status as object) };
         const { ctx, invoke } = fakeCtx(responses);
         const ui = new NexusUi(ctx);
         await ui.store.refresh();
@@ -299,6 +300,21 @@ describe("NexusUi session runtime contract", () => {
 
       const sendNowCalls = (invoke: ReturnType<typeof vi.fn>) =>
         invoke.mock.calls.filter(([verb]) => verb === "send_now");
+
+      it("requires positive daemon support before invoking the queue action", async () => {
+        const { ui, invoke } = await queuedLane({
+          ...CONNECTED, status: { ...CONNECTED.status, sendNowAvailable: undefined },
+          send_now: { ok: true },
+        }, nativeCommand(1));
+        try {
+          await expect(ui.sendQueuedNow(target, authority)).rejects.toThrow(
+            "Send queued now is unavailable on this Nexus daemon",
+          );
+          expect(sendNowCalls(invoke)).toHaveLength(0);
+        } finally {
+          ui.dispose();
+        }
+      });
 
       it("calls send_now on the exact lane and retires each row on its own native input", async () => {
         const first = nativeCommand(1);

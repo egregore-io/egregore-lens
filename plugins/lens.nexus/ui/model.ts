@@ -70,6 +70,7 @@ export type NexusStatus = {
   /** A transport/health failure identified this exact Gateway. It grants no write authority. */
   offlineGatewayUrl?: string | null;
   capabilitiesVersion?: number | null;
+  sendNowAvailable?: boolean;
   error?: string | null;
   /** Send-readiness, NOT connectivity: true iff the backend holds the
    * (nexus_human + nexus_csrf) pair or a bearer for the CURRENT gateway.

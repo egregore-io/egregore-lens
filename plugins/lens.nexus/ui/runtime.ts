@@ -2620,6 +2620,10 @@ export class NexusUi {
       throw new Error("No messages are waiting in this agent's queue");
     }
     const { agentId, sessionId, expectedGatewayUrl: gateway } = lane.args;
+    const status = this.store.getSnapshot().status;
+    if (status?.sendNowAvailable !== true || status.gatewayUrl !== gateway) {
+      throw new Error("Send queued now is unavailable on this Nexus daemon");
+    }
     const key = sessionModelBindingKey({ gateway, agentId, sessionId });
     const epoch = this.store.getSnapshot().sourceEpoch;
     const inflight = this.queuedSends.get(key);

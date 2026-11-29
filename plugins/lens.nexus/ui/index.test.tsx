@@ -3695,6 +3695,7 @@ describe("conversation", () => {
     const { ctx, bound, emitEvent, invoke } = fakeCtx({
       responses: {
         ...CONNECTED,
+        status: { ...CONNECTED.status, sendNowAvailable: true },
         observe_tail: { events: [], live: true, sourceGeneration: "fixture-source" },
         send_now: () => new Promise((resolve) => { release = resolve; }),
       },
@@ -3764,10 +3765,11 @@ describe("conversation", () => {
     });
   });
 
-  it("disables Send queued now on typed authority loss and keeps the native row visible", async () => {
+  it.each([true, false])("gates Send queued now while keeping the native row visible (daemon support %s)", async (daemonAvailable) => {
     const { ctx, bound, emitEvent, invoke } = fakeCtx({
       responses: {
         ...CONNECTED,
+        status: { ...CONNECTED.status, sendNowAvailable: daemonAvailable },
         observe_tail: { events: [], live: true, sourceGeneration: "fixture-source" },
         send_now: { ok: true },
       },
@@ -3798,6 +3800,14 @@ describe("conversation", () => {
       }],
     }));
     const button = await screen.findByRole<HTMLButtonElement>("button", { name: "Send queued now" });
+    if (!daemonAvailable) {
+      expect(button.disabled).toBe(true);
+      expect(button.title).toBe("Send queued now is unavailable on this Nexus daemon");
+      expect(screen.getByLabelText("Queue state: Queued")).toBeTruthy();
+      fireEvent.click(button);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "send_now")).toHaveLength(0);
+      return;
+    }
     expect(button.disabled).toBe(false);
 
     emitEvent("session-stream", exactHugoStreamMutation({

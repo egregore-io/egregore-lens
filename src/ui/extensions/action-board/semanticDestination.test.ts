@@ -3,8 +3,7 @@
 // render, and refuse when the gesture's meaning changed since the row was
 // drawn. Lane controls beside Bob's two "df7713:" witnesses.
 import { beforeEach, expect, it } from "vitest";
-import { BoardGestureRefused } from "@/stores/actionColumns/boardIntent";
-import { __actionColumnsTest, builtInColumns } from "./actionBoardColumns";
+import { __actionColumnsTest, BoardGestureRefused, builtInColumns } from "./actionBoardColumns";
 import type { ActionItem } from "./actionBoardModel";
 import { semanticDestination } from "./ActionBoardViews";
 

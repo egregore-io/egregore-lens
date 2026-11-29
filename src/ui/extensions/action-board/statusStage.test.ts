@@ -2,10 +2,9 @@
 // 2026-11-24): a built-in id keeps its own stage only while its column still
 // has the built-in's kind.
 import { beforeEach, expect, it } from "vitest";
-import { __actionColumnsTest, builtInColumns } from "./actionBoardColumns";
+import { __actionColumnsTest, builtInColumns, knownItemKind } from "./actionBoardColumns";
 import { statusStage } from "./ActionBoardShared";
 import { normalizeActionItem } from "./actionBoardModel";
-import { knownItemKind } from "@/stores/actionColumns/actionColumns";
 
 it("review: a local missing status uses the project's fallback, not a re-kinded todo", () => {
   const base = builtInColumns("p1");

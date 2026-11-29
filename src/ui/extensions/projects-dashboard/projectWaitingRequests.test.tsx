@@ -6,7 +6,14 @@ import type { ProjectMeta } from "@/ports";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 import { LensRuntimeProvider } from "@/runtime";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
-import { registerWaitingAgentSource } from "@/stores/attention";
+
+const waitingRequests = vi.hoisted(() => ({ current: [] as WaitingAgentRequest[] }));
+
+vi.mock("@/ui/extensions/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
+  useWaitingAgentRequests: () => waitingRequests.current,
+}));
+
 import {
   presentWaitingRequests,
   usePresentedWaitingAgentRequests,
@@ -60,6 +67,7 @@ function offer(over: Partial<WaitingAgentRequest> = {}): WaitingAgentRequest {
 }
 
 afterEach(() => {
+  waitingRequests.current = [];
   cleanup();
   vi.restoreAllMocks();
 });
@@ -123,50 +131,40 @@ describe("presentWaitingRequests global uniqueness proof (T-480)", () => {
 
   it("revalidates uniqueness on retained toast callbacks published through usePublishWaitingRequestProjects", () => {
     const req = offer();
-    const unbind = registerWaitingAgentSource({
-      getSnapshot: () => [req],
-      subscribe: () => () => {},
-    });
+    waitingRequests.current = [req];
     const runtime = createTestRuntime();
     const projects = [projectA, projectB];
-    try {
-      const initialFleets = new Map([
-        [projectA.id, { links: [linkFor(projectA.id)], loaded: true, isCurrent: () => true }],
-        [projectB.id, { links: [], loaded: true, isCurrent: () => true }],
-      ]);
-      const { result, rerender } = renderHook(
-        ({ fleets }: { fleets: typeof initialFleets }) => {
-          usePublishWaitingRequestProjects(projects, fleets);
-          return usePresentedWaitingAgentRequests();
-        },
-        {
-          initialProps: { fleets: initialFleets },
-          wrapper: ({ children }) => <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>,
-        },
-      );
-      expect(result.current[0]!.project?.name).toBe("Project A");
-      const retainedOpen = result.current[0]!.openLane!;
+    const initialFleets = new Map([
+      [projectA.id, { links: [linkFor(projectA.id)], loaded: true, isCurrent: () => true }],
+      [projectB.id, { links: [], loaded: true, isCurrent: () => true }],
+    ]);
+    const { result, rerender } = renderHook(
+      ({ fleets }: { fleets: typeof initialFleets }) => {
+        usePublishWaitingRequestProjects(projects, fleets);
+        return usePresentedWaitingAgentRequests();
+      },
+      {
+        initialProps: { fleets: initialFleets },
+        wrapper: ({ children }) => <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>,
+      },
+    );
+    expect(result.current[0]!.project?.name).toBe("Project A");
+    const retainedOpen = result.current[0]!.openLane!;
 
-      // Update fleets so B is now also linked; click the OLD retained callback -> opens without projectId.
-      const updatedFleets = new Map([
-        [projectA.id, { links: [linkFor(projectA.id)], loaded: true, isCurrent: () => true }],
-        [projectB.id, { links: [linkFor(projectB.id)], loaded: true, isCurrent: () => true }],
-      ]);
-      act(() => rerender({ fleets: updatedFleets }));
-      expect(result.current[0]!.project).toBeUndefined();
-      retainedOpen();
-      expect(req.openLane).toHaveBeenCalledExactlyOnceWith();
-    } finally {
-      unbind();
-    }
+    // Update fleets so B is now also linked; click the OLD retained callback -> opens without projectId.
+    const updatedFleets = new Map([
+      [projectA.id, { links: [linkFor(projectA.id)], loaded: true, isCurrent: () => true }],
+      [projectB.id, { links: [linkFor(projectB.id)], loaded: true, isCurrent: () => true }],
+    ]);
+    act(() => rerender({ fleets: updatedFleets }));
+    expect(result.current[0]!.project).toBeUndefined();
+    retainedOpen();
+    expect(req.openLane).toHaveBeenCalledExactlyOnceWith();
   });
 
   it("uses one atomic publisher for toast requests and never merges stale inventory with another publisher's fleets", () => {
     const req = offer();
-    const unbind = registerWaitingAgentSource({
-      getSnapshot: () => [req],
-      subscribe: () => () => {},
-    });
+    waitingRequests.current = [req];
     const runtime = createTestRuntime();
     const staleProjects = [projectA];
     const staleFleets = new Map([
@@ -176,66 +174,59 @@ describe("presentWaitingRequests global uniqueness proof (T-480)", () => {
     const currentFleetsOnlyA = new Map([
       [projectA.id, { links: [linkFor(projectA.id)], loaded: true, isCurrent: () => true }],
     ]);
-    try {
-      // Publisher 1 has stale inventory (missing project B), Publisher 2 has incomplete fleets (missing B):
-      // merging Publisher 1's `[projectA]` with Publisher 2's `currentFleetsOnlyA` would falsely prove A unique,
-      // and even if Publisher 2 claims current: true, Publisher 1's retired witness blocks global attribution.
-      let p1Live = true;
-      const checkP1Live = () => p1Live;
-      const { result, unmount } = renderHook(
-        ({ p1Current }: { p1Current: boolean }) => {
-          usePublishWaitingRequestProjects(staleProjects, staleFleets, {
-            current: p1Current,
-            isCurrent: checkP1Live,
-          });
-          usePublishWaitingRequestProjects(currentProjects, currentFleetsOnlyA, { current: false });
-          return usePresentedWaitingAgentRequests();
-        },
-        {
-          initialProps: { p1Current: false },
-          wrapper: ({ children }) => <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>,
-        },
-      );
-      expect(result.current[0]!.project).toBeUndefined();
-      result.current[0]!.openLane!();
-      expect(req.openLane).toHaveBeenCalledExactlyOnceWith();
-      unmount();
+    // Publisher 1 has stale inventory (missing project B), Publisher 2 has incomplete fleets (missing B):
+    // merging Publisher 1's `[projectA]` with Publisher 2's `currentFleetsOnlyA` would falsely prove A unique,
+    // and even if Publisher 2 claims current: true, Publisher 1's retired witness blocks global attribution.
+    let p1Live = true;
+    const checkP1Live = () => p1Live;
+    const { result, unmount } = renderHook(
+      ({ p1Current }: { p1Current: boolean }) => {
+        usePublishWaitingRequestProjects(staleProjects, staleFleets, {
+          current: p1Current,
+          isCurrent: checkP1Live,
+        });
+        usePublishWaitingRequestProjects(currentProjects, currentFleetsOnlyA, { current: false });
+        return usePresentedWaitingAgentRequests();
+      },
+      {
+        initialProps: { p1Current: false },
+        wrapper: ({ children }) => <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>,
+      },
+    );
+    expect(result.current[0]!.project).toBeUndefined();
+    result.current[0]!.openLane!();
+    expect(req.openLane).toHaveBeenCalledExactlyOnceWith();
+    unmount();
 
-      // Also when Publisher 2 is current and complete for A-only, synchronous retirement of Publisher 1 blocks retained click.
-      const onlyAProjects = [projectA];
-      const completeFleetsAOnly = new Map([
-        [projectA.id, { links: [linkFor(projectA.id)], loaded: true, isCurrent: () => true }],
-      ]);
-      p1Live = true;
-      vi.mocked(req.openLane!).mockClear();
-      const { result: mixed } = renderHook(
-        () => {
-          usePublishWaitingRequestProjects(staleProjects, staleFleets, {
-            current: true,
-            isCurrent: checkP1Live,
-          });
-          usePublishWaitingRequestProjects(onlyAProjects, completeFleetsAOnly, { current: true });
-          return usePresentedWaitingAgentRequests();
-        },
-        {
-          wrapper: ({ children }) => <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>,
-        },
-      );
-      expect(mixed.current[0]!.project?.name).toBe("Project A");
-      p1Live = false;
-      mixed.current[0]!.openLane!();
-      expect(req.openLane).toHaveBeenCalledExactlyOnceWith();
-    } finally {
-      unbind();
-    }
+    // Also when Publisher 2 is current and complete for A-only, synchronous retirement of Publisher 1 blocks retained click.
+    const onlyAProjects = [projectA];
+    const completeFleetsAOnly = new Map([
+      [projectA.id, { links: [linkFor(projectA.id)], loaded: true, isCurrent: () => true }],
+    ]);
+    p1Live = true;
+    vi.mocked(req.openLane!).mockClear();
+    const { result: mixed } = renderHook(
+      () => {
+        usePublishWaitingRequestProjects(staleProjects, staleFleets, {
+          current: true,
+          isCurrent: checkP1Live,
+        });
+        usePublishWaitingRequestProjects(onlyAProjects, completeFleetsAOnly, { current: true });
+        return usePresentedWaitingAgentRequests();
+      },
+      {
+        wrapper: ({ children }) => <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>,
+      },
+    );
+    expect(mixed.current[0]!.project?.name).toBe("Project A");
+    p1Live = false;
+    mixed.current[0]!.openLane!();
+    expect(req.openLane).toHaveBeenCalledExactlyOnceWith();
   });
 
   it("drops retained click attribution from an older published catalog entry once superseded by a newer current entry", () => {
     const req = offer();
-    const unbind = registerWaitingAgentSource({
-      getSnapshot: () => [req],
-      subscribe: () => () => {},
-    });
+    waitingRequests.current = [req];
     const runtime = createTestRuntime();
     const projects = [projectA];
     const fleets = new Map([
@@ -243,30 +234,26 @@ describe("presentWaitingRequests global uniqueness proof (T-480)", () => {
     ]);
     const check1 = () => true;
     const check2 = () => true;
-    try {
-      const { result, rerender } = renderHook(
-        ({ witness }: { witness: { current: boolean; isCurrent: () => boolean } }) => {
-          usePublishWaitingRequestProjects(projects, fleets, witness);
-          return usePresentedWaitingAgentRequests();
-        },
-        {
-          initialProps: { witness: { current: true, isCurrent: check1 } },
-          wrapper: ({ children }) => <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>,
-        },
-      );
-      expect(result.current[0]!.project?.name).toBe("Project A");
-      const retainedOpen1 = result.current[0]!.openLane!;
+    const { result, rerender } = renderHook(
+      ({ witness }: { witness: { current: boolean; isCurrent: () => boolean } }) => {
+        usePublishWaitingRequestProjects(projects, fleets, witness);
+        return usePresentedWaitingAgentRequests();
+      },
+      {
+        initialProps: { witness: { current: true, isCurrent: check1 } },
+        wrapper: ({ children }) => <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>,
+      },
+    );
+    expect(result.current[0]!.project?.name).toBe("Project A");
+    const retainedOpen1 = result.current[0]!.openLane!;
 
-      // Publish a newer current Catalog entry; retainedOpen1 from the superseded entry must drop projectId.
-      act(() => rerender({ witness: { current: true, isCurrent: check2 } }));
-      retainedOpen1();
-      expect(req.openLane).toHaveBeenCalledExactlyOnceWith();
+    // Publish a newer current Catalog entry; retainedOpen1 from the superseded entry must drop projectId.
+    act(() => rerender({ witness: { current: true, isCurrent: check2 } }));
+    retainedOpen1();
+    expect(req.openLane).toHaveBeenCalledExactlyOnceWith();
 
-      vi.mocked(req.openLane!).mockClear();
-      result.current[0]!.openLane!();
-      expect(req.openLane).toHaveBeenCalledExactlyOnceWith(projectA.id);
-    } finally {
-      unbind();
-    }
+    vi.mocked(req.openLane!).mockClear();
+    result.current[0]!.openLane!();
+    expect(req.openLane).toHaveBeenCalledExactlyOnceWith(projectA.id);
   });
 });

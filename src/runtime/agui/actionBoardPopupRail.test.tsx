@@ -11,10 +11,10 @@ import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { registerBundledExtension } from "@/ui/extensions/host";
 import { ReferenceOverlayRoot } from "@/ui/features/references/chips/referenceOverlay";
 import { resetReferenceDataForTests } from "@/ui/features/references/chips/referenceData";
-import { ACTION_BOARD_EXTENSION_META, registerActionBoardExtension } from "./register";
-import { openTicketPopup, ticketTargetOf, useOpenTicket } from "./actionBoardTicketOpen";
-import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
-import { EMPTY_DRAFT } from "./actionBoardModel";
+import { ACTION_BOARD_EXTENSION_META, registerActionBoardExtension } from "@/ui/extensions/action-board/register";
+import { openTicketPopup, ticketTargetOf, useOpenTicket } from "@/ui/extensions/action-board/actionBoardTicketOpen";
+import { ActionBoardTicketPopupHost } from "@/ui/extensions/action-board/ActionBoardTicketPopup";
+import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 
 const parent = { ...EMPTY_DRAFT, id: "parent", ref: "T-31", title: "Parent ticket", createdAt: 1, updatedAt: 1 };
 const child = { ...parent, id: "child", ref: "T-12", title: "Child ticket", parent_id: parent.id, description: "See T-31" };

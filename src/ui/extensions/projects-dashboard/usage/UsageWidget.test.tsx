@@ -1,15 +1,23 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { UsageAccount } from "@/ports/usage/UsagePort";
+import { useUsage, type UsageAccount } from "@/ports/usage/UsagePort";
+import { LensRuntimeProvider, createTestRuntime } from "@/runtime";
 import { UsageWidget } from "./UsageWidget";
-import { UsageStore } from "@/stores/usage/usageStore";
 import type { UsageTransport } from "@/runtime/types/usage";
 
-const { usage, navigate } = vi.hoisted(() => ({
-  navigate: vi.fn(), usage: { accounts: [] as UsageAccount[], warn: 40, alert: 15, loading: false, error: null as string | null, readFailed: false },
+const { usage, navigate, state } = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  state: { useRealUsage: false },
+  usage: { accounts: [] as UsageAccount[], warn: 40, alert: 15, loading: false, error: null as string | null, readFailed: false },
 }));
-vi.mock("@/ports/usage/UsagePort", () => ({ useUsage: () => usage }));
+vi.mock("@/ports/usage/UsagePort", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/ports/usage/UsagePort")>();
+  return {
+    ...actual,
+    useUsage: () => (state.useRealUsage ? actual.useUsage() : usage),
+  };
+});
 vi.mock("@/ui/extensions/host", () => ({ useNavigation: () => ({ to: navigate }) }));
 const now = 1_800_000_000;
 const row = (provider: UsageAccount["provider"], changes: Partial<UsageAccount> = {}): UsageAccount => ({
@@ -18,25 +26,35 @@ const row = (provider: UsageAccount["provider"], changes: Partial<UsageAccount> 
   windows: [{ key: "weekly", label: "Weekly", weekly: true, percent_left: 68, remaining_amount: null, resets_at: now + 7200 }],
   ...changes,
 });
-beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now * 1000); usage.loading = false; usage.error = null; usage.readFailed = false;
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now * 1000); state.useRealUsage = false; usage.loading = false; usage.error = null; usage.readFailed = false;
   usage.accounts = [row("claude"), row("agy"), row("codex"), row("glm"), row("opencode-go")]; navigate.mockClear(); });
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); state.useRealUsage = false; vi.useRealTimers(); });
 
 it("labels all retained readings last known after a real store refresh rejection, recovering only on a successful refresh", async () => {
+  state.useRealUsage = true;
   const data = { accounts: usage.accounts, warn: 40, alert: 15 };
-  const api = { refresh: vi.fn().mockResolvedValueOnce(data).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(data),
-    setThresholds: vi.fn(async () => data) } as unknown as UsageTransport;
-  const store = new UsageStore(api);
-  await store.refresh(); Object.assign(usage, store.snapshot());
-  const { rerender } = render(<UsageWidget />);
+  const api = {
+    dashboard: vi.fn(async () => data),
+    refresh: vi.fn().mockResolvedValueOnce(data).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(data),
+    setThresholds: vi.fn(async () => data),
+  } as unknown as UsageTransport;
+  let port!: ReturnType<typeof useUsage>;
+  function Harness() {
+    port = useUsage();
+    return <UsageWidget />;
+  }
+  render(<LensRuntimeProvider runtime={createTestRuntime({ usage: api })}><Harness /></LensRuntimeProvider>);
+  await act(async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  });
   expect(screen.queryByText(/Last known/)).toBeNull();
-  await store.refresh(); Object.assign(usage, store.snapshot()); rerender(<UsageWidget />);
+  await act(async () => { await port.refresh(); });
   expect(screen.getAllByText(/Last known/)).toHaveLength(5);
   expect(screen.getAllByText("68%")).toHaveLength(5);
-  await store.setThresholds(42, 15); Object.assign(usage, store.snapshot()); rerender(<UsageWidget />);
+  await act(async () => { await port.setThresholds(42, 15); });
   expect(screen.getAllByText(/Last known/)).toHaveLength(5);
   expect(screen.getByRole("alert")).toBeTruthy();
-  await store.refresh(); Object.assign(usage, store.snapshot()); rerender(<UsageWidget />);
+  await act(async () => { await port.refresh(); });
   expect(screen.queryByText(/Last known/)).toBeNull();
   expect(screen.getAllByText(/Signed in/)).toHaveLength(5);
 });

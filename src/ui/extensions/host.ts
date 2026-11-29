@@ -157,7 +157,8 @@ export {
   type Reference,
 } from "@/ui/features/references/references";
 export { AgentLaneOpened } from "@/ui/features/references/ReferenceScope";
-export { ProjectReferenceScope, ReferenceLink, ReferenceText } from "@/ui/features/references/ReferenceLink";
+export { ProjectReferenceScope, ReferenceAnchor, ReferenceLink, ReferenceScope, ReferenceText } from "@/ui/features/references/ReferenceLink";
+export { useProjectReferenceScope } from "@/ui/features/references/useProjectReferenceScope";
 // Every chip that names a ticket, decision, file, agent or channel peeks on hover (Earl 2026-11-25).
 export { openReferenceOverlay } from "@/ui/features/references/chips/referenceOverlay";
 export {

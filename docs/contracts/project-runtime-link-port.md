@@ -1442,10 +1442,13 @@ source, and target ID. Both projection and retained lane-open callbacks
 revalidate that currentness: retired or failed link captures clear the project
 mark and count, and retained callbacks open the exact lane globally without
 stale project provenance. Membership drives project counts and marks. The global
-queue and toast show a project mark only for a unique match. A project-scoped
-row opens the lane with that project's ID as provenance. Unattributed offers
-without a link stay available globally and open the lane without project
-provenance.
+queue and toast show a project mark for an unattributed offer only when every
+active project's runtime links are current and prove a unique match (revalidated
+at activation; if any active project's links are pending, retired, or fail, or
+more than one matches, the offer stays unaffiliated globally while confirmed
+per-project membership remains intact). A project-scoped row opens the lane
+with that project's ID as provenance. Unattributed offers without a link stay
+available globally and open the lane without project provenance.
 
 Agent rows use the amber request-kind mark, agent and harness marks, and
 compact project mark. Each row opens its request controls and available

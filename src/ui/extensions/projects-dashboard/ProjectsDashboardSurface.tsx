@@ -293,6 +293,10 @@ export function ProjectsDashboardSurface({
     detailReads,
     setDetailState,
   );
+  const refreshVisitDetail = useCallback(
+    (targetProjectId: string) => loadProjectDetail(targetProjectId, projectGeneration),
+    [loadProjectDetail, projectGeneration],
+  );
   const projectDetailCurrent =
     detailState.visit === projectGeneration &&
     detailState.current &&
@@ -465,7 +469,7 @@ export function ProjectsDashboardSurface({
     };
     const refresh = () => {
       otherSessionIds.clear();
-      void loadProjectDetail(visit.projectId).catch((err) => {
+      void loadProjectDetail(visit.projectId, visit).catch((err) => {
         if (currentProjectGeneration.current === visit) setError(errorMessage(err, "Could not load project."));
       });
       refreshObservations();
@@ -617,17 +621,20 @@ export function ProjectsDashboardSurface({
       [...projectDetail.sessions].sort((a, b) => b.updated_at - a.updated_at)[0];
     let targetId: string | null = existing?.id ?? null;
     if (!targetId) {
+      const visit = currentProjectGeneration.current;
       // No session linked yet — coding mode binds to one, so mint it under
       // the project on the way in.
       try {
         targetId =
           (await sessionCapability?.newProjectSession?.(scope.projectId)) ?? null;
       } catch (err) {
-        setError(errorMessage(err, "Could not start a coding session."));
+        if (currentProjectGeneration.current === visit) {
+          setError(errorMessage(err, "Could not start a coding session."));
+        }
         return;
       }
-      if (!targetId) return;
-      loadProjectDetail(scope.projectId).catch(() => {});
+      if (!targetId || currentProjectGeneration.current !== visit) return;
+      loadProjectDetail(scope.projectId, visit).catch(() => {});
     }
     enterProjectCodingMode({
       projectId: scope.projectId,
@@ -659,11 +666,15 @@ export function ProjectsDashboardSurface({
   const detachFolder = useCallback(
     async (resourceId: string) => {
       if (scope.kind !== "project") return;
+      const visit = currentProjectGeneration.current;
       try {
         await runtime.projects.removeResource(resourceId);
-        await loadProjectDetail(scope.projectId);
+        if (currentProjectGeneration.current !== visit) return;
+        await loadProjectDetail(scope.projectId, visit);
       } catch (err) {
-        setError(errorMessage(err, "Could not detach the folder."));
+        if (currentProjectGeneration.current === visit) {
+          setError(errorMessage(err, "Could not detach the folder."));
+        }
       }
     },
     [loadProjectDetail, runtime, scope],
@@ -674,9 +685,12 @@ export function ProjectsDashboardSurface({
   const linkFolder = useCallback(
     async (path: string): Promise<FolderLinkOutcome> => {
       if (scope.kind !== "project") return { status: "refused", reason: "No project is shown." };
+      const visit = currentProjectGeneration.current;
       try {
         const result = await runtime.projects.linkFolder(scope.projectId, path);
-        await loadProjectDetail(scope.projectId);
+        if (currentProjectGeneration.current === visit) {
+          await loadProjectDetail(scope.projectId, visit);
+        }
         return { status: result.status, resourceId: result.resource.id };
       } catch (err) {
         return { status: "refused", reason: hostRefusalText(err) };
@@ -717,14 +731,19 @@ export function ProjectsDashboardSurface({
       setError("Session capability is unavailable.");
       return;
     }
+    const visit = currentProjectGeneration.current;
     sessionCapability
       .newProjectSession(scope.projectId)
       .then((newSessionId) => {
-        if (!newSessionId) return;
+        if (!newSessionId || currentProjectGeneration.current !== visit) return;
         navigation.to({ kind: "session", sessionId: newSessionId });
-        loadProjectDetail(scope.projectId).catch(() => {});
+        loadProjectDetail(scope.projectId, visit).catch(() => {});
       })
-      .catch((err) => setError(errorMessage(err, "Could not start a session.")));
+      .catch((err) => {
+        if (currentProjectGeneration.current === visit) {
+          setError(errorMessage(err, "Could not start a session."));
+        }
+      });
   }, [loadProjectDetail, navigation, scope, sessionCapability]);
 
   const renderProjectHero = (glance?: GlanceHeaderContent) => (
@@ -872,7 +891,7 @@ export function ProjectsDashboardSurface({
                 integrations={projectIntegrations}
                 visit={projectGeneration}
                 currentVisit={currentProjectGeneration}
-                refreshProjectDetail={loadProjectDetail}
+                refreshProjectDetail={refreshVisitDetail}
                 selectedActionId={selectedActionId}
                 selectedThreadId={selectedThreadId}
                 onSelectAction={setSelectedActionId}
@@ -932,7 +951,7 @@ export function ProjectsDashboardSurface({
                 onNavigate={(target) => navigation.to(projectIntegrationViewRef(target))}
                 visit={projectGeneration}
                 currentVisit={currentProjectGeneration}
-                refreshProjectDetail={loadProjectDetail}
+                refreshProjectDetail={refreshVisitDetail}
               />
             ) : (
               <ProjectMetrics sessionCount={projectSessions?.length ?? null} />
@@ -1283,10 +1302,11 @@ function useSequencedProjectDetail(
     sequence: number;
     current: boolean;
   })) => void,
-): (projectId: string) => Promise<ProjectDetail | null> {
+): (projectId: string, expectedVisit?: ProjectVisit | null) => Promise<ProjectDetail | null> {
   return useCallback(
-    async (projectId: string) => {
-      const visit = currentVisit.current;
+    async (projectId: string, expectedVisit?: ProjectVisit | null) => {
+      const visit = expectedVisit === undefined ? currentVisit.current : expectedVisit;
+      if (!visit || currentVisit.current !== visit || visit.projectId !== projectId) return null;
       const sequence = ++reads.current.started;
       setDetailState((prev) => (prev.current ? { ...prev, current: false } : prev));
       const detail = await getProject(projectId);

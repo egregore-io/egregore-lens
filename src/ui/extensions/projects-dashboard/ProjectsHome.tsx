@@ -1,6 +1,6 @@
 import { Chip, SectionHeaderCount } from "@/ui/design/patterns";
 import { PROJECTS_CENTER_TITLE } from "./projectsDashboardNavigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Folder } from "lucide-react";
 import { useAgentHealthAlerts, useWaitingAgentRequests, type PersistedActionItem, type ProjectMeta } from "@/ui/extensions/host";
 import type { ProjectActionItemsSource } from "@/ports/extensions/ProjectIntegrationPort";
@@ -54,8 +54,11 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, actionItem
   const waiting = useWaitingAgentRequests();
   const alerts = useAgentHealthAlerts();
   usePublishWaitingRequestProjects(projects, fleets);
+  const latestCatalog = useRef({ projects, fleets });
+  latestCatalog.current = { projects, fleets };
   const { requests, byProject } = useMemo(
-    () => presentWaitingRequests(waiting, projects, fleets), [waiting, projects, fleets],
+    () => presentWaitingRequests(waiting, projects, fleets, () => latestCatalog.current),
+    [fleets, projects, waiting],
   );
   const allCounts = useMemo(() => Object.fromEntries(active.map(({ id }) => [
     id, (counts[id] ?? 0) + (byProject.get(id)?.length ?? 0),

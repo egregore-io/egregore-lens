@@ -109,8 +109,11 @@ export function presentWaitingRequests(
   waiting: readonly WaitingAgentRequest[],
   projects: readonly ProjectMeta[],
   fleets: Fleets,
+  getLatest: () => { projects: readonly ProjectMeta[]; fleets: Fleets } = () => ({ projects, fleets }),
 ) {
   const byProject = new Map<string, WaitingAgentRequest[]>();
+  const applicable = projects.filter((project) => project.status !== "archived");
+  const allCurrent = applicable.every((project) => fleetCurrent(fleets.get(project.id)));
   const requests = waiting.map((request) => {
     const matches: Array<{ project: ProjectMeta; currentLink: () => boolean }> = [];
     for (const project of projects) {
@@ -127,8 +130,26 @@ export function presentWaitingRequests(
       group.push(withRequestProject(request, project, currentLink));
       byProject.set(project.id, group);
     }
-    const single = matches.length === 1 ? matches[0] : undefined;
-    return single ? withRequestProject(request, single.project, single.currentLink) : request;
+    if (request.projectId) {
+      const single = matches.length === 1 ? matches[0] : undefined;
+      return single ? withRequestProject(request, single.project, single.currentLink) : request;
+    }
+    if (!allCurrent || matches.length !== 1) return request;
+    const single = matches[0]!;
+    return withRequestProject(request, single.project, () => {
+      const latest = getLatest();
+      const latestApplicable = latest.projects.filter((project) => project.status !== "archived");
+      if (!latestApplicable.every((project) => fleetCurrent(latest.fleets.get(project.id)))) {
+        return false;
+      }
+      const latestMatches = latestApplicable.filter((project) =>
+        requestWaitsInProject(request, {
+          project,
+          links: latest.fleets.get(project.id)!.links,
+        }),
+      );
+      return latestMatches.length === 1 && latestMatches[0]!.id === single.project.id;
+    });
   });
   return { requests, byProject };
 }
@@ -191,7 +212,10 @@ export function usePresentedWaitingAgentRequests() {
       window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
     };
   }, [readProjects, needsFallback]);
+  const activeProjects = needsFallback && fallback?.source === readProjects ? fallback.projects : catalog.projects;
+  const latestCatalog = useRef({ projects: activeProjects, fleets: catalog.fleets });
+  latestCatalog.current = { projects: activeProjects, fleets: catalog.fleets };
   return useMemo(() => presentWaitingRequests(
-    waiting, needsFallback && fallback?.source === readProjects ? fallback.projects : catalog.projects, catalog.fleets,
-  ).requests, [catalog, fallback, needsFallback, readProjects, waiting]);
+    waiting, activeProjects, catalog.fleets, () => latestCatalog.current,
+  ).requests, [activeProjects, catalog.fleets, waiting]);
 }

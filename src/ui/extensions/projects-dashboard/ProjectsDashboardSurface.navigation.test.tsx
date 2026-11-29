@@ -3278,4 +3278,62 @@ describe("ProjectsDashboardSurface runtime link door", () => {
       waiting.rows = [];
     }
   });
+
+  it("ignores a late folder-link completion from project A after switching to project B so B's detail and Needs you stay current", async () => {
+    const openLane = vi.fn();
+    waiting.rows = [{
+      key: "b-q1",
+      kind: "question",
+      title: "Choose strategy B",
+      openedAtMs: 1000,
+      projectId: null,
+      runtimeLink: { kind: "nexus-thread", source: "http://127.0.0.1:8765", targetId: "ops" },
+      agent: { name: "Pliny", harnessLabel: "Claude" },
+      openLane,
+      control: {
+        id: "b-q1", key: "b-q1", purpose: "elicitation_form", targetId: "pliny", sessionId: "s_pliny",
+        audience: "user", instructions: "Choose strategy B", placement: "dock", allowedActions: ["accept"],
+        metadata: {}, resolution: null, respond: vi.fn(async () => {}),
+      },
+    }];
+    const linkDeferred = deferred<{ status: "linked"; resource: { id: string; kind: string; path: string; label: string; trust: string; role: string } }>();
+    mockLinkFolder.mockReturnValueOnce(linkDeferred.promise);
+    mockGetProject.mockImplementation(async (id: string) =>
+      id === "project-2"
+        ? projectDetail("project-2", [link("link-2", "project-2")])
+        : projectDetail("project-1", []),
+    );
+    storageState.set("overview:shown:v1:project-2", ["agents", "needs-you"]);
+    registerIntegrations();
+    try {
+      const view = render(surfaceFor("project-1"));
+      const repos = await screen.findByRole("region", { name: "Folders" });
+      fireEvent.click(within(repos).getByRole("button", { name: "Link folder" }));
+      const input = within(repos).getByRole("textbox", { name: "Folder path" });
+      fireEvent.change(input, { target: { value: "/home/u/Projects/egregore" } });
+      fireEvent.submit(input.closest("form")!);
+      await waitFor(() => expect(mockLinkFolder).toHaveBeenCalledWith("project-1", "/home/u/Projects/egregore"));
+
+      // Switch to project B and wait for B's detail + linked Needs you row to settle.
+      view.rerender(surfaceFor("project-2"));
+      const rowB = await screen.findByRole("button", { name: /Choose strategy B/ });
+      expect(rowB).toBeTruthy();
+      const getCallsBeforeLateA = mockGetProject.mock.calls.length;
+
+      // Project A's folder link resolves late: must NOT re-read A or retire B's valid detail.
+      await act(async () => {
+        linkDeferred.resolve({
+          status: "linked",
+          resource: { id: "r1", kind: "folder", path: "/home/u/Projects/egregore", label: "egregore", trust: "trusted", role: "workspace" },
+        });
+      });
+      expect(mockGetProject.mock.calls.slice(getCallsBeforeLateA)).toEqual([]);
+      expect(screen.getByRole("button", { name: /Choose strategy B/ })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /Choose strategy B/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Open in the side panel" }));
+      expect(openLane).toHaveBeenCalledExactlyOnceWith("project-2");
+    } finally {
+      waiting.rows = [];
+    }
+  });
 });

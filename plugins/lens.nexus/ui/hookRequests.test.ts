@@ -256,7 +256,11 @@ describe("hook request ownership", () => {
       expect(requestWaitsInProject(request, { project: otherGateway, links: [wrongGatewayLink] })).toBe(false);
 
       const projects = [linked, namespace, otherGateway];
-      const fleets = new Map([[linked.id, { links: [projectLink] }], [otherGateway.id, { links: [wrongGatewayLink] }]]);
+      const fleets = new Map([
+        [linked.id, { links: [projectLink] }],
+        [namespace.id, { links: [] }],
+        [otherGateway.id, { links: [wrongGatewayLink] }],
+      ]);
       const { requests, byProject } = presentWaitingRequests([request], projects, fleets);
       expect(projects.map(({ id }) => byProject.get(id)?.length ?? 0)).toEqual([1, 0, 0]);
       expect(requests[0].project).toMatchObject({
@@ -277,7 +281,11 @@ describe("hook request ownership", () => {
 
       // Retired capture: cached links remain on the fleet object while loaded=false / isCurrent()=false.
       let linkCurrent = true;
-      const retiringFleets = new Map([[linked.id, { links: [projectLink], loaded: true, isCurrent: () => linkCurrent }]]);
+      const retiringFleets = new Map([
+        [linked.id, { links: [projectLink], loaded: true, isCurrent: () => linkCurrent }],
+        [namespace.id, { links: [], loaded: true, isCurrent: () => true }],
+        [otherGateway.id, { links: [], loaded: true, isCurrent: () => true }],
+      ]);
       const retained = presentWaitingRequests([request], projects, retiringFleets);
       expect(retained.byProject.get(linked.id)).toHaveLength(1);
       expect(retained.requests[0].project?.name).toBe(linked.name);

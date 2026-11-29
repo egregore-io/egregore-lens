@@ -14,15 +14,21 @@ import {
 import { ProjectsHomeItemPortal } from "./ProjectsHomeItem";
 import { usePublishProjectsHomeCounts } from "./projectsHomeCounts";
 import { useProjectsHomeNow, useProjectsHomeProjection } from "./ProjectsHomeProjection";
-import { presentWaitingRequests, usePublishWaitingRequestProjects } from "./projectWaitingRequests";
+import {
+  presentWaitingRequests,
+  usePublishWaitingRequestProjects,
+  type InventoryWitness,
+  type WaitingRequestCatalogSnapshot,
+} from "./projectWaitingRequests";
 import "./ProjectsHome.css";
 
-export function ProjectsHome({ projects, actions, actionsUnavailable, actionItemsSource = null, projectsLoaded, homePaneId, homeActive, onOpenProject, onOpenItem }: {
+export function ProjectsHome({ projects, actions, actionsUnavailable, actionItemsSource = null, projectsLoaded, projectsInventoryWitness, homePaneId, homeActive, onOpenProject, onOpenItem }: {
   projects: readonly ProjectMeta[];
   actions: readonly PersistedActionItem[];
   actionsUnavailable: boolean;
   actionItemsSource?: ProjectActionItemsSource | null;
   projectsLoaded: boolean;
+  projectsInventoryWitness?: InventoryWitness;
   homePaneId: string;
   homeActive?: boolean;
   onOpenProject(id: string): void;
@@ -53,12 +59,26 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, actionItem
   });
   const waiting = useWaitingAgentRequests();
   const alerts = useAgentHealthAlerts();
-  usePublishWaitingRequestProjects(projects, fleets);
-  const latestCatalog = useRef({ projects, fleets });
-  latestCatalog.current = { projects, fleets };
+  const inventoryWitness = useMemo<InventoryWitness>(
+    () => projectsInventoryWitness ?? { current: projectsLoaded },
+    [projectsInventoryWitness, projectsLoaded],
+  );
+  usePublishWaitingRequestProjects(projects, fleets, inventoryWitness);
+  const latestCatalog = useRef<WaitingRequestCatalogSnapshot>({
+    projects,
+    fleets,
+    inventoryWitness,
+  });
+  latestCatalog.current = { projects, fleets, inventoryWitness };
   const { requests, byProject } = useMemo(
-    () => presentWaitingRequests(waiting, projects, fleets, () => latestCatalog.current),
-    [fleets, projects, waiting],
+    () => presentWaitingRequests(
+      waiting,
+      projects,
+      fleets,
+      () => latestCatalog.current,
+      inventoryWitness,
+    ),
+    [fleets, inventoryWitness, projects, waiting],
   );
   const allCounts = useMemo(() => Object.fromEntries(active.map(({ id }) => [
     id, (counts[id] ?? 0) + (byProject.get(id)?.length ?? 0),

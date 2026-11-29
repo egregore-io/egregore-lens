@@ -28,6 +28,7 @@ import {
   type AppPaneContributionId,
 } from "@/ui/workbench/protocol";
 import { type SessionView } from "../projectRailData";
+import type { InventoryWitness } from "@/ui/extensions/projects-dashboard/projectWaitingRequests";
 import { pickFolderPath } from "../projectRailFolders";
 import { useProjectRailSlots } from "../projectRailSlots";
 import {
@@ -131,6 +132,7 @@ export function useProjectsRailModel() {
     archivePort,
     projects,
     projectsError,
+    projectsInventoryWitness,
     refresh,
     sessions,
     sessionsError,
@@ -140,6 +142,10 @@ export function useProjectsRailModel() {
     setSessions,
     setSessionsError,
   } = useProjectRailData(ready);
+  const resolvedProjectsInventoryWitness = useMemo<InventoryWitness>(
+    () => projectsInventoryWitness ?? { current: !projectsError },
+    [projectsError, projectsInventoryWitness],
+  );
   const { setSection } = useSettings();
   const {
     closeActivePaneIfContributionId,
@@ -721,6 +727,7 @@ export function useProjectsRailModel() {
     projectNameById,
     projects,
     projectsError,
+    projectsInventoryWitness: resolvedProjectsInventoryWitness,
     projectsOpen,
     ready,
     runningOpen,

@@ -2447,6 +2447,77 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(await screen.findByRole("button", { name: /Action Board, Earl: recovered ticket/ })).toBeTruthy();
   });
 
+  it("drops global project provenance and retained openLane projectId while project inventory refresh is pending or fails", async () => {
+    const openLane = vi.fn();
+    waiting.rows = [{
+      key: "inv-q1",
+      kind: "question",
+      title: "Which strategy",
+      openedAtMs: 1000,
+      projectId: null,
+      runtimeLink: { kind: "nexus-agent", source: "http://gw", targetId: "a_pliny" },
+      agent: { name: "Pliny", harnessLabel: "Claude" },
+      openLane,
+      control: {
+        id: "inv-q1", key: "inv-q1", purpose: "elicitation_form", targetId: "pliny", sessionId: "s_pliny",
+        audience: "user", instructions: "Which strategy", placement: "dock", allowedActions: ["accept"],
+        metadata: {}, resolution: null, respond: vi.fn(async () => {}),
+      },
+    }];
+    const projectA = { id: "project-1", name: "Project A", status: "active", created_at: 1, updated_at: 1, session_count: 0 };
+    const projectB = { id: "project-2", name: "Project B", status: "archived", created_at: 1, updated_at: 1, session_count: 0 };
+    let releasePendingList!: (v: { projects: Array<typeof projectA> }) => void;
+    mockListProjects
+      .mockResolvedValueOnce({ projects: [projectA, projectB] })
+      .mockImplementationOnce(() => new Promise((resolve) => { releasePendingList = resolve; }))
+      .mockRejectedValueOnce(new Error("List offline"));
+    mockGetProject.mockImplementation(async (id: string) => ({
+      project: { id, name: id === "project-1" ? "Project A" : "Project B", description: "", trust_policy: { default_resource_trust: "trusted" } },
+      resources: [],
+      runtime_links: [{
+        id: `link-${id}`, project_id: id, kind: "nexus-agent", source: "http://gw", target_id: "a_pliny",
+        role: "member", metadata: {}, created_at: 1, updated_at: 1,
+      }],
+      sessions: [],
+    }));
+
+    try {
+      render(homeSurface());
+      const queue = await screen.findByRole("region", { name: "Agents waiting" });
+      await waitFor(() => expect(within(queue).getByTitle("Project A")).toBeTruthy());
+
+      // Open row and capture retained Open in the side panel callback.
+      fireEvent.click(within(queue).getByRole("button", { name: /Which strategy/ }));
+      const openBtn = await within(queue).findByRole("button", { name: "Open in the side panel" });
+      const propsKey = Object.keys(openBtn).find((k) => k.startsWith("__reactProps$"))!;
+      const retainedOpen = (openBtn as unknown as Record<string, { onClick: () => void }>)[propsKey]!.onClick;
+
+      // Trigger project-list refresh (e.g. archived B restored) while list read is still pending.
+      act(() => {
+        window.dispatchEvent(new CustomEvent("lens:projects-refresh", { detail: { id: "project-2" } }));
+      });
+      await waitFor(() => expect(within(queue).queryByTitle("Project A")).toBeNull());
+      retainedOpen();
+      expect(openLane).toHaveBeenLastCalledWith();
+
+      // Confirmed per-project card count for Project A stays intact.
+      const card = screen.getByRole("article");
+      expect(card.textContent).toContain("Project A");
+      expect(card.textContent).toContain("1");
+
+      // Failed list read keeps global provenance cleared.
+      await act(async () => releasePendingList({ projects: [projectA, projectB] }));
+      await waitFor(() => expect(within(queue).getByTitle("Project A")).toBeTruthy());
+      act(() => {
+        window.dispatchEvent(new CustomEvent("lens:projects-refresh", { detail: { id: "project-2" } }));
+      });
+      await waitFor(() => expect(mockListProjects).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(within(queue).queryByTitle("Project A")).toBeNull());
+    } finally {
+      waiting.rows = [];
+    }
+  });
+
   function homeSurface() {
     const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
     return (
@@ -3335,5 +3406,48 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     } finally {
       waiting.rows = [];
     }
+  });
+
+  it("refuses a late Browse folder link after switching A -> B -> A before pickFolderPath resolves", async () => {
+    const pickDeferred = deferred<string | null>();
+    const pickCallsBefore = vi.mocked(pickFolderPath).mock.calls.length;
+    vi.mocked(pickFolderPath).mockReturnValueOnce(pickDeferred.promise as never);
+    mockGetProject.mockImplementation(async (id: string) => projectDetail(id, []));
+    registerIntegrations();
+
+    const view = render(surfaceFor("project-1"));
+    const repos = await screen.findByRole("region", { name: "Folders" });
+    fireEvent.click(within(repos).getByRole("button", { name: "Link folder" }));
+    fireEvent.click(within(repos).getByRole("button", { name: "Browse…" }));
+    await waitFor(() => expect(pickFolderPath).toHaveBeenCalledTimes(pickCallsBefore + 1));
+
+    // Switch A -> B -> A before pickFolderPath resolves.
+    view.rerender(surfaceFor("project-2"));
+    await waitFor(() => expect(mockGetProject).toHaveBeenCalledWith("project-2"));
+    view.rerender(surfaceFor("project-1"));
+    await waitFor(() => expect(mockGetProject).toHaveBeenLastCalledWith("project-1"));
+
+    const linkCallsBefore = mockLinkFolder.mock.calls.length;
+    await act(async () => pickDeferred.resolve("/home/u/late-picked-folder"));
+    expect(mockLinkFolder).toHaveBeenCalledTimes(linkCallsBefore);
+  });
+
+  it("links a folder chosen via Browse when the project visit stays current", async () => {
+    vi.mocked(pickFolderPath).mockResolvedValueOnce("/home/u/same-visit-folder");
+    mockLinkFolder.mockResolvedValueOnce({
+      status: "linked",
+      resource: { id: "r1", kind: "folder", path: "/home/u/same-visit-folder", label: "same-visit-folder", trust: "trusted", role: "workspace" },
+    });
+    mockGetProject.mockResolvedValue(projectDetail("project-1", []));
+    registerIntegrations();
+
+    render(surfaceFor("project-1"));
+    const repos = await screen.findByRole("region", { name: "Folders" });
+    const readsBefore = mockGetProject.mock.calls.length;
+    fireEvent.click(within(repos).getByRole("button", { name: "Link folder" }));
+    fireEvent.click(within(repos).getByRole("button", { name: "Browse…" }));
+
+    await waitFor(() => expect(mockLinkFolder).toHaveBeenCalledWith("project-1", "/home/u/same-visit-folder"));
+    await waitFor(() => expect(mockGetProject.mock.calls.length).toBeGreaterThan(readsBefore));
   });
 });

@@ -59,6 +59,20 @@ export type ProjectDetailWitness = {
   isCurrent?: () => boolean;
 };
 
+export type InventoryWitness = {
+  current: boolean;
+  isCurrent?: () => boolean;
+};
+
+export type WaitingRequestCatalogSnapshot = {
+  projects: readonly ProjectMeta[];
+  fleets: Fleets;
+  inventoryWitness?: InventoryWitness;
+};
+
+const witnessCurrent = (witness: ProjectDetailWitness | InventoryWitness | undefined): boolean =>
+  !witness || (witness.current && (!witness.isCurrent || witness.isCurrent()));
+
 export function useProjectWaitingRequests(
   projectId: string | undefined,
   detail: ProjectDetail | null | undefined,
@@ -88,11 +102,7 @@ export function useProjectWaitingRequests(
         ? withRequestProject(request, project, () => {
             const current = latestRef.current;
             if (!current.active || current.projectId !== project.id) return false;
-            if (
-              current.detailWitness &&
-              (!current.detailWitness.current ||
-                (current.detailWitness.isCurrent && !current.detailWitness.isCurrent()))
-            ) {
+            if (!witnessCurrent(current.detailWitness)) {
               return false;
             }
             const currentProject = current.detail?.project.id === project.id ? current.detail.project : null;
@@ -109,11 +119,14 @@ export function presentWaitingRequests(
   waiting: readonly WaitingAgentRequest[],
   projects: readonly ProjectMeta[],
   fleets: Fleets,
-  getLatest: () => { projects: readonly ProjectMeta[]; fleets: Fleets } = () => ({ projects, fleets }),
+  getLatest: () => WaitingRequestCatalogSnapshot = () => ({ projects, fleets, inventoryWitness }),
+  inventoryWitness?: InventoryWitness,
 ) {
   const byProject = new Map<string, WaitingAgentRequest[]>();
   const applicable = projects.filter((project) => project.status !== "archived");
-  const allCurrent = applicable.every((project) => fleetCurrent(fleets.get(project.id)));
+  const allCurrent =
+    witnessCurrent(inventoryWitness) &&
+    applicable.every((project) => fleetCurrent(fleets.get(project.id)));
   const requests = waiting.map((request) => {
     const matches: Array<{ project: ProjectMeta; currentLink: () => boolean }> = [];
     for (const project of projects) {
@@ -138,6 +151,7 @@ export function presentWaitingRequests(
     const single = matches[0]!;
     return withRequestProject(request, single.project, () => {
       const latest = getLatest();
+      if (!witnessCurrent(latest.inventoryWitness)) return false;
       const latestApplicable = latest.projects.filter((project) => project.status !== "archived");
       if (!latestApplicable.every((project) => fleetCurrent(latest.fleets.get(project.id)))) {
         return false;
@@ -154,7 +168,12 @@ export function presentWaitingRequests(
   return { requests, byProject };
 }
 
-type Catalog = { source: LensRuntimeContract["projects"] | null; projects: readonly ProjectMeta[]; fleets: Fleets };
+type Catalog = {
+  source: LensRuntimeContract["projects"] | null;
+  projects: readonly ProjectMeta[];
+  fleets: Fleets;
+  inventoryWitness?: InventoryWitness;
+};
 let catalogs: readonly Catalog[] = [];
 const readCatalogs = () => catalogs;
 const observers = new Set<() => void>();
@@ -168,13 +187,24 @@ const publishCatalogs = (next: readonly Catalog[]) => {
 };
 
 /** The visible Projects surfaces lend the toast metadata they already resolved. */
-export function usePublishWaitingRequestProjects(projects: readonly ProjectMeta[], fleets: Fleets = noFleets) {
+export function usePublishWaitingRequestProjects(
+  projects: readonly ProjectMeta[],
+  fleets: Fleets = noFleets,
+  inventoryWitness?: InventoryWitness,
+) {
   const source = useLensRuntimeOptional()?.projects ?? null;
+  const hasWitness = Boolean(inventoryWitness);
+  const witnessCurrentFlag = inventoryWitness?.current ?? true;
+  const witnessIsCurrent = inventoryWitness?.isCurrent;
+  const stableWitness = useMemo<InventoryWitness | undefined>(
+    () => (hasWitness ? { current: witnessCurrentFlag, isCurrent: witnessIsCurrent } : undefined),
+    [hasWitness, witnessCurrentFlag, witnessIsCurrent],
+  );
   useEffect(() => {
-    const catalog = { source, projects, fleets };
+    const catalog: Catalog = { source, projects, fleets, inventoryWitness: stableWitness };
     publishCatalogs([...catalogs, catalog]);
     return () => publishCatalogs(catalogs.filter((entry) => entry !== catalog));
-  }, [fleets, projects, source]);
+  }, [fleets, projects, source, stableWitness]);
 }
 
 export function usePresentedWaitingAgentRequests() {
@@ -182,17 +212,12 @@ export function usePresentedWaitingAgentRequests() {
   const source = useLensRuntimeOptional()?.projects ?? null;
   const readProjects = useProjectsListReader();
   const available = useSyncExternalStore(subscribeCatalogs, readCatalogs, readCatalogs);
-  const catalog = useMemo(() => {
-    const projects = new Map<string, ProjectMeta>();
-    const fleets = new Map<string, FleetLinks>();
-    for (const entry of available) {
-      if (entry.source !== source) continue;
-      for (const project of entry.projects) projects.set(project.id, project);
-      for (const [id, fleet] of entry.fleets) fleets.set(id, fleet);
-    }
-    return { projects: [...projects.values()], fleets };
-  }, [available, source]);
-  const needsFallback = !available.some((entry) => entry.source === source)
+  const matching = useMemo(
+    () => available.filter((entry) => entry.source === source),
+    [available, source],
+  );
+  const selected = matching[matching.length - 1] ?? null;
+  const needsFallback = !selected
     && waiting.some((request) => request.projectId && !request.project);
   const [fallback, setFallback] = useState<{ source: ProjectsListReader; projects: readonly ProjectMeta[] }>();
   useEffect(() => {
@@ -212,10 +237,33 @@ export function usePresentedWaitingAgentRequests() {
       window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
     };
   }, [readProjects, needsFallback]);
-  const activeProjects = needsFallback && fallback?.source === readProjects ? fallback.projects : catalog.projects;
-  const latestCatalog = useRef({ projects: activeProjects, fleets: catalog.fleets });
-  latestCatalog.current = { projects: activeProjects, fleets: catalog.fleets };
+  const activeProjects = selected
+    ? selected.projects
+    : needsFallback && fallback?.source === readProjects
+      ? fallback.projects
+      : [];
+  const activeFleets = selected ? selected.fleets : noFleets;
+  const activeInventoryWitness = useMemo<InventoryWitness>(
+    () => ({
+      current: Boolean(selected) && matching.every((entry) => witnessCurrent(entry.inventoryWitness)),
+      isCurrent: () => {
+        const live = readCatalogs().filter((entry) => entry.source === source);
+        return live.length > 0 && live.every((entry) => witnessCurrent(entry.inventoryWitness));
+      },
+    }),
+    [matching, selected, source],
+  );
+  const latestCatalog = useRef<WaitingRequestCatalogSnapshot>({
+    projects: activeProjects,
+    fleets: activeFleets,
+    inventoryWitness: activeInventoryWitness,
+  });
+  latestCatalog.current = {
+    projects: activeProjects,
+    fleets: activeFleets,
+    inventoryWitness: activeInventoryWitness,
+  };
   return useMemo(() => presentWaitingRequests(
-    waiting, activeProjects, catalog.fleets, () => latestCatalog.current,
-  ).requests, [activeProjects, catalog.fleets, waiting]);
+    waiting, activeProjects, activeFleets, () => latestCatalog.current, activeInventoryWitness,
+  ).requests, [activeFleets, activeInventoryWitness, activeProjects, waiting]);
 }

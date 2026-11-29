@@ -91,6 +91,7 @@ import type {
   ProjectIntegrationOpenTarget,
 } from "@/ports";
 import { ProjectsHome } from "./ProjectsHome";
+import type { InventoryWitness } from "./projectWaitingRequests";
 import { useProjectActionItems } from "./useProjectActionItems";
 import { UsageStrip } from "./usage/UsageStrip";
 import { ProjectNeedsYouPanel } from "./ProjectNeedsYouPanel";
@@ -161,6 +162,22 @@ export function ProjectsDashboardSurface({
   const editRequested = surfaceParams.edit === "1";
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const [projectsInventoryState, setProjectsInventoryState] = useState({
+    sequence: 0,
+    current: false,
+  });
+  const projectsInventoryReads = useRef({ started: 0 });
+  const projectsInventoryLatest = useRef(projectsInventoryState);
+  projectsInventoryLatest.current = projectsInventoryState;
+  const projectsInventoryWitness = useMemo<InventoryWitness>(
+    () => ({
+      current: projectsInventoryState.current,
+      isCurrent: () =>
+        projectsInventoryLatest.current.current &&
+        projectsInventoryLatest.current.sequence === projectsInventoryReads.current.started,
+    }),
+    [projectsInventoryState.current],
+  );
   const [detailState, setDetailState] = useState<{
     visit: ProjectVisit | null;
     detail: ProjectDetail | null;
@@ -412,20 +429,33 @@ export function ProjectsDashboardSurface({
   }, [dropLanding, effectiveDashboardTab, landingRef, openDecisions, projectId]);
 
   useEffect(() => {
-    let sequence = 0;
+    let active = true;
     const refresh = () => {
-      const request = ++sequence;
+      const request = ++projectsInventoryReads.current.started;
+      setProjectsInventoryState((prev) =>
+        prev.current || prev.sequence !== request
+          ? { sequence: request, current: false }
+          : prev,
+      );
       void listProjects().then(result => {
-        if (request !== sequence) return;
+        if (!active || request !== projectsInventoryReads.current.started) return;
         setProjects(result.projects);
         setProjectsLoaded(true);
+        setProjectsInventoryState({ sequence: request, current: true });
       }, err => {
-        if (request === sequence) setError(errorMessage(err, "Could not load projects."));
+        if (!active || request !== projectsInventoryReads.current.started) return;
+        setProjectsInventoryState({ sequence: request, current: false });
+        setError(errorMessage(err, "Could not load projects."));
       });
     };
     refresh();
     window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
-    return () => { sequence++; window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh); };
+    return () => {
+      active = false;
+      const cancelled = ++projectsInventoryReads.current.started;
+      setProjectsInventoryState({ sequence: cancelled, current: false });
+      window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
+    };
   }, []);
 
 
@@ -683,9 +713,12 @@ export function ProjectsDashboardSurface({
   // Repos widget's "Link repo") end here. The host validates the
   // path and decides repo or folder (a `.git` entry); nothing here runs git.
   const linkFolder = useCallback(
-    async (path: string): Promise<FolderLinkOutcome> => {
+    async (path: string, expectedVisit?: ProjectVisit | null): Promise<FolderLinkOutcome> => {
       if (scope.kind !== "project") return { status: "refused", reason: "No project is shown." };
-      const visit = currentProjectGeneration.current;
+      const visit = expectedVisit === undefined ? currentProjectGeneration.current : expectedVisit;
+      if (!visit || currentProjectGeneration.current !== visit || visit.projectId !== scope.projectId) {
+        return { status: "refused", reason: "Project view changed." };
+      }
       try {
         const result = await runtime.projects.linkFolder(scope.projectId, path);
         if (currentProjectGeneration.current === visit) {
@@ -700,6 +733,8 @@ export function ProjectsDashboardSurface({
   );
   const browseFolder = useCallback(async (): Promise<FolderLinkOutcome | null> => {
     if (scope.kind !== "project") return null;
+    const visit = currentProjectGeneration.current;
+    if (!visit || visit.projectId !== scope.projectId) return null;
     let folder: string | null = null;
     try {
       folder = await pickFolderPath(
@@ -709,8 +744,8 @@ export function ProjectsDashboardSurface({
     } catch {
       folder = null;
     }
-    if (!folder?.trim()) return null;
-    return linkFolder(folder);
+    if (!folder?.trim() || currentProjectGeneration.current !== visit) return null;
+    return linkFolder(folder, visit);
   }, [linkFolder, runtime, scope]);
   const startNewSession = useCallback(() => {
     if (scope.kind !== "project") {
@@ -793,6 +828,7 @@ export function ProjectsDashboardSurface({
             actionItemsSource={actionItemsSource ?? null}
             projects={projects}
             projectsLoaded={projectsLoaded}
+            projectsInventoryWitness={projectsInventoryWitness}
             homePaneId={pane.id}
             homeActive={contract.active}
             onOpenProject={openDashboardScope}

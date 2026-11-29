@@ -360,6 +360,7 @@ export function ProjectsRail({
           renderCount: (render) => <ProjectsNeedsBadge
             homePaneId={rail.projectsHomeActive ? activeMainSurfaceId : null}
             projects={rail.projects}
+            projectsInventoryWitness={rail.projectsInventoryWitness}
             sessions={rail.sessionsLoading || rail.sessionsError ? null : rail.sessions}
           >{render}</ProjectsNeedsBadge>,
           open: () => rail.openRailSurface("lens.projects", "projects-dashboard", {}, {

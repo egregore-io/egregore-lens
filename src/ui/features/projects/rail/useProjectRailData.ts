@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
+import type { InventoryWitness } from "@/ui/extensions/projects-dashboard/projectWaitingRequests";
 import {
   isPlaceholderSessionTitle,
   traceProjectsRail,
@@ -16,6 +17,21 @@ export function useProjectRailData(ready: boolean) {
   const [projectsError, setProjectsError] = useState<string | null>(null);
   const archivePort = useSessionArchivePort();
   const refreshEpochRef = useRef(0);
+  const [projectsInventoryState, setProjectsInventoryState] = useState({
+    epoch: 0,
+    current: false,
+  });
+  const projectsInventoryLatest = useRef(projectsInventoryState);
+  projectsInventoryLatest.current = projectsInventoryState;
+  const projectsInventoryWitness = useMemo<InventoryWitness>(
+    () => ({
+      current: projectsInventoryState.current,
+      isCurrent: () =>
+        projectsInventoryLatest.current.current &&
+        projectsInventoryLatest.current.epoch === refreshEpochRef.current,
+    }),
+    [projectsInventoryState.current],
+  );
   const virtualArchivedRef = useRef(new Map<string, number>());
 
   const applyVirtualArchives = useCallback((incoming: SessionMeta[]) => {
@@ -66,6 +82,9 @@ export function useProjectRailData(ready: boolean) {
   const refresh = useCallback(async () => {
     const epoch = refreshEpochRef.current + 1;
     refreshEpochRef.current = epoch;
+    setProjectsInventoryState((prev) =>
+      prev.current || prev.epoch !== epoch ? { epoch, current: false } : prev,
+    );
     traceProjectsRail("sessions:refresh:start", {});
     setSessionsLoading(true);
     setSessionsError(null);
@@ -94,11 +113,13 @@ export function useProjectRailData(ready: boolean) {
 
     if (projectResult.status === "fulfilled") {
       setProjects(projectResult.value);
+      setProjectsInventoryState({ epoch, current: true });
     } else {
       traceProjectsRail("projects:refresh:error", {
         error: String(projectResult.reason),
       });
       setProjectsError(String(projectResult.reason));
+      setProjectsInventoryState({ epoch, current: false });
     }
 
     setSessionsLoading(false);
@@ -176,10 +197,18 @@ export function useProjectRailData(ready: boolean) {
 
   useSubscribe("sessions_changed", refresh);
 
+  useEffect(
+    () => () => {
+      refreshEpochRef.current += 1;
+    },
+    [],
+  );
+
   return {
     archivePort,
     projects,
     projectsError,
+    projectsInventoryWitness,
     refresh,
     sessions,
     sessionsError,

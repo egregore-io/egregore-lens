@@ -150,6 +150,9 @@
   .lens-brief-dot[data-state="online"] {
     background: var(--lens-good);
   }
+  .lens-brief-dot[data-state="warning"] {
+    background: var(--lens-warning);
+  }
   .lens-brief-model-act {
     padding: 0;
     height: auto;

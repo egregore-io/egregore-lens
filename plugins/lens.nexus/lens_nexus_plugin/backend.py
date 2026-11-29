@@ -1893,6 +1893,8 @@ class NexusBackend:
             gateway, _ = await self._resolve_gateway()
             client, _, _ = await self._captured_source(gateway)
             roster = await client.members.list()
+            if not isinstance(getattr(roster, "members", None), list):
+                raise NexusProtocolError("Nexus Gateway returned an invalid members roster")
         except Exception:  # noqa: BLE001 — preserve explicit unavailable state when gateway unreachable
             return NexusActiveAgentsResult(
                 status="unavailable",

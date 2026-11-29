@@ -1,11 +1,40 @@
 import { createRuntimeReportState, reduceRuntimeReport, type RuntimeReportBinding, type RuntimeReportState } from "./runtimeReportState";
 import { parseRuntimeSnapshotFrame, type RuntimeSnapshotRow } from "./runtimeSnapshot";
+import { isLivePresence } from "./model";
 
 export type RuntimeSnapshotState = {
   phase: "awaitingSnapshot" | "ready" | "unavailable" | "disconnected";
   generation: number; sequence: number; subscriptionId: string;
   runtime?: RuntimeSnapshotRow; runtimes?: RuntimeSnapshotRow[]; report: RuntimeReportState; closed: boolean;
 };
+
+export function catalogRuntimeCurrent(
+  runtimeId: string,
+  snapshot: RuntimeSnapshotState | null | undefined,
+): boolean {
+  if (snapshot?.closed || snapshot?.phase === "disconnected") return false;
+  // The runtime report stream and exact-session catalog are independent reads.
+  // Only a complete live roster can establish that this runtime has retired.
+  if (snapshot?.phase !== "ready") return true;
+  const runtime = snapshot.runtimes
+    ? snapshot.runtimes.find(row => row.runtimeId === runtimeId)
+    : snapshot.runtime;
+  return runtime?.runtimeId === runtimeId && runtime.active && isLivePresence(runtime.presence) && runtime.stoppedAt == null;
+}
+
+export function runtimeUnhealthyReason(
+  runtimeId: string | undefined,
+  snapshot: RuntimeSnapshotState | null | undefined,
+): string | undefined {
+  if (!runtimeId || snapshot?.phase !== "ready" || snapshot.closed) return undefined;
+  const runtime = snapshot.runtimes
+    ? snapshot.runtimes.find(row => row.runtimeId === runtimeId)
+    : snapshot.runtime;
+  if (!runtime || runtime.runtimeId !== runtimeId) return undefined;
+  if (runtime.presence === "needs_setup") return "Agent needs setup before changing models.";
+  if (runtime.presence === "not_responding") return "Agent is not responding.";
+  return undefined;
+}
 export function createRuntimeSnapshotState(binding: RuntimeReportBinding): RuntimeSnapshotState {
   return { phase: "awaitingSnapshot", generation: 0, sequence: 0, subscriptionId: "", report: createRuntimeReportState({ ...binding }), closed: false };
 }

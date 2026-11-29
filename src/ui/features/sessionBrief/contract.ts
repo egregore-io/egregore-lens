@@ -6,6 +6,7 @@ export type SessionBriefStatusState =
   | "running"
   | "online"
   | "idle"
+  | "warning"
   | "offline";
 
 export type SessionBriefLogo =

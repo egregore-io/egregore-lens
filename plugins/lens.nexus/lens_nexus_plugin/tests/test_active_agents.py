@@ -153,6 +153,32 @@ def test_list_active_agents_maps_opencode_providers(monkeypatch, provider: str) 
     assert [a["name"] for a in result.model_dump()["agents"]] == ["oc-worker"]
 
 
+@pytest.mark.parametrize("payload", [{}, {"members": {}}, {"members": ""}, {"members": None}, "", None])
+def test_malformed_gateway_roster_is_not_verified_empty(monkeypatch, payload) -> None:
+    backend = _backend(monkeypatch)
+
+    def gateway(req: httpx.Request) -> httpx.Response:
+        assert req.url.path == "/api/v1/members"
+        return httpx.Response(200, json=payload)
+
+    _mock_async_client(monkeypatch, gateway)
+    result = _run(backend.list_active_agents(module.NexusActiveAgentsArgs(provider="claude"), object()))
+    assert result.status == "unavailable"
+
+
+@pytest.mark.parametrize("payload", [{"members": []}, []])
+def test_verified_empty_and_legacy_array_rosters_are_available(monkeypatch, payload) -> None:
+    backend = _backend(monkeypatch)
+
+    def gateway(req: httpx.Request) -> httpx.Response:
+        assert req.url.path == "/api/v1/members"
+        return httpx.Response(200, json=payload)
+
+    _mock_async_client(monkeypatch, gateway)
+    result = _run(backend.list_active_agents(module.NexusActiveAgentsArgs(provider="claude"), object()))
+    assert result.model_dump() == {"status": "available", "reason": None, "agents": []}
+
+
 def test_list_active_agents_returns_unavailable_when_gateway_unavailable(monkeypatch) -> None:
     backend = _backend(monkeypatch)
 

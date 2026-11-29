@@ -57,6 +57,7 @@ import {
 } from "./sessionModelState";
 
 import type { AcpModelCatalog, NativeChoice, NativeConfigOption } from "./acpModelCatalog";
+import { catalogRuntimeCurrent, type RuntimeSnapshotState } from "./runtimeSnapshotState";
 
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
@@ -4075,16 +4076,24 @@ export class NexusUi {
 
   async configureSessionModel(
     target: string, choice: NativeChoice, effort?: string, authority?: NexusSessionLaneAuthority,
+    runtimeSnapshot?: RuntimeSnapshotState | null,
   ): Promise<void> {
     if (!this.laneSourceCurrent(authority)) throw new Error("This conversation is linked on another Gateway");
     const binding = this.reconcileSessionModelBinding(target, undefined, authority);
     const args = binding ? this.sessionReadArgs(target, authority) : null;
     if (!binding || !args) throw new Error("Model switching requires the connected exact session");
+    const member = this.memberForAgent(target, authority);
+    if (!member || !isLivePresence(member.presence)) {
+      throw new Error("Model switching requires a live agent runtime");
+    }
     const modelSourceEpoch = this.provenSourceEpoch();
     // Admission: the clicked choice's own offer (load stamp, binding, runtime,
     // revision, model, config, efforts) must be in the current catalog, and
     // that catalog must have been read under the current, proven viewer.
     const offeredBy = this.sessionModels.getSnapshot(binding).acpCatalog;
+    if (offeredBy && !catalogRuntimeCurrent(offeredBy.runtimeId, runtimeSnapshot)) {
+      throw new Error("Model switching requires a live agent runtime");
+    }
     if (!this.admitOffer(choice, offeredBy, offeredBy?.choices.filter(value => value.id === choice.id), modelSourceEpoch)) {
       throw new Error("This model is no longer offered by the exact session. Reopen the menu to see the current choices.");
     }
@@ -4144,15 +4153,22 @@ export class NexusUi {
   /** One non-model session option (ACP thought level, mode). One RPC, never retried. */
   async configureSessionOption(
     target: string, offer: Pick<NativeConfigOption, "configId" | "offerKey">, value: string,
-    authority?: NexusSessionLaneAuthority,
+    authority?: NexusSessionLaneAuthority, runtimeSnapshot?: RuntimeSnapshotState | null,
   ): Promise<void> {
     const configId = offer.configId;
     if (!this.laneSourceCurrent(authority)) throw new Error("This conversation is linked on another Gateway");
     const binding = this.reconcileSessionModelBinding(target, undefined, authority);
     const args = binding ? this.sessionReadArgs(target, authority) : null;
     if (!binding || !args) throw new Error("Changing this option requires the connected exact session");
+    const member = this.memberForAgent(target, authority);
+    if (!member || !isLivePresence(member.presence)) {
+      throw new Error("Changing this option requires a live agent runtime");
+    }
     const snapshot = this.sessionModels.getSnapshot(binding);
     const catalog = snapshot.acpCatalog;
+    if (catalog && !catalogRuntimeCurrent(catalog.runtimeId, runtimeSnapshot)) {
+      throw new Error("Changing this option requires a live agent runtime");
+    }
     // Admission rechecks the displayed offer itself: a control rendered for an
     // earlier runtime, revision or value set never writes to the current one.
     const option = catalog?.options.find(candidate =>

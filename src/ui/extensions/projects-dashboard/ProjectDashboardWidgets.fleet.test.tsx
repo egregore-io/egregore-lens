@@ -117,3 +117,30 @@ it("draws the same detail mark as the rail, through the shared renderer", async 
   act(() => row.focus());
   expect((await screen.findByRole("tooltip")).textContent).toBe("Offline");
 });
+
+it("renders a subtle compacting badge on online compacting fleet rows without hiding detail", () => {
+  fleet.members = [
+    {
+      kind: "link",
+      id: "link:x:nexus:l4",
+      linkId: "l4",
+      extensionId: "lens.nexus",
+      integrationId: "nexus",
+      label: "paul",
+      kindLabel: "Nexus agent",
+      providerTitle: "Nexus",
+      state: "online",
+      statusLabel: "online",
+      detail: "claude",
+      compacting: { trigger: "manual", waitingCount: 1 },
+      live: true,
+      openable: true,
+    },
+  ];
+  fleet.linkedCount = 1;
+  const Fleet = fleetWidget();
+  render(<Fleet detail={null} projects={[]} scope={{ kind: "project", projectId: "p1" }} session={{ available: false }} />);
+  const badge = screen.getByTestId("projects-fleet-compacting");
+  expect(badge.getAttribute("title")).toBe("Compacting context · manual · 1 waiting");
+  expect(screen.getByText("claude")).toBeTruthy();
+});

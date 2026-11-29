@@ -207,6 +207,41 @@
     padding: 0;
   }
 
+  /* AgentsGrid card compacting badge and Project rail compacting mark */
+  .nx-agent-card-compacting {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    padding: 0 var(--lens-space-2);
+    height: 20px;
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-bg-active);
+    border: 1px solid var(--lens-border-subtle);
+    font-family: var(--lens-font-ui);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-secondary);
+    white-space: nowrap;
+    flex: none;
+  }
+
+  .nx-agent-card-compact-spin {
+    width: 10px;
+    height: 10px;
+    border-width: 1.5px;
+  }
+
+  .nx-agent-card-compact-wait {
+    height: auto;
+    padding: 0 0 0 var(--lens-space-1);
+  }
+
+  .nx-project-compacting {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+  }
+
   /* Subtle held-messages cue above composer during active compaction */
   .nx-compact-held-cue {
     display: flex;

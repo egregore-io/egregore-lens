@@ -42,7 +42,11 @@ import {
 } from "./model";
 import { useNexusSnapshot } from "./hooks";
 import { Identicon } from "./identicon";
-import { harnessDescriptor } from "./harnesses";
+import {
+  NO_COMPACTION_SIGNAL_HARNESSES,
+  harnessDescriptor,
+} from "./harnesses";
+import { findExactRuntimeForMember, isRuntimeCompactionLive } from "./components/CompactingStrip";
 import {
   latestArtifactsFromStream,
   overlayLatestArtifacts,
@@ -327,11 +331,52 @@ export function AgentBrief({
   });
   const artifactLane = sourceCurrent && (!authority || member)
     ? ui.sessionLaneKey(name, authority) : null;
-  const streamSnapshot = useSyncExternalStore(
+  const artifactSnapshot = useSyncExternalStore(
     ui.sessionStream.subscribe,
     () => (artifactLane ? ui.sessionStream.getSnapshot(artifactLane) : null),
     () => (artifactLane ? ui.sessionStream.getSnapshot(artifactLane) : null),
   );
+  // Prefer the exact live lane, while leaving the retained artifact projection
+  // on its own lane. A name-only brief can still resolve current roster authority.
+  const liveLane = artifactLane && modelAuthority
+    ? ui.sessionLaneKey(displayName, modelAuthority) : artifactLane;
+  const liveSnapshot = useSyncExternalStore(
+    ui.sessionStream.subscribe,
+    () => liveLane ? ui.sessionStream.getSnapshot(liveLane) : null,
+    () => liveLane ? ui.sessionStream.getSnapshot(liveLane) : null,
+  );
+  const activeCompaction = liveSnapshot?.compaction.active;
+  const compactionInvalidatedEpoch = runtimeSnapshot?.compactionInvalidatedEpoch;
+  const compactionLive = !runtimeSnapshot?.report.invalid && isRuntimeCompactionLive({
+    gatewayOffline: snapshot.gatewayOffline,
+    connected: snapshot.status?.connected === true && sourceCurrent,
+    memberPresence: member?.presence,
+    runtime: runtimeSnapshot
+      ? runtime
+      : runtime ?? findExactRuntimeForMember(snapshot.runtimes, member),
+    runtimePhase: runtimeSnapshot?.phase,
+    runtimeInvalidatedEpoch: compactionInvalidatedEpoch,
+    activeEpisode: activeCompaction,
+  });
+  const invalidateCompaction = Boolean(
+    activeCompaction && !compactionLive &&
+    (runtimeSnapshot?.phase !== "awaitingSnapshot" ||
+      (compactionInvalidatedEpoch ?? 0) > 0 ||
+      !liveSource ||
+      snapshot.status?.connected === false ||
+      (member != null && !isLivePresence(member.presence))),
+  );
+  useEffect(() => {
+    if (liveLane && invalidateCompaction &&
+      ui.sessionStream.getSnapshot(liveLane).compaction.active === activeCompaction) {
+      ui.sessionStream.clearCompaction(liveLane);
+    }
+  }, [activeCompaction, invalidateCompaction, liveLane, ui.sessionStream]);
+  const streamSnapshot = useMemo(() => {
+    if (!liveSnapshot || !activeCompaction || compactionLive) return liveSnapshot;
+    return { ...liveSnapshot, compaction: { ...liveSnapshot.compaction, active: null } };
+  }, [activeCompaction, compactionLive, liveSnapshot]);
+
   const liveArtifactRevision = artifactLane
     ? ui.sessionStream.getArtifactRevision(artifactLane)
     : 0;
@@ -340,21 +385,21 @@ export function AgentBrief({
     requestExplorerFileOpen(path);
   }, []);
   const liveArtifactProjection = useMemo(() => {
-    if (!artifactLane || !streamSnapshot) return { artifacts: [], turnActive: false };
+    if (!artifactLane || !artifactSnapshot) return { artifacts: [], turnActive: false };
     return {
       artifacts: latestArtifactsFromStream(
-        [...streamSnapshot.rows.values()],
+        [...artifactSnapshot.rows.values()],
         openLiveArtifact,
       ),
-      turnActive: streamSnapshot.turnActive,
+      turnActive: artifactSnapshot.turnActive,
     };
-  }, [liveArtifactRevision, artifactLane, openLiveArtifact, streamSnapshot]);
+  }, [liveArtifactRevision, artifactLane, openLiveArtifact, artifactSnapshot]);
   const queueProjection = useMemo(
     () =>
-      liveSource && artifactLane && typeof ui.queueProjection === "function"
-        ? ui.queueProjection(name, authority)
+      liveSource && liveLane && typeof ui.queueProjection === "function"
+        ? ui.queueProjection(name, modelAuthority)
         : null,
-    [artifactLane, authority, liveSource, name, streamSnapshot, ui],
+    [liveLane, liveSnapshot, liveSource, modelAuthority, name, ui],
   );
 
   const terminalGateway = snapshot.status?.connected && sourceCurrent ? snapshot.status.gatewayUrl : null;
@@ -377,7 +422,7 @@ export function AgentBrief({
         avatar,
         modelSnapshot,
         streamSnapshot,
-        artifactLane,
+        liveLane,
         queueMessages: queueProjection?.messages ?? [],
         hookRequests,
         threads: snapshot.threads,
@@ -391,7 +436,7 @@ export function AgentBrief({
           : undefined,
       }),
     [
-      artifactLane,
+      liveLane,
       artifacts,
       avatar,
       member,
@@ -461,7 +506,7 @@ function buildAgentBriefContract({
   avatar,
   modelSnapshot,
   streamSnapshot,
-  artifactLane,
+  liveLane,
   queueMessages,
   hookRequests,
   threads,
@@ -484,7 +529,7 @@ function buildAgentBriefContract({
   avatar: NexusAvatar;
   modelSnapshot: ReturnType<NexusUi["sessionModelSnapshot"]>;
   streamSnapshot: ReturnType<NexusUi["sessionStream"]["getSnapshot"]> | null;
-  artifactLane: string | null;
+  liveLane: string | null;
   queueMessages: ReturnType<NexusUi["queueProjection"]>["messages"];
   hookRequests: readonly LaneHookRequest[];
   threads: readonly NexusThread[];
@@ -526,8 +571,8 @@ function buildAgentBriefContract({
     modelSnapshot,
     streamSnapshot,
     queueMessages,
-    isQueueCommandDismissed: artifactLane
-      ? (id) => ui.sessionStream.isQueueCommandDismissed(artifactLane, id)
+    isQueueCommandDismissed: liveLane
+      ? (id) => ui.sessionStream.isQueueCommandDismissed(liveLane, id)
       : undefined,
     hookRequests,
   });
@@ -722,6 +767,16 @@ function buildAgentBriefContract({
           { label: "Heartbeat", value: relTime(lastSeen) },
           { label: "Started", value: absTime(runtime?.startedAt) },
           { label: "Runtimes", value: runtimes ? runtimes.length : "…" },
+          ...(liveFacts.compactionLabel
+            ? []
+            : [{
+                label: "Compaction",
+                value: NO_COMPACTION_SIGNAL_HARNESSES.has(harness)
+                  ? "Not reported by harness"
+                  : liveFacts.liveAvailable
+                    ? "idle"
+                    : unavailable ?? "—",
+              }]),
         ],
         storage: [
           {

@@ -55,7 +55,12 @@ import {
   countWaitingMessagesDuringCompaction,
   type NexusCompactionEpisode,
 } from "../sessionStreamStore";
-import { compactingTooltip, waitingMessagesTooltip } from "./CompactingStrip";
+import {
+  compactingTooltip,
+  findExactRuntimeForMember,
+  isRuntimeCompactionLive,
+  waitingMessagesTooltip,
+} from "./CompactingStrip";
 
 const NOOP_SUBSCRIBE = () => () => {};
 
@@ -437,8 +442,18 @@ export function makeRailSection(ui: NexusUi) {
         <div className="nx-rail-section-body">
           <div className="nx-rail-scroll">
             {filteredMembers.map((member) => {
+              const runtime = findExactRuntimeForMember(
+                snapshot.runtimes,
+                member,
+              );
+              const compactionLive = isRuntimeCompactionLive({
+                gatewayOffline: offline,
+                connected: snapshot.status?.connected !== false,
+                memberPresence: member.presence,
+                runtime,
+              });
               const laneKey =
-                !offline &&
+                compactionLive &&
                 ui.sessionStream &&
                 typeof ui.sessionLaneKey === "function"
                   ? ui.sessionLaneKey(
@@ -454,7 +469,9 @@ export function makeRailSection(ui: NexusUi) {
               const laneStream = laneKey
                 ? ui.sessionStream.getSnapshot(laneKey)
                 : null;
-              const activeCompaction = laneStream?.compaction.active ?? null;
+              const activeCompaction = compactionLive
+                ? (laneStream?.compaction.active ?? null)
+                : null;
               const waitingCount =
                 laneKey && laneStream && activeCompaction
                   ? countWaitingMessagesDuringCompaction(laneStream, (id) =>

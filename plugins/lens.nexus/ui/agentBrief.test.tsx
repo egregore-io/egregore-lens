@@ -841,8 +841,8 @@ describe("AgentBrief", () => {
     ui.dispose();
   });
 
-  it.each(["stopped", "readyAbsent", "awaitingSnapshot", "offline"] as const)(
-    "vetoes cached compaction, queue, requests, and hero running state on %s and recovers when live",
+  it.each(["stopped", "readyAbsent", "awaitingSnapshot", "offline", "unavailable", "disconnected"] as const)(
+    "vetoes cached live facts on %s and keeps the old compaction hidden until a fresh start",
     async (scenario) => {
       const { ui, invoke, emit } = await fakeUi({ runtimeStream: true, hookStream: true });
       const authority = { agentId: "a_hugo", sessionId: "s_hugo" };
@@ -998,13 +998,28 @@ describe("AgentBrief", () => {
                 runtimes: [],
               },
             });
-          } else if (scenario === "awaitingSnapshot") {
+          } else if (scenario === "unavailable") {
             emit("runtime-snapshot", {
               ...common,
-              connectionGeneration: 2,
-              subscriptionId: "r1-watch-2",
-              kind: "connecting",
+              kind: "frame",
+              frame: {
+                t: "runtime.unavailable",
+                subscriptionId: "r1-watch",
+                agentId: "a_hugo",
+                sequence: 2,
+                reason: "unavailable",
+              },
             });
+          } else {
+            emit("runtime-snapshot", { ...common, kind: "disconnected" });
+            if (scenario === "awaitingSnapshot") {
+              emit("runtime-snapshot", {
+                ...common,
+                connectionGeneration: 2,
+                subscriptionId: "r1-watch-2",
+                kind: "connecting",
+              });
+            }
           }
         });
       }
@@ -1020,7 +1035,7 @@ describe("AgentBrief", () => {
         expect(screen.queryByText("1 queued")).toBeNull();
         expect(screen.queryByText("1 pending request")).toBeNull();
 
-        // Recovery on genuinely fresh live evidence restores live cues & hero running state
+        // Recover the live watch without injecting any replacement compaction.
         if (restoreStore) {
           restoreStore();
           restoreStore = undefined;
@@ -1028,30 +1043,51 @@ describe("AgentBrief", () => {
             <AgentBrief ui={ui} name="hugo" authority={authority} gatewayUrl="http://nexus" />,
           );
         } else {
+          const recoveredWatch = scenario === "awaitingSnapshot" || scenario === "disconnected"
+            ? { ...common, connectionGeneration: 2, subscriptionId: "r1-watch-2" }
+            : common;
           act(() => {
+            if (scenario === "disconnected") {
+              emit("runtime-snapshot", { ...recoveredWatch, kind: "connecting" });
+            }
             emit("runtime-snapshot", {
-              ...common,
-              ...(scenario === "awaitingSnapshot"
-                ? { connectionGeneration: 2, subscriptionId: "r1-watch-2" }
-                : {}),
+              ...recoveredWatch,
               kind: "frame",
               frame: {
                 t: "runtime.snapshot",
-                subscriptionId: scenario === "awaitingSnapshot" ? "r1-watch-2" : "r1-watch",
+                subscriptionId: recoveredWatch.subscriptionId,
                 agentId: "a_hugo",
                 sequence: 3,
-                runtimes: [scenario === "readyAbsent" ? {
+                runtimes: [{
                   ...liveRow,
                   modelReport: { ...liveRow.modelReport, reportRevision: liveRow.modelReport.reportRevision + 1 },
-                } : liveRow],
+                }],
               },
             });
           });
         }
 
-        expect(await screen.findByText("Compacting context · auto")).toBeTruthy();
-        expect(screen.getByText("1 held")).toBeTruthy();
+        expect(screen.queryByText("Compacting context · auto")).toBeNull();
+        expect(screen.queryByText("1 held")).toBeNull();
+        expect(screen.getByText("1 queued")).toBeTruthy();
         expect(screen.getByText("1 pending request")).toBeTruthy();
+
+        act(() => {
+          ui.sessionStream.apply({
+            session: laneKey,
+            runtimeSessionId: "s_hugo",
+            op: "compaction_state",
+            state: "active",
+            compaction: {
+              operationId: "cmp-recovered",
+              phase: "started",
+              source: "claude",
+              trigger: "manual",
+            },
+          });
+        });
+        expect(await screen.findByText("Compacting context · manual")).toBeTruthy();
+        expect(screen.getByText("1 held")).toBeTruthy();
         expect(document.querySelector('.lens-brief-dot[data-state="running"]')).toBeTruthy();
       } finally {
         restoreStore?.();

@@ -18,6 +18,7 @@ import { recentProjectSessions, sessionDisplayTitle } from "./projectSessions";
 import { useBusActivity } from "./useBusActivity";
 import { useFleetActivity } from "./useFleetActivity";
 import type { ProjectFleetSessionMember } from "./projectFleet";
+import { ProjectsFleetCompactingBadge } from "./ProjectsHomeFleet";
 import { useProjectFleet } from "./useProjectFleet";
 import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
 
@@ -193,6 +194,9 @@ function FleetWidget({
                 member.detail ?? member.kindLabel
               )}
             </span>
+            {member.compacting ? (
+              <ProjectsFleetCompactingBadge compacting={member.compacting} />
+            ) : null}
             {member.state === "online" ? null : (
               <span className="lens-projects-tail" data-status={member.state}>
                 {member.statusLabel}

@@ -37,8 +37,7 @@ import {
 } from "../exactAgentSideChat";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusSnapshot } from "../store";
-import type { NexusStatus } from "../model";
-import { resolveAgentLiveSubagents, runtimeForMember } from "../model";
+import { isLivePresence, resolveAgentLiveSubagents, runtimeForMember, type NexusStatus } from "../model";
 import {
   buildNexusChatContract,
   createNexusSessionModelProfile,
@@ -59,7 +58,11 @@ import { ThreadBrief } from "../threadBrief";
 import { GatewayOfflineMark } from "./StatusBanner";
 import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
-import { CompactingStrip } from "./CompactingStrip";
+import {
+  CompactingStrip,
+  compactingTooltip,
+  isRuntimeCompactionLive,
+} from "./CompactingStrip";
 import {
   compactPhase,
   compactSupport,
@@ -670,6 +673,36 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
           : [],
       [fleetRuntime, laneMember, linkedSourceBlocked, mode, runtimeSnapshot?.awaitingRecovery, runtimeSnapshot?.phase, runtimeSnapshot?.runtime, snapshot.gatewayOffline, status?.connected],
     );
+    const rawActiveCompaction = streamSnapshot.compaction.active;
+    const compactionLive = isRuntimeCompactionLive({
+      gatewayOffline: snapshot.gatewayOffline,
+      connected: status?.connected === true && !linkedSourceBlocked,
+      memberPresence: laneMember?.presence,
+      runtime: runtimeSnapshot
+        ? (runtimeSnapshot.runtime ?? null)
+        : (fleetRuntime ?? null),
+      runtimePhase: runtimeSnapshot?.phase,
+      activeEpisode: rawActiveCompaction,
+      runtimeInvalidatedEpoch: runtimeSnapshot?.compactionInvalidatedEpoch,
+    });
+    const shouldInvalidateCachedCompaction = Boolean(
+      mode === "session" &&
+        sessionLaneKey &&
+        rawActiveCompaction &&
+        !compactionLive &&
+        (runtimeSnapshot?.phase !== "awaitingSnapshot" ||
+          (runtimeSnapshot?.compactionInvalidatedEpoch ?? 0) > 0 ||
+          linkedSourceBlocked ||
+          snapshot.gatewayOffline === true ||
+          status?.connected === false ||
+          (laneMember != null && !isLivePresence(laneMember.presence))),
+    );
+    useEffect(() => {
+      if (shouldInvalidateCachedCompaction && sessionLaneKey &&
+        ui.sessionStream.getSnapshot(sessionLaneKey).compaction.active === rawActiveCompaction) {
+        ui.sessionStream.clearCompaction(sessionLaneKey);
+      }
+    }, [rawActiveCompaction, sessionLaneKey, shouldInvalidateCachedCompaction, ui.sessionStream]);
     const harness = laneRuntime?.harness ?? laneMember?.agent;
     const runtimeCwd = laneRuntime?.cwd ?? null;
     const support = compactSupport(normalizeHarnessName(harness), laneRuntime?.transport);
@@ -1830,12 +1863,12 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
 
     const waitingMessagesCount = useMemo(
       () =>
-        mode === "session" && !linkedSourceBlocked
+        mode === "session" && !linkedSourceBlocked && compactionLive
           ? countWaitingMessagesDuringCompaction(streamSnapshot, (id) =>
               ui.sessionStream.isQueueCommandDismissed(sessionLaneKey, id),
             )
           : 0,
-      [linkedSourceBlocked, mode, sessionLaneKey, streamSnapshot, ui],
+      [compactionLive, linkedSourceBlocked, mode, sessionLaneKey, streamSnapshot, ui],
     );
 
     if (waitingForRoster && explicitSessionAuthority) {
@@ -2013,8 +2046,12 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
               // occlusion. As the first row of .nx-main it rendered under the header, unseen.
               header={mode === "session" && !linkedSourceBlocked ? (
                 <CompactingStrip
-                  compaction={streamSnapshot.compaction}
-                  waitingCount={waitingMessagesCount}
+                  compaction={
+                    compactionLive
+                      ? streamSnapshot.compaction
+                      : { active: null, lastCompleted: null }
+                  }
+                  waitingCount={compactionLive ? waitingMessagesCount : 0}
                 />
               ) : undefined}
               overlays={mode === "session" ? (
@@ -2059,17 +2096,35 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                       <span>Compact sent to {displayTarget}</span>
                     </div>
                   ) : mode === "session" &&
-                  streamSnapshot.compaction.active !== null &&
-                  waitingMessagesCount > 0 ? (
-                    <div
-                      className="nx-compact-held-cue"
-                      data-testid="nexus-compacting-held-cue"
-                      role="status"
-                      title="Waiting · sent when compaction ends"
-                    >
-                      <Clock className="nx-compact-held-cue-icon" aria-hidden="true" />
-                      <span>Waiting · sent when compaction ends</span>
-                    </div>
+                  !linkedSourceBlocked &&
+                  compactionLive &&
+                  streamSnapshot.compaction.active !== null ? (
+                    waitingMessagesCount > 0 ? (
+                      <div
+                        className="nx-compact-held-cue"
+                        data-testid="nexus-compacting-held-cue"
+                        role="status"
+                        title="Waiting · sent when compaction ends"
+                      >
+                        <Clock className="nx-compact-held-cue-icon" aria-hidden="true" />
+                        <span>Waiting · sent when compaction ends</span>
+                      </div>
+                    ) : (
+                      <div
+                        className="nx-compact-held-cue"
+                        data-testid="nexus-compacting-composer-cue"
+                        role="status"
+                        title={compactingTooltip(streamSnapshot.compaction.active.trigger)}
+                      >
+                        <span className="nx-compact-spin" aria-hidden="true" />
+                        <span>Compacting context</span>
+                        {streamSnapshot.compaction.active.trigger ? (
+                          <span className="nx-compact-strip-trigger">
+                            {streamSnapshot.compaction.active.trigger}
+                          </span>
+                        ) : null}
+                      </div>
+                    )
                   ) : null}
                   <Composer
                     key={draft.key}

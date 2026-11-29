@@ -1,6 +1,7 @@
 import { createRuntimeReportState, reduceRuntimeReport, type RuntimeReportBinding, type RuntimeReportState } from "./runtimeReportState";
 import { parseRuntimeSnapshotFrame, type RuntimeSnapshotRow } from "./runtimeSnapshot";
 import { isLivePresence } from "./model";
+import { nextCompactionEpoch } from "./sessionStreamStore";
 
 export type RuntimeSnapshotState = {
   phase: "awaitingSnapshot" | "ready" | "unavailable" | "disconnected";
@@ -8,6 +9,8 @@ export type RuntimeSnapshotState = {
   runtime?: RuntimeSnapshotRow; runtimes?: RuntimeSnapshotRow[]; report: RuntimeReportState; closed: boolean;
   /** True once a watch has been refused/unavailable/disconnected, latched across reconnect `connecting` until a fresh `ready` frame arrives. */
   awaitingRecovery?: boolean;
+  /** Monotonic epoch of the most recent non-live/outage transition; vetoes older cached compaction starts after ready recovery. */
+  compactionInvalidatedEpoch?: number;
 };
 
 export function normalizeGatewayUrl(gatewayUrl: string): string {
@@ -68,7 +71,7 @@ export function runtimeUnhealthyReason(
 
 export function createRuntimeSnapshotState(binding: RuntimeReportBinding): RuntimeSnapshotState {
   const normalized = { ...binding, gatewayUrl: normalizeGatewayUrl(binding.gatewayUrl) };
-  return { phase: "awaitingSnapshot", generation: 0, sequence: 0, subscriptionId: "", report: createRuntimeReportState(normalized), closed: false, awaitingRecovery: false };
+  return { phase: "awaitingSnapshot", generation: 0, sequence: 0, subscriptionId: "", report: createRuntimeReportState(normalized), closed: false, awaitingRecovery: false, compactionInvalidatedEpoch: 0 };
 }
 
 /** The integration watch ID is checked by the hook. Socket generation is Lens transport
@@ -80,7 +83,7 @@ export function reduceRuntimeSnapshotState(state: RuntimeSnapshotState, value: u
   const binding = state.report.binding;
   const expectedGateway = normalizeGatewayUrl(binding.gatewayUrl);
   if (typeof event.gatewayUrl !== "string" || normalizeGatewayUrl(event.gatewayUrl) !== expectedGateway || event.agentId !== binding.agentId) return state;
-  if (event.kind === "closed") return { ...state, phase: "disconnected", closed: true, awaitingRecovery: true };
+  if (event.kind === "closed") return { ...state, phase: "disconnected", closed: true, awaitingRecovery: true, compactionInvalidatedEpoch: nextCompactionEpoch() };
   const generation = event.connectionGeneration;
   if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 1) return state;
   if (event.kind === "connecting") {
@@ -92,12 +95,12 @@ export function reduceRuntimeSnapshotState(state: RuntimeSnapshotState, value: u
       phase: "awaitingSnapshot", awaitingRecovery, report: reduceRuntimeReport(state.report, { type: "connect", binding }) };
   }
   if (generation !== state.generation || event.subscriptionId !== state.subscriptionId || !state.subscriptionId) return state;
-  if (event.kind === "disconnected") return { ...state, phase: "disconnected", awaitingRecovery: true };
+  if (event.kind === "disconnected") return { ...state, phase: "disconnected", awaitingRecovery: true, compactionInvalidatedEpoch: nextCompactionEpoch() };
   if (event.kind !== "frame" || state.phase === "disconnected") return state;
   try {
     const frame = parseRuntimeSnapshotFrame(event.frame);
     if (frame.subscriptionId !== state.subscriptionId || frame.agentId !== binding.agentId || frame.sequence <= state.sequence) return state;
-    if (frame.t === "runtime.unavailable") return { ...state, sequence: frame.sequence, phase: "unavailable", awaitingRecovery: true };
+    if (frame.t === "runtime.unavailable") return { ...state, sequence: frame.sequence, phase: "unavailable", awaitingRecovery: true, compactionInvalidatedEpoch: nextCompactionEpoch() };
     const runtime = frame.runtimes.find(row => row.runtimeId === binding.runtimeId);
     const report = reduceRuntimeReport(state.report, { type: "snapshot", generation: state.report.generation, runtime: runtime ?? null });
     // Check explicit acceptance of the incoming report (not the inherited ready
@@ -109,6 +112,7 @@ export function reduceRuntimeSnapshotState(state: RuntimeSnapshotState, value: u
         ...state,
         phase: "unavailable",
         awaitingRecovery: true,
+        compactionInvalidatedEpoch: nextCompactionEpoch(),
         sequence: frame.sequence,
         report,
       };
@@ -118,12 +122,14 @@ export function reduceRuntimeSnapshotState(state: RuntimeSnapshotState, value: u
       ...state,
       phase: "ready",
       awaitingRecovery: false,
+      compactionInvalidatedEpoch: runtime && isSnapshotRuntimeLive(runtime)
+        ? state.compactionInvalidatedEpoch : nextCompactionEpoch(),
       sequence: frame.sequence,
       report,
       runtimes,
       runtime: runtime ? { ...runtime, modelReport: report.report } : undefined,
     };
   } catch {
-    return { ...state, phase: "unavailable", awaitingRecovery: true };
+    return { ...state, phase: "unavailable", awaitingRecovery: true, compactionInvalidatedEpoch: nextCompactionEpoch() };
   }
 }

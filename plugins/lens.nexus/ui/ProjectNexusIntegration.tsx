@@ -10,6 +10,7 @@ import type {
   ProjectAgentWorkdir,
   ProjectCommentDeliveryInput,
   ProjectCommentDeliveryResult,
+  ProjectFleetCompaction,
   ProjectFleetLinkRow,
   ProjectIntegrationBinding,
   ProjectIntegrationOpenInput,
@@ -18,6 +19,16 @@ import type {
   ProjectIntegrationRuntimeLink,
   ProjectRuntimeLinkActions,
 } from "./plugin-api";
+import {
+  countWaitingMessagesDuringCompaction,
+  type NexusSessionStreamStore,
+} from "./sessionStreamStore";
+import {
+  compactingTooltip,
+  findExactRuntimeForMember,
+  isRuntimeCompactionLive,
+  waitingMessagesTooltip,
+} from "./components/CompactingStrip";
 import {
   harnessKind,
   isLivePresence,
@@ -95,6 +106,12 @@ export type ProjectNexusUi = {
   }): Promise<unknown>;
   /** Unread marks for the linked rows; absent: the rows draw no mark. */
   unread?: Pick<RailUnreadTracker, "track" | "mark" | "subscribe" | "getVersion">;
+  /** Live session stream for projecting exact-lane compaction state; optional in tests. */
+  sessionStream?: Pick<NexusSessionStreamStore, "getSnapshot" | "subscribe" | "isQueueCommandDismissed">;
+  sessionLaneKey?: (
+    target: string,
+    authority?: { agentId: string; sessionId: string; gatewayUrl?: string },
+  ) => string;
 };
 
 export type NexusLinkResolution =
@@ -249,6 +266,50 @@ export function openProjectNexusLink(
   );
 }
 
+export type ProjectNexusCompactionReader = Pick<
+  ProjectNexusUi,
+  "sessionStream" | "sessionLaneKey"
+>;
+
+function activeFleetCompaction(
+  member: NexusMember,
+  gatewayUrl: string,
+  snapshot: NexusSnapshot,
+  source?: ProjectNexusCompactionReader,
+): ProjectFleetCompaction | undefined {
+  const exactRuntime = findExactRuntimeForMember(snapshot.runtimes, member);
+  if (
+    !isRuntimeCompactionLive({
+      gatewayOffline: snapshot.gatewayOffline,
+      connected: snapshot.status?.connected === true,
+      memberPresence: member.presence,
+      runtime: exactRuntime,
+    }) ||
+    !member.agentId?.trim() ||
+    !member.sessionId?.trim() ||
+    !source?.sessionStream ||
+    !source?.sessionLaneKey ||
+    !rosterFromCapturedSource(snapshot, gatewayUrl)
+  ) {
+    return undefined;
+  }
+  const laneKey = source.sessionLaneKey(member.name, {
+    gatewayUrl,
+    agentId: member.agentId,
+    sessionId: member.sessionId,
+  });
+  const laneStream = source.sessionStream.getSnapshot(laneKey);
+  const active = laneStream.compaction.active;
+  if (!active) return undefined;
+  const waitingCount = countWaitingMessagesDuringCompaction(laneStream, (id) =>
+    source.sessionStream!.isQueueCommandDismissed(laneKey, id),
+  );
+  return {
+    ...(active.trigger ? { trigger: active.trigger } : {}),
+    ...(waitingCount > 0 ? { waitingCount } : {}),
+  };
+}
+
 /**
  * Fleet rows for the `nexus-agent` links the host passes in, resolved by the
  * same rules as the panel. `online` = live presence (online or busy), never
@@ -258,6 +319,7 @@ export function openProjectNexusLink(
 export function projectNexusFleetRows(
   links: readonly ProjectIntegrationRuntimeLink[],
   snapshot: NexusSnapshot,
+  compactionSource?: ProjectNexusCompactionReader,
 ): ProjectFleetLinkRow[] {
   return links
     .filter((link) => link.kind === NEXUS_AGENT_LINK_KIND)
@@ -287,6 +349,12 @@ export function projectNexusFleetRows(
       if (isLivePresence(member.presence)) {
         const runtime = currentRoster ? runtimeForMember(member, snapshot.runtimes) : null;
         const subagents = currentRoster ? resolveAgentLiveSubagents({ runtime, member }) : [];
+        const compacting = activeFleetCompaction(
+          member,
+          resolution.gatewayUrl,
+          snapshot,
+          compactionSource,
+        );
         return {
           linkId: link.id,
           label: member.name,
@@ -296,6 +364,7 @@ export function projectNexusFleetRows(
           ...(subagents.length > 0 ? { subagents } : {}),
           ...(currentRoster && member.presence === "busy" ? { activity: "working" as const } : {}),
           ...(currentRoster && member.currentWork?.trim() ? { currentWork: member.currentWork.trim() } : {}),
+          ...(compacting ? { compacting } : {}),
           ...detail,
         };
       }
@@ -443,11 +512,19 @@ export function createProjectNexusIntegrationBinding(
     // poller and no persisted live state. Refresh is the store's own
     // (deduplicated) refresh, on demand.
     fleet: {
-      getSnapshot: (links) => projectNexusFleetRows(links, ui.store.getSnapshot()),
-      subscribe: (listener) => ui.store.subscribe(listener),
+      getSnapshot: (links) => projectNexusFleetRows(links, ui.store.getSnapshot(), ui),
+      subscribe: (listener) => {
+        const unsubStore = ui.store.subscribe(listener);
+        if (!ui.sessionStream) return unsubStore;
+        const unsubStream = ui.sessionStream.subscribe(listener);
+        return () => {
+          unsubStore();
+          unsubStream();
+        };
+      },
       refresh: async (links) => {
         await ui.store.refresh();
-        return projectNexusFleetRows(links, ui.store.getSnapshot());
+        return projectNexusFleetRows(links, ui.store.getSnapshot(), ui);
       },
       // On demand only (the project page's branch list): the existing
       // per-agent runtime read, never a poller or a cache.
@@ -507,6 +584,23 @@ function ProjectNexusLinksView({
   const unread = ui.unread;
   // Re-render on mark changes; the marks themselves are read per row below.
   useSyncExternalStore(unread?.subscribe ?? noSubscription, unread?.getVersion ?? noVersion, unread?.getVersion ?? noVersion);
+  const streamVersionRef = useRef(0);
+  const streamSubscribe = ui.sessionStream?.subscribe;
+  useSyncExternalStore(
+    useMemo(
+      () =>
+        streamSubscribe
+          ? (listener: () => void) =>
+              streamSubscribe(() => {
+                streamVersionRef.current += 1;
+                listener();
+              })
+          : noSubscription,
+      [streamSubscribe],
+    ),
+    () => streamVersionRef.current,
+    () => 0,
+  );
   const railConversations = projectNexusRailConversations([...threads, ...agents]);
   const railGateway = railConversations[0]?.gatewayUrl ?? null;
   const railKey = JSON.stringify(railConversations);
@@ -519,6 +613,12 @@ function ProjectNexusLinksView({
   const unreadFor = (resolution: NexusLinkResolution): RailUnreadMark | null => {
     const named = unread ? railConversationOf(resolution) : null;
     return named && unread ? unread.mark(named.gatewayUrl, named.conversation) : null;
+  };
+  const compactingFor = (resolution: NexusLinkResolution): ProjectFleetCompaction | undefined => {
+    if (resolution.state !== "resolved" || resolution.cached || resolution.kind !== NEXUS_AGENT_LINK_KIND) {
+      return undefined;
+    }
+    return activeFleetCompaction(resolution.member, resolution.gatewayUrl, snapshot, ui);
   };
 
   const remove = async (link: ProjectIntegrationRuntimeLink, label: string) => {
@@ -588,6 +688,7 @@ function ProjectNexusLinksView({
               <LinkedAgentRow
                 key={entry.link.id}
                 {...rowProps(entry)}
+                compacting={compactingFor(entry.resolution)}
                 isManager={isManager(entry)}
                 menuItem={projectManager?.menuItems.get(entry.link.id)}
               />
@@ -636,9 +737,10 @@ type LinkRowProps = ProjectNexusLinkEntry & {
   onRemove?: (label: string) => void;
 };
 
-function LinkedAgentRow({ isManager, menuItem, ...props }: LinkRowProps & {
+function LinkedAgentRow({ isManager, menuItem, compacting, ...props }: LinkRowProps & {
   isManager: boolean;
   menuItem?: ReactNode;
+  compacting?: ProjectFleetCompaction;
 }) {
   const { link, resolution } = props;
   const member = resolution.state === "resolved" && resolution.kind === NEXUS_AGENT_LINK_KIND
@@ -649,6 +751,11 @@ function LinkedAgentRow({ isManager, menuItem, ...props }: LinkRowProps & {
   const waitingRequests = useLaneWaitingCount(agentAttentionEndpoint(gateway, member));
   const waitingOnYou = waitingRequests > 0;
   const presence = cached ? "unavailable" : member ? (isLivePresence(member.presence) ? "online" : member.presence) : resolution.state;
+  const compactTitle = compacting
+    ? compacting.waitingCount && compacting.waitingCount > 0
+      ? `${compactingTooltip(compacting.trigger)} · ${waitingMessagesTooltip(compacting.waitingCount)}`
+      : compactingTooltip(compacting.trigger)
+    : undefined;
   return (
     <LinkRow {...props} label={label} menuItem={menuItem} isManager={isManager} waitingRequests={waitingRequests}>
       <span className="nx-agent-ident-wrap">
@@ -657,6 +764,15 @@ function LinkedAgentRow({ isManager, menuItem, ...props }: LinkRowProps & {
       </span>
       <span className="nx-project-link-name">{label}</span>
       {isManager && <span className="nx-project-pm" title="Project manager · Default recipient for project task comments">PM</span>}
+      {compacting && (
+        <span
+          className="nx-project-compacting"
+          data-testid="projects-fleet-compacting"
+          title={compactTitle}
+        >
+          <span className="nx-compact-spin-xs" aria-hidden="true" />
+        </span>
+      )}
       <UnreadMark mark={props.unread} />
       {waitingOnYou ? <AgentWaitingMark count={waitingRequests} /> :
         <span className="nx-project-presence" data-state={presence} aria-hidden="true" />}

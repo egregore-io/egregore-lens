@@ -1,9 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronUp, FileText, Folder, UserRound } from "lucide-react";
 import { useLensRuntimeOptional } from "@/runtime";
+import type { ProjectFleetCompaction } from "@/ports";
 import type { PersistedActionItem, ProjectDetail, ProjectManagerState, ProjectRuntimeLink, ProjectStatusDigestResult } from "@/runtime/types/projects";
 import type { SessionMeta } from "@/runtime/types/sessions";
 import { ProjectManagerAvatar } from "./ProjectIndicators";
+import { ProjectsFleetCompactingBadge } from "./ProjectsHomeFleet";
 import { Identicon } from "@/ui/design/primitives/display/Identicon";
 import { Chip, EmptyState, PanelSurface, SectionHeaderCount, StyledRow, activityTone } from "@/ui/design/patterns";
 import { Button } from "@/ui/design/primitives";
@@ -20,6 +22,7 @@ type AgentRow = {
   text: string | null;
   taskId?: string | null;
   state: "working" | "waiting" | "idle" | "online";
+  compacting?: ProjectFleetCompaction;
   open: (() => void) | null;
 };
 export type OverviewFleet = {
@@ -63,6 +66,7 @@ export function useOverviewFleet({ projectId, detail, sessions, onOpenSession }:
       name: member.label,
       text: connected ? member.currentWork ?? null : null,
       state: member.activity ?? "online",
+      ...(connected && member.compacting ? { compacting: member.compacting } : {}),
       open: member.openable && (connected || member.state === "offline") ? () => open(member) : null,
     };
     if (member.linkId === managerLink?.id) manager = row;
@@ -115,6 +119,7 @@ function Workers({ fleet, actions }: { fleet: OverviewFleet; actions: readonly P
           title={[row.name, row.state, row.text, ticket?.ref].filter(Boolean).join(" · ")}>
           <Identicon tone="neutral" seed={row.name} /><b>{row.name}</b><i data-activity-tone={activityTone(row.state)} aria-label={row.state} />
           <span className="overview-worker-work">{row.text ?? (row.state === "working" ? "" : row.state)}</span>
+          {row.compacting && <ProjectsFleetCompactingBadge compacting={row.compacting} />}
           {row.id === fleet.manager?.id && <Chip>PM</Chip>}
           {ticket?.ref && <Chip>{ticket.ref}</Chip>}
         </StyledRow>

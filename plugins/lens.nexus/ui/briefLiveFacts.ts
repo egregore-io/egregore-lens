@@ -6,6 +6,7 @@ import type {
 } from "@/ui/features/sessionBrief/contract";
 import type { SessionBriefTelemetry } from "@/ui/features/sessionBrief/telemetryContract";
 import { harnessKind, isLivePresence, type NexusMember, type NexusRuntime } from "./model";
+import { NO_COMPACTION_SIGNAL_HARNESSES } from "./harnesses";
 import { parseRuntimeModelReport, type ModelEvidence, type RuntimeModelReport } from "./runtimeTelemetry";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { SessionModelSnapshot } from "./sessionModelState";
@@ -36,8 +37,7 @@ export function formatEffortLabel(id: string): string {
   return EFFORT_LABELS[id] ?? (id ? id[0]!.toUpperCase() + id.slice(1) : id);
 }
 
-/** Harnesses known not to report live compaction start/end signals. */
-export const NO_COMPACTION_SIGNAL_HARNESSES: ReadonlySet<string> = new Set(["opencode"]);
+export { NO_COMPACTION_SIGNAL_HARNESSES };
 
 export const MODEL_REPORT_SLOTS = [
   ["responseReported", "response"],

@@ -104,6 +104,7 @@ Reference implementation of the pattern: the **header contract**
 | Nexus loops | [nexus-loops.md](./nexus-loops.md) | Plugin command registration, native unit ownership, read-only job discovery, daemon companion lifecycle and project-scoped UI tests |
 | Desktop environment / Electron profile | [desktop-environment.md](./desktop-environment.md) | Explicit early userData/sessionData isolation without replacing inherited desktop XDG configuration; external web links remain HTTP(S)-only |
 | Nexus agent context actions | `docs/contracts/nexus-agent-context-actions.md` (I1-I13) | shared context menu/confirmation + stable-id Rename/Kill/Delete gates |
+| Nexus compacting state | [compacting-state.md](./compacting-state.md) (T-467) | `CompactingStrip.tsx`, `Conversation.tsx`, `RailSection.tsx`, `AgentsGrid.tsx`, `agentBrief.tsx`, `ProjectNexusIntegration.tsx` + `isRuntimeCompactionLive` runtime-veto & Vitest suites |
 | Tiling / slot locks / regionClaim (was L4) | tiling protocol + views | FLIPPED 🟢 by liv's enforcement audit 2026-07-05 (`/home/user/Projects/egregore-lens/internal/msg/liv/contract-enforcement-audit.md` row 7): typed source `src/ui/workbench/protocol/tiling.ts` + registry/resolver + gates `conformanceGate.ts:84`, `layoutReducer.ts:397`, `viewSlotLocks.ts:65` + tests |
 | Active-agent inventory seat (T-546) | [usage-monitoring.md](./usage-monitoring.md#active-agent-inventory-seat-t-546) | `agent_inventory.py` + `BackendHost.register_active_agent_inventory` (`events:fleet` capability gate, dispose cleanup) + typed `available`/`unavailable` contract across backend/transport/store/UI + fail-closed unknown-impact removal acknowledgement tests |
 
@@ -211,6 +212,8 @@ than inferring durable offline state.
 Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:ci` runs the full compound, see PROD-READINESS.md) · prime-law ratchet burn-down — ✅ EMPTY (percy, 5 gated batches 2026-07-05: 17 ui-arch + 6 runtime-boundary entries and ledger baseline 8 → all zero; new violations hard-fail) · RB3 detector-gap widening — ✅ DONE (percy: `@/runtime/transports/*` imports now hard-fail outside the runtime layer, `nativeListen` in the raw-helper set, all 3 blind-spot occupants rerouted through runtime facades) · style-audit→CI (rides C5).
 
 ## Update log
+
+- 2026-11-29 — T-467: [Nexus compacting state](./compacting-state.md) projects canonical `nexus.compaction` across strip, composer cue, left rail, Agents Grid, Session Brief, and Projects Center Fleet, with `isRuntimeCompactionLive` fail-closed runtime veto when current runtime evidence is stopped, absent, or unavailable.
 
 - 2026-11-29 — T-572 updates [C40](./comment-threads-ui.md#sending-to-an-agent):
   adds optional `askerLinkId` on `CommentDelivery` (`askerId` on

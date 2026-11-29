@@ -204,6 +204,11 @@ export type PresentationMark = Readonly<{
   emphasis?: "normal" | "muted";
 }>;
 
+export type ProjectFleetCompaction = Readonly<{
+  trigger?: "auto" | "manual";
+  waitingCount?: number;
+}>;
+
 export type ProjectFleetLinkRow = Readonly<{
   linkId: string;
   label: string;
@@ -218,6 +223,8 @@ export type ProjectFleetLinkRow = Readonly<{
   detail?: string;
   /** Replaces `detail` with a host-drawn mark; `detail` stays the fallback text. */
   detailMark?: PresentationMark;
+  /** Live compaction state when the exact bound target is compacting. */
+  compacting?: ProjectFleetCompaction;
 }>;
 
 /**

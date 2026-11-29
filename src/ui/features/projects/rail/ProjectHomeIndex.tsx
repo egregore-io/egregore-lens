@@ -9,7 +9,9 @@ import { Chip, EmptyState, Row, SectionHeader, StyledRow } from "@/ui/design/pat
 import { Identicon } from "@/ui/design/primitives/display/Identicon";
 import { useProjectsHomeRail } from "@/ui/extensions/projects-dashboard/projectsHomeCounts";
 import {
-  ProjectsHomeManagerAvatar, type ProjectsHomeFleet,
+  ProjectsFleetCompactingBadge,
+  ProjectsHomeManagerAvatar,
+  type ProjectsHomeFleet,
 } from "@/ui/extensions/projects-dashboard/ProjectsHomeFleet";
 import { useProjectRailAgentsChannels } from "@/ui/extensions/projects-dashboard/ProjectRailAgentsChannels";
 import { projectAccentStyle, projectIconForValue } from "../projectRailData";
@@ -41,6 +43,7 @@ function ProjectHomeFleetGroup({ fleet, projectId }: { fleet: ProjectsHomeFleet;
         disabled={!member.openable || member.state === "unavailable"}
         onClick={() => fleet.open(member)} title={member.statusLabel}>
         <Identicon seed={member.label} /><span>{member.label}</span>
+        {member.compacting && <ProjectsFleetCompactingBadge compacting={member.compacting} />}
         {member.linkId === fleet.manager?.linkId && <Chip>PM</Chip>}
       </StyledRow>
     );

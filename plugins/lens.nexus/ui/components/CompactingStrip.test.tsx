@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CompactingStrip } from "./CompactingStrip";
+import {
+  CompactingStrip,
+  findExactRuntimeForMember,
+  isRuntimeCompactionLive,
+} from "./CompactingStrip";
+import {
+  createRuntimeSnapshotState,
+  reduceRuntimeSnapshotState,
+} from "../runtimeSnapshotState";
 import { CompactionTranscriptMarker } from "./CompactionTranscriptMarker";
 import { makeRailSection } from "./RailSection";
 import { buildLaneHeader } from "../laneHeader";
@@ -328,6 +336,211 @@ describe("Left rail compaction badge and waiting count (Mock-up B)", () => {
     expect(screen.queryByTestId("nexus-rail-waiting-badge")).toBeNull();
     expect(screen.getAllByTestId("nexus-rail-compacting-badge")).toHaveLength(1);
   });
+
+  it("vetoes rail compacting and waiting badges when exact runtime is stopped while roster remains online, and recovers on fresh live runtime", () => {
+    const stream = new NexusSessionStreamStore();
+    const laneKey = "exact:a_paul:s_paul";
+    stream.bindRuntimeSession(laneKey, "s_paul");
+    stream.apply({
+      session: laneKey,
+      runtimeSessionId: "s_paul",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-rail-1", phase: "started", source: "claude", trigger: "auto" },
+    });
+    stream.apply({
+      session: laneKey,
+      runtimeSessionId: "s_paul",
+      op: "queue_snapshot",
+      queueRevision: 1,
+      queueSequence: 1,
+      commands: [
+        { commandId: "q1", text: "msg 1", state: "queued", createdAt: 1, sequence: 1, revision: 1 },
+      ],
+    });
+
+    const baseSnapshot: NexusSnapshot = {
+      status: { configured: true, connected: true, gatewayUrl: "http://127.0.0.1:4100" },
+      threads: [],
+      members: [
+        {
+          agentId: "a_paul",
+          name: "paul",
+          sessionId: "s_paul",
+          agent: "claude",
+          role: null,
+          presence: "online",
+          currentWork: null,
+        },
+      ],
+      runtimes: [
+        {
+          agentId: "a_paul",
+          runtimeId: "s_paul",
+          active: true,
+          presence: "online",
+          harness: "claude",
+        },
+      ],
+      avatars: new Map(),
+      conversationRevisions: {},
+      errors: {},
+      loading: false,
+    };
+    let current = baseSnapshot;
+    const listeners = new Set<() => void>();
+    const ui = {
+      store: {
+        getSnapshot: () => current,
+        subscribe: (fn: () => void) => {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+        refresh: vi.fn(),
+      },
+      sessionStream: stream,
+      sessionLaneKey: (_name: string, auth?: { agentId: string; sessionId: string }) =>
+        auth ? `exact:${auth.agentId}:${auth.sessionId}` : laneKey,
+      ctx: {
+        storage: { get: (_k: string, fb: unknown) => fb, set: vi.fn() },
+        fail: vi.fn(),
+      },
+      onArchiveChange: () => () => {},
+      archivedThreadNames: () => new Set<string>(),
+      openConversation: vi.fn(),
+      openAgentSession: vi.fn(),
+    } as unknown as NexusUi;
+
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+    expect(screen.getAllByTestId("nexus-rail-compacting-badge")).toHaveLength(1);
+    expect(screen.getAllByTestId("nexus-rail-waiting-badge")).toHaveLength(1);
+
+    // Contradictory stopped canonical runtime vetoes rail badges even with online roster retained.
+    act(() => {
+      current = {
+        ...baseSnapshot,
+        runtimes: [
+          {
+            agentId: "a_other",
+            runtimeId: "s_other",
+            active: true,
+            presence: "online",
+            harness: "claude",
+          },
+          {
+            agentId: "a_paul",
+            runtimeId: "s_paul",
+            active: false,
+            presence: "offline",
+            stoppedAt: 2,
+            harness: "claude",
+          },
+        ],
+      };
+      for (const fn of listeners) fn();
+    });
+    expect(screen.queryByTestId("nexus-rail-compacting-badge")).toBeNull();
+    expect(screen.queryByTestId("nexus-rail-waiting-badge")).toBeNull();
+
+    // Recovery requires fresh current evidence (active live runtime + fresh live episode).
+    act(() => {
+      stream.clearCompaction(laneKey);
+      current = {
+        ...baseSnapshot,
+        runtimes: [
+          {
+            agentId: "a_paul",
+            runtimeId: "s_paul",
+            active: true,
+            presence: "online",
+            harness: "claude",
+          },
+        ],
+      };
+      for (const fn of listeners) fn();
+    });
+    expect(screen.queryByTestId("nexus-rail-compacting-badge")).toBeNull();
+
+    act(() => {
+      stream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_paul",
+        op: "compaction_state",
+        state: "active",
+        compaction: { operationId: "cmp-rail-2", phase: "started", source: "claude", trigger: "manual" },
+      });
+    });
+    expect(screen.getAllByTestId("nexus-rail-compacting-badge")).toHaveLength(1);
+    expect(screen.getAllByTestId("nexus-rail-waiting-badge")).toHaveLength(1);
+  });
+});
+
+describe("isRuntimeCompactionLive & findExactRuntimeForMember", () => {
+  it("fails closed on stopped, absent, or non-ready runtime evidence and enforces strict ID matching", () => {
+    expect(
+      isRuntimeCompactionLive({
+        connected: true,
+        memberPresence: "online",
+        runtime: { active: false, presence: "offline", stoppedAt: 2 },
+      }),
+    ).toBe(false);
+    expect(
+      isRuntimeCompactionLive({
+        connected: true,
+        memberPresence: "online",
+        runtime: { active: true, presence: "online", stoppedAt: 2 },
+      }),
+    ).toBe(false);
+    expect(
+      isRuntimeCompactionLive({
+        connected: true,
+        memberPresence: "online",
+        runtime: { active: true, presence: "offline" },
+      }),
+    ).toBe(false);
+    for (const phase of ["unavailable", "disconnected", "awaitingSnapshot"] as const) {
+      expect(
+        isRuntimeCompactionLive({
+          connected: true,
+          memberPresence: "online",
+          runtime: { active: true, presence: "online" },
+          runtimePhase: phase,
+        }),
+      ).toBe(false);
+    }
+    expect(
+      isRuntimeCompactionLive({
+        connected: true,
+        memberPresence: "online",
+        runtime: null,
+        runtimePhase: "ready",
+      }),
+    ).toBe(false);
+    expect(
+      isRuntimeCompactionLive({
+        connected: true,
+        memberPresence: "online",
+        runtime: { active: true, presence: "online" },
+        runtimePhase: "ready",
+      }),
+    ).toBe(true);
+
+    const matched = findExactRuntimeForMember(
+      [
+        { agentId: "a2", runtimeId: "s2", name: "paul", active: false, presence: "offline", harness: "claude" },
+        { agentId: "a1", runtimeId: "s1", active: true, presence: "online", harness: "claude" },
+      ],
+      { agentId: "a1", sessionId: "s1", name: "paul" },
+    );
+    expect(matched?.agentId).toBe("a1");
+    expect(
+      findExactRuntimeForMember(
+        [{ agentId: "a2", runtimeId: "s2", name: "paul", active: true, presence: "online", harness: "claude" }],
+        { agentId: "a1", sessionId: "s1", name: "paul" },
+      ),
+    ).toBeNull();
+  });
 });
 
 describe("Lane header: Antigravity label and no-signal harness indicator", () => {
@@ -370,10 +583,14 @@ describe("Lane header: Antigravity label and no-signal harness indicator", () =>
     expect(decl.items.find((i) => i.id === "compaction-unsupported")).toBeUndefined();
   });
 
-  it("shows no-signal telemetry icon with fold:3 for opencode", () => {
+  it.each([
+    ["opencode", "OpenCode does not report compaction"],
+    ["hermes", "Hermes does not report compaction"],
+    ["pi", "Pi does not report compaction"],
+  ] as const)("shows no-signal telemetry icon with fold:3 for %s", (agent, expectedLabel) => {
     const decl = buildLaneHeader({
-      member: baseMember({ name: "ray", agent: "opencode" }),
-      runtime: baseRuntime({ harness: "opencode" }),
+      member: baseMember({ name: "ray", agent }),
+      runtime: baseRuntime({ harness: agent }),
       turnActive: true,
       workingSince: 0,
       now: 60_000,
@@ -386,6 +603,158 @@ describe("Lane header: Antigravity label and no-signal harness indicator", () =>
     expect(indicator).toBeTruthy();
     expect(indicator?.display).toBe("icon");
     expect(indicator?.fold).toBe(3);
-    expect(indicator?.label).toBe("OpenCode does not report compaction");
+    expect(indicator?.label).toBe(expectedLabel);
   });
+
+  it.each(["claude", "codex", "agy"] as const)(
+    "omits no-signal telemetry icon for compaction-reporting harness %s",
+    (agent) => {
+      const decl = buildLaneHeader({
+        member: baseMember({ name: "ray", agent }),
+        runtime: baseRuntime({ harness: agent }),
+        turnActive: true,
+        workingSince: 0,
+        now: 60_000,
+        face: "chat",
+        setFace: vi.fn(),
+        onInterrupt: vi.fn(),
+        avatarSeed: "ray",
+      });
+      expect(decl.items.find((i) => i.id === "compaction-unsupported")).toBeUndefined();
+    },
+  );
+});
+
+describe("isRuntimeCompactionLive recovery invalidation without manual clear", () => {
+  it.each(["unavailable", "stopped", "ready-absent", "disconnected"] as const)(
+    "keeps old-op vetoed across ready -> %s -> ready(same live runtime) until a fresh start arrives",
+    (outage) => {
+      const stream = new NexusSessionStreamStore();
+      const laneKey = "exact:a_hugo:s_hugo";
+      stream.bindRuntimeSession(laneKey, "s_hugo");
+      const binding = { gatewayUrl: "http://nexus", agentId: "a_hugo", runtimeId: "s_hugo" };
+      const liveRow = {
+        agentId: "a_hugo",
+        runtimeId: "s_hugo",
+        harness: "claude",
+        active: true,
+        presence: "online",
+        startedAt: 1,
+      };
+
+      // 1. Initial ready runtime + cached old-op start
+      let snap = reduceRuntimeSnapshotState(createRuntimeSnapshotState(binding), {
+        ...binding,
+        kind: "connecting",
+        connectionGeneration: 1,
+        subscriptionId: "s1",
+      });
+      snap = reduceRuntimeSnapshotState(snap, {
+        ...binding,
+        kind: "frame",
+        connectionGeneration: 1,
+        subscriptionId: "s1",
+        frame: { t: "runtime.snapshot", subscriptionId: "s1", agentId: "a_hugo", sequence: 1, runtimes: [liveRow] },
+      });
+      stream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_hugo",
+        op: "compaction_state",
+        state: "active",
+        compaction: { operationId: "old-op", phase: "started", source: "claude", trigger: "auto" },
+      });
+
+      const check = () =>
+        isRuntimeCompactionLive({
+          gatewayOffline: false,
+          connected: true,
+          memberPresence: "online",
+          runtime: snap.runtime ?? null,
+          runtimePhase: snap.phase,
+          runtimeInvalidatedEpoch: snap.compactionInvalidatedEpoch,
+          activeEpisode: stream.getSnapshot(laneKey).compaction.active,
+        });
+
+      expect(check()).toBe(true);
+
+      // 2. Positive outage / contradiction transition (NO manual clearCompaction!)
+      if (outage === "unavailable") {
+        snap = reduceRuntimeSnapshotState(snap, {
+          ...binding,
+          kind: "frame",
+          connectionGeneration: 1,
+          subscriptionId: "s1",
+          frame: { t: "runtime.unavailable", subscriptionId: "s1", agentId: "a_hugo", sequence: 2, reason: "unavailable" },
+        });
+      } else if (outage === "stopped") {
+        snap = reduceRuntimeSnapshotState(snap, {
+          ...binding,
+          kind: "frame",
+          connectionGeneration: 1,
+          subscriptionId: "s1",
+          frame: {
+            t: "runtime.snapshot",
+            subscriptionId: "s1",
+            agentId: "a_hugo",
+            sequence: 2,
+            runtimes: [{ ...liveRow, active: false, presence: "offline", stoppedAt: 2 }],
+          },
+        });
+      } else if (outage === "ready-absent") {
+        snap = reduceRuntimeSnapshotState(snap, {
+          ...binding,
+          kind: "frame",
+          connectionGeneration: 1,
+          subscriptionId: "s1",
+          frame: { t: "runtime.snapshot", subscriptionId: "s1", agentId: "a_hugo", sequence: 2, runtimes: [] },
+        });
+      } else {
+        snap = reduceRuntimeSnapshotState(snap, {
+          ...binding,
+          kind: "disconnected",
+          connectionGeneration: 1,
+          subscriptionId: "s1",
+        });
+      }
+      expect(check()).toBe(false);
+
+      // 3. Recovery to ready(same live runtime) WITHOUT any new compaction start -> old-op MUST remain vetoed!
+      if (outage === "disconnected") {
+        snap = reduceRuntimeSnapshotState(snap, {
+          ...binding,
+          kind: "connecting",
+          connectionGeneration: 2,
+          subscriptionId: "s2",
+        });
+        expect(check()).toBe(false);
+        snap = reduceRuntimeSnapshotState(snap, {
+          ...binding,
+          kind: "frame",
+          connectionGeneration: 2,
+          subscriptionId: "s2",
+          frame: { t: "runtime.snapshot", subscriptionId: "s2", agentId: "a_hugo", sequence: 1, runtimes: [liveRow] },
+        });
+      } else {
+        snap = reduceRuntimeSnapshotState(snap, {
+          ...binding,
+          kind: "frame",
+          connectionGeneration: 1,
+          subscriptionId: "s1",
+          frame: { t: "runtime.snapshot", subscriptionId: "s1", agentId: "a_hugo", sequence: 3, runtimes: [liveRow] },
+        });
+      }
+      expect(snap.phase).toBe("ready");
+      expect(check()).toBe(false);
+
+      // 4. Fresh compaction start event on the recovered live runtime displays normally.
+      stream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_hugo",
+        op: "compaction_state",
+        state: "active",
+        compaction: { operationId: "fresh-op", phase: "started", source: "claude", trigger: "manual" },
+      });
+      expect(check()).toBe(true);
+    },
+  );
 });

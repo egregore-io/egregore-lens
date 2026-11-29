@@ -368,3 +368,126 @@ it("exits waiting state on failed or expired sign-in, shows step diagnostic, and
   fireEvent.click(agy.getByRole("button", { name: "Close" }));
   expect(agy.queryByText(/Sign-in timed out\./)).toBeNull();
 });
+
+describe("UsageStrip vendor grouping", () => {
+  it("groups multi-account vendors under one vendor header while keeping single-account vendors as single compact rows", async () => {
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: now + 60 * 3600 },
+          { key: "five_hour", label: "5-hour limit", weekly: false, percent_left: 40, remaining_amount: null, resets_at: now + 7200 },
+          { key: "seven_day_fable_5", label: "7-day Fable 5", weekly: true, percent_left: 25, remaining_amount: null, resets_at: now + 60 * 3600 },
+        ],
+      }),
+      account("codex", {
+        slot: 1,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 82, remaining_amount: null, resets_at: now + 147 * 3600 },
+          { key: "five_hour", label: "5-hour limit", weekly: false, percent_left: 90, remaining_amount: null, resets_at: now + 3600 },
+        ],
+      }),
+      account("claude", {
+        slot: 2,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 84, remaining_amount: null, resets_at: now + 50 * 3600 },
+          { key: "five_hour", label: "5-hour limit", weekly: false, percent_left: 95, remaining_amount: null, resets_at: now + 3600 },
+        ],
+      }),
+      account("agy", {
+        slot: 1,
+        windows: [
+          { key: "claude_gpt_weekly", label: "Claude and GPT Weekly", weekly: true, percent_left: 85, remaining_amount: null, resets_at: now + 12600 },
+          { key: "gemini_weekly", label: "Gemini Weekly", weekly: true, percent_left: 92, remaining_amount: null, resets_at: now + 12600 },
+        ],
+      }),
+      account("glm", { slot: 1, auth_state: "expired", windows: [] }),
+      account("opencode-go", { slot: 1, auth_state: "not_seen", windows: [] }),
+    ];
+
+    render(<UsageStrip />);
+    const strip = screen.getByRole("region", { name: "Usage" });
+    const topItems = Array.from(strip.querySelectorAll(".usage-strip-list > li"));
+    expect(topItems).toHaveLength(5);
+
+    const vendorOrder = topItems.map(item =>
+      item.querySelector(".usage-strip-vendor-name")?.textContent ??
+      item.querySelector(".usage-strip-name")?.textContent);
+    expect(vendorOrder).toEqual(["Claude", "Codex", "agy", "GLM", "OpenCode Go"]);
+
+    expect(strip.querySelectorAll(".usage-strip-vendor")).toHaveLength(1);
+    expect(within(strip).queryByText("Claude · Account 1")).toBeNull();
+    expect(within(strip).queryByText("Claude · Account 2")).toBeNull();
+
+    const claudeList = within(strip).getByRole("list", { name: "Claude" });
+    const claudeRows = within(claudeList).getAllByRole("button");
+    expect(claudeRows).toHaveLength(2);
+    expect(claudeRows.map(btn => btn.querySelector(".usage-strip-name")?.textContent)).toEqual(["Account 1", "Account 2"]);
+    expect(claudeRows.every(btn => btn.getAttribute("data-nested") === "true")).toBe(true);
+
+    expect(claudeRows[0].getAttribute("aria-label")).toContain("Claude · Account 1");
+    expect(claudeRows[0].getAttribute("aria-label")).toContain("5%");
+    expect(within(claudeRows[0]).getAllByRole("meter")).toHaveLength(2);
+    expect(within(claudeRows[0]).getByText("5%")).toBeTruthy();
+    expect(within(claudeRows[0]).getByText(/2d (11|12)h/)).toBeTruthy();
+    expect(within(claudeRows[0]).getByLabelText("Weekly allowance below threshold")).toBeTruthy();
+
+    expect(within(claudeRows[1]).getByText("84%")).toBeTruthy();
+    expect(within(claudeRows[1]).queryByLabelText("Weekly allowance below threshold")).toBeNull();
+
+    // Extra limits remain available on hover/focus without crowding the compact row.
+    fireEvent.focus(claudeRows[0]);
+    const tooltips = await screen.findAllByRole("tooltip");
+    expect(tooltips.some(tip => tip.textContent?.includes("7-day Fable 5 · 25%"))).toBe(true);
+
+    // Single-account vendors stay single compact rows carrying the vendor name and status.
+    expect(within(strip).getByRole("button", { name: /Codex usage/ })).toBeTruthy();
+    expect(within(strip).getByRole("button", { name: /agy usage/ })).toBeTruthy();
+    expect(within(strip).getByText("Login expired")).toBeTruthy();
+    expect(within(strip).getByText("Not seen yet")).toBeTruthy();
+  });
+
+  it("handles 3+ accounts with not-seen/error states and collapses to a single row when only one account is enabled", () => {
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 50, remaining_amount: null, resets_at: now + 3600 }],
+      }),
+      account("claude", {
+        slot: 2,
+        auth_state: "not_seen",
+        stale: true,
+        observed_at: null,
+        windows: [],
+      }),
+      account("claude", {
+        slot: 3,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 10, remaining_amount: null, resets_at: now + 3600 }],
+      }),
+      account("codex", { slot: 1, enabled: false }),
+      account("codex", {
+        slot: 2,
+        enabled: true,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 75, remaining_amount: null, resets_at: now + 7200 }],
+      }),
+    ];
+
+    render(<UsageStrip />);
+    const strip = screen.getByRole("region", { name: "Usage" });
+    expect(strip.querySelectorAll(".usage-strip-vendor")).toHaveLength(1);
+
+    const claudeList = within(strip).getByRole("list", { name: "Claude" });
+    const claudeRows = within(claudeList).getAllByRole("button");
+    expect(claudeRows.map(btn => btn.querySelector(".usage-strip-name")?.textContent)).toEqual([
+      "Account 3",
+      "Account 1",
+      "Account 2",
+    ]);
+    expect(within(claudeRows[2]).getByText("Usage unavailable")).toBeTruthy();
+
+    // Only one Codex account is enabled, so it renders as a single compact row rather than a section header.
+    const codexRow = within(strip).getByRole("button", { name: /Codex · Account 2 usage/ });
+    expect(codexRow.getAttribute("data-nested")).toBeNull();
+    expect(codexRow.querySelector(".usage-strip-name")?.textContent).toBe("Codex · Account 2");
+  });
+});

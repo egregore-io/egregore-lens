@@ -21,6 +21,13 @@
     gap: 10px; align-items: center; min-height: 28px; text-align: left; padding: 0 6px; border-radius: 6px;
   }
   .usage-strip-row:hover, .usage-strip-row:focus-visible, .usage-icon:hover:not(:disabled) { background: var(--lens-bg-hover); }
+  .usage-strip-vendor { display: flex; align-items: center; gap: 10px; min-height: 26px; padding: 0 6px; }
+  .usage-strip-vendor-name {
+    font: 550 var(--lens-text-micro) var(--lens-font-mono); color: var(--lens-text-secondary);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .usage-strip-indent { width: 22px; height: 1px; }
+  .usage-strip-row[data-nested="true"] .usage-strip-name { padding-left: var(--lens-space-2); }
   .usage-mark {
     background: var(--lens-bg-tertiary);
     display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; border: 1px solid var(--lens-border-strong);

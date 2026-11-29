@@ -232,7 +232,7 @@ describe("FileViewer visible Read | Edit switch", () => {
   it("keeps Preview and Source coherent with Read | Edit on markdown files, including declined opens", async () => {
     const file = fileOf("/repo/notes.md", "# Title\n\nBody");
     const openDeclined = vi.fn(async () => {
-      throw new Error("It is not inside a folder linked to a project. Link its folder to a project to edit it here.");
+      throw new Error("Permission denied: it is read-only.");
     });
     const { container, rerender } = render(
       <FileViewer
@@ -252,7 +252,7 @@ describe("FileViewer visible Read | Edit switch", () => {
     // Declined Edit keeps Markdown in Preview and shows the read-only reason visibly inline.
     fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("not inside a folder linked to a project");
+    expect(alert.textContent).toContain("Permission denied: it is read-only.");
     expect(container.querySelector(".markdown-file-preview")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Read mode" }).getAttribute("aria-pressed")).toBe("true");
 
@@ -664,5 +664,75 @@ describe("FileViewer visible Read | Edit switch", () => {
     await waitFor(() => {
       expect(cmContent.contains(document.activeElement)).toBe(true);
     });
+  });
+
+  it("edits and saves a file outside any project-linked folder and clears dirty state (T-578)", async () => {
+    const outsideFile = fileOf("/home/earl/Downloads/scratch.md", "# Scratch\n");
+    const saveFile = vi.fn(async (_binding: FileEditBinding, contents: string) => ({
+      ...outsideFile,
+      contents,
+    }));
+    const { container } = render(
+      <FileViewer
+        {...baseProps}
+        activePath={outsideFile.path}
+        file={outsideFile}
+        openPaths={[outsideFile.path]}
+        onOpenFileEdit={workspaceOpen}
+        onSaveFile={saveFile}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await typeInEditor(container, "\nUpdated outside project");
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+
+    await waitFor(() => expect(saveFile).toHaveBeenCalledTimes(1));
+    expect(saveFile.mock.calls[0]?.[0]).toMatchObject({
+      writer: "workspace",
+      path: "/home/earl/Downloads/scratch.md",
+    });
+    expect(saveFile.mock.calls[0]?.[1]).toContain("Updated outside project");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Read mode" }).getAttribute("aria-pressed")).toBe("true");
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("surfaces a clear permission-denied error on save and preserves unsaved text and dirty state (T-578)", async () => {
+    const file = fileOf("/etc/hosts", "127.0.0.1 localhost\n");
+    const saveFile = vi.fn(async (): Promise<WorkspaceFileReadResult> => {
+      throw new Error(
+        "Could not save hosts: Permission denied. hosts on disk is unchanged. Your text is still here.",
+      );
+    });
+    const { container } = render(
+      <FileViewer
+        {...baseProps}
+        activePath={file.path}
+        file={file}
+        openPaths={[file.path]}
+        onOpenFileEdit={workspaceOpen}
+        onSaveFile={saveFile}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await typeInEditor(container, "127.0.0.1 test.local\n");
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Permission denied");
+    expect(alert.textContent).toContain("Your text is still here.");
+    expect(alert.textContent).not.toMatch(/Traceback|Errno|at Object\./);
+    // Editor stays open with dirty unsaved content intact.
+    expect(container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true");
+    expect(container.querySelector(".cm-content")?.textContent).toContain("127.0.0.1 test.local");
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement).disabled).toBe(false);
   });
 });

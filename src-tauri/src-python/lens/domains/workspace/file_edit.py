@@ -10,12 +10,14 @@ is trusted later. The conditions are listed in C30 and in
 ``_publication_refusal``.
 
 Admission. Files has no path authority of its own (its path bar opens any
-absolute path), so the host admits a file for editing only when the Files
-pane read that exact selected path in this visit (``record_visit_read``) and
-its target lies inside a folder currently linked to a project (a C44 workspace
-resource) whose most specific links are all writable. When several projects
-link the same folder and any of them is read-only, editing is denied, in any
-row order: no project is distinguished in Files. The selected path stays
+absolute path), so the host admits a file for editing when the Files pane read
+that exact selected path in this visit (``record_visit_read``), its target is
+not restricted by Lens's internal project-home rules (``<data home>/projects/``)
+and no covering most-specific C44 workspace link marks its folder read-only.
+Any ordinary file the user opens outside linked folders is editable by the
+user (T-578); agent access rules remain separate and unchanged. When several
+projects link the same folder and any of them is read-only, editing is denied,
+in any row order: no project is distinguished in Files. The selected path stays
 distinct from the resolved preview, so a link is still declined.
 
 Begin. ``begin_file_edit`` opens the exact bytes of an existing, singly
@@ -221,11 +223,14 @@ def linked_workspace_roots() -> list[tuple[str, str]]:
     return [(os.path.realpath(path), trust) for path, trust in workspace_folder_links()]
 
 
-def _link_reason(canonical: str) -> str | None:
-    """Why the current project links do not let this file be edited, or None.
+def _link_reason(canonical: str, selected: str | None = None) -> str | None:
+    """Why current project or link restrictions do not let this file be edited, or None.
 
-    The most specific covering links decide. When several (one folder linked by
-    several projects) disagree, editing is denied: Files names no project.
+    Files outside Lens's internal projects home and outside any read-only linked
+    folder are editable by the user (T-578). Inside C44 linked folders, the most
+    specific covering links decide; when several (one folder linked by several
+    projects) disagree and any is read-only, editing is denied: Files names no
+    project.
     """
     from lens.domains.workspace.project_documents import project_document_reason
 
@@ -234,7 +239,7 @@ def _link_reason(canonical: str) -> str | None:
         for root, trust in linked_workspace_roots()
         if canonical == root or canonical.startswith(root.rstrip(os.sep) + os.sep)
     ]
-    in_projects, project_reason = project_document_reason(canonical)
+    in_projects, project_reason = project_document_reason(canonical, selected=selected)
     if in_projects:
         # A project's own page. A workspace link here can only restrict, never grant.
         if project_reason:
@@ -243,7 +248,7 @@ def _link_reason(canonical: str) -> str | None:
             return "A read-only link covers it, so it cannot be edited here."
         return None
     if not covering:
-        return "It is not inside a folder linked to a project. Link its folder to a project to edit it here."
+        return None
     deepest = max(len(root) for root, _ in covering)
     trusts = {trust for root, trust in covering if len(root) == deepest}
     if trusts & _READ_ONLY_TRUST:
@@ -261,7 +266,7 @@ def _admission_reason(selected: str, visit_id: str | None) -> str | None:
     canonical = os.path.realpath(selected)
     if canonical != shown:
         return "It is not the file Files showed for this path. Open it again, then press Edit."
-    return _link_reason(canonical)
+    return _link_reason(canonical, selected=selected)
 
 
 _POLICY_UNAVAILABLE = (
@@ -411,6 +416,10 @@ def begin_file_edit(
         link = os.lstat(requested)
     except FileNotFoundError:
         return _declined(requested, "It does not exist.")
+    except PermissionError:
+        return _declined(requested, "Permission denied.")
+    except OSError as error:
+        return _declined(requested, f"It could not be accessed ({error.strerror or error}).")
     if stat.S_ISLNK(link.st_mode):
         return _declined(requested, "It is a link. Open the file it points to and edit that.")
     if not stat.S_ISREG(link.st_mode):
@@ -420,6 +429,8 @@ def begin_file_edit(
     canonical = os.path.realpath(requested)
     try:
         fd = os.open(canonical, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
+    except PermissionError:
+        return _declined(canonical, "Permission denied.")
     except OSError:
         return _declined(canonical, "It could not be opened.")
     try:
@@ -432,6 +443,8 @@ def begin_file_edit(
             return _declined(canonical, "Lens could not read its extended attributes, so it cannot keep them.")
         try:
             data = _read_all(fd, MAX_EDIT_BYTES + 1)
+        except PermissionError:
+            return _declined(canonical, "Permission denied.")
         except OSError:
             return _declined(canonical, "It could not be read.")
     finally:
@@ -439,7 +452,9 @@ def begin_file_edit(
     if len(data) > MAX_EDIT_BYTES:
         return _declined(canonical, "It is too large to edit here.")
     if not os.access(canonical, os.W_OK):
-        return _declined(canonical, "It is read-only.")
+        if os.geteuid() != 0 and opened.st_uid != os.geteuid():
+            return _declined(canonical, "Permission denied: it belongs to another user and is not writable.")
+        return _declined(canonical, "Permission denied: it is read-only.")
     metadata = _metadata_reason(opened, os.path.dirname(canonical), xattrs)
     if metadata:
         return _declined(canonical, metadata)
@@ -497,8 +512,18 @@ def _refused(path: str, refusal: str, message: str) -> WorkspaceFileEditSaveResu
     )
 
 
+def _os_error_reason(error: OSError) -> str:
+    if error.errno == errno.EACCES:
+        return "Permission denied"
+    if error.errno == errno.EPERM:
+        return "Permission denied (operation not permitted)"
+    if error.errno == errno.EROFS:
+        return "Read-only file system"
+    return error.strerror or str(error)
+
+
 def _failed(path: str, name: str, error: OSError) -> WorkspaceFileEditSaveResult:
-    reason = error.strerror or str(error)
+    reason = _os_error_reason(error)
     return WorkspaceFileEditSaveResult(
         path=path,
         status="failed",
@@ -594,8 +619,9 @@ def _publication_refusal(
 ) -> tuple[WorkspaceFileEditSaveResult | None, str, os.stat_result | None]:
     """Every Begin condition, against current state. Returns (refusal, state, stat).
 
-    1. the host; 2. the admission (an exact Files read in this visit, a current
-    link, every most specific link writable); 3. the named path: the selected
+    1. the host; 2. the admission (an exact Files read in this visit, not
+    restricted by internal project-home rules or a read-only covering link);
+    3. the named path: the selected
     path, not a link, resolving to the granted target; 4. a regular file with one
     link and the granted identity; 5. the whole file at most 2 MiB with the
     granted bytes; 6. the file writable; 7. its owner, group and extended
@@ -610,7 +636,7 @@ def _publication_refusal(
         if state == "already":
             return None, state, st
         if not os.access(grant.path, os.W_OK):
-            return _refused(grant.path, "read_only", f"{name} became read-only. {_unchanged(name)}"), "refused", st
+            return _refused(grant.path, "read_only", f"Permission denied: {name} became read-only. {_unchanged(name)}"), "refused", st
         reason = _metadata_reason(st, os.path.dirname(grant.path), _xattr_names(grant.path))
         if reason:
             return _refused(grant.path, "metadata", f"{reason} {_unchanged(name)}"), "refused", st

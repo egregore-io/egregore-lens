@@ -1,14 +1,25 @@
-import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Check, Clock3, CornerUpLeft, ExternalLink, Send, X } from "lucide-react";
 import { useDecisionCardSender } from "./DecisionDiscussSlot";
-import { actionItemKind, InlineSubjectDiscussion, openReferenceOverlay, openTicketAnywhere, ticketBrief } from "@/ui/extensions/host";
-import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
-import type { CommentEntryView } from "@/ports/comments/CommentsPort";
-import { Button, IconButton, Identicon, Input } from "@/ui/design/primitives";
+import {
+  actionItemKind,
+  CommentThreads,
+  InlineSubjectDiscussion,
+  isPersonAssignee,
+  openReferenceOverlay,
+  openTicketAnywhere,
+  TaskDiscussionSummaries,
+  ticketBrief,
+  useOpenTaskTabOptional,
+  useOpenTaskTabReplacing,
+  useProjectCommentDelivery,
+  type CommentSubjectInput,
+  type PersistedActionItem,
+} from "@/ui/extensions/host";
+import { Button, IconButton, Input } from "@/ui/design/primitives";
 import { KeyboardHint } from "@/ui/design/patterns";
 import {
   changeNeedTicket,
-  deferNeedWrite,
   recordDecision,
   recordNeed,
   type ProjectsHomeNeed,
@@ -66,56 +77,45 @@ function Reply({
   );
 }
 
-function Discussion({ row, threadId }: { row: ProjectsHomeNeed; threadId: string }) {
-  const port = useRuntimeCommentsPort();
-  const [entries, setEntries] = useState<CommentEntryView[] | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    if (!port) return;
-    let version = 0;
-    const read = async () => {
-      const current = ++version;
-      try {
-        const page = await port.listEntries(threadId, { limit: 20 });
-        if (version === current) {
-          setEntries(page.entries);
-          setError("");
-        }
-      } catch (error) {
-        if (version === current) setError(String(error));
-      }
-    };
-    void read();
-    const unsubscribe = port.subscribe((change) => {
-      if (change.threadId === threadId) void read();
-    });
-    return () => {
-      version++;
-      unsubscribe();
-    };
-  }, [port, threadId]);
+const EMPTY_TASKS: readonly { id: string }[] = [];
+
+function ticketAskerId(row: ProjectsHomeNeed, ticket: PersistedActionItem): string | null {
+  return row.askerId ?? (ticket.origin?.id && !isPersonAssignee(ticket.origin.id) ? ticket.origin.id : null);
+}
+
+/** The ticket rail's card discussion and C40 delivery, hosted inline on a Needs you row. */
+function TicketNeedDiscussion({
+  ticket,
+  askerId,
+  threadId,
+}: {
+  ticket: PersistedActionItem;
+  askerId: string | null;
+  threadId?: string;
+}) {
+  const delivery = useProjectCommentDelivery({
+    projectId: ticket.egregoreProjectId || null,
+    assigneeId: ticket.assignee?.id ?? null,
+    askerId,
+  });
+  const subject = useMemo<CommentSubjectInput>(
+    () => ({ kind: "task", taskId: ticket.id, alias: ticket.ref ?? null, title: ticket.title }),
+    [ticket.id, ticket.ref, ticket.title],
+  );
+  const initial = useMemo(() => (threadId ? { taskId: ticket.id, threadId } : undefined), [ticket.id, threadId]);
+  const panel = (
+    <CommentThreads
+      subject={subject}
+      presentation="card"
+      label={`Comments on ${ticket.ref ?? ticket.title}`}
+      delivery={delivery}
+    />
+  );
+  if (!initial) return panel;
   return (
-    <>
-      {error && <p role="alert">{error}</p>}
-      {!port ? <p>Discussion unavailable.</p> : !entries && !error ? <p>Reading discussion…</p> : null}
-      {entries?.map((entry) => (
-        <div key={entry.id} className="project-need-message">
-          <Identicon seed={entry.author.id || entry.author.label || "user"} />
-          <div>
-            <small>{entry.author.label}</small>
-            <p>{entry.body}</p>
-          </div>
-        </div>
-      ))}
-      {port && (
-        <Reply
-          label="Reply"
-          placeholder="Reply…"
-          disabled={!entries || !!error}
-          submit={(text) => deferNeedWrite(row, "Adding reply", () => port.appendComment(threadId, text))}
-        />
-      )}
-    </>
+    <TaskDiscussionSummaries tasks={EMPTY_TASKS} initialCommentThread={initial}>
+      {panel}
+    </TaskDiscussionSummaries>
   );
 }
 
@@ -165,13 +165,49 @@ function DecisionActions({ row, body }: { row: ProjectsHomeNeed; body: Extract<P
 
 export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
   const body = row.body;
+  const openTaskTab = useOpenTaskTabOptional();
+  const openTaskTabReplacing = useOpenTaskTabReplacing();
   const [mode, setMode] = useState<"normal" | "return" | "later">("normal");
   const [windowTime, setWindowTime] = useState("");
+  const openTicket = (ticket: PersistedActionItem, from: HTMLElement, threadId?: string) => {
+    if (!threadId && openTicketAnywhere(ticket.id, "rail", from) !== "fallback") return;
+    if (ticket.ref) {
+      if (threadId && openTaskTabReplacing) {
+        openTaskTabReplacing(ticket.ref, null, threadId);
+        return;
+      }
+      if (openTaskTab) {
+        openTaskTab(ticket.ref);
+        return;
+      }
+      if (threadId && openTicketAnywhere(ticket.id, "rail", from) !== "fallback") return;
+      openReferenceOverlay({ kind: "ticket", alias: ticket.ref });
+    } else if (threadId) {
+      openTicketAnywhere(ticket.id, "rail", from);
+    }
+  };
   let content: ReactNode;
   if (body.kind === "decision") {
     content = <DecisionActions row={row} body={body} />;
   } else if (body.kind === "discussion") {
-    content = <Discussion row={row} threadId={body.threadId} />;
+    const ticket = body.ticket;
+    content = (
+      <>
+        <div className="project-need-actions">
+          <Button
+            variant="outline"
+            size="sm"
+            type="button"
+            title="Open this ticket on the Action Board"
+            onClick={(event) => openTicket(ticket, event.currentTarget, body.threadId)}
+          >
+            <ExternalLink />
+            Open
+          </Button>
+        </div>
+        <TicketNeedDiscussion ticket={ticket} askerId={row.askerId ?? null} threadId={body.threadId} />
+      </>
+    );
   } else if (body.kind === "ticket" || body.kind === "install") {
     const ticket = body.ticket;
     const Description = body.review?.Description;
@@ -183,12 +219,14 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
         {Description ? <Description text={ticket.description} /> : <p>{ticket.description}</p>}
       </div>
     );
-    const open = (event: MouseEvent<HTMLElement>) => {
-      if (openTicketAnywhere(ticket.id, "rail", event.currentTarget) !== "fallback") return;
-      if (ticket.ref) openReferenceOverlay({ kind: "ticket", alias: ticket.ref });
-    };
     const openButton = (
-      <Button variant="outline" size="sm" type="button" title="Open this ticket on the Action Board" onClick={open}>
+      <Button
+        variant="outline"
+        size="sm"
+        type="button"
+        title="Open this ticket on the Action Board"
+        onClick={(event) => openTicket(ticket, event.currentTarget)}
+      >
         <ExternalLink />
         Open
       </Button>
@@ -290,7 +328,8 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
     {body.kind === "decision" && <InlineSubjectDiscussion alias={body.decision.ref} subject={{
       kind: "decision", decisionId: body.decision.id, alias: body.decision.ref, projectId: body.decision.projectId,
     }} />}
-    {(body.kind === "ticket" || body.kind === "install") && <InlineSubjectDiscussion alias={body.ticket.ref ?? body.ticket.title}
-      subject={{ kind: "task", taskId: body.ticket.id, alias: body.ticket.ref ?? undefined }} />}
+    {(body.kind === "ticket" || body.kind === "install") && (
+      <TicketNeedDiscussion ticket={body.ticket} askerId={ticketAskerId(row, body.ticket)} />
+    )}
   </div>;
 }

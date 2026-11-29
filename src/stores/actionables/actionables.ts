@@ -55,6 +55,8 @@ export type Actionable = Readonly<{
   title: string;
   /** Who asks (or passed it): an agent's name; null when the store does not say. */
   askedBy: string | null;
+  /** Exact asking agent id when recorded by the store; used for C40 recipient preselection. */
+  askerId?: string | null;
   /** Since when it has waited (epoch ms), and for how long at `now`. */
   since: number;
   waitedMs: number;
@@ -182,8 +184,8 @@ function ticketAction(ticket: ActionableTicket): { action: ActionableAction; rea
 
 const TERMINAL: ReadonlySet<ActionColumnKind> = new Set(["done", "dropped"]);
 
-function authorOf(entry: unknown): { kind?: string; label?: string } {
-  return entry && typeof entry === "object" ? (entry as { kind?: string; label?: string }) : {};
+function authorOf(entry: unknown): { kind?: string; label?: string; id?: string } {
+  return entry && typeof entry === "object" ? (entry as { kind?: string; label?: string; id?: string }) : {};
 }
 
 /** Persist the person's answer to this install request and its exact window on the ticket. */
@@ -242,6 +244,7 @@ export function projectActionables(input: ActionablesInput): Actionable[] {
       key: `decision:${decision.id}`, kind: "decision", ref: decision.ref, title: decision.title, reasons: ["Open decision"],
       // A decision the person put on the board themself names no asker.
       askedBy: decision.askedBy?.type === "user" ? null : decision.askedBy?.label || decision.askedBy?.id || null,
+      askerId: decision.askedBy?.type === "user" ? null : decision.askedBy?.id || null,
       since: decision.createdAt,
       action: "decide", why: "An open decision: it waits for your answer",
       target: { kind: "decision", decisionId: decision.id, ref: decision.ref },
@@ -252,9 +255,11 @@ export function projectActionables(input: ActionablesInput): Actionable[] {
     if (!ticketWaitsOnPerson(ticket, now)) continue;
     const { action, reason, why } = ticketAction(ticket);
     perTicket.set(ticket.id, out.length);
+    const asker = ticket.origin?.id && !isPersonAssignee(ticket.origin.id) ? ticket.origin.id : null;
     add({
       key: `ticket:${ticket.id}`, kind: "ticket", ref: ticket.ref ?? null, title: ticket.title, reasons: [reason],
-      askedBy: ticket.origin?.id && !isPersonAssignee(ticket.origin.id) ? ticket.origin.id : null,
+      askedBy: asker,
+      askerId: asker,
       since: ticket.statusChangedAt ?? ticket.completedAt ?? ticket.updatedAt,
       action, why, target: { kind: "ticket", taskId: ticket.id, ref: ticket.ref ?? null },
     });
@@ -276,7 +281,7 @@ export function projectActionables(input: ActionablesInput): Actionable[] {
     perTicket.set(ticket.id, out.length);
     add({
       key: `discussion:${thread.threadId}`, kind: "discussion", ref: ticket.ref ?? null, title: ticket.title, reasons: ["Asked you"],
-      askedBy: author.label || null, since: thread.latest.createdAt,
+      askedBy: author.label || null, askerId: author.id || null, since: thread.latest.createdAt,
       action: "answer", why: asked,
       target: { kind: "discussion", taskId: ticket.id, ref: ticket.ref ?? null, threadId: thread.threadId },
     });

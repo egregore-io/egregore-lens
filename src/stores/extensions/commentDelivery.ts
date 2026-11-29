@@ -131,15 +131,18 @@ function readRows(provider: Provider, links: readonly ProjectRuntimeLink[]): rea
 
 /**
  * Where a task's comments can be sent: its project's linked agents and their
- * provider's send. `null` outside a runtime. The assignee preselects a
- * target only when it names exactly one target's id (names never match).
+ * provider's send. `null` outside a runtime. The asker and assignee each
+ * preselect a target only when they name exactly one target's id (names never
+ * match).
  */
 export function useProjectCommentDelivery({
   projectId,
   assigneeId,
+  askerId,
 }: {
   projectId: string | null;
   assigneeId?: string | null;
+  askerId?: string | null;
 }): CommentDelivery | null {
   const runtime = useLensRuntimeOptional();
   const revision = useSyncExternalStore(
@@ -281,6 +284,7 @@ export function useProjectCommentDelivery({
 
   return useMemo<CommentDelivery | null>(() => {
     if (!runtime) return null;
+    const asker = askerId ? targets.filter((target) => target.recipient.targetId === askerId) : [];
     const assignee = targets.filter((target) => target.recipient.targetId === assigneeId);
     const managerTarget = manager && targets.find((target) =>
       target.linkId === manager.link_row_id &&
@@ -295,6 +299,7 @@ export function useProjectCommentDelivery({
         const link = links.find((candidate) => sameIdentity(candidate, recipient));
         return link ? agentDisplayName(link.metadata?.label, link.target_id, link.kind) : null;
       },
+      askerLinkId: asker.length === 1 ? asker[0].linkId : null,
       projectManagerLinkId: managerTarget?.linkId ?? null,
       assigneeLinkId: assignee.length === 1 ? assignee[0].linkId : null,
       unavailableReason: !projectId
@@ -306,5 +311,5 @@ export function useProjectCommentDelivery({
             : NO_PROVIDER_REASON,
       send,
     };
-  }, [assigneeId, links, loading, manager, projectId, providers.length, runtime, send, targets]);
+  }, [askerId, assigneeId, links, loading, manager, projectId, providers.length, runtime, send, targets]);
 }

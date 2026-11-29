@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
-import { projectActionables, type PersistedActionItem, type ProjectMeta } from "@/ui/extensions/host";
+import {
+  projectActionables,
+  registerBundledExtension,
+  unregisterExtension,
+  type PersistedActionItem,
+  type ProjectMeta,
+} from "@/ui/extensions/host";
 import { normalizeActionItem } from "../action-board/actionBoardModel";
 import { needsYouReason } from "../action-board/actionBoardListModel";
 import { TaskDescription } from "../action-board/ActionBoardTaskOpen";
@@ -16,7 +22,20 @@ import {
 } from "./ProjectsHomeNeeds";
 
 const columns = vi.hoisted(() => ({ done: "finished" as string | null, active: "building" as string | null }));
-beforeEach(() => { columns.done = "finished"; columns.active = "building"; });
+const nav = vi.hoisted(() => ({
+  openTicketAnywhere: vi.fn<(...args: unknown[]) => "rail" | "popup" | "fallback">(() => "fallback"),
+  openReferenceOverlay: vi.fn<(...args: unknown[]) => boolean>(() => true),
+  openTaskTab: vi.fn() as ReturnType<typeof vi.fn> | null,
+  openTaskTabReplacing: vi.fn() as ReturnType<typeof vi.fn> | null,
+}));
+beforeEach(() => {
+  columns.done = "finished";
+  columns.active = "building";
+  nav.openTicketAnywhere.mockReset().mockReturnValue("fallback");
+  nav.openReferenceOverlay.mockReset().mockReturnValue(true);
+  nav.openTaskTab = vi.fn();
+  nav.openTaskTabReplacing = vi.fn();
+});
 const update = vi.hoisted(() => vi.fn());
 const integrations = vi.hoisted(() => vi.fn());
 beforeEach(() =>
@@ -32,7 +51,30 @@ beforeEach(() =>
     },
   ]),
 );
-const comments = vi.hoisted(() => ({ subjectKey: (s: { kind: string; taskId?: string; decisionId?: string }) => s.taskId ?? s.decisionId, listThreads: vi.fn(async () => ({threads: [], olderThreads: null})), listRecipients: vi.fn(async () => []), listEntries: vi.fn(), appendComment: vi.fn(), subscribe: () => () => {} }));
+const comments = vi.hoisted(() => ({
+  subjectKey: (s: { kind: string; taskId?: string; decisionId?: string }) => s.taskId ?? s.decisionId,
+  listThreads: vi.fn<() => Promise<{ threads: unknown[]; olderThreads: number | null }>>(async () => ({ threads: [], olderThreads: null })),
+  listRecipients: vi.fn(async () => []),
+  listRecipientContext: vi.fn<() => Promise<{ recipients: unknown[]; repliers: unknown[] }>>(async () => ({ recipients: [], repliers: [] })),
+  listEntries: vi.fn(),
+  openThread: vi.fn(),
+  appendComment: vi.fn(),
+  addRecipient: vi.fn(),
+  admitForDelivery: vi.fn(),
+  recordReceipt: vi.fn(),
+  subscribe: () => () => {},
+}));
+beforeEach(() => {
+  comments.listThreads.mockReset().mockResolvedValue({ threads: [], olderThreads: null });
+  comments.listRecipients.mockReset().mockResolvedValue([]);
+  comments.listRecipientContext.mockReset().mockResolvedValue({ recipients: [], repliers: [] });
+  comments.listEntries.mockReset();
+  comments.openThread.mockReset();
+  comments.appendComment.mockReset();
+  comments.addRecipient.mockReset();
+  comments.admitForDelivery.mockReset();
+  comments.recordReceipt.mockReset();
+});
 vi.mock("@/ports/comments/runtimeCommentsPort", async (original) => ({
   ...(await original<object>()),
   useRuntimeCommentsPort: () => comments,
@@ -43,6 +85,10 @@ vi.mock("@/ui/extensions/host", async (original) => ({
   doneColumnOf: () => columns.done,
   firstActionColumnOfKind: () => columns.active ? ({ id: columns.active }) : null,
   dispatchBoardGesture: (_intent: unknown, write: () => unknown) => Promise.resolve(write()),
+  openTicketAnywhere: (...args: unknown[]) => nav.openTicketAnywhere(...args),
+  openReferenceOverlay: (...args: unknown[]) => nav.openReferenceOverlay(...args),
+  useOpenTaskTabOptional: () => nav.openTaskTab,
+  useOpenTaskTabReplacing: () => nav.openTaskTabReplacing,
 }));
 const project = { id: "p", name: "Lens" } as ProjectMeta;
 const ticket = {
@@ -179,31 +225,116 @@ it("sends the ticket and its reason back in a single write", async () => {
   );
 });
 
-it("shows the real discussion and appends its reply once the undo window expires", async () => {
-  const thread = {
-    taskId: "t",
-    threadId: "th",
-    state: "open",
-    latest: {
-      id: "e",
-      preview: "How many?",
-      author: { kind: "agent", label: "Trisha" },
-      createdAt: 3000,
-      addressedToPerson: true,
+it("shows the real discussion via CommentThreads with recipients and delivers replies", async () => {
+  const send = vi.fn(async () => ({ status: "accepted" as const, messageId: "msg-1" }));
+  installLensRuntime(createTestRuntime({
+    projects: {
+      get: async () => ({
+        project: { id: "p" },
+        runtime_links: [
+          {
+            id: "link-ray", project_id: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100",
+            target_id: "a_ray", role: "pm", created_at: 1, updated_at: 1, metadata: { label: "ray" },
+            provider_id: "test.nexus", integration_id: "nexus",
+          },
+          {
+            id: "link-trisha", project_id: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100",
+            target_id: "a_trisha", role: "member", created_at: 1, updated_at: 1, metadata: { label: "trisha" },
+            provider_id: "test.nexus", integration_id: "nexus",
+          },
+        ],
+      }),
+      getManager: async () => ({
+        project_id: "p",
+        status: "set",
+        link: { link_row_id: "link-ray", kind: "nexus-agent", source: "http://127.0.0.1:4100", target_id: "a_ray" },
+      }),
+    } as never,
+  }));
+  registerBundledExtension(
+    { id: "test.nexus", name: "Test Nexus", description: "Test Nexus", status: "installed", Icon: () => null },
+    (host) => {
+      host.projectIntegrations.register({
+        id: "nexus",
+        title: "Nexus",
+        goToLabel: "Open Nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        Render: () => null,
+        open: () => null,
+        fleetDeclaration: { kinds: ["nexus-agent"], label: "Nexus agent" },
+        commentDelivery: { send },
+      });
     },
-  };
-  comments.listEntries.mockResolvedValue({
-    entries: [{ id: "e", author: { kind: "agent", label: "Trisha" }, body: "How many columns?", createdAt: 3000 }],
-  });
-  view(needs([{ ...ticket, assignee: { type: "user", id: "trisha" } }], [thread]));
-  fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
-  expect(await screen.findByText("How many columns?")).toBeTruthy();
-  vi.useFakeTimers();
-  fireEvent.change(screen.getByRole("textbox", { name: /reply/i }), { target: { value: "Three" } });
-  fireEvent.click(screen.getByRole("button", { name: /submit reply/i }));
-  expect(comments.appendComment).not.toHaveBeenCalled();
-  await act(() => vi.advanceTimersByTimeAsync(5001));
-  expect(comments.appendComment).toHaveBeenCalledWith("th", "Three");
+  );
+  try {
+    const thread = {
+      taskId: "t",
+      threadId: "th",
+      state: "open",
+      latest: {
+        id: "e",
+        preview: "How many?",
+        author: { kind: "agent", id: "a_trisha", label: "Trisha" },
+        createdAt: 3000,
+        addressedToPerson: true,
+      },
+    };
+    comments.listThreads.mockResolvedValue({
+      threads: [{
+        thread: { id: "th", alias: "TH-1", state: "open", title: null, subjectAlias: "T-1", entryCount: 1, createdAt: 3000, closedAt: null },
+        entries: [{ id: "e", alias: "TH-1#1", number: 1, threadId: "th", author: { kind: "agent", id: "a_trisha", label: "Trisha" }, provenance: "relay", body: "How many columns?", createdAt: 3000, delivery: [] }],
+        olderEntries: null,
+      }],
+      olderThreads: null,
+    });
+    const registered: Array<{ id: string; projectId: string; kind: string; source: string; targetId: string; label: string; removed: boolean }> = [];
+    comments.listRecipientContext.mockImplementation(async () => ({ recipients: [...registered], repliers: [] }));
+    comments.appendComment.mockResolvedValue({
+      id: "e2", alias: "TH-1#2", number: 2, threadId: "th", author: { kind: "user", label: "User" }, provenance: "local", body: "Three", createdAt: 4000, delivery: [],
+    });
+    comments.addRecipient.mockImplementation(async () => {
+      const row = {
+        id: "tr-1", projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_trisha", label: "trisha", removed: false,
+      };
+      registered.push(row);
+      return row;
+    });
+    comments.admitForDelivery.mockResolvedValue({
+      entryId: "e2",
+      entryAlias: "TH-1#2",
+      replayed: false,
+      recipients: [{
+        snapshotId: "snap-1",
+        recipient: { projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_trisha" },
+        label: "trisha",
+        deliveryState: null,
+        message: "[lens] Three",
+      }],
+    });
+    view(needs([{ ...ticket, assignee: { type: "user", id: "a_ray" } }], [thread]));
+    fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
+    expect(await screen.findByText("How many columns?")).toBeTruthy();
+    // Defaults to the asking agent (trisha) ahead of the PM (ray).
+    expect(await screen.findByRole("button", { name: "Change recipient: trisha" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(nav.openTaskTabReplacing).toHaveBeenCalledWith("T-1", null, "th");
+    fireEvent.change(screen.getByRole("textbox", { name: "Comment on TH-1" }), { target: { value: "Three" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add trisha to thread and send" }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(comments.appendComment).toHaveBeenCalledWith("th", "Three");
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      link: expect.objectContaining({ target_id: "a_trisha" }),
+      message: "[lens] Three",
+    }));
+    expect(comments.recordReceipt).toHaveBeenCalledWith("snap-1", {
+      state: "accepted_by_bus",
+      providerId: "test.nexus",
+      messageId: "msg-1",
+    });
+  } finally {
+    unregisterExtension("test.nexus");
+  }
 });
 
 it("renders a real archive candidate and undoes its store operation", async () => {
@@ -358,8 +489,154 @@ it("offers Discuss for tickets and decisions without acting on either", async ()
   expect(await screen.findByRole("textbox", { name: "Reply or ask on D-5" })).toBeTruthy();
   expect(comments.listThreads).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "decision", decisionId: "d", projectId: "p" }), expect.anything());
   fireEvent.click(screen.getByRole("button", { name: /Lens, Layouts/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Discussion" }));
-  expect(await screen.findByRole("textbox", { name: "Reply or ask on T-1" })).toBeTruthy();
+  expect(await screen.findByRole("textbox", { name: "Start a comment thread" })).toBeTruthy();
   expect(comments.listThreads).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "task", taskId: "t" }), expect.anything());
   expect(answer).not.toHaveBeenCalled(); expect(update).not.toHaveBeenCalled();
+});
+
+it("opens a no-project Needs you ticket in the Action Board rail when no board surface is mounted", async () => {
+  const unscopedProject = { id: "", name: "Action Board" } as ProjectMeta;
+  const noProjectTicket = {
+    ...ticket,
+    id: "t-556",
+    ref: "T-556",
+    title: "Send the modmail",
+    status: "todo",
+    egregoreProjectId: "",
+    origin: { type: "user", id: "" },
+  } as PersistedActionItem;
+  const items = projectActionables({
+    projectId: "",
+    now: 9000,
+    tickets: [noProjectTicket],
+    discussions: [],
+    decisions: [],
+  });
+  const rows = buildProjectsHomeNeeds({ project: unscopedProject, items, tickets: [noProjectTicket], decisions });
+  installLensRuntime(createTestRuntime());
+  view(rows);
+  fireEvent.click(screen.getByRole("button", { name: "Action Board, Send the modmail" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  expect(nav.openTicketAnywhere).toHaveBeenCalledWith("t-556", "rail", expect.anything());
+  expect(nav.openTaskTab).toHaveBeenCalledWith("T-556");
+  expect(nav.openReferenceOverlay).not.toHaveBeenCalled();
+  // No-project ticket honestly tells the user there is no agent to send to.
+  expect(await screen.findByText("This task has no project, so there is no agent to send it to.")).toBeTruthy();
+
+  // Negative/fallback: when no layout task-tab opener is present, fall back to reference overlay.
+  cleanup();
+  nav.openTaskTab = null;
+  view(rows);
+  fireEvent.click(screen.getByRole("button", { name: "Action Board, Send the modmail" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  expect(nav.openReferenceOverlay).toHaveBeenCalledWith({ kind: "ticket", alias: "T-556" });
+
+  // Negative/board-present: when a mounted board handles Open, do not open a second rail tab.
+  cleanup();
+  nav.openTaskTab = vi.fn();
+  nav.openTicketAnywhere.mockReturnValue("rail");
+  view(rows);
+  fireEvent.click(screen.getByRole("button", { name: "Action Board, Send the modmail" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  expect(nav.openTaskTab).not.toHaveBeenCalled();
+});
+
+it("ticket row Reply defaults to the asking agent, lets you change recipients, and delivers via C40", async () => {
+  const send = vi.fn(async () => ({ status: "accepted" as const, messageId: "msg-2" }));
+  installLensRuntime(createTestRuntime({
+    projects: {
+      get: async () => ({
+        project: { id: "p" },
+        runtime_links: [
+          {
+            id: "link-ray", project_id: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100",
+            target_id: "a_ray", role: "pm", created_at: 1, updated_at: 1, metadata: { label: "ray" },
+            provider_id: "test.nexus", integration_id: "nexus",
+          },
+          {
+            id: "link-trisha", project_id: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100",
+            target_id: "a_trisha", role: "member", created_at: 1, updated_at: 1, metadata: { label: "trisha" },
+            provider_id: "test.nexus", integration_id: "nexus",
+          },
+        ],
+      }),
+      getManager: async () => ({
+        project_id: "p",
+        status: "set",
+        link: { link_row_id: "link-ray", kind: "nexus-agent", source: "http://127.0.0.1:4100", target_id: "a_ray" },
+      }),
+    } as never,
+  }));
+  registerBundledExtension(
+    { id: "test.nexus", name: "Test Nexus", description: "Test Nexus", status: "installed", Icon: () => null },
+    (host) => {
+      host.projectIntegrations.register({
+        id: "nexus",
+        title: "Nexus",
+        goToLabel: "Open Nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        Render: () => null,
+        open: () => null,
+        fleetDeclaration: { kinds: ["nexus-agent"], label: "Nexus agent" },
+        commentDelivery: { send },
+      });
+    },
+  );
+  try {
+    const registered: Array<{ id: string; projectId: string; kind: string; source: string; targetId: string; label: string; removed: boolean }> = [];
+    comments.listRecipientContext.mockImplementation(async () => ({ recipients: [...registered], repliers: [] }));
+    comments.openThread.mockResolvedValue({
+      id: "th-new", alias: "TH-9", state: "open", title: null, subjectAlias: "T-1", entryCount: 0, createdAt: 5000, closedAt: null,
+    });
+    comments.appendComment.mockResolvedValue({
+      id: "e-new", alias: "TH-9#1", number: 1, threadId: "th-new", author: { kind: "user", label: "User" }, provenance: "local", body: "Looks good", createdAt: 5001, delivery: [],
+    });
+    comments.addRecipient.mockImplementation(async () => {
+      const row = {
+        id: "tr-ray", projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_ray", label: "ray", removed: false,
+      };
+      registered.push(row);
+      return row;
+    });
+    comments.admitForDelivery.mockResolvedValue({
+      entryId: "e-new",
+      entryAlias: "TH-9#1",
+      replayed: false,
+      recipients: [{
+        snapshotId: "snap-ray",
+        recipient: { projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_ray" },
+        label: "ray",
+        deliveryState: null,
+        message: "[lens] Looks good",
+      }],
+    });
+    view(needs([{ ...ticket, origin: { type: "agent", id: "a_trisha" } }]));
+    fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
+    // Defaults to asking agent trisha (ahead of PM ray).
+    const pickerButton = await screen.findByRole("button", { name: "Change recipient: trisha" });
+    expect(screen.getByRole("button", { name: "Add trisha to thread and send" })).toBeTruthy();
+
+    // User can change the recipient to ray and actually deliver to ray.
+    fireEvent.click(pickerButton);
+    const group = await screen.findByRole("group", { name: "Send to" });
+    fireEvent.click(within(group).getByRole("checkbox", { name: "trisha" }));
+    fireEvent.click(within(group).getByRole("checkbox", { name: "ray" }));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Start a comment thread" }), { target: { value: "Looks good" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add ray to thread and send" }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      link: expect.objectContaining({ target_id: "a_ray" }),
+      message: "[lens] Looks good",
+    }));
+    expect(comments.recordReceipt).toHaveBeenCalledWith("snap-ray", {
+      state: "accepted_by_bus",
+      providerId: "test.nexus",
+      messageId: "msg-2",
+    });
+  } finally {
+    unregisterExtension("test.nexus");
+  }
 });

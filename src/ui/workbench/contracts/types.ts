@@ -732,6 +732,11 @@ export type ChatQueueAddOnCapability = {
     id: string,
     expectedRevision?: number,
   ): Promise<void> | void;
+  /** Send every message waiting in this lane's native queue. Each row stays
+   * Queued until the agent reports its matching input. */
+  sendQueuedNow?(): Promise<void> | void;
+  /** Why Send queued now is unavailable on this lane. */
+  sendNowDisabledReason?: string;
 };
 
 export type ChatControlRequestsAddOnCapability = {

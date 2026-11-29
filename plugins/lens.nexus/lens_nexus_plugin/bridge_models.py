@@ -809,6 +809,10 @@ class NexusCompactArgs(_ExactSessionMutationArgs):
     pass
 
 
+class NexusSendNowArgs(_ExactSessionMutationArgs):
+    """Send all natively queued input on the exact Gateway, agent, and session lane."""
+
+
 # -- structured commands (SPEC-ws-full-command-access v1) ---------------------
 
 

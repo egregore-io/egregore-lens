@@ -544,6 +544,10 @@ class ObserveReader:
         )
         self._thread.start()
 
+    @property
+    def gateway(self) -> str:
+        return self._base_url
+
     def set_on_mutation(self, callback) -> None:
         self._on_mutation = callback
 
@@ -4017,6 +4021,7 @@ def _normalize_queue_command(
         ),
         "text": bounded_text(text, TEXT_PREVIEW_CHARS),
         "state": state,
+        **({"nativeQueued": True} if state == "completed" and value.get("nativeQueued") is True else {}),
         "mode": str(value.get("mode") or previous.get("mode") or "queue"),
         "createdAt": _non_negative_int(
             value.get("createdAt"),

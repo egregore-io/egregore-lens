@@ -18,6 +18,7 @@ from lens_nexus_plugin.projections.observe import ObserveReader
 from lens_nexus_plugin.bridge_models import (
     NexusCommandArgs,
     NexusCompactArgs,
+    NexusSendNowArgs,
     NexusAgentLifecycleArgs,
     NexusDeleteThreadArgs,
     NexusEmptyArgs,
@@ -240,13 +241,15 @@ def test_auth_rotation_invalidates_existing_streams_and_captured_http_read(monke
     _run(exercise())
 
 
-@pytest.mark.parametrize("operation", ["steer", "interrupt", "command", "compact"])
+@pytest.mark.parametrize("operation", ["steer", "interrupt", "command", "compact", "send_now"])
 def test_session_control_uses_captured_pair_without_first_match_roster_lookup(monkeypatch, operation):
     backend = _backend(monkeypatch)
     captured = []
     async def forbidden_roster(_name):
         raise AssertionError("display-name roster lookup must not authorize a control")
     class Reader:
+        gateway = "http://localhost:19999"
+
         def send_steer(self, *args, **kwargs): pass
         def send_interrupt(self, *args, **kwargs): pass
         def send_command(self, *args, **kwargs): pass
@@ -272,7 +275,7 @@ def test_session_control_uses_captured_pair_without_first_match_roster_lookup(mo
 
 @pytest.mark.parametrize("model,fields", [
     (NexusSteerArgs, {"message": "draft"}), (NexusInterruptArgs, {}),
-    (NexusCommandArgs, {"command": "compact"}), (NexusCompactArgs, {}),
+    (NexusCommandArgs, {"command": "compact"}), (NexusCompactArgs, {}), (NexusSendNowArgs, {}),
     (NexusQueueMutationArgs, {"action": "cancel", "clientMutationId": "stable"}),
 ])
 def test_mutation_bridge_args_require_complete_exact_authority(model, fields):
@@ -1788,6 +1791,7 @@ class _CommandReader:
     and answers with a scripted terminal frame."""
 
     live = True
+    gateway = "http://localhost:19999"
 
     def __init__(self, result=None, catalog=None):
         self.sent = []
@@ -1885,6 +1889,267 @@ def test_compact_rides_the_command_envelope(monkeypatch):
     assert len(reader.sent) == 1
     assert reader.sent[0]["command"] == "compact"
     assert reader.sent[0]["args"] is None
+
+
+def test_send_now_rides_the_command_envelope_for_the_exact_session(monkeypatch):
+    reader = _CommandReader(result={"t": "command.done", "ok": True})
+    backend = _command_backend(monkeypatch, reader)
+    opened = []
+
+    async def session_reader(name, session_id=None, agent_id=None, **kwargs):
+        opened.append((name, session_id, agent_id, kwargs))
+        return reader
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    result = _run(backend.send_now(NexusSendNowArgs(
+        name="otto", agentId="a_otto", sessionId="s_otto",
+        expectedGatewayUrl="http://localhost:19999"), object()))
+
+    assert result.model_dump()["ok"] is True
+    assert opened == [("otto", "s_otto", "a_otto", {"expected_gateway_url": "http://localhost:19999"})]
+    assert len(reader.sent) == 1
+    assert reader.sent[0]["command"] == "send_now"
+    assert reader.sent[0]["args"] is None
+
+
+def test_send_now_surfaces_a_gateway_refusal(monkeypatch):
+    reader = _CommandReader(result={"t": "command.err", "error": "unknown command: send_now",
+                                    "code": "unknown_command"})
+    backend = _command_backend(monkeypatch, reader)
+    with pytest.raises(backend_module.PluginCommandError, match="send_now"):
+        _run(backend.send_now(NexusSendNowArgs(name="otto", agentId="a_otto", sessionId="s_otto"), object()))
+
+
+@pytest.mark.parametrize(("second_selector", "frame_count", "close_first"), [
+    pytest.param({"name": "renamed"}, 1, False, id="same-lane"),
+    pytest.param({}, 1, True, id="first-seat-closes"),
+    pytest.param({"agentId": "a_other"}, 2, False, id="different-agent"),
+    pytest.param({"sessionId": "s_other"}, 2, False, id="different-session"),
+    pytest.param({"expectedGatewayUrl": "http://localhost:19998"}, 2, False, id="different-gateway"),
+])
+def test_send_now_concurrent_seats_share_only_the_same_lane(monkeypatch, second_selector, frame_count, close_first):
+    backend = _backend(monkeypatch)
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+
+    async def exercise():
+        frames = []
+        readers = {}
+        writers = []
+        first_sent = asyncio.Event()
+        second_entered = asyncio.Event()
+        second_sent = asyncio.Event()
+        release = asyncio.Event()
+
+        async def session_reader(name, session_id, agent_id, *, expected_gateway_url):
+            lane = (expected_gateway_url, agent_id, session_id)
+            if readers:
+                second_entered.set()
+            if lane not in readers:
+                reader = readers[lane] = ObserveReader(
+                    expected_gateway_url, {}, name,
+                    expected_session_id=session_id, expected_agent_id=agent_id,
+                )
+
+                async def send_json(frame):
+                    frames.append((reader.gateway, frame))
+                    first_sent.set()
+                    if len(frames) == 2:
+                        second_sent.set()
+                    await release.wait()
+                    reader._consume_message(json.dumps({
+                        "t": "command.done", "ok": True, "sessionId": session_id,
+                        "clientCommandId": frame["clientCommandId"],
+                    }))
+
+                socket = SimpleNamespace(send_json=send_json)
+                writers.append(asyncio.create_task(reader._send_inputs(socket)))
+            return readers[lane]
+
+        monkeypatch.setattr(backend, "_session_reader", session_reader)
+        selectors = {
+            "name": "otto", "agentId": "a_otto", "sessionId": "s_otto",
+            "expectedGatewayUrl": "http://localhost:19999",
+        }
+        first = asyncio.create_task(backend.send_now(NexusSendNowArgs(**selectors), object()))
+        try:
+            await asyncio.wait_for(first_sent.wait(), 1)
+            if close_first:
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+            second = asyncio.create_task(backend.send_now(
+                NexusSendNowArgs(**{**selectors, **second_selector}), object(),
+            ))
+            await asyncio.wait_for(second_entered.wait(), 1)
+            if frame_count == 2:
+                await asyncio.wait_for(second_sent.wait(), 1)
+            release.set()
+            waiters = [second] if close_first else [first, second]
+            results = await asyncio.wait_for(asyncio.gather(*waiters), 1)
+
+            assert all(result.ok for result in results)
+            assert len(frames) == frame_count
+            assert all(frame["t"] == "command" and frame["name"] == "send_now" for _, frame in frames)
+            assert {
+                (gateway, frame["agentId"], frame["expectedSessionId"])
+                for gateway, frame in frames
+            } == set(readers)
+            if frame_count == 1 and not close_first:
+                assert results[0] is results[1]
+        finally:
+            release.set()
+            for reader in readers.values():
+                reader.stop()
+            await asyncio.gather(*writers)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("second_gateway", ["http://localhost:19999", None], ids=["captured", "ambient"])
+def test_send_now_joins_after_slow_reader_acquisition(monkeypatch, second_gateway):
+    reader = _CommandReader()
+    backend = _command_backend(monkeypatch, reader)
+
+    async def exercise():
+        frame_sent = asyncio.Event()
+        acquiring = asyncio.Event()
+        release_reader = asyncio.Event()
+        send_command = reader.send_command
+
+        def record_frame(*args, **kwargs):
+            send_command(*args, **kwargs)
+            frame_sent.set()
+
+        async def session_reader(name, *_args, **_kwargs):
+            if name == "second-seat":
+                acquiring.set()
+                await release_reader.wait()
+            return reader
+
+        monkeypatch.setattr(reader, "send_command", record_frame)
+        monkeypatch.setattr(backend, "_session_reader", session_reader)
+        lane = {"agentId": "a_otto", "sessionId": "s_otto"}
+        first = asyncio.create_task(backend.send_now(NexusSendNowArgs(
+            name="otto", expectedGatewayUrl=reader.gateway, **lane,
+        ), object()))
+        await asyncio.wait_for(frame_sent.wait(), 1)
+        second = asyncio.create_task(backend.send_now(NexusSendNowArgs(
+            name="second-seat", **lane,
+            **({"expectedGatewayUrl": second_gateway} if second_gateway else {}),
+        ), object()))
+        await asyncio.wait_for(acquiring.wait(), 1)
+        reader._result = {"t": "command.done", "ok": True}
+        first_result = await asyncio.wait_for(first, 1)
+        release_reader.set()
+
+        assert await asyncio.wait_for(second, 1) is first_result
+        assert len(reader.sent) == 1
+
+    asyncio.run(exercise())
+
+
+def test_send_now_does_not_share_a_receipt_after_operator_replacement(monkeypatch):
+    reader_a, reader_b = _CommandReader(), _CommandReader()
+    backend = _command_backend(monkeypatch, reader_a)
+
+    async def exercise():
+        sent, joined = asyncio.Event(), asyncio.Event()
+        generation_a = backend._session_source_generation
+        original_send = reader_a.send_command
+
+        def send_a(*args, **kwargs):
+            original_send(*args, **kwargs)
+            sent.set()
+
+        async def exact_authenticated_reader(*args, **kwargs):
+            if backend._session_source_generation == generation_a:
+                return reader_a
+            joined.set()
+            return reader_b
+
+        monkeypatch.setattr(reader_a, "send_command", send_a)
+        monkeypatch.setattr(backend, "_session_reader", exact_authenticated_reader)
+        args = NexusSendNowArgs(name="otto", agentId="a_otto", sessionId="s_otto",
+                               expectedGatewayUrl="http://localhost:19999")
+        first = asyncio.create_task(backend.send_now(args, object()))
+        await asyncio.wait_for(sent.wait(), 1)
+        # Same exact wire lane; a replacement credentials source and observer.
+        backend._invalidate_session_sources()
+        second = asyncio.create_task(backend.send_now(args, object()))
+        await asyncio.wait_for(joined.wait(), 1)
+        reader_b._result = {"t": "command.done", "ok": True}
+        reader_a._result = {"t": "command.err", "code": "invalid_args", "error": "A-only command result"}
+        results = await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 1)
+        assert "A-only command result" not in str(results[1])
+        assert not (getattr(results[1], "ok", False) and not reader_b.sent)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("gateway", ["http://localhost:19999", None], ids=["captured", "ambient"])
+def test_send_now_retired_before_reader_acquisition_does_not_dispatch(monkeypatch, gateway):
+    reader_b = _CommandReader(result={"t": "command.done", "ok": True})
+    backend = _command_backend(monkeypatch, reader_b)
+
+    async def exercise():
+        acquiring, release = asyncio.Event(), asyncio.Event()
+        old_generation = backend._session_source_generation
+
+        async def exact_authenticated_reader(*_args, **_kwargs):
+            acquiring.set()
+            await release.wait()
+            assert backend._session_source_generation != old_generation
+            return reader_b
+
+        monkeypatch.setattr(backend, "_session_reader", exact_authenticated_reader)
+        args = NexusSendNowArgs(name="otto", agentId="a_otto", sessionId="s_otto",
+                               **({"expectedGatewayUrl": gateway} if gateway else {}))
+        request_a = asyncio.create_task(backend.send_now(args, object()))
+        await asyncio.wait_for(acquiring.wait(), 1)
+        backend._invalidate_session_sources()
+        release.set()
+        results = await asyncio.wait_for(asyncio.gather(request_a, return_exceptions=True), 1)
+        assert reader_b.sent == []
+        assert isinstance(results[0], backend_module.PluginCommandError)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("ok", [True, False], ids=["late_ack", "late_error"])
+def test_send_now_no_old_completion_in_replacement_view(monkeypatch, ok):
+    reader = _CommandReader()
+    backend = _command_backend(monkeypatch, reader)
+
+    async def exercise():
+        sent, joining = asyncio.Event(), asyncio.Event()
+        original_send = reader.send_command
+
+        def on_send(*args, **kwargs):
+            original_send(*args, **kwargs)
+            sent.set()
+
+        async def exact_reader(name, *_args, **_kwargs):
+            if name == "second-seat":
+                joining.set()
+            return reader
+
+        monkeypatch.setattr(reader, "send_command", on_send)
+        monkeypatch.setattr(backend, "_session_reader", exact_reader)
+        lane = {"agentId": "a_otto", "sessionId": "s_otto", "expectedGatewayUrl": reader.gateway}
+        first = asyncio.create_task(backend.send_now(NexusSendNowArgs(name="otto", **lane), object()))
+        await asyncio.wait_for(sent.wait(), 1)
+        second = asyncio.create_task(backend.send_now(NexusSendNowArgs(name="second-seat", **lane), object()))
+        await asyncio.wait_for(joining.wait(), 1)
+        assert not first.done() and not second.done()
+        backend._invalidate_session_sources()
+        reader._result = ({"t": "command.done", "ok": True} if ok else
+                          {"t": "command.err", "code": "invalid_args", "error": "A-only command result"})
+        results = await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 1)
+        assert len(reader.sent) == 1
+        assert [getattr(r, "kind", None) for r in results] == ["stale", "stale"]
+        assert all("A-only command result" not in str(r) for r in results)
+
+    asyncio.run(exercise())
 
 
 def test_commands_returns_the_session_catalog(monkeypatch):

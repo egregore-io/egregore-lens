@@ -3622,6 +3622,204 @@ describe("conversation", () => {
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(1);
   });
 
+  it("shows the native queue until the matching input is delivered", async () => {
+    const { ctx, bound, emitEvent } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: { events: [], live: true, sourceGeneration: "fixture-source" },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(<Conversation params={{ mode: "session", target: "hugo", view: "chat" }}
+      updateParams={() => {}} active />);
+    await screen.findByPlaceholderText(/Prompt session.*hugo/u);
+
+    const clientMessageId = "native-queue-client";
+    emitEvent("session-stream", exactHugoStreamMutation({
+      op: "queue_snapshot",
+      sourceGeneration: "fixture-source",
+      queueRevision: 4,
+      queueSequence: 4,
+      correlationCurrent: true,
+      commands: [{
+        commandId: "native-queue-command",
+        clientMessageId,
+        sessionId: "s_475",
+        correlationOwned: true,
+        text: "native queue test",
+        state: "completed",
+        nativeQueued: true,
+        mode: "queue",
+        revision: 4,
+        sequence: 4,
+      }],
+    }));
+    await screen.findByLabelText("Queue state: Queued");
+    expect(screen.queryByRole("button", { name: "Cancel queued message" })).toBeNull();
+    expect(document.querySelector(".lens-chat-user-text")).toBeNull();
+
+    emitEvent("session-stream", exactHugoStreamMutation({
+      op: "upsert",
+      row: {
+        id: "unrelated",
+        messageId: "unrelated",
+        streamEventId: "unrelated-native-hook",
+        role: "operator",
+        when: Date.now(),
+        text: "native queue test",
+      },
+    }));
+    expect(screen.getByLabelText("Queue state: Queued")).toBeTruthy();
+
+    emitEvent("session-stream", exactHugoStreamMutation({
+      op: "upsert",
+      row: {
+        id: clientMessageId,
+        messageId: clientMessageId,
+        streamEventId: "exact-native-hook",
+        role: "operator",
+        when: Date.now(),
+        text: "native queue test",
+      },
+    }));
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Queue state: Queued")).toBeNull();
+      expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(2);
+    });
+  });
+
+  it("sends the native queue on its exact lane and retires each row on its own input", async () => {
+    let release!: (value: unknown) => void;
+    const { ctx, bound, emitEvent, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: { events: [], live: true, sourceGeneration: "fixture-source" },
+        send_now: () => new Promise((resolve) => { release = resolve; }),
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(<Conversation params={{ mode: "session", target: "hugo", view: "chat" }}
+      updateParams={() => {}} active />);
+    await screen.findByPlaceholderText(/Prompt session.*hugo/u);
+
+    const commands = ["first native message", "second native message"].map((text, index) => ({
+      commandId: `native-send-now-command-${index}`,
+      clientMessageId: `native-send-now-client-${index}`,
+      sessionId: "s_475",
+      correlationOwned: true,
+      text,
+      state: "completed" as const,
+      nativeQueued: true,
+      mode: "queue" as const,
+      createdAt: Date.now(),
+      revision: index + 4,
+      sequence: index + 4,
+    }));
+    emitEvent("session-stream", exactHugoStreamMutation({
+      op: "queue_snapshot",
+      sourceGeneration: "fixture-source",
+      queueRevision: 5,
+      queueSequence: 5,
+      correlationCurrent: true,
+      commands,
+    }));
+    expect(await screen.findAllByLabelText("Queue state: Queued")).toHaveLength(2);
+    expect(screen.getAllByLabelText(/^Waiting \d+s$/u)).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Send queued now" }));
+    await screen.findByRole("button", { name: "Sending…" });
+    const calls = invoke.mock.calls.filter(([verb]) => verb === "send_now");
+    expect(calls).toEqual([["send_now", {
+      name: "hugo", agentId: "a1", sessionId: "s_475", expectedGatewayUrl: "http://g",
+    }]]);
+    await act(async () => { release({ ok: true }); });
+    await screen.findByRole("button", { name: "Send queued now" });
+    expect(screen.getAllByLabelText("Queue state: Queued")).toHaveLength(2);
+    expect(document.querySelector(".lens-chat-user-text")).toBeNull();
+
+    const observeInput = ({ clientMessageId, text }: (typeof commands)[number]) =>
+      emitEvent("session-stream", exactHugoStreamMutation({
+        op: "upsert",
+        row: {
+          id: clientMessageId,
+          messageId: clientMessageId,
+          streamEventId: `native-hook:${clientMessageId}`,
+          role: "operator",
+          when: Date.now(),
+          text,
+        },
+      }));
+    observeInput(commands[0]!);
+    await screen.findByLabelText("Queue state: Queued");
+    expect(screen.getByRole("button", { name: "Send queued now" })).toBeTruthy();
+    expect(screen.getByTestId("durable-command-queue").textContent).toContain(commands[1]!.text);
+    observeInput(commands[1]!);
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Queue state: Queued")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Send queued now" })).toBeNull();
+    });
+  });
+
+  it("disables Send queued now on typed authority loss and keeps the native row visible", async () => {
+    const { ctx, bound, emitEvent, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: { events: [], live: true, sourceGeneration: "fixture-source" },
+        send_now: { ok: true },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(<Conversation params={{ mode: "session", target: "hugo", view: "chat" }}
+      updateParams={() => {}} active />);
+    await screen.findByPlaceholderText(/Prompt session.*hugo/u);
+    emitEvent("session-stream", exactHugoStreamMutation({
+      op: "queue_snapshot",
+      sourceGeneration: "fixture-source",
+      queueRevision: 4,
+      queueSequence: 4,
+      correlationCurrent: true,
+      commands: [{
+        commandId: "native-queued-no-authority",
+        clientMessageId: "native-client-no-authority",
+        sessionId: "s_475",
+        correlationOwned: true,
+        text: "waiting in the agent queue",
+        state: "completed",
+        nativeQueued: true,
+        mode: "queue",
+        revision: 4,
+        sequence: 4,
+      }],
+    }));
+    const button = await screen.findByRole<HTMLButtonElement>("button", { name: "Send queued now" });
+    expect(button.disabled).toBe(false);
+
+    emitEvent("session-stream", exactHugoStreamMutation({
+      op: "queue_authority",
+      available: false,
+      phase: "events",
+      error: "queue projection lost",
+    }));
+    await waitFor(() => expect(button.disabled).toBe(true));
+    expect(button.title).toBe("Queue state unavailable");
+    expect(screen.getByLabelText("Queue state: Queued")).toBeTruthy();
+    fireEvent.click(button);
+    expect(invoke.mock.calls.filter(([verb]) => verb === "send_now")).toHaveLength(0);
+
+    emitEvent("session-stream", exactHugoStreamMutation({
+      op: "queue_authority",
+      available: true,
+      seq: 4,
+    }));
+    await waitFor(() => expect(button.disabled).toBe(false));
+  });
+
   it("shows a fail-loud queue-authority banner while degraded and clears it on restore", async () => {
     // Bob/Paul queue wire contract: a typed recoverable queue.err must be
     // VISIBLE to the human (queued sends may be stale), and the affordance
@@ -4388,7 +4586,7 @@ describe("session inspect claims (thread lane)", () => {
         active
       />,
     );
-    await screen.findByPlaceholderText("Prompt session — injects a turn into hugo's session…");
+    await screen.findByPlaceholderText(/Prompt session.*hugo/u);
     await waitFor(() => {
       const event = new CustomEvent("lens:session-inspect", {
         cancelable: true,

@@ -109,6 +109,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusCommandArgs,
     NexusCommandCatalogResult,
     NexusCompactArgs,
+    NexusSendNowArgs,
     NexusPromptArgs,
     NexusQueueMutationArgs,
     NexusQueueMutationResult,
@@ -797,6 +798,9 @@ class NexusBackend:
         self._observers = ObserveRegistry()
         self._runtime_watches = RuntimeWatchRegistry()
         self._hook_watches = HookWatchRegistry()
+        # One in-flight send_now per exact lane, tagged with the session source generation it was
+        # admitted under: a caller under a newer source never joins (or inherits) an older task.
+        self._send_now_inflight: dict[tuple[str, str, str], tuple[str, asyncio.Task[NexusOkResult]]] = {}
         # Live terminal attaches, keyed by generated attachId.
         self._terminals: dict[str, TerminalAttach] = {}
         # Process-wide reserved-topic subscriber (the generic bus lane);
@@ -3687,10 +3691,100 @@ class NexusBackend:
         wire: nexus.command (SPEC-ws-full-command-access v1 §3/§13.5).
         command.err raises; command.done ok=false raises; ok=true returns."""
         self._bind_session_stream_emitter(app_handle)
-        reader = await self._session_reader(
+        if body.command != "send_now":
+            return await self._run_session_command(body)
+
+        def lane_busy() -> PluginCommandError:
+            return PluginCommandError(
+                "send now is already in progress for this agent; try again", kind="busy"
+            )
+
+        async def fenced(pending: asyncio.Task[NexusOkResult], generation: str) -> NexusOkResult:
+            """One completion fence for every waiter: a late success or failure that belongs to a
+            retired source reaches the caller as a neutral stale refusal, never the raw outcome."""
+            def stale() -> PluginCommandError:
+                return PluginCommandError(
+                    "Lens switched operator while send now ran; check the agent's queue", kind="stale"
+                )
+            try:
+                # Closing one seat must not release the lane or cancel other callers.
+                result = await asyncio.shield(pending)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                if generation != self._session_source_generation:
+                    raise stale() from error
+                raise
+            if generation != self._session_source_generation:
+                raise stale()
+            return result
+
+        arrival_generation = self._session_source_generation
+        gateway = body.expected_gateway_url
+        reader = None
+        overlapped: dict[tuple[str, str, str], tuple[str, asyncio.Task[NexusOkResult]]] = {}
+        if gateway is None:
+            # Legacy callers resolve the current Gateway first. Keep any send they overlapped while that
+            # authenticated reader was being acquired (it may finish meanwhile; they still join it).
+            overlapped = {
+                lane: entry for lane, entry in self._send_now_inflight.items()
+                if lane[1:] == (body.agent_id, body.session_id) and not entry[1].done()
+            }
+            reader = await self._session_command_reader(body)
+            gateway = reader.gateway
+        lane = (gateway.rstrip("/"), body.agent_id, body.session_id)
+
+        current = overlapped.get(lane)
+        live = self._send_now_inflight.get(lane)
+        if live is not None and not live[1].done():
+            current = live
+        if current is not None:
+            generation, pending = current
+            if reader is None:
+                # Authenticate a joining seat (with its own reader) before anything is shared.
+                await self._session_command_reader(body)
+            if generation != self._session_source_generation or generation != arrival_generation:
+                # Admitted under an earlier source (operator/credentials changed): never share its
+                # result or let it carry the new authority. The lane stays reserved; refuse neutrally.
+                raise lane_busy()
+            return await fenced(pending, generation)
+
+        generation = arrival_generation
+        if generation != self._session_source_generation:
+            # Retired while the ambient reader was being acquired.
+            raise PluginCommandError(
+                "Lens switched operator before send now was sent; nothing was sent", kind="stale"
+            )
+        pending = asyncio.create_task(self._run_session_command(body, reader, generation))
+        self._send_now_inflight[lane] = (generation, pending)
+
+        def retire(done: asyncio.Task[NexusOkResult]) -> None:
+            if (self._send_now_inflight.get(lane) or (None, None))[1] is done:
+                self._send_now_inflight.pop(lane)
+            # Retrieve failures even if every renderer stopped waiting.
+            if not done.cancelled():
+                done.exception()
+
+        pending.add_done_callback(retire)
+        return await fenced(pending, generation)
+
+    async def _session_command_reader(self, body: NexusCommandArgs):
+        return await self._session_reader(
             body.name or body.agent_id, body.session_id, body.agent_id,
             **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
         )
+
+    async def _run_session_command(
+        self, body: NexusCommandArgs, reader=None, generation: str | None = None
+    ) -> NexusOkResult:
+        if reader is None:
+            reader = await self._session_command_reader(body)
+        if generation is not None and generation != self._session_source_generation:
+            # The operator source this action was taken under was retired while its reader was being
+            # acquired: never send it with the replacement source's authority, and never retry it.
+            raise PluginCommandError(
+                "Lens switched operator before send now was sent; nothing was sent", kind="stale"
+            )
         client_command_id = body.client_command_id or uuid.uuid4().hex
         try:
             reader.send_command(
@@ -3743,6 +3837,18 @@ class NexusBackend:
         and transports without a compaction verb error loudly."""
         return await self.command(
             NexusCommandArgs(name=body.name, agentId=body.agent_id, sessionId=body.session_id, command="compact",
+                **({"expectedGatewayUrl": body.expected_gateway_url} if body.expected_gateway_url is not None else {})), app_handle
+        )
+
+    async def send_now(
+        self, body: NexusSendNowArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Release all native queued input on the exact session (Claude
+        Ctrl+X Ctrl+S, agy Alt+M) through its `send_now` command envelope.
+
+        Each input is delivered when its matching native user_input arrives."""
+        return await self.command(
+            NexusCommandArgs(name=body.name, agentId=body.agent_id, sessionId=body.session_id, command="send_now",
                 **({"expectedGatewayUrl": body.expected_gateway_url} if body.expected_gateway_url is not None else {})), app_handle
         )
 
@@ -4177,6 +4283,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.commands)
     host.command(backend.command)
     host.command(backend.compact)
+    host.command(backend.send_now)
     host.command(backend.agent_launch)
     host.command(backend.rename_agent)
     host.command(backend.kill_agent)

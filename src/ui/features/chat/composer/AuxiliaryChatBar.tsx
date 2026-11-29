@@ -230,7 +230,9 @@ export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
             notice={settledNotice}
           />
         ) : null}
-        {runtimeQueue ? <DurableQueueRows queue={runtimeQueue} /> : null}
+        {runtimeQueue ? (
+          <DurableQueueRows key={contract.core.identity.chatId} queue={runtimeQueue} />
+        ) : null}
         {props.children}
         {contract.core.composer.workingDirectory ? (
           <WorkingDirectoryScopeBar directory={contract.core.composer.workingDirectory} />
@@ -462,7 +464,13 @@ type RuntimeQueueCapability = Extract<
 >;
 
 function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+  const { sendQueuedNow, sendNowDisabledReason } = queue;
   if (queue.pendingMessages.length === 0) return null;
+  const hasNativeQueued = queue.pendingMessages.some(
+    (message) => message.deliveryEvidence === "native_queued",
+  );
   // Claimed/started rows stay visible but are no longer queue-mutable. Reorder
   // only the still-queued subset so a claimed row never enters the runtime CAS.
   const mutableIds = queue.pendingMessages
@@ -476,6 +484,31 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
       className="lens-composer-auxbar-queue u-stack"
       data-testid="durable-command-queue"
     >
+      {hasNativeQueued && sendQueuedNow ? (
+        <Button
+          type="button"
+          disabled={sending || Boolean(sendNowDisabledReason)}
+          onClick={() => {
+            if (sendingRef.current || sendNowDisabledReason) return;
+            sendingRef.current = true;
+            setSending(true);
+            void runUserAction(sendQueuedNow, {
+              area: "composer.queue",
+              action: "send_now",
+              message: "Could not send queued messages now.",
+            }).finally(() => {
+              sendingRef.current = false;
+              setSending(false);
+            });
+          }}
+          variant="ghost"
+          size="xs"
+          className="lens-composer-auxbar-send-all"
+          title={sendNowDisabledReason ?? "Send all queued messages for this agent"}
+        >
+          {sending ? "Sending…" : "Send queued now"}
+        </Button>
+      ) : null}
       {queue.pendingMessages.map((message) => {
         const mutableIndex = mutableIds.indexOf(message.id);
         return (
@@ -567,8 +600,16 @@ function DurableQueueRow({
   onDismissRef.current = onDismiss;
   const state = message.state ?? "queued";
   const redirected = state === "queued" && message.mode === "redirect";
+  // T-539: the agent holds this input in its own queue. It is still waiting,
+  // so it keeps the calm queued look whatever the command ledger says.
+  const nativeQueued = message.deliveryEvidence === "native_queued";
   const displayState =
-    pendingAction === "redirect" || redirected ? "steering" : state;
+    pendingAction === "redirect" || redirected
+      ? "steering"
+      : nativeQueued
+        ? "queued"
+        : state;
+  const waited = useQueuedWait(nativeQueued ? message.timestamp : null);
   const uncertain =
     message.deliveryEvidence === "reconciling" ||
     message.deliveryEvidence === "ack_pending_uncertain" ||
@@ -582,7 +623,9 @@ function DurableQueueRow({
           ? "Dispatching"
           : message.deliveryEvidence === "sent"
             ? "Sent"
-            : durableQueueStateLabel(displayState);
+            : message.deliveryEvidence === "native_queued"
+              ? "Queued"
+              : durableQueueStateLabel(displayState);
   const mutable = state === "queued" && !redirected;
   const canEdit = mutable && Boolean(onEdit);
   const effectiveEditing = editing && canEdit;
@@ -656,6 +699,15 @@ function DurableQueueRow({
       >
         {displayLabel}
       </span>
+      {waited ? (
+        <span
+          aria-label={`Waiting ${waited}`}
+          className="lens-composer-auxbar-meta lens-composer-queue-state"
+          title={`Waiting in the agent's queue for ${waited}`}
+        >
+          {waited}
+        </span>
+      ) : null}
       {effectiveEditing ? (
         <>
           <Button
@@ -769,6 +821,24 @@ function DurableQueueRow({
       ) : null}
     </div>
   );
+}
+
+/** How long a natively queued message has waited, ticking once a second. */
+function useQueuedWait(since: number | null): string | null {
+  // Only a wall-clock timestamp can say how long; ledger ordinals cannot.
+  const valid = since !== null && Number.isFinite(since) && since > 1e12;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!valid) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [valid]);
+  if (!valid) return null;
+  return formatDuration(now - since, {
+    inputUnit: "milliseconds",
+    underMinute: "seconds",
+  });
 }
 
 function durableQueueStateLabel(

@@ -20,8 +20,10 @@ import {
   isRowMarkdownSettled,
   isSourceNewer,
   normalizeTurnObservation,
+  operatorInput,
   rowIdentity,
   sameCompactionKey,
+  savedHookDocument,
   type NexusCompactionEpisode,
   type NexusCompactionKey,
   type NexusCompactionObservation,
@@ -256,21 +258,6 @@ type ComposerCompactEntry = {
   wake?: () => void;
 };
 
-function operatorInput(row: NexusStreamRow): { clientMessageId?: string | null; text: string } | null {
-  if (row.evidence) {
-    const document = savedHookDocument(row);
-    if (document?.kind === "user_input" && typeof document.data.text === "string") {
-      const clientMessageId = document.data.clientMessageId;
-      return { text: document.data.text, clientMessageId: typeof clientMessageId === "string" ? clientMessageId : null };
-    }
-    return null;
-  }
-  if (row.role !== "operator") return null;
-  // The observer replaces a generated bracket ID with its occurrence ID.
-  const generated = row.messageId === row.occurrenceId && row.messageId?.startsWith("nexus-occurrence:v1:");
-  return { text: row.text, clientMessageId: generated ? null : row.messageId };
-}
-
 export type ComposerRoute =
   | { kind: "input" }
   | { kind: "command"; name: string; args: Record<string, string> };
@@ -416,6 +403,9 @@ export class NexusUi {
   private sessionSourceGeneration: string | null = null;
   private sessionLoginPending = false;
   private readonly compactPrompts = new Map<string, Map<string, DispatchedCompactPrompt>>();
+  // One in-flight send per exact lane, tagged with the source epoch it started under: a caller under a
+  // newer source never joins (or inherits the result of) an older send.
+  private readonly queuedSends = new Map<string, { epoch: unknown; send: Promise<unknown> }>();
   private readonly submissionRecovery = new SubmissionRecoveryLoop();
   private readonly submissionRecoveryWatches = new Map<
     string,
@@ -2460,11 +2450,19 @@ export class NexusUi {
     const state = this.sessionStream.getSnapshot(key);
     const commands = state.queueCommands ?? new Map();
     const compactPrompts = this.compactPrompts.get(key);
+    const awaitingNativeSubmit = (command: NexusQueueCommand): boolean => {
+      const clientId = command.clientMessageId;
+      if (command.nativeQueued !== true || !clientId || !this.isCurrentQueueCorrelation(command, clientId)) {
+        return false;
+      }
+      const submission = state.nativeSubmissions.get(clientId);
+      return submission?.commandId !== command.commandId || submission.text !== command.text;
+    };
     return {
       messages: [...commands.values()]
         .filter(
           (command) =>
-            command.state !== "completed" &&
+            (command.state !== "completed" || awaitingNativeSubmit(command)) &&
             command.state !== "cancelled" &&
             !(command.clientMessageId &&
               this.isCurrentQueueCorrelation(command, command.clientMessageId) &&
@@ -2494,7 +2492,9 @@ export class NexusUi {
             ? { sequence: command.sequence }
             : {}),
           ...(command.error ? { error: command.error } : {}),
-          ...(command.deliveryEvidence
+          ...(command.nativeQueued === true
+            ? { deliveryEvidence: "native_queued" as const }
+            : command.deliveryEvidence
             ? { deliveryEvidence: command.deliveryEvidence }
             : command.state === "started"
               ? { deliveryEvidence: "dispatching" as const }
@@ -2600,6 +2600,49 @@ export class NexusUi {
         );
       },
     };
+  }
+
+  /** The native send key releases every queued input on the captured lane. */
+  async sendQueuedNow(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): Promise<void> {
+    const lane = this.captureQueueLane(target, authority);
+    if (!this.sessionStream.getSnapshot(lane.key).queueAuthority.available) {
+      throw new Error("Queue state unavailable");
+    }
+    const waiting = this.queueProjection(target, authority).messages.some(
+      (message) =>
+        message.deliveryEvidence === "native_queued" &&
+        message.sessionId === lane.args.sessionId,
+    );
+    if (!waiting) {
+      throw new Error("No messages are waiting in this agent's queue");
+    }
+    const { agentId, sessionId, expectedGatewayUrl: gateway } = lane.args;
+    const key = sessionModelBindingKey({ gateway, agentId, sessionId });
+    const epoch = this.store.getSnapshot().sourceEpoch;
+    const inflight = this.queuedSends.get(key);
+    let send: Promise<unknown>;
+    if (inflight) {
+      if (inflight.epoch !== epoch) {
+        throw new Error("Send now is already in progress for this agent; try again");
+      }
+      send = inflight.send;
+    } else {
+      const entry = {
+        epoch,
+        send: this.ctx.backend.invoke("send_now", lane.args).finally(() => {
+          if (this.queuedSends.get(key) === entry) this.queuedSends.delete(key);
+        }),
+      };
+      this.queuedSends.set(key, entry);
+      send = entry.send;
+    }
+    await send;
+    if (!lane.isCurrent()) {
+      throw new Error("Send queued now completed after the captured session binding changed");
+    }
   }
 
   async mutateQueue(
@@ -5238,20 +5281,6 @@ function sessionPageMovesBefore(
 /** How long a live stream may stay behind its saved history before the lane follows the history. */
 const HISTORY_FOLLOW_AFTER_MS = 10_000;
 
-/** The agent-hook document a saved Gateway record carries, if it is one. */
-function savedHookDocument(
-  row: NexusStreamRow,
-): { kind: string; data: Record<string, unknown> } | null {
-  const entry = row.evidence?.entry;
-  if (!entry || entry.record.schema !== "nexus.recording.hook.v1") return null;
-  const payload = entry.record.payload as { event?: unknown } | undefined;
-  const event = (payload?.event ?? entry.hook) as { document?: unknown } | undefined;
-  const document = event?.document as { kind?: unknown; data?: unknown } | undefined;
-  if (!document || typeof document.kind !== "string" || !document.data
-      || typeof document.data !== "object" || Array.isArray(document.data)) return null;
-  return { kind: document.kind, data: document.data as Record<string, unknown> };
-}
-
 function reconcilePactAndLiveRows(
   durableRows: readonly NexusStreamRow[],
   liveRows: readonly NexusStreamRow[],
@@ -5376,6 +5405,9 @@ function normalizeQueueSnapshot(
         : {}),
       text: typeof command.text === "string" ? command.text : "",
       state: command.state,
+      ...(command.state === "completed" && command.nativeQueued === true
+        ? { nativeQueued: true }
+        : {}),
       ...(typeof command.mode === "string" ? { mode: command.mode } : {}),
       createdAt: finiteNumber(command.createdAt),
       revision: finiteNumber(command.revision),

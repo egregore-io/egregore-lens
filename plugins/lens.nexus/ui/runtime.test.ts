@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
-import type { NexusStreamRow } from "./sessionStreamStore";
+import {
+  SESSION_QUEUE_COMMAND_LIMIT,
+  SESSION_STREAM_ROW_LIMIT,
+  type NexusQueueCommand,
+  type NexusStreamRow,
+} from "./sessionStreamStore";
 import manifest from "../lens-plugin.json";
 
 function fakeCtx(responses: Record<string, unknown>): {
@@ -195,6 +200,403 @@ function completedModelReceiptMutation(
 }
 
 describe("NexusUi session runtime contract", () => {
+  describe("native queue delivery", () => {
+    const target = "hugo";
+    const authority = {
+      gatewayUrl: "http://g", agentId: "a_hugo", sessionId: "s_hugo",
+    };
+
+    function nativeCommand(sequence: number) {
+      return {
+        commandId: `command-${sequence}`,
+        clientMessageId: `client-${sequence}`,
+        sessionId: authority.sessionId,
+        correlationOwned: true,
+        text: "native queued prompt",
+        state: "completed",
+        nativeQueued: true,
+        mode: "queue",
+        createdAt: sequence,
+        revision: sequence,
+        sequence,
+      } satisfies NexusQueueCommand;
+    }
+
+    function nativeInput(command: ReturnType<typeof nativeCommand>) {
+      return {
+        id: command.clientMessageId,
+        messageId: command.clientMessageId,
+        role: "operator",
+        when: command.createdAt,
+        text: command.text,
+      };
+    }
+
+    function applySnapshot(
+      ui: NexusUi, lane: string, sequence: number, commands: NexusQueueCommand[],
+    ) {
+      ui.sessionStream.apply({
+        session: lane,
+        op: "queue_snapshot",
+        queueSequence: sequence,
+        queueRevision: sequence,
+        correlationCurrent: true,
+        commands,
+      });
+    }
+
+    it("requires a matching operator input in the same exact lane", () => {
+      const { ctx } = fakeCtx(CONNECTED);
+      const ui = new NexusUi(ctx);
+      try {
+        const other = { ...authority, sessionId: "s_other" };
+        const lane = ui.sessionLaneKey(target, authority);
+        const otherLane = ui.sessionLaneKey(target, other);
+        const command = nativeCommand(1);
+        const row = nativeInput(command);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        ui.sessionStream.bindRuntimeSession(otherLane, other.sessionId);
+        applySnapshot(ui, lane, 1, [command]);
+        applySnapshot(ui, otherLane, 1, [{ ...command, sessionId: other.sessionId }]);
+        ui.sessionStream.apply({ session: otherLane, op: "upsert", row });
+
+        for (const unrelated of [
+          { ...row, id: "old-native-input", messageId: "old-native-client" },
+          { ...row, text: "different text" },
+          { ...row, role: "system" },
+        ]) {
+          ui.sessionStream.apply({ session: lane, op: "upsert", row: unrelated });
+          expect(ui.queueProjection(target, authority).messages).toEqual([
+            expect.objectContaining({
+              commandId: command.commandId, deliveryEvidence: "native_queued",
+            }),
+          ]);
+        }
+        expect(ui.queueProjection(target, other).messages).toEqual([]);
+
+        ui.sessionStream.apply({ session: lane, op: "upsert", row });
+        expect(ui.queueProjection(target, authority).messages).toEqual([]);
+      } finally {
+        ui.dispose();
+      }
+    });
+
+    describe("send now", () => {
+      const exactArgs = {
+        name: target, agentId: authority.agentId, sessionId: authority.sessionId,
+        expectedGatewayUrl: authority.gatewayUrl,
+      };
+
+      async function queuedLane(responses: Record<string, unknown>, ...commands: NexusQueueCommand[]) {
+        const { ctx, invoke } = fakeCtx(responses);
+        const ui = new NexusUi(ctx);
+        await ui.store.refresh();
+        const lane = ui.sessionLaneKey(target, authority);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        applySnapshot(ui, lane, commands.length, commands);
+        return { ui, lane, invoke };
+      }
+
+      const sendNowCalls = (invoke: ReturnType<typeof vi.fn>) =>
+        invoke.mock.calls.filter(([verb]) => verb === "send_now");
+
+      it("calls send_now on the exact lane and retires each row on its own native input", async () => {
+        const first = nativeCommand(1);
+        const second = nativeCommand(2);
+        const { ui, lane, invoke } = await queuedLane({ ...CONNECTED, send_now: { ok: true } }, first, second);
+        try {
+          await ui.sendQueuedNow(target, authority);
+          expect(sendNowCalls(invoke)).toEqual([["send_now", exactArgs]]);
+          // No optimistic delivery: the RPC succeeding is not the agent's input.
+          expect(ui.queueProjection(target, authority).messages).toEqual([
+            expect.objectContaining({ commandId: first.commandId, deliveryEvidence: "native_queued" }),
+            expect.objectContaining({ commandId: second.commandId, deliveryEvidence: "native_queued" }),
+          ]);
+          ui.sessionStream.apply({ session: lane, op: "upsert", row: nativeInput(first) });
+          expect(ui.queueProjection(target, authority).messages).toEqual([
+            expect.objectContaining({ commandId: second.commandId, deliveryEvidence: "native_queued" }),
+          ]);
+          ui.sessionStream.apply({ session: lane, op: "upsert", row: nativeInput(second) });
+          expect(ui.queueProjection(target, authority).messages).toEqual([]);
+        } finally {
+          ui.dispose();
+        }
+      });
+
+      it("refuses when the lane binding changed before sending", async () => {
+        const command = nativeCommand(1);
+        const responses: Record<string, unknown> = { ...CONNECTED, send_now: { ok: true } };
+        const { ui, invoke } = await queuedLane(responses, command);
+        try {
+          responses.members = {
+            members: [{ ...CONNECTED.members.members[0], sessionId: "s_replacement" }],
+          };
+          await ui.store.refresh();
+          await expect(ui.sendQueuedNow(target, authority)).rejects.toThrow();
+          expect(sendNowCalls(invoke)).toEqual([]);
+        } finally {
+          ui.dispose();
+        }
+      });
+
+      it("Bob: two seats of one exact lane do not send the native hotkey twice", async () => {
+        const command = nativeCommand(1);
+        const releases: Array<(value: unknown) => void> = [];
+        const { ui, invoke } = await queuedLane({
+          ...CONNECTED, send_now: () => new Promise(resolve => releases.push(resolve)),
+        }, command);
+        try {
+          const first = ui.sendQueuedNow(target, authority);
+          await vi.waitFor(() => expect(sendNowCalls(invoke)).toHaveLength(1));
+          let secondSettled = false;
+          const second = ui.sendQueuedNow(target, { ...authority }).finally(() => { secondSettled = true; });
+          await Promise.resolve();
+          expect(secondSettled).toBe(false);
+          const sentBeforeRelease = sendNowCalls(invoke).length;
+          for (const release of releases) release({ ok: true });
+          await Promise.all([first, second]);
+          expect(sentBeforeRelease).toBe(1);
+        } finally { ui.dispose(); }
+      });
+
+      it("Bob 3cf90871: a seat under a new operator source never joins or inherits the old in-flight send", async () => {
+        const command = nativeCommand(1);
+        const releases: Array<(value: unknown) => void> = [];
+        const { ui, invoke } = await queuedLane({
+          ...CONNECTED, send_now: () => new Promise(resolve => releases.push(resolve)),
+        }, command);
+        try {
+          const first = ui.sendQueuedNow(target, authority);
+          await vi.waitFor(() => expect(sendNowCalls(invoke)).toHaveLength(1));
+          ui.store.noteAuthorityChange();
+          await expect(ui.sendQueuedNow(target, { ...authority })).rejects.toThrow(/already in progress/u);
+          expect(sendNowCalls(invoke)).toHaveLength(1);
+          for (const release of releases) release({ ok: true });
+          await first.catch(() => undefined);
+        } finally { ui.dispose(); }
+      });
+
+      it("Bob: a retained native row cannot send while queue authority is unavailable", async () => {
+        const command = nativeCommand(1);
+        const { ui, lane, invoke } = await queuedLane({ ...CONNECTED, send_now: { ok: true } }, command);
+        try {
+          ui.sessionStream.apply({ session: lane, op: "queue_authority", available: false, error: "queue projection lost" });
+          expect(ui.sessionStream.getSnapshot(lane).queueAuthority.available).toBe(false);
+          expect(ui.queueProjection(target, authority).messages).toHaveLength(1);
+          await expect(ui.sendQueuedNow(target, authority)).rejects.toThrow("Queue state unavailable");
+          expect(sendNowCalls(invoke)).toHaveLength(0);
+        } finally { ui.dispose(); }
+      });
+
+      it("reports a binding change while send_now was in flight", async () => {
+        const command = nativeCommand(1);
+        let release!: (value: unknown) => void;
+        const responses: Record<string, unknown> = {
+          ...CONNECTED,
+          send_now: () => new Promise((resolve) => { release = resolve; }),
+        };
+        const { ui, invoke } = await queuedLane(responses, command);
+        try {
+          const sent = ui.sendQueuedNow(target, authority);
+          await vi.waitFor(() => expect(sendNowCalls(invoke)).toHaveLength(1));
+          responses.members = {
+            members: [{ ...CONNECTED.members.members[0], sessionId: "s_replacement" }],
+          };
+          await ui.store.refresh();
+          release({ ok: true });
+          await expect(sent).rejects.toThrow(/binding changed/u);
+          expect(sendNowCalls(invoke)).toEqual([["send_now", exactArgs]]);
+        } finally {
+          ui.dispose();
+        }
+      });
+
+      it.each([
+        ["a command still in the Lens queue", { state: "queued", nativeQueued: undefined }],
+        ["another session's command", { sessionId: "s_other" }],
+      ] as const)("refuses %s", async (_label, patch) => {
+        const command = { ...nativeCommand(1), ...patch } as NexusQueueCommand;
+        const { ui, invoke } = await queuedLane({ ...CONNECTED, send_now: { ok: true } }, command);
+        try {
+          await expect(ui.sendQueuedNow(target, authority)).rejects.toThrow(/No messages are waiting/u);
+          expect(sendNowCalls(invoke)).toEqual([]);
+        } finally {
+          ui.dispose();
+        }
+      });
+    });
+
+    it("reconciles hydrated input with a later queue snapshot while ignoring approvals", () => {
+      const { ctx } = fakeCtx(CONNECTED);
+      const ui = new NexusUi(ctx);
+      try {
+        const lane = ui.sessionLaneKey(target, authority);
+        const delivered = nativeCommand(1);
+        const awaiting = nativeCommand(2);
+        const saved = (command: ReturnType<typeof nativeCommand>, kind: string): NexusStreamRow => ({
+          ...nativeInput(command),
+          evidence: {
+            binding: { gateway: authority.gatewayUrl, agentId: authority.agentId, sessionId: authority.sessionId },
+            recordingId: "recording",
+            nativeVersion: { fileIdentity: "file", branchId: "main", revision: 1 },
+            kind,
+            label: kind,
+            entry: {
+              revision: 1, ordinal: command.sequence, branch_id: "main",
+              record: {
+                schema: "nexus.recording.hook.v1",
+                payload: { event: { document: { kind, data: { clientMessageId: command.clientMessageId, text: command.text } } } },
+              },
+            },
+          },
+        });
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        ui.sessionStream.seed(lane, [saved(delivered, "user_input"), saved(awaiting, "approval")], false);
+        applySnapshot(ui, lane, 2, [delivered, awaiting]);
+        ui.sessionStream.clearTranscriptRows();
+
+        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
+          .toEqual([awaiting.commandId]);
+      } finally {
+        ui.dispose();
+      }
+    });
+
+    it.each(["completed", "started"] as const)("retires a command whose input arrives while %s and is evicted in the same batch", (state) => {
+      const { ctx } = fakeCtx(CONNECTED);
+      const ui = new NexusUi(ctx);
+      try {
+        const lane = ui.sessionLaneKey(target, authority);
+        const command = nativeCommand(1);
+        const row = nativeInput(command);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        applySnapshot(ui, lane, 1, [{ ...command, state, nativeQueued: state === "completed" }]);
+        expect(ui.queueProjection(target, authority).messages).toHaveLength(1);
+
+        ui.sessionStream.applyBatch([
+          { session: lane, op: "upsert", row },
+          ...Array.from({ length: SESSION_STREAM_ROW_LIMIT }, (_, index) => ({
+            session: lane,
+            op: "upsert" as const,
+            row: { id: `filler-${index}`, role: "agent", when: index + 2, text: "later output" },
+          })),
+        ]);
+
+        const snapshot = ui.sessionStream.getSnapshot(lane);
+        expect(snapshot.rows.size).toBe(SESSION_STREAM_ROW_LIMIT);
+        expect(snapshot.rows.has(row.id)).toBe(false);
+        expect(snapshot.queueCommands.has(command.commandId)).toBe(true);
+        if (state === "started") {
+          applySnapshot(ui, lane, 2, [{ ...command, sequence: 2, revision: 2 }]);
+        }
+        expect(ui.queueProjection(target, authority).messages).toEqual([]);
+      } finally {
+        ui.dispose();
+      }
+    });
+
+    it("keeps a delivered command retired after removal and same-source reconnect", async () => {
+      const command = nativeCommand(1);
+      const row = nativeInput(command);
+      const status = {
+        ...CONNECTED.status,
+        localOperatorName: "operator",
+        localOperatorProject: "default",
+        writeAuthenticated: true,
+      };
+      const responses: Record<string, unknown> = {
+        ...CONNECTED,
+        status,
+        queue_snapshot: {
+          target, sessionId: authority.sessionId, sourceGeneration: "source",
+          seq: 1, revision: 1, commands: [command],
+        },
+        observe_tail: { events: [], live: true, sourceGeneration: "source" },
+        submission_recovery: {
+          sessionId: authority.sessionId, sourceGeneration: "source", entries: [], dismissed: [],
+        },
+        session_transcript_cached: null,
+      };
+      const { ctx, invoke } = fakeCtx(responses);
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        await ui.bootstrapSession(target, authority.sessionId, true, authority);
+        expect(ui.queueProjection(target, authority).messages).toHaveLength(1);
+        const lane = ui.sessionLaneKey(target, authority);
+        ui.sessionStream.applyBatch([
+          { session: lane, op: "upsert", row },
+          { session: lane, op: "remove", rowId: row.id },
+        ]);
+        expect(ui.sessionStream.getSnapshot(lane).rows.has(row.id)).toBe(false);
+        expect(ui.queueProjection(target, authority).messages).toEqual([]);
+
+        responses.status = {
+          configured: false, connected: false, offlineGatewayUrl: authority.gatewayUrl,
+        };
+        await ui.store.refresh();
+        expect(ui.store.getSnapshot().gatewayOffline).toBe(true);
+        responses.status = status;
+        await ui.store.refresh();
+        expect(ui.store.getSnapshot().gatewayOffline).toBe(false);
+        invoke.mockClear();
+        await ui.bootstrapSession(target, authority.sessionId, true, authority);
+        expect(invoke.mock.calls.some(([verb]) => verb === "queue_snapshot")).toBe(true);
+        const snapshot = ui.sessionStream.getSnapshot(lane);
+        expect(snapshot.rows.has(row.id)).toBe(false);
+        expect(snapshot.queueCommands.has(command.commandId)).toBe(true);
+        expect(ui.queueProjection(target, authority).messages).toEqual([]);
+      } finally {
+        ui.dispose();
+      }
+    });
+
+    it("retains delivery only for commands within the queue capacity", () => {
+      const { ctx } = fakeCtx(CONNECTED);
+      const ui = new NexusUi(ctx);
+      try {
+        const lane = ui.sessionLaneKey(target, authority);
+        const commands = Array.from(
+          { length: SESSION_QUEUE_COMMAND_LIMIT }, (_, index) => nativeCommand(index + 1),
+        );
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        applySnapshot(ui, lane, SESSION_QUEUE_COMMAND_LIMIT, commands);
+        ui.sessionStream.applyBatch(commands.flatMap((command) => {
+          const row = nativeInput(command);
+          return [
+            { session: lane, op: "upsert" as const, row },
+            { session: lane, op: "remove" as const, rowId: row.id },
+          ];
+        }));
+        expect(ui.queueProjection(target, authority).messages).toHaveLength(0);
+        expect(ui.sessionStream.getSnapshot(lane).nativeSubmissions.size)
+          .toBe(SESSION_QUEUE_COMMAND_LIMIT);
+
+        const next = nativeCommand(SESSION_QUEUE_COMMAND_LIMIT + 1);
+        ui.sessionStream.apply({
+          session: lane, op: "queue_transition", correlationCurrent: true, command: next,
+        });
+        const snapshot = ui.sessionStream.getSnapshot(lane);
+        expect(snapshot.queueCommands.size).toBe(SESSION_QUEUE_COMMAND_LIMIT);
+        expect(snapshot.queueCommands.has(commands[0].commandId)).toBe(false);
+        expect(snapshot.nativeSubmissions.size).toBe(SESSION_QUEUE_COMMAND_LIMIT - 1);
+        expect(snapshot.nativeSubmissions.has(commands[0].clientMessageId)).toBe(false);
+        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
+          .toEqual([next.commandId]);
+
+        const reused = {
+          ...nativeCommand(SESSION_QUEUE_COMMAND_LIMIT + 2),
+          clientMessageId: commands[0].clientMessageId,
+        };
+        applySnapshot(ui, lane, reused.sequence, [...commands.slice(2), next, reused]);
+        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
+          .toEqual([next.commandId, reused.commandId]);
+      } finally {
+        ui.dispose();
+      }
+    });
+  });
+
   describe("persistent queue dismissal", () => {
     const selector = { commandId: "original", clientMessageId: "original" };
     const snapshot = {

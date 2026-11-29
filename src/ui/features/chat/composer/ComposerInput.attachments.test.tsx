@@ -2132,6 +2132,125 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     }
   });
 
+  describe("natively queued message (T-539)", () => {
+    function nativeQueueContract(
+      queue: {
+        sendQueuedNow?: () => Promise<void> | void;
+        sendNowDisabledReason?: string;
+        deliveryEvidence?: "native_queued" | "terminal_uncertain";
+        timestamp?: number;
+        messageCount?: number;
+      } = {},
+    ) {
+      const base = contractWithSteer(vi.fn(), { auxiliaryBar: true });
+      return buildChatContract({
+        ...base,
+        addOns: {
+          ...base.addOns,
+          queue: {
+            available: true,
+            authority: "runtime",
+            pendingMessages: Array.from(
+              { length: queue.messageCount ?? 1 },
+              (_, index) => ({
+                id: `cmd-native-${index}`,
+                commandId: `cmd-native-${index}`,
+                clientMessageId: `client-native-${index}`,
+                sessionId: "s_hugo",
+                content: "waiting in the agent queue",
+                timestamp: queue.timestamp ?? Date.now(),
+                state: "completed" as const,
+                deliveryEvidence: queue.deliveryEvidence ?? "native_queued",
+              }),
+            ),
+            ...(queue.sendQueuedNow
+              ? { sendQueuedNow: queue.sendQueuedNow }
+              : {}),
+            ...(queue.sendNowDisabledReason
+              ? { sendNowDisabledReason: queue.sendNowDisabledReason }
+              : {}),
+          },
+        },
+      });
+    }
+
+    it("shows a calm Queued state with how long it has waited", async () => {
+      mockListProviders.mockResolvedValue([]);
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
+        renderComposerWithAuxiliaryBar(
+          nativeQueueContract({ timestamp: Date.now() - 5_000 }),
+        );
+        const state = screen.getByLabelText("Queue state: Queued");
+        expect(state.closest(".lens-composer-queue-row")?.getAttribute("data-state"))
+          .toBe("queued");
+        expect(screen.getByLabelText("Waiting 5s")).toBeTruthy();
+        expect(screen.queryByText("Unconfirmed")).toBeNull();
+        expect(screen.queryByText("Sent")).toBeNull();
+        await act(async () => {
+          vi.advanceTimersByTime(65_000);
+        });
+        expect(screen.getByLabelText("Waiting 1m 10s")).toBeTruthy();
+        expect(screen.getByLabelText("Queue state: Queued")).toBeTruthy();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("omits the wait when the queue time is not a wall-clock time", () => {
+      renderComposerWithAuxiliaryBar(nativeQueueContract({ timestamp: 4 }));
+      expect(screen.getByLabelText("Queue state: Queued")).toBeTruthy();
+      expect(screen.queryByLabelText(/^Waiting /u)).toBeNull();
+    });
+
+    it("offers one lane action above multiple native rows and keeps them Queued", async () => {
+      let finish!: () => void;
+      const sendQueuedNow = vi.fn(
+        () => new Promise<void>((resolve) => { finish = resolve; }),
+      );
+      renderComposerWithAuxiliaryBar(nativeQueueContract({ sendQueuedNow, messageCount: 2 }));
+
+      const button = screen.getByRole("button", { name: "Send queued now" });
+      expect(screen.getByTestId("durable-command-queue").firstElementChild).toBe(button);
+      expect(button.closest(".lens-composer-queue-row")).toBeNull();
+      expect(button.title).toBe("Send all queued messages for this agent");
+      fireEvent.click(button);
+      fireEvent.click(button);
+      expect(sendQueuedNow).toHaveBeenCalledTimes(1);
+      expect(sendQueuedNow).toHaveBeenCalledWith();
+      const pending = screen.getByRole("button", { name: "Sending…" });
+      expect((pending as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.getAllByLabelText("Queue state: Queued")).toHaveLength(2);
+
+      await act(async () => { finish(); });
+      await screen.findByRole("button", { name: "Send queued now" });
+      expect(screen.getAllByLabelText("Queue state: Queued")).toHaveLength(2);
+    });
+
+    it("disables Send queued now with a short reason when the lane cannot send", () => {
+      const sendQueuedNow = vi.fn();
+      renderComposerWithAuxiliaryBar(nativeQueueContract({
+        sendQueuedNow,
+        sendNowDisabledReason: "This agent has no send-now key",
+      }));
+      const button = screen.getByRole("button", { name: "Send queued now" }) as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      expect(button.title).toBe("This agent has no send-now key");
+      fireEvent.click(button);
+      expect(sendQueuedNow).not.toHaveBeenCalled();
+    });
+
+    it("omits Send queued now without a native queued row", () => {
+      renderComposerWithAuxiliaryBar(nativeQueueContract({
+        sendQueuedNow: vi.fn(),
+        deliveryEvidence: "terminal_uncertain",
+      }));
+      expect(screen.queryByRole("button", { name: "Send queued now" })).toBeNull();
+      expect(screen.queryByLabelText(/^Waiting /u)).toBeNull();
+    });
+  });
+
   it("submits one redirect per row and makes an accepted redirect read-only", async () => {
     let finishRedirect!: () => void;
     const redirectQueuedMessage = vi.fn(

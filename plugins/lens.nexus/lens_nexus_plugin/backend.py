@@ -797,6 +797,7 @@ class NexusBackend:
         self._observers = ObserveRegistry()
         self._runtime_watches = RuntimeWatchRegistry()
         self._hook_watches = HookWatchRegistry()
+        self._send_now_inflight: dict[tuple[str, str, str], asyncio.Task[NexusOkResult]] = {}
         # Live terminal attaches, keyed by generated attachId.
         self._terminals: dict[str, TerminalAttach] = {}
         # Process-wide reserved-topic subscriber (the generic bus lane);
@@ -3663,10 +3664,54 @@ class NexusBackend:
         wire: nexus.command (SPEC-ws-full-command-access v1 §3/§13.5).
         command.err raises; command.done ok=false raises; ok=true returns."""
         self._bind_session_stream_emitter(app_handle)
-        reader = await self._session_reader(
+        if body.command != "send_now":
+            return await self._run_session_command(body)
+
+        gateway = body.expected_gateway_url
+        reader = None
+        if gateway is None:
+            # Legacy callers resolve the current Gateway. Keep any task they
+            # overlapped while that authenticated reader was being acquired.
+            active = {
+                lane: task for lane, task in self._send_now_inflight.items()
+                if lane[1:] == (body.agent_id, body.session_id) and not task.done()
+            }
+            reader = await self._session_command_reader(body)
+            gateway = reader.gateway
+            pending = active.get((gateway.rstrip("/"), body.agent_id, body.session_id))
+            if pending is not None:
+                return await asyncio.shield(pending)
+
+        lane = (gateway.rstrip("/"), body.agent_id, body.session_id)
+        pending = self._send_now_inflight.get(lane)
+        if pending is None or pending.done():
+            pending = asyncio.create_task(self._run_session_command(body, reader))
+            self._send_now_inflight[lane] = pending
+
+            def retire(done: asyncio.Task[NexusOkResult]) -> None:
+                if self._send_now_inflight.get(lane) is done:
+                    self._send_now_inflight.pop(lane)
+                # Retrieve failures even if every renderer stopped waiting.
+                if not done.cancelled():
+                    done.exception()
+
+            pending.add_done_callback(retire)
+        elif reader is None:
+            # Authenticate a joining seat while keeping its original task,
+            # even if the command settles during authentication.
+            await self._session_command_reader(body)
+        # Closing one seat must not release the lane or cancel other callers.
+        return await asyncio.shield(pending)
+
+    async def _session_command_reader(self, body: NexusCommandArgs):
+        return await self._session_reader(
             body.name or body.agent_id, body.session_id, body.agent_id,
             **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
         )
+
+    async def _run_session_command(self, body: NexusCommandArgs, reader=None) -> NexusOkResult:
+        if reader is None:
+            reader = await self._session_command_reader(body)
         client_command_id = body.client_command_id or uuid.uuid4().hex
         try:
             reader.send_command(
@@ -3725,13 +3770,10 @@ class NexusBackend:
     async def send_now(
         self, body: NexusSendNowArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
-        """T-539: send the session's natively queued input now (Claude
-        Ctrl+Enter, agy Alt+M).  wire: nexus.send_now → `command` envelope
-        {name:"send_now"} on the exact session's AG-UI websocket, the same
-        path compact takes to the daemon's `send_now` RPC.
+        """Release all native queued input on the exact session (Claude
+        Ctrl+X Ctrl+S, agy Alt+M) through its `send_now` command envelope.
 
-        Success means the Gateway ran it, not that the input was delivered:
-        delivery is still the agent's own user_input for that client id."""
+        Each input is delivered when its matching native user_input arrives."""
         return await self.command(
             NexusCommandArgs(name=body.name, agentId=body.agent_id, sessionId=body.session_id, command="send_now",
                 **({"expectedGatewayUrl": body.expected_gateway_url} if body.expected_gateway_url is not None else {})), app_handle

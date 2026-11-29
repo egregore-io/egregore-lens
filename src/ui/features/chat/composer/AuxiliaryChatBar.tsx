@@ -230,7 +230,9 @@ export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
             notice={settledNotice}
           />
         ) : null}
-        {runtimeQueue ? <DurableQueueRows queue={runtimeQueue} /> : null}
+        {runtimeQueue ? (
+          <DurableQueueRows key={contract.core.identity.chatId} queue={runtimeQueue} />
+        ) : null}
         {props.children}
         {contract.core.composer.workingDirectory ? (
           <WorkingDirectoryScopeBar directory={contract.core.composer.workingDirectory} />
@@ -462,7 +464,13 @@ type RuntimeQueueCapability = Extract<
 >;
 
 function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+  const { sendQueuedNow, sendNowDisabledReason } = queue;
   if (queue.pendingMessages.length === 0) return null;
+  const hasNativeQueued = queue.pendingMessages.some(
+    (message) => message.deliveryEvidence === "native_queued",
+  );
   // Claimed/started rows stay visible but are no longer queue-mutable. Reorder
   // only the still-queued subset so a claimed row never enters the runtime CAS.
   const mutableIds = queue.pendingMessages
@@ -476,6 +484,31 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
       className="lens-composer-auxbar-queue u-stack"
       data-testid="durable-command-queue"
     >
+      {hasNativeQueued && sendQueuedNow ? (
+        <Button
+          type="button"
+          disabled={sending || Boolean(sendNowDisabledReason)}
+          onClick={() => {
+            if (sendingRef.current || sendNowDisabledReason) return;
+            sendingRef.current = true;
+            setSending(true);
+            void runUserAction(sendQueuedNow, {
+              area: "composer.queue",
+              action: "send_now",
+              message: "Could not send queued messages now.",
+            }).finally(() => {
+              sendingRef.current = false;
+              setSending(false);
+            });
+          }}
+          variant="ghost"
+          size="xs"
+          className="lens-composer-auxbar-send-all"
+          title={sendNowDisabledReason ?? "Send all queued messages for this agent"}
+        >
+          {sending ? "Sending…" : "Send queued now"}
+        </Button>
+      ) : null}
       {queue.pendingMessages.map((message) => {
         const mutableIndex = mutableIds.indexOf(message.id);
         return (
@@ -509,12 +542,6 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
                     queue.redirectQueuedMessage!(message.id, message.revision)
                 : undefined
             }
-            onSendNow={
-              queue.sendQueuedMessageNow
-                ? () => queue.sendQueuedMessageNow!(message.id)
-                : undefined
-            }
-            sendNowDisabledReason={queue.sendNowDisabledReason}
             onMove={
               queue.reorderQueuedMessages && mutableIndex >= 0
                 ? (offset) => {
@@ -550,8 +577,6 @@ function DurableQueueRow({
   onDismiss,
   onEdit,
   onRedirect,
-  onSendNow,
-  sendNowDisabledReason,
   onMove,
   canMoveUp,
   canMoveDown,
@@ -562,8 +587,6 @@ function DurableQueueRow({
   onDismiss?: () => Promise<void> | void;
   onEdit?: (content: string) => Promise<void> | void;
   onRedirect?: () => Promise<void> | void;
-  onSendNow?: () => Promise<void> | void;
-  sendNowDisabledReason?: string;
   onMove?: (offset: -1 | 1) => Promise<void> | void;
   canMoveUp: boolean;
   canMoveDown: boolean;
@@ -639,9 +662,7 @@ function DurableQueueRow({
       message:
         name === "reorder"
           ? "Queue reorder needs attention."
-          : name === "send_now"
-            ? "Could not send the queued message now."
-            : `Could not ${name.replaceAll("_", " ")} queued message.`,
+          : `Could not ${name.replaceAll("_", " ")} queued message.`,
     }).finally(() => {
       pendingActionRef.current = false;
       setPendingAction(null);
@@ -686,24 +707,6 @@ function DurableQueueRow({
         >
           {waited}
         </span>
-      ) : null}
-      {nativeQueued && onSendNow ? (
-        <Button
-          type="button"
-          disabled={pendingAction !== null || Boolean(sendNowDisabledReason)}
-          onClick={() => {
-            if (sendNowDisabledReason) return;
-            invoke(onSendNow, "send_now");
-          }}
-          variant="ghost"
-          size="xs"
-          title={
-            sendNowDisabledReason ??
-            "Ask the agent to take this message now instead of after its turn"
-          }
-        >
-          {pendingAction === "send_now" ? "Sending…" : "Send now"}
-        </Button>
       ) : null}
       {effectiveEditing ? (
         <>

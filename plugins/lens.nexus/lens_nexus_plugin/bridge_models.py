@@ -802,7 +802,7 @@ class NexusCompactArgs(_ExactSessionMutationArgs):
 
 
 class NexusSendNowArgs(_ExactSessionMutationArgs):
-    """T-539: push the session's natively queued input now (same exact selectors as compact)."""
+    """Send all natively queued input on the exact Gateway, agent, and session lane."""
 
 
 # -- structured commands (SPEC-ws-full-command-access v1) ---------------------

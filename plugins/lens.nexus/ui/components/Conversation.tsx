@@ -620,7 +620,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       };
       return {
         label: `Commands for ${displayTarget}`,
-        // send_now acts on a queued message (its row's Send now), never a typed command.
+        // send_now belongs to the lane's queue controls.
         items: [compact, ...(commandCatalog?.commands ?? []).filter((command) =>
           command.name !== "compact" && command.name !== "send_now")
           .map((command): ChatComposerCommand => ({
@@ -1367,11 +1367,13 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
           : conversationIdentity,
       [conversationIdentity, liveSourceKey, sourceKey],
     );
+    const queueSendNowGateway = sessionAuthority?.gatewayUrl ?? currentVisit.gateway;
     const queueSendNowBlocked = mode === "session"
       ? sendNowDisabledReason({
           connected: status?.connected === true && !snapshot.gatewayOffline,
-          bound: Boolean(sessionAuthority),
+          bound: Boolean(sessionAuthority && queueSendNowGateway && laneMember),
           harness,
+          queueAuthorityAvailable: streamSnapshot.queueAuthority.available,
         })
       : undefined;
     const contract = useMemo(
@@ -1491,8 +1493,15 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                       },
                       sessionAuthority,
                     ),
-                  sendQueuedMessageNow: (commandId: string) =>
-                    ui.sendQueuedNow(target, commandId, sessionAuthority),
+                  sendQueuedNow: async () => {
+                    if (!sessionAuthority || !queueSendNowGateway) {
+                      throw new Error("This chat is not bound to one agent session");
+                    }
+                    await ui.sendQueuedNow(target, {
+                      ...sessionAuthority,
+                      gatewayUrl: queueSendNowGateway,
+                    });
+                  },
                   ...(queueSendNowBlocked
                     ? { sendNowDisabledReason: queueSendNowBlocked }
                     : {}),
@@ -1650,6 +1659,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         thread,
         queueProjection,
         queueSendNowBlocked,
+        queueSendNowGateway,
         sessionAuthority,
         sessionModelProfile,
         displayTarget,

@@ -240,13 +240,19 @@ mode—the corresponding **Steer now** or **Interrupt & send** action.
 Claimed/started rows are read-only. The presentation stays **Queued** through
 claim, changes to **Dispatching** at start and **Sent** at completion when the
 adapter reports delivery. A completion reporting native queue admission stays
-read-only and follows I15: it reads **Queued** with how long it has waited, never
-Unconfirmed. On a Claude or agy lane it offers **Send now**, which calls the
-daemon's `send_now` (the `command` envelope `send_now`, the path compact takes)
-for the exact captured Gateway, agent and runtime session, refuses when that
-binding changed or the command is no longer natively queued on it, and leaves the
-row Queued until the matching native `user_input` arrives. Send now is disabled,
-with a short reason, when the lane is offline, unbound or has no send-now key. The internal word `claimed` is never shown to the user.
+read-only and follows I15. Its row reads **Queued** with how long it has waited.
+While at least one such row is visible, the auxiliary chat bar offers one
+**Send queued now** action for the lane. Its tooltip explains that it sends all
+messages queued for the agent. The action calls the daemon's `send_now` for the
+exact captured Gateway, agent and runtime session. Claude's Ctrl+X Ctrl+S and
+agy's Alt+M release all inputs in that native queue. Concurrent requests for the
+same exact lane across Lens windows await one result from the Nexus plugin
+backend, which sends one command frame. Each row stays Queued until its own
+matching native `user_input` arrives. The action is disabled with a reason when
+the lane is offline, unbound, has no send-now key, or reports unavailable queue
+authority. Lens rechecks the captured binding, available queue authority and
+visible native queue evidence at the runtime boundary before invoking the
+backend. The internal word `claimed` is never shown to the user.
 An accepted redirect row is shown as **Steering** and
 exposes no further mutation controls. Every read-only row exposes **Dismiss**
 as projection-only cleanup. An ordinary confirmed failed row remains inspectable
@@ -294,6 +300,10 @@ is treated as already cancelled instead of producing an error toast.
 - Double-clicking one row action emits one mutation. Its successful receipt is
   visible before controls re-enable, and a stale retry cannot surface a false
   error.
+- Multiple visible native-queued rows share one lane action. Concurrent sends
+  from different seats for one exact lane share one command frame and result.
+  Different lanes dispatch independently. Unavailable queue authority retains
+  the rows, disables the action and prevents `send_now` dispatch.
 - Empty busy composer shows Stop only. Drafting reveals no delivery chooser;
   Enter submits a boundary prompt regardless of pushed activity. An accepted
   action clears immediately and a rejected action restores the draft.

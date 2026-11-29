@@ -396,6 +396,7 @@ export class NexusUi {
   private sessionSourceGeneration: string | null = null;
   private sessionLoginPending = false;
   private readonly compactPrompts = new Map<string, Map<string, DispatchedCompactPrompt>>();
+  private readonly queuedSends = new Map<string, Promise<unknown>>();
   private readonly submissionRecovery = new SubmissionRecoveryLoop();
   private readonly submissionRecoveryWatches = new Map<
     string,
@@ -2592,35 +2593,35 @@ export class NexusUi {
     };
   }
 
-  /**
-   * T-539: ask the agent to take an input waiting in its own native queue now
-   * (Claude Ctrl+Enter, agy Alt+M) through the daemon's `send_now`, on the
-   * exact captured Gateway, agent and runtime session. Refuses when that
-   * binding has changed or the command is no longer natively queued on it.
-   * The command stays Queued: only the agent's own user_input with the same
-   * client id and text delivers it.
-   */
+  /** The native send key releases every queued input on the captured lane. */
   async sendQueuedNow(
     target: string,
-    commandId: string,
     authority?: NexusSessionLaneAuthority,
   ): Promise<void> {
-    // Throws unless one Gateway, agent and runtime session are bound now.
     const lane = this.captureQueueLane(target, authority);
-    const waiting = this.queueProjection(target, authority).messages.find(
-      (message) => message.commandId === commandId,
-    );
-    if (
-      !waiting ||
-      waiting.deliveryEvidence !== "native_queued" ||
-      !waiting.sessionId ||
-      waiting.sessionId !== lane.args.sessionId
-    ) {
-      throw new Error("This message is no longer waiting in this agent's queue");
+    if (!this.sessionStream.getSnapshot(lane.key).queueAuthority.available) {
+      throw new Error("Queue state unavailable");
     }
-    await this.ctx.backend.invoke("send_now", { ...lane.args });
+    const waiting = this.queueProjection(target, authority).messages.some(
+      (message) =>
+        message.deliveryEvidence === "native_queued" &&
+        message.sessionId === lane.args.sessionId,
+    );
+    if (!waiting) {
+      throw new Error("No messages are waiting in this agent's queue");
+    }
+    const { agentId, sessionId, expectedGatewayUrl: gateway } = lane.args;
+    const key = sessionModelBindingKey({ gateway, agentId, sessionId });
+    let send = this.queuedSends.get(key);
+    if (!send) {
+      send = this.ctx.backend.invoke("send_now", lane.args).finally(() => {
+        this.queuedSends.delete(key);
+      });
+      this.queuedSends.set(key, send);
+    }
+    await send;
     if (!lane.isCurrent()) {
-      throw new Error("Send now completed after the captured session binding changed");
+      throw new Error("Send queued now completed after the captured session binding changed");
     }
   }
 

@@ -287,30 +287,36 @@ describe("NexusUi session runtime contract", () => {
         expectedGatewayUrl: authority.gatewayUrl,
       };
 
-      async function queuedLane(responses: Record<string, unknown>, command: NexusQueueCommand) {
+      async function queuedLane(responses: Record<string, unknown>, ...commands: NexusQueueCommand[]) {
         const { ctx, invoke } = fakeCtx(responses);
         const ui = new NexusUi(ctx);
         await ui.store.refresh();
         const lane = ui.sessionLaneKey(target, authority);
         ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
-        applySnapshot(ui, lane, 1, [command]);
+        applySnapshot(ui, lane, commands.length, commands);
         return { ui, lane, invoke };
       }
 
       const sendNowCalls = (invoke: ReturnType<typeof vi.fn>) =>
         invoke.mock.calls.filter(([verb]) => verb === "send_now");
 
-      it("calls send_now on the exact lane and stays Queued until the matching input", async () => {
-        const command = nativeCommand(1);
-        const { ui, lane, invoke } = await queuedLane({ ...CONNECTED, send_now: { ok: true } }, command);
+      it("calls send_now on the exact lane and retires each row on its own native input", async () => {
+        const first = nativeCommand(1);
+        const second = nativeCommand(2);
+        const { ui, lane, invoke } = await queuedLane({ ...CONNECTED, send_now: { ok: true } }, first, second);
         try {
-          await ui.sendQueuedNow(target, command.commandId, authority);
+          await ui.sendQueuedNow(target, authority);
           expect(sendNowCalls(invoke)).toEqual([["send_now", exactArgs]]);
           // No optimistic delivery: the RPC succeeding is not the agent's input.
           expect(ui.queueProjection(target, authority).messages).toEqual([
-            expect.objectContaining({ commandId: command.commandId, deliveryEvidence: "native_queued" }),
+            expect.objectContaining({ commandId: first.commandId, deliveryEvidence: "native_queued" }),
+            expect.objectContaining({ commandId: second.commandId, deliveryEvidence: "native_queued" }),
           ]);
-          ui.sessionStream.apply({ session: lane, op: "upsert", row: nativeInput(command) });
+          ui.sessionStream.apply({ session: lane, op: "upsert", row: nativeInput(first) });
+          expect(ui.queueProjection(target, authority).messages).toEqual([
+            expect.objectContaining({ commandId: second.commandId, deliveryEvidence: "native_queued" }),
+          ]);
+          ui.sessionStream.apply({ session: lane, op: "upsert", row: nativeInput(second) });
           expect(ui.queueProjection(target, authority).messages).toEqual([]);
         } finally {
           ui.dispose();
@@ -326,11 +332,43 @@ describe("NexusUi session runtime contract", () => {
             members: [{ ...CONNECTED.members.members[0], sessionId: "s_replacement" }],
           };
           await ui.store.refresh();
-          await expect(ui.sendQueuedNow(target, command.commandId, authority)).rejects.toThrow();
+          await expect(ui.sendQueuedNow(target, authority)).rejects.toThrow();
           expect(sendNowCalls(invoke)).toEqual([]);
         } finally {
           ui.dispose();
         }
+      });
+
+      it("Bob: two seats of one exact lane do not send the native hotkey twice", async () => {
+        const command = nativeCommand(1);
+        const releases: Array<(value: unknown) => void> = [];
+        const { ui, invoke } = await queuedLane({
+          ...CONNECTED, send_now: () => new Promise(resolve => releases.push(resolve)),
+        }, command);
+        try {
+          const first = ui.sendQueuedNow(target, authority);
+          await vi.waitFor(() => expect(sendNowCalls(invoke)).toHaveLength(1));
+          let secondSettled = false;
+          const second = ui.sendQueuedNow(target, { ...authority }).finally(() => { secondSettled = true; });
+          await Promise.resolve();
+          expect(secondSettled).toBe(false);
+          const sentBeforeRelease = sendNowCalls(invoke).length;
+          for (const release of releases) release({ ok: true });
+          await Promise.all([first, second]);
+          expect(sentBeforeRelease).toBe(1);
+        } finally { ui.dispose(); }
+      });
+
+      it("Bob: a retained native row cannot send while queue authority is unavailable", async () => {
+        const command = nativeCommand(1);
+        const { ui, lane, invoke } = await queuedLane({ ...CONNECTED, send_now: { ok: true } }, command);
+        try {
+          ui.sessionStream.apply({ session: lane, op: "queue_authority", available: false, error: "queue projection lost" });
+          expect(ui.sessionStream.getSnapshot(lane).queueAuthority.available).toBe(false);
+          expect(ui.queueProjection(target, authority).messages).toHaveLength(1);
+          await expect(ui.sendQueuedNow(target, authority)).rejects.toThrow("Queue state unavailable");
+          expect(sendNowCalls(invoke)).toHaveLength(0);
+        } finally { ui.dispose(); }
       });
 
       it("reports a binding change while send_now was in flight", async () => {
@@ -342,7 +380,7 @@ describe("NexusUi session runtime contract", () => {
         };
         const { ui, invoke } = await queuedLane(responses, command);
         try {
-          const sent = ui.sendQueuedNow(target, command.commandId, authority);
+          const sent = ui.sendQueuedNow(target, authority);
           await vi.waitFor(() => expect(sendNowCalls(invoke)).toHaveLength(1));
           responses.members = {
             members: [{ ...CONNECTED.members.members[0], sessionId: "s_replacement" }],
@@ -363,8 +401,7 @@ describe("NexusUi session runtime contract", () => {
         const command = { ...nativeCommand(1), ...patch } as NexusQueueCommand;
         const { ui, invoke } = await queuedLane({ ...CONNECTED, send_now: { ok: true } }, command);
         try {
-          await expect(ui.sendQueuedNow(target, command.commandId, authority))
-            .rejects.toThrow(/no longer waiting/u);
+          await expect(ui.sendQueuedNow(target, authority)).rejects.toThrow(/No messages are waiting/u);
           expect(sendNowCalls(invoke)).toEqual([]);
         } finally {
           ui.dispose();

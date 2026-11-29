@@ -694,11 +694,10 @@ export type ChatQueueAddOnCapability = {
     id: string,
     expectedRevision?: number,
   ): Promise<void> | void;
-  /** Ask the agent to take a message waiting in its own native queue now
-   * (`deliveryEvidence: "native_queued"`). The row stays Queued until the
-   * agent reports the input; this never marks it delivered. */
-  sendQueuedMessageNow?(id: string): Promise<void> | void;
-  /** Why Send now is unavailable on this lane right now, if it is. */
+  /** Send every message waiting in this lane's native queue. Each row stays
+   * Queued until the agent reports its matching input. */
+  sendQueuedNow?(): Promise<void> | void;
+  /** Why Send queued now is unavailable on this lane. */
   sendNowDisabledReason?: string;
 };
 

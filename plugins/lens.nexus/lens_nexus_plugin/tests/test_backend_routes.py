@@ -248,6 +248,8 @@ def test_session_control_uses_captured_pair_without_first_match_roster_lookup(mo
     async def forbidden_roster(_name):
         raise AssertionError("display-name roster lookup must not authorize a control")
     class Reader:
+        gateway = "http://localhost:19999"
+
         def send_steer(self, *args, **kwargs): pass
         def send_interrupt(self, *args, **kwargs): pass
         def send_command(self, *args, **kwargs): pass
@@ -1789,6 +1791,7 @@ class _CommandReader:
     and answers with a scripted terminal frame."""
 
     live = True
+    gateway = "http://localhost:19999"
 
     def __init__(self, result=None, catalog=None):
         self.sent = []
@@ -1915,6 +1918,134 @@ def test_send_now_surfaces_a_gateway_refusal(monkeypatch):
     backend = _command_backend(monkeypatch, reader)
     with pytest.raises(backend_module.PluginCommandError, match="send_now"):
         _run(backend.send_now(NexusSendNowArgs(name="otto", agentId="a_otto", sessionId="s_otto"), object()))
+
+
+@pytest.mark.parametrize(("second_selector", "frame_count", "close_first"), [
+    pytest.param({"name": "renamed"}, 1, False, id="same-lane"),
+    pytest.param({}, 1, True, id="first-seat-closes"),
+    pytest.param({"agentId": "a_other"}, 2, False, id="different-agent"),
+    pytest.param({"sessionId": "s_other"}, 2, False, id="different-session"),
+    pytest.param({"expectedGatewayUrl": "http://localhost:19998"}, 2, False, id="different-gateway"),
+])
+def test_send_now_concurrent_seats_share_only_the_same_lane(monkeypatch, second_selector, frame_count, close_first):
+    backend = _backend(monkeypatch)
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+
+    async def exercise():
+        frames = []
+        readers = {}
+        writers = []
+        first_sent = asyncio.Event()
+        second_entered = asyncio.Event()
+        second_sent = asyncio.Event()
+        release = asyncio.Event()
+
+        async def session_reader(name, session_id, agent_id, *, expected_gateway_url):
+            lane = (expected_gateway_url, agent_id, session_id)
+            if readers:
+                second_entered.set()
+            if lane not in readers:
+                reader = readers[lane] = ObserveReader(
+                    expected_gateway_url, {}, name,
+                    expected_session_id=session_id, expected_agent_id=agent_id,
+                )
+
+                async def send_json(frame):
+                    frames.append((reader.gateway, frame))
+                    first_sent.set()
+                    if len(frames) == 2:
+                        second_sent.set()
+                    await release.wait()
+                    reader._consume_message(json.dumps({
+                        "t": "command.done", "ok": True, "sessionId": session_id,
+                        "clientCommandId": frame["clientCommandId"],
+                    }))
+
+                socket = SimpleNamespace(send_json=send_json)
+                writers.append(asyncio.create_task(reader._send_inputs(socket)))
+            return readers[lane]
+
+        monkeypatch.setattr(backend, "_session_reader", session_reader)
+        selectors = {
+            "name": "otto", "agentId": "a_otto", "sessionId": "s_otto",
+            "expectedGatewayUrl": "http://localhost:19999",
+        }
+        first = asyncio.create_task(backend.send_now(NexusSendNowArgs(**selectors), object()))
+        try:
+            await asyncio.wait_for(first_sent.wait(), 1)
+            if close_first:
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+            second = asyncio.create_task(backend.send_now(
+                NexusSendNowArgs(**{**selectors, **second_selector}), object(),
+            ))
+            await asyncio.wait_for(second_entered.wait(), 1)
+            if frame_count == 2:
+                await asyncio.wait_for(second_sent.wait(), 1)
+            release.set()
+            waiters = [second] if close_first else [first, second]
+            results = await asyncio.wait_for(asyncio.gather(*waiters), 1)
+
+            assert all(result.ok for result in results)
+            assert len(frames) == frame_count
+            assert all(frame["t"] == "command" and frame["name"] == "send_now" for _, frame in frames)
+            assert {
+                (gateway, frame["agentId"], frame["expectedSessionId"])
+                for gateway, frame in frames
+            } == set(readers)
+            if frame_count == 1 and not close_first:
+                assert results[0] is results[1]
+        finally:
+            release.set()
+            for reader in readers.values():
+                reader.stop()
+            await asyncio.gather(*writers)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("second_gateway", ["http://localhost:19999", None], ids=["captured", "ambient"])
+def test_send_now_joins_after_slow_reader_acquisition(monkeypatch, second_gateway):
+    reader = _CommandReader()
+    backend = _command_backend(monkeypatch, reader)
+
+    async def exercise():
+        frame_sent = asyncio.Event()
+        acquiring = asyncio.Event()
+        release_reader = asyncio.Event()
+        send_command = reader.send_command
+
+        def record_frame(*args, **kwargs):
+            send_command(*args, **kwargs)
+            frame_sent.set()
+
+        async def session_reader(name, *_args, **_kwargs):
+            if name == "second-seat":
+                acquiring.set()
+                await release_reader.wait()
+            return reader
+
+        monkeypatch.setattr(reader, "send_command", record_frame)
+        monkeypatch.setattr(backend, "_session_reader", session_reader)
+        lane = {"agentId": "a_otto", "sessionId": "s_otto"}
+        first = asyncio.create_task(backend.send_now(NexusSendNowArgs(
+            name="otto", expectedGatewayUrl=reader.gateway, **lane,
+        ), object()))
+        await asyncio.wait_for(frame_sent.wait(), 1)
+        second = asyncio.create_task(backend.send_now(NexusSendNowArgs(
+            name="second-seat", **lane,
+            **({"expectedGatewayUrl": second_gateway} if second_gateway else {}),
+        ), object()))
+        await asyncio.wait_for(acquiring.wait(), 1)
+        reader._result = {"t": "command.done", "ok": True}
+        first_result = await asyncio.wait_for(first, 1)
+        release_reader.set()
+
+        assert await asyncio.wait_for(second, 1) is first_result
+        assert len(reader.sent) == 1
+
+    asyncio.run(exercise())
 
 
 def test_commands_returns_the_session_catalog(monkeypatch):

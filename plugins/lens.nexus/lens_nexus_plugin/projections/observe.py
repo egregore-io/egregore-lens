@@ -544,6 +544,10 @@ class ObserveReader:
         )
         self._thread.start()
 
+    @property
+    def gateway(self) -> str:
+        return self._base_url
+
     def set_on_mutation(self, callback) -> None:
         self._on_mutation = callback
 

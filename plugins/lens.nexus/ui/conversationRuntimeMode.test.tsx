@@ -42,7 +42,8 @@ async function mountConversation(options: {
   const mode = options.mode ?? "session";
   let connected = options.connected ?? true;
   let watchId: string | undefined;
-  let onRuntimeSnapshot: ((event: unknown) => void) | undefined;
+  const watchIds: string[] = [];
+  const runtimeListeners = new Set<(event: unknown) => void>();
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
     switch (verb) {
       case "status":
@@ -76,6 +77,7 @@ async function mountConversation(options: {
         return { harness: "claude", catalogVersion: "v1", commands: [] };
       case "runtime_watch":
         watchId = String(args?.watchId ?? "");
+        watchIds.push(watchId);
         return {};
       default:
         return {};
@@ -86,8 +88,10 @@ async function mountConversation(options: {
     events: {
       on: (stream: string, listener: (event: unknown) => void) => {
         if (stream === "runtime-snapshot") {
-          onRuntimeSnapshot = listener;
-          const off = Object.assign(() => {}, { ready: Promise.resolve() });
+          runtimeListeners.add(listener);
+          const off = Object.assign(() => {
+            runtimeListeners.delete(listener);
+          }, { ready: Promise.resolve() });
           return off;
         }
         return () => {};
@@ -116,42 +120,51 @@ async function mountConversation(options: {
   );
   await act(async () => {});
 
-  const emitSnapshot = (frame: Record<string, unknown>) =>
+  const emitSnapshot = (frame: Record<string, unknown>, targetWatchId = watchId) =>
     act(async () => {
-      onRuntimeSnapshot?.({
-        watchId,
+      const payload = {
+        watchId: targetWatchId,
         gatewayUrl: gateway,
         agentId: ids.agentId,
         connectionGeneration: 1,
         subscriptionId: "sub-1",
         ...frame,
-      });
+      };
+      for (const listener of [...runtimeListeners]) listener(payload);
     });
 
-  const emitReadyRuntime = async (runtimeOver: Record<string, unknown> | null) => {
-    await emitSnapshot({ kind: "connecting" });
-    await emitSnapshot({
-      kind: "frame",
-      frame: {
-        t: "runtime.snapshot",
-        subscriptionId: "sub-1",
-        agentId: ids.agentId,
-        sequence: 1,
-        runtimes: runtimeOver
-          ? [
-              {
-                agentId: ids.agentId,
-                runtimeId: ids.sessionId,
-                harness: "claude",
-                presence: "online",
-                active: true,
-                startedAt: 1,
-                ...runtimeOver,
-              },
-            ]
-          : [],
+  const emitReadyRuntime = async (
+    runtimeOver: Record<string, unknown> | null,
+    targetWatchId = watchId,
+    subscriptionId = "sub-1",
+  ) => {
+    await emitSnapshot({ kind: "connecting", subscriptionId }, targetWatchId);
+    await emitSnapshot(
+      {
+        kind: "frame",
+        subscriptionId,
+        frame: {
+          t: "runtime.snapshot",
+          subscriptionId,
+          agentId: ids.agentId,
+          sequence: 1,
+          runtimes: runtimeOver
+            ? [
+                {
+                  agentId: ids.agentId,
+                  runtimeId: ids.sessionId,
+                  harness: "claude",
+                  presence: "online",
+                  active: true,
+                  startedAt: 1,
+                  ...runtimeOver,
+                },
+              ]
+            : [],
+        },
       },
-    });
+      targetWatchId,
+    );
   };
 
   const disconnect = () =>
@@ -160,7 +173,7 @@ async function mountConversation(options: {
       await ui.store.refresh();
     });
 
-  return { view, emitReadyRuntime, emitSnapshot, disconnect };
+  return { view, ui, invoke, watchIds, emitReadyRuntime, emitSnapshot, disconnect };
 }
 
 describe("Conversation chat bar headed/headless indicator", () => {
@@ -232,5 +245,41 @@ describe("Conversation chat bar headed/headless indicator", () => {
     cleanup();
     await mountConversation({ mode: "thread" });
     expect(screen.queryByRole("img", { name: /Head/ })).toBeNull();
+  });
+
+  it("retires same-Gateway A immediately on authority change, does not resurrect A when B's roster is ready, and restores only on a B-owned snapshot", async () => {
+    const { ui, invoke, watchIds, emitReadyRuntime } = await mountConversation({ transport: "pty" });
+    expect(watchIds).toHaveLength(1);
+    const watchA = watchIds[0]!;
+
+    await emitReadyRuntime({ transport: "pty" }, watchA, "sub-a");
+    expect(screen.getByRole("img", { name: "Headed" })).toBeTruthy();
+
+    // Same-Gateway authority change A -> B while Gateway stays connected.
+    await act(async () => {
+      ui.store.noteAuthorityChange();
+    });
+    expect(screen.queryByRole("img", { name: /Head/ })).toBeNull();
+    expect(invoke).toHaveBeenCalledWith("runtime_unwatch", { watchId: watchA });
+    expect(watchIds).toHaveLength(2);
+    const watchB = watchIds[1]!;
+    expect(watchB).not.toBe(watchA);
+
+    // Late A-owned frame cannot resurrect A's mode.
+    await emitReadyRuntime({ transport: "pty" }, watchA, "sub-a");
+    expect(screen.queryByRole("img", { name: /Head/ })).toBeNull();
+
+    // B's roster becomes ready on the same Gateway (still returning pty in fleet) before B's stream snapshot arrives:
+    // icon must remain suppressed until a B-owned watch snapshot arrives.
+    await act(async () => {
+      await ui.store.refresh();
+    });
+    expect(ui.store.getSnapshot().rosterEpoch).toBe(ui.store.getSnapshot().sourceEpoch);
+    expect(screen.queryByRole("img", { name: /Head/ })).toBeNull();
+
+    // Only a B-owned snapshot on watchB restores the indicator.
+    await emitReadyRuntime({ transport: "acp" }, watchB, "sub-b");
+    expect(screen.getByRole("img", { name: "Headless" })).toBeTruthy();
+    expect(screen.queryByRole("img", { name: "Headed" })).toBeNull();
   });
 });

@@ -98,6 +98,7 @@ describe("sessionRuntimeMode", () => {
     const fleetFallback: NexusRuntime[] = [{ agentId: binding.agentId, runtimeId: binding.sessionId, harness: "claude", transport: "pty", presence: "online", active: true }];
 
     expect(resolveSessionRuntimeMode({ connected: false, binding, runtimeSnapshot: ready })).toBeUndefined();
+    expect(resolveSessionRuntimeMode({ connected: true, binding, runtimeSnapshot: ready, authorityValid: false, fleetRuntimes: fleetFallback, fleetProvenanceValid: true })).toBeUndefined();
     expect(resolveSessionRuntimeMode({ connected: true, binding: undefined, runtimeSnapshot: ready })).toBeUndefined();
     for (const phase of ["disconnected", "unavailable", "awaitingSnapshot"] as const) {
       expect(

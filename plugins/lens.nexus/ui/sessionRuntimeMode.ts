@@ -28,6 +28,7 @@ export function resolveSessionRuntimeMode(input: {
   connected: boolean;
   binding?: { gatewayUrl: string; agentId: string; sessionId: string };
   runtimeSnapshot?: RuntimeSnapshotState;
+  authorityValid?: boolean;
   fleetRuntimes?: readonly NexusRuntime[];
   fleetProvenanceValid?: boolean;
 }): NexusSessionRuntimeMode | undefined {
@@ -35,11 +36,13 @@ export function resolveSessionRuntimeMode(input: {
     connected,
     binding,
     runtimeSnapshot,
+    authorityValid = true,
     fleetRuntimes,
     fleetProvenanceValid,
   } = input;
   if (
     !connected ||
+    !authorityValid ||
     !binding?.gatewayUrl ||
     !binding.agentId ||
     !binding.sessionId

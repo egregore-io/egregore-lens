@@ -161,7 +161,7 @@ def test_real_refresh_command_notifies_only_once_across_instances(tmp_path, monk
 
 
 @pytest.mark.parametrize("provider", ["codex", "opencode-go", "glm"])
-def test_lens_homes_share_only_the_poll_limit(tmp_path, provider):
+def test_separate_lens_homes_have_independent_read_admission(tmp_path, provider):
     first = UsageMonitor(tmp_path / "lens-a" / "subscriptions.sqlite3")
     path_b = tmp_path / "lens-b" / "subscriptions.sqlite3"
     calls = []
@@ -171,15 +171,92 @@ def test_lens_homes_share_only_the_poll_limit(tmp_path, provider):
         return observation()
 
     assert first.poll(provider, 1, read, 1000)
-    assert not UsageMonitor(path_b).poll(provider, 1, read, 1000)
     second = UsageMonitor(path_b)
     row = next(account for account in second.snapshot().accounts if account.provider == provider)
     assert not row.windows and not row.history and row.observed_at is None
-    assert row.next_check_at == 1300 and not second.claim_alerts(1000)
+    assert row.next_check_at is None and not second.claim_alerts(1000)
+    assert second.poll(provider, 1, lambda *_: observation(left=72), 1000)
+    assert next(a for a in first.snapshot().accounts if a.provider == provider).windows[0].percent_left == 38
+    assert next(a for a in second.snapshot().accounts if a.provider == provider).windows[0].percent_left == 72
     assert not second.poll(provider, 1, read, 1299)
     assert second.poll(provider, 1, read, 1300)
-    assert not first.poll(provider, 1, read, 1300)
-    assert len(calls) == 2
+    assert first.poll(provider, 1, read, 1300)
+    assert len(calls) == 3
+
+
+def test_distinct_monitor_files_in_the_same_parent_have_independent_admission(tmp_path):
+    first = UsageMonitor(tmp_path / "test.db")
+    daily = UsageMonitor(tmp_path / "daily.db")
+    assert first.poll("glm", 1, lambda *_: observation(left=38), 1000)
+    assert daily.poll("glm", 1, lambda *_: observation(left=72), 1000)
+    assert next(a for a in daily.snapshot().accounts if a.provider == "glm").windows[0].percent_left == 72
+
+
+def test_alias_paths_to_the_same_monitor_cannot_create_another_budget(tmp_path):
+    path = tmp_path / "usage.db"
+    first = UsageMonitor(path)
+    alias = tmp_path / "alias.db"
+    alias.symlink_to(path)
+    second = UsageMonitor(alias)
+    assert first.path == second.path
+    assert first.poll("glm", 1, lambda *_: observation(), 1000)
+    assert not second.poll("glm", 1, lambda *_: pytest.fail("alias bypassed interval"), 1001)
+
+
+def test_slots_in_one_monitor_still_share_the_provider_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(credential_store, "generation", lambda *_: "fixture-generation")
+    store = UsageMonitor(tmp_path / "usage.db")
+    slot = store.add_profile("glm")
+    assert store.poll("glm", 1, lambda *_: observation(), 1000)
+    assert not store.poll("glm", slot, lambda *_: pytest.fail("slot bypassed interval"), 1001)
+    assert store.poll("glm", slot, lambda *_: observation(1300), 1300)
+
+
+def test_poll_scoping_keeps_machine_wide_reset_lock(tmp_path):
+    from lens.domains.usage.monitor import _provider_lock
+
+    with _provider_lock("codex-reset") as first:
+        assert first
+        with _provider_lock("codex-reset") as second:
+            assert not second
+        assert UsageMonitor(tmp_path / "usage.db").poll("codex", 1, lambda *_: observation(), 1000)
+
+
+def test_slow_test_lens_reader_cannot_block_daily_lens(tmp_path):
+    test_lens = UsageMonitor(tmp_path / "test.db")
+    daily = UsageMonitor(tmp_path / "daily.db")
+    entered, finish = Event(), Event()
+
+    def slow_reader(*_):
+        entered.set()
+        assert finish.wait(4)
+        return observation(left=38)
+
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(test_lens.poll, "glm", 1, slow_reader, 1000)
+        assert entered.wait(2)
+        try:
+            assert daily.poll("glm", 1, lambda *_: observation(left=72), 1000)
+        finally:
+            finish.set()
+        assert pending.result()
+    daily_row = next(a for a in daily.snapshot().accounts if a.provider == "glm")
+    assert not daily_row.stale and daily_row.windows[0].percent_left == 72
+
+
+def test_test_lens_long_backoff_cannot_spend_daily_lens_budget(tmp_path):
+    test_lens = UsageMonitor(tmp_path / "test.db")
+    daily = UsageMonitor(tmp_path / "daily.db")
+
+    def limited(*_):
+        raise UsageUnavailable(3600)
+
+    assert not test_lens.poll("glm", 1, limited, 1000)
+    assert not UsageMonitor(test_lens.path).poll("glm", 1, lambda *_: pytest.fail("same-scope backoff"), 1300)
+    assert daily.poll("glm", 1, lambda *_: observation(1300, left=72), 1300)
+    assert daily.poll("glm", 1, lambda *_: observation(1600, left=71), 1600)
+    row = next(a for a in UsageMonitor(test_lens.path).snapshot().accounts if a.provider == "glm")
+    assert row.stale and row.next_check_at == 4600
 
 
 def test_backoff_starts_at_receipt_and_survives_monitor_toggle_and_restart(tmp_path, monkeypatch):
@@ -199,7 +276,7 @@ def test_backoff_starts_at_receipt_and_survives_monitor_toggle_and_restart(tmp_p
     assert not store.poll("glm", 1, limited)
     row = next(account for account in UsageMonitor(path).snapshot().accounts if account.provider == "glm")
     assert row.next_check_at == 4637
-    peer = UsageMonitor(tmp_path / "lens-b" / "subscriptions.sqlite3")
+    peer = UsageMonitor(path)
     for when in (1300, 4600, 4636):
         assert not peer.poll("glm", 1, lambda *_: pytest.fail("Vendor backoff bypassed"), when)
     assert peer.poll("glm", 1, lambda *_: observation(4637), 4637)
@@ -210,16 +287,26 @@ def _poll_from_separate_process(args):
     return UsageMonitor(path).poll("glm", 1, lambda *_: observation(now), now)
 
 
-def test_processes_with_separate_lens_homes_share_vendor_reservation(tmp_path):
+def test_processes_with_the_same_monitor_share_vendor_reservation(tmp_path):
     from concurrent.futures import ProcessPoolExecutor
     from multiprocessing import get_context
 
-    homes = [tmp_path / str(i) / "usage.db" for i in range(8)]
+    path = tmp_path / "usage.db"
+    UsageMonitor(path)
     with ProcessPoolExecutor(4, mp_context=get_context("spawn")) as pool:
-        assert sum(pool.map(_poll_from_separate_process, [(path, 1000) for path in homes])) == 1
+        assert sum(pool.map(_poll_from_separate_process, [(path, 1000)] * 8)) == 1
     with ProcessPoolExecutor(1, mp_context=get_context("spawn")) as restarted:
-        assert not restarted.submit(_poll_from_separate_process, (homes[0], 1299)).result()
-        assert restarted.submit(_poll_from_separate_process, (homes[0], 1300)).result()
+        assert not restarted.submit(_poll_from_separate_process, (path, 1299)).result()
+        assert restarted.submit(_poll_from_separate_process, (path, 1300)).result()
+
+
+def test_processes_with_separate_monitors_have_independent_reservations(tmp_path):
+    from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing import get_context
+
+    homes = [tmp_path / str(i) / "usage.db" for i in range(4)]
+    with ProcessPoolExecutor(4, mp_context=get_context("spawn")) as pool:
+        assert all(pool.map(_poll_from_separate_process, [(path, 1000) for path in homes]))
 
 
 def test_different_native_home_cannot_inherit_another_logins_observation(tmp_path, monkeypatch):
@@ -227,9 +314,11 @@ def test_different_native_home_cannot_inherit_another_logins_observation(tmp_pat
     assert first.poll("codex", 1, lambda *_: observation(), 1000)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "different-cli-home"))
     second = UsageMonitor(tmp_path / "lens-b" / "subscriptions.sqlite3")
-    assert not second.poll("codex", 1, lambda *_: pytest.fail("duplicate read"), 1000)
     row = next(account for account in second.snapshot().accounts if account.provider == "codex")
-    assert row.next_check_at == 1300 and not row.windows and row.auth_state == "not_seen"
+    assert row.next_check_at is None and not row.windows and row.auth_state == "not_seen"
+    assert second.poll("codex", 1, lambda *_: {"auth_state": "not_seen"}, 1000)
+    row = next(account for account in second.snapshot().accounts if account.provider == "codex")
+    assert not row.windows and not row.history and not second.claim_alerts(1000)
 
 
 def test_subsecond_checks_do_not_shorten_five_minute_interval(tmp_path, monkeypatch):
@@ -239,7 +328,7 @@ def test_subsecond_checks_do_not_shorten_five_minute_interval(tmp_path, monkeypa
     monkeypatch.setattr(monitor.time, "time", lambda: wall_time[0])
     assert UsageMonitor(tmp_path / "a.db").poll("glm", 1, lambda *_: observation())
     wall_time[0] = 1300.1
-    assert not UsageMonitor(tmp_path / "b.db").poll("glm", 1, lambda *_: pytest.fail("early read"))
+    assert not UsageMonitor(tmp_path / "a.db").poll("glm", 1, lambda *_: pytest.fail("early read"))
 
 
 def test_slow_reader_cannot_overlap_and_cooldown_starts_at_completion(tmp_path, monkeypatch):
@@ -248,7 +337,7 @@ def test_slow_reader_cannot_overlap_and_cooldown_starts_at_completion(tmp_path, 
     tick = [1000]
     monkeypatch.setattr(monitor.time, "time", lambda: tick[0])
     first = UsageMonitor(tmp_path / "a.db")
-    peer = UsageMonitor(tmp_path / "b.db")
+    peer = UsageMonitor(first.path)
     entered, finish = Event(), Event()
     starts = []
 
@@ -285,13 +374,13 @@ def test_abandoned_attempt_requires_recovery_cooldown(tmp_path):
     child.start()
     child.join(6)
     assert child.exitcode == 23
-    peer = UsageMonitor(tmp_path / "b.db")
+    peer = UsageMonitor(tmp_path / "a.db")
     assert not peer.poll("glm", 1, lambda *_: pytest.fail("unobserved completion"), 1600)
     assert not peer.poll("glm", 1, lambda *_: pytest.fail("recovery cooldown"), 1899)
     assert peer.poll("glm", 1, lambda *_: observation(), 1900)
 
 
-def test_upgrade_discards_unverified_quota_and_alerts_but_keeps_long_backoff(tmp_path):
+def test_upgrade_keeps_local_backoff_without_importing_machine_global_embargo(tmp_path):
     import sqlite3
     from pathlib import Path
 
@@ -301,7 +390,9 @@ def test_upgrade_discards_unverified_quota_and_alerts_but_keeps_long_backoff(tmp
     assert store.claim_alerts(1000)
     with store.transaction() as db:
         db.execute("PRAGMA user_version=0")
+        db.execute("UPDATE profiles SET next_at=2400 WHERE provider='glm'")
     shared = Path.home() / ".local/state/egregore-lens/subscription-quota/admission.sqlite3"
+    shared.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(shared) as gate:
         gate.execute("DROP TABLE IF EXISTS admission")
         gate.execute("""CREATE TABLE admission(provider TEXT PRIMARY KEY, next_at INTEGER,
@@ -313,12 +404,11 @@ def test_upgrade_discards_unverified_quota_and_alerts_but_keeps_long_backoff(tmp
     row = next(account for account in store.snapshot().accounts if account.provider == "glm")
     assert not row.windows and not row.history and row.observed_at is None
     assert not store.poll("glm", 1, lambda *_: pytest.fail("lost old deadline"), 1600)
-    assert store.poll("glm", 1, lambda *_: observation(4637), 4637)
+    assert store.poll("glm", 1, lambda *_: observation(2400), 2400)
     with sqlite3.connect(shared) as gate:
         tables = [entry[0] for entry in gate.execute("SELECT name FROM sqlite_master WHERE type='table'")]
-        assert tables == ["poll_deadlines"]
-        fields = [entry[1] for entry in gate.execute("PRAGMA table_info(poll_deadlines)")]
-        assert set(fields) == {"provider", "next_at", "in_flight"}
+        assert tables == ["admission"]  # read admission never touches the old machine-wide store
+        assert gate.execute("SELECT next_at FROM admission").fetchone()[0] == 4637
 
 
 def test_go_logout_during_cooldown_cannot_publish_another_homes_alert(tmp_path, monkeypatch):
@@ -342,7 +432,7 @@ def test_go_logout_during_cooldown_cannot_publish_another_homes_alert(tmp_path, 
     assert first.claim_alerts(1000)
     login.write_text("{}")
     peer = UsageMonitor(tmp_path / "b.db")
-    assert not peer.poll("opencode-go", 1, now=1001)
+    assert peer.poll("opencode-go", 1, now=1001)
     account = next(row for row in peer.snapshot().accounts if row.provider == "opencode-go")
     assert not account.windows and account.observed_at is None and not peer.claim_alerts(1001)
     assert len(calls) == 1

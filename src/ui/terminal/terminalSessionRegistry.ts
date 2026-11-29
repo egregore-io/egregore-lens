@@ -21,22 +21,167 @@ type OutputChunk = string | Uint8Array;
 type ErrorListener = (error: string | null) => void;
 type ViewerState = "active" | "passive";
 
-const AUTOMATIC_TERMINAL_RESPONSE_PATTERNS: readonly RegExp[] = [
+const AUTOMATIC_CSI_RESPONSE_PATTERNS: readonly RegExp[] = [
   // DSR / CPR (\x1b[0n, \x1b[?6n reply, \x1b[1;1R)
   /^\x1b\[\??\d+(?:;\d+)*[nR]$/,
   // Primary / Secondary / Tertiary Device Attributes (\x1b[?1;2c, \x1b[>0;10;1c)
   /^\x1b\[[?>=]?\d*(?:;\d+)*c$/,
   // DECRPM (\x1b[?2026;2$y)
   /^\x1b\[\??\d+;\d+\$y$/,
-  // DCS replies (XTVERSION, DECRQSS)
-  /^\x1bP[^\x1b]*\x1b\\$/,
-  // OSC color/palette query replies
-  /^\x1b\](?:4|10|11|12|104|110|111|112);[^\x07\x1b]*(?:\x07|\x1b\\)$/,
+  // XTWINOPS size/cell reports (\x1b[8;24;80t, \x1b[4;...t, \x1b[6;...t)
+  /^\x1b\[(?:4|6|8)(?:;\d+)*t$/,
+  // Kitty keyboard protocol query reply (\x1b[?0u)
+  /^\x1b\[\?\d+u$/,
 ];
 
-function isAutomaticTerminalResponse(data: string): boolean {
-  if (!data.startsWith("\x1b")) return false;
-  return AUTOMATIC_TERMINAL_RESPONSE_PATTERNS.some((pattern) => pattern.test(data));
+const AUTOMATIC_OSC_RESPONSE_PATTERN =
+  /^\x1b\](?:4|10|11|12|104|110|111|112);[^\x07\x1b]*(?:\x07|\x1b\\)$/;
+
+const AUTOMATIC_DCS_RESPONSE_PATTERN = /^\x1bP[^\x1b]*\x1b\\$/;
+
+const MAX_RESPONSE_SEQUENCE_LEN = 256;
+
+type ClassifierState = "ground" | "esc" | "csi" | "osc" | "osc_esc" | "dcs" | "dcs_esc";
+
+/**
+ * Streaming VT input classifier that separates automatic terminal query responses
+ * (single, coalesced batches like CPR+DA, or chunk-split replies) from genuine human
+ * keyboard activity without ever dropping or rewriting transported bytes.
+ */
+class TerminalInputActivityClassifier {
+  private state: ClassifierState = "ground";
+  private buffer = "";
+
+  classifyChunk(data: string): boolean {
+    if (!data) return false;
+    let hasHumanInput = false;
+
+    for (let i = 0; i < data.length; i += 1) {
+      const ch = data[i]!;
+      const code = ch.charCodeAt(0);
+
+      switch (this.state) {
+        case "ground":
+          if (code === 0x1b) {
+            this.state = "esc";
+            this.buffer = ch;
+          } else {
+            hasHumanInput = true;
+          }
+          break;
+
+        case "esc":
+          if (ch === "[") {
+            this.state = "csi";
+            this.buffer += ch;
+          } else if (ch === "]") {
+            this.state = "osc";
+            this.buffer += ch;
+          } else if (ch === "P") {
+            this.state = "dcs";
+            this.buffer += ch;
+          } else if (code === 0x1b) {
+            // Standalone Escape followed by another Escape.
+            hasHumanInput = true;
+            this.buffer = ch;
+          } else {
+            // Alt+key, SS3 arrow (\x1bOA), etc. -> human input.
+            hasHumanInput = true;
+            this.state = "ground";
+            this.buffer = "";
+          }
+          break;
+
+        case "csi":
+          this.buffer += ch;
+          if (code >= 0x40 && code <= 0x7e) {
+            if (!AUTOMATIC_CSI_RESPONSE_PATTERNS.some((p) => p.test(this.buffer))) {
+              hasHumanInput = true;
+            }
+            this.state = "ground";
+            this.buffer = "";
+          } else if (this.buffer.length > MAX_RESPONSE_SEQUENCE_LEN || code < 0x20 || code > 0x3f) {
+            hasHumanInput = true;
+            this.state = "ground";
+            this.buffer = "";
+          }
+          break;
+
+        case "osc":
+          this.buffer += ch;
+          if (code === 0x07) {
+            if (!AUTOMATIC_OSC_RESPONSE_PATTERN.test(this.buffer)) {
+              hasHumanInput = true;
+            }
+            this.state = "ground";
+            this.buffer = "";
+          } else if (code === 0x1b) {
+            this.state = "osc_esc";
+          } else if (this.buffer.length > MAX_RESPONSE_SEQUENCE_LEN) {
+            hasHumanInput = true;
+            this.state = "ground";
+            this.buffer = "";
+          }
+          break;
+
+        case "osc_esc":
+          this.buffer += ch;
+          if (ch === "\\") {
+            if (!AUTOMATIC_OSC_RESPONSE_PATTERN.test(this.buffer)) {
+              hasHumanInput = true;
+            }
+            this.state = "ground";
+            this.buffer = "";
+          } else {
+            hasHumanInput = true;
+            this.state = code === 0x1b ? "esc" : "ground";
+            this.buffer = code === 0x1b ? ch : "";
+          }
+          break;
+
+        case "dcs":
+          this.buffer += ch;
+          if (code === 0x1b) {
+            this.state = "dcs_esc";
+          } else if (this.buffer.length > MAX_RESPONSE_SEQUENCE_LEN) {
+            hasHumanInput = true;
+            this.state = "ground";
+            this.buffer = "";
+          }
+          break;
+
+        case "dcs_esc":
+          this.buffer += ch;
+          if (ch === "\\") {
+            if (!AUTOMATIC_DCS_RESPONSE_PATTERN.test(this.buffer)) {
+              hasHumanInput = true;
+            }
+            this.state = "ground";
+            this.buffer = "";
+          } else {
+            hasHumanInput = true;
+            this.state = code === 0x1b ? "esc" : "ground";
+            this.buffer = code === 0x1b ? ch : "";
+          }
+          break;
+      }
+    }
+
+    // In Lens, a standalone "\x1b" chunk is an Escape keypress (engine query replies always
+    // start with at least "\x1b[" / "\x1b]" / "\x1bP").
+    if (this.state === "esc") {
+      hasHumanInput = true;
+      this.state = "ground";
+      this.buffer = "";
+    }
+
+    return hasHumanInput;
+  }
+
+  reset(): void {
+    this.state = "ground";
+    this.buffer = "";
+  }
 }
 
 function isViewElementFocused(container: HTMLElement): boolean {
@@ -490,6 +635,7 @@ class TerminalView {
   private mountStartGeneration = 0;
   private pendingClaimGeneration: number | null = null;
   private deferredResizeWhileUnfocused = false;
+  private readonly inputClassifier = new TerminalInputActivityClassifier();
 
   constructor(
     private readonly session: TerminalConnectionSession,
@@ -570,9 +716,10 @@ class TerminalView {
 
   private handleInput(data: string): void {
     if (this.disposed || !this.engine || !this.session.drivesPty || !this.session.writable) return;
-    // Automatic terminal query replies (DSR/DA/CPR/OSC) are protocol transport, not human
-    // viewer activity, and an unfocused/passive pane must never steal PTY geometry on onData.
-    if (isAutomaticTerminalResponse(data)) return;
+    // Automatic terminal query replies (single, coalesced batches like CPR+DA, or chunked
+    // replies) are protocol transport, not human viewer activity, and an unfocused/passive pane
+    // must never steal PTY geometry on onData.
+    if (!this.inputClassifier.classifyChunk(data)) return;
     if (!isViewElementFocused(this.container)) return;
     if (
       this.session.isActiveView(this) &&
@@ -694,6 +841,7 @@ class TerminalView {
     this.host.ownerDocument.removeEventListener("focusin", this.handleDocumentFocusIn, true);
     this.host.ownerDocument.defaultView?.removeEventListener("focus", this.handleWindowFocus);
     this.host.ownerDocument.defaultView?.removeEventListener("blur", this.handleWindowBlur);
+    this.inputClassifier.reset();
     this.session.unregisterView(this);
     this.engine?.dispose();
     this.engine = null;

@@ -1297,19 +1297,37 @@ describe("TerminalPane", () => {
     expect(hostB.dataset.viewerState).toBe("active");
     expect(hostA.dataset.viewerState).toBe("passive");
 
-    // Even if Pane A held DOM focus while passive, a DSR/DA reply still does not reclaim.
+    // Even if Pane A held DOM focus while passive, single, coalesced (CPR+DA), and chunk-split
+    // automatic query replies must forward unchanged without reclaiming Pane A's geometry.
     hostA.tabIndex = -1;
     hostA.focus();
     act(() => {
       hostB.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     });
-    const callsBeforeDa = resize.mock.calls.length;
+    const callsBeforeReplies = resize.mock.calls.length;
     act(() => {
       optionsA?.onData("\x1b[?1;2c");
+      optionsA?.onData("\x1b[1;1R\x1b[?1;2c");
+      optionsA?.onData("\x1b[1;");
+      optionsA?.onData("1R\x1b[?2026;2$y");
     });
     expect(write).toHaveBeenCalledWith("\x1b[?1;2c");
-    expect(resize).toHaveBeenCalledTimes(callsBeforeDa);
+    expect(write).toHaveBeenCalledWith("\x1b[1;1R\x1b[?1;2c");
+    expect(write).toHaveBeenCalledWith("\x1b[1;");
+    expect(write).toHaveBeenCalledWith("1R\x1b[?2026;2$y");
+    expect(resize).toHaveBeenCalledTimes(callsBeforeReplies);
     expect(hostA.dataset.viewerState).toBe("passive");
+    expect(hostB.dataset.viewerState).toBe("active");
+
+    // Paired positive: an actual keystroke on focused-but-passive Pane A DOES reclaim 80x24.
+    act(() => {
+      optionsA?.onData("x");
+    });
+    expect(write).toHaveBeenCalledWith("x");
+    expect(resize).toHaveBeenCalledTimes(callsBeforeReplies + 1);
+    expect(resize).toHaveBeenLastCalledWith(80, 24);
+    expect(hostA.dataset.viewerState).toBe("active");
+    expect(hostB.dataset.viewerState).toBe("passive");
     view.unmount();
   });
 

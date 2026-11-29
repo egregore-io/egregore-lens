@@ -478,12 +478,13 @@ describe("UsageStrip vendor grouping", () => {
 
     const claudeList = within(strip).getByRole("list", { name: "Claude" });
     const claudeRows = within(claudeList).getAllByRole("button");
+    // Accounts stay in slot order (Account 1, 2, 3) under their vendor header even when Account 3 is tighter.
     expect(claudeRows.map(btn => btn.querySelector(".usage-strip-name")?.textContent)).toEqual([
-      "Account 3",
       "Account 1",
       "Account 2",
+      "Account 3",
     ]);
-    expect(within(claudeRows[2]).getByText("Usage unavailable")).toBeTruthy();
+    expect(within(claudeRows[1]).getByText("Usage unavailable")).toBeTruthy();
 
     // Only one Codex account is enabled, so it renders as a single compact row rather than a section header.
     const codexRow = within(strip).getByRole("button", { name: /Codex · Account 2 usage/ });

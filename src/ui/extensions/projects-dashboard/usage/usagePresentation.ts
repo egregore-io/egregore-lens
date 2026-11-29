@@ -144,6 +144,9 @@ export function groupStripAccounts(rawAccounts: readonly UsageAccount[], now = M
     }
     list.push(account);
   }
+  for (const group of groups) {
+    group.accounts.sort((a, b) => a.slot - b.slot);
+  }
   return groups;
 }
 

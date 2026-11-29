@@ -751,4 +751,123 @@ describe("useFileEditing", () => {
     expect(view.result.current.draft).toBe("const value = 9;");
     expect(saveFile).not.toHaveBeenCalled();
   });
+
+  it("edits and saves a file outside any project-linked folder and clears dirty state (T-578)", async () => {
+    const outsideFile: WorkspaceFileReadResult = {
+      ...file,
+      path: "/home/earl/Downloads/outside.md",
+      contents: "original\n",
+    };
+    const saveFile = vi.fn(async (_binding: FileEditBinding, contents: string) => ({
+      ...outsideFile,
+      contents,
+    }));
+    const { result } = renderHook(() =>
+      useFileEditing({
+        canEdit: true,
+        file: outsideFile,
+        openEdit: openAsWorkspace(),
+        saveFile,
+      }),
+    );
+
+    await begin(result);
+    expect(result.current.editing).toBe(true);
+    expect(result.current.dirty).toBe(false);
+    act(() => result.current.setDraft("updated outside\n"));
+    expect(result.current.dirty).toBe(true);
+    act(() => result.current.requestSave());
+    await confirm(result);
+
+    expect(saveFile).toHaveBeenCalledTimes(1);
+    expect(saveFile.mock.calls[0]?.[0]).toMatchObject({
+      writer: "workspace",
+      path: "/home/earl/Downloads/outside.md",
+    });
+    expect(result.current.editing).toBe(false);
+    expect(result.current.dirty).toBe(false);
+    expect(result.current.error).toBeNull();
+  });
+
+  it("formats raw OS permission-denied errors (EACCES/EPERM/EROFS) cleanly without stack traces and keeps the draft (T-578)", async () => {
+    const cases: Array<[string, string]> = [
+      [
+        "Error invoking remote method 'lens:invoke': Error: workspace.save_file_edit: [Errno 13] Permission denied: '/etc/hosts'\nTraceback (most recent call last):\n  File 'file_edit.py', line 773",
+        "Could not save file edit. Permission denied. Your text is still here.",
+      ],
+      [
+        "EPERM: operation not permitted, open '/protected/file.txt'\n    at Object.openSync (node:fs:581:18)",
+        "Could not save file edit. Permission denied. Your text is still here.",
+      ],
+      [
+        "Error invoking remote method 'lens:invoke': Error: workspace.save_file_edit: [Errno 30] Read-only file system: '/mnt/ro/notes.md'",
+        "Could not save file edit. The file system is read-only. Your text is still here.",
+      ],
+    ];
+    for (const [rawError, expectedMessage] of cases) {
+      const saveFile = vi.fn(async (): Promise<WorkspaceFileReadResult> => {
+        throw new Error(rawError);
+      });
+      const { result, unmount } = renderHook(() =>
+        useFileEditing({ canEdit: true, file, openEdit: openAsWorkspace(), saveFile }),
+      );
+      await begin(result);
+      act(() => result.current.setDraft("unsaved user work"));
+      act(() => result.current.requestSave());
+      await confirm(result);
+
+      await waitFor(() => expect(result.current.error).toBe(expectedMessage));
+      expect(result.current.error).not.toMatch(/Traceback|Errno|node:fs|lens:invoke/);
+      expect(result.current.editing).toBe(true);
+      expect(result.current.dirty).toBe(true);
+      expect(result.current.draft).toBe("unsaved user work");
+      unmount();
+    }
+  });
+
+  it("formats raw OS permission-denied errors cleanly when Edit cannot open a file (T-578)", async () => {
+    const saveFile = vi.fn();
+    const openEdit = vi.fn(async () => {
+      throw new Error(
+        "Error invoking remote method 'lens:invoke': Error: workspace.read_workspace_file: [Errno 13] Permission denied: '/root/secret.txt'",
+      );
+    });
+    const { result } = renderHook(() =>
+      useFileEditing({ canEdit: true, file, openEdit, saveFile }),
+    );
+
+    await begin(result);
+    expect(result.current.editing).toBe(false);
+    expect(result.current.openError).toBe("Can't edit value.ts here. Permission denied.");
+    expect(saveFile).not.toHaveBeenCalled();
+  });
+
+  it("negative control: a session-bound agent file_manager permission failure never falls back silently to disk saving (T-578)", async () => {
+    const saveFile = vi.fn(async (): Promise<WorkspaceFileReadResult> => {
+      throw new Error("Path is outside the agent workspace boundary.");
+    });
+    const openWorkspaceEdit = openAsWorkspace();
+    const { result } = renderHook(() =>
+      useFileEditing({
+        canEdit: true,
+        file,
+        openEdit: openAsSession(),
+        openWorkspaceEdit,
+        saveFile,
+      }),
+    );
+
+    await begin(result);
+    expect(result.current.writer).toBe("session");
+    act(() => result.current.setDraft("agent-bound edit"));
+    act(() => result.current.requestSave());
+    await confirm(result);
+
+    await waitFor(() => expect(result.current.error).toContain("outside the agent workspace boundary"));
+    // Still bound to the session writer; workspace opener was never called automatically.
+    expect(result.current.writer).toBe("session");
+    expect(openWorkspaceEdit).not.toHaveBeenCalled();
+    expect(result.current.draft).toBe("agent-bound edit");
+    expect(result.current.dirty).toBe(true);
+  });
 });

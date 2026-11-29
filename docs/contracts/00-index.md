@@ -76,7 +76,7 @@ Reference implementation of the pattern: the **header contract**
 | View slot locks | views protocol | `viewSlotPolicies` + header I4 |
 | ViewRef address space + restorableParams | `viewRef.ts` (typed, fail-closed) | type-level + `restorableParams.ts` tests |
 | Nav head invariant | record-at-navigation | `navHeadInvariant` (DEV assert, test-mode throw) |
-| ChatContract | `buildChatContract` | contract type + adapter tests; shared live-catalog model picker supports generic provider priority and runtime model evidence qualifiers independent of selection authority |
+| ChatContract | `buildChatContract` | contract type + adapter tests; shared live-catalog model picker supports generic provider priority and runtime model evidence qualifiers independent of selection authority; optional display-only `composer.runtimeMode` (`"headed"` \| `"headless"`) renders a quiet indicator in the chat bar when supplied |
 | Titlebar chip | `docs/contracts/titlebar-chip.md` (I1–I7) | `buildTitlebarContract.ts` + tests; `TitleBar` consumes `TitlebarContract` only |
 | Footer/status-bar seating | `docs/contracts/footer-seating.md` (I1–I8) | `buildFooterStatusContract.ts` + tests; `ChatPanel` consumes `FooterStatusContract`, no arbitrary footer slots |
 | Session lifecycle (reserve/rewind/fork) | `docs/contracts/session-lifecycle.md` (I1–I9) | `session_admin.py` lifecycle records + `test_sessions.py`; FE in-flight guard preservation tests |

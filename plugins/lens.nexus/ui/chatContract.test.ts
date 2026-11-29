@@ -159,6 +159,14 @@ describe("buildNexusChatContract", () => {
       else expect(contract.core.composer).not.toHaveProperty("workingDirectory");
     }
   });
+  it.each(["headed", "headless"] as const)("carries runtimeMode only on session composers (%s)", runtimeMode => {
+    for (const mode of ["session", "thread", "dm"] as const) {
+      const contract = buildNexusChatContract({ chatPlane, mode, target: "test", operatorName: "me", rows: [], inFlight: false,
+        onSubmit: async () => {}, runtimeMode });
+      if (mode === "session") expect(contract.core.composer).toHaveProperty("runtimeMode", runtimeMode);
+      else expect(contract.core.composer).not.toHaveProperty("runtimeMode");
+    }
+  });
   it("derives one collision-safe exact identity and carries it into the chat contract", () => {
     type ExactIdentity = {
       chatId: string;

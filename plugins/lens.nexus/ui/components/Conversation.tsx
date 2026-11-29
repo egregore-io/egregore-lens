@@ -52,6 +52,8 @@ import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
 import { buildComposerTelemetry } from "../telemetryBrief";
 import { usePermissionControls, type LateAnswerOffer } from "../permissionControls";
 import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
+import { rosterFromCapturedSource } from "../conversationHeader";
+import { resolveSessionRuntimeMode } from "../sessionRuntimeMode";
 import { ThreadBrief } from "../threadBrief";
 import { GatewayOfflineMark } from "./StatusBanner";
 import { Wizard } from "./Wizard";
@@ -398,6 +400,44 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     const composerWorkingDirectory = useMemo(() => mode === "session"
       ? buildComposerWorkingDirectory(runtimeSnapshot, status?.connected === true)
       : undefined, [mode, runtimeSnapshot, status?.connected]);
+    const expectedRuntimeGateway = linkedGatewayUrl ?? status?.gatewayUrl ?? "";
+    const fleetProvenanceValid = Boolean(
+      expectedRuntimeGateway &&
+        !linkedSourceBlocked &&
+        !snapshot.gatewayOffline &&
+        !ui.store.replacingPublishedAuthority &&
+        snapshot.rosterEpoch === snapshot.sourceEpoch &&
+        rosterFromCapturedSource(snapshot, expectedRuntimeGateway),
+    );
+    const composerRuntimeMode = useMemo(
+      () =>
+        mode === "session" &&
+        !linkedSourceBlocked &&
+        sessionAuthority &&
+        expectedRuntimeGateway
+          ? resolveSessionRuntimeMode({
+              connected: status?.connected === true,
+              binding: {
+                gatewayUrl: expectedRuntimeGateway,
+                agentId: sessionAuthority.agentId,
+                sessionId: sessionAuthority.sessionId,
+              },
+              runtimeSnapshot,
+              fleetRuntimes: snapshot.runtimes,
+              fleetProvenanceValid,
+            })
+          : undefined,
+      [
+        expectedRuntimeGateway,
+        fleetProvenanceValid,
+        linkedSourceBlocked,
+        mode,
+        runtimeSnapshot,
+        sessionAuthority,
+        snapshot.runtimes,
+        status?.connected,
+      ],
+    );
     useEffect(() => {
       if (
         mode === "session" &&
@@ -1489,6 +1529,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
           ...(sessionModelProfile ? { profile: sessionModelProfile } : {}),
           ...(composerTelemetry ? { telemetry: composerTelemetry } : {}),
           ...(composerWorkingDirectory ? { workingDirectory: composerWorkingDirectory } : {}),
+          ...(composerRuntimeMode ? { runtimeMode: composerRuntimeMode } : {}),
           ...(mode === "session" ? { commands, onCompact: submitCompact, onCompactRefused: refuseCompact } : {}),
           controlRequests,
           ...(mode === "session"
@@ -1641,6 +1682,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         displayTarget,
         composerTelemetry,
         composerWorkingDirectory,
+        composerRuntimeMode,
         commands,
         refuseCompact,
         submitCompact,

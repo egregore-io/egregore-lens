@@ -648,6 +648,7 @@ describe("ComposerInput context and usage affordance", () => {
       completeSignIn: vi.fn(),
       cancelSignIn: vi.fn(),
       connectKey: vi.fn(),
+      listActiveAgents: vi.fn(),
       redeemReset: vi.fn(),
     };
     const store = new UsageStore(transport);
@@ -705,6 +706,7 @@ describe("ComposerInput context and usage affordance", () => {
       completeSignIn: vi.fn(),
       cancelSignIn: vi.fn(),
       connectKey: vi.fn(),
+      listActiveAgents: vi.fn(),
       redeemReset: vi.fn(),
     };
     const store = new UsageStore(transport);

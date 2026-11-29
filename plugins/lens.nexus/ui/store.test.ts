@@ -376,6 +376,68 @@ describe("NexusStore.applyBusEvent", () => {
     );
   });
 
+  it("keeps runtime subagents in sync on lifecycle status and does not resurrect stale subagents on presence-only events during refresh", async () => {
+    const child = { id: "sub-1", who: "worker", startedAt: 1_000, live: true };
+    let serverRuntimes = [
+      {
+        agentId: "a_s_iris",
+        runtimeId: "s_iris",
+        active: true,
+        presence: "online",
+        harness: "claude",
+        subagents: [child],
+      },
+    ];
+    let serverMembers = [{ ...memberRow("s_iris", "online"), subagents: [child] }];
+    let holdMembers = false;
+    let releaseMembers!: () => void;
+    const { ctx } = contextWith({});
+    (ctx.backend.invoke as ReturnType<typeof vi.fn>).mockImplementation(async (verb: string) => {
+      if (verb === "status") return CONNECTED;
+      if (verb === "threads") return { threads: [] };
+      if (verb === "members") {
+        if (holdMembers) {
+          await new Promise<void>((resolve) => {
+            releaseMembers = resolve;
+          });
+        }
+        return { members: serverMembers };
+      }
+      if (verb === "runtimes") return { runtimes: serverRuntimes };
+      throw new Error(`unexpected ${verb}`);
+    });
+    const store = new NexusStore(ctx);
+    await store.refresh();
+
+    // Seed an earlier subagents patch before refresh starts.
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "status",
+      sessionId: "s_iris",
+      data: { subagents: [child] },
+    });
+
+    // Next refresh observes empty subagents (child finished), while a presence-only event arrives in flight.
+    serverMembers = [{ ...memberRow("s_iris", "online"), subagents: [] }];
+    serverRuntimes = [{ ...serverRuntimes[0]!, subagents: [] }];
+    holdMembers = true;
+    const pending = store.refresh();
+    await vi.waitFor(() => expect(typeof releaseMembers).toBe("function"));
+
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "status",
+      sessionId: "s_iris",
+      data: { presence: "busy" },
+    });
+    releaseMembers();
+    await pending;
+
+    expect(store.getSnapshot().members[0]?.presence).toBe("busy");
+    expect(store.getSnapshot().members[0]?.subagents).toEqual([]);
+    expect(store.getSnapshot().runtimes[0]?.subagents).toEqual([]);
+  });
+
   it("does not commit when a known member status is unchanged", async () => {
     const { store } = await loadedStore([memberRow("s_iris", "online")]);
     const listener = vi.fn();

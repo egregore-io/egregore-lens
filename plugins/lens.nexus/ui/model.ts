@@ -9,6 +9,7 @@ import {
   type RunningSubagentItem,
   type SubagentParentSource,
 } from "@/ui/features/subagents";
+import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 
 export type { NexusSubagent, RunningSubagentItem };
 
@@ -85,34 +86,60 @@ export function runtimeForMember(
   runtimes: readonly NexusRuntime[] | null | undefined,
 ): NexusRuntime | null {
   if (!member || !runtimes?.length) return null;
-  if (member.agentId && member.sessionId) {
-    const exact = runtimes.find(
-      (row) => row.agentId === member.agentId && row.runtimeId === member.sessionId,
-    );
-    if (exact) return exact;
-  }
-  if (member.agentId) {
-    const byAgent =
+  const agentId = member.agentId?.trim() || null;
+  const sessionId = member.sessionId?.trim() || null;
+  if (agentId || sessionId) {
+    if (agentId && sessionId) {
+      const exact = runtimes.find(
+        (row) => row.agentId === agentId && row.runtimeId === sessionId,
+      );
+      if (exact) return exact;
+    }
+    if (agentId) {
+      return (
+        runtimes.find(
+          (row) => row.agentId === agentId && isRuntimeLiveForSubagents(row),
+        ) ??
+        runtimes.find((row) => row.agentId === agentId && row.active === true) ??
+        runtimes.find((row) => row.agentId === agentId) ??
+        null
+      );
+    }
+    return (
       runtimes.find(
-        (row) => row.agentId === member.agentId && isRuntimeLiveForSubagents(row),
+        (row) => row.runtimeId === sessionId && isRuntimeLiveForSubagents(row),
       ) ??
-      runtimes.find((row) => row.agentId === member.agentId && row.active === true) ??
-      runtimes.find((row) => row.agentId === member.agentId);
-    if (byAgent) return byAgent;
+      runtimes.find((row) => row.runtimeId === sessionId && row.active === true) ??
+      runtimes.find((row) => row.runtimeId === sessionId) ??
+      null
+    );
   }
-  return (
-    runtimes.find((row) => row.name === member.name && isRuntimeLiveForSubagents(row)) ??
-    runtimes.find((row) => row.name === member.name) ??
-    null
+  const memberName = member.name?.trim();
+  if (!memberName) return null;
+  const ownerlessMatches = runtimes.filter(
+    (row) => !row.agentId?.trim() && row.name === memberName,
   );
+  return ownerlessMatches.length === 1 ? ownerlessMatches[0]! : null;
 }
 
 export function resolveAgentLiveSubagents(options: {
   runtime?: (Pick<NexusRuntime, "subagents" | "active" | "presence"> & { stoppedAt?: number | null }) | null;
+  runtimePhase?: RuntimeSnapshotState["phase"];
   fleetRuntime?: (Pick<NexusRuntime, "subagents" | "active" | "presence"> & { stoppedAt?: number | null }) | null;
   member?: Pick<NexusMember, "subagents" | "presence"> | null;
 }): NexusSubagent[] {
-  if (options.runtime) {
+  const phase = options.runtimePhase;
+  if (phase !== undefined && phase !== "awaitingSnapshot" && phase !== "ready") {
+    return [];
+  }
+  if (phase === "ready") {
+    if (!options.runtime || !isRuntimeLiveForSubagents(options.runtime)) {
+      return [];
+    }
+    if (options.runtime.subagents !== undefined) {
+      return liveSubagentsOf(options.runtime.subagents);
+    }
+  } else if (phase === undefined && options.runtime) {
     if (!isRuntimeLiveForSubagents(options.runtime)) return [];
     if (options.runtime.subagents !== undefined) {
       return liveSubagentsOf(options.runtime.subagents);

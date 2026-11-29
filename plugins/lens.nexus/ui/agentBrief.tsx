@@ -169,8 +169,16 @@ export function AgentBrief({
   const runtime = runtimeSnapshot ? runtimeSnapshot.runtime ?? null : selectRuntime(runtimes);
   const fleetRuntime = runtimeForMember(member, snapshot.runtimes);
   const liveSubagents = useMemo(
-    () => (liveSource ? resolveAgentLiveSubagents({ runtime, fleetRuntime, member }) : []),
-    [fleetRuntime, liveSource, member, runtime],
+    () =>
+      liveSource
+        ? resolveAgentLiveSubagents({
+            runtime,
+            runtimePhase: runtimeSnapshot?.phase,
+            fleetRuntime,
+            member,
+          })
+        : [],
+    [fleetRuntime, liveSource, member, runtime, runtimeSnapshot?.phase],
   );
 
   // Reported state only — derived straight from live runtime telemetry.

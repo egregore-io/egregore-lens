@@ -454,12 +454,13 @@ export function makeRailSection(ui: NexusUi) {
                       ui.sessionStream.isQueueCommandDismissed(laneKey, id),
                     )
                   : 0;
-              const subagents = offline
-                ? []
-                : resolveAgentLiveSubagents({
-                    runtime: runtimeForMember(member, snapshot.runtimes),
-                    member,
-                  });
+              const subagents =
+                offline || !isLivePresence(member.presence)
+                  ? []
+                  : resolveAgentLiveSubagents({
+                      runtime: runtimeForMember(member, snapshot.runtimes),
+                      member,
+                    });
               return (
               <AgentRow
                 key={`${member.agentId ?? "agent"}:${member.sessionId}`}

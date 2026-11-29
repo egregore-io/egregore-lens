@@ -1,14 +1,19 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { NexusUi } from "./runtime";
 import { AgentBrief } from "./agentBrief";
 import { makeConversation } from "./components/Conversation";
+import {
+  machineSubagentsFromSnapshot,
+  resolveAgentLiveSubagents,
+  runtimeForMember,
+} from "./model";
 import { projectNexusFleetRows } from "./ProjectNexusIntegration";
-import { parseRuntimeSnapshotFrame } from "./runtimeSnapshot";
+import { parseRuntimeSnapshotFrame, type RuntimeUnavailableReason } from "./runtimeSnapshot";
 import type { PluginContext, ProjectIntegrationRuntimeLink } from "./plugin-api";
-import type { NexusSnapshot } from "./store";
+import { NexusStore, type NexusSnapshot } from "./store";
 
 vi.mock("@/ui/features/chat/ChatPanel", () => ({
   ChatPanel: ({ contract }: { contract: any }) => (
@@ -286,6 +291,460 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
     );
     await act(async () => {});
     expect(screen.getByTestId("session-brief-subagents-bar").textContent).toBe("1 subagent running");
+    ui.dispose();
+  });
+
+  it("enforces strict ID authority in runtimeForMember and forbids cross-agent name fallback (R5)", () => {
+    const now = Date.now();
+    const childB = { id: "sub-b", who: "b-worker", startedAt: now - 5_000, live: true };
+    const childCurrent = { id: "sub-cur", who: "cur-worker", startedAt: now - 3_000, live: true };
+
+    const memberA = {
+      agentId: "a_A",
+      sessionId: "s_A",
+      name: "same",
+      presence: "online",
+      subagents: [],
+    };
+    const runtimeB = {
+      agentId: "a_B",
+      runtimeId: "s_B",
+      name: "same",
+      active: true,
+      presence: "online",
+      harness: "claude",
+      subagents: [childB],
+    };
+
+    // Conflicting IDs + same display name: A must NEVER match B's runtime or borrow B's subagents.
+    expect(runtimeForMember(memberA, [runtimeB])).toBeNull();
+    expect(
+      resolveAgentLiveSubagents({
+        runtime: runtimeForMember(memberA, [runtimeB]),
+        member: memberA,
+      }),
+    ).toEqual([]);
+
+    // sessionId without agentId also must NOT fall back to display name.
+    expect(
+      runtimeForMember({ agentId: null, sessionId: "s_A", name: "same" }, [runtimeB]),
+    ).toBeNull();
+    expect(
+      runtimeForMember({ agentId: null, sessionId: "s_B", name: "other" }, [runtimeB]),
+    ).toBe(runtimeB);
+
+    // Distinct current vs stale bindings for the same agentId: exact (agentId, runtimeId) wins;
+    // when exact sessionId is absent, prefers live active runtime for that agentId only.
+    const staleA = {
+      agentId: "a_A",
+      runtimeId: "s_A_old",
+      name: "same",
+      active: false,
+      presence: "offline",
+      harness: "claude",
+      subagents: [childB],
+    };
+    const currentA = {
+      agentId: "a_A",
+      runtimeId: "s_A",
+      name: "same",
+      active: true,
+      presence: "online",
+      harness: "claude",
+      subagents: [childCurrent],
+    };
+    expect(runtimeForMember(memberA, [staleA, runtimeB, currentA])).toBe(currentA);
+    expect(
+      runtimeForMember({ agentId: "a_A", sessionId: "s_A_missing", name: "same" }, [
+        staleA,
+        runtimeB,
+        currentA,
+      ]),
+    ).toBe(currentA);
+
+    // Ownerless unambiguous legacy fallback: only when BOTH !agentId && !sessionId AND 1 ownerless match.
+    const ownerless1 = {
+      name: "legacy",
+      active: true,
+      presence: "online",
+      harness: "claude",
+      subagents: [childCurrent],
+    };
+    const ownerless2 = {
+      name: "legacy",
+      active: false,
+      presence: "offline",
+      harness: "claude",
+      subagents: [],
+    };
+    expect(
+      runtimeForMember({ agentId: null, sessionId: "", name: "legacy" }, [ownerless1]),
+    ).toBe(ownerless1);
+    expect(
+      runtimeForMember({ agentId: null, sessionId: "", name: "legacy" }, [ownerless1, ownerless2]),
+    ).toBeNull();
+    expect(
+      runtimeForMember({ agentId: null, sessionId: "", name: "same" }, [runtimeB]),
+    ).toBeNull();
+  });
+
+  it("reconciles fresh-empty and fresh-new lifecycle subagents across members, runtimes, machine total, and in-flight refresh (R6)", async () => {
+    const now = Date.now();
+    const initialChild = { id: "sub-1", who: "scout", startedAt: now - 8_000, live: true };
+    const newChild = { id: "sub-2", who: "auditor", startedAt: now - 2_000, live: true };
+
+    let serverMembers: any[] = [
+      {
+        agentId: "a_A",
+        name: "Ada",
+        sessionId: "s_A",
+        agent: "claude",
+        role: null,
+        presence: "online",
+        currentWork: null,
+        subagents: [initialChild],
+      },
+    ];
+    let serverRuntimes: any[] = [
+      {
+        agentId: "a_A",
+        runtimeId: "s_A",
+        active: true,
+        presence: "online",
+        harness: "claude",
+        subagents: [initialChild],
+      },
+    ];
+    let holdRefresh = false;
+    let releaseRefresh!: () => void;
+
+    const ctx = {
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") {
+            return { configured: true, connected: true, gatewayUrl: "http://nexus" };
+          }
+          if (verb === "threads") return { threads: [] };
+          if (verb === "members") {
+            if (holdRefresh) {
+              await new Promise<void>((resolve) => {
+                releaseRefresh = resolve;
+              });
+            }
+            return { members: serverMembers };
+          }
+          if (verb === "runtimes") return { runtimes: serverRuntimes };
+          return {};
+        }),
+      },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+
+    const store = new NexusStore(ctx);
+    await store.refresh();
+    expect(store.getSnapshot().members[0]?.subagents).toEqual([initialChild]);
+    expect(store.getSnapshot().runtimes[0]?.subagents).toEqual([initialChild]);
+    expect(machineSubagentsFromSnapshot(store.getSnapshot())).toHaveLength(1);
+
+    // 1. Fresh-empty lifecycle patch clears members, runtimes, and machine total immediately.
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "status",
+      sessionId: "s_A",
+      data: { subagents: [] },
+    });
+    expect(store.getSnapshot().members[0]?.subagents).toEqual([]);
+    expect(store.getSnapshot().runtimes[0]?.subagents).toEqual([]);
+    expect(machineSubagentsFromSnapshot(store.getSnapshot())).toEqual([]);
+
+    // 2. Fresh-new lifecycle patch updates members, runtimes, and machine total immediately.
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "status",
+      sessionId: "s_A",
+      data: { subagents: [newChild] },
+    });
+    expect(store.getSnapshot().members[0]?.subagents).toEqual([newChild]);
+    expect(store.getSnapshot().runtimes[0]?.subagents).toEqual([newChild]);
+    expect(machineSubagentsFromSnapshot(store.getSnapshot())).toHaveLength(1);
+
+    // 3. In-flight refresh() returning stale data cannot overwrite a newer lifecycle subagents patch.
+    serverMembers = [{ ...serverMembers[0], subagents: [initialChild] }];
+    serverRuntimes = [{ ...serverRuntimes[0], subagents: [initialChild] }];
+    holdRefresh = true;
+    const pendingRefresh = store.refresh();
+    await vi.waitFor(() => expect(typeof releaseRefresh).toBe("function"));
+
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "status",
+      sessionId: "s_A",
+      data: { subagents: [] },
+    });
+    releaseRefresh();
+    await pendingRefresh;
+
+    expect(store.getSnapshot().members[0]?.subagents).toEqual([]);
+    expect(store.getSnapshot().runtimes[0]?.subagents).toEqual([]);
+    expect(machineSubagentsFromSnapshot(store.getSnapshot())).toEqual([]);
+  });
+
+  it("clears live subagents on per-agent runtime.unavailable (unavailable, notFound, unauthorized) and restores on ready (R6)", async () => {
+    const now = Date.now();
+    const child = {
+      id: "sub-1",
+      who: "research",
+      task: "Verify parity",
+      model: "claude-sonnet-4-5",
+      startedAt: now - 10_000,
+      live: true,
+    };
+
+    // Unit-level phase matrix: refused/unavailable/disconnected never leak retained or fleet/member subagents.
+    const liveRuntime = { active: true, presence: "online", subagents: [child] };
+    const staleFleet = { active: true, presence: "online", subagents: [child] };
+    const staleMember = { presence: "online", subagents: [child] };
+    expect(
+      resolveAgentLiveSubagents({
+        runtime: liveRuntime,
+        runtimePhase: "unavailable",
+        fleetRuntime: staleFleet,
+        member: staleMember,
+      }),
+    ).toEqual([]);
+    expect(
+      resolveAgentLiveSubagents({
+        runtime: liveRuntime,
+        runtimePhase: "disconnected",
+        fleetRuntime: staleFleet,
+        member: staleMember,
+      }),
+    ).toEqual([]);
+    expect(
+      resolveAgentLiveSubagents({
+        runtime: null,
+        runtimePhase: "ready",
+        fleetRuntime: staleFleet,
+        member: staleMember,
+      }),
+    ).toEqual([]);
+    expect(
+      resolveAgentLiveSubagents({
+        runtime: { active: true, presence: "online", subagents: [] },
+        runtimePhase: "ready",
+        fleetRuntime: staleFleet,
+        member: staleMember,
+      }),
+    ).toEqual([]);
+
+    // Full component integration: ready -> unavailable (unavailable / notFound / unauthorized) -> ready.
+    const handlers = new Set<(event: unknown) => void>();
+    const invoke = vi.fn(async (verb: string, _args?: unknown) => {
+      if (verb === "status") {
+        return {
+          configured: true,
+          connected: true,
+          gatewayUrl: "http://nexus",
+          writeAuthenticated: true,
+          localOperatorName: "Earl",
+          localOperatorProject: "egregore",
+        };
+      }
+      if (verb === "threads") return { threads: [] };
+      if (verb === "members") {
+        return {
+          members: [
+            {
+              agentId: "a_ada",
+              name: "Ada",
+              sessionId: "s_ada",
+              agent: "claude",
+              role: "lead",
+              presence: "online",
+              currentWork: null,
+              subagents: [child],
+            },
+          ],
+        };
+      }
+      if (verb === "runtimes" || verb === "agent_runtimes") {
+        return {
+          runtimes: [
+            {
+              agentId: "a_ada",
+              runtimeId: "s_ada",
+              active: true,
+              presence: "online",
+              harness: "claude",
+              subagents: [child],
+            },
+          ],
+        };
+      }
+      if (verb === "runtime_watch" || verb === "runtime_unwatch") return { ok: true };
+      if (verb === "session_artifacts") return { total: 0, groups: [] };
+      if (verb === "observe_tail") return { entries: [] };
+      if (verb === "session_queue") return { commands: [], turnActive: false };
+      if (verb === "session_commands") return { harness: "claude", catalogVersion: "1", commands: [] };
+      if (verb === "session_models") return { available: "unavailable" };
+      if (verb === "hook_requests") return { requests: [] };
+      return { ok: true };
+    });
+
+    const ctx = {
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      surfaces: { bind: vi.fn() },
+      rail: { bind: vi.fn() },
+      commands: { bind: vi.fn() },
+      nav: { openSurface: vi.fn() },
+      backend: { invoke },
+      chatPlane: createChatPlaneContract(),
+      storage: {
+        has: () => false,
+        get: <T,>(_key: string, fallback?: T) => fallback,
+        set: vi.fn(),
+        delete: vi.fn(),
+        keys: () => [],
+        clear: vi.fn(),
+      },
+      events: {
+        on: (stream: string, handler: (event: unknown) => void) => {
+          if (stream === "runtime-snapshot") handlers.add(handler);
+          const stop = () => {
+            handlers.delete(handler);
+          };
+          return stream === "runtime-snapshot"
+            ? Object.assign(stop, { ready: Promise.resolve() })
+            : stop;
+        },
+      },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+
+    const emitSnapshot = (event: unknown) => {
+      for (const handler of handlers) handler(event);
+    };
+
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+
+    const Conversation = makeConversation(ui);
+    render(
+      <>
+        <Conversation
+          active
+          updateParams={vi.fn()}
+          params={{
+            mode: "session",
+            target: "Ada",
+            agentId: "a_ada",
+            sessionId: "s_ada",
+            gatewayUrl: "http://nexus",
+          }}
+        />
+        <AgentBrief
+          ui={ui}
+          name="Ada"
+          authority={{ agentId: "a_ada", sessionId: "s_ada" }}
+          gatewayUrl="http://nexus"
+        />
+      </>,
+    );
+
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "runtime_watch").length,
+      ).toBeGreaterThanOrEqual(2),
+    );
+    const watchIds = invoke.mock.calls
+      .filter(([verb]) => verb === "runtime_watch")
+      .map((call) => (call[1] as { watchId: string }).watchId);
+
+    const emitForAllWatches = (build: (watchId: string) => unknown) => {
+      act(() => {
+        for (const watchId of watchIds) {
+          emitSnapshot(build(watchId));
+        }
+      });
+    };
+
+    let sequence = 1;
+    const readyFrame = () => ({
+      t: "runtime.snapshot",
+      subscriptionId: "sub_ada",
+      agentId: "a_ada",
+      sequence: sequence++,
+      runtimes: [
+        {
+          agentId: "a_ada",
+          runtimeId: "s_ada",
+          active: true,
+          presence: "online",
+          harness: "claude",
+          startedAt: now - 60_000,
+          subagents: [child],
+        },
+      ],
+    });
+
+    emitForAllWatches((watchId) => ({
+      watchId,
+      gatewayUrl: "http://nexus",
+      agentId: "a_ada",
+      connectionGeneration: 1,
+      subscriptionId: "sub_ada",
+      kind: "connecting",
+    }));
+    const firstReady = readyFrame();
+    emitForAllWatches((watchId) => ({
+      watchId,
+      gatewayUrl: "http://nexus",
+      agentId: "a_ada",
+      connectionGeneration: 1,
+      subscriptionId: "sub_ada",
+      kind: "frame",
+      frame: firstReady,
+    }));
+
+    expect(screen.getByTestId("contract-subagent-count").textContent).toBe("1");
+    expect(screen.getByTestId("session-brief-subagents-bar").textContent).toBe("1 subagent running");
+
+    for (const reason of ["unavailable", "notFound", "unauthorized"] as RuntimeUnavailableReason[]) {
+      const unavailableFrame = {
+        t: "runtime.unavailable",
+        subscriptionId: "sub_ada",
+        agentId: "a_ada",
+        sequence: sequence++,
+        reason,
+      };
+      emitForAllWatches((watchId) => ({
+        watchId,
+        gatewayUrl: "http://nexus",
+        agentId: "a_ada",
+        connectionGeneration: 1,
+        subscriptionId: "sub_ada",
+        kind: "frame",
+        frame: unavailableFrame,
+      }));
+      expect(screen.getByTestId("contract-subagent-count").textContent).toBe("0");
+      expect(screen.queryByTestId("session-brief-subagents-bar")).toBeNull();
+    }
+
+    // Recovery back to ready restores cleanly.
+    const recoveredFrame = readyFrame();
+    emitForAllWatches((watchId) => ({
+      watchId,
+      gatewayUrl: "http://nexus",
+      agentId: "a_ada",
+      connectionGeneration: 1,
+      subscriptionId: "sub_ada",
+      kind: "frame",
+      frame: recoveredFrame,
+    }));
+    expect(screen.getByTestId("contract-subagent-count").textContent).toBe("1");
+    expect(screen.getByTestId("session-brief-subagents-bar").textContent).toBe("1 subagent running");
+
     ui.dispose();
   });
 });

@@ -23,9 +23,10 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
     <div className="nx-agents-grid">
       {members.map((member) => {
         const runtime = runtimeForMember(member, snapshot.runtimes);
-        const subagents = snapshot.gatewayOffline
-          ? []
-          : resolveAgentLiveSubagents({ runtime, member });
+        const subagents =
+          snapshot.gatewayOffline || !isLivePresence(member.presence)
+            ? []
+            : resolveAgentLiveSubagents({ runtime, member });
         return (
           <div
             className="nx-agent-card"

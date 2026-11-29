@@ -609,11 +609,12 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         mode === "session" && !linkedSourceBlocked && status?.connected === true && !snapshot.gatewayOffline
           ? resolveAgentLiveSubagents({
               runtime: runtimeSnapshot?.runtime ?? null,
+              runtimePhase: runtimeSnapshot?.phase,
               fleetRuntime,
               member: laneMember,
             })
           : [],
-      [fleetRuntime, laneMember, linkedSourceBlocked, mode, runtimeSnapshot?.runtime, snapshot.gatewayOffline, status?.connected],
+      [fleetRuntime, laneMember, linkedSourceBlocked, mode, runtimeSnapshot?.phase, runtimeSnapshot?.runtime, snapshot.gatewayOffline, status?.connected],
     );
     const harness = laneRuntime?.harness ?? laneMember?.agent;
     const support = compactSupport(harness, laneRuntime?.transport);

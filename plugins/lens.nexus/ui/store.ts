@@ -105,7 +105,13 @@ export class NexusStore {
       revision: number;
       presence?: string;
       currentWork?: string | null;
-      subagents?: readonly NexusSubagent[];
+    }
+  >();
+  private runtimeLivePatches = new Map<
+    string,
+    {
+      revision: number;
+      subagents: readonly NexusSubagent[];
     }
   >();
 
@@ -303,24 +309,36 @@ export class NexusStore {
     const rawHasSubagents =
       Object.prototype.hasOwnProperty.call(event, "subagents") ||
       (event.data !== undefined && Object.prototype.hasOwnProperty.call(event.data, "subagents"));
+    const rawSubagents =
+      event.data !== undefined && Object.prototype.hasOwnProperty.call(event.data, "subagents")
+        ? event.data.subagents
+        : event.subagents;
     const nextSubagents = rawHasSubagents
-      ? normalizeNexusSubagents(event.data?.subagents ?? event.subagents)
+      ? normalizeNexusSubagents(rawSubagents)
       : undefined;
     const hasSubagents = nextSubagents !== undefined;
     if (!event.sessionId || (typeof presence !== "string" && !hasCurrentWork && !hasSubagents)) {
       return;
     }
     const revision = ++this.fleetRevision;
-    if (this.memberLivePatches.size >= 2048) this.memberLivePatches.clear();
-    const previousPatch = this.memberLivePatches.get(event.sessionId);
-    this.memberLivePatches.set(event.sessionId, {
-      ...previousPatch,
-      revision,
-      ...(typeof presence === "string" ? { presence } : {}),
-      ...(hasCurrentWork ? { currentWork: event.currentWork ?? null } : {}),
-      ...(hasSubagents ? { subagents: nextSubagents } : {}),
-    });
-    let changed = false;
+    if (typeof presence === "string" || hasCurrentWork) {
+      if (this.memberLivePatches.size >= 2048) this.memberLivePatches.clear();
+      const previousPatch = this.memberLivePatches.get(event.sessionId);
+      this.memberLivePatches.set(event.sessionId, {
+        ...previousPatch,
+        revision,
+        ...(typeof presence === "string" ? { presence } : {}),
+        ...(hasCurrentWork ? { currentWork: event.currentWork ?? null } : {}),
+      });
+    }
+    if (hasSubagents) {
+      if (this.runtimeLivePatches.size >= 2048) this.runtimeLivePatches.clear();
+      this.runtimeLivePatches.set(event.sessionId, {
+        revision,
+        subagents: nextSubagents,
+      });
+    }
+    let membersChanged = false;
     let matched = false;
     const members = this.snapshot.members.map((member) => {
       if (member.sessionId !== event.sessionId) {
@@ -340,7 +358,7 @@ export class NexusStore {
       ) {
         return member;
       }
-      changed = true;
+      membersChanged = true;
       return {
         ...member,
         presence: nextPresence,
@@ -348,11 +366,33 @@ export class NexusStore {
         ...(hasSubagents ? { subagents: resolvedSubagents } : {}),
       };
     });
+    let runtimesChanged = false;
+    const runtimes = hasSubagents
+      ? this.snapshot.runtimes.map((runtime) => {
+          if (runtime.runtimeId !== event.sessionId) {
+            return runtime;
+          }
+          if (sameValue(runtime.subagents, nextSubagents) === runtime.subagents) {
+            return runtime;
+          }
+          runtimesChanged = true;
+          return {
+            ...runtime,
+            subagents: nextSubagents,
+          };
+        })
+      : this.snapshot.runtimes;
     if (!matched) {
+      if (runtimesChanged) this.commit({ runtimes });
       void this.refresh();
       return;
     }
-    if (changed) this.commit({ members });
+    if (membersChanged || runtimesChanged) {
+      this.commit({
+        ...(membersChanged ? { members } : {}),
+        ...(runtimesChanged ? { runtimes } : {}),
+      });
+    }
   }
 
   /** One refresh cycle: status first (gateway down = first-class state that
@@ -478,16 +518,33 @@ export class NexusStore {
     });
     const reconciledMembers = refreshedMembers.map((member) => {
       const live = this.memberLivePatches.get(member.sessionId);
-      if (!live || live.revision <= fleetRevisionAtStart) return member;
+      const subagentsPatch = this.runtimeLivePatches.get(member.sessionId);
+      const applyLive = Boolean(live && live.revision > fleetRevisionAtStart);
+      const applySubagents = Boolean(
+        subagentsPatch && subagentsPatch.revision > fleetRevisionAtStart,
+      );
+      if (!applyLive && !applySubagents) return member;
       return {
         ...member,
-        ...(live.presence !== undefined ? { presence: live.presence } : {}),
-        ...(Object.prototype.hasOwnProperty.call(live, "currentWork")
+        ...(applyLive && live?.presence !== undefined ? { presence: live.presence } : {}),
+        ...(applyLive && live && Object.prototype.hasOwnProperty.call(live, "currentWork")
           ? { currentWork: live.currentWork ?? null }
           : {}),
-        ...(Object.prototype.hasOwnProperty.call(live, "subagents")
-          ? { subagents: live.subagents }
+        ...(applySubagents && subagentsPatch
+          ? { subagents: subagentsPatch.subagents }
           : {}),
+      };
+    });
+    const reconciledRuntimes = runtimes.map((runtime) => {
+      const runtimeId = runtime.runtimeId;
+      if (!runtimeId) return runtime;
+      const subagentsPatch = this.runtimeLivePatches.get(runtimeId);
+      if (!subagentsPatch || subagentsPatch.revision <= fleetRevisionAtStart) {
+        return runtime;
+      }
+      return {
+        ...runtime,
+        subagents: subagentsPatch.subagents,
       };
     });
     // Unchanged answers keep the shown identities (the list, and each row
@@ -501,7 +558,7 @@ export class NexusStore {
         status: sameValue(previous.status, status),
         threads: threads ? sameRows(previous.threads, threads.threads, threadRowKey) : previous.threads,
         members: nextMembers,
-        runtimes: sameValue(previous.runtimes, runtimes),
+        runtimes: sameValue(previous.runtimes, reconciledRuntimes),
         avatars: nextMembers === previous.members ? previous.avatars : buildAvatars(nextMembers),
         errors: sameValue(previous.errors, errors),
       },

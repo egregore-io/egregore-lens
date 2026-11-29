@@ -4,10 +4,8 @@ import { Meter } from "@/ui/design/primitives";
 import { amount, compactLabel, resetTime } from "./usagePresentation";
 import "./UsageAllowanceBars.css";
 
-/** One shared allowance scale, with independently labelled overlapping windows. */
-export function UsageAllowanceBars({ windows, now, label, compact = false }: {
-  windows: UsageWindow[]; now: number; label?: string; compact?: boolean;
-}) {
+/** The track and its compact chip must name the exact same selected windows. */
+export function allowanceBarWindows(windows: UsageWindow[]) {
   // Prefer the vendor's governing weekly + short window. Additional scoped
   // model allowances remain visible in the legend rather than being discarded.
   // Consumer order is not evidence: Details receives producer order, whereas
@@ -20,20 +18,36 @@ export function UsageAllowanceBars({ windows, now, label, compact = false }: {
   const short = ordered.find(w => w.key === "five_hour") ?? ordered.find(w => !w.weekly);
   const selected = [weekly, short].filter((w): w is UsageWindow => !!w);
   for (const window of ordered) if (selected.length < 2 && !selected.includes(window)) selected.push(window);
-  const shown = [...selected, ...ordered.filter(w => !selected.includes(w))];
+  return { selected, shown: [...selected, ...ordered.filter(w => !selected.includes(w))] };
+}
+
+export function allowanceChipLabel(window: UsageWindow) {
+  if (window.key === "five_hour" || /^5[- ]hour/i.test(window.label)) return "5h";
+  if (window.weekly) return window.key.startsWith("seven_day") ? "7d" : "Wk";
+  if (/daily|\bday\b/i.test(window.label)) return "Day";
+  const compact = compactLabel(window);
+  return compact.length <= 5 ? compact : "Short";
+}
+
+/** One shared allowance scale, with independently labelled overlapping windows. */
+export function UsageAllowanceBars({ windows, now, label, compact = false, trackOnly = false }: {
+  windows: UsageWindow[]; now: number; label?: string; compact?: boolean; trackOnly?: boolean;
+}) {
+  const { selected, shown } = allowanceBarWindows(windows);
   if (!shown.length) return null;
-  return <div className="usage-allowance-bars" data-compact={compact || undefined}>
+  return <div className="usage-allowance-bars" data-compact={compact || undefined} data-track-only={trackOnly || undefined}>
     <div className="usage-allowance-tracks" style={{ "--usage-bar-count": selected.length } as CSSProperties}>
       {selected.map((window, index) => {
         const elapsed = window.resets_at !== null && window.resets_at <= now;
         return <div key={window.key} className="usage-allowance-layer" data-series={index}
+          title={`${window.label} · ${elapsed ? "Awaiting update" : amount(window)} · ${resetTime(window, now)}`}
           style={{ "--usage-bar-index": index } as CSSProperties}>
           <Meter className="usage-allowance-meter" label={`${label ? label + " " : ""}${window.label} left`}
             value={elapsed ? null : window.percent_left} max={100} warnAt={2} />
         </div>;
       })}
     </div>
-    <div className="usage-allowance-legend">
+    {!trackOnly && <div className="usage-allowance-legend">
       {shown.map(window => {
         const series = selected.indexOf(window);
         const elapsed = window.resets_at !== null && window.resets_at <= now;
@@ -43,6 +57,6 @@ export function UsageAllowanceBars({ windows, now, label, compact = false }: {
           <small>{window.resets_at === null ? "Reset time unavailable" : elapsed ? "Reset passed" : `Resets in ${resetTime(window, now)}`}</small>
         </div>;
       })}
-    </div>
+    </div>}
   </div>;
 }

@@ -1,6 +1,7 @@
 @layer lens-features {
   .usage-allowance-bars { min-width: 0; width: 100%; container: usage-bars / inline-size; }
   .usage-allowance-tracks { position: relative; height: calc(6px + (var(--usage-bar-count) - 1) * 4px); margin-block: var(--lens-space-1) var(--lens-space-2); }
+  .usage-allowance-bars[data-track-only] .usage-allowance-tracks { margin-block: 0; }
   .usage-allowance-layer { position: absolute; top: calc(var(--usage-bar-index) * 4px); inset-inline: 0; }
   .usage-allowance-bars [data-series="0"] { --usage-series-color: var(--lens-project-blue); }
   .usage-allowance-bars [data-series="1"] { --usage-series-color: var(--lens-project-purple); }

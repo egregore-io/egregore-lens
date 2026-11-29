@@ -74,6 +74,36 @@ export function profileName(a: UsageAccount, usage: UsageData) {
   const label = localLabel(a, usage);
   return profiles[a.provider].name + (label === "Account" ? "" : " · " + label);
 }
+export function stripAccountLabel(a: UsageAccount, usage: UsageData, grouped: boolean) {
+  const full = profileName(a, usage);
+  if (!grouped) return full;
+  const local = localLabel(a, usage);
+  const prefix = profiles[a.provider].name + " · ";
+  return local.startsWith(prefix) ? local.slice(prefix.length) : local;
+}
+export interface UsageVendorGroup {
+  provider: UsageProvider;
+  accounts: UsageAccount[];
+}
+export function groupStripAccounts(rawAccounts: readonly UsageAccount[]): UsageVendorGroup[] {
+  const sorted = rawAccounts
+    .filter(a => a.enabled)
+    .sort((a, b) =>
+      ((sortedWindows(a)[0]?.percent_left ?? Infinity) - (sortedWindows(b)[0]?.percent_left ?? Infinity)) ||
+      (a.slot - b.slot));
+  const byProvider = new Map<UsageProvider, UsageAccount[]>();
+  const groups: UsageVendorGroup[] = [];
+  for (const account of sorted) {
+    let list = byProvider.get(account.provider);
+    if (!list) {
+      list = [];
+      byProvider.set(account.provider, list);
+      groups.push({ provider: account.provider, accounts: list });
+    }
+    list.push(account);
+  }
+  return groups;
+}
 
 export function compactLabel(w: UsageWindow) {
   const label = w.label.toLowerCase();

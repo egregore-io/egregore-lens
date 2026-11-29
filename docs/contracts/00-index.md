@@ -2,14 +2,15 @@
 
 [Usage monitoring](./usage-monitoring.md) scopes refresh admission to the
 canonical Lens usage store (T-370), while retaining machine-wide reset-spend
-protection. The Projects Center harness widget (T-302) shares that store with
+protection. The original compact Projects Center Usage strip shares that store with
 usage details and the monitor host. T-553 shares overlapping weekly/short-window
-bars across all usage views; the widget reports all five harnesses without
+bars across all usage views, without
 project attribution, aggregate quota arithmetic or a second polling loop.
 The successor preserves locally witnessed upgrade backoff across slots before
 owner sync, selects bars independently of caller order, and keeps transport-read
-freshness separate from settings errors. The widget replaces the production
-quick-strip seat; legacy strip tests do not constitute shipped UI coverage.
+freshness separate from settings errors. Earl's T-302 correction removes the
+large widget and restores the strip's original seat and 28px single-line rows;
+only the meter track gains overlapping fills, with extra windows in hover/details.
 
 T-126 clarifies [C32 lane working-state ownership](./nexus-python-client-boundary.md#lane-working-state-ownership-t-126):
 stamped native idle clears the indicator on tool-only turns; delayed bare run

@@ -2,11 +2,27 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import type { UsageWindow } from "@/ports/usage/UsagePort";
-import { UsageAllowanceBars } from "./UsageAllowanceBars";
+import { allowanceBarWindows, allowanceChipLabel, UsageAllowanceBars } from "./UsageAllowanceBars";
 
 const weekly: UsageWindow = { key: "seven_day", label: "Weekly", weekly: true, percent_left: 34, remaining_amount: null, resets_at: 10000 };
 const short: UsageWindow = { key: "five_hour", label: "5-hour limit", weekly: false, percent_left: 72, remaining_amount: null, resets_at: 5000 };
 afterEach(cleanup);
+
+it("names both selected windows in a short chip without relabelling a daily quota as five hours", () => {
+  const chip = (windows: UsageWindow[]) => allowanceBarWindows(windows).selected.map(allowanceChipLabel).join("·");
+  expect(chip([short, weekly])).toBe("7d·5h");
+  expect(chip([{ ...weekly, key: "agy_week", label: "Claude and GPT Weekly" }, short])).toBe("Wk·5h");
+  expect(chip([{ ...weekly, key: "agy_week", label: "Claude and GPT Weekly" }, { ...short, key: "agy_day", label: "Claude and GPT Daily" }])).toBe("Wk·Day");
+  expect(chip([weekly])).toBe("7d");
+});
+
+it("renders only the overlapping track in a compact row, retaining named windows and resets on hover", () => {
+  render(<UsageAllowanceBars windows={[weekly, short]} now={1000} trackOnly />);
+  expect(screen.getAllByRole("meter")).toHaveLength(2);
+  expect(document.querySelector(".usage-allowance-legend")).toBeNull();
+  expect(screen.getByTitle("Weekly · 34% · 2h 30m")).toBeTruthy();
+  expect(screen.getByTitle("5-hour limit · 72% · 1h 6m")).toBeTruthy();
+});
 
 it("breaks equal or unreported window ties by key instead of caller order", () => {
   const a = { ...weekly, key: "a", label: "Alpha weekly" }, b = { ...weekly, key: "b", label: "Zulu weekly" };

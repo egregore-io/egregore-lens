@@ -4,7 +4,6 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageAccount } from "@/ports/usage/UsagePort";
 import { UsageStrip } from "./UsageStrip";
-import { UsageWidget } from "./UsageWidget";
 import { CliProxyPage } from "./CliProxyPage";
 
 const { usage, navigate } = vi.hoisted(() => ({
@@ -48,24 +47,24 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("uses the same agy bars in the widget and details regardless of producer or percentage order", () => {
+it("uses the same agy bars in the compact strip and details regardless of producer or percentage order", () => {
   usage.accounts = [account("agy", { windows: [
     { key: "bucket_1", label: "Gemini Weekly", weekly: true, percent_left: 85, remaining_amount: null, resets_at: now + 5000 },
     { key: "bucket_2", label: "Gemini Daily", weekly: false, percent_left: 74, remaining_amount: null, resets_at: now + 2400 },
     { key: "bucket_3", label: "Claude and GPT Weekly", weekly: true, percent_left: 21, remaining_amount: null, resets_at: now + 5000 },
     { key: "bucket_4", label: "Claude and GPT Daily", weekly: false, percent_left: 14, remaining_amount: null, resets_at: now + 2400 },
   ] })];
-  const dashboard = render(<UsageWidget />);
+  const dashboard = render(<UsageStrip />);
   const meters = (el: HTMLElement) => within(el).getAllByRole("meter").map(m => m.getAttribute("aria-label"));
   const selected = meters(dashboard.container);
-  expect(selected).toEqual(["agy Claude and GPT Weekly left", "agy Claude and GPT Daily left"]);
-  for (const label of ["Gemini Weekly", "Gemini Daily"]) expect(within(dashboard.container).getByText(label)).toBeTruthy();
+  expect(selected).toEqual(["Claude and GPT Weekly left", "Claude and GPT Daily left"]);
+  expect(dashboard.container.querySelector(".usage-allowance-legend")).toBeNull();
   dashboard.unmount();
   const details = render(<CliProxyPage section="usage" onSection={vi.fn()} />);
-  expect(meters(details.container)).toEqual(selected);
+  expect(meters(details.container)).toEqual(selected.map(label => "agy " + label));
   usage.accounts[0].windows.reverse();
   details.rerender(<CliProxyPage section="usage" onSection={vi.fn()} />);
-  expect(meters(details.container)).toEqual(selected);
+  expect(meters(details.container)).toEqual(selected.map(label => "agy " + label));
 });
 
 describe("Projects usage", () => {
@@ -145,7 +144,10 @@ it("uses compact strip labels and keeps full names on meter descriptions", () =>
     { key: "seven_day", label: "7-day limit", percent_left: 73, remaining_amount: null, resets_at: null, weekly: true },
   ] })];
   render(<UsageStrip />);
-  for (const label of ["7d Fable", "5h", "7d"]) expect(screen.getByText(label)).toBeTruthy();
+  expect(screen.getByText("7d·5h")).toBeTruthy();
+  expect(screen.getByTitle("7-day limit · 5-hour limit")).toBeTruthy();
+  expect(screen.queryByText("5h")).toBeNull();
+  expect(document.querySelector(".usage-allowance-legend")).toBeNull();
   expect(screen.getByRole("meter", { name: "7-day limit left" })).toBeTruthy();
 });
 
@@ -365,4 +367,212 @@ it("exits waiting state on failed or expired sign-in, shows step diagnostic, and
   // Close dismisses the failure banner cleanly.
   fireEvent.click(agy.getByRole("button", { name: "Close" }));
   expect(agy.queryByText(/Sign-in timed out\./)).toBeNull();
+});
+
+describe("UsageStrip vendor grouping", () => {
+  it("groups multi-account vendors under one vendor header while keeping single-account vendors as single compact rows", async () => {
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: now + 60 * 3600 },
+          { key: "five_hour", label: "5-hour limit", weekly: false, percent_left: 40, remaining_amount: null, resets_at: now + 7200 },
+          { key: "seven_day_fable_5", label: "7-day Fable 5", weekly: true, percent_left: 25, remaining_amount: null, resets_at: now + 60 * 3600 },
+        ],
+      }),
+      account("codex", {
+        slot: 1,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 82, remaining_amount: null, resets_at: now + 147 * 3600 },
+          { key: "five_hour", label: "5-hour limit", weekly: false, percent_left: 90, remaining_amount: null, resets_at: now + 3600 },
+        ],
+      }),
+      account("claude", {
+        slot: 2,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 84, remaining_amount: null, resets_at: now + 50 * 3600 },
+          { key: "five_hour", label: "5-hour limit", weekly: false, percent_left: 95, remaining_amount: null, resets_at: now + 3600 },
+        ],
+      }),
+      account("agy", {
+        slot: 1,
+        windows: [
+          { key: "claude_gpt_weekly", label: "Claude and GPT Weekly", weekly: true, percent_left: 85, remaining_amount: null, resets_at: now + 12600 },
+          { key: "gemini_weekly", label: "Gemini Weekly", weekly: true, percent_left: 92, remaining_amount: null, resets_at: now + 12600 },
+        ],
+      }),
+      account("glm", { slot: 1, auth_state: "expired", windows: [] }),
+      account("opencode-go", { slot: 1, auth_state: "not_seen", windows: [] }),
+    ];
+
+    render(<UsageStrip />);
+    const strip = screen.getByRole("region", { name: "Usage" });
+    const topItems = Array.from(strip.querySelectorAll(".usage-strip-list > li"));
+    expect(topItems).toHaveLength(5);
+
+    const vendorOrder = topItems.map(item =>
+      item.querySelector(".usage-strip-vendor-name")?.textContent ??
+      item.querySelector(".usage-strip-name")?.textContent);
+    expect(vendorOrder).toEqual(["Claude", "Codex", "agy", "GLM", "OpenCode Go"]);
+
+    expect(strip.querySelectorAll(".usage-strip-vendor")).toHaveLength(1);
+    expect(within(strip).queryByText("Claude · Account 1")).toBeNull();
+    expect(within(strip).queryByText("Claude · Account 2")).toBeNull();
+
+    const claudeList = within(strip).getByRole("list", { name: "Claude" });
+    const claudeRows = within(claudeList).getAllByRole("button");
+    expect(claudeRows).toHaveLength(2);
+    expect(claudeRows.map(btn => btn.querySelector(".usage-strip-name")?.textContent)).toEqual(["Account 1", "Account 2"]);
+    expect(claudeRows.every(btn => btn.getAttribute("data-nested") === "true")).toBe(true);
+
+    expect(claudeRows[0].getAttribute("aria-label")).toContain("Claude · Account 1");
+    expect(claudeRows[0].getAttribute("aria-label")).toContain("5%");
+    expect(within(claudeRows[0]).getAllByRole("meter")).toHaveLength(2);
+    expect(within(claudeRows[0]).getByText("5%")).toBeTruthy();
+    expect(within(claudeRows[0]).getByText(/2d (11|12)h/)).toBeTruthy();
+    expect(within(claudeRows[0]).getByLabelText("Weekly allowance below threshold")).toBeTruthy();
+
+    expect(within(claudeRows[1]).getByText("84%")).toBeTruthy();
+    expect(within(claudeRows[1]).queryByLabelText("Weekly allowance below threshold")).toBeNull();
+
+    // Extra limits remain available on hover/focus without crowding the compact row.
+    fireEvent.focus(claudeRows[0]);
+    const tooltips = await screen.findAllByRole("tooltip");
+    expect(tooltips.some(tip => tip.textContent?.includes("7-day Fable 5 · 25%"))).toBe(true);
+
+    // Single-account vendors stay single compact rows carrying the vendor name and status.
+    expect(within(strip).getByRole("button", { name: /Codex usage/ })).toBeTruthy();
+    expect(within(strip).getByRole("button", { name: /agy usage/ })).toBeTruthy();
+    expect(within(strip).getByText("Login expired")).toBeTruthy();
+    expect(within(strip).getByText("Not seen yet")).toBeTruthy();
+  });
+
+  it("handles 3+ accounts with not-seen/error states and collapses to a single row when only one account is enabled", () => {
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 50, remaining_amount: null, resets_at: now + 3600 }],
+      }),
+      account("claude", {
+        slot: 2,
+        auth_state: "not_seen",
+        stale: true,
+        observed_at: null,
+        windows: [],
+      }),
+      account("claude", {
+        slot: 3,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 10, remaining_amount: null, resets_at: now + 3600 }],
+      }),
+      account("codex", { slot: 1, enabled: false }),
+      account("codex", {
+        slot: 2,
+        enabled: true,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 75, remaining_amount: null, resets_at: now + 7200 }],
+      }),
+    ];
+
+    render(<UsageStrip />);
+    const strip = screen.getByRole("region", { name: "Usage" });
+    expect(strip.querySelectorAll(".usage-strip-vendor")).toHaveLength(1);
+
+    const claudeList = within(strip).getByRole("list", { name: "Claude" });
+    const claudeRows = within(claudeList).getAllByRole("button");
+    expect(claudeRows.map(btn => btn.querySelector(".usage-strip-name")?.textContent)).toEqual([
+      "Account 3",
+      "Account 1",
+      "Account 2",
+    ]);
+    expect(within(claudeRows[2]).getByText("Usage unavailable")).toBeTruthy();
+
+    // Only one Codex account is enabled, so it renders as a single compact row rather than a section header.
+    const codexRow = within(strip).getByRole("button", { name: /Codex · Account 2 usage/ });
+    expect(codexRow.getAttribute("data-nested")).toBeNull();
+    expect(codexRow.querySelector(".usage-strip-name")?.textContent).toBe("Codex · Account 2");
+  });
+
+  it("restores focus to Account 1's live singleton button when closing quick view after disabling Account 2", async () => {
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: now + 3600 }],
+      }),
+      account("claude", {
+        slot: 2,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 84, remaining_amount: null, resets_at: now + 7200 }],
+      }),
+    ];
+
+    const view = render(<UsageStrip />);
+    const claudeList = screen.getByRole("list", { name: "Claude" });
+    const openerButton = within(claudeList).getByRole("button", { name: /Claude · Account 1 usage/ });
+    fireEvent.click(openerButton);
+    await screen.findByRole("dialog", { name: "Usage" });
+
+    usage.accounts = [usage.accounts[0], { ...usage.accounts[1], enabled: false }];
+    view.rerender(<UsageStrip />);
+    expect(screen.queryByRole("list", { name: "Claude" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close usage" }));
+    const liveSingleton = screen.getByRole("button", { name: /Claude · Account 1 usage/ });
+    expect(liveSingleton.getAttribute("data-nested")).toBeNull();
+    expect(document.activeElement).toBe(liveSingleton);
+  });
+
+  it("restores focus to Account 1's live nested button when closing quick view after enabling Account 2", async () => {
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        enabled: true,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: now + 3600 }],
+      }),
+      account("claude", {
+        slot: 2,
+        enabled: false,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 84, remaining_amount: null, resets_at: now + 7200 }],
+      }),
+    ];
+
+    const view = render(<UsageStrip />);
+    const openerButton = screen.getByRole("button", { name: /Claude · Account 1 usage/ });
+    expect(openerButton.getAttribute("data-nested")).toBeNull();
+    fireEvent.click(openerButton);
+    await screen.findByRole("dialog", { name: "Usage" });
+
+    usage.accounts = [usage.accounts[0], { ...usage.accounts[1], enabled: true }];
+    view.rerender(<UsageStrip />);
+    const claudeList = screen.getByRole("list", { name: "Claude" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Close usage" }));
+    const liveNested = within(claudeList).getByRole("button", { name: /Claude · Account 1 usage/ });
+    expect(liveNested.getAttribute("data-nested")).toBe("true");
+    expect(document.activeElement).toBe(liveNested);
+  });
+
+  it("falls back focus to the Usage strip header button when the opening account row is disabled inside quick view", async () => {
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        enabled: true,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: now + 3600 }],
+      }),
+      account("claude", {
+        slot: 2,
+        enabled: true,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 84, remaining_amount: null, resets_at: now + 7200 }],
+      }),
+    ];
+
+    const view = render(<UsageStrip />);
+    const claudeList = screen.getByRole("list", { name: "Claude" });
+    fireEvent.click(within(claudeList).getByRole("button", { name: /Claude · Account 1 usage/ }));
+    await screen.findByRole("dialog", { name: "Usage" });
+
+    usage.accounts = [{ ...usage.accounts[0], enabled: false }, usage.accounts[1]];
+    view.rerender(<UsageStrip />);
+    expect(screen.queryByRole("button", { name: /Claude · Account 1 usage/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close usage" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Open usage quick view" }));
+  });
 });

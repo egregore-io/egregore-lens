@@ -328,6 +328,15 @@ export interface LensArtifactsRuntime {
   listLocalhost: typeof ArtifactServer.listLocalhost;
 }
 
+export type PluginInteropWireCommandId = `plugins.interop_${string}`;
+
+export interface LensPluginsRuntime {
+  invokeInterop(
+    command: PluginInteropWireCommandId,
+    args: Record<string, unknown>,
+  ): Promise<unknown>;
+}
+
 export type LensImageAttachmentWriteInput = {
   bytes: ArrayBuffer;
   mimeType: string;
@@ -365,5 +374,6 @@ export interface LensRuntimeContract {
   logs: LensLogsRuntime;
   windows: LensWindowsRuntime;
   artifacts: LensArtifactsRuntime;
+  plugins: LensPluginsRuntime;
   events: LensEventsRuntime;
 }

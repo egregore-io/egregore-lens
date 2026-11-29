@@ -1,5 +1,6 @@
 import { usageTransport } from "./usage";
 import { fileReview } from "./fileReview";
+import { pluginInteropRuntime } from "./pluginInterop";
 import * as ipc from "./tauriCommands";
 import * as domain from "./tauriDomains";
 import type { LensRuntimeContract } from "../LensRuntimeContract";
@@ -282,6 +283,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       unregisterLocalhost,
       listLocalhost,
     },
+    plugins: pluginInteropRuntime,
     events: {
       subscribe: domain.subscribe,
       onToken: ipc.onToken,

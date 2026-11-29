@@ -1,5 +1,5 @@
 /** Kernel-owned interop adapter. This module is deliberately not in the public barrel. */
-import { invokeBackend, type WireCommandId } from "@/runtime/transports/nativeBackend";
+import { getLensRuntime, type PluginInteropWireCommandId } from "@/runtime";
 import { PLUGIN_ID_PATTERN, type PluginManifest } from "./manifest";
 import { PluginInteropError } from "./interopError";
 import type {
@@ -51,7 +51,10 @@ function portable(value: unknown, code: string): asserts value is InteropJson {
   if (new TextEncoder().encode(JSON.stringify(value)).length > 65536) fail();
 }
 
-export type InteropTransport = (wire: WireCommandId, args: Record<string, unknown>) => Promise<unknown>;
+export type InteropTransport = (
+  wire: PluginInteropWireCommandId,
+  args: Record<string, unknown>,
+) => Promise<unknown>;
 export interface PluginInteropHandle {
   readonly api: PluginInteropAPI;
   validateBindings(): void;
@@ -59,9 +62,11 @@ export interface PluginInteropHandle {
   retire(options?: { failed?: boolean }): Promise<void>;
 }
 const key = (contract: string, version: number, operation: string) => JSON.stringify([contract, version, operation]);
+const defaultInteropTransport: InteropTransport = (wire, args) =>
+  getLensRuntime().plugins.invokeInterop(wire, args);
 
 /** Injectable transport is a kernel composition seam, never a plugin context member. */
-export function createPluginInteropRuntime(transport: InteropTransport = invokeBackend) {
+export function createPluginInteropRuntime(transport: InteropTransport = defaultInteropTransport) {
   let reviewNavigation: ((pair: PluginAccessReviewPair) => void) | undefined;
   function bindReviewAccessNavigation(navigate: (pair: PluginAccessReviewPair) => void) {
     reviewNavigation = navigate;

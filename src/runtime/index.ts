@@ -7,6 +7,7 @@ export type {
   LensLogsRuntime,
   LensNativePaneWindowInput,
   LensNativeWindowCommand,
+  LensPluginsRuntime,
   LensProfilesRuntime,
   LensProjectsRuntime,
   LensProvidersRuntime,
@@ -18,6 +19,7 @@ export type {
   LensSessionsRuntime,
   LensWindowsRuntime,
   LensWorkspaceRuntime,
+  PluginInteropWireCommandId,
 } from "./LensRuntimeContract";
 export type {
   ArtifactRootOptions,

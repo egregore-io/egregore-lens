@@ -75,6 +75,7 @@ export function createTestRuntime(
       unregisterLocalhost: async () => {},
       listLocalhost: async () => [],
     },
+    plugins: unsupportedDomain("plugins"),
     events: {
       subscribe: async () => noopUnsubscribe,
       onToken: async () => noopUnsubscribe,

@@ -1,15 +1,31 @@
 /**
  * Kernel-side implementation of the capability-gated `ctx.events` surface.
  *
- * The KERNEL owns the native listen — plugins call `ctx.events.on(stream, ...)`
- * and never import `nativeListen`/`@tauri-apps/api/event`, keeping the sandbox
- * boundary intact (iris, minimal Option A). `events:terminal` and
- * `events:fleet` are wired; the rest of the P1-8 stream matrix (session/turn/
- * nav) is deferred, and requesting an unwired stream fails loud.
+ * The KERNEL owns the runtime event subscription — plugins call
+ * `ctx.events.on(stream, ...)` and never import raw event transports or
+ * `@tauri-apps/api/event`, keeping the sandbox boundary intact (iris, minimal
+ * Option A). `events:terminal` and `events:fleet` are wired; the rest of the
+ * P1-8 stream matrix (session/turn/nav) is deferred, and requesting an unwired
+ * stream fails loud.
  */
 
-import { nativeListen } from "@/runtime/transports/nativeEvents";
+import { getLensRuntime, type LensEventsRuntime } from "@/runtime";
 import type { EventStreamName, PluginEvents, Unsubscribe } from "../events";
+
+type PluginEventListener = LensEventsRuntime["listen"];
+
+const defaultListen: PluginEventListener = <T>(
+  eventName: string,
+  handler: (payload: T) => void,
+) => {
+  let events: LensEventsRuntime;
+  try {
+    events = getLensRuntime().events;
+  } catch {
+    return Promise.resolve(() => {});
+  }
+  return events.listen<T>(eventName, handler);
+};
 
 /** Backend emits terminal frames here (see lens_nexus/backend.py TERMINAL_EVENT). */
 const TERMINAL_EVENT = "nexus:terminal";
@@ -51,6 +67,7 @@ const STREAM_CAPABILITY: Partial<Record<EventStreamName, string>> = {
  */
 export function createPluginEvents(
   capabilities: readonly string[],
+  listen: PluginEventListener = defaultListen,
 ): PluginEvents | undefined {
   const wired = (Object.keys(STREAM_CAPABILITY) as EventStreamName[]).filter(
     (stream) => capabilities.includes(STREAM_CAPABILITY[stream]!),
@@ -68,8 +85,8 @@ export function createPluginEvents(
       }
       let unlisten: Unsubscribe = () => {};
       let cancelled = false;
-      const ready = nativeListen<unknown>(eventName, (nativeEvent) => {
-        if (!cancelled) handler((nativeEvent as { payload: unknown }).payload);
+      const ready = listen<unknown>(eventName, (payload) => {
+        if (!cancelled) handler(payload);
       }).then((stop) => {
         if (cancelled) stop();
         else unlisten = stop;

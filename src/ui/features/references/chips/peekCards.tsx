@@ -38,6 +38,7 @@ import { DecisionPeekOptions, DecisionReopen } from "./DecisionPeekOptions";
 import { QuestionPeek } from "./QuestionPeek";
 import { PeekDiscussion } from "./PeekDiscussion";
 import { PeekFoot as Foot } from "./PeekFoot";
+import { AgentPeekCard } from "./AgentPeekCard";
 import type { PeekActions, PeekTarget } from "./ReferencePeek";
 
 type CardProps = {
@@ -46,6 +47,8 @@ type CardProps = {
   actions: PeekActions;
   expanded: boolean;
   onExpand: () => void;
+  onClose?: () => void;
+  focusInputRequest?: number;
 };
 
 export default function PeekCard(props: CardProps) {
@@ -56,6 +59,18 @@ export default function PeekCard(props: CardProps) {
   if (target.kind === "decision") return <DecisionPeek {...props} alias={target.alias} />;
   if (target.kind === "file") return <FilePeekCard key={JSON.stringify([target.path, target.line, target.projectId])} {...props} path={target.path} line={target.line} projectId={target.projectId ?? null} />;
   if (target.kind === "person") return <PersonPeek {...props} name={target.name} role={target.role} />;
+  if (target.kind === "scoped" && target.style === "agent") {
+    return (
+      <AgentPeekCard
+        target={{ ...target, style: "agent" }}
+        actions={props.actions}
+        expanded={props.expanded}
+        onExpand={props.onExpand}
+        onClose={props.onClose}
+        focusInputRequest={props.focusInputRequest}
+      />
+    );
+  }
   return <ScopedPeek {...props} />;
 }
 

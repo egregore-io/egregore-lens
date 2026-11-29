@@ -308,6 +308,7 @@ const plugin: LensPlugin = {
         messages: loadedMessagesOf(ui),
         // A full message id written anywhere is read by id (the existing read_message verb).
         readMessage: (id) => ctx.backend.invoke("read_message", { id }),
+        agentPeek: ui,
       });
       ctx.references.bind("agent", owners.agent);
       ctx.references.bind("channel", owners.channel);

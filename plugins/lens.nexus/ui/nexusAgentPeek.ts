@@ -1,0 +1,488 @@
+// Live agent peek session bridge for Nexus @agent references (T-481).
+// Projects real sessionStream rows, running tool calls, hookRequests, and
+// exact-session prompt/open actions with zero fabricated state.
+import { extractControlCommandPreview } from "@/ui/features/chat/controlRequestFormat";
+import type {
+  AgentPeekLiveState,
+  AgentPeekMessage,
+  AgentPeekSession,
+  AgentPeekSettledNotice,
+  AgentPeekWaitingRequest,
+} from "@/ui/features/references/references";
+import type { HookRequestAnswer, HookRequestStore, LaneHookRequest, RuleDispatchOutcome } from "./hookRequests";
+import type { NexusMember, NexusStatus } from "./model";
+import { parseRequestedSchema } from "./requestFormSchema";
+import type { NexusSessionStreamStore, NexusStreamRow } from "./sessionStreamStore";
+import type { NexusSnapshot } from "./store";
+
+export type NexusAgentAuthority = Readonly<{
+  gatewayUrl: string;
+  agentId: string;
+  sessionId: string;
+}>;
+
+export type NexusAgentPeekRuntime = {
+  store: {
+    getSnapshot(): NexusSnapshot;
+    subscribe(listener: () => void): () => void;
+  };
+  sessionStream: Pick<NexusSessionStreamStore, "getSnapshot" | "subscribe">;
+  hookRequests: Pick<HookRequestStore, "watchLane" | "forLane" | "subscribe" | "reply" | "alwaysAllow">;
+  identityName(): string;
+  sessionLaneKey(target: string, authority?: { agentId: string; sessionId: string }): string;
+  sessionConversationRows(
+    target: string,
+    me?: string,
+    authority?: { agentId: string; sessionId: string },
+  ): readonly {
+    key: string;
+    messageId?: string | null;
+    author: string;
+    mine: boolean;
+    when: number;
+    body: string;
+    channel?: "reasoning" | "compaction" | null;
+    tool?: unknown;
+    evidence?: unknown;
+    markdownSettled?: boolean;
+  }[];
+  retainSessionObserver?(
+    target: string,
+    sessionId: string | null,
+    authority?: { agentId: string; sessionId: string; gatewayUrl?: string },
+  ): () => void;
+  restoreKeptSession?(
+    target: string,
+    authority?: { agentId: string; sessionId: string; gatewayUrl?: string },
+  ): Promise<void>;
+  bootstrapSession?(
+    target: string,
+    runtimeSessionId: string | null,
+    verifyRuntime?: boolean,
+    authority?: { agentId: string; sessionId: string; gatewayUrl?: string },
+  ): Promise<void>;
+  send(
+    mode: "session",
+    target: string,
+    body: string,
+    options?: { sessionAuthority?: { agentId: string; sessionId: string; gatewayUrl?: string } },
+  ): Promise<void>;
+  openAgentSession(
+    target: string | undefined,
+    authority?: { agentId: string; sessionId: string },
+  ): void;
+};
+
+const WAITING_PRESENCE = new Set(["waiting", "needs_input", "awaiting_input"]);
+const DONE_TOOL_STATUSES = new Set(["completed", "done", "succeeded", "error", "failed", "cancelled"]);
+const SETTLED_NOTICE_TTL_MS = 4000;
+
+function extractCwd(rawInput: unknown): string | null {
+  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return null;
+  const cwd = (rawInput as Record<string, unknown>).cwd;
+  return typeof cwd === "string" && cwd.trim() ? cwd.trim() : null;
+}
+
+function runningToolLine(rows: ReadonlyMap<string, NexusStreamRow>): { name: string; title: string } | null {
+  let active: { name: string; title: string } | null = null;
+  for (const row of rows.values()) {
+    if (!row.tool) continue;
+    const status = row.tool.status.trim().toLowerCase();
+    if (DONE_TOOL_STATUSES.has(status) || row.settled) {
+      if (active) active = null;
+      continue;
+    }
+    const args = row.tool.args.trim().replace(/\s+/g, " ");
+    const title = args ? `${row.tool.name} ${args}` : row.tool.name;
+    active = { name: row.tool.name, title: title.slice(0, 240) };
+  }
+  return active;
+}
+
+function projectState(
+  member: NexusMember,
+  turnActive: boolean,
+  waitingRequest: AgentPeekWaitingRequest | null,
+): string {
+  const presence = member.presence.trim().toLowerCase();
+  if (presence === "offline") return "offline";
+  if (waitingRequest || WAITING_PRESENCE.has(presence)) return "waiting";
+  if (turnActive || presence === "busy" || presence === "working") return "working";
+  if (presence === "online" || presence === "active") return "online";
+  if (presence === "idle") return "idle";
+  return member.presence || "idle";
+}
+
+function buildWaitingRequest(
+  row: LaneHookRequest | undefined,
+  hookRequests: NexusAgentPeekRuntime["hookRequests"],
+  setSettled: (text: string) => void,
+  assertLiveBinding: () => void,
+): AgentPeekWaitingRequest | null {
+  if (!row || row.state !== "pending") return null;
+  if (row.method === "session/request_permission") {
+    const once = row.options.find((option) => option.kind === "allow_once")
+      ?? row.options.find((option) => option.kind !== "reject_once" && option.kind !== "reject_always" && option.kind !== "allow_always");
+    const denyOption = row.options.find((option) => option.kind === "reject_once")
+      ?? row.options.find((option) => option.kind === "reject_always");
+    const command = extractControlCommandPreview(row.toolCall.rawInput) ?? row.toolCall.title;
+    return {
+      id: row.requestId,
+      kind: "permission",
+      title: row.toolCall.title,
+      command,
+      cwd: extractCwd(row.toolCall.rawInput),
+      alwaysLabel: row.ruleOffer?.commandLabel ?? null,
+      submitting: row.submitting,
+      ...(once
+        ? {
+            allowOnce: async () => {
+              assertLiveBinding();
+              await hookRequests.reply(row, { outcome: { outcome: "selected", optionId: once.optionId } });
+              setSettled("Allowed once · answered in Lens");
+            },
+          }
+        : {}),
+      ...(row.ruleOffer
+        ? {
+            alwaysAllow: async () => {
+              assertLiveBinding();
+              const outcome: RuleDispatchOutcome = await hookRequests.alwaysAllow(row);
+              if (outcome.status === "answered" || outcome.status === "already_settled") {
+                const label = row.ruleOffer?.commandLabel;
+                setSettled(
+                  outcome.ruleSaved && label
+                    ? `Always allowed for ${label} · answered in Lens`
+                    : "Allowed once · answered in Lens",
+                );
+              } else {
+                throw new Error(`Approval rule status: ${outcome.status}`);
+              }
+            },
+          }
+        : {}),
+      deny: async () => {
+        assertLiveBinding();
+        const answer: HookRequestAnswer = denyOption
+          ? { outcome: { outcome: "selected", optionId: denyOption.optionId } }
+          : { outcome: { outcome: "cancelled" } };
+        await hookRequests.reply(row, answer);
+        setSettled("Denied · answered in Lens");
+      },
+    };
+  }
+  if (row.method === "elicitation/create" && row.mode === "form") {
+    const { prompt } = parseRequestedSchema(row.requestedSchema);
+    const choiceField = prompt.fields.find((field) => field.type === "single" || field.type === "multi");
+    const textField = prompt.fields.find((field) => field.type === "text");
+    const options = (choiceField?.options ?? []).slice(0, 6).map((option) => ({
+      key: option.value,
+      label: option.label,
+      description: option.description ?? null,
+    }));
+    const allowCustom = Boolean(choiceField?.otherField || textField || prompt.fields.length === 0);
+    return {
+      id: row.requestId,
+      kind: "question",
+      title: row.message,
+      text: choiceField?.description ?? textField?.description ?? null,
+      options,
+      allowCustom,
+      submitting: row.submitting,
+      answer: async (choiceOrText: string, isCustom = false) => {
+        assertLiveBinding();
+        let content: Record<string, unknown>;
+        if (!isCustom && choiceField) {
+          content = {
+            [choiceField.id]: choiceField.type === "multi" ? [choiceOrText] : choiceOrText,
+          };
+        } else if (choiceField?.otherField) {
+          content = { [choiceField.otherField.id]: choiceOrText };
+        } else if (textField) {
+          content = { [textField.id]: choiceOrText };
+        } else if (choiceField) {
+          content = {
+            [choiceField.id]: choiceField.type === "multi" ? [choiceOrText] : choiceOrText,
+          };
+        } else {
+          content = { answer: choiceOrText };
+        }
+        await hookRequests.reply(row, { action: "accept", content });
+        const matchedLabel = !isCustom ? options.find((opt) => opt.key === choiceOrText)?.label : null;
+        setSettled(`${matchedLabel ?? choiceOrText} · answered in Lens`);
+      },
+      decline: async () => {
+        assertLiveBinding();
+        await hookRequests.reply(row, { action: "decline" });
+        setSettled("Declined · answered in Lens");
+      },
+    };
+  }
+  return null;
+}
+
+function sendReadiness(
+  status: NexusStatus | null,
+  gatewayOffline: boolean | undefined,
+  member: NexusMember,
+  expectedGatewayUrl: string,
+  runtimeStopped: boolean,
+): {
+  canSend: boolean;
+  cannotSendReason: string | null;
+} {
+  if (!status?.connected || gatewayOffline || status.gatewayUrl !== expectedGatewayUrl) {
+    return { canSend: false, cannotSendReason: "Nexus is disconnected" };
+  }
+  if (member.presence.trim().toLowerCase() === "offline" || runtimeStopped) {
+    return { canSend: false, cannotSendReason: "Offline" };
+  }
+  if (!status.writeAuthenticated) {
+    return { canSend: false, cannotSendReason: "Sign in to message" };
+  }
+  return { canSend: true, cannotSendReason: null };
+}
+
+export function createNexusAgentPeekSession(
+  runtime: NexusAgentPeekRuntime,
+  memberName: string,
+  authority: NexusAgentAuthority,
+  findMember: (snapshot: NexusSnapshot) => NexusMember | null,
+): AgentPeekSession {
+  const listeners = new Set<() => void>();
+  let cleanupFns: Array<() => void> = [];
+  let settledNotice: AgentPeekSettledNotice | null = null;
+  let settledTimer: ReturnType<typeof setTimeout> | null = null;
+  let currentSnapshot: AgentPeekLiveState | null = null;
+
+  const setSettled = (text: string) => {
+    if (settledTimer) clearTimeout(settledTimer);
+    settledNotice = { text, at: Date.now() };
+    recompute();
+    settledTimer = setTimeout(() => {
+      settledTimer = null;
+      settledNotice = null;
+      recompute();
+    }, SETTLED_NOTICE_TTL_MS);
+  };
+
+  const assertLiveBinding = (): NexusMember => {
+    const latest = runtime.store.getSnapshot();
+    if (
+      latest.status?.connected !== true ||
+      latest.gatewayOffline === true ||
+      latest.status.gatewayUrl !== authority.gatewayUrl
+    ) {
+      throw new Error("Agent peek no longer matches the connected Gateway.");
+    }
+    const currentMember = findMember(latest);
+    if (
+      !currentMember ||
+      currentMember.agentId !== authority.agentId ||
+      currentMember.sessionId !== authority.sessionId
+    ) {
+      throw new Error("Agent session is no longer active on this Gateway.");
+    }
+    if (currentMember.presence.trim().toLowerCase() === "offline") {
+      throw new Error("Agent is offline.");
+    }
+    return currentMember;
+  };
+
+  const buildSnapshot = (): AgentPeekLiveState | null => {
+    const storeSnapshot = runtime.store.getSnapshot();
+    const member = findMember(storeSnapshot);
+    if (!member) return null;
+    const laneKey = runtime.sessionLaneKey(member.name, authority);
+    const stream = runtime.sessionStream.getSnapshot(laneKey);
+    const exactRuntime = storeSnapshot.runtimes.find(
+      (row) => row.agentId === authority.agentId && row.runtimeId === authority.sessionId,
+    );
+    const runtimeStopped = Boolean(
+      exactRuntime &&
+        (exactRuntime.active === false ||
+          exactRuntime.presence?.trim().toLowerCase() === "offline"),
+    );
+    const gatewayCurrent =
+      storeSnapshot.status?.connected === true &&
+      storeSnapshot.gatewayOffline !== true &&
+      storeSnapshot.status.gatewayUrl === authority.gatewayUrl;
+    const sourceLive =
+      gatewayCurrent &&
+      !runtimeStopped &&
+      member.presence.trim().toLowerCase() !== "offline";
+
+    const hookRows = sourceLive ? runtime.hookRequests.forLane(authority) : [];
+    const pendingHook = [...hookRows]
+      .reverse()
+      .find(
+        (row) =>
+          row.state === "pending" &&
+          (row.method === "session/request_permission" ||
+            (row.method === "elicitation/create" && row.mode === "form")),
+      );
+    const waitingRequest = sourceLive
+      ? buildWaitingRequest(pendingHook, runtime.hookRequests, setSettled, assertLiveBinding)
+      : null;
+    const effectiveTurnActive = sourceLive && stream.turnActive;
+    const state =
+      !gatewayCurrent || runtimeStopped
+        ? "offline"
+        : projectState(member, effectiveTurnActive, waitingRequest);
+    const liveTool = sourceLive && state === "working" ? runningToolLine(stream.rows) : null;
+    const rows = runtime.sessionConversationRows(member.name, runtime.identityName(), authority);
+
+    const seenIds = new Set<string>();
+    const messages: AgentPeekMessage[] = [];
+    for (const row of rows) {
+      if (row.channel === "reasoning" || row.channel === "compaction") continue;
+      if (row.tool && !row.body.trim()) continue;
+      const body = row.body.trim();
+      if (!body) continue;
+      if (row.messageId) seenIds.add(row.messageId);
+      seenIds.add(row.key);
+      messages.push({
+        id: row.key,
+        mine: row.mine,
+        author: row.author,
+        body: row.body,
+        when: row.when,
+        streaming: false,
+      });
+    }
+    // Include active saving/queued commands not yet echoed into transcript rows.
+    for (const cmd of stream.queueCommands.values()) {
+      if (cmd.state === "cancelled" || cmd.state === "failed") continue;
+      if (seenIds.has(cmd.commandId) || (cmd.clientMessageId && seenIds.has(cmd.clientMessageId))) continue;
+      if (!cmd.text.trim()) continue;
+      messages.push({
+        id: cmd.commandId,
+        mine: true,
+        author: runtime.identityName(),
+        body: cmd.text,
+        when: cmd.createdAt,
+        streaming: false,
+      });
+    }
+    const bounded = messages.slice(-30);
+    if (effectiveTurnActive && bounded.length > 0) {
+      const lastIndex = bounded.length - 1;
+      const last = bounded[lastIndex]!;
+      const sourceRow = rows.find((candidate) => candidate.key === last.id);
+      if (!last.mine && sourceRow && !sourceRow.evidence && !sourceRow.markdownSettled) {
+        bounded[lastIndex] = { ...last, streaming: true };
+      }
+    }
+
+    const { canSend, cannotSendReason } = sendReadiness(
+      storeSnapshot.status,
+      storeSnapshot.gatewayOffline,
+      member,
+      authority.gatewayUrl,
+      runtimeStopped,
+    );
+
+    return {
+      name: member.name,
+      harness: member.agent || null,
+      state,
+      work: sourceLive ? member.currentWork?.trim() || null : null,
+      liveTool,
+      messages: bounded,
+      waitingRequest,
+      settledNotice: waitingRequest ? null : settledNotice,
+      canSend,
+      cannotSendReason,
+      send: async (text: string) => {
+        const currentMember = assertLiveBinding();
+        await runtime.send("session", currentMember.name, text, { sessionAuthority: authority });
+      },
+      openMain: () => {
+        const latest = runtime.store.getSnapshot();
+        if (
+          latest.status?.connected !== true ||
+          latest.gatewayOffline === true ||
+          latest.status.gatewayUrl !== authority.gatewayUrl
+        ) {
+          return;
+        }
+        const currentMember = findMember(latest);
+        if (
+          !currentMember ||
+          currentMember.agentId !== authority.agentId ||
+          currentMember.sessionId !== authority.sessionId
+        ) {
+          return;
+        }
+        runtime.openAgentSession(currentMember.name, {
+          agentId: authority.agentId,
+          sessionId: authority.sessionId,
+        });
+      },
+    };
+  };
+
+  const recompute = () => {
+    currentSnapshot = buildSnapshot();
+    for (const listener of [...listeners]) listener();
+  };
+
+  const start = () => {
+    if (cleanupFns.length > 0) return;
+    const laneKey = runtime.sessionLaneKey(memberName, authority);
+    let lastStream = runtime.sessionStream.getSnapshot(laneKey);
+    void runtime.restoreKeptSession?.(memberName, authority)?.catch(() => undefined);
+    void runtime.bootstrapSession?.(memberName, authority.sessionId, false, authority)?.catch(() => undefined);
+    const releaseObserver = runtime.retainSessionObserver?.(memberName, authority.sessionId, authority);
+    const releaseHookWatch = runtime.hookRequests.watchLane(authority);
+    const offStore = runtime.store.subscribe(recompute);
+    const offStream = runtime.sessionStream.subscribe(() => {
+      const nextStream = runtime.sessionStream.getSnapshot(laneKey);
+      if (nextStream === lastStream) return;
+      lastStream = nextStream;
+      recompute();
+    });
+    const offHooks = runtime.hookRequests.subscribe(recompute);
+    cleanupFns = [
+      () => releaseObserver?.(),
+      () => releaseHookWatch?.(),
+      offStore,
+      offStream,
+      offHooks,
+    ];
+    currentSnapshot = buildSnapshot();
+  };
+
+  const stop = () => {
+    if (settledTimer) {
+      clearTimeout(settledTimer);
+      settledTimer = null;
+    }
+    const fns = cleanupFns.splice(0);
+    for (const fn of fns) {
+      try {
+        fn();
+      } catch {
+        // Ignore teardown errors on unmounted peeks.
+      }
+    }
+    currentSnapshot = null;
+  };
+
+  return {
+    getSnapshot() {
+      if (currentSnapshot === null) {
+        currentSnapshot = buildSnapshot();
+      }
+      return currentSnapshot;
+    },
+    subscribe(listener) {
+      if (listeners.size === 0) start();
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) stop();
+      };
+    },
+  };
+}

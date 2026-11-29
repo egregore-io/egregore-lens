@@ -191,19 +191,25 @@ describe("a click never opens a split", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("a channel goes to the channel, an agent to its lane, a file to Files: no overlay, no split", async () => {
+  it("a channel goes to the channel, an agent opens expanded peek (and header opens right rail), a file to Files: no overlay, no split", async () => {
     render(<View text="in &Nexus ask @neon about /home/u/proj/app.ts" />);
     await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
     fireEvent.click(chip("channel"));
-    fireEvent.click(chip("agent"));
     fireEvent.click(chip("file"));
-    expect(scopedOpened).toEqual([{ target: "Nexus" }, { target: "neon" }]);
+    expect(scopedOpened).toEqual([{ target: "Nexus" }]);
     expect(calls.files).toEqual(["/home/u/proj/app.ts"]);
     expect(screen.queryByRole("dialog")).toBeNull();
+
+    // v4: clicking an agent mention chip opens the expanded peek card in place.
+    fireEvent.click(chip("agent"));
+    const dialog = await screen.findByRole("dialog", { name: "@neon preview" });
+    expect(dialog.getAttribute("data-expanded")).toBe("true");
+    fireEvent.click(await screen.findByRole("button", { name: "Open in right rail" }));
+    expect(scopedOpened).toEqual([{ target: "Nexus" }, { target: "neon" }]);
     expect(calls.layout).toEqual([]);
   });
 
-  it("opens a named agent from its face and from its hover footer in the enclosing scope", async () => {
+  it("opens a named agent from its face and from its hover header in the enclosing scope", async () => {
     render(<View text=""><PeekFor openOnClick person={{ name: "neon", role: "Wrote this comment" }}>
       <span>author face</span>
     </PeekFor></View>);
@@ -211,8 +217,8 @@ describe("a click never opens a split", () => {
     expect(scopedOpened).toEqual([{ target: "neon" }]);
     const trigger = screen.getByRole("button", { name: "Open neon’s lane" });
     act(() => trigger.focus());
-    const preview = await screen.findByRole("tooltip", {}, { timeout: 2000 });
-    const destination = await screen.findByRole("button", { name: "Open chat" });
+    const preview = await screen.findByRole("dialog", {}, { timeout: 2000 });
+    const destination = await screen.findByRole("button", { name: "Open in right rail" });
     expect(preview.contains(destination)).toBe(true);
     fireEvent.click(destination);
     expect(scopedOpened).toEqual([{ target: "neon" }, { target: "neon" }]);

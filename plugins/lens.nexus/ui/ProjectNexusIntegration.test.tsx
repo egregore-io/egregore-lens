@@ -141,7 +141,7 @@ describe("Fleet row hover", () => {
     const row = within(screen.getByRole("region", { name: "Linked agents" })).getByRole("button", { name: /^Ada,/ });
     fireEvent.pointerEnter(row, { pointerType: "mouse" });
     fireEvent.pointerMove(row, { pointerType: "mouse" });
-    const card = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    const card = await screen.findByRole("dialog", {}, { timeout: 2000 });
     await waitFor(() => expect(card.textContent).toContain("Review the design notes."));
     expect(card.textContent).toMatch(/Ada.*codex.*online/i);
     fireEvent.click(row);

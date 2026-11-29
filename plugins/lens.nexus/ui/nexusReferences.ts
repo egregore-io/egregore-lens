@@ -17,6 +17,7 @@ import type { ProjectIntegrationRuntimeLink } from "@/ports/extensions/ProjectIn
 import { visibleMembers, type NexusMember, type NexusStatus } from "./model";
 import { resolveNexusLink } from "./ProjectNexusIntegration";
 import { exactAgentSideChatTarget } from "./exactAgentSideChat";
+import { createNexusAgentPeekSession, type NexusAgentPeekRuntime } from "./nexusAgentPeek";
 import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND } from "./projectNexusLinkWrite";
 import { membershipThread, type NexusSnapshot } from "./store";
 
@@ -271,8 +272,10 @@ export function createNexusReferenceOwners(deps: {
   messages: NexusLoadedMessages;
   /** Reads a message by id (a full id written outside the conversation that loaded it). */
   readMessage?: ReadMessage;
+  /** Live agent runtime for interactive agent peeks (session transcript, requests, send, main open). */
+  agentPeek?: NexusAgentPeekRuntime;
 }): { agent: ScopedReferenceProvider; channel: ScopedReferenceProvider; message: ScopedReferenceProvider } {
-  const { store, messages, readMessage } = deps;
+  const { store, messages, readMessage, agentPeek } = deps;
   // Full ids read by id, per Gateway: the message, or null when this operator cannot read it.
   type ReadOne = NonNullable<Awaited<ReturnType<ReadMessage>>>;
   const readById = new Map<string, ReadOne | null>();
@@ -359,6 +362,28 @@ export function createNexusReferenceOwners(deps: {
         work: member.currentWork?.trim() || null,
       };
     },
+    ...(agentPeek
+      ? {
+          openPeekSession(token, entry, scope) {
+            const [, agentId, sessionId] = entry.id.split("\n");
+            const findMember = (snapshot: NexusSnapshot) =>
+              agentsFor(snapshot, scope)?.members.find(
+                (candidate) => candidate.name === token && candidate.agentId === agentId && candidate.sessionId === sessionId,
+              ) ?? null;
+            const found = agentsFor(store.getSnapshot(), scope);
+            const member = found?.members.find(
+              (candidate) => candidate.name === token && candidate.agentId === agentId && candidate.sessionId === sessionId,
+            );
+            if (!found || !member || !agentId || !sessionId) return null;
+            return createNexusAgentPeekSession(
+              agentPeek,
+              member.name,
+              { gatewayUrl: found.gateway, agentId, sessionId },
+              findMember,
+            );
+          },
+        }
+      : {}),
   };
 
   const channels = (scope: ReferenceScope) =>

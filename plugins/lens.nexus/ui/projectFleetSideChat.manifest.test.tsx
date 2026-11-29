@@ -430,7 +430,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     const chip = await screen.findByRole("button", { name: /ada/i });
     fireEvent.pointerEnter(chip, { pointerType: "mouse" });
     fireEvent.pointerMove(chip, { pointerType: "mouse" });
-    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    const peek = await screen.findByRole("dialog", {}, { timeout: 2000 });
     expect(await within(peek).findByText("Online", {}, { timeout: 2000 })).toBeTruthy();
     fireEvent.pointerLeave(chip);
     fireEvent.contextMenu(chip);

@@ -78,9 +78,11 @@ export function allowanceBarWindows(windows: UsageWindow[]) {
 }
 /** Pick the tighter active governing window from the track's selected windows. */
 export function primaryStripWindow(selected: readonly UsageWindow[], now: number): UsageWindow | undefined {
+  const active = selected.filter(w => !isWindowElapsed(w, now));
+  const candidates = active.length ? active : selected;
   let best: UsageWindow | undefined;
   let bestPercent = Infinity;
-  for (const w of selected) {
+  for (const w of candidates) {
     const pct = currentPercent(w, now) ?? Infinity;
     if (!best || pct < bestPercent) {
       best = w;

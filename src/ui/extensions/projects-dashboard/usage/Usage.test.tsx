@@ -668,6 +668,40 @@ describe("UsageStrip vendor grouping", () => {
     expect(tip.textContent).not.toContain("3%");
   });
 
+  it("prefers a live count-only governing window over an expired percentage window, while keeping a live percentage ahead of count-only", () => {
+    const t = Math.floor(Date.now() / 1000);
+    usage.accounts = [
+      account("agy", {
+        slot: 1,
+        observed_at: t,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 3, remaining_amount: null, resets_at: t - 10 },
+          { key: "five_hour", label: "5-hour calls", weekly: false, percent_left: null, remaining_amount: 9, resets_at: null },
+        ],
+      }),
+      account("glm", {
+        slot: 1,
+        observed_at: t,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 34, remaining_amount: null, resets_at: t + 7230 },
+          { key: "five_hour", label: "5-hour calls", weekly: false, percent_left: null, remaining_amount: 9, resets_at: null },
+        ],
+      }),
+    ];
+
+    render(<UsageStrip />);
+    const agyRow = screen.getByRole("button", { name: "agy usage, 5-hour calls 9 left, Signed in" });
+    expect(agyRow.querySelector(".usage-strip-value")?.textContent).toBe("9 left");
+    expect(agyRow.querySelector(".usage-countdown")?.textContent).toBe("—");
+    expect(agyRow.getAttribute("data-tone")).toBe("neutral");
+    expect(agyRow.getAttribute("aria-label")).not.toContain("3%");
+    expect(within(agyRow).queryByLabelText("Weekly allowance below threshold")).toBeNull();
+
+    const glmRow = screen.getByRole("button", { name: "GLM usage, 7-day limit 34%, Signed in" });
+    expect(glmRow.querySelector(".usage-strip-value")?.textContent).toBe("34%");
+    expect(glmRow.getAttribute("data-tone")).toBe("warn");
+  });
+
   it("renders stale and read-failed readings in neutral tone without live alerts while preserving last-known status", () => {
     const t = Math.floor(Date.now() / 1000);
     usage.accounts = [

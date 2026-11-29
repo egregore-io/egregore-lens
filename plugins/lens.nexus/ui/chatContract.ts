@@ -51,6 +51,7 @@ import {
 } from "./recordingEvidence";
 import { NEXUS_INTERACTIVE_ELEMENT_KIND, NEXUS_INTERACTIVE_REFERENCE_KIND, type NexusInteractiveProjection } from "./interactiveElements";
 import { INTERACTIVE_ELEMENT_ID_KEY, INTERACTIVE_REFERENCE_LABEL_KEY } from "@/ui/features/chat/interactive/InteractiveElementFrame";
+import { formatEffortLabel } from "./briefLiveFacts";
 
 export type NexusConversationRow = {
   evidence?: RecordingEvidence;
@@ -762,7 +763,7 @@ export function createNexusSessionModelProfile(options: {
   if (effort) currentTitle += ` Configured effort is ${effort.label}.`;
   const headedEffort = !effort && catalog?.backend === "headed" && catalog.reported?.effort
     && catalog.reported.modelId === activeId ? catalog.reported.effort : undefined;
-  if (headedEffort) currentTitle += ` Effort is ${effortLabel(headedEffort)}.`;
+  if (headedEffort) currentTitle += ` Effort is ${formatEffortLabel(headedEffort)}.`;
   if (nativeRequest) {
     const choiceLabel = catalog?.displayModels.find(value => value.id === nativeRequest.modelId)?.label ?? nativeRequest.modelId;
     currentTitle += nativeRequest.status === "unknown" ? " Model switch outcome is unknown; check the agent terminal."
@@ -873,14 +874,6 @@ export function createNexusSessionModelProfile(options: {
   };
 }
 
-const EFFORT_LABELS: Readonly<Record<string, string>> = {
-  none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High",
-  xhigh: "Extra High", max: "Max", ultra: "Ultra",
-};
-
-function effortLabel(id: string): string {
-  return EFFORT_LABELS[id] ?? (id ? id[0].toUpperCase() + id.slice(1) : id);
-}
 
 /** The current model's options: headed per-model efforts, or ACP config selects. */
 export function sessionModelOptions(input: {
@@ -911,7 +904,7 @@ export function sessionModelOptions(input: {
         ...(choice.offerKey ? { offerKey: choice.offerKey } : {}),
         ...(bindingKey ? { bindingKey } : {}),
         current: current && efforts.includes(current) ? current : null,
-        choices: efforts.map(id => ({ id, label: effortLabel(id) })),
+        choices: efforts.map(id => ({ id, label: formatEffortLabel(id) })),
         ...(busyReason ? { disabledReason: busyReason } : {}),
         select: (effort) => {
           if (input.isRuntimeCurrent && !input.isRuntimeCurrent()) {

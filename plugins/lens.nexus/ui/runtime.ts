@@ -4200,6 +4200,9 @@ export class NexusUi {
     });
   }
 
+  subscribeSessionModel = (listener: () => void): (() => void) =>
+    this.sessionModels.subscribe(listener);
+
   sessionModelSnapshot(
     target: string,
     authority?: NexusSessionLaneAuthority,

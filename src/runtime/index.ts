@@ -1,5 +1,6 @@
 export type {
   LensAgentsRuntime,
+  LensArtifactsRuntime,
   LensChatRuntime,
   LensDisplayRuntime,
   LensEventsRuntime,
@@ -19,6 +20,13 @@ export type {
   LensWorkspaceRuntime,
 } from "./LensRuntimeContract";
 export type {
+  ArtifactRootOptions,
+  ArtifactRootRegistration,
+  ArtifactServerMode,
+  ArtifactServerScope,
+  LocalhostTrackerEntry,
+} from "./transports/electronArtifactServer";
+export type {
   SessionArtifactGroup,
   SessionArtifactInfo,
   SessionToolInfo,
@@ -35,6 +43,7 @@ export {
   getLensRuntime,
   installLensRuntime,
   lensRuntimeVisit,
+  lensRuntimeVisitFor,
   LensRuntimeProvider,
   useLensRuntime,
   useLensRuntimeOptional,

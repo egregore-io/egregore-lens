@@ -55,6 +55,26 @@ export function createTestRuntime(
       runNativeWindowCommand: async () => {},
       openNativePaneWindow: async () => {},
     },
+    artifacts: {
+      registerArtifactRoot: async () => {
+        throw new Error(
+          "Test Lens runtime does not implement artifacts.registerArtifactRoot.",
+        );
+      },
+      artifactUrlForPath: async () => {
+        throw new Error(
+          "Test Lens runtime does not implement artifacts.artifactUrlForPath.",
+        );
+      },
+      listArtifactRoots: async () => [],
+      registerLocalhost: async () => {
+        throw new Error(
+          "Test Lens runtime does not implement artifacts.registerLocalhost.",
+        );
+      },
+      unregisterLocalhost: async () => {},
+      listLocalhost: async () => [],
+    },
     events: {
       subscribe: async () => noopUnsubscribe,
       onToken: async () => noopUnsubscribe,

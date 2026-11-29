@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installLensRuntime, LensRuntimeProvider } from "@/runtime/LensRuntimeProvider";
+import { installLensRuntime, LensRuntimeProvider, type LensRuntimeContract } from "@/runtime";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT, LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
 import { ReferenceText } from "../ReferenceLink";
@@ -10,7 +10,11 @@ import { resetReferenceDataForTests } from "./referenceData";
 const { read, latest, open, layout } = vi.hoisted(() => ({
   read: vi.fn(), latest: vi.fn(), open: vi.fn(), layout: { state: {} },
 }));
-vi.mock("./discussionReference", () => ({ loadDiscussionReference: read, loadDiscussionLatest: latest }));
+vi.mock("./discussionReference", () => ({
+  loadDiscussionReference: read,
+  loadDiscussionLatest: latest,
+  discussionRuntime: () => null,
+}));
 vi.mock("../openDiscussionReference", () => ({ openDiscussionReference: open }));
 vi.mock("@/stores/workbench/layout", async original => ({
   ...await original<object>(), useLayoutPortOptional: () => layout,
@@ -25,9 +29,12 @@ const decision = {
   threadId: "thread-43", threadRef: "TH-43", threadTitle: null,
 };
 
+let installedRuntime: LensRuntimeContract;
+
 beforeEach(() => {
   resetReferenceDataForTests();
-  installLensRuntime(createTestRuntime());
+  installedRuntime = createTestRuntime();
+  installLensRuntime(installedRuntime);
   read.mockReset().mockImplementation(async (written: string) => {
     if (written === "TH-42" || written === "T-7/TH-42") return task;
     if (written === "D-2/TH-43") return decision;
@@ -58,7 +65,7 @@ describe("discussion references as chips", () => {
       expect(chip.tabIndex).toBe(0);
       expect(chip.textContent).toBe(written);
       fireEvent.click(chip);
-      expect(open).toHaveBeenCalledWith(written, layout, written.startsWith("D-") ? decision : task);
+      expect(open).toHaveBeenCalledWith(written, layout, written.startsWith("D-") ? decision : task, installedRuntime);
     }
     expect(row).not.toHaveBeenCalled();
     expect(latest).not.toHaveBeenCalled();
@@ -87,7 +94,7 @@ describe("discussion references as chips", () => {
     fireEvent.keyDown(chip, { key: "ArrowDown" });
     expect(document.activeElement).toBe(action);
     fireEvent.click(action);
-    expect(open).toHaveBeenCalledWith("T-7/TH-42", layout, task);
+    expect(open).toHaveBeenCalledWith("T-7/TH-42", layout, task, installedRuntime);
   });
 
   it("shows an empty discussion and keeps opening it available", async () => {

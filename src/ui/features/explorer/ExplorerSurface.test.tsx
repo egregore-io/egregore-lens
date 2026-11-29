@@ -43,20 +43,22 @@ vi.mock("@/stores/session/sessions", () => ({
   useSessionStore: () => ({ sessionId: null, activeSessionMeta: null }),
 }));
 
-vi.mock("@/runtime", () => ({
-  useLensRuntime: () => ({
+vi.mock("@/runtime", () => {
+  const runtime = {
     workspace: {
       openDefaultApplication: vi.fn(() => Promise.resolve()),
     },
-  }),
-  // File comments read through the optional runtime: none here.
-  useLensRuntimeOptional: () => null,
-}));
-
-vi.mock("@/runtime/transports/electronArtifactServer", () => ({
-  listLocalhost: () => Promise.resolve([]),
-  registerArtifactRoot,
-}));
+    artifacts: {
+      listLocalhost: () => Promise.resolve([]),
+      registerArtifactRoot,
+    },
+  };
+  return {
+    useLensRuntime: () => runtime,
+    // File comments read through the optional runtime: none here.
+    useLensRuntimeOptional: () => null,
+  };
+});
 
 vi.mock("@/stores/workbench/explorer", () => ({
   useFileVersionRecovery: () => ({

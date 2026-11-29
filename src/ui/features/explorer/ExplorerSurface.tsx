@@ -16,11 +16,10 @@ import { scaffoldAssociationsFromSurfaceAssociations } from "@/ui/workbench/cont
 import { ResizeHandle } from "@/ui/design/patterns";
 import { setPanelDragActive } from "@/ui/workbench/routing";
 import {
-  listLocalhost,
-  registerArtifactRoot,
+  useLensRuntime,
+  type LensArtifactsRuntime,
   type LocalhostTrackerEntry,
-} from "@/runtime/transports/electronArtifactServer";
-import { useLensRuntime } from "@/runtime";
+} from "@/runtime";
 import { FileTreePane } from "./FileTreePane";
 import { FileViewer, type FileViewerLeaveGuard } from "./FileViewer";
 import { FileVersionRail } from "./FileVersionRail";
@@ -88,6 +87,7 @@ export function ExplorerSurface({
         path: node.path,
         openFile: () => explorer.openFile(node),
         projectRoot: projectRootForPath(node.path),
+        registerArtifactRoot: runtime.artifacts.registerArtifactRoot,
       });
     };
     if (leaveGuardRef.current) {
@@ -101,6 +101,7 @@ export function ExplorerSurface({
       path,
       openFile: () => explorer.selectOpenFile(path),
       projectRoot: projectRootForPath(path),
+      registerArtifactRoot: runtime.artifacts.registerArtifactRoot,
     });
   };
   const openFileVersions = async (path: string) => {
@@ -124,16 +125,18 @@ export function ExplorerSurface({
     if (!activeFilePath || !activeProjectRoot) return;
     const regOptions = artifactRegistrationOptionsFor(activeFilePath);
     if (!regOptions) return;
-    void registerArtifactRoot("project", activeProjectRoot, regOptions.options).catch(() => {
-      // Non-Electron hosts do not expose the artifact server bridge.
-    });
-  }, [activeProjectRoot, explorer.activeFile?.path]);
+    void runtime.artifacts
+      .registerArtifactRoot("project", activeProjectRoot, regOptions.options)
+      .catch(() => {
+        // Non-Electron hosts do not expose the artifact server bridge.
+      });
+  }, [activeProjectRoot, explorer.activeFile?.path, runtime.artifacts]);
 
   useEffect(() => {
     let cancelled = false;
     let timer: number | undefined;
     const refresh = () => {
-      void listLocalhost().then((entries) => {
+      void runtime.artifacts.listLocalhost().then((entries) => {
         if (!cancelled) setLocalhostEntries(entries);
       });
     };
@@ -143,7 +146,7 @@ export function ExplorerSurface({
       cancelled = true;
       if (timer) window.clearInterval(timer);
     };
-  }, []);
+  }, [runtime.artifacts]);
 
   useEffect(() => {
     if (
@@ -298,10 +301,12 @@ async function openFileWithProjectRoot({
   openFile,
   path,
   projectRoot,
+  registerArtifactRoot,
 }: {
   path: string;
   openFile: () => void | Promise<void>;
   projectRoot: string | null;
+  registerArtifactRoot: LensArtifactsRuntime["registerArtifactRoot"];
 }) {
   const regOptions = artifactRegistrationOptionsFor(path);
   if (projectRoot && regOptions) {

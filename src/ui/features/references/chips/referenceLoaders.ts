@@ -5,8 +5,14 @@
 // for the peek), the desktop bridge's image thumbnail, and a plugin kind's
 // own peek for agents, channels and messages.
 import { isCredentialPreviewPath } from "@/lib/filePreviewName";
-import { getLensRuntime, lensRuntimeVisit, useLensRuntimeOptional } from "@/runtime/LensRuntimeProvider";
-import type { ActionDecision, PersistedActionItem } from "@/runtime";
+import {
+  lensRuntimeVisit,
+  lensRuntimeVisitFor,
+  useLensRuntimeOptional,
+  type ActionDecision,
+  type LensRuntimeContract,
+  type PersistedActionItem,
+} from "@/runtime";
 import {
   peekScopedReference,
   type Reference,
@@ -26,26 +32,23 @@ function failure<T>(error: unknown): ReferenceDataState<T> {
   return MISSING.test(String(error instanceof Error ? error.message : error)) ? { status: "missing" } : { status: "unavailable" };
 }
 
-function runtimeOrNull() {
-  try {
-    return getLensRuntime();
-  } catch {
-    return null;
-  }
-}
-
 /** A ticket or decision alias (`T-24`, `D-8`): the store's own record, by its exact alias. */
 export const aliasKey = (alias: string) => `ref:${lensRuntimeVisit()}:${alias}`;
 
 /** The view, cache key and lookup belong to the same installed runtime visit. */
 export function useAliasData(alias: string, kind: "task" | "decision") {
   const runtime = useLensRuntimeOptional();
-  const key = runtime && runtime === runtimeOrNull() ? aliasKey(alias) : null;
+  const visit = lensRuntimeVisitFor(runtime);
+  const key = visit !== null ? `ref:${visit}:${alias}` : null;
   const state = useReferenceData(key, aliasLoader(alias, kind, runtime));
   return state ?? { status: "unavailable" as const };
 }
 
-export function aliasLoader(alias: string, want: "task" | "decision", runtime = runtimeOrNull()): ReferenceLoader<AliasTarget> {
+export function aliasLoader(
+  alias: string,
+  want: "task" | "decision",
+  runtime: LensRuntimeContract | null = null,
+): ReferenceLoader<AliasTarget> {
   const lookup = runtime?.projects?.lookupRef;
   return async () => {
     if (!lookup) return { status: "unavailable" };
@@ -76,9 +79,12 @@ function fileFailure(error: unknown): ReferenceDataState<never> {
 /** Ask for metadata only. A message rendering a path never reads its contents. */
 export const fileKey = (path: string) => `file:${path}`;
 
-export function fileLoader(path: string): ReferenceLoader<FileFacts> {
+export function fileLoader(
+  path: string,
+  runtime: LensRuntimeContract | null = null,
+): ReferenceLoader<FileFacts> {
   return async () => {
-    const read = runtimeOrNull()?.workspace?.readFile;
+    const read = runtime?.workspace?.readFile;
     if (!read) return { status: "unavailable" };
     try {
       const file = await read(path, null, 0);
@@ -111,9 +117,9 @@ export function isImagePath(path: string): boolean {
 export function filePeekLoader(
   path: string, line: number | undefined, projectId: string | null, expanded: boolean,
   target: { current: string | null },
+  runtime: LensRuntimeContract | null = null,
 ): ReferenceLoader<FilePeek> {
   return async (signal) => {
-    const runtime = runtimeOrNull();
     const read = runtime?.workspace?.readFile;
     if (!read) return { status: "unavailable" };
     if (signal.aborted) return { status: "unavailable" };

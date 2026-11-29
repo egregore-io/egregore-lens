@@ -15,8 +15,7 @@ import {
 } from "react";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
-import { getLensRuntime, useLensRuntimeOptional } from "@/runtime/LensRuntimeProvider";
-import type { LensRuntimeContract } from "@/runtime/LensRuntimeContract";
+import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
@@ -71,13 +70,12 @@ let landing = 0;
  * click (the store's answer, never the text), and only a decision record with
  * the same alias and a project opens; anything else opens nothing.
  */
-async function openDecision(alias: string, navigation: Navigator): Promise<boolean> {
-  let runtime: LensRuntimeContract;
-  try {
-    runtime = getLensRuntime();
-  } catch {
-    return false;
-  }
+async function openDecision(
+  alias: string,
+  navigation: Navigator,
+  runtime: LensRuntimeContract | undefined,
+): Promise<boolean> {
+  if (!runtime) return false;
   try {
     const found = await runtime.projects.lookupRef(alias);
     const decision = found?.kind === "decision" ? found.decision : null;
@@ -101,8 +99,9 @@ if (decision) {
     ...decision,
     open(ref, context) {
       const navigation = context.navigation as Navigator | undefined;
+      const runtime = context.runtime as LensRuntimeContract | undefined;
       if (!navigation) return false;
-      void openDecision(ref.value, navigation);
+      void openDecision(ref.value, navigation, runtime);
       return true;
     },
   });
@@ -119,6 +118,7 @@ export function ReferenceLink({ reference, children }: { reference: Reference; c
 function KindReferenceLink({ reference, children }: { reference: Reference; children: ReactNode }) {
   const layout = useLayoutPortOptional();
   const navigation = useNavigationOptional();
+  const runtime = useLensRuntimeOptional();
   const openable = Boolean(referenceKind(reference.kind)?.open);
   if (!openable) return <>{children}</>;
   // Tickets and decisions are chips with a peek (the approved reference styles).
@@ -136,7 +136,11 @@ function KindReferenceLink({ reference, children }: { reference: Reference; chil
         // Inside a card or a row: the reference opens, nothing around it does.
         event.preventDefault();
         event.stopPropagation();
-        openReference(reference, { ...(layout ? { layout } : {}), ...(navigation ? { navigation } : {}) });
+        openReference(reference, {
+          ...(layout ? { layout } : {}),
+          ...(navigation ? { navigation } : {}),
+          ...(runtime ? { runtime } : {}),
+        });
       }}
     >
       {children}

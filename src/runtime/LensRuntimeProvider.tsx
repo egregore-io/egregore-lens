@@ -26,6 +26,13 @@ export function lensRuntimeVisit(): number {
   return installs;
 }
 
+/** The installation number for `runtime` when it is the active installation, else null. */
+export function lensRuntimeVisitFor(
+  runtime: LensRuntimeContract | null | undefined,
+): number | null {
+  return runtime && runtime === installedRuntime ? installs : null;
+}
+
 export function getLensRuntime(): LensRuntimeContract {
   if (!installedRuntime) {
     throw new Error("Lens runtime has not been installed.");

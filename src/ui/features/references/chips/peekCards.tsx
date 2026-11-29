@@ -15,7 +15,7 @@ import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
 import { TaskDescription } from "@/ui/extensions/action-board/ActionBoardTaskOpen";
-import type { ActionDecision, PersistedActionItem } from "@/runtime";
+import { useLensRuntimeOptional, type ActionDecision, type PersistedActionItem } from "@/runtime";
 import { useReferenceProjectName } from "../useProjectReferenceScope";
 import { ProjectReferenceScope, ReferenceText } from "../ReferenceLink";
 import {
@@ -325,16 +325,17 @@ function sizeText(bytes: number | null | undefined): string | null {
 
 function FilePeekCard({ path, line, projectId, ...props }: CardProps & { path: string; line?: number; projectId: string | null }) {
   // A permission or a user gesture belongs to this visit, even for a small text preview.
+  const runtime = useLensRuntimeOptional();
   const [reply, setReply] = useState<{ expanded: boolean; state: ReferenceDataState<FilePeek> } | null>(null);
   const { expanded } = props;
   const target = useRef<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    void filePeekLoader(path, line, projectId, expanded, target)(controller.signal).then(result => {
+    void filePeekLoader(path, line, projectId, expanded, target, runtime)(controller.signal).then(result => {
       if (!controller.signal.aborted) setReply({ expanded, state: result });
     });
     return () => controller.abort();
-  }, [path, line, projectId, expanded]);
+  }, [path, line, projectId, expanded, runtime]);
   const state = reply?.state;
   const slash = path.lastIndexOf("/");
   const name = path.slice(slash + 1) || path;

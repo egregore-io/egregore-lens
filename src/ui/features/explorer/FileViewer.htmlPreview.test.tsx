@@ -1,17 +1,29 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import type { ReactElement } from "react";
+import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { FileViewer } from "./FileViewer";
 
-const { artifactUrlForPath, registerArtifactRoot } = vi.hoisted(() => ({
-  artifactUrlForPath: vi.fn(),
-  registerArtifactRoot: vi.fn(),
-}));
+const artifactUrlForPath = vi.fn();
+const registerArtifactRoot = vi.fn();
 
-vi.mock("@/runtime/transports/electronArtifactServer", () => ({
-  artifactUrlForPath,
-  registerArtifactRoot,
-}));
+const testRuntime = createTestRuntime({
+  artifacts: {
+    ...createTestRuntime().artifacts,
+    artifactUrlForPath,
+    registerArtifactRoot,
+  },
+});
+
+function renderWithRuntime(ui: ReactElement) {
+  const result = render(<LensRuntimeProvider runtime={testRuntime}>{ui}</LensRuntimeProvider>);
+  return {
+    ...result,
+    rerender: (nextUi: ReactElement) =>
+      result.rerender(<LensRuntimeProvider runtime={testRuntime}>{nextUi}</LensRuntimeProvider>),
+  };
+}
 
 const baseProps = {
   openPaths: [],
@@ -55,7 +67,7 @@ describe("FileViewer HTML preview relative images", () => {
       return `http://127.0.0.1:17632/files/${encodeURIComponent(filePath)}?root=${encodeURIComponent(root ?? "")}`;
     });
 
-    render(
+    renderWithRuntime(
       <FileViewer
         {...baseProps}
         file={makeHtmlFile("/repo/docs/demo.html", '<img src="./logo.png" alt="Logo">')}
@@ -76,7 +88,7 @@ describe("FileViewer HTML preview relative images", () => {
 
   it("renders synchronously with zero flicker when HTML has no local/remote image references", () => {
     const html = '<h1>Plain</h1><img src="data:image/png;base64,iVBORw0KGgo=">';
-    render(
+    renderWithRuntime(
       <FileViewer
         {...baseProps}
         file={makeHtmlFile("/repo/plain.html", html)}
@@ -94,7 +106,7 @@ describe("FileViewer HTML preview relative images", () => {
   });
 
   it("blocks remote images by default with a visible note and scopes per-file Allow strictly to that file", async () => {
-    const { rerender } = render(
+    const { rerender } = renderWithRuntime(
       <FileViewer
         {...baseProps}
         file={makeHtmlFile("/repo/remote-a.html", '<h1>A</h1><img src="https://example.com/a.png">')}
@@ -149,7 +161,7 @@ describe("FileViewer HTML preview relative images", () => {
       return Promise.reject(new Error("unexpected"));
     });
 
-    const { rerender } = render(
+    const { rerender } = renderWithRuntime(
       <FileViewer
         {...baseProps}
         file={makeHtmlFile("/repo/first.html", '<h1>First</h1><img src="a.png">')}
@@ -220,7 +232,7 @@ describe("FileViewer HTML preview relative images", () => {
       return `http://127.0.0.1:17632/files/${encodeURIComponent(filePath)}?root=${encodeURIComponent(root ?? "")}`;
     });
 
-    render(
+    renderWithRuntime(
       <FileViewer
         {...baseProps}
         file={makeHtmlFile("/repo/docs/restored.html", '<img src="./logo.png" alt="Logo">')}
@@ -266,7 +278,7 @@ describe("FileViewer HTML preview relative images", () => {
       '<input type="image" src="https://evil.test/i.png">',
     ].join("");
 
-    render(
+    renderWithRuntime(
       <FileViewer
         {...baseProps}
         file={makeHtmlFile("/repo/docs/hardened.html", html)}

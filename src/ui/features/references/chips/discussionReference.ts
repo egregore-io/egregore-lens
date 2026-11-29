@@ -1,5 +1,10 @@
-import { getLensRuntime, lensRuntimeVisit } from "@/runtime/LensRuntimeProvider";
-import type { CommentEntry, RefLookupResult } from "@/runtime";
+import {
+  lensRuntimeVisit,
+  lensRuntimeVisitFor,
+  type CommentEntry,
+  type LensRuntimeContract,
+  type RefLookupResult,
+} from "@/runtime";
 import { referenceKind } from "../references";
 
 export type DiscussionReference = Readonly<{
@@ -15,9 +20,14 @@ export type DiscussionReference = Readonly<{
 
 // Opaque ids and aliases both belong to the runtime installation that supplied them.
 const visits = new WeakMap<DiscussionReference, number>();
+const runtimes = new WeakMap<DiscussionReference, LensRuntimeContract>();
 
 export function isCurrentDiscussion(target: DiscussionReference): boolean {
   return visits.get(target) === lensRuntimeVisit();
+}
+
+export function discussionRuntime(target: DiscussionReference): LensRuntimeContract | null {
+  return runtimes.get(target) ?? null;
 }
 
 function current(visit: number, signal?: AbortSignal): boolean {
@@ -30,14 +40,19 @@ function onlyRecord(found: RefLookupResult, key: "thread" | "task" | "decision")
 }
 
 /** Resolve the written thread first, then independently check its subject against the current owner. */
-export async function loadDiscussionReference(written: string, signal?: AbortSignal): Promise<DiscussionReference | null> {
+export async function loadDiscussionReference(
+  written: string,
+  runtime: LensRuntimeContract | null | undefined,
+  signal?: AbortSignal,
+): Promise<DiscussionReference | null> {
   const grammar = referenceKind("discussion");
   if (signal?.aborted || grammar?.exact(written)?.text !== written) return null;
+  const visit = lensRuntimeVisitFor(runtime);
+  if (!runtime || visit === null) return null;
   const slash = written.indexOf("/");
   const threadRef = written.slice(slash + 1);
-  const visit = lensRuntimeVisit();
   try {
-    const { projects } = getLensRuntime();
+    const { projects } = runtime;
     const found = await projects.lookupRef(threadRef);
     if (!current(visit, signal) || found?.ref !== threadRef || found.kind !== "comment_thread" || !onlyRecord(found, "thread")) return null;
 
@@ -61,6 +76,7 @@ export async function loadDiscussionReference(written: string, signal?: AbortSig
       threadId: thread.id, threadRef, threadTitle: thread.title,
     });
     visits.set(target, visit);
+    runtimes.set(target, runtime);
     return target;
   } catch {
     return null;
@@ -76,9 +92,10 @@ export type DiscussionLatest =
  * attached to entries; lifecycle/system rows do not displace the last comment. */
 export async function loadDiscussionLatest(target: DiscussionReference, signal?: AbortSignal): Promise<DiscussionLatest> {
   const visit = visits.get(target);
-  if (visit === undefined || !current(visit, signal)) return { status: "unavailable" };
+  const runtime = runtimes.get(target);
+  if (visit === undefined || !runtime || !current(visit, signal)) return { status: "unavailable" };
   try {
-    const { comments } = getLensRuntime();
+    const { comments } = runtime;
     let before: number | undefined;
     for (;;) {
       const page = await comments.listEntries(target.threadId, { limit: 8, ...(before === undefined ? {} : { before }) });

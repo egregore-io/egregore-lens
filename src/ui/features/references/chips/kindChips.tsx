@@ -8,6 +8,7 @@ import { AgentLaneOpened, ReferenceRailAvailable, TicketReferenceTarget, useRefe
 import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
+import { useLensRuntimeOptional } from "@/runtime";
 import { goToSource, openFileInApp, sourceLabel, type SourceTarget } from "./referenceSource";
 import { openReferenceOverlay, type OverlayTarget } from "./referenceOverlay";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/ui/design/primitives";
@@ -45,8 +46,13 @@ import { ReferencePeek, useInsidePeek } from "./ReferencePeek";
 function useOpenContext() {
   const layout = useLayoutPortOptional();
   const navigation = useNavigationOptional();
+  const runtime = useLensRuntimeOptional();
   const railAvailable = useContext(ReferenceRailAvailable);
-  return { ...(layout && railAvailable ? { layout } : {}), ...(navigation ? { navigation } : {}) };
+  return {
+    ...(layout && railAvailable ? { layout } : {}),
+    ...(navigation ? { navigation } : {}),
+    ...(runtime ? { runtime } : {}),
+  };
 }
 
 /** Inside a card or a row: the chip opens its thing, nothing around it does. */
@@ -214,7 +220,8 @@ export function FileChip({
   onClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
 }) {
   const projectId = useReferenceScope()?.projectId ?? null;
-  const state = useReferenceData<FileFacts>(fileKey(path), fileLoader(path));
+  const runtime = useLensRuntimeOptional();
+  const state = useReferenceData<FileFacts>(fileKey(path), fileLoader(path, runtime));
   const missing = state?.status === "missing";
   const folder = state?.status === "ready" && state.data.folder;
   const open = missing ? () => undefined : () => openFileInApp(path);

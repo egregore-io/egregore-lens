@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
+import { installLensRuntime, type LensRuntimeContract } from "@/runtime";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { loadDiscussionLatest, loadDiscussionReference } from "./discussionReference";
 
@@ -16,16 +16,18 @@ const decisionReply = { ref: decision.ref, kind: "decision", decision };
 const lookup = vi.fn<(ref: string) => Promise<unknown>>();
 const entries = vi.fn<(id: string, options: {limit: number; before?: number}) => Promise<unknown>>();
 const runtime = () => createTestRuntime({ projects: { lookupRef: lookup }, comments: { listEntries: entries } } as never);
+let activeRuntime: LensRuntimeContract;
 
 beforeEach(() => {
   lookup.mockReset().mockImplementation(async (ref) => ({ "T-9": taskReply, "TH-8": threadReply, "D-2": decisionReply })[ref]);
   entries.mockReset();
-  installLensRuntime(runtime());
+  activeRuntime = runtime();
+  installLensRuntime(activeRuntime);
 });
 
 describe("a discussion alias and its stored owner", () => {
   it.each(["TH-8", "T-9/TH-8"])("resolves %s to its current ticket even when the ticket changed projects", async (written) => {
-    expect(await loadDiscussionReference(written)).toEqual({
+    expect(await loadDiscussionReference(written, activeRuntime)).toEqual({
       ownerKind: "task", ownerRef: task.ref, ownerId: task.id, ownerTitle: task.title, projectId: task.egregoreProjectId,
       threadRef: thread.ref, threadId: thread.id, threadTitle: null,
     });
@@ -38,13 +40,13 @@ describe("a discussion alias and its stored owner", () => {
       ...thread, subject_kind: "decision", subject_key: decision.id, subject_ref: decision.ref,
       subject: { kind: "decision", v: 1, decisionId: decision.id },
     } });
-    expect(await loadDiscussionReference("D-2/TH-8")).toMatchObject({
+    expect(await loadDiscussionReference("D-2/TH-8", activeRuntime)).toMatchObject({
       ownerKind: "decision", ownerId: decision.id, ownerRef: decision.ref, projectId: decision.project_id,
     });
   });
 
   it.each(["T-2/TH-8", "D-2/TH-8", "TH-2", "TH-8#1", "TH-08", "T-9/TH-8/TH-9"])("refuses %s", async (written) => {
-    expect(await loadDiscussionReference(written)).toBeNull();
+    expect(await loadDiscussionReference(written, activeRuntime)).toBeNull();
   });
 
   it.each([
@@ -59,7 +61,7 @@ describe("a discussion alias and its stored owner", () => {
     { ...threadReply, thread: { ...thread, subject_key: "other" } },
   ])("requires consistent thread and subject identity", async (reply) => {
     lookup.mockResolvedValueOnce(reply);
-    expect(await loadDiscussionReference("TH-8")).toBeNull();
+    expect(await loadDiscussionReference("TH-8", activeRuntime)).toBeNull();
   });
 
   it.each([
@@ -67,7 +69,7 @@ describe("a discussion alias and its stored owner", () => {
     { ...taskReply, task: { ...task, ref: "T-3" } }, { ...taskReply, decision }, null,
   ])("requires one matching current owner", async (reply) => {
     lookup.mockResolvedValueOnce(threadReply).mockResolvedValueOnce(reply);
-    expect(await loadDiscussionReference("TH-8")).toBeNull();
+    expect(await loadDiscussionReference("TH-8", activeRuntime)).toBeNull();
   });
 
   it("does not look up the owner after a cancelled thread read", async () => {
@@ -76,7 +78,7 @@ describe("a discussion alias and its stored owner", () => {
       abort.abort();
       return threadReply;
     });
-    expect(await loadDiscussionReference("TH-8", abort.signal)).toBeNull();
+    expect(await loadDiscussionReference("TH-8", activeRuntime, abort.signal)).toBeNull();
     expect(lookup.mock.calls).toEqual([["TH-8"]]);
   });
 
@@ -87,7 +89,7 @@ describe("a discussion alias and its stored owner", () => {
       installLensRuntime(installed);
       return taskReply;
     });
-    expect(await loadDiscussionReference("T-9/TH-8")).toBeNull();
+    expect(await loadDiscussionReference("T-9/TH-8", installed)).toBeNull();
   });
 });
 
@@ -101,7 +103,7 @@ const page = (rows: ReturnType<typeof entry>[], before: number | null = null) =>
 
 describe("latest comment on a resolved discussion", () => {
   it("reads only this thread, paging past newer system entries", async () => {
-    const target = (await loadDiscussionReference("TH-8"))!;
+    const target = (await loadDiscussionReference("TH-8", activeRuntime))!;
     entries.mockResolvedValueOnce(page([entry(3, "system")], 3)).mockResolvedValueOnce(page([entry(1, "ask"), entry(2)]));
     expect(await loadDiscussionLatest(target)).toEqual({ status: "entry", entry: entry(2) });
     expect(entries.mock.calls.map(([id, options]) => [id, options.before])).toEqual([[thread.id, undefined], [thread.id, 3]]);
@@ -110,7 +112,7 @@ describe("latest comment on a resolved discussion", () => {
   it.each([
     page([]), page([entry(3, "system")]),
   ])("reports an empty result after reading all pages without an authored comment", async (result) => {
-    const target = (await loadDiscussionReference("TH-8"))!;
+    const target = (await loadDiscussionReference("TH-8", activeRuntime))!;
     entries.mockResolvedValue(result);
     expect(await loadDiscussionLatest(target)).toEqual({ status: "empty" });
   });
@@ -120,13 +122,13 @@ describe("latest comment on a resolved discussion", () => {
     { ...page([entry(2)]), thread_id: "unrelated" },
     page([{ ...entry(2), thread_id: "unrelated" }]), page([{ ...entry(2), ref: "TH-9#2" }]),
   ])("withholds unrelated or unavailable comment text", async (result) => {
-    const target = (await loadDiscussionReference("TH-8"))!;
+    const target = (await loadDiscussionReference("TH-8", activeRuntime))!;
     entries.mockResolvedValue(result);
     expect(await loadDiscussionLatest(target)).toEqual({ status: "unavailable" });
   });
 
   it("rejects a read that was cancelled while waiting for its entries", async () => {
-    const target = (await loadDiscussionReference("TH-8"))!;
+    const target = (await loadDiscussionReference("TH-8", activeRuntime))!;
     const abort = new AbortController();
     entries.mockImplementationOnce(async () => {
       abort.abort();
@@ -136,14 +138,14 @@ describe("latest comment on a resolved discussion", () => {
   });
 
   it("reads newly appended comments when the same peek asks again", async () => {
-    const target = (await loadDiscussionReference("TH-8"))!;
+    const target = (await loadDiscussionReference("TH-8", activeRuntime))!;
     entries.mockResolvedValueOnce(page([entry(2)])).mockResolvedValueOnce(page([entry(3)]));
     expect(await loadDiscussionLatest(target)).toEqual({ status: "entry", entry: entry(2) });
     expect(await loadDiscussionLatest(target)).toEqual({ status: "entry", entry: entry(3) });
   });
 
   it("does not use a verified id in a different installation", async () => {
-    const target = (await loadDiscussionReference("TH-8"))!;
+    const target = (await loadDiscussionReference("TH-8", activeRuntime))!;
     installLensRuntime(runtime());
     expect(await loadDiscussionLatest(target)).toEqual({ status: "unavailable" });
     expect(entries).not.toHaveBeenCalled();

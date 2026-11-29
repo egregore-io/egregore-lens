@@ -10,7 +10,11 @@ import { goToSource } from "./chips/referenceSource";
 const { resolve, openTask, build, reselect } = vi.hoisted(() => ({
   resolve: vi.fn(), openTask: vi.fn(), build: vi.fn(), reselect: vi.fn(),
 }));
-vi.mock("./chips/discussionReference", () => ({ loadDiscussionReference: resolve, isCurrentDiscussion: () => true }));
+vi.mock("./chips/discussionReference", () => ({
+  loadDiscussionReference: resolve,
+  isCurrentDiscussion: () => true,
+  discussionRuntime: () => null,
+}));
 vi.mock("@/plugin/taskDiscussionSideOpen", () => ({ openTaskDiscussionSide: openTask, requestDiscussionReselection: reselect }));
 vi.mock("@/stores/extensions/extensionStore", () => ({ buildExtensionSurfaceOpenInputs: build }));
 
@@ -25,7 +29,7 @@ beforeEach(() => {
 it("opens the ticket discussion with the exact thread bound to its side tab", async () => {
   resolve.mockResolvedValue({ ownerKind: "task", ownerRef: "T-355", threadRef: written });
   expect(await goToSource({ kind: "discussion", written }, { layout })).toBe(true);
-  expect(resolve).toHaveBeenCalledWith(written);
+  expect(resolve).toHaveBeenCalledWith(written, null);
   expect(openTask).toHaveBeenCalledWith(layout, "lens.action-board", "action-board-task", {
     taskRef: "T-355", threadRef: written,
   });
@@ -47,7 +51,7 @@ it("opens the decision discussion surface with both durable aliases", async () =
 it("rechecks the owner on click and leaves the current view in place when the reference no longer resolves", async () => {
   resolve.mockResolvedValue(null);
   expect(await goToSource({ kind: "discussion", written }, { layout })).toBe(false);
-  expect(resolve).toHaveBeenCalledWith(written);
+  expect(resolve).toHaveBeenCalledWith(written, null);
   expect(openTask).not.toHaveBeenCalled();
   expect(openSurface).not.toHaveBeenCalled();
 });

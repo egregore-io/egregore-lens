@@ -4,6 +4,24 @@ import type { UsageAccount, UsageDashboard, UsageTransport } from "@/runtime/typ
 
 const data: UsageDashboard = { accounts: [], warn: 40, alert: 15 };
 
+it("shares one monitor cadence across the dashboard widget, details and monitor host", async () => {
+  vi.useFakeTimers();
+  try {
+    const api = { dashboard: vi.fn(async () => data), refresh: vi.fn(async () => data) } as unknown as UsageTransport;
+    const store = new UsageStore(api);
+    const cleanup = [store.mount(), store.mount(), store.mount()];
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.dashboard).toHaveBeenCalledTimes(1);
+    expect(api.refresh).toHaveBeenCalledTimes(1);
+    cleanup[0](); cleanup[1]();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api.refresh).toHaveBeenCalledTimes(2);
+    cleanup[2]();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api.refresh).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
 describe("usage dashboard", () => {
   it("shares in-flight reads and preserves a newer settings response", async () => {
     let finish!: (result: UsageDashboard) => void;

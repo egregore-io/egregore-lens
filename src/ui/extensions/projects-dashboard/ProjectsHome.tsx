@@ -19,6 +19,7 @@ import { usePublishProjectsHomeCounts } from "./projectsHomeCounts";
 import { useProjectActivity } from "./useProjectActivity";
 import { useProjectOpenDecisions } from "./useProjectOpenDecisions";
 import "./ProjectsHome.css";
+import { UsageWidget } from "./usage/UsageWidget";
 
 type Projection = { fleet: ProjectsHomeFleet; card: ProjectsHomeCardRow; rows: ProjectsHomeNeed[]; partial: boolean };
 type ProjectReaderProps = {
@@ -146,6 +147,7 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, projectsLo
         <Chip title="Active projects" aria-label={`${active.length} active projects`}><Folder />{projectsLoaded ? active.length : "–"}</Chip>
       </>} />
       <ProjectsHomeNeeds scope="queue" unknown={partial} />
+      <UsageWidget />
       <ProjectsHomeCards rows={cards} archived={archived} expandedId={activeCard}
         onExpand={setExpandedId} onGo={onOpenProject} onRestore={restoreProjectsHomeProject}
         renderNeeds={id => <ProjectsHomeNeeds scope="card" projectId={id} unknown={results.get(id)?.partial} />} />

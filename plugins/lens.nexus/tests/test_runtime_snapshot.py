@@ -67,3 +67,10 @@ def test_unknown_error_reason_and_detail_reject():
     for delta in [{"reason": "sql-secret"}, {"detail": "secret"}]:
         with pytest.raises(ValueError):
             parse_runtime_snapshot({**WIRE[3], **delta})
+
+
+@pytest.mark.parametrize("presence", ["needs_setup", "not_responding"])
+def test_health_presence_states_survive(presence):
+    frame = snapshot()
+    frame["runtimes"][0]["presence"] = presence
+    assert parse_runtime_snapshot(frame) == frame

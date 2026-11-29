@@ -13,7 +13,7 @@ class RuntimeSnapshotRow(TelemetryWire):
     runtime_id: Identity
     agent_id: Identity
     harness: Identity
-    presence: Literal["online", "busy", "offline"]
+    presence: Literal["online", "busy", "offline", "needs_setup", "not_responding"]
     active: StrictBool
     started_at: LifecycleTime
     stopped_at: LifecycleTime | None = None

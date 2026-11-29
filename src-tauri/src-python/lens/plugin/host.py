@@ -320,8 +320,21 @@ class BackendHost:
 
         bus_bridge.register_transport(self.plugin_id, transport)
 
+    # -- active-agent inventory seat (usage-monitoring.md, events:fleet) ---
+    def register_active_agent_inventory(self, provider: Callable[[str, Any], Any]) -> None:
+        self.require_capability("events:fleet")
+        from lens.plugin import agent_inventory
+
+        agent_inventory.register_provider(self.plugin_id, provider)
+        self._inventory_registered = True
+
     # -- lifecycle ----------------------------------------------------------
     def dispose(self) -> None:
+        if getattr(self, "_inventory_registered", False):
+            from lens.plugin import agent_inventory
+
+            agent_inventory.unregister_provider(self.plugin_id)
+            self._inventory_registered = False
         for stream, handler in list(self._subscriptions):
             handlers = _stream_subscribers.get(stream, [])
             if handler in handlers:

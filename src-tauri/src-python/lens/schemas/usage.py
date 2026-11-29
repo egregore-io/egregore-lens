@@ -174,3 +174,21 @@ class UsageRedeem(BaseModel):
 class UsageRedemption(BaseModel):
     outcome: Literal["reset", "already_redeemed", "uncertain", "refused"]
     dashboard: UsageDashboard
+
+
+class UsageActiveAgent(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True, extra="forbid")
+
+    name: str = Field(min_length=1)
+    agent_id: str = Field(default="", alias="agentId")
+    session_id: str = Field(default="", alias="sessionId")
+    presence: str = Field(min_length=1)
+    project: str = ""
+
+
+class UsageActiveAgentsResult(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True, extra="forbid")
+
+    status: Literal["available", "unavailable"] = "available"
+    reason: str | None = None
+    agents: list[UsageActiveAgent] = Field(default_factory=list)

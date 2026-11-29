@@ -125,12 +125,13 @@ describe("buildNexusChatContract", () => {
     expect(profile.activeModelBrand).toBe(providerId ?? "claude");
   });
 
-  it.each(["disconnected", "unavailable", "awaitingSnapshot", "stopped", "replaced", "observerClosed"])(
+  it.each(["disconnected", "unavailable", "awaitingSnapshot", "stopped", "replaced", "observerClosed", "needs_setup", "not_responding"])(
     "does not revive the reported chip from %s runtime evidence", phase => {
       const state = reportedRuntime();
       if (phase === "stopped") state.runtime!.active = false;
       else if (phase === "replaced") state.runtime!.runtimeId = "different-runtime";
       else if (phase === "observerClosed") state.runtime!.modelReport!.observerActive = false;
+      else if (phase === "needs_setup" || phase === "not_responding") state.runtime!.presence = phase;
       else state.phase = phase as RuntimeSnapshotState["phase"];
       const profile = createNexusSessionModelProfile({ snapshot: EMPTY_SESSION_MODEL_SNAPSHOT,
         runtimeSnapshot: state, refreshCatalog: async () => EMPTY_SESSION_MODEL_SNAPSHOT,

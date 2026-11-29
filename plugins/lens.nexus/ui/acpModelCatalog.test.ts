@@ -3,7 +3,7 @@ import fixture from "../tests/fixtures/session-model-catalog-v1.json";
 import r8aFixture from "../tests/fixtures/session-model-catalog-r8a.json";
 import { createNexusSessionModelProfile } from "./chatContract";
 import { NexusSessionModelState, type SessionModelSnapshot } from "./sessionModelState";
-import { createRuntimeSnapshotState, type RuntimeSnapshotState } from "./runtimeSnapshotState";
+import { createRuntimeSnapshotState, reduceRuntimeSnapshotState, type RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { RuntimeSnapshotRow } from "./runtimeSnapshot";
 import { parseRuntimeModelReport } from "./runtimeTelemetry";
 import telemetry from "../tests/fixtures/runtime.telemetry.json";
@@ -106,6 +106,61 @@ describe("session model chip evidence", () => {
 });
 
 describe("exact-session ACP model projection", () => {
+  it.each(["needs_setup", "not_responding"] as const)("blocks cached model offers when runtime is %s", async presence => {
+    const { snapshot } = read(fixture);
+    const choice = snapshot.acpCatalog!.choices[0]!;
+    const configureNative = vi.fn(async () => {});
+    const runtimeSnapshot = observed("configured", choice.id);
+    runtimeSnapshot.runtime!.presence = presence;
+    const profile = createNexusSessionModelProfile({ snapshot, runtimeSnapshot,
+      refreshCatalog: async () => snapshot, readSnapshot: () => snapshot, setDesired: vi.fn(), configureNative });
+    expect.soft(profile.presentation?.readOnly).toBe(true);
+    expect(profile.modelOptions).toBeUndefined();
+    expect(await profile.listModelGroups?.()).toEqual([]);
+    await expect(Promise.resolve().then(() => profile.setModel({ provider: choice.id, reasoningEffort: "auto", catalogOffer: choice.offerKey }))).rejects.toThrow();
+    expect(configureNative).not.toHaveBeenCalled();
+  });
+
+  it.each(["needs_setup", "not_responding"] as const)("keeps cached offers blocked across reconnect after %s", async presence => {
+    const { snapshot } = read(fixture);
+    const choice = snapshot.acpCatalog!.choices[0]!;
+    const configureNative = vi.fn(async () => {});
+    const target = { gatewayUrl: binding.gateway, agentId: binding.agentId, runtimeId: binding.runtimeId };
+    const common = { ...target, subscriptionId: "one", connectionGeneration: 1 };
+    const connected = reduceRuntimeSnapshotState(createRuntimeSnapshotState(target), { ...common, kind: "connecting" });
+    const unhealthy = reduceRuntimeSnapshotState(connected, { ...common, kind: "frame", frame: {
+      t: "runtime.snapshot", subscriptionId: "one", agentId: binding.agentId, sequence: 1,
+      runtimes: [{ ...target, harness: "claude", presence, active: true, startedAt: 1 }],
+    } });
+    const reconnecting = reduceRuntimeSnapshotState(unhealthy, { ...common, kind: "connecting", connectionGeneration: 2, subscriptionId: "two" });
+    const profile = createNexusSessionModelProfile({ snapshot, runtimeSnapshot: reconnecting,
+      refreshCatalog: async () => snapshot, readSnapshot: () => snapshot, setDesired: vi.fn(), configureNative });
+    expect(profile.presentation?.readOnly).toBe(true);
+    expect(profile.presentation?.readOnlyReason).toMatch(presence === "needs_setup" ? /needs setup/i : /not responding/i);
+    expect(profile.modelOptions).toBeUndefined();
+    expect(await profile.listModelGroups?.()).toEqual([]);
+    await expect(Promise.resolve().then(() => profile.setModel({ provider: choice.id, reasoningEffort: "auto", catalogOffer: choice.offerKey }))).rejects.toThrow();
+    expect(configureNative).not.toHaveBeenCalled();
+  });
+
+  it.each(["needs_setup", "not_responding"] as const)("blocks a held-open menu pick once runtime transitions to %s", async presence => {
+    const { snapshot } = read(fixture);
+    const choice = snapshot.acpCatalog!.choices[0]!;
+    const configureNative = vi.fn(async () => {});
+    const liveRuntime = observed("configured", choice.id);
+    let currentRuntime = liveRuntime;
+    const profile = createNexusSessionModelProfile({ snapshot, runtimeSnapshot: liveRuntime,
+      readRuntimeSnapshot: () => currentRuntime,
+      refreshCatalog: async () => snapshot, readSnapshot: () => snapshot, setDesired: vi.fn(), configureNative });
+    expect(profile.presentation?.readOnly).toBe(false);
+    const degraded = observed("configured", choice.id);
+    degraded.runtime!.presence = presence;
+    currentRuntime = degraded;
+    expect(await profile.listModelGroups?.()).toEqual([]);
+    await expect(Promise.resolve().then(() => profile.setModel({ provider: choice.id, reasoningEffort: "auto", catalogOffer: choice.offerKey }))).rejects.toThrow();
+    expect(configureNative).not.toHaveBeenCalled();
+  });
+
   it("routes only native advertised model choices and preserves separate ACP effort", async () => {
     const { snapshot } = read(fixture);
     const configureNative = vi.fn(async () => {});
@@ -326,10 +381,12 @@ describe("exact-session ACP model projection", () => {
     expect(read(payload, pending).profile.activeModel).toEqual({ provider: "m/a", reasoningEffort: "low" });
   });
 
-  it.each(["stopped", "replaced", "disconnected"])("suppresses a cached configured model after %s", phase => {
+  it.each(["stopped", "replaced", "disconnected", "needs_setup", "not_responding"])("suppresses a cached configured model after %s", phase => {
     const state = createRuntimeSnapshotState({ gatewayUrl: binding.gateway, agentId: binding.agentId, runtimeId: binding.sessionId });
     const row: RuntimeSnapshotRow = { runtimeId: phase === "replaced" ? "replacement" : binding.runtimeId,
-      agentId: binding.agentId, harness: "test", presence: "online", active: phase !== "stopped", startedAt: 1 };
+      agentId: binding.agentId, harness: "test",
+      presence: phase === "needs_setup" || phase === "not_responding" ? phase : "online",
+      active: phase !== "stopped", startedAt: 1 };
     const runtime = { ...state, phase: phase === "disconnected" ? "disconnected" as const : "ready" as const, runtimes: [row] };
     expect(read(fixture, runtime).profile.activeModel).toBeNull();
   });

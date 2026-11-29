@@ -102,6 +102,9 @@ from lens_nexus_plugin.bridge_models import (
     NexusDmAgentArgs,
     NexusQuotaNotificationArgs,
     NexusQuotaNotificationResult,
+    NexusActiveAgent,
+    NexusActiveAgentsArgs,
+    NexusActiveAgentsResult,
     NexusDmAgentResult,
     NexusDmArgs,
     NexusDmHistoryArgs,
@@ -1880,6 +1883,56 @@ class NexusBackend:
             except (PluginCommandError, NexusError, ValueError):
                 delivered = False
         return NexusQuotaNotificationResult(delivered=delivered)
+
+    async def list_active_agents(
+        self, body: NexusActiveAgentsArgs, app_handle: "AppHandle",
+    ) -> NexusActiveAgentsResult:
+        """Read-only list of active (non-offline) agents for a harness provider."""
+        harness = "opencode" if body.provider in ("glm", "opencode-go") else body.provider
+        try:
+            gateway, _ = await self._resolve_gateway()
+            client, _, _ = await self._captured_source(gateway)
+            roster = await client.members.list()
+            if not isinstance(getattr(roster, "members", None), list):
+                raise NexusProtocolError("Nexus Gateway returned an invalid members roster")
+        except Exception:  # noqa: BLE001 — preserve explicit unavailable state when gateway unreachable
+            return NexusActiveAgentsResult(
+                status="unavailable",
+                reason="gateway_unavailable",
+                agents=[],
+            )
+        seen: set[str] = set()
+        agents: list[NexusActiveAgent] = []
+        for member in roster.members:
+            if not (member.kind and member.kind.rsplit(".", 1)[-1] == "agent"):
+                continue
+            if member.agent != harness:
+                continue
+            presence = (getattr(member, "presence", None) or "").strip().lower()
+            if presence in ("", "offline", "stopped", "unknown"):
+                continue
+            dedupe_key = member.agent_id or member.session_id or member.name
+            if dedupe_key:
+                if dedupe_key in seen:
+                    continue
+                seen.add(dedupe_key)
+            agents.append(
+                NexusActiveAgent(
+                    name=member.name or member.agent_id or "",
+                    agentId=member.agent_id or "",
+                    sessionId=member.session_id or "",
+                    presence=presence,
+                    project=str(getattr(member, "project", None) or ""),
+                )
+            )
+        agents.sort(key=lambda item: (item.name.lower(), item.name, item.agent_id))
+        return NexusActiveAgentsResult(status="available", agents=agents)
+
+    async def active_agents_inventory(
+        self, provider: str, app_handle: "AppHandle",
+    ) -> NexusActiveAgentsResult:
+        """Core active-agent inventory seat contributor."""
+        return await self.list_active_agents(NexusActiveAgentsArgs(provider=provider), app_handle)
 
     async def dm_agent(
         self, body: NexusDmAgentArgs, app_handle: "AppHandle"
@@ -4298,9 +4351,13 @@ def register(host: BackendHost) -> None:
     host.command(backend.dm)
     host.command(backend.dm_agent)
     host.command(backend.notify_quota)
+    host.command(backend.list_active_agents)
     host.command(backend.observe_stop)
     host.command(backend.terminal_attach)
     host.command(backend.terminal_start)
     host.command(backend.terminal_input)
     host.command(backend.terminal_resize)
     host.command(backend.terminal_detach)
+    register_inventory = getattr(host, "register_active_agent_inventory", None)
+    if callable(register_inventory):
+        register_inventory(backend.active_agents_inventory)

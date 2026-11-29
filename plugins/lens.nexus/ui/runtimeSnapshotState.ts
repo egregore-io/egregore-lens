@@ -1,13 +1,67 @@
 import { createRuntimeReportState, reduceRuntimeReport, type RuntimeReportBinding, type RuntimeReportState } from "./runtimeReportState";
 import { parseRuntimeSnapshotFrame, type RuntimeSnapshotRow } from "./runtimeSnapshot";
+import { isLivePresence } from "./model";
 
 export type RuntimeSnapshotState = {
   phase: "awaitingSnapshot" | "ready" | "unavailable" | "disconnected";
   generation: number; sequence: number; subscriptionId: string;
   runtime?: RuntimeSnapshotRow; runtimes?: RuntimeSnapshotRow[]; report: RuntimeReportState; closed: boolean;
 };
+
 export function normalizeGatewayUrl(gatewayUrl: string): string {
   return gatewayUrl.trim().replace(/\/+$/, "");
+}
+
+function isSnapshotRuntimeLive(runtime: RuntimeSnapshotRow): boolean {
+  return runtime.active && isLivePresence(runtime.presence) && runtime.stoppedAt == null;
+}
+
+function snapshotRuntimeRow(
+  runtimeId: string,
+  snapshot: RuntimeSnapshotState | null | undefined,
+): { observed: boolean; runtime?: RuntimeSnapshotRow } {
+  if (!snapshot) return { observed: false };
+  if (snapshot.runtimes !== undefined) {
+    return { observed: true, runtime: snapshot.runtimes.find(row => row.runtimeId === runtimeId) };
+  }
+  if (snapshot.runtime !== undefined) {
+    return { observed: true, runtime: snapshot.runtime.runtimeId === runtimeId ? snapshot.runtime : undefined };
+  }
+  return { observed: false };
+}
+
+function unhealthyReasonForPresence(presence: RuntimeSnapshotRow["presence"] | undefined): string | undefined {
+  if (presence === "needs_setup") return "Agent needs setup before changing models.";
+  if (presence === "not_responding") return "Agent is not responding.";
+  return undefined;
+}
+
+export function catalogRuntimeCurrent(
+  runtimeId: string,
+  snapshot: RuntimeSnapshotState | null | undefined,
+): boolean {
+  if (!snapshot) return true;
+  if (snapshot.closed || snapshot.phase === "disconnected") return false;
+  const { observed, runtime } = snapshotRuntimeRow(runtimeId, snapshot);
+  if (snapshot.phase === "ready") {
+    return Boolean(runtime && isSnapshotRuntimeLive(runtime));
+  }
+  // The runtime report stream and exact-session catalog are independent reads:
+  // allow pending/unavailable streams when no accepted snapshot has been
+  // observed yet, but keep last-accepted unhealthy or absent/retired evidence
+  // closed across reconnects and regressed snapshots until a fresh accepted
+  // ready frame supersedes it.
+  if (!observed) return true;
+  return Boolean(runtime && isSnapshotRuntimeLive(runtime));
+}
+
+export function runtimeUnhealthyReason(
+  runtimeId: string | undefined,
+  snapshot: RuntimeSnapshotState | null | undefined,
+): string | undefined {
+  if (!runtimeId || !snapshot || snapshot.closed || snapshot.phase === "disconnected") return undefined;
+  const { runtime } = snapshotRuntimeRow(runtimeId, snapshot);
+  return runtime ? unhealthyReasonForPresence(runtime.presence) : undefined;
 }
 
 export function createRuntimeSnapshotState(binding: RuntimeReportBinding): RuntimeSnapshotState {
@@ -41,11 +95,27 @@ export function reduceRuntimeSnapshotState(state: RuntimeSnapshotState, value: u
     if (frame.t === "runtime.unavailable") return { ...state, sequence: frame.sequence, phase: "unavailable" };
     const runtime = frame.runtimes.find(row => row.runtimeId === binding.runtimeId);
     const report = reduceRuntimeReport(state.report, { type: "snapshot", generation: state.report.generation, runtime: runtime ?? null });
-    // A reconnect snapshot cannot make a regressed/conflicting report current.
-    const phase = runtime?.modelReport && report.phase !== "ready" ? "unavailable" : "ready";
-    return { ...state, phase, sequence: frame.sequence, report,
-      runtimes: frame.runtimes.map(row => row.runtimeId === binding.runtimeId ? { ...row, modelReport: report.report } : row),
-      runtime: runtime ? { ...runtime, modelReport: report.report } : undefined };
+    // Check explicit acceptance of the incoming report (not the inherited ready
+    // phase) so regressed, conflicting, or report-dropping frames on the same
+    // socket or after reconnect never overwrite the last accepted roster.
+    const reportAccepted = report !== state.report && report.phase === "ready" && !report.invalid;
+    if (!reportAccepted) {
+      return {
+        ...state,
+        phase: "unavailable",
+        sequence: frame.sequence,
+        report,
+      };
+    }
+    const runtimes = frame.runtimes.map(row => row.runtimeId === binding.runtimeId ? { ...row, modelReport: report.report } : row);
+    return {
+      ...state,
+      phase: "ready",
+      sequence: frame.sequence,
+      report,
+      runtimes,
+      runtime: runtime ? { ...runtime, modelReport: report.report } : undefined,
+    };
   } catch {
     return { ...state, phase: "unavailable" };
   }

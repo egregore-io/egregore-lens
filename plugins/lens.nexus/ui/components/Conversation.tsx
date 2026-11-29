@@ -771,12 +771,16 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     useEffect(() => {
       setRetryModelError(null);
     }, [sessionModelSnapshot.retryDraft?.clientMessageId, target]);
+    const latestRuntimeSnapshot = status?.connected ? runtimeSnapshot ?? null : null;
+    const runtimeSnapshotRef = useRef(latestRuntimeSnapshot);
+    runtimeSnapshotRef.current = latestRuntimeSnapshot;
     const sessionModelProfile = useMemo(
       () =>
         mode === "session" && target && !linkedSourceBlocked
           ? createNexusSessionModelProfile({
               snapshot: sessionModelSnapshot,
-              runtimeSnapshot: status?.connected ? runtimeSnapshot ?? null : null,
+              runtimeSnapshot: latestRuntimeSnapshot,
+              readRuntimeSnapshot: () => runtimeSnapshotRef.current,
               refreshCatalog: async () => {
                 if (!ui.sessionForAgent(target, sessionAuthority)) {
                   await ui.store.refresh();
@@ -787,12 +791,14 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                 ui.sessionModelSnapshot(target, sessionAuthority),
               setDesired: (selection) =>
                 ui.setDesiredSessionModel(target, selection, sessionAuthority),
-              configureNative: (choice, effort) => ui.configureSessionModel(target, choice, effort, sessionAuthority),
-              configureOption: (offer, value) => ui.configureSessionOption(target, offer, value, sessionAuthority),
+              configureNative: (choice, effort) =>
+                ui.configureSessionModel(target, choice, effort, sessionAuthority, runtimeSnapshotRef.current),
+              configureOption: (offer, value) =>
+                ui.configureSessionOption(target, offer, value, sessionAuthority, runtimeSnapshotRef.current),
               ...(programLabel(harness) ? { programLabel: programLabel(harness) } : {}),
             })
           : undefined,
-      [harness, linkedSourceBlocked, mode, sessionAuthority, sessionModelSnapshot, runtimeSnapshot, status?.connected, target, ui],
+      [harness, latestRuntimeSnapshot, linkedSourceBlocked, mode, sessionAuthority, sessionModelSnapshot, target, ui],
     );
     const conversationRevision =
       mode === "session"

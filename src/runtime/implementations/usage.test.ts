@@ -24,3 +24,44 @@ it("keeps vendor sign-in, cancellation, key connection and confirmed reset on th
     ["usage.remove_account", {provider: "glm", slot: 2, account_version: null}],
   ]);
 });
+
+it("queries usage.active_agents and preserves available vs unavailable states including malformed and failed reads", async () => {
+  const mocked = vi.mocked(invokeBackend);
+  mocked.mockReset();
+  mocked.mockResolvedValueOnce({
+    status: "available",
+    agents: [{ name: "quill", agentId: "a_quill", sessionId: "s_quill", presence: "online", project: "lens" }],
+  });
+  await expect(usageTransport.listActiveAgents("claude")).resolves.toEqual({
+    status: "available",
+    agents: [{ name: "quill", agentId: "a_quill", sessionId: "s_quill", presence: "online", project: "lens" }],
+  });
+  expect(mocked).toHaveBeenCalledWith("usage.active_agents", { provider: "claude" });
+
+  mocked.mockResolvedValueOnce({ status: "available", agents: [] });
+  await expect(usageTransport.listActiveAgents("claude")).resolves.toEqual({ status: "available", agents: [] });
+
+  mocked.mockResolvedValueOnce({ status: "unavailable", reason: "gateway_unavailable", agents: [] });
+  await expect(usageTransport.listActiveAgents("claude")).resolves.toEqual({
+    status: "unavailable",
+    reason: "gateway_unavailable",
+    agents: [],
+  });
+
+  // Malformed responses (missing status, null, or invalid row) never collapse into available empty.
+  for (const malformed of [{ agents: [] }, null, { status: "available", agents: [{ name: "", presence: "online" }] }]) {
+    mocked.mockResolvedValueOnce(malformed);
+    await expect(usageTransport.listActiveAgents("claude")).resolves.toEqual({
+      status: "unavailable",
+      reason: "invalid_response",
+      agents: [],
+    });
+  }
+
+  mocked.mockRejectedValueOnce(new Error("offline"));
+  await expect(usageTransport.listActiveAgents("claude")).resolves.toEqual({
+    status: "unavailable",
+    reason: "request_failed",
+    agents: [],
+  });
+});

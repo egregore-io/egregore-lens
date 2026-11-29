@@ -173,3 +173,44 @@ it.each([true, false])("returns cancelSignIn in_flight=%s status from transport"
   expect(result).toEqual({ status: "cancelled", in_flight: inFlight });
   expect(api.cancelSignIn).toHaveBeenCalledWith("agy", 1, "flow-1");
 });
+
+it("preserves available vs unavailable active-agent inventory across success, empty, malformed, rejected, and missing transport", async () => {
+  const agents = [
+    { name: "quill", agentId: "a_quill", sessionId: "s_quill", presence: "online", project: "lens" },
+    { name: "sage", agentId: "a_sage", sessionId: "s_sage", presence: "busy", project: "" },
+  ];
+  const api = {
+    listActiveAgents: vi.fn()
+      .mockResolvedValueOnce({ status: "available", agents })
+      .mockResolvedValueOnce({ status: "available", agents: [] })
+      .mockResolvedValueOnce({ status: "unavailable", reason: "gateway_unavailable", agents: [] })
+      .mockResolvedValueOnce({ agents: [] })
+      .mockRejectedValueOnce(new Error("offline")),
+  } as unknown as UsageTransport;
+  const store = new UsageStore(api);
+  await expect(store.listActiveAgents("claude")).resolves.toEqual({ status: "available", agents });
+  expect(api.listActiveAgents).toHaveBeenCalledWith("claude");
+  await expect(store.listActiveAgents("claude")).resolves.toEqual({ status: "available", agents: [] });
+  await expect(store.listActiveAgents("claude")).resolves.toEqual({
+    status: "unavailable",
+    reason: "gateway_unavailable",
+    agents: [],
+  });
+  await expect(store.listActiveAgents("claude")).resolves.toEqual({
+    status: "unavailable",
+    reason: "invalid_response",
+    agents: [],
+  });
+  await expect(store.listActiveAgents("claude")).resolves.toEqual({
+    status: "unavailable",
+    reason: "request_failed",
+    agents: [],
+  });
+
+  const unavailableStore = new UsageStore(null);
+  await expect(unavailableStore.listActiveAgents("claude")).resolves.toEqual({
+    status: "unavailable",
+    reason: "port_unavailable",
+    agents: [],
+  });
+});

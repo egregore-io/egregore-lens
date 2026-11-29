@@ -264,3 +264,34 @@ async def test_agent_lifecycle_requires_an_action_specific_success(action, succe
     assert [(r.method, r.url.path, dict(r.url.params)) for r in requests] == [
         ("DELETE", "/api/v1/agents/a_bob", {action: "1"})
     ] * 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [{}, {"members": {}}, {"members": ""}, {"members": None}, "", None])
+async def test_members_list_rejects_malformed_roster_payloads(payload):
+    nexus = Nexus(
+        gateway="http://127.0.0.1:4551",
+        bearer="token",
+        client_transport=httpx.MockTransport(lambda req: httpx.Response(200, json=payload, request=req)),
+    )
+    with pytest.raises(NexusError, match="invalid members roster"):
+        await nexus.members.list()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload,expected",
+    [
+        ({"members": []}, 0),
+        ([], 0),
+        ([{"agentId": "a_bob", "name": "Bob", "sessionId": "s_bob", "presence": "online"}], 1),
+    ],
+)
+async def test_members_list_preserves_empty_and_legacy_array_formats(payload, expected):
+    nexus = Nexus(
+        gateway="http://127.0.0.1:4551",
+        bearer="token",
+        client_transport=httpx.MockTransport(lambda req: httpx.Response(200, json=payload, request=req)),
+    )
+    page = await nexus.members.list()
+    assert len(page.members) == expected

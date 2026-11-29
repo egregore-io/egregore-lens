@@ -145,6 +145,35 @@ describe("AgentBrief", () => {
       expect(ui.store.getSnapshot().members.find(member => member.name === "hugo")?.presence).toBe("busy");
     } finally { restore?.(); rendered.unmount(); ui.dispose(); }
   });
+  it.each(["needs_setup", "not_responding"])("renders a ready %s runtime distinctly from offline and preserves terminal access", async presence => {
+    const { ui, invoke, emit, terminalOpen } = await fakeUi({
+      runtimeStream: true,
+      presence,
+      runtime: { transport: "pty", capabilities: ["prompt", "observe", "attach"] },
+    });
+    const rendered = render(<AgentBrief ui={ui} name="hugo" />);
+    try {
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything()));
+      const call = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")!;
+      const watchId = (call as unknown as [string, { watchId: string }])[1].watchId;
+      const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_hugo", connectionGeneration: 1, subscriptionId: "hero" };
+      const frame = { t: "runtime.snapshot", subscriptionId: "hero", agentId: "a_hugo", sequence: 1,
+        runtimes: [{ ...structuredClone(telemetryFixture), agentId: "a_hugo", runtimeId: "s_hugo", presence,
+          transport: "pty", capabilities: ["prompt", "observe", "attach"] }] };
+      act(() => {
+        emit("runtime-snapshot", { ...common, kind: "connecting" });
+        emit("runtime-snapshot", { ...common, kind: "frame", frame });
+      });
+      expect(ui.store.getSnapshot().members.find(member => member.name === "hugo")?.presence).toBe(presence);
+      expect(document.querySelector('.lens-brief-dot[data-state="offline"]')).toBeNull();
+      expect(document.querySelector('.lens-brief-dot[data-state="warning"]')).toBeTruthy();
+      expect(screen.getByText(presence === "needs_setup" ? /needs setup/i : /not responding/i)).toBeTruthy();
+      expect(screen.queryByText(/^offline/i)).toBeNull();
+      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      fireEvent.click(screen.getByRole("button", { name: "Open terminal" }));
+      expect(terminalOpen).toHaveBeenCalledTimes(1);
+    } finally { rendered.unmount(); ui.dispose(); }
+  });
   it("seats the live runtime watch, invalidates availability and honors authoritative absence", async () => {
     const { ui, invoke, emit } = await fakeUi({ runtimeStream: true });
     const rendered = render(<AgentBrief ui={ui} name="hugo" />);

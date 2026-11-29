@@ -126,3 +126,153 @@ def test_empty_provider_id_falls_back_to_active_profile(svc: UsageService, monke
     # Resolved provider_root == "gemini-cli"; extension faked absent → default.
     assert result.provider == "gemini-cli"
     assert result.available is False
+
+
+def test_registers_active_agents_wire_name(svc: UsageService) -> None:
+    assert "usage.active_agents" in _REGISTRY
+
+
+def test_active_agents_uses_generic_inventory_seat_not_concrete_extension(
+    svc: UsageService,
+) -> None:
+    from lens.plugin import agent_inventory
+    from lens.schemas.usage import UsageVendor
+
+    captured: list[str] = []
+
+    async def fake_contributor(provider: str, app_handle: Any) -> dict[str, Any]:
+        captured.append(provider)
+        return {
+            "status": "available",
+            "agents": [
+                {
+                    "name": "sage",
+                    "agentId": "a_sage",
+                    "sessionId": "s_sage",
+                    "presence": "busy",
+                    "project": "",
+                },
+                {
+                    "name": "quill",
+                    "agentId": "a_quill",
+                    "sessionId": "s_quill",
+                    "presence": "online",
+                    "project": "lens",
+                },
+            ],
+        }
+
+    agent_inventory.clear_providers()
+    try:
+        agent_inventory.register_provider("test.generic-fleet", fake_contributor)
+        result = _run(svc.active_agents(UsageVendor(provider="claude"), _AppHandle()))
+    finally:
+        agent_inventory.clear_providers()
+
+    assert captured == ["claude"]
+    expected = {
+        "status": "available",
+        "reason": None,
+        "agents": [
+            {
+                "name": "quill",
+                "agentId": "a_quill",
+                "sessionId": "s_quill",
+                "presence": "online",
+                "project": "lens",
+            },
+            {
+                "name": "sage",
+                "agentId": "a_sage",
+                "sessionId": "s_sage",
+                "presence": "busy",
+                "project": "",
+            },
+        ],
+    }
+    assert result.model_dump() == expected
+    assert result.model_dump(by_alias=True) == expected
+
+
+def test_active_agents_returns_available_empty_when_contributor_succeeds_empty(
+    svc: UsageService,
+) -> None:
+    from lens.plugin import agent_inventory
+    from lens.schemas.usage import UsageVendor
+
+    async def empty_contributor(provider: str, app_handle: Any) -> dict[str, Any]:
+        return {"status": "available", "agents": []}
+
+    agent_inventory.clear_providers()
+    try:
+        agent_inventory.register_provider("test.generic-fleet", empty_contributor)
+        result = _run(svc.active_agents(UsageVendor(provider="claude"), _AppHandle()))
+    finally:
+        agent_inventory.clear_providers()
+
+    assert result.model_dump(by_alias=True) == {
+        "status": "available",
+        "reason": None,
+        "agents": [],
+    }
+
+
+def test_active_agents_returns_unavailable_when_no_contributor_offline_or_malformed(
+    svc: UsageService,
+) -> None:
+    from lens.plugin import agent_inventory
+    from lens.schemas.usage import UsageVendor
+
+    agent_inventory.clear_providers()
+    try:
+        # Case 1: No contributor registered in the generic seat -> explicit unavailable
+        no_provider = _run(svc.active_agents(UsageVendor(provider="claude"), _AppHandle()))
+        assert no_provider.model_dump(by_alias=True) == {
+            "status": "unavailable",
+            "reason": "no_provider",
+            "agents": [],
+        }
+
+        # Case 2: Contributor reports unavailable (e.g. gateway offline)
+        async def offline_contributor(provider: str, app_handle: Any) -> dict[str, Any]:
+            return {"status": "unavailable", "reason": "gateway_unavailable", "agents": []}
+
+        agent_inventory.register_provider("test.generic-fleet", offline_contributor)
+        offline = _run(svc.active_agents(UsageVendor(provider="claude"), _AppHandle()))
+        assert offline.model_dump(by_alias=True) == {
+            "status": "unavailable",
+            "reason": "gateway_unavailable",
+            "agents": [],
+        }
+
+        # Case 3: Contributor raises -> explicit unavailable (never empty available)
+        async def failing_contributor(provider: str, app_handle: Any) -> Any:
+            raise RuntimeError("gateway offline")
+
+        agent_inventory.register_provider("test.generic-fleet", failing_contributor)
+        errored = _run(svc.active_agents(UsageVendor(provider="claude"), _AppHandle()))
+        assert errored.model_dump(by_alias=True) == {
+            "status": "unavailable",
+            "reason": "provider_error",
+            "agents": [],
+        }
+
+        # Case 4: Contributor returns malformed payload (missing status or invalid row)
+        for bad_payload in (
+            {"agents": []},
+            {"status": "available", "agents": "not-a-list"},
+            {"status": "available", "agents": [{"name": "", "presence": "online"}]},
+            None,
+        ):
+            async def malformed_contributor(provider: str, app_handle: Any, payload=bad_payload) -> Any:
+                return payload
+
+            agent_inventory.register_provider("test.generic-fleet", malformed_contributor)
+            malformed = _run(svc.active_agents(UsageVendor(provider="claude"), _AppHandle()))
+            assert malformed.model_dump(by_alias=True) == {
+                "status": "unavailable",
+                "reason": "invalid_response",
+                "agents": [],
+            }
+    finally:
+        agent_inventory.clear_providers()

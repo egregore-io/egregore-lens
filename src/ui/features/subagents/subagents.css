@@ -1,4 +1,4 @@
-@layer components {
+@layer lens-features {
   .lens-subagents-trigger {
     display: inline-flex;
     align-items: center;
@@ -134,6 +134,9 @@
   }
 
   .lens-subagents-who {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-size: var(--lens-text-xs);
     font-weight: 600;
     color: var(--lens-text-primary);
@@ -141,6 +144,7 @@
   }
 
   .lens-subagents-parent {
+    flex-shrink: 0;
     font-size: var(--lens-text-micro);
     color: var(--lens-text-secondary);
     background: var(--lens-bg-secondary);
@@ -175,6 +179,7 @@
     font-family: var(--lens-font-code);
     font-size: var(--lens-text-micro);
     color: var(--lens-text-muted);
+    white-space: nowrap;
   }
 
   .lens-subagents-task {

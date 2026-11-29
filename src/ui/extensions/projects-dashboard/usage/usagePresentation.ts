@@ -15,8 +15,8 @@ export const authLabels = {
   ok: "Signed in", expired: "Login expired", no_access: "No access on this plan", not_seen: "Not seen yet",
 };
 /** A failed refresh can only describe a last-known reading when one was recorded. */
-export function readingStatus(account: UsageAccount) {
-  if (!account.stale) return authLabels[account.auth_state];
+export function readingStatus(account: UsageAccount, readFailed = false) {
+  if (!account.stale && !readFailed) return authLabels[account.auth_state];
   const recorded = account.observed_at !== null && (account.windows.length > 0 || account.reset_credits !== null);
   return recorded ? "Last known" : "Usage unavailable";
 }
@@ -40,15 +40,56 @@ export function duration(seconds: number) {
   if (n >= 60) return `${Math.floor(n / 60)}m ${n % 60}s`;
   return n + "s";
 }
+export function isWindowElapsed(w: UsageWindow, now: number) {
+  return w.resets_at !== null && w.resets_at <= now;
+}
+export function currentPercent(w: UsageWindow, now: number): number | null {
+  return isWindowElapsed(w, now) ? null : w.percent_left;
+}
 export function resetTime(w: UsageWindow, now: number) {
   if (w.resets_at === null) return "Reset time unavailable";
-  if (w.resets_at <= now) return "Awaiting an update";
+  if (isWindowElapsed(w, now)) return "Awaiting an update";
   return duration(w.resets_at - now);
 }
 export function amount(w: UsageWindow) {
   if (w.percent_left !== null) return Math.round(w.percent_left) + "%";
   if (w.remaining_amount !== null) return w.remaining_amount.toLocaleString() + " left";
   return "Unavailable";
+}
+export function windowAmount(w: UsageWindow, now: number, compact = false) {
+  if (isWindowElapsed(w, now)) return compact ? "Awaiting" : "Awaiting update";
+  return amount(w);
+}
+/** The track and its compact chip must name the exact same selected windows. */
+export function allowanceBarWindows(windows: UsageWindow[]) {
+  // Prefer the vendor's governing weekly + short window. Additional scoped
+  // model allowances remain visible in the legend rather than being discarded.
+  // Consumer order is not evidence: Details receives producer order, whereas
+  // other surfaces may sort by remaining quota. Prefer canonical windows,
+  // otherwise the most restrictive reported percentage of each kind, with a
+  // stable key tie-break. Count-only windows have no comparable percentage.
+  const ordered = [...windows].sort((a, b) =>
+    ((a.percent_left ?? Infinity) - (b.percent_left ?? Infinity)) || a.key.localeCompare(b.key));
+  const weekly = ordered.find(w => w.weekly && w.key === "seven_day") ?? ordered.find(w => w.weekly);
+  const short = ordered.find(w => w.key === "five_hour") ?? ordered.find(w => !w.weekly);
+  const selected = [weekly, short].filter((w): w is UsageWindow => !!w);
+  for (const window of ordered) if (selected.length < 2 && !selected.includes(window)) selected.push(window);
+  return { selected, shown: [...selected, ...ordered.filter(w => !selected.includes(w))] };
+}
+/** Pick the tighter active governing window from the track's selected windows. */
+export function primaryStripWindow(selected: readonly UsageWindow[], now: number): UsageWindow | undefined {
+  const active = selected.filter(w => !isWindowElapsed(w, now));
+  const candidates = active.length ? active : selected;
+  let best: UsageWindow | undefined;
+  let bestPercent = Infinity;
+  for (const w of candidates) {
+    const pct = currentPercent(w, now) ?? Infinity;
+    if (!best || pct < bestPercent) {
+      best = w;
+      bestPercent = pct;
+    }
+  }
+  return best;
 }
 export function tone(value: number | null, usage: UsageData) {
   if (value === null) return "neutral";
@@ -60,7 +101,7 @@ export function sortedWindows(a: UsageAccount) {
   return a.auth_state === "ok" ? [...a.windows].sort((x, y) => (x.percent_left ?? Infinity) - (y.percent_left ?? Infinity)) : [];
 }
 export function weeklyWarning(a: UsageAccount, usage: UsageData, now: number) {
-  if (!a.enabled || a.stale || a.auth_state !== "ok" || a.observed_at === null) return null;
+  if (!a.enabled || a.stale || usage.readFailed || a.auth_state !== "ok" || a.observed_at === null) return null;
   const weekly = sortedWindows(a).find(w => w.weekly && w.percent_left !== null && (w.resets_at === null || w.resets_at > now));
   if (!weekly || weekly.percent_left === null || weekly.percent_left >= usage.warn) return null;
   return weekly.resets_at === null && now - a.observed_at > 300 ? null : weekly;
@@ -73,6 +114,42 @@ export function localLabel(a: UsageAccount, usage: UsageData) {
 export function profileName(a: UsageAccount, usage: UsageData) {
   const label = localLabel(a, usage);
   return profiles[a.provider].name + (label === "Account" ? "" : " · " + label);
+}
+export function stripAccountLabel(a: UsageAccount, usage: UsageData, grouped: boolean) {
+  const full = profileName(a, usage);
+  if (!grouped) return full;
+  const local = localLabel(a, usage);
+  const prefix = profiles[a.provider].name + " · ";
+  return local.startsWith(prefix) ? local.slice(prefix.length) : local;
+}
+export interface UsageVendorGroup {
+  provider: UsageProvider;
+  accounts: UsageAccount[];
+}
+export function groupStripAccounts(rawAccounts: readonly UsageAccount[], now = Math.floor(Date.now() / 1000)): UsageVendorGroup[] {
+  const rank = (a: UsageAccount) => {
+    const { selected } = allowanceBarWindows(sortedWindows(a));
+    const main = primaryStripWindow(selected, now);
+    return main ? (currentPercent(main, now) ?? Infinity) : Infinity;
+  };
+  const sorted = rawAccounts
+    .filter(a => a.enabled)
+    .sort((a, b) => (rank(a) - rank(b)) || (a.slot - b.slot));
+  const byProvider = new Map<UsageProvider, UsageAccount[]>();
+  const groups: UsageVendorGroup[] = [];
+  for (const account of sorted) {
+    let list = byProvider.get(account.provider);
+    if (!list) {
+      list = [];
+      byProvider.set(account.provider, list);
+      groups.push({ provider: account.provider, accounts: list });
+    }
+    list.push(account);
+  }
+  for (const group of groups) {
+    group.accounts.sort((a, b) => a.slot - b.slot);
+  }
+  return groups;
 }
 
 export function compactLabel(w: UsageWindow) {

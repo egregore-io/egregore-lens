@@ -46,6 +46,7 @@ export type ChatPlaneBuildConversationInput = {
   composer: {
     placeholder?: string;
     workingDirectory?: ChatContract["core"]["composer"]["workingDirectory"];
+    runtimeMode?: ChatContract["core"]["composer"]["runtimeMode"];
     readonly?: boolean;
     inFlight?: boolean;
     prepareSubmit?(input: ChatInput): ChatInput;
@@ -155,6 +156,10 @@ export function createChatPlaneContract(
             placeholder: input.composer.placeholder,
             ...(input.composer.workingDirectory
               ? { workingDirectory: input.composer.workingDirectory }
+              : {}),
+            ...(input.composer.runtimeMode === "headed" ||
+            input.composer.runtimeMode === "headless"
+              ? { runtimeMode: input.composer.runtimeMode }
               : {}),
             submit,
             ...(input.composer.defaultSubmitMode

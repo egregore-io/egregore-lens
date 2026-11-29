@@ -47,6 +47,62 @@ export interface UsageDashboard {
   alert: number;
 }
 
+export interface ActiveProviderAgent {
+  name: string;
+  agentId?: string;
+  sessionId?: string;
+  presence: string;
+  project?: string;
+}
+
+export type ActiveProviderAgentsResult =
+  | { status: "available"; agents: ActiveProviderAgent[] }
+  | { status: "unavailable"; reason?: string | null; agents: [] };
+
+export function parseActiveProviderAgentsResult(raw: unknown): ActiveProviderAgentsResult {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { status: "unavailable", reason: "invalid_response", agents: [] };
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.status === "unavailable") {
+    const reason = typeof obj.reason === "string" && obj.reason.trim() ? obj.reason : "provider_unavailable";
+    return { status: "unavailable", reason, agents: [] };
+  }
+  if (obj.status !== "available" || !Array.isArray(obj.agents)) {
+    return { status: "unavailable", reason: "invalid_response", agents: [] };
+  }
+  const agents: ActiveProviderAgent[] = [];
+  for (const item of obj.agents) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return { status: "unavailable", reason: "invalid_response", agents: [] };
+    }
+    const row = item as Record<string, unknown>;
+    if (typeof row.name !== "string" || !row.name.trim()) {
+      return { status: "unavailable", reason: "invalid_response", agents: [] };
+    }
+    if (typeof row.presence !== "string" || !row.presence.trim()) {
+      return { status: "unavailable", reason: "invalid_response", agents: [] };
+    }
+    if (row.agentId !== undefined && typeof row.agentId !== "string") {
+      return { status: "unavailable", reason: "invalid_response", agents: [] };
+    }
+    if (row.sessionId !== undefined && typeof row.sessionId !== "string") {
+      return { status: "unavailable", reason: "invalid_response", agents: [] };
+    }
+    if (row.project !== undefined && typeof row.project !== "string") {
+      return { status: "unavailable", reason: "invalid_response", agents: [] };
+    }
+    agents.push({
+      name: row.name,
+      ...(row.agentId !== undefined ? { agentId: row.agentId } : {}),
+      ...(row.sessionId !== undefined ? { sessionId: row.sessionId } : {}),
+      presence: row.presence,
+      ...(row.project !== undefined ? { project: row.project } : {}),
+    });
+  }
+  return { status: "available", agents };
+}
+
 export interface UsageTransport {
   dashboard(): Promise<UsageDashboard>;
   refresh(): Promise<UsageDashboard>;
@@ -59,4 +115,5 @@ export interface UsageTransport {
   cancelSignIn(provider: OAuthProvider, slot: number, loginId: string): Promise<{status: "cancelled"; in_flight?: boolean}>;
   connectKey(provider: KeyProvider, slot: number, apiKey: string): Promise<UsageDashboard>;
   redeemReset(slot: number, accountVersion: string, requestId: string): Promise<{outcome: ResetOutcome; dashboard: UsageDashboard}>;
+  listActiveAgents(provider: string): Promise<ActiveProviderAgentsResult>;
 }

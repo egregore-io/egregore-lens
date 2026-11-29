@@ -125,12 +125,13 @@ describe("buildNexusChatContract", () => {
     expect(profile.activeModelBrand).toBe(providerId ?? "claude");
   });
 
-  it.each(["disconnected", "unavailable", "awaitingSnapshot", "stopped", "replaced", "observerClosed"])(
+  it.each(["disconnected", "unavailable", "awaitingSnapshot", "stopped", "replaced", "observerClosed", "needs_setup", "not_responding"])(
     "does not revive the reported chip from %s runtime evidence", phase => {
       const state = reportedRuntime();
       if (phase === "stopped") state.runtime!.active = false;
       else if (phase === "replaced") state.runtime!.runtimeId = "different-runtime";
       else if (phase === "observerClosed") state.runtime!.modelReport!.observerActive = false;
+      else if (phase === "needs_setup" || phase === "not_responding") state.runtime!.presence = phase;
       else state.phase = phase as RuntimeSnapshotState["phase"];
       const profile = createNexusSessionModelProfile({ snapshot: EMPTY_SESSION_MODEL_SNAPSHOT,
         runtimeSnapshot: state, refreshCatalog: async () => EMPTY_SESSION_MODEL_SNAPSHOT,
@@ -141,7 +142,7 @@ describe("buildNexusChatContract", () => {
     },
   );
   it("carries status telemetry only on exact session lanes", () => {
-    const telemetry = { context: { state: "Estimated", remainingPercent: 84 }, usage: { state: "Live", windows: [] } };
+    const telemetry = { context: { state: "Estimated", remainingPercent: 84 }, usage: { state: "Live", windows: [] }, usageVendor: "claude" as const };
     for (const mode of ["session", "thread", "dm"] as const) {
       const contract = buildNexusChatContract({ chatPlane, mode, target: "test", operatorName: "me", rows: [], inFlight: false,
         onSubmit: async () => {}, telemetry });
@@ -157,6 +158,14 @@ describe("buildNexusChatContract", () => {
         onSubmit: async () => {}, workingDirectory });
       if (mode === "session") expect(contract.core.composer).toHaveProperty("workingDirectory", workingDirectory);
       else expect(contract.core.composer).not.toHaveProperty("workingDirectory");
+    }
+  });
+  it.each(["headed", "headless"] as const)("carries runtimeMode only on session composers (%s)", runtimeMode => {
+    for (const mode of ["session", "thread", "dm"] as const) {
+      const contract = buildNexusChatContract({ chatPlane, mode, target: "test", operatorName: "me", rows: [], inFlight: false,
+        onSubmit: async () => {}, runtimeMode });
+      if (mode === "session") expect(contract.core.composer).toHaveProperty("runtimeMode", runtimeMode);
+      else expect(contract.core.composer).not.toHaveProperty("runtimeMode");
     }
   });
   it("derives one collision-safe exact identity and carries it into the chat contract", () => {

@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import type { WaitingAgentRequest } from "@/ports/attention";
+import { registerWaitingAgentSource } from "@/stores/attention";
+import { usePublishProjectsHomeCounts } from "@/ui/extensions/projects-dashboard/projectsHomeCounts";
 import { Blocks } from "lucide-react";
 import { ProjectsRail } from "../ProjectsRail";
 import type { ProjectRailSlotContribution } from "../projectRailSlots";
@@ -117,6 +120,65 @@ describe("ProjectsRail collapsible-spine contract", () => {
     expect(getByText("No projects match.")).toBeTruthy();
     expect(container.querySelector('[data-rail-band="running-sessions"]')).toBeNull();
     expect(container.querySelector('[data-rail-band="pinned-sessions"]')).toBeNull();
+  });
+
+  it("seats one Projects icon with the queue total in the spine", () => {
+    const shortcut = {
+      Icon: Blocks,
+      id: "extension:lens.projects:projects-dashboard",
+      label: "Projects Center",
+      ownerId: "lens.projects",
+      ownerKind: "extension",
+      surfaceId: "projects-dashboard",
+    };
+    railModel.current = makeRailModel({
+      projectsHomeActive: true,
+      surfaces: [shortcut],
+      pinnedSurfaces: [shortcut],
+    });
+    layoutPort.current = makeLayoutPort({
+      id: "projects-main",
+      kind: "extension",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "projects-dashboard",
+      regionAffinity: "main",
+      title: "Projects",
+    });
+    const fleets = new Map();
+    function Counts({ count }: { count: number }) {
+      usePublishProjectsHomeCounts("projects-main", { p: count }, fleets);
+      return null;
+    }
+    let pending: readonly WaitingAgentRequest[] = [{
+      key: "offer", kind: "question", title: "Choose a format", openedAtMs: 1,
+      agent: { name: "Ray", harnessLabel: "Codex" }, projectId: null,
+      control: {
+        id: "r", key: "offer", purpose: "elicitation_form", audience: "user", placement: "dock",
+        targetId: "ray", sessionId: "s1", allowedActions: ["accept", "decline"],
+        instructions: "Choose a format", metadata: {}, resolution: null, respond: vi.fn(),
+      },
+    }];
+    let notify = () => {};
+    const stop = registerWaitingAgentSource({
+      getSnapshot: () => pending,
+      subscribe(listener) { notify = listener; return () => {}; },
+    });
+    try {
+      const { getByRole, rerender } = render(<><Counts count={3} /><ProjectsRail /></>);
+      const icon = getByRole("button", { name: "Projects" });
+      expect(icon.getAttribute("aria-description")).toBe("4 need you");
+      expect(icon.querySelector(".lens-spine-needs-count")?.textContent).toBe("4");
+      fireEvent.click(icon);
+      expect(railModel.current.openRailSurface).toHaveBeenCalledWith(
+        "lens.projects", "projects-dashboard", {}, { chrome: "main", slot: "main", title: "Projects Center" },
+      );
+      act(() => { pending = []; notify(); });
+      expect(icon.querySelector(".lens-spine-needs-count")?.textContent).toBe("3");
+      rerender(<><Counts count={0} /><ProjectsRail /></>);
+      expect(icon.querySelector(".lens-spine-needs-count")).toBeNull();
+    } finally {
+      act(stop);
+    }
   });
 
   it("spine icons swap the panel domain in place", () => {

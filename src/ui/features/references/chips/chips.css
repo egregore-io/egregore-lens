@@ -452,6 +452,18 @@ code .lens-refchip .lens-refchip-avatar {
   border-radius: var(--lens-radius-md);
 }
 
+.lens-peek-lead[data-waiting="true"]::after {
+  content: "";
+  position: absolute;
+  inset-block-start: calc(-1 * var(--lens-space-1));
+  inset-inline-end: calc(-1 * var(--lens-space-1));
+  inline-size: var(--lens-space-2);
+  block-size: var(--lens-space-2);
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-warning);
+  box-shadow: 0 0 0 calc(2 * var(--lens-border-width)) var(--lens-bg-tertiary);
+}
+
 .lens-peek-main {
   display: flex;
   flex: 1;
@@ -499,6 +511,11 @@ code .lens-refchip .lens-refchip-avatar {
   font-size: 12.5px;
   font-weight: 500;
   white-space: nowrap;
+}
+
+.lens-peek-state svg {
+  inline-size: var(--lens-text-tiny);
+  block-size: var(--lens-text-tiny);
 }
 
 .lens-peek-when {

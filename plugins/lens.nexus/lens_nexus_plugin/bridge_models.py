@@ -56,6 +56,9 @@ class NexusStatusResult(_Camel):
     offline_gateway_url: str | None = Field(
         default=None, alias="offlineGatewayUrl", exclude_if=lambda value: value is None
     )
+    send_now_available: bool = Field(
+        default=False, alias="sendNowAvailable", exclude_if=lambda value: not value
+    )
     capabilities_version: int | None = Field(
         default=None, alias="capabilitiesVersion"
     )
@@ -258,6 +261,26 @@ class NexusQuotaNotificationArgs(_Camel):
 
 class NexusQuotaNotificationResult(_Camel):
     delivered: bool
+
+
+class NexusActiveAgentsArgs(_Camel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    provider: StrictStr = Field(min_length=1, max_length=64)
+
+
+class NexusActiveAgent(_Camel):
+    name: str
+    agent_id: str = Field(default="", alias="agentId")
+    session_id: str = Field(default="", alias="sessionId")
+    presence: str
+    project: str = ""
+
+
+class NexusActiveAgentsResult(_Camel):
+    status: Literal["available", "unavailable"] = "available"
+    reason: str | None = None
+    agents: list[NexusActiveAgent] = Field(default_factory=list)
 
 
 class NexusDmAgentArgs(_Camel):
@@ -618,6 +641,14 @@ class NexusConfigureModelArgs(_ExactSessionArgs, _GatewaySelectorArgs):
         return value
 
 
+class NexusConfigureOptionArgs(_ExactSessionArgs, _GatewaySelectorArgs):
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
+    runtime_id: StrictStr = Field(alias="runtimeId", min_length=1, max_length=256)
+    revision: StrictInt = Field(ge=0, le=9007199254740991)
+    config_id: StrictStr = Field(alias="configId", min_length=1, max_length=1024)
+    value: StrictStr = Field(min_length=1, max_length=1024)
+
+
 class NexusConfigureModelResult(ConfigureSessionModelResult):
     @model_serializer
     def _serialize_configuration(self) -> dict[str, Any]:
@@ -799,6 +830,10 @@ class NexusQueueMutationResult(_Camel):
 
 class NexusCompactArgs(_ExactSessionMutationArgs):
     pass
+
+
+class NexusSendNowArgs(_ExactSessionMutationArgs):
+    """Send all natively queued input on the exact Gateway, agent, and session lane."""
 
 
 # -- structured commands (SPEC-ws-full-command-access v1) ---------------------

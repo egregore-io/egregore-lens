@@ -1,9 +1,18 @@
-import type { KeyProvider, OAuthProvider, ResetOutcome, UsageDashboard, UsageProvider, UsageTransport } from "@/runtime/types/usage";
+import {
+  parseActiveProviderAgentsResult,
+  type ActiveProviderAgentsResult,
+  type KeyProvider,
+  type OAuthProvider,
+  type ResetOutcome,
+  type UsageDashboard,
+  type UsageProvider,
+  type UsageTransport,
+} from "@/runtime/types/usage";
 
-type View = UsageDashboard & { loading: boolean; error: string | null };
+type View = UsageDashboard & { loading: boolean; error: string | null; readFailed: boolean };
 
 export class UsageStore {
-  private view: View = { accounts: [], warn: 40, alert: 15, loading: true, error: null };
+  private view: View = { accounts: [], warn: 40, alert: 15, loading: true, error: null, readFailed: false };
   private readonly listeners = new Set<() => void>();
   private pending: Promise<void> | null = null;
   private changes: Promise<void> = Promise.resolve();
@@ -46,9 +55,14 @@ export class UsageStore {
     const revision = this.revision;
     this.pending = this.api.refresh()
       .then(data => {
-        if (revision === this.revision) this.publish({ ...data, loading: false, error: null });
+        if (revision === this.revision) this.publish({ ...data, loading: false, error: null, readFailed: false });
       })
-      .catch(() => { if (revision === this.revision) this.publish({ error: "Usage check unavailable.", loading: false }); })
+      .catch(() => {
+        // A settings write cannot make a failed read current. Keep freshness
+        // independent of settings errors and preserve the authentic readings.
+        this.publish({ readFailed: true, ...(revision === this.revision
+          ? { error: "Usage check unavailable.", loading: false } : {}) });
+      })
       .finally(() => { this.pending = null; });
     return this.pending;
   };
@@ -137,7 +151,7 @@ export class UsageStore {
   redeemReset = (slot: number, version: string, requestId: string): Promise<ResetOutcome> => {
     const account = () => this.view.accounts.find(a => a.provider === "codex" && a.slot === slot);
     const row = account();
-    if (!this.api || !row?.enabled || !row.connected || row.stale || row.auth_state !== "ok" || row.account_version !== version ||
+    if (!this.api || this.view.readFailed || !row?.enabled || !row.connected || row.stale || row.auth_state !== "ok" || row.account_version !== version ||
         !row.reset_credits || (row.reset_credits.applicable_count ?? row.reset_credits.available_count) <= 0 ||
         row.reset_credits.available_count <= 0) {
       return Promise.resolve("refused");
@@ -154,5 +168,17 @@ export class UsageStore {
     }).finally(() => { this.redemptions.delete(slot); });
     this.redemptions.set(slot, operation);
     return operation;
+  };
+
+  listActiveAgents = async (provider: string): Promise<ActiveProviderAgentsResult> => {
+    if (!this.api || typeof this.api.listActiveAgents !== "function") {
+      return { status: "unavailable", reason: "port_unavailable", agents: [] };
+    }
+    try {
+      const result = await this.api.listActiveAgents(provider);
+      return parseActiveProviderAgentsResult(result);
+    } catch {
+      return { status: "unavailable", reason: "request_failed", agents: [] };
+    }
   };
 }

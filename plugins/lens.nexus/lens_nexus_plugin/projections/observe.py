@@ -530,8 +530,8 @@ class ObserveReader:
         # cleared by explicit queue.restored — never by queue.snapshot.
         # Snapshot-restore remains solely for legacy/untyped peers.
         self._queue_err_typed = False
-        # True between RUN_STARTED and RUN_FINISHED/RUN_ERROR — the agent is
-        # mid-turn. Drives the composer's Queue/Steer fork (core generic).
+        # Stamped native observation owns activity; otherwise run brackets do.
+        # Text/tool row boundaries never prove that the whole turn is idle.
         self.turn_active = False
         self._active_compaction: dict[str, Any] | None = None
         self._compaction_rows: dict[str, dict[str, Any]] = {}
@@ -543,6 +543,10 @@ class ObserveReader:
             target=self._run, daemon=True, name=f"nexus-observe:{name}",
         )
         self._thread.start()
+
+    @property
+    def gateway(self) -> str:
+        return self._base_url
 
     def set_on_mutation(self, callback) -> None:
         self._on_mutation = callback
@@ -2055,6 +2059,11 @@ class ObserveReader:
                             **({"observation": accepted or previous}
                                if accepted or previous else {}),
                         }
+                    if accepted is not None and accepted.get("owner"):
+                        if accepted["state"] == "verifiedIdle":
+                            self.turn_active = False
+                        elif accepted["state"] == "nativeOpen":
+                            self.turn_active = True
                 self._emit_mutation(
                     {
                         "op": "queue_snapshot",
@@ -2326,7 +2335,12 @@ class ObserveReader:
                             receipt, cid
                         )
                         pending_inputs = getattr(self, "_pending_inputs", {})
-                        if is_active_turn_required_rejection(event):
+                        # This refusal settles its steer, not a newer native
+                        # turn. Only ownerless peers need the legacy correction.
+                        if (
+                            is_active_turn_required_rejection(event)
+                            and not (self._queue_snapshot.get("observation") or {}).get("owner")
+                        ):
                             self.turn_active = False
                             self._queue_snapshot = {
                                 **self._queue_snapshot,
@@ -2576,12 +2590,21 @@ class ObserveReader:
             self._consume_tool(event, source_event_id=event_key)
             return
         event_type = event.get("type") if isinstance(event, dict) else None
-        if event_type == "RUN_STARTED":
-            self.turn_active = True
-            self._emit_mutation({"op": "turn_active", "turnActive": True})
+        # Native owner/revision evidence outranks uncorrelated run brackets,
+        # including a delayed START arriving after verified idle. Keep row
+        # projection/settlement below independent of the lane's working bit.
+        if event_type in ("RUN_STARTED", "RUN_FINISHED", "RUN_ERROR"):
+            with self._lock:
+                native_owned = bool(
+                    (self._queue_snapshot.get("observation") or {}).get("owner")
+                )
+                if not native_owned:
+                    self.turn_active = event_type == "RUN_STARTED"
+            if not native_owned:
+                self._emit_mutation({
+                    "op": "turn_active", "turnActive": event_type == "RUN_STARTED"
+                })
         if event_type in ("RUN_FINISHED", "RUN_ERROR"):
-            self.turn_active = False
-            self._emit_mutation({"op": "turn_active", "turnActive": False})
             self._settle_terminal_rows(failed=event_type == "RUN_ERROR", event=event)
             if event_type == "RUN_FINISHED":
                 return
@@ -3998,6 +4021,7 @@ def _normalize_queue_command(
         ),
         "text": bounded_text(text, TEXT_PREVIEW_CHARS),
         "state": state,
+        **({"nativeQueued": True} if state == "completed" and value.get("nativeQueued") is True else {}),
         "mode": str(value.get("mode") or previous.get("mode") or "queue"),
         "createdAt": _non_negative_int(
             value.get("createdAt"),

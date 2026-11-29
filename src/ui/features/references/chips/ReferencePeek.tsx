@@ -36,9 +36,11 @@ export type PeekTarget =
       reference: Reference;
       entry: ScopedReferenceEntry;
       scope: ReferenceScope | null;
+      /** A rail row can supply its exact lane's live display state. */
+      state?: string;
     }
   /** A person or agent the app names without a Nexus identity here (an assignee): its name, and what it is to this place. */
-  | { kind: "person"; name: string; role?: string; projectId?: string | null; scope?: ReferenceScope | null };
+  | { kind: "person"; name: string; role?: string; projectId?: string | null; scope?: ReferenceScope | null; state?: string };
 
 export const PEEK_OPEN_DELAY_MS = 350;
 export const PEEK_CLOSE_DELAY_MS = 150;

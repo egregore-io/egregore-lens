@@ -50,6 +50,8 @@ import { createNexusTerminalProvider } from "./terminalProvider";
 import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
 import { bindNexusChat } from "./interop";
 import { createNexusReferenceOwners, loadedMessagesOf } from "./nexusReferences";
+import { createWaitingRequestSource } from "./waitingRequests";
+import { createAgentHealthSource } from "./agentHealth";
 
 let unregisterTerminalProvider: (() => void) | null = null;
 let unregisterBriefLane: (() => void) | null = null;
@@ -64,6 +66,7 @@ let unregisterRecordingEvidence: (() => void) | null = null;
 let interactiveDisposers: Array<() => void> = [];
 let unlistenOpenLane: (() => void) | null = null;
 let unregisterConversationResolver: (() => void) | null = null;
+let disposeWaitingRequests: (() => void) | null = null;
 let activeUi: NexusUi | null = null;
 
 const plugin: LensPlugin = {
@@ -93,6 +96,8 @@ const plugin: LensPlugin = {
       NEXUS_CHANNEL_MESSAGE_KIND,
       ChannelMessageTurn,
     );
+    disposeWaitingRequests?.();
+    disposeWaitingRequests = null;
     activeUi?.dispose();
     const ui = new NexusUi(ctx);
     activeUi = ui;
@@ -313,12 +318,27 @@ const plugin: LensPlugin = {
       ctx.references.bind("channel", owners.channel);
       ctx.references.bind("message", owners.message);
     }
+    if (ctx.waitingAgentRequests) {
+      const source = createWaitingRequestSource(ui);
+      disposeWaitingRequests = source.dispose;
+      ctx.waitingAgentRequests.bind(source);
+      if (ctx.waitingAgentRequests.bindHealth) {
+        const health = createAgentHealthSource(ui);
+        const disposeRequests = disposeWaitingRequests;
+        disposeWaitingRequests = () => {
+          try { disposeRequests?.(); } finally { health.dispose(); }
+        };
+        ctx.waitingAgentRequests.bindHealth(health);
+      }
+    }
     return bindNexusChat(ctx);
   },
   deactivate() {
     for (const dispose of interactiveDisposers.splice(0)) dispose();
     unregisterRecordingEvidence?.();
     unregisterRecordingEvidence = null;
+    disposeWaitingRequests?.();
+    disposeWaitingRequests = null;
     activeUi?.dispose();
     activeUi = null;
     unregisterChannelMessage?.();

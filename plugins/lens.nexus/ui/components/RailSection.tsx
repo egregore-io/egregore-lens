@@ -45,7 +45,8 @@ import {
   type NexusMember,
 } from "../model";
 import { Identicon } from "../identicon";
-import { Presence } from "../shared";
+import { AgentWaitingMark, Presence } from "../shared";
+import { agentAttentionEndpoint, laneWaitingCount, subscribeLaneAttention, useLaneWaitingCount } from "../laneAttention";
 import {
   countWaitingMessagesDuringCompaction,
   type NexusCompactionEpisode,
@@ -261,6 +262,11 @@ export function makeRailSection(ui: NexusUi) {
 
     const members = visibleMembers(snapshot.members);
     const filteredMembers = filterAndSortMembers(snapshot.members, filter);
+    const waitingRequests = useSyncExternalStore(
+      subscribeLaneAttention,
+      () => offline ? 0 : members.reduce((count, member) => count + laneWaitingCount(agentAttentionEndpoint(peekGateway, member)), 0),
+      () => 0,
+    );
     const archivedThreadNames = ui.archivedThreadNames();
     const visibleThreads = snapshot.threads.filter(
       (thread) => !archivedThreadNames.has(thread.name),
@@ -371,6 +377,7 @@ export function makeRailSection(ui: NexusUi) {
 
         <SectionHead
           label="Agents"
+          waitingRequests={waitingRequests}
           action={
             <>
               <button
@@ -821,6 +828,8 @@ function AgentRow({
   onRenameKeyDown: KeyboardEventHandler<HTMLInputElement>;
   onRenameBlur: () => void;
 }) {
+  const waitingRequests = useLaneWaitingCount(agentAttentionEndpoint(readOnly ? null : peekScope?.gateway, member));
+  const waitingOnYou = waitingRequests > 0;
   if (renaming?.name === member.name) {
     return (
       <div className="nx-sess-row">
@@ -854,7 +863,7 @@ function AgentRow({
     <div className="nx-sess-row">
       <ContextMenu>
         {/* Hovering an agent peeks at it (state, current work); click and the menu are unchanged. */}
-        <PeekFor person={{ name: member.name }} scope={peekScope} anchor="row">
+        <PeekFor person={{ name: member.name, state: waitingOnYou ? "waiting on you" : member.presence }} scope={peekScope} anchor="row">
         <ContextMenuTrigger asChild>
           <button
             type="button"
@@ -866,6 +875,7 @@ function AgentRow({
               <span className="nx-agent-ident">
                 <Identicon name={member.name} />
               </span>
+              {waitingOnYou ? <span className="nx-agent-waiting-dot" aria-hidden="true" /> : null}
               {!readOnly && compaction ? (
                 <span
                   className="nx-rail-compact-badge"
@@ -889,7 +899,7 @@ function AgentRow({
                     <span>{waitingCount}</span>
                   </span>
                 ) : null}
-                {!readOnly && <Presence on={isLivePresence(member.presence)} />}
+                {!readOnly && !waitingOnYou && <Presence on={isLivePresence(member.presence)} />}
               </span>
               <span className="nx-sess-sub">
                 {member.agent} / {shortSession(member.sessionId)}
@@ -900,6 +910,7 @@ function AgentRow({
                 </span>
               ) : null}
             </span>
+            {waitingOnYou && <AgentWaitingMark count={waitingRequests} />}
           </button>
         </ContextMenuTrigger>
         </PeekFor>
@@ -1167,16 +1178,23 @@ function FilterOption({
 function SectionHead({
   label,
   count,
+  waitingRequests = 0,
   action,
 }: {
   label: string;
   count?: number;
+  waitingRequests?: number;
   action?: ReactNode;
 }) {
   return (
     <div className="nx-rail-glabel">
       <span className="nx-fold-label">{label}</span>
       {count !== undefined ? <span className="nx-count">{count}</span> : null}
+      {waitingRequests > 0 && (
+        <span className="nx-agent-waiting-total" role="img" aria-label={`${waitingRequests} waiting ${waitingRequests === 1 ? "request" : "requests"}`}>
+          {waitingRequests}
+        </span>
+      )}
       <span className="nx-rail-glabel-actions">{action}</span>
     </div>
   );

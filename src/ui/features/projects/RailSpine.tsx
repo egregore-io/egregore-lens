@@ -33,6 +33,7 @@ export function RailSpine({
   activeExtensionOwnerId,
   ready,
   running,
+  projects,
   renderPeek,
   onNewChat,
   onOpenPinned,
@@ -46,6 +47,12 @@ export function RailSpine({
   ready: boolean;
   /** Number of running sessions — surfaces as a live dot on ◆ Sessions. */
   running: number;
+  projects?: {
+    entry: ProjectRailSurfaceEntry;
+    active: boolean;
+    renderCount(render: (count: number) => ReactNode): ReactNode;
+    open(): void;
+  };
   /** Collapsed-state hover peek: renders `domain`'s panel in a flyout.
    * Undefined while expanded (the real panel is already visible). */
   renderPeek?: (domain: RailDomain) => ReactNode;
@@ -56,9 +63,22 @@ export function RailSpine({
 }) {
   const domainActive = (domain: RailDomain) =>
     shell.mode === "expanded" && shell.domain === domain;
+  const pinnedExtensions = pinned.filter((entry) => entry.id !== projects?.entry.id);
+  const ProjectsIcon = projects?.entry.Icon;
   return (
     <div className="lens-rail-spine" data-testid="rail-spine">
-      {pinned.map((entry) => {
+      {projects && ProjectsIcon && projects.renderCount((count) => (
+        <SpineButton
+          label="Projects"
+          description={count ? `${count} need${count === 1 ? "s" : ""} you` : undefined}
+          active={projects.active}
+          onClick={projects.open}
+        >
+          <ProjectsIcon className="lens-rail-icon" />
+          {count > 0 && <span aria-hidden className="lens-spine-needs-count">{count}</span>}
+        </SpineButton>
+      ))}
+      {pinnedExtensions.map((entry) => {
         const Icon = entry.Icon;
         return (
           <SpineButton
@@ -75,7 +95,7 @@ export function RailSpine({
           </SpineButton>
         );
       })}
-      {pinned.length > 0 ? <div className="lens-spine-divider" /> : null}
+      {pinnedExtensions.length > 0 || projects ? <div className="lens-spine-divider" /> : null}
       <SpineButton
         label="Sessions"
         active={domainActive("sessions")}
@@ -121,6 +141,7 @@ export function RailSpine({
 
 function SpineButton({
   label,
+  description,
   active = false,
   disabled,
   peek,
@@ -128,6 +149,7 @@ function SpineButton({
   children,
 }: {
   label: string;
+  description?: string;
   active?: boolean;
   disabled?: boolean;
   peek?: ReactNode;
@@ -138,8 +160,9 @@ function SpineButton({
     <IconButton
       variant="ghost"
       size="icon"
-      title={peek ? undefined : label}
+      title={peek ? undefined : description ? `${label} · ${description}` : label}
       aria-label={label}
+      aria-description={description}
       disabled={disabled}
       onClick={onClick}
       className="lens-spine-btn"

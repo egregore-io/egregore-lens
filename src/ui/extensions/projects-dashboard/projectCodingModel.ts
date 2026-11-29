@@ -1,5 +1,6 @@
 import { isActionItemOpen, type ProjectResource } from "@/ui/extensions/host";
 import type { FileTreeNode } from "@/lib/types";
+import { isShortenedText } from "@/lib/transportTruncation";
 
 export type CodingGitChangeLike = {
   path: string;
@@ -166,6 +167,16 @@ export function codingPreviewOnlyReason(
     return "File is larger than the editor preview limit — editing is disabled so a save can never truncate it.";
   }
   return "";
+}
+
+export const CODING_SHORTENED_TEXT_REASON =
+  "This text is a shortened preview, not the whole file, so it was not saved. Use an external editor for this file.";
+
+/** A plan or file buffer that must never reach a writer: it carries the
+ * Electron bridge's truncation note (T-517). Neither baseline here was
+ * verified by a door, so a note in the baseline refuses too. */
+export function codingTextIsShortened(savedContent: string, nextContent: string): boolean {
+  return isShortenedText(savedContent, nextContent);
 }
 
 export function hasCodingTextSaveConflict({

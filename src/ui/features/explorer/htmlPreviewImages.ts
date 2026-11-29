@@ -1,12 +1,14 @@
-import {
-  artifactUrlForPath,
-  registerArtifactRoot,
-} from "@/runtime/transports/electronArtifactServer";
+import type { LensArtifactsRuntime } from "@/runtime";
 
 export type ArtifactUrlResolver = (
   resolvedPath: string,
   projectRoot: string,
 ) => Promise<string>;
+
+export type HtmlPreviewArtifactBridge = Pick<
+  LensArtifactsRuntime,
+  "registerArtifactRoot" | "artifactUrlForPath"
+>;
 
 type RefDecision =
   | { kind: "preserve" }
@@ -37,9 +39,6 @@ export interface HtmlPreviewImagePlan {
 }
 
 const XLINK_NS = "http://www.w3.org/1999/xlink";
-
-const DEFAULT_RESOLVER: ArtifactUrlResolver = (resolvedPath, projectRoot) =>
-  artifactUrlForPath("project", resolvedPath, projectRoot, { mode: "images" });
 
 /**
  * Synchronously inspects an HTML document for image and remote references in:
@@ -129,21 +128,26 @@ export function planHtmlPreviewImages(
 export async function resolveHtmlPreviewImages(
   plan: HtmlPreviewImagePlan,
   projectRoot: string | null,
-  resolveArtifactUrl: ArtifactUrlResolver = DEFAULT_RESOLVER,
+  resolver?: ArtifactUrlResolver | HtmlPreviewArtifactBridge | null,
 ): Promise<string> {
   if (plan.pendingPaths.length === 0) {
     return plan.html;
   }
 
   const resolvedUrls = new Map<string, string>();
-  if (projectRoot) {
-    if (resolveArtifactUrl === DEFAULT_RESOLVER) {
+  if (projectRoot && resolver) {
+    let resolveArtifactUrl: ArtifactUrlResolver;
+    if (typeof resolver === "function") {
+      resolveArtifactUrl = resolver;
+    } else {
       try {
-        await registerArtifactRoot("project", projectRoot, { mode: "images" });
+        await resolver.registerArtifactRoot("project", projectRoot, { mode: "images" });
       } catch {
         // Non-Electron hosts do not expose the artifact server bridge; continue so per-path
         // resolution strips local refs cleanly without throwing.
       }
+      resolveArtifactUrl = (targetPath, root) =>
+        resolver.artifactUrlForPath("project", targetPath, root, { mode: "images" });
     }
     const entries = await Promise.all(
       plan.pendingPaths.map(async (targetPath): Promise<readonly [string, string | null]> => {

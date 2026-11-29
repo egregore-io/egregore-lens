@@ -59,4 +59,13 @@ describe("canonical runtime snapshot envelope", () => {
     delete expected.modelReport;
     expect(parseRuntimeSnapshotFrame({ ...wire[2], runtimes: [row] })).toEqual({ ...wire[2], runtimes: [expected] });
   });
+
+  it.each(["needs_setup", "not_responding"] as const)(
+    "preserves health presence %s in canonical runtime snapshots",
+    (presence) => {
+      const frame = snapshot();
+      frame.runtimes[0] = { ...frame.runtimes[0], presence };
+      expect(parseRuntimeSnapshotFrame(frame)).toEqual(frame);
+    },
+  );
 });

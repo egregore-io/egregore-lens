@@ -1,5 +1,6 @@
 import type { SessionBriefTelemetry } from "@/ui/features/sessionBrief/telemetryContract";
 import type { ChatTelemetryAddOnCapability } from "@/ui/workbench/contracts";
+import { isLivePresence } from "./model";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { RuntimeTelemetry, TokenUsageObservation, ContextObservation, AccountQuotaObservation } from "./runtimeTelemetry";
 
@@ -129,6 +130,24 @@ export function telemetryTimestamp(value: number): string {
   return Number.isNaN(date.getTime()) ? `${value} ms since Unix epoch` : date.toISOString();
 }
 
+function composerUsageVendor(harness: string): ChatTelemetryAddOnCapability["usageVendor"] {
+  switch (harness.trim().toLowerCase()) {
+    case "claude":
+      return "claude";
+    case "codex":
+      return "codex";
+    case "agy":
+    case "antigravity":
+      return "agy";
+    case "opencode-go":
+      return "opencode-go";
+    case "glm":
+      return "glm";
+    default:
+      return undefined;
+  }
+}
+
 /** Composer status is a view of one exact runtime, not a provider-wide poll.
  * Usage means native allowance windows here, never the cumulative token counter. */
 export function buildComposerTelemetry(
@@ -144,9 +163,14 @@ export function buildComposerTelemetry(
   const runtime = snapshot.runtime;
   if (!runtime) return unavailable("Not reported");
   const report = runtime.modelReport;
-  if (!runtime.active || runtime.presence === "offline" || runtime.stoppedAt != null || report?.observerActive === false) return unavailable("Stale");
+  if (!runtime.active || !isLivePresence(runtime.presence) || runtime.stoppedAt != null || report?.observerActive === false) return unavailable("Stale");
   const telemetry = report?.telemetry;
   const result = unavailable("Not reported");
+  const usageVendor = runtime.agentId === snapshot.report.binding.agentId
+    && runtime.runtimeId === snapshot.report.binding.runtimeId
+    ? composerUsageVendor(runtime.harness)
+    : undefined;
+  if (usageVendor) result.usageVendor = usageVendor;
   const context = telemetry?.context;
   if (context?.status === "observed") {
     const value = context.observation;

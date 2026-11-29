@@ -38,6 +38,12 @@ export type CommentDelivery = {
   targets: readonly CommentDeliveryTarget[];
   /** Saved display label of an exact project link, including while its provider is absent. */
   storedRecipientLabel?(recipient: CommentRecipientInput): string | null;
+  /**
+   * The target the asking agent names exactly (by its target id), else `null`.
+   * Used ahead of the project manager and assignee when a thread has no
+   * registered recipient.
+   */
+  askerLinkId?: string | null;
   /** The project's designated manager, while its exact runtime link is a current target. */
   projectManagerLinkId: string | null;
   /**

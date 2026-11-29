@@ -222,6 +222,12 @@ This contract does not define Nexus thread target fields beyond the exact projec
 
 ## Lane control requests
 
+T-480 reuses the control request renderer and responder in the workbench
+attention toast and Projects Needs you rows. Those seats suppress countdowns
+and pane shortcuts. URL elicitations expose a sign-in link and use the same
+guarded responder for confirmation or decline. Offer replacement unmounts
+the previous offer's controls and drafts.
+
 A plugin conversation can supply `addOns.controlRequests.requests` and an optional `addOns.controlRequests.settledNotice` through its chat plane. The composer shows unresolved entries for its bound session (with a queue pager when multiple requests wait) and a quiet auto-retiring settled line once no pending request remains. Each control row and action button is keyed by its full offer identity (including gateway, agent, session, runtime, stream incarnation, offer sequence, request ID, and monotonic open instance) and guarded against held pointer/keyboard press releases across request replacement or reconnect reuse, so settling or replacing one request can never leak drafts or activate its replacement without a fresh press. Each entry owns its action labels, optional tones/shortcuts, deadline, expandable details, optional structured form prompt (`kind: "form"`, `formPrompt` fields supporting single-select, multi-select, paired `_other` text companions, boolean, text, and number inputs with per-request draft isolation and required/non-empty Accept gating), submission state and responder. Keyboard shortcuts `1`–`4` fire only when no text input or dialog is focused and stay scoped to the owning pane. A click passes the offered action ID (and structured `content` payload for form accepts) to that responder. The provider must verify that the captured request, lane and source still match before delivering the answer. Native sessions continue to consume the session control store.
 
 A Codex form displays “Codex gave up waiting” only for `expired` with

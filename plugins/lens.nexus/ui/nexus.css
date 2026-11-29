@@ -1287,6 +1287,35 @@
   border-radius: 6px; overflow: hidden;
 }
 .nx-agent-ident .nx-identicon { display: block; width: 100%; height: 100%; }
+.nx-agent-waiting-dot {
+  position: absolute;
+  inset-inline-end: calc(-1 * var(--lens-space-1));
+  inset-block-start: calc(-1 * var(--lens-space-1));
+  inline-size: var(--lens-space-2);
+  block-size: var(--lens-space-2);
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-warning);
+  box-shadow: 0 0 0 calc(2 * var(--lens-border-width)) var(--lens-bg-secondary);
+}
+.nx-agent-waiting-total,
+.nx-agent-waiting-mark {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: var(--lens-space-1);
+  color: var(--lens-warning);
+  font-family: var(--lens-font-mono);
+  font-size: var(--lens-text-micro);
+  font-weight: 600;
+  letter-spacing: normal;
+}
+.nx-sess-open > .nx-agent-waiting-mark { margin-block-start: var(--lens-space-1); }
+.nx-project-link-main > .nx-agent-waiting-mark { margin-inline-start: auto; }
+.nx-project-unread + .nx-agent-waiting-mark { margin-inline-start: 0; }
+.nx-agent-waiting-mark svg {
+  inline-size: var(--lens-text-tiny);
+  block-size: var(--lens-text-tiny);
+}
 .nx-agent-rename-row { cursor: default; }
 .nx-agent-rename-stack {
   display: flex;

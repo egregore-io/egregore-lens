@@ -28,7 +28,10 @@ import {
 } from "lucide-react";
 import { Chip, EmptyState, PanelSurface, ResizeHandle, SectionHeaderCount, StyledRow } from "@/ui/design/patterns";
 import { Button, TooltipProvider } from "@/ui/design/primitives";
-import { actionItemKind, countedActionItems, createExtensionStorage, isActionItemDone, useActionColumns } from "@/ui/extensions/host";
+import {
+  actionItemKind, countedActionItems, createExtensionStorage, isActionItemDone, NeedsYouGroupHeading,
+  useActionColumns, WaitingAgentGroup,
+} from "@/ui/extensions/host";
 import type {
   ExtensionSurfaceRenderProps,
   PersistedActionItem,
@@ -40,6 +43,7 @@ import { OverviewWidgetFrame } from "./OverviewWidgetFrame";
 import { ProjectActivityPanel } from "./ProjectActivityPanel";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
 import { OverviewActionablesBlock, useOverviewActionables, type OverviewActionables } from "./OverviewActionables";
+import { useProjectWaitingRequests, type ProjectDetailWitness } from "./projectWaitingRequests";
 import type { ProjectTaskCommentThread } from "@/ports/comments/CommentsPort";
 import { ProjectManagerControl } from "./ProjectManagerControl";
 import { DecisionNoticeLine, EmptyNeedsYou, NeedsYouAdornment, NeedsYouBody } from "./ProjectNeedsYouPanel";
@@ -78,6 +82,7 @@ export type ProjectOverviewProps = {
   projectId: string;
   projectName?: string;
   detail: ProjectDetail | null;
+  detailWitness?: ProjectDetailWitness;
   sessions: ProjectDetail["sessions"] | null;
   statusDigest: ProjectStatusDigestResult | null;
   /** This project's action items, from the official Action Board source. */
@@ -349,7 +354,7 @@ export function ProjectOverview(props: ProjectOverviewProps) {
         control={control}
       />
     ),
-    "needs-you": (control) => <NeedsYouWidget decisions={props.decisions} control={control} />,
+    "needs-you": (control) => <NeedsYouWidget decisions={props.decisions} projectId={projectId} detail={detail} detailWitness={props.detailWitness} control={control} />,
     agents: (control) => <AgentsWidget {...props} control={control} />,
     repos: (control) => (
       <ProjectReposPanel
@@ -557,9 +562,22 @@ function AgentsWidget(props: ProjectOverviewProps & { control: ReactNode }) {
   );
 }
 
-function NeedsYouWidget({ decisions, control }: { decisions: ProjectOpenDecisions; control: ReactNode }) {
+function NeedsYouWidget({ decisions, projectId, detail, detailWitness, control }: {
+  decisions: ProjectOpenDecisions;
+  projectId: string;
+  detail: ProjectDetail | null;
+  detailWitness?: ProjectDetailWitness;
+  control: ReactNode;
+}) {
   const baseId = useId();
-  if (decisions.view.state === "current" && decisions.view.openTotal === 0) {
+  const requests = useProjectWaitingRequests(projectId, detail, detailWitness);
+  const view = decisions.view;
+  const count = view.state === "current" || view.state === "stale" ? view.openTotal : 0;
+  const noneOpen = view.state === "current" && count === 0;
+  const waiting = requests.length > 0;
+  const total = count + requests.length;
+  const partial = view.state !== "current";
+  if (noneOpen && !waiting) {
     return (
       <>
         <DecisionNoticeLine decisions={decisions} />
@@ -571,17 +589,19 @@ function NeedsYouWidget({ decisions, control }: { decisions: ProjectOpenDecision
     <TooltipProvider>
       <OverviewWidgetFrame
         widgetId="needs-you"
-        // Decisions only: "Needs you" is the Actionables' count of everything waiting on the person.
-        title="Open decisions"
-        adornment={<NeedsYouAdornment decisions={decisions} baseId={baseId} />}
+        title={waiting ? "Needs you" : "Open decisions"}
+        count={waiting ? { text: `${total}${partial ? "+" : ""}`, name: `${partial ? "At least " : ""}${total} need you` } : undefined}
+        adornment={<NeedsYouAdornment decisions={decisions} baseId={baseId} showCount={!waiting} />}
         controls={control}
       >
-        <NeedsYouBody
+        <WaitingAgentGroup requests={requests} />
+        {waiting && count > 0 && <NeedsYouGroupHeading kind="decisions" count={count} />}
+        {noneOpen ? <DecisionNoticeLine decisions={decisions} /> : <NeedsYouBody
           decisions={decisions}
           baseId={baseId}
           discuss={renderDecisionDiscuss}
           useNoteSender={useDecisionCardSender}
-        />
+        />}
       </OverviewWidgetFrame>
     </TooltipProvider>
   );

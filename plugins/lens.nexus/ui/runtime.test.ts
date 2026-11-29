@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
-import type { NexusStreamRow } from "./sessionStreamStore";
+import {
+  SESSION_QUEUE_COMMAND_LIMIT,
+  SESSION_STREAM_ROW_LIMIT,
+  type NexusQueueCommand,
+  type NexusStreamRow,
+} from "./sessionStreamStore";
 import manifest from "../lens-plugin.json";
 
 function fakeCtx(responses: Record<string, unknown>): {
@@ -195,6 +200,419 @@ function completedModelReceiptMutation(
 }
 
 describe("NexusUi session runtime contract", () => {
+  describe("native queue delivery", () => {
+    const target = "harbor";
+    const authority = {
+      gatewayUrl: "http://g", agentId: "a_harbor", sessionId: "s_harbor",
+    };
+
+    function nativeCommand(sequence: number) {
+      return {
+        commandId: `command-${sequence}`,
+        clientMessageId: `client-${sequence}`,
+        sessionId: authority.sessionId,
+        correlationOwned: true,
+        text: "native queued prompt",
+        state: "completed",
+        nativeQueued: true,
+        mode: "queue",
+        createdAt: sequence,
+        revision: sequence,
+        sequence,
+      } satisfies NexusQueueCommand;
+    }
+
+    function nativeInput(command: ReturnType<typeof nativeCommand>) {
+      return {
+        id: command.clientMessageId,
+        messageId: command.clientMessageId,
+        role: "operator",
+        when: command.createdAt,
+        text: command.text,
+      };
+    }
+
+    function applySnapshot(
+      ui: NexusUi, lane: string, sequence: number, commands: NexusQueueCommand[],
+    ) {
+      ui.sessionStream.apply({
+        session: lane,
+        op: "queue_snapshot",
+        queueSequence: sequence,
+        queueRevision: sequence,
+        correlationCurrent: true,
+        commands,
+      });
+    }
+
+    it("requires a matching operator input in the same exact lane", () => {
+      const { ctx } = fakeCtx(CONNECTED);
+      const ui = new NexusUi(ctx);
+      try {
+        const other = { ...authority, sessionId: "s_other" };
+        const lane = ui.sessionLaneKey(target, authority);
+        const otherLane = ui.sessionLaneKey(target, other);
+        const command = nativeCommand(1);
+        const row = nativeInput(command);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        ui.sessionStream.bindRuntimeSession(otherLane, other.sessionId);
+        applySnapshot(ui, lane, 1, [command]);
+        applySnapshot(ui, otherLane, 1, [{ ...command, sessionId: other.sessionId }]);
+        ui.sessionStream.apply({ session: otherLane, op: "upsert", row });
+
+        for (const unrelated of [
+          { ...row, id: "old-native-input", messageId: "old-native-client" },
+          { ...row, text: "different text" },
+          { ...row, role: "system" },
+        ]) {
+          ui.sessionStream.apply({ session: lane, op: "upsert", row: unrelated });
+          expect(ui.queueProjection(target, authority).messages).toEqual([
+            expect.objectContaining({
+              commandId: command.commandId, deliveryEvidence: "native_queued",
+            }),
+          ]);
+        }
+        expect(ui.queueProjection(target, other).messages).toEqual([]);
+
+        ui.sessionStream.apply({ session: lane, op: "upsert", row });
+        expect(ui.queueProjection(target, authority).messages).toEqual([]);
+      } finally {
+        ui.dispose();
+      }
+    });
+
+    describe("send now", () => {
+      const exactArgs = {
+        name: target, agentId: authority.agentId, sessionId: authority.sessionId,
+        expectedGatewayUrl: authority.gatewayUrl,
+      };
+
+      async function queuedLane(responses: Record<string, unknown>, ...commands: NexusQueueCommand[]) {
+        responses.status = { sendNowAvailable: true, ...(responses.status as object) };
+        const { ctx, invoke } = fakeCtx(responses);
+        const ui = new NexusUi(ctx);
+        await ui.store.refresh();
+        const lane = ui.sessionLaneKey(target, authority);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        applySnapshot(ui, lane, commands.length, commands);
+        return { ui, lane, invoke };
+      }
+
+      const sendNowCalls = (invoke: ReturnType<typeof vi.fn>) =>
+        invoke.mock.calls.filter(([verb]) => verb === "send_now");
+
+      it("requires positive daemon support before invoking the queue action", async () => {
+        const { ui, invoke } = await queuedLane({
+          ...CONNECTED, status: { ...CONNECTED.status, sendNowAvailable: undefined },
+          send_now: { ok: true },
+        }, nativeCommand(1));
+        try {
+          await expect(ui.sendQueuedNow(target, authority)).rejects.toThrow(
+            "Send queued now is unavailable on this Nexus daemon",
+          );
+          expect(sendNowCalls(invoke)).toHaveLength(0);
+        } finally {
+          ui.dispose();
+        }
+      });
+
+      it("calls send_now on the exact lane and retires each row on its own native input", async () => {
+        const first = nativeCommand(1);
+        const second = nativeCommand(2);
+        const { ui, lane, invoke } = await queuedLane({ ...CONNECTED, send_now: { ok: true } }, first, second);
+        try {
+          await ui.sendQueuedNow(target, authority);
+          expect(sendNowCalls(invoke)).toEqual([["send_now", exactArgs]]);
+          // No optimistic delivery: the RPC succeeding is not the agent's input.
+          expect(ui.queueProjection(target, authority).messages).toEqual([
+            expect.objectContaining({ commandId: first.commandId, deliveryEvidence: "native_queued" }),
+            expect.objectContaining({ commandId: second.commandId, deliveryEvidence: "native_queued" }),
+          ]);
+          ui.sessionStream.apply({ session: lane, op: "upsert", row: nativeInput(first) });
+          expect(ui.queueProjection(target, authority).messages).toEqual([
+            expect.objectContaining({ commandId: second.commandId, deliveryEvidence: "native_queued" }),
+          ]);
+          ui.sessionStream.apply({ session: lane, op: "upsert", row: nativeInput(second) });
+          expect(ui.queueProjection(target, authority).messages).toEqual([]);
+        } finally {
+          ui.dispose();
+        }
+      });
+
+      it("refuses when the lane binding changed before sending", async () => {
+        const command = nativeCommand(1);
+        const responses: Record<string, unknown> = { ...CONNECTED, send_now: { ok: true } };
+        const { ui, invoke } = await queuedLane(responses, command);
+        try {
+          responses.members = {
+            members: [{ ...CONNECTED.members.members[0], sessionId: "s_replacement" }],
+          };
+          await ui.store.refresh();
+          await expect(ui.sendQueuedNow(target, authority)).rejects.toThrow();
+          expect(sendNowCalls(invoke)).toEqual([]);
+        } finally {
+          ui.dispose();
+        }
+      });
+
+      it("two seats of one exact lane do not send the native hotkey twice", async () => {
+        const command = nativeCommand(1);
+        const releases: Array<(value: unknown) => void> = [];
+        const { ui, invoke } = await queuedLane({
+          ...CONNECTED, send_now: () => new Promise(resolve => releases.push(resolve)),
+        }, command);
+        try {
+          const first = ui.sendQueuedNow(target, authority);
+          await vi.waitFor(() => expect(sendNowCalls(invoke)).toHaveLength(1));
+          let secondSettled = false;
+          const second = ui.sendQueuedNow(target, { ...authority }).finally(() => { secondSettled = true; });
+          await Promise.resolve();
+          expect(secondSettled).toBe(false);
+          const sentBeforeRelease = sendNowCalls(invoke).length;
+          for (const release of releases) release({ ok: true });
+          await Promise.all([first, second]);
+          expect(sentBeforeRelease).toBe(1);
+        } finally { ui.dispose(); }
+      });
+
+      it("a seat under a new operator source never joins or inherits the old in-flight send", async () => {
+        const command = nativeCommand(1);
+        const releases: Array<(value: unknown) => void> = [];
+        const { ui, invoke } = await queuedLane({
+          ...CONNECTED, send_now: () => new Promise(resolve => releases.push(resolve)),
+        }, command);
+        try {
+          const first = ui.sendQueuedNow(target, authority);
+          await vi.waitFor(() => expect(sendNowCalls(invoke)).toHaveLength(1));
+          ui.store.noteAuthorityChange();
+          await expect(ui.sendQueuedNow(target, { ...authority })).rejects.toThrow(/already in progress/u);
+          expect(sendNowCalls(invoke)).toHaveLength(1);
+          for (const release of releases) release({ ok: true });
+          await first.catch(() => undefined);
+        } finally { ui.dispose(); }
+      });
+
+      it("a retained native row cannot send while queue authority is unavailable", async () => {
+        const command = nativeCommand(1);
+        const { ui, lane, invoke } = await queuedLane({ ...CONNECTED, send_now: { ok: true } }, command);
+        try {
+          ui.sessionStream.apply({ session: lane, op: "queue_authority", available: false, error: "queue projection lost" });
+          expect(ui.sessionStream.getSnapshot(lane).queueAuthority.available).toBe(false);
+          expect(ui.queueProjection(target, authority).messages).toHaveLength(1);
+          await expect(ui.sendQueuedNow(target, authority)).rejects.toThrow("Queue state unavailable");
+          expect(sendNowCalls(invoke)).toHaveLength(0);
+        } finally { ui.dispose(); }
+      });
+
+      it("reports a binding change while send_now was in flight", async () => {
+        const command = nativeCommand(1);
+        let release!: (value: unknown) => void;
+        const responses: Record<string, unknown> = {
+          ...CONNECTED,
+          send_now: () => new Promise((resolve) => { release = resolve; }),
+        };
+        const { ui, invoke } = await queuedLane(responses, command);
+        try {
+          const sent = ui.sendQueuedNow(target, authority);
+          await vi.waitFor(() => expect(sendNowCalls(invoke)).toHaveLength(1));
+          responses.members = {
+            members: [{ ...CONNECTED.members.members[0], sessionId: "s_replacement" }],
+          };
+          await ui.store.refresh();
+          release({ ok: true });
+          await expect(sent).rejects.toThrow(/binding changed/u);
+          expect(sendNowCalls(invoke)).toEqual([["send_now", exactArgs]]);
+        } finally {
+          ui.dispose();
+        }
+      });
+
+      it.each([
+        ["a command still in the Lens queue", { state: "queued", nativeQueued: undefined }],
+        ["another session's command", { sessionId: "s_other" }],
+      ] as const)("refuses %s", async (_label, patch) => {
+        const command = { ...nativeCommand(1), ...patch } as NexusQueueCommand;
+        const { ui, invoke } = await queuedLane({ ...CONNECTED, send_now: { ok: true } }, command);
+        try {
+          await expect(ui.sendQueuedNow(target, authority)).rejects.toThrow(/No messages are waiting/u);
+          expect(sendNowCalls(invoke)).toEqual([]);
+        } finally {
+          ui.dispose();
+        }
+      });
+    });
+
+    it("reconciles hydrated input with a later queue snapshot while ignoring approvals", () => {
+      const { ctx } = fakeCtx(CONNECTED);
+      const ui = new NexusUi(ctx);
+      try {
+        const lane = ui.sessionLaneKey(target, authority);
+        const delivered = nativeCommand(1);
+        const awaiting = nativeCommand(2);
+        const saved = (command: ReturnType<typeof nativeCommand>, kind: string): NexusStreamRow => ({
+          ...nativeInput(command),
+          evidence: {
+            binding: { gateway: authority.gatewayUrl, agentId: authority.agentId, sessionId: authority.sessionId },
+            recordingId: "recording",
+            nativeVersion: { fileIdentity: "file", branchId: "main", revision: 1 },
+            kind,
+            label: kind,
+            entry: {
+              revision: 1, ordinal: command.sequence, branch_id: "main",
+              record: {
+                schema: "nexus.recording.hook.v1",
+                payload: { event: { document: { kind, data: { clientMessageId: command.clientMessageId, text: command.text } } } },
+              },
+            },
+          },
+        });
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        ui.sessionStream.seed(lane, [saved(delivered, "user_input"), saved(awaiting, "approval")], false);
+        applySnapshot(ui, lane, 2, [delivered, awaiting]);
+        ui.sessionStream.clearTranscriptRows();
+
+        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
+          .toEqual([awaiting.commandId]);
+      } finally {
+        ui.dispose();
+      }
+    });
+
+    it.each(["completed", "started"] as const)("retires a command whose input arrives while %s and is evicted in the same batch", (state) => {
+      const { ctx } = fakeCtx(CONNECTED);
+      const ui = new NexusUi(ctx);
+      try {
+        const lane = ui.sessionLaneKey(target, authority);
+        const command = nativeCommand(1);
+        const row = nativeInput(command);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        applySnapshot(ui, lane, 1, [{ ...command, state, nativeQueued: state === "completed" }]);
+        expect(ui.queueProjection(target, authority).messages).toHaveLength(1);
+
+        ui.sessionStream.applyBatch([
+          { session: lane, op: "upsert", row },
+          ...Array.from({ length: SESSION_STREAM_ROW_LIMIT }, (_, index) => ({
+            session: lane,
+            op: "upsert" as const,
+            row: { id: `filler-${index}`, role: "agent", when: index + 2, text: "later output" },
+          })),
+        ]);
+
+        const snapshot = ui.sessionStream.getSnapshot(lane);
+        expect(snapshot.rows.size).toBe(SESSION_STREAM_ROW_LIMIT);
+        expect(snapshot.rows.has(row.id)).toBe(false);
+        expect(snapshot.queueCommands.has(command.commandId)).toBe(true);
+        if (state === "started") {
+          applySnapshot(ui, lane, 2, [{ ...command, sequence: 2, revision: 2 }]);
+        }
+        expect(ui.queueProjection(target, authority).messages).toEqual([]);
+      } finally {
+        ui.dispose();
+      }
+    });
+
+    it("keeps a delivered command retired after removal and same-source reconnect", async () => {
+      const command = nativeCommand(1);
+      const row = nativeInput(command);
+      const status = {
+        ...CONNECTED.status,
+        localOperatorName: "operator",
+        localOperatorProject: "default",
+        writeAuthenticated: true,
+      };
+      const responses: Record<string, unknown> = {
+        ...CONNECTED,
+        status,
+        queue_snapshot: {
+          target, sessionId: authority.sessionId, sourceGeneration: "source",
+          seq: 1, revision: 1, commands: [command],
+        },
+        observe_tail: { events: [], live: true, sourceGeneration: "source" },
+        submission_recovery: {
+          sessionId: authority.sessionId, sourceGeneration: "source", entries: [], dismissed: [],
+        },
+        session_transcript_cached: null,
+      };
+      const { ctx, invoke } = fakeCtx(responses);
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        await ui.bootstrapSession(target, authority.sessionId, true, authority);
+        expect(ui.queueProjection(target, authority).messages).toHaveLength(1);
+        const lane = ui.sessionLaneKey(target, authority);
+        ui.sessionStream.applyBatch([
+          { session: lane, op: "upsert", row },
+          { session: lane, op: "remove", rowId: row.id },
+        ]);
+        expect(ui.sessionStream.getSnapshot(lane).rows.has(row.id)).toBe(false);
+        expect(ui.queueProjection(target, authority).messages).toEqual([]);
+
+        responses.status = {
+          configured: false, connected: false, offlineGatewayUrl: authority.gatewayUrl,
+        };
+        await ui.store.refresh();
+        expect(ui.store.getSnapshot().gatewayOffline).toBe(true);
+        responses.status = status;
+        await ui.store.refresh();
+        expect(ui.store.getSnapshot().gatewayOffline).toBe(false);
+        invoke.mockClear();
+        await ui.bootstrapSession(target, authority.sessionId, true, authority);
+        expect(invoke.mock.calls.some(([verb]) => verb === "queue_snapshot")).toBe(true);
+        const snapshot = ui.sessionStream.getSnapshot(lane);
+        expect(snapshot.rows.has(row.id)).toBe(false);
+        expect(snapshot.queueCommands.has(command.commandId)).toBe(true);
+        expect(ui.queueProjection(target, authority).messages).toEqual([]);
+      } finally {
+        ui.dispose();
+      }
+    });
+
+    it("retains delivery only for commands within the queue capacity", () => {
+      const { ctx } = fakeCtx(CONNECTED);
+      const ui = new NexusUi(ctx);
+      try {
+        const lane = ui.sessionLaneKey(target, authority);
+        const commands = Array.from(
+          { length: SESSION_QUEUE_COMMAND_LIMIT }, (_, index) => nativeCommand(index + 1),
+        );
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        applySnapshot(ui, lane, SESSION_QUEUE_COMMAND_LIMIT, commands);
+        ui.sessionStream.applyBatch(commands.flatMap((command) => {
+          const row = nativeInput(command);
+          return [
+            { session: lane, op: "upsert" as const, row },
+            { session: lane, op: "remove" as const, rowId: row.id },
+          ];
+        }));
+        expect(ui.queueProjection(target, authority).messages).toHaveLength(0);
+        expect(ui.sessionStream.getSnapshot(lane).nativeSubmissions.size)
+          .toBe(SESSION_QUEUE_COMMAND_LIMIT);
+
+        const next = nativeCommand(SESSION_QUEUE_COMMAND_LIMIT + 1);
+        ui.sessionStream.apply({
+          session: lane, op: "queue_transition", correlationCurrent: true, command: next,
+        });
+        const snapshot = ui.sessionStream.getSnapshot(lane);
+        expect(snapshot.queueCommands.size).toBe(SESSION_QUEUE_COMMAND_LIMIT);
+        expect(snapshot.queueCommands.has(commands[0].commandId)).toBe(false);
+        expect(snapshot.nativeSubmissions.size).toBe(SESSION_QUEUE_COMMAND_LIMIT - 1);
+        expect(snapshot.nativeSubmissions.has(commands[0].clientMessageId)).toBe(false);
+        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
+          .toEqual([next.commandId]);
+
+        const reused = {
+          ...nativeCommand(SESSION_QUEUE_COMMAND_LIMIT + 2),
+          clientMessageId: commands[0].clientMessageId,
+        };
+        applySnapshot(ui, lane, reused.sequence, [...commands.slice(2), next, reused]);
+        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
+          .toEqual([next.commandId, reused.commandId]);
+      } finally {
+        ui.dispose();
+      }
+    });
+  });
+
   describe("persistent queue dismissal", () => {
     const selector = { commandId: "original", clientMessageId: "original" };
     const snapshot = {
@@ -6203,6 +6621,480 @@ describe("exact native model configuration", () => {
     methods: ["_nexus/session/queue_model_switch"],
   };
 
+  const acpOptions = {
+    ...catalog, backend: "acp", revision: 3, modelCatalog: undefined,
+    configOptions: [{ id: "thought_level", name: "Thinking Level", category: "thought_level", type: "select",
+      currentValue: "high", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] }],
+    methods: ["session/set_config_option", "session/cancel"],
+  };
+
+  it.each([
+    ["acknowledged", "session/set_config_option", null],
+    ["rejected", "session/set_config_option", /rejected/],
+    ["unknown", "session/set_config_option", /unknown/],
+  ] as const)("sets one session option once and reports %s", async (status, method, error) => {
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: acpOptions,
+      configure_option: { status, method, errorCode: status === "rejected" ? -32602 : null, catalog: null } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const offer = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.options[0]!;
+      const run = ui.configureSessionOption("harbor", offer, "low", lane);
+      if (error) await expect(run).rejects.toThrow(error); else await run;
+      const sent = invoke.mock.calls.filter(([verb]) => verb === "configure_option");
+      expect(sent).toHaveLength(1);
+      expect(sent[0][1]).toMatchObject({ agentId: "a_harbor", sessionId: "s_harbor", runtimeId: "runtime-native",
+        revision: 3, configId: "thought_level", value: "low" });
+    } finally { ui.dispose(); }
+  });
+
+  it.each(["needs_setup", "not_responding"] as const)("blocks configureSessionModel when exact roster presence is %s", async (presence) => {
+    const responses: Record<string, unknown> = { ...CONNECTED, models: catalog, configure_model: { status: "acknowledged", method: "_nexus/session/queue_model_switch" } };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      await ui.refreshSessionModelCatalog("harbor", lane);
+      const choice = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!;
+      responses.members = { members: [{ ...CONNECTED.members.members[0], presence }] };
+      await ui.store.refresh();
+      await expect(ui.configureSessionModel("harbor", choice, undefined, lane)).rejects.toThrow(/live|ready|unavailable/i);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toEqual([]);
+    } finally { ui.dispose(); }
+  });
+
+  it.each(["needs_setup", "not_responding"] as const)("blocks configureSessionModel and configureSessionOption when runtime snapshot is %s", async (presence) => {
+    const { createRuntimeSnapshotState } = await import("./runtimeSnapshotState");
+    const responses: Record<string, unknown> = {
+      ...CONNECTED,
+      models: catalog,
+      configure_model: { status: "acknowledged", method: "_nexus/session/queue_model_switch" },
+      configure_option: { status: "acknowledged", method: "session/set_config_option" },
+    };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      await ui.refreshSessionModelCatalog("harbor", lane);
+      const choice = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!;
+      const unhealthy = {
+        ...createRuntimeSnapshotState({ gatewayUrl: lane.gatewayUrl, agentId: lane.agentId, runtimeId: "runtime-native" }),
+        phase: "ready" as const,
+        runtime: { runtimeId: "runtime-native", agentId: lane.agentId, harness: "claude", presence, active: true, startedAt: 1 },
+      };
+      await expect(ui.configureSessionModel("harbor", choice, undefined, lane, unhealthy)).rejects.toThrow(/live/i);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toEqual([]);
+
+      responses.models = acpOptions;
+      await ui.refreshSessionModelCatalog("harbor", lane);
+      const offer = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.options[0]!;
+      await expect(ui.configureSessionOption("harbor", offer, "low", lane, unhealthy)).rejects.toThrow(/live/i);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toEqual([]);
+    } finally { ui.dispose(); }
+  });
+
+  it("review: cached model cannot dispatch while reconnect retains setup evidence", async () => {
+    const { createRuntimeSnapshotState, reduceRuntimeSnapshotState } = await import("./runtimeSnapshotState");
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
+      configure_model: { status: "acknowledged", method: "_nexus/session/queue_model_switch" } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const choice = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!;
+      const binding = { gatewayUrl: lane.gatewayUrl, agentId: lane.agentId, runtimeId: "runtime-native" };
+      const common = { ...binding, subscriptionId: "one", connectionGeneration: 1 };
+      const connected = reduceRuntimeSnapshotState(createRuntimeSnapshotState(binding), { ...common, kind: "connecting" });
+      const unhealthy = reduceRuntimeSnapshotState(connected, { ...common, kind: "frame", frame: {
+        t: "runtime.snapshot", subscriptionId: "one", agentId: lane.agentId, sequence: 1,
+        runtimes: [{ ...binding, harness: "claude", presence: "needs_setup", active: true, startedAt: 1 }],
+      } });
+      expect(unhealthy.phase).toBe("ready");
+      await expect(ui.configureSessionModel("harbor", choice, undefined, lane, unhealthy)).rejects.toThrow(/live/i);
+      const pending = reduceRuntimeSnapshotState(unhealthy, { ...common, kind: "connecting", connectionGeneration: 2, subscriptionId: "two" });
+      expect(pending.runtime?.presence).toBe("needs_setup");
+      await expect(ui.configureSessionModel("harbor", choice, undefined, lane, pending)).rejects.toThrow(/live/i);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toEqual([]);
+    } finally { ui.dispose(); }
+  });
+
+  it.each(["needs_setup", "not_responding"] as const)("blocks configureSessionOption while reconnect retains %s evidence", async (presence) => {
+    const { createRuntimeSnapshotState, reduceRuntimeSnapshotState } = await import("./runtimeSnapshotState");
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: acpOptions,
+      configure_option: { status: "acknowledged", method: "session/set_config_option" } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const offer = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.options[0]!;
+      const binding = { gatewayUrl: lane.gatewayUrl, agentId: lane.agentId, runtimeId: "runtime-native" };
+      const common = { ...binding, subscriptionId: "one", connectionGeneration: 1 };
+      const connected = reduceRuntimeSnapshotState(createRuntimeSnapshotState(binding), { ...common, kind: "connecting" });
+      const unhealthy = reduceRuntimeSnapshotState(connected, { ...common, kind: "frame", frame: {
+        t: "runtime.snapshot", subscriptionId: "one", agentId: lane.agentId, sequence: 1,
+        runtimes: [{ ...binding, harness: "claude", presence, active: true, startedAt: 1 }],
+      } });
+      const pending = reduceRuntimeSnapshotState(unhealthy, { ...common, kind: "connecting", connectionGeneration: 2, subscriptionId: "two" });
+      await expect(ui.configureSessionOption("harbor", offer, "low", lane, pending)).rejects.toThrow(/live/i);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toEqual([]);
+    } finally { ui.dispose(); }
+  });
+
+  it("refuses an option value the session does not offer without sending", async () => {
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: acpOptions });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const offer = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.options[0]!;
+      await expect(ui.configureSessionOption("harbor", offer, "max", lane)).rejects.toThrow(/no longer offered/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(0);
+    } finally { ui.dispose(); }
+  });
+
+  it("never reauthorizes a rendered option after a Gateway A-B-A source change", async () => {
+    const { createNexusSessionModelProfile } = await import("./chatContract");
+    const responses: Record<string, unknown> = { ...CONNECTED, models: acpOptions,
+      configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    const snapshot = () => ui.sessionModelSnapshot("harbor", lane);
+    const control = () => createNexusSessionModelProfile({
+      snapshot: snapshot(), readSnapshot: snapshot, refreshCatalog: async () => snapshot(), setDesired: () => false,
+      configureOption: (offer, value) => ui.configureSessionOption("harbor", offer, value, lane),
+    }).modelOptions!.controls[0]!;
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const old = control();
+      const epoch = ui.store.getSnapshot().sourceEpoch!;
+      responses.status = { ...CONNECTED.status, gatewayUrl: "http://other" };
+      await ui.store.refresh();
+      responses.status = CONNECTED.status;
+      await ui.store.refresh();
+      expect(ui.store.getSnapshot().sourceEpoch!).toBeGreaterThan(epoch);
+      await ui.refreshSessionModelCatalog("harbor", lane);
+      // Same wire tuple as before, but a later load: the old control is refused.
+      await expect(Promise.resolve().then(() => old.select("low"))).rejects.toThrow(/Reopen the menu/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toEqual([]);
+      await control().select("low");
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(1);
+    } finally { ui.dispose(); }
+  });
+
+  it("retires a same-Gateway operator A's option at the switch to B, before any catalog re-read", async () => {
+    const { createNexusSessionModelProfile } = await import("./chatContract");
+    const operatorA = { ...CONNECTED.status, writeAuthenticated: true,
+      localOperatorName: "Operator A", localOperatorProject: "default" };
+    const responses: Record<string, unknown> = { ...CONNECTED, status: operatorA, models: acpOptions,
+      configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    const snapshot = () => ui.sessionModelSnapshot("harbor", lane);
+    const pick = () => createNexusSessionModelProfile({
+      snapshot: snapshot(), readSnapshot: snapshot, refreshCatalog: async () => snapshot(), setDesired: () => false,
+      configureOption: (offer, value) => ui.configureSessionOption("harbor", offer, value, lane),
+    }).modelOptions!.controls[0]!;
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const old = pick();
+      const before = ui.store.getSnapshot().sourceEpoch!;
+      responses.status = { ...operatorA, localOperatorName: "Operator B" };
+      await ui.store.refresh();
+      expect(ui.store.getSnapshot().sourceEpoch!).toBeGreaterThan(before);
+      // Only A's catalog read has happened; A's control must send nothing.
+      expect(invoke.mock.calls.filter(([verb]) => verb === "models")).toHaveLength(1);
+      await expect(Promise.resolve().then(() => old.select("low"))).rejects.toThrow(/Reopen the menu/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toEqual([]);
+      // A fresh read under B gives a control that sends exactly once.
+      await ui.refreshSessionModelCatalog("harbor", lane);
+      await pick().select("low");
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(1);
+    } finally { ui.dispose(); }
+  });
+
+  it("never publishes an option result after the viewer changed while it was sending", async () => {
+    const operatorA = { ...CONNECTED.status, writeAuthenticated: true,
+      localOperatorName: "Operator A", localOperatorProject: "default" };
+    let finish!: (value: unknown) => void;
+    const responses: Record<string, unknown> = { ...CONNECTED, status: operatorA, models: acpOptions,
+      configure_option: () => new Promise((resolve) => { finish = resolve; }) };
+    const { ctx } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const before = ui.sessionModelSnapshot("harbor", lane).acpCatalog!;
+      const sending = ui.configureSessionOption("harbor", before.options[0]!, "low", lane);
+      await Promise.resolve();
+      responses.status = { ...operatorA, localOperatorName: "Operator B" };
+      await ui.store.refresh();
+      finish({ status: "acknowledged", method: "session/set_config_option", errorCode: null,
+        catalog: { ...acpOptions, revision: 9 } });
+      await expect(sending).rejects.toThrow(/unknown/);
+      expect(ui.sessionModelSnapshot("harbor", lane).acpCatalog!.revision).toBe(3);
+    } finally { ui.dispose(); }
+  });
+
+  it.each(["success", "failure"] as const)("a retired viewer's late catalog %s publishes nothing", async (ending) => {
+    const operatorA = { ...CONNECTED.status, writeAuthenticated: true,
+      localOperatorName: "Operator A", localOperatorProject: "default" };
+    const responses: Record<string, unknown> = { ...CONNECTED, status: operatorA, models: acpOptions };
+    const { ctx } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const before = ui.sessionModelSnapshot("harbor", lane);
+      let resolve!: (value: unknown) => void;
+      let reject!: (reason: Error) => void;
+      responses.models = () => new Promise((yes, no) => { resolve = yes; reject = no; });
+      const pending = ui.refreshSessionModelCatalog("harbor", lane).catch(() => {});
+      responses.status = { ...operatorA, localOperatorName: "Operator B" };
+      await ui.store.refresh();
+      if (ending === "success") resolve({ ...acpOptions, revision: 9 });
+      else reject(new Error("Operator A catalog read failed"));
+      await pending;
+      const after = ui.sessionModelSnapshot("harbor", lane);
+      expect(after.catalogError).toBeUndefined();
+      expect(after.acpCatalog).toBe(before.acpCatalog);
+    } finally { ui.dispose(); }
+  });
+
+  it("a retired viewer's late model reply leaves B's fresh option catalog and offer intact", async () => {
+    const operatorA = { ...CONNECTED.status, writeAuthenticated: true,
+      localOperatorName: "Operator A", localOperatorProject: "default" };
+    const model = { id: "model", name: "Model", category: "model", type: "select", currentValue: "m-a",
+      options: [{ value: "m-a", name: "A" }, { value: "m-b", name: "B" }] };
+    const mixed = { ...acpOptions, configOptions: [model, ...acpOptions.configOptions], selectors: [model],
+      configured: [{ configId: "model", value: "m-a" }] };
+    let finish!: (value: unknown) => void;
+    const responses: Record<string, unknown> = { ...CONNECTED, status: operatorA, models: mixed,
+      configure_model: () => new Promise((resolve) => { finish = resolve; }),
+      configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const choice = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices.find((value) => value.id === "m-b")!;
+      const switchA = ui.configureSessionModel("harbor", choice, undefined, lane);
+      responses.status = { ...operatorA, localOperatorName: "Operator B" };
+      responses.models = { ...mixed, revision: 8 };
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const optionB = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.options[0]!;
+      expect(optionB.writable).toBe(true);
+      finish({ status: "acknowledged", method: "session/set_config_option", errorCode: null,
+        catalog: { ...mixed, revision: 9 }, configured: { configId: "model", value: "m-b" } });
+      await expect(switchA).rejects.toThrow(/viewer changed/);
+      const after = ui.sessionModelSnapshot("harbor", lane);
+      expect(after.acpCatalog?.revision).toBe(8);
+      expect(after.nativeSwitch).toBeUndefined();
+      await ui.configureSessionOption("harbor", optionB, "low", lane);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(1);
+    } finally { ui.dispose(); }
+  });
+
+  it("a retired viewer's failed model reply also leaves B's state alone", async () => {
+    const operatorA = { ...CONNECTED.status, writeAuthenticated: true,
+      localOperatorName: "Operator A", localOperatorProject: "default" };
+    let fail!: (reason: Error) => void;
+    const responses: Record<string, unknown> = { ...CONNECTED, status: operatorA, models: catalog,
+      configure_model: () => new Promise((_resolve, reject) => { fail = reject; }) };
+    const { ctx } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const switchA = ui.configureSessionModel("harbor", ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!, undefined, lane);
+      responses.status = { ...operatorA, localOperatorName: "Operator B" };
+      responses.models = { ...catalog, revision: 8 };
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      fail(new Error("transport"));
+      await expect(switchA).rejects.toThrow(/viewer changed/);
+      const after = ui.sessionModelSnapshot("harbor", lane);
+      expect(after.acpCatalog?.revision).toBe(8);
+      expect(after.nativeSwitch).toBeUndefined();
+    } finally { ui.dispose(); }
+  });
+
+  it("a fresh identical catalog read under B does not reauthorize a model choice rendered under A", async () => {
+    const operatorA = { ...CONNECTED.status, writeAuthenticated: true,
+      localOperatorName: "Operator A", localOperatorProject: "default" };
+    const responses: Record<string, unknown> = { ...CONNECTED, status: operatorA, models: catalog,
+      configure_model: { status: "rejected", method: "_nexus/session/queue_model_switch" } };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const old = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!;
+      responses.status = { ...operatorA, localOperatorName: "Operator B" };
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const fresh = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!;
+      expect(fresh.offerKey).not.toBe(old.offerKey);
+      await expect(ui.configureSessionModel("harbor", old, undefined, lane)).rejects.toThrow(/Reopen the menu/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(0);
+      await ui.configureSessionModel("harbor", fresh, undefined, lane).catch(() => {});
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(1);
+    } finally { ui.dispose(); }
+  });
+
+  it("an identical re-read under the same viewer also retires the earlier model choice", async () => {
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
+      configure_model: { status: "rejected", method: "_nexus/session/queue_model_switch" } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const first = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!;
+      await ui.refreshSessionModelCatalog("harbor", lane);
+      await expect(ui.configureSessionModel("harbor", first, undefined, lane)).rejects.toThrow(/Reopen the menu/);
+      await expect(ui.configureSessionModel("harbor", { ...first, offerKey: undefined }, undefined, lane)).rejects.toThrow(/Reopen the menu/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(0);
+    } finally { ui.dispose(); }
+  });
+
+  describe("one admission rule: positive, equal source proof", () => {
+    it("null never matches null: a read across two pending authority changes publishes nothing", async () => {
+      const responses: Record<string, unknown> = { ...CONNECTED, models: acpOptions };
+      const { ctx } = fakeCtx(responses);
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+        const before = ui.sessionModelSnapshot("harbor", lane).acpCatalog;
+        let finish!: (value: unknown) => void;
+        responses.models = () => new Promise((resolve) => { finish = resolve; });
+        ui.store.noteAuthorityChange();
+        expect(ui.store.getSnapshot().rosterEpoch).toBeNull();
+        const read = ui.refreshSessionModelCatalog("harbor", lane).catch(() => {});
+        ui.store.noteAuthorityChange();
+        finish({ ...acpOptions, revision: 9 });
+        await read;
+        expect(ui.sessionModelSnapshot("harbor", lane).acpCatalog).toBe(before);
+      } finally { ui.dispose(); }
+    });
+
+    it("a read started while proof is pending is not published once proof returns", async () => {
+      const responses: Record<string, unknown> = { ...CONNECTED, models: acpOptions };
+      const { ctx } = fakeCtx(responses);
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+        const before = ui.sessionModelSnapshot("harbor", lane).acpCatalog;
+        let finish!: (value: unknown) => void;
+        responses.models = () => new Promise((resolve) => { finish = resolve; });
+        ui.store.noteAuthorityChange();
+        const read = ui.refreshSessionModelCatalog("harbor", lane).catch(() => {});
+        await ui.store.refresh(); // proof is positive again, under a new epoch
+        finish({ ...acpOptions, revision: 9 });
+        await read;
+        expect(ui.sessionModelSnapshot("harbor", lane).acpCatalog).toBe(before);
+      } finally { ui.dispose(); }
+    });
+
+    it("nothing dispatches while proof is pending, not even a current offer", async () => {
+      const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: acpOptions,
+        configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } });
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+        const option = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.options[0]!;
+        ui.store.noteAuthorityChange();
+        await expect(ui.configureSessionOption("harbor", option, "low", lane)).rejects.toThrow(/Reopen the menu/);
+        expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(0);
+      } finally { ui.dispose(); }
+    });
+
+    it("an old-generation model offer from A never dispatches under B; B's fresh offer sends once", async () => {
+      const operatorA = { ...CONNECTED.status, writeAuthenticated: true,
+        localOperatorName: "Operator A", localOperatorProject: "default" };
+      const responses: Record<string, unknown> = { ...CONNECTED, status: operatorA, models: catalog,
+        configure_model: { status: "acknowledged", method: "_nexus/session/queue_model_switch" } };
+      const { ctx, invoke } = fakeCtx(responses);
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+        const old = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!;
+        responses.status = { ...operatorA, localOperatorName: "Operator B" };
+        await ui.store.refresh();
+        await expect(ui.configureSessionModel("harbor", old, undefined, lane)).rejects.toThrow(/Reopen the menu/);
+        expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(0);
+        await ui.refreshSessionModelCatalog("harbor", lane);
+        const fresh = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!;
+        await ui.configureSessionModel("harbor", fresh, undefined, lane).catch(() => {});
+        expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(1);
+      } finally { ui.dispose(); }
+    });
+  });
+
+  it("refuses a control from an earlier load of an identical catalog", async () => {
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: acpOptions,
+      configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const first = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.options[0]!;
+      await ui.refreshSessionModelCatalog("harbor", lane);
+      await expect(ui.configureSessionOption("harbor", first, "low", lane)).rejects.toThrow(/Reopen the menu/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(0);
+    } finally { ui.dispose(); }
+  });
+
+  it("keeps advertised options writable when the Gateway gates only model switching", async () => {
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED,
+      models: { ...acpOptions, availability: "unavailable", reason: "native_model_configuration_unverified" },
+      configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const models = ui.sessionModelSnapshot("harbor", lane).acpCatalog!;
+      expect(models.choices).toEqual([]);
+      expect(models.options).toMatchObject([{ configId: "thought_level", writable: true }]);
+      await ui.configureSessionOption("harbor", models.options[0]!, "low", lane);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(1);
+    } finally { ui.dispose(); }
+  });
+
+  it.each([
+    [{ availability: "unavailable", reason: "native_session_offline" }],
+    [{ availability: "unsupported", reason: null }],
+    [{ methods: ["session/cancel"] }],
+  ])("keeps options read-only for an unproven or offline session %#", async (change) => {
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: { ...acpOptions, ...change } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const option = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.options[0]!;
+      expect(option.writable).toBe(false);
+      await expect(ui.configureSessionOption("harbor", option, "low", lane)).rejects.toThrow(/no longer offered/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(0);
+    } finally { ui.dispose(); }
+  });
+
+  it.each([
+    ["a replacement runtime", { binding: { ...acpOptions.binding, runtimeId: "replacement-native" }, revision: 4 }],
+    ["a newer revision of the same runtime", { revision: 4 }],
+  ])("never sends an option control rendered earlier to %s", async (_name, change) => {
+    const { createNexusSessionModelProfile } = await import("./chatContract");
+    const responses: Record<string, unknown> = { ...CONNECTED, models: acpOptions,
+      configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      const snapshot = () => ui.sessionModelSnapshot("harbor", lane);
+      const profile = createNexusSessionModelProfile({
+        snapshot: snapshot(), readSnapshot: snapshot, refreshCatalog: async () => snapshot(), setDesired: () => false,
+        configureOption: (offer, value) => ui.configureSessionOption("harbor", offer, value, lane),
+      });
+      const oldControl = profile.modelOptions!.controls[0]!;
+      responses.models = { ...acpOptions, ...change };
+      await ui.refreshSessionModelCatalog("harbor", lane);
+      await expect(Promise.resolve().then(() => oldControl.select("low"))).rejects.toThrow(/Reopen the menu/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toEqual([]);
+      // The control rendered for the current catalog still sends exactly once.
+      const fresh = createNexusSessionModelProfile({
+        snapshot: snapshot(), readSnapshot: snapshot, refreshCatalog: async () => snapshot(), setDesired: () => false,
+        configureOption: (offer, value) => ui.configureSessionOption("harbor", offer, value, lane),
+      });
+      await fresh.modelOptions!.controls[0]!.select("low");
+      const sent = invoke.mock.calls.filter(([verb]) => verb === "configure_option");
+      expect(sent).toHaveLength(1);
+      expect(sent[0][1]).toMatchObject({ runtimeId: snapshot().acpCatalog!.runtimeId, revision: 4 });
+    } finally { ui.dispose(); }
+  });
+
   it("keeps one spent confirmation budget across subscribers and remounts", async () => {
     const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
       configure_model: { status: "acknowledged", method: "_nexus/session/queue_model_switch" } });
@@ -6225,6 +7117,39 @@ describe("exact native model configuration", () => {
       await vi.advanceTimersByTimeAsync(30000); expect(count()).toBe(20);
       remount();
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(1);
+    } finally { ui.dispose(); vi.useRealTimers(); }
+  });
+
+  it("polls a verified queued switch past the old budget without resending", async () => {
+    const requested = { bindingId: "native-owner", requestId: 1, modelId: "opaque-native", observedAt: 100 };
+    const busyCatalog = {
+      ...catalog, modelSwitch: { bindingId: "native-owner", requested, reason: "waiting_for_turn" },
+    };
+    const responses: Record<string, unknown> = {
+      ...CONNECTED, models: busyCatalog,
+      configure_model: { status: "acknowledged", method: "_nexus/session/queue_model_switch", nativeRequest: requested },
+    };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      await ui.refreshSessionModelCatalog("harbor", lane);
+      const snapshot = () => ui.sessionModelSnapshot("harbor", lane);
+      await ui.configureSessionModel("harbor", snapshot().acpCatalog!.choices[0]!, undefined, lane);
+      expect(snapshot().nativeSwitch?.wait).toBe("waiting_for_turn");
+      vi.useFakeTimers();
+      const release = ui.watchNativeModelConfirmation("harbor", snapshot().nativeSwitch!.id, lane);
+      await vi.advanceTimersByTimeAsync(125_000);
+      expect(snapshot().nativeSwitch?.wait).toBe("waiting_for_turn");
+      expect(invoke.mock.calls.filter(([verb]) => verb === "models")).toHaveLength(26);
+      const confirmed = { ...requested, source: "antigravity.native.model_footer", observedAt: 101 };
+      responses.models = {
+        ...busyCatalog, modelSwitch: { ...busyCatalog.modelSwitch, reason: null, confirmed },
+      };
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(snapshot().nativeSwitch).toBeUndefined();
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(1);
+      release();
     } finally { ui.dispose(); vi.useRealTimers(); }
   });
 

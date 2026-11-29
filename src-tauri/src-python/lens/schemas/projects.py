@@ -3,12 +3,13 @@ action items, git changes, and the dashboard layout surface."""
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
 from lens.schemas.comments import CommentEntry, CommentThread, CommentRecipientIdentity
 from lens.schemas.common import SessionMeta
+from lens.schemas.workspace import LensTransport
 
 
 class ProjectMeta(BaseModel):
@@ -184,6 +185,10 @@ class ProjectDocSummary(BaseModel):
 
 
 class ProjectDoc(BaseModel):
+    # Coding Mode edits ``content`` and saves it back over the file: it crosses
+    # the Electron bridge whole or not at all (T-517; see LensTransport).
+    lens_transport: ClassVar[LensTransport] = "whole_or_refused"
+
     project_id: str
     kind: str
     slug: str

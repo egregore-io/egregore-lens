@@ -54,10 +54,43 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   // The board's columns are real: the plan-comment sync goes by column kind (board successor 2).
   ...await (async () => {
     const original = await importOriginal<typeof import("@/ui/extensions/host")>();
-    const { actionColumnsFor, actionColumnsState, actionItemKind, boardIntentCurrent, captureBoardIntent, doneColumnOf, useActionColumnScopes, useActionColumnsRevision, __actionColumnsTest, builtInActionColumns } = original;
-    return { actionColumnsFor, actionColumnsState, actionItemKind, boardIntentCurrent, captureBoardIntent, doneColumnOf, useActionColumnScopes, useActionColumnsRevision, __actionColumnsTest, builtInActionColumns };
+    const {
+      actionColumnsFor,
+      actionColumnsState,
+      actionItemKind,
+      boardIntentCurrent,
+      captureBoardIntent,
+      doneColumnOf,
+      useActionColumnScopes,
+      useActionColumnsRevision,
+      __actionColumnsTest,
+      builtInActionColumns,
+      referenceFor,
+      referenceFromHref,
+      referenceMark,
+      ReferenceAnchor,
+      ReferenceScope,
+      useProjectReferenceScope,
+    } = original;
+    return {
+      actionColumnsFor,
+      actionColumnsState,
+      actionItemKind,
+      boardIntentCurrent,
+      captureBoardIntent,
+      doneColumnOf,
+      useActionColumnScopes,
+      useActionColumnsRevision,
+      __actionColumnsTest,
+      builtInActionColumns,
+      referenceFor,
+      referenceFromHref,
+      referenceMark,
+      ReferenceAnchor,
+      ReferenceScope,
+      useProjectReferenceScope,
+    };
   })(),
-  ...(await import("@/ui/features/references/references")),
   MarkdownPathLink: ({ children, href }: { children: React.ReactNode; href?: string }) =>
     React.createElement("a", { href, "data-testid": "path-link" }, children),
   useOpenTaskTab: () => openTaskTabMock,

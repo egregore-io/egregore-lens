@@ -10,7 +10,7 @@ import {
   type AppearanceSettings,
   type ThemeMode,
 } from "@/lib/appearance";
-import type { ThemePresetMeta } from "@/runtime/implementations/tauriDomains";
+import type { ThemePresetMeta } from "@/runtime";
 import bundledThemes from "./bundledThemes.json";
 import { Button, Input, Select } from "@/ui/design/primitives";
 import { ModalDialog, PromptDialog } from "@/ui/design/patterns";

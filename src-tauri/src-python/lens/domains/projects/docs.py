@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from lens.json_safety import count_transport_truncation_markers
 from lens.appspace import SESSIONS_ROOT
 from lens.bridge_events import emit_change
 from lens.domains.projects._helpers import (
@@ -703,6 +704,12 @@ async def project_doc_write_impl(
     path = _project_doc_path(project_id, kind, slug)
     next_content = str(body.content or "")
     previous_content = path.read_text(encoding="utf-8") if path.exists() else None
+    if count_transport_truncation_markers(next_content) > count_transport_truncation_markers(previous_content or ""):
+        # A text carrying the Electron bridge's truncation note is a shortened
+        # copy coming back; writing it would cut the document's tail (T-517).
+        raise RuntimeError(
+            "This text is a shortened preview of the document, not the whole of it, so it was not saved."
+        )
     if kind == "plans":
         block_reason = _project_plan_draft_gate_reason(
             project_id=project_id,

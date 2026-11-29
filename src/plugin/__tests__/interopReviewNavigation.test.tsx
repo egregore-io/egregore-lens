@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
+import { createTestRuntime, installLensRuntime, LensRuntimeProvider, type LensRuntimeContract } from "@/runtime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { SessionStoreProvider } from "@/stores/session/sessions";
@@ -12,13 +12,12 @@ import { useWorkbenchViewActivationEvents } from "@/ui/workbench/routing/viewAct
 import { registerDefaultWorkbenchViews } from "@/ui/workbench/views/register";
 import { SettingsPage, SettingsContentPane, SettingsRailPane } from "@/ui/features/app-pages/SettingsPage";
 import { registerNativeSettingsContributions } from "@/ui/features/app-pages/settings/nativeSettingsContributions";
-import { invokeBackend } from "@/runtime/transports/nativeBackend";
 import { PluginNavBridge } from "../registerManifestPlugins";
 import { createPluginInteropHandle, type PluginInteropHandle } from "../interop";
 import type { PluginManifest } from "@lens/plugin";
 
-vi.mock("@/runtime/transports/nativeBackend", () => ({ invokeBackend: vi.fn(), hasBackendBridge: () => false }));
-vi.mock("@/runtime/transports/nativeEvents", () => ({ nativeListen: vi.fn(async () => () => undefined) }));
+const invokeInterop = vi.fn();
+let testRuntime: LensRuntimeContract;
 
 const manifest = {
   id: "test.review", name: "Reviewer", version: "1", contributes: {}, capabilities: ["plugins:invoke"],
@@ -34,13 +33,15 @@ beforeEach(() => {
   localStorage.clear();
   registerDefaultWorkbenchViews();
   registerNativeSettingsContributions();
-  vi.mocked(invokeBackend).mockImplementation(async wire => {
+  invokeInterop.mockReset().mockImplementation(async (wire: string) => {
     if (wire.endsWith("bootstrap")) return { ok: true, value: { managementLease: "management", plugins: { [manifest.id]: { callerLease: "caller", ownerLease: "owner" } } } };
     if (wire.endsWith("catalog")) return { ok: true, value: { items: catalog, nextCursor: null } };
     if (wire.endsWith("decisions")) return { ok: true, value: { items: [], nextCursor: null } };
     if (wire.endsWith("begin")) return { ok: false, error: { code: "denied", outcomeUnknown: false } };
     return { ok: true, value: null };
   });
+  testRuntime = createTestRuntime({ plugins: { invokeInterop } });
+  installLensRuntime(testRuntime);
   caller = createPluginInteropHandle(manifest);
 });
 afterEach(async () => { cleanup(); await caller.retire(); vi.clearAllMocks(); localStorage.clear(); });
@@ -60,7 +61,7 @@ function Content({ standalone = false }: { standalone?: boolean }) {
   </>;
 }
 function Shell({ standalone = false, bridge = true }: { standalone?: boolean; bridge?: boolean }) {
-  return <LensRuntimeProvider runtime={createTestRuntime()}><WorkbenchEngineProvider><WindowStoreProvider><SessionStoreProvider><LayoutStoreProvider ephemeral><LayoutMaxProvider><SettingsProvider><NavigationProvider>
+  return <LensRuntimeProvider runtime={testRuntime}><WorkbenchEngineProvider><WindowStoreProvider><SessionStoreProvider><LayoutStoreProvider ephemeral><LayoutMaxProvider><SettingsProvider><NavigationProvider>
     {bridge ? <PluginNavBridge /> : null}<Content standalone={standalone} />
   </NavigationProvider></SettingsProvider></LayoutMaxProvider></LayoutStoreProvider></SessionStoreProvider></WindowStoreProvider></WorkbenchEngineProvider></LensRuntimeProvider>;
 }
@@ -86,7 +87,7 @@ it.each([false, true])("review reaches real Settings content, including mounted 
   fireEvent.click(screen.getByRole("button", { name: "Manual plugins" }));
   await screen.findByRole("region", { name: "Reviewer" });
   expect(screen.queryByRole("region", { name: "Reviewer uses test.other" })).toBeNull();
-  const wires = vi.mocked(invokeBackend).mock.calls.map(([wire]) => wire);
+  const wires = invokeInterop.mock.calls.map(([wire]) => wire as string);
   expect(wires.some(wire => /set_decision|set_discovery|begin|dispatch/.test(wire))).toBe(false);
 });
 
@@ -104,11 +105,10 @@ it("invoke failure never opens Settings, and the mounted bridge unregisters/rebi
 
 it("keeps a pending access review attached to its mounted bridge across ordinary navigation updates", async () => {
   render(<Shell />);
-  const transport = vi.mocked(invokeBackend);
-  const original = transport.getMockImplementation()!;
+  const original = invokeInterop.getMockImplementation()!;
   let release!: () => void;
   let held = false;
-  transport.mockImplementation((wire, args) => {
+  invokeInterop.mockImplementation((wire: string, args: Record<string, unknown>) => {
     if (wire.endsWith("catalog") && !held) {
       held = true;
       return new Promise(resolve => { release = () => resolve({ ok: true, value: { items: catalog, nextCursor: null } }); });

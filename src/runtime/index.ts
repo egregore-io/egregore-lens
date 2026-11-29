@@ -1,11 +1,13 @@
 export type {
   LensAgentsRuntime,
+  LensArtifactsRuntime,
   LensChatRuntime,
   LensDisplayRuntime,
   LensEventsRuntime,
   LensLogsRuntime,
   LensNativePaneWindowInput,
   LensNativeWindowCommand,
+  LensPluginsRuntime,
   LensProfilesRuntime,
   LensProjectsRuntime,
   LensProvidersRuntime,
@@ -17,15 +19,33 @@ export type {
   LensSessionsRuntime,
   LensWindowsRuntime,
   LensWorkspaceRuntime,
+  PluginInteropWireCommandId,
 } from "./LensRuntimeContract";
 export type {
+  ArtifactRootOptions,
+  ArtifactRootRegistration,
+  ArtifactServerMode,
+  ArtifactServerScope,
+  LocalhostTrackerEntry,
+} from "./transports/electronArtifactServer";
+export type {
+  SessionArtifactGroup,
+  SessionArtifactInfo,
   SessionToolInfo,
   SessionToolsResult,
 } from "./implementations/tauriCommands";
+export type {
+  ActionDecision,
+  CommentEntry,
+  PersistedActionItem,
+  RefLookupResult,
+  ThemePresetMeta,
+} from "./implementations/tauriDomains";
 export {
   getLensRuntime,
   installLensRuntime,
   lensRuntimeVisit,
+  lensRuntimeVisitFor,
   LensRuntimeProvider,
   useLensRuntime,
   useLensRuntimeOptional,

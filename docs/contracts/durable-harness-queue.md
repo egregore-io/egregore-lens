@@ -221,6 +221,10 @@ fact keyed by stable identity.
   `started` is **Dispatching**, not native acceptance. Only `completed` may be
   presented as **Sent** in the queue affordance, with the adapter's documented
   completion/acceptance boundary rather than an inference-complete promise.
+  An owned `completed` command with `nativeQueued: true` stays **Queued** until
+  its lane observes a native `user_input` with the exact client message ID and
+  text. Lens retains that observation while the command remains in the bounded
+  queue projection, including across transcript removal, eviction and reconnect.
   Dismissal filters the status viewport without deleting retained command facts
   used for transcript withholding. Hidden facts still reconcile receipts and
   snapshots; stable client correlation carries dismissal to the durable command
@@ -234,8 +238,22 @@ The auxiliary chat bar renders the durable queue above the composer. Pending
 rows expose Edit, Cancel, Reorder, and—when the lane advertises a redirect
 mode—the corresponding **Steer now** or **Interrupt & send** action.
 Claimed/started rows are read-only. The presentation stays **Queued** through
-claim, changes to **Dispatching** at start and **Sent** at completion; the internal word `claimed` is never
-shown to the user. An accepted redirect row is shown as **Steering** and
+claim, changes to **Dispatching** at start and **Sent** at completion when the
+adapter reports delivery. A completion reporting native queue admission stays
+read-only and follows I15. Its row reads **Queued** with how long it has waited.
+While at least one such row is visible, the auxiliary chat bar offers one
+**Send queued now** action for the lane. Its tooltip explains that it sends all
+messages queued for the agent. The action calls the daemon's `send_now` for the
+exact captured Gateway, agent and runtime session. Claude's Ctrl+X Ctrl+S and
+agy's Alt+M release all inputs in that native queue. Concurrent requests for the
+same exact lane across Lens windows await one result from the Nexus plugin
+backend, which sends one command frame. Each row stays Queued until its own
+matching native `user_input` arrives. The action is disabled with a reason when
+the lane is offline, unbound, has no send-now key, or reports unavailable queue
+authority. Lens rechecks the captured binding, available queue authority and
+visible native queue evidence at the runtime boundary before invoking the
+backend. The internal word `claimed` is never shown to the user.
+An accepted redirect row is shown as **Steering** and
 exposes no further mutation controls. Every read-only row exposes **Dismiss**
 as projection-only cleanup. An ordinary confirmed failed row remains inspectable
 for five seconds, then fades and dismisses automatically. Unconfirmed or uncertain
@@ -282,6 +300,10 @@ is treated as already cancelled instead of producing an error toast.
 - Double-clicking one row action emits one mutation. Its successful receipt is
   visible before controls re-enable, and a stale retry cannot surface a false
   error.
+- Multiple visible native-queued rows share one lane action. Concurrent sends
+  from different seats for one exact lane share one command frame and result.
+  Different lanes dispatch independently. Unavailable queue authority retains
+  the rows, disables the action and prevents `send_now` dispatch.
 - Empty busy composer shows Stop only. Drafting reveals no delivery chooser;
   Enter submits a boundary prompt regardless of pushed activity. An accepted
   action clears immediately and a rejected action restores the draft.

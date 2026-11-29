@@ -766,6 +766,7 @@ function extractDiffFromValue(
 export function extractControlRequestDetails(
   input: unknown,
   extraContent?: unknown,
+  preferDiff = false,
 ): ControlRequestDetails | undefined {
   const hasExtra = extraContent !== undefined;
   const hasNonEmptyExtra =
@@ -848,6 +849,9 @@ export function extractControlRequestDetails(
       !hasNonEmptyExtra && topPath ? `${topPath}  ${compact}`.trim() : compact;
   }
 
+  if (preferDiff && !extracted.ambiguous && !extracted.hasUnrendered && extracted.lines.length) {
+    return { previewLine, path: extracted.paths[0] ?? topPath, diffLines: extracted.lines };
+  }
   return {
     previewLine,
     formattedArgs,

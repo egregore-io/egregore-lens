@@ -13,9 +13,9 @@ from lens.appspace import resolve_lens_data_home
 from lens.runtime.command import CommandService, dispatch, register_command
 from lens.domains.usage.monitor import MIN_INTERVAL, UsageMonitor
 from lens.schemas.usage import (
-    UsageAddProfile, UsageConnectKey, UsageDashboard, UsageEnabled, UsageLoginAttempt, UsageLoginStart,
-    UsageLoginStatus, UsageNewAccount, UsageOAuthSlot, UsageRedeem, UsageRedemption, UsageRemoveProfile,
-    UsageRemoveAccount, UsageThresholds, UsageVendor,
+    UsageActiveAgentsResult, UsageAddProfile, UsageConnectKey, UsageDashboard, UsageEnabled,
+    UsageLoginAttempt, UsageLoginStart, UsageLoginStatus, UsageNewAccount, UsageOAuthSlot,
+    UsageRedeem, UsageRedemption, UsageRemoveProfile, UsageRemoveAccount, UsageThresholds, UsageVendor,
 )
 from lens.schemas import UsageArgs, UsageBucket, UsageResult
 
@@ -245,6 +245,12 @@ class UsageService(CommandService):
             outcome = store.redeem(body.slot, body.account_version, str(body.request_id)) if body.confirmed else "refused"
             return UsageRedemption(outcome=outcome, dashboard=store.snapshot())
         return await asyncio.to_thread(redeem)
+
+    @register_command
+    async def active_agents(self, body: UsageVendor, app_handle: "AppHandle") -> UsageActiveAgentsResult:
+        from lens.plugin.agent_inventory import query_active_agents
+
+        return await query_active_agents(body.provider, app_handle)
 
 
 @lru_cache(maxsize=4)

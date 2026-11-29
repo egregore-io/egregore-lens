@@ -6,7 +6,7 @@
 // (spec ruling #5). Opens ride the SAME explorer gesture tool-call rows use.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
-import type { SessionArtifactGroup } from "@/runtime/implementations/tauriCommands";
+import type { SessionArtifactGroup } from "@/runtime";
 import { RUNTIME_TURN_REFRESH_EVENT } from "@/stores/session/sessions/runtime/turnStatusEvents";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { requestPaneActivation } from "@/ui/workbench/routing";

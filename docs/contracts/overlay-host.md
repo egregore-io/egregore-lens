@@ -21,6 +21,20 @@ contract adds the AUTHORITY GATE that is missing today: a feature may not
 overlay mounts through `openOverlay(OverlayRef)` → `OverlayHost`, or through the
 toast store → `ToastHost`.
 
+### Waiting agent requests (T-480)
+
+The main workbench seats the waiting-request toast in its single
+`ToastHost` viewport. It reads the same volatile offer projection as
+Projects Center and has no expiry. Hiding the toast affects presentation
+only. The switcher shows one avatar per pending offer, ordered oldest first,
+opens on the newest, and advances when its current offer settles. A new
+offer can show the toast again. Answer navigation uses the workbench's
+navigation provider and opens the corresponding Needs you row.
+
+The toast may answer a command or file-edit offer through its guarded
+responder. Other elicitation actions are seated in Needs you. The toast
+has no write authority over the request lifetime.
+
 ## 1. The derived record
 
 ```ts

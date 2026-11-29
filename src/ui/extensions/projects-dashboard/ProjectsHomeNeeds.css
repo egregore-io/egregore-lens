@@ -1,6 +1,7 @@
 @layer lens-features {
   .ph-needs { min-width: 0; }
   .ph-needs > .project-need-heading { margin-block-end: var(--lens-space-2); }
+  .ph-needs > .lens-waiting-group + .lens-waiting-group-heading { margin-block-start: var(--lens-space-4); }
   .ph-need-side { margin-inline-end: var(--lens-space-2); opacity: 0; }
   .project-need-row-line:hover .ph-need-side, .project-need-row-line:focus-within .ph-need-side,
   .project-need-item[data-open="true"] .ph-need-side { opacity: 1; }

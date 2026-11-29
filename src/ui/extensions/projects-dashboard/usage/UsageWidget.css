@@ -1,0 +1,19 @@
+@layer lens-features {
+  .usage-widget { container: usage-widget / inline-size; border: 1px solid var(--lens-border-default); border-radius: var(--lens-radius-lg); padding: var(--lens-space-4); color: var(--lens-text-primary); background: var(--lens-bg-secondary); }
+  .usage-widget header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--lens-space-3); margin-bottom: var(--lens-space-3); }
+  .usage-widget h2, .usage-widget h3, .usage-widget p { margin: 0; }
+  .usage-widget h2 { font-size: var(--lens-text-base); font-weight: 600; }
+  .usage-widget h3 { font-size: var(--lens-text-sm); font-weight: 550; }
+  .usage-widget p, .usage-widget small { color: var(--lens-text-muted); font-size: var(--lens-text-xs); }
+  .usage-widget header p { margin-top: var(--lens-space-1); }
+  .usage-widget header button { min-height: 32px; padding: var(--lens-space-1) var(--lens-space-3); border: 1px solid var(--lens-border-strong); border-radius: var(--lens-radius-md); font-size: var(--lens-text-xs); color: var(--lens-text-secondary); }
+  .usage-widget header button:hover { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
+  .usage-widget header button:focus-visible { outline: 2px solid var(--lens-text-muted); outline-offset: 2px; }
+  .usage-widget .usage-widget-error { margin-bottom: var(--lens-space-3); }
+  .usage-widget-row { display: grid; grid-template-columns: minmax(145px, 1fr) minmax(0, 3fr); gap: var(--lens-space-4); align-items: center; padding-block: var(--lens-space-3); border-top: 1px solid var(--lens-border-default); }
+  .usage-widget-name { display: grid; gap: var(--lens-space-1); }
+  @container usage-widget (max-width: 660px) {
+    .usage-widget-row { grid-template-columns: 1fr; gap: var(--lens-space-2); }
+    .usage-widget-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--lens-space-2); }
+  }
+}

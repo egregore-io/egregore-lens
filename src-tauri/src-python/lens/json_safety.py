@@ -8,6 +8,7 @@ everything crossing it must already be plain JSON-shaped data.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,22 @@ except Exception:  # pragma: no cover - pydantic is present in normal Lens runs
 
 
 _JSON_PRIMITIVES = (str, int, float, bool, type(None))
+
+# The note the Electron bridge appends where it shortens a string for UI
+# transport. One format, so a writer can recognise a shortened buffer coming
+# back (T-517: a save once wrote this preview over the whole file).
+_TRANSPORT_TRUNCATION_RE = re.compile(
+    r"\n\.\.\.\[truncated [0-9,]+ chars for Electron UI transport; backend data unchanged\]"
+)
+
+
+def transport_truncation_marker(dropped_chars: int) -> str:
+    return f"\n...[truncated {dropped_chars:,} chars for Electron UI transport; backend data unchanged]"
+
+
+def count_transport_truncation_markers(text: str) -> int:
+    """How many Electron transport truncation notes ``text`` carries."""
+    return len(_TRANSPORT_TRUNCATION_RE.findall(text))
 
 
 def to_jsonable(value: Any, *, max_depth: int = 24, _depth: int = 0) -> Any:

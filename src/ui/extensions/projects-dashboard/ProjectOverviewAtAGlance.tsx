@@ -13,7 +13,7 @@ import "./project-glance.css";
 export type GlanceHeaderContent = { counts: ReactNode; manager: ReactNode; working: boolean };
 
 type Props = Pick<ProjectOverviewProps,
-  "projectId" | "detail" | "sessions" | "statusDigest" | "actions" | "actionsUnavailable" |
+  "projectId" | "detail" | "detailWitness" | "sessions" | "statusDigest" | "actions" | "actionsUnavailable" |
   "decisions" | "integrations" | "discussionThreads" | "onOpenSession" | "onOpenPlan" | "onOpenDecision" | "onOpenThread"
 > & { renderHeader(content: GlanceHeaderContent): ReactNode };
 

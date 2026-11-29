@@ -4,6 +4,48 @@ import type { UsageAccount, UsageDashboard, UsageTransport } from "@/runtime/typ
 
 const data: UsageDashboard = { accounts: [], warn: 40, alert: 15 };
 
+it("refuses reset spending on a retained reading after transport failure", async () => {
+  const account: UsageAccount = {provider: "codex", slot: 1, enabled: true, connected: true, account_version: "fixture-generation",
+    stale: false, auth_state: "ok", windows: [], history: [], observed_at: 100, next_check_at: 400, plan: null,
+    reset_credits: { available_count: 1, expires_at: [] }};
+  const api = { refresh: vi.fn().mockResolvedValueOnce({...data, accounts: [account]}).mockRejectedValueOnce(new Error("offline")),
+    redeemReset: vi.fn() } as unknown as UsageTransport;
+  const store = new UsageStore(api);
+  await store.refresh(); await store.refresh();
+  expect(await store.redeemReset(1, "fixture-generation", "fixture-request")).toBe("refused");
+  expect(api.redeemReset).not.toHaveBeenCalled();
+});
+
+it("keeps read failure independent of settings revisions while a refresh is in flight", async () => {
+  let reject!: (error: Error) => void;
+  const api = { refresh: vi.fn(() => new Promise<UsageDashboard>((_, fail) => { reject = fail; })),
+    setThresholds: vi.fn(async () => ({...data, warn: 42})) } as unknown as UsageTransport;
+  const store = new UsageStore(api);
+  const refresh = store.refresh();
+  await store.setThresholds(42, 15);
+  reject(new Error("offline")); await refresh;
+  expect(store.snapshot().readFailed).toBe(true);
+  expect(store.snapshot().warn).toBe(42);
+});
+
+it("shares one monitor cadence across the dashboard widget, details and monitor host", async () => {
+  vi.useFakeTimers();
+  try {
+    const api = { dashboard: vi.fn(async () => data), refresh: vi.fn(async () => data) } as unknown as UsageTransport;
+    const store = new UsageStore(api);
+    const cleanup = [store.mount(), store.mount(), store.mount()];
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.dashboard).toHaveBeenCalledTimes(1);
+    expect(api.refresh).toHaveBeenCalledTimes(1);
+    cleanup[0](); cleanup[1]();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api.refresh).toHaveBeenCalledTimes(2);
+    cleanup[2]();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api.refresh).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
 describe("usage dashboard", () => {
   it("shares in-flight reads and preserves a newer settings response", async () => {
     let finish!: (result: UsageDashboard) => void;
@@ -130,4 +172,45 @@ it.each([true, false])("returns cancelSignIn in_flight=%s status from transport"
   const result = await store.cancelSignIn("agy", 1, "flow-1");
   expect(result).toEqual({ status: "cancelled", in_flight: inFlight });
   expect(api.cancelSignIn).toHaveBeenCalledWith("agy", 1, "flow-1");
+});
+
+it("preserves available vs unavailable active-agent inventory across success, empty, malformed, rejected, and missing transport", async () => {
+  const agents = [
+    { name: "quartz", agentId: "a_quartz", sessionId: "s_quartz", presence: "online", project: "lens" },
+    { name: "sage", agentId: "a_sage", sessionId: "s_sage", presence: "busy", project: "" },
+  ];
+  const api = {
+    listActiveAgents: vi.fn()
+      .mockResolvedValueOnce({ status: "available", agents })
+      .mockResolvedValueOnce({ status: "available", agents: [] })
+      .mockResolvedValueOnce({ status: "unavailable", reason: "gateway_unavailable", agents: [] })
+      .mockResolvedValueOnce({ agents: [] })
+      .mockRejectedValueOnce(new Error("offline")),
+  } as unknown as UsageTransport;
+  const store = new UsageStore(api);
+  await expect(store.listActiveAgents("claude")).resolves.toEqual({ status: "available", agents });
+  expect(api.listActiveAgents).toHaveBeenCalledWith("claude");
+  await expect(store.listActiveAgents("claude")).resolves.toEqual({ status: "available", agents: [] });
+  await expect(store.listActiveAgents("claude")).resolves.toEqual({
+    status: "unavailable",
+    reason: "gateway_unavailable",
+    agents: [],
+  });
+  await expect(store.listActiveAgents("claude")).resolves.toEqual({
+    status: "unavailable",
+    reason: "invalid_response",
+    agents: [],
+  });
+  await expect(store.listActiveAgents("claude")).resolves.toEqual({
+    status: "unavailable",
+    reason: "request_failed",
+    agents: [],
+  });
+
+  const unavailableStore = new UsageStore(null);
+  await expect(unavailableStore.listActiveAgents("claude")).resolves.toEqual({
+    status: "unavailable",
+    reason: "port_unavailable",
+    agents: [],
+  });
 });

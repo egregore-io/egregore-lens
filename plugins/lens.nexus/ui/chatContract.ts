@@ -29,11 +29,13 @@ import {
 } from "./sessionModelState";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
-import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
+import { isLivePresence } from "./model";
+import { catalogRuntimeCurrent, runtimeUnhealthyReason, type RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { ChatControlRequestsAddOnCapability } from "@/ui/workbench/contracts/types";
 import { parseCompactCommand, type CompactCommand } from "./composerCompact";
-import type { NativeChoice } from "./acpModelCatalog";
+import type { AcpModelCatalog, NativeChoice, NativeConfigOption } from "./acpModelCatalog";
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
+import type { NexusSessionRuntimeMode } from "./sessionRuntimeMode";
 import { NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import { NEXUS_COMPACTION_KIND } from "./components/CompactionTranscriptMarker";
@@ -104,6 +106,8 @@ export type NexusSessionModelProfile = NonNullable<
     Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]
   >["profile"]
 >;
+type ChatModelOptions = NonNullable<NexusSessionModelProfile["modelOptions"]>;
+type ChatModelOptionControl = ChatModelOptions["controls"][number];
 export type NexusComposerTelemetry = NonNullable<NonNullable<
   Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]
 >["telemetry"]>;
@@ -367,6 +371,7 @@ export function buildNexusChatContract(options: {
   profile?: NexusSessionModelProfile;
   telemetry?: NexusComposerTelemetry;
   workingDirectory?: NexusComposerWorkingDirectory;
+  runtimeMode?: NexusSessionRuntimeMode;
   controlRequests?: ChatControlRequestsAddOnCapability;
   pagination?: {
     hasBefore: boolean;
@@ -606,6 +611,9 @@ export function buildNexusChatContract(options: {
       ...(options.mode === "session" && options.workingDirectory
         ? { workingDirectory: options.workingDirectory }
         : {}),
+      ...(options.mode === "session" && options.runtimeMode
+        ? { runtimeMode: options.runtimeMode }
+        : {}),
       ...(options.prepareSubmit
         ? { prepareSubmit: options.prepareSubmit }
         : {}),
@@ -666,44 +674,62 @@ export function buildNexusChatContract(options: {
 export function createNexusSessionModelProfile(options: {
   snapshot: SessionModelSnapshot;
   runtimeSnapshot?: RuntimeSnapshotState | null;
+  /** Read the current runtime snapshot at activation time (e.g. a menu held
+   * open across a runtime health transition). Falls back to `runtimeSnapshot`. */
+  readRuntimeSnapshot?(): RuntimeSnapshotState | null | undefined;
   refreshCatalog(): Promise<SessionModelSnapshot>;
   readSnapshot(): SessionModelSnapshot;
   setDesired(selection: DesiredSessionModelSelection): boolean;
   configureNative?(choice: NativeChoice, effort?: string): Promise<void>;
+  /** Set a non-model session option such as an ACP thought level or mode.
+   * The rendered offer travels with the pick so admission can refuse it
+   * once the runtime, revision or offered values have changed. */
+  configureOption?(offer: NativeConfigOption, value: string): Promise<void>;
+  /** Display name of the agent program, such as "Claude Code". */
+  programLabel?: string;
 }): NexusSessionModelProfile {
   // The model report is display evidence, not a catalog or native apply ack.
   // Omitted preserves the legacy applied-ack path; null means no live report.
+  const readRuntimeSnapshot = () =>
+    options.readRuntimeSnapshot ? options.readRuntimeSnapshot() : options.runtimeSnapshot;
   const catalogEvidence = options.snapshot.acpCatalog;
-  const nativeReport = catalogEvidence && catalogRuntimeCurrent(catalogEvidence.runtimeId, options.runtimeSnapshot)
-    ? catalogEvidence.reported : null;
-  const reported = composerReportedModel(options.runtimeSnapshot) ?? (nativeReport ? {
+  const catalog = options.snapshot.acpCatalog;
+  const catalogCurrent = Boolean(catalog && catalogRuntimeCurrent(catalog.runtimeId, options.runtimeSnapshot));
+  const nativeReport = catalogEvidence && catalogCurrent ? catalogEvidence.reported : null;
+  const runtimeReport = composerReportedModel(options.runtimeSnapshot);
+  const latestNativeConfiguration = nativeReport?.kind === "configured"
+    && nativeReport.source === "antigravity.native.model_footer"
+    && nativeReport.observedAt > (runtimeReport?.observedAt ?? -Infinity);
+  const catalogReport = nativeReport ? {
     modelId: nativeReport.modelId, description: nativeReport.kind === "responseReported" ? "response" : "configured",
     brand: undefined,
     title: (label: string) => nativeReport.kind === "responseReported" ? `Running ${label} (response-reported).` : `Configured ${label}.`,
-  } : null);
-  const catalog = options.snapshot.acpCatalog;
-  const configured = catalog && catalogRuntimeCurrent(catalog.runtimeId, options.runtimeSnapshot)
-    ? catalog.current : null;
+  } : null;
+  const reported = latestNativeConfiguration ? catalogReport : runtimeReport ?? catalogReport;
+  const configured = catalog && catalogCurrent ? catalog.current : null;
   const receipt = options.runtimeSnapshot === undefined ? options.snapshot.reportedActive : null;
   const activeId = reported?.modelId ?? configured?.id ?? receipt?.modelId;
-  const reportCatalog = reported && catalog && catalogRuntimeCurrent(catalog.runtimeId, options.runtimeSnapshot)
+  const reportCatalog = reported && catalog && catalogCurrent
     && (nativeReport || options.runtimeSnapshot?.runtime?.runtimeId === catalog.runtimeId)
     ? catalog : undefined;
   const matchesConfigured = configured && configured.id === activeId && (!reported || !!reportCatalog);
   const effort = matchesConfigured ? catalog?.effort : null;
   const desired = options.snapshot.desired;
   const julyCatalog = options.snapshot.catalog;
+  const julyCatalogCurrent = Boolean(julyCatalog && catalogRuntimeCurrent(julyCatalog.runtimeId, options.runtimeSnapshot));
   const nativeRequest = options.snapshot.nativeSwitch;
   const nativeBusy = nativeRequest && nativeRequest.status !== "rejected";
-  const nativeSelectable = Boolean(options.configureNative && catalog?.choices.length);
-  const readOnly = Boolean(nativeBusy) || (julyCatalog?.availability !== "selectable" && !nativeSelectable);
+  const nativeSelectable = Boolean(options.configureNative && catalogCurrent && catalog?.choices.length);
+  const julySelectable = Boolean(julyCatalogCurrent && julyCatalog?.availability === "selectable");
+  const readOnly = Boolean(nativeBusy) || (!julySelectable && !nativeSelectable);
+  const unhealthyReason = runtimeUnhealthyReason(catalog?.runtimeId ?? julyCatalog?.runtimeId, options.runtimeSnapshot);
   const catalogError = options.snapshot.catalogError;
   // Only the local validation diagnostic has known safe contents. Transport
   // errors can include URLs, credentials or whole response bodies.
   const catalogWarning = catalogError === undefined
     ? nativeRequest?.status === "unknown" ? "Model switch outcome is unknown. Check the agent terminal; it was not retried."
       : nativeRequest?.status === "rejected" ? "The agent rejected this model change. Choose another model."
-        : nativeSelectable && catalog?.globalDefaultRisk ? catalog.note || "Changing the model may also change the program's global default." : undefined
+        : undefined
     : catalogError === INVALID_SESSION_MODEL_CATALOG
       ? "The session returned an invalid model catalog."
       : "The session model catalog request failed.";
@@ -714,8 +740,11 @@ export function createNexusSessionModelProfile(options: {
   const receiptCatalog = julyCatalog && receipt?.runtimeId === julyCatalog.runtimeId
     && receipt.catalogRevision === julyCatalog.catalogRevision && receipt.adapterGeneration === julyCatalog.adapterGeneration
     ? julyCatalog : null;
+  const agyResponseChoice = reported?.brand === "agy" && reportCatalog?.choices.find(choice =>
+    choice.efforts?.some(level => reported.modelId === `${choice.id}-${level}`));
   const currentLabel = reported
     ? reportCatalog?.displayModels.find(model => model.id === reported.modelId)?.label
+      ?? (agyResponseChoice ? agyResponseChoice.label : undefined)
       ?? julyModelLabel(boundCatalog, reported.modelId)
     : configured?.label ?? (receipt && julyModelLabel(receiptCatalog, receipt.modelId));
   // Desired state carries the catalog revision but no runtime or adapter identity.
@@ -731,32 +760,57 @@ export function createNexusSessionModelProfile(options: {
   else currentTitle = readOnly ? "No model reported." : "No model selected.";
   if (reported && configured && reported.modelId !== configured.id) currentTitle += ` Configured ${configured.label} for the next turn.`;
   if (effort) currentTitle += ` Configured effort is ${effort.label}.`;
+  const headedEffort = !effort && catalog?.backend === "headed" && catalog.reported?.effort
+    && catalog.reported.modelId === activeId ? catalog.reported.effort : undefined;
+  if (headedEffort) currentTitle += ` Effort is ${effortLabel(headedEffort)}.`;
   if (nativeRequest) {
     const choiceLabel = catalog?.displayModels.find(value => value.id === nativeRequest.modelId)?.label ?? nativeRequest.modelId;
     currentTitle += nativeRequest.status === "unknown" ? " Model switch outcome is unknown; check the agent terminal."
       : nativeRequest.status === "rejected" ? ` The agent rejected the change to ${choiceLabel}.`
+      : nativeRequest.wait === "waiting_for_turn" ? ` Switches to ${choiceLabel} after this turn.`
+      : nativeRequest.wait === "waiting_for_composer" ? ` Switches to ${choiceLabel} when the composer is ready.`
       : ` Waiting for the agent to confirm ${choiceLabel}.`;
   }
   const nativeChoiceLabel = nativeRequest && (catalog?.displayModels.find(value => value.id === nativeRequest.modelId)?.label ?? nativeRequest.modelId);
   const nativeStatusLabel = nativeRequest?.status === "unknown" ? "Model change unconfirmed"
     : nativeRequest?.status === "rejected" ? "Model change rejected"
+    : nativeRequest?.wait === "waiting_for_turn" ? "Switches after this turn"
+    : nativeRequest?.wait === "waiting_for_composer" ? "Switch queued"
     : nativeRequest ? `Switching to ${nativeChoiceLabel}…` : undefined;
   const selectedTitle = desiredLabel ? `Selected ${desiredLabel} for the next turn. ` : "";
   let actionTitle: string;
   if (catalogWarning) actionTitle = catalogWarning;
   else if (!catalog && !julyCatalog) actionTitle = "Awaiting the session model catalog.";
-  else if (readOnly) actionTitle = catalog?.readOnlyReason ?? "Model selection is read-only in Lens.";
+  else if (readOnly) actionTitle = unhealthyReason ?? catalog?.readOnlyReason ?? "Model selection is read-only in Lens.";
   else actionTitle = currentLabel || desired ? "Click to switch model." : "Click to pick one.";
   const refresh = async () => {
     await options.refreshCatalog();
   };
+  const liveModelGroups = catalogError
+    ? undefined
+    : snapshotModelGroups(options.snapshot, Boolean(options.configureNative), options.runtimeSnapshot);
   return {
     presentation: {
       label: nativeStatusLabel ?? desiredLabel ?? currentLabel ?? undefined,
       title: `${selectedTitle}${currentTitle} ${actionTitle}`,
       readOnly,
       ...(catalogWarning && { catalogWarning }),
+      ...(readOnly && {
+        readOnlyReason: nativeBusy ? "Wait for the model change to finish."
+          : unhealthyReason ?? catalog?.readOnlyReason ?? "Model selection is read-only in Lens.",
+      }),
     },
+    ...(catalog && catalogCurrent && !catalogError ? {
+      modelOptions: sessionModelOptions({
+        catalog,
+        modelId: configured?.id ?? activeId ?? null,
+        busyReason: nativeBusy ? "Wait for the model change to finish." : undefined,
+        isRuntimeCurrent: () => catalogRuntimeCurrent(catalog.runtimeId, readRuntimeSnapshot()),
+        configureNative: options.configureNative,
+        configureOption: options.configureOption,
+        programLabel: options.programLabel,
+      }),
+    } : {}),
     activeModel: activeId
       ? { provider: activeId, reasoningEffort: profileEffort(effort?.id) }
       : null,
@@ -771,13 +825,11 @@ export function createNexusSessionModelProfile(options: {
       : null,
     activeProfile: null,
     apiMode: "stream",
+    ...(liveModelGroups ? { modelGroups: liveModelGroups } : {}),
     listModelGroups: async () => {
       const snapshot = await options.refreshCatalog();
       if (snapshot.catalogError) throw new Error(snapshot.catalogError);
-      if (snapshot.acpCatalog && options.configureNative) return snapshot.acpCatalog.choices.map(choice => ({
-        provider: choice.id, available: true, models: [{ id: choice.id, label: choice.label, model: choice.id, catalogOffer: choice.offerKey }],
-      }));
-      return sessionModelGroups(snapshot.catalog);
+      return snapshotModelGroups(snapshot, Boolean(options.configureNative), readRuntimeSnapshot()) ?? [];
     },
     refreshProfiles: refresh,
     setApiMode() {
@@ -785,7 +837,11 @@ export function createNexusSessionModelProfile(options: {
     },
     setModel(selection) {
       const snapshot = options.readSnapshot();
+      const currentRuntime = readRuntimeSnapshot();
       if (snapshot.acpCatalog && options.configureNative) {
+        if (!catalogRuntimeCurrent(snapshot.acpCatalog.runtimeId, currentRuntime)) {
+          throw new Error("Model switching requires a live agent runtime");
+        }
         const choice = typeof selection.catalogOffer === "string"
           ? snapshot.acpCatalog.choices.find(value => value.id === selection.provider && value.offerKey === selection.catalogOffer) : undefined;
         if (!choice) throw new Error("This model is no longer offered by the exact session");
@@ -795,6 +851,7 @@ export function createNexusSessionModelProfile(options: {
       const catalog = snapshot.catalog;
       if (
         catalog?.availability !== "selectable" ||
+        !catalogRuntimeCurrent(catalog.runtimeId, currentRuntime) ||
         !catalog.models?.some((model) => model.id === selection.provider)
       ) {
         throw new Error(
@@ -816,19 +873,103 @@ export function createNexusSessionModelProfile(options: {
   };
 }
 
-function julyModelLabel(catalog: SessionModelCatalog | null, id: string): string {
-  return catalog?.models?.find(model => model.id === id)?.displayName ?? id;
+const EFFORT_LABELS: Readonly<Record<string, string>> = {
+  none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High",
+  xhigh: "Extra High", max: "Max", ultra: "Ultra",
+};
+
+function effortLabel(id: string): string {
+  return EFFORT_LABELS[id] ?? (id ? id[0].toUpperCase() + id.slice(1) : id);
 }
 
-function catalogRuntimeCurrent(runtimeId: string, snapshot: RuntimeSnapshotState | null | undefined): boolean {
-  if (snapshot?.closed || snapshot?.phase === "disconnected") return false;
-  // The runtime report stream and exact-session catalog are independent reads.
-  // Only a complete live roster can establish that this runtime has retired.
-  if (snapshot?.phase !== "ready") return true;
-  const runtime = snapshot.runtimes
-    ? snapshot.runtimes.find(row => row.runtimeId === runtimeId)
-    : snapshot.runtime;
-  return runtime?.runtimeId === runtimeId && runtime.active && runtime.presence !== "offline" && runtime.stoppedAt == null;
+/** The current model's options: headed per-model efforts, or ACP config selects. */
+export function sessionModelOptions(input: {
+  catalog: AcpModelCatalog;
+  modelId: string | null;
+  busyReason?: string;
+  isRuntimeCurrent?(): boolean;
+  configureNative?(choice: NativeChoice, effort?: string): Promise<void>;
+  configureOption?(offer: NativeConfigOption, value: string): Promise<void>;
+  programLabel?: string;
+}): ChatModelOptions {
+  const { catalog, modelId, busyReason } = input;
+  const bindingKey = catalog.bindingKey;
+  const modelLabel = modelId
+    ? catalog.displayModels.find(model => model.id === modelId)?.label ?? modelId : undefined;
+  const controls: ChatModelOptionControl[] = [];
+  let reasoningUnavailableReason: string | undefined;
+  if (catalog.backend === "headed") {
+    const choice = modelId ? catalog.choices.find(value => value.id === modelId) : undefined;
+    const efforts = choice?.efforts ?? [];
+    const configureNative = input.configureNative;
+    if (choice && efforts.length > 0 && configureNative) {
+      const current = catalog.reported?.modelId === modelId && catalog.reported.effort
+        ? catalog.reported.effort
+        : catalog.switchFacts.confirmed?.modelId === modelId ? catalog.switchFacts.confirmed.effort ?? null : null;
+      controls.push({
+        id: "effort", label: "Reasoning", role: "reasoning",
+        ...(choice.offerKey ? { offerKey: choice.offerKey } : {}),
+        ...(bindingKey ? { bindingKey } : {}),
+        current: current && efforts.includes(current) ? current : null,
+        choices: efforts.map(id => ({ id, label: effortLabel(id) })),
+        ...(busyReason ? { disabledReason: busyReason } : {}),
+        select: (effort) => {
+          if (input.isRuntimeCurrent && !input.isRuntimeCurrent()) {
+            throw new Error("Model switching requires a live agent runtime");
+          }
+          return configureNative(choice, effort);
+        },
+      });
+    } else if (catalog.choices.length > 0 && catalog.choices.every(value => !value.efforts?.length)) {
+      reasoningUnavailableReason = `${input.programLabel ?? "This agent"} doesn't tell Lens its effort levels, so effort can't be set from here yet.`;
+    } else if (!choice) {
+      reasoningUnavailableReason = modelLabel
+        ? `Lens can't set effort for ${modelLabel}. Pick a listed model first.`
+        : "Effort levels appear once the agent reports its model.";
+    } else {
+      reasoningUnavailableReason = `${modelLabel ?? "This model"} has no effort levels.`;
+    }
+  } else if (catalog.backend === "acp") {
+    for (const option of catalog.options) {
+      const configureOption = input.configureOption;
+      const disabledReason = !option.writable || !configureOption
+        ? "This agent doesn't let Lens change it."
+        : busyReason;
+      controls.push({
+        id: option.configId,
+        label: option.label,
+        ...(option.role ? { role: option.role } : {}),
+        ...(option.offerKey ? { offerKey: option.offerKey } : {}),
+        ...(bindingKey ? { bindingKey } : {}),
+        current: option.current?.id ?? null,
+        choices: option.values.map(value => ({
+          id: value.id, label: value.label, ...(value.description ? { description: value.description } : {}),
+        })),
+        ...(disabledReason ? { disabledReason } : {}),
+        select: (value) => {
+          if (!configureOption) throw new Error("This agent doesn't let Lens change it.");
+          if (input.isRuntimeCurrent && !input.isRuntimeCurrent()) {
+            throw new Error("Changing this option requires a live agent runtime");
+          }
+          return configureOption(option, value);
+        },
+      });
+    }
+    if (!controls.some(control => control.role === "reasoning")) {
+      reasoningUnavailableReason = `${input.programLabel ?? "This agent"} doesn't offer effort levels.`;
+    }
+  } else {
+    reasoningUnavailableReason = "This agent doesn't offer effort levels.";
+  }
+  return {
+    ...(modelLabel ? { modelLabel } : {}),
+    controls,
+    ...(reasoningUnavailableReason ? { reasoningUnavailableReason } : {}),
+  };
+}
+
+function julyModelLabel(catalog: SessionModelCatalog | null, id: string): string {
+  return catalog?.models?.find(model => model.id === id)?.displayName ?? id;
 }
 
 function profileEffort(value: string | undefined): ReasoningEffort {
@@ -846,7 +987,7 @@ function composerReportedModel(snapshot: RuntimeSnapshotState | null | undefined
   const binding = snapshot.report.binding;
   const report = runtime?.modelReport;
   if (!runtime || runtime.agentId !== binding.agentId || runtime.runtimeId !== binding.runtimeId
-    || !runtime.active || runtime.presence === "offline" || runtime.stoppedAt != null || !report?.observerActive) return null;
+    || !runtime.active || !isLivePresence(runtime.presence) || runtime.stoppedAt != null || !report?.observerActive) return null;
   for (const [slot, description, title] of [
     [report.responseReported, "response", (label: string) => `Running ${label} (response-reported).`],
     [report.turnSelected, "turn selection", (label: string) => `Selected ${label} for this turn.`],
@@ -854,12 +995,31 @@ function composerReportedModel(snapshot: RuntimeSnapshotState | null | undefined
   ] as const) {
     if (slot.status === "observed") return {
       modelId: slot.observation.modelId,
+      observedAt: slot.observation.nativeReportedAt ?? slot.observation.observedAt,
       description,
       title,
       brand: slot.observation.providerId ?? runtime.harness,
     };
   }
   return null;
+}
+
+function snapshotModelGroups(
+  snapshot: SessionModelSnapshot,
+  configureNative: boolean,
+  runtimeSnapshot: RuntimeSnapshotState | null | undefined,
+): ProviderGroup[] | undefined {
+  const acpCatalog = configureNative ? snapshot.acpCatalog : null;
+  const catalog = acpCatalog ?? snapshot.catalog;
+  if (!catalog || !catalogRuntimeCurrent(catalog.runtimeId, runtimeSnapshot)) return undefined;
+  if (acpCatalog) {
+    return acpCatalog.choices.map((choice) => ({
+      provider: choice.id,
+      available: true,
+      models: [{ id: choice.id, label: choice.label, model: choice.id, catalogOffer: choice.offerKey }],
+    }));
+  }
+  return sessionModelGroups(snapshot.catalog);
 }
 
 function sessionModelGroups(

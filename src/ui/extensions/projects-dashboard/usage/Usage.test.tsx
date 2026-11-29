@@ -12,9 +12,13 @@ const { usage, navigate } = vi.hoisted(() => ({
     accounts: [] as UsageAccount[], warn: 40, alert: 15, loading: false, error: null,
     addAccount: vi.fn(), removeAccount: vi.fn(), beginSignIn: vi.fn(), completeSignIn: vi.fn(), cancelSignIn: vi.fn(),
     connectKey: vi.fn(), redeemReset: vi.fn(), refresh: vi.fn(), setThresholds: vi.fn(), setEnabled: vi.fn(),
+    listActiveAgents: vi.fn(),
   },
 }));
-vi.mock("@/ports/usage/UsagePort", () => ({ useUsage: () => usage }));
+vi.mock("@/ports/usage/UsagePort", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/ports/usage/UsagePort")>();
+  return { ...actual, useUsage: () => usage };
+});
 vi.mock("@/ui/extensions/host", () => ({ useNavigation: () => ({ to: navigate }) }));
 
 const now = Math.floor(Date.now() / 1000);
@@ -44,8 +48,29 @@ beforeEach(() => {
   usage.redeemReset.mockResolvedValue("reset");
   usage.setThresholds.mockResolvedValue(undefined);
   usage.setEnabled.mockResolvedValue(undefined);
+  usage.listActiveAgents.mockResolvedValue({ status: "available", agents: [] });
 });
 afterEach(cleanup);
+
+it("uses the same agy bars in the compact strip and details regardless of producer or percentage order", () => {
+  usage.accounts = [account("agy", { windows: [
+    { key: "bucket_1", label: "Gemini Weekly", weekly: true, percent_left: 85, remaining_amount: null, resets_at: now + 5000 },
+    { key: "bucket_2", label: "Gemini Daily", weekly: false, percent_left: 74, remaining_amount: null, resets_at: now + 2400 },
+    { key: "bucket_3", label: "Claude and GPT Weekly", weekly: true, percent_left: 21, remaining_amount: null, resets_at: now + 5000 },
+    { key: "bucket_4", label: "Claude and GPT Daily", weekly: false, percent_left: 14, remaining_amount: null, resets_at: now + 2400 },
+  ] })];
+  const dashboard = render(<UsageStrip />);
+  const meters = (el: HTMLElement) => within(el).getAllByRole("meter").map(m => m.getAttribute("aria-label"));
+  const selected = meters(dashboard.container);
+  expect(selected).toEqual(["Claude and GPT Weekly left", "Claude and GPT Daily left"]);
+  expect(dashboard.container.querySelector(".usage-allowance-legend")).toBeNull();
+  dashboard.unmount();
+  const details = render(<CliProxyPage section="usage" onSection={vi.fn()} />);
+  expect(meters(details.container)).toEqual(selected.map(label => "agy " + label));
+  usage.accounts[0].windows.reverse();
+  details.rerender(<CliProxyPage section="usage" onSection={vi.fn()} />);
+  expect(meters(details.container)).toEqual(selected.map(label => "agy " + label));
+});
 
 describe("Projects usage", () => {
   it("shows enabled profiles, percent remaining and count-only buckets, and opens the shared quick view", async () => {
@@ -112,7 +137,7 @@ describe("Projects usage", () => {
     })];
     render(<CliProxyPage section="usage" onSection={vi.fn()} />);
     expect(screen.queryByText(/% weekly left,/)).toBeNull();
-    expect(screen.getByText("Awaiting an update")).toBeTruthy();
+    expect(screen.getByText("Awaiting update")).toBeTruthy();
     expect((screen.getByRole("button", { name: "Reset" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
@@ -124,8 +149,11 @@ it("uses compact strip labels and keeps full names on meter descriptions", () =>
     { key: "seven_day", label: "7-day limit", percent_left: 73, remaining_amount: null, resets_at: null, weekly: true },
   ] })];
   render(<UsageStrip />);
-  for (const label of ["7d Fable", "5h", "7d"]) expect(screen.getByText(label)).toBeTruthy();
-  expect(screen.getByRole("meter", { name: "7-day Fable 5 left" })).toBeTruthy();
+  expect(screen.getByText("7d·5h")).toBeTruthy();
+  expect(screen.getByTitle("7-day limit · 5-hour limit")).toBeTruthy();
+  expect(screen.queryByText("5h")).toBeNull();
+  expect(document.querySelector(".usage-allowance-legend")).toBeNull();
+  expect(screen.getByRole("meter", { name: "7-day limit left" })).toBeTruthy();
 });
 
 it("starts vendor login in the newly allocated slot and cancels the active attempt", async () => {
@@ -202,7 +230,7 @@ it.each(["strip", "quick view", "Accounts"] as const)(
     expect(withinSurface.getByText(/last known/i)).toBeTruthy();
     expect(withinSurface.queryByText(/weekly left,/)).toBeNull();
     if (surface !== "Accounts") {
-      expect(withinSurface.getByRole("meter", { name: "Weekly left" }).getAttribute("aria-valuenow")).toBe("38");
+      expect(withinSurface.getByRole("meter", { name: /Weekly left$/ }).getAttribute("aria-valuenow")).toBe("38");
     }
   },
 );
@@ -344,4 +372,598 @@ it("exits waiting state on failed or expired sign-in, shows step diagnostic, and
   // Close dismisses the failure banner cleanly.
   fireEvent.click(agy.getByRole("button", { name: "Close" }));
   expect(agy.queryByText(/Sign-in timed out\./)).toBeNull();
+});
+
+describe("UsageStrip vendor grouping", () => {
+  it("groups multi-account vendors under one vendor header while keeping single-account vendors as single compact rows", async () => {
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: now + 60 * 3600 },
+          { key: "five_hour", label: "5-hour limit", weekly: false, percent_left: 40, remaining_amount: null, resets_at: now + 7200 },
+          { key: "seven_day_fable_5", label: "7-day Fable 5", weekly: true, percent_left: 25, remaining_amount: null, resets_at: now + 60 * 3600 },
+        ],
+      }),
+      account("codex", {
+        slot: 1,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 82, remaining_amount: null, resets_at: now + 147 * 3600 },
+          { key: "five_hour", label: "5-hour limit", weekly: false, percent_left: 90, remaining_amount: null, resets_at: now + 3600 },
+        ],
+      }),
+      account("claude", {
+        slot: 2,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 84, remaining_amount: null, resets_at: now + 50 * 3600 },
+          { key: "five_hour", label: "5-hour limit", weekly: false, percent_left: 95, remaining_amount: null, resets_at: now + 3600 },
+        ],
+      }),
+      account("agy", {
+        slot: 1,
+        windows: [
+          { key: "claude_gpt_weekly", label: "Claude and GPT Weekly", weekly: true, percent_left: 85, remaining_amount: null, resets_at: now + 12600 },
+          { key: "gemini_weekly", label: "Gemini Weekly", weekly: true, percent_left: 92, remaining_amount: null, resets_at: now + 12600 },
+        ],
+      }),
+      account("glm", { slot: 1, auth_state: "expired", windows: [] }),
+      account("opencode-go", { slot: 1, auth_state: "not_seen", windows: [] }),
+    ];
+
+    render(<UsageStrip />);
+    const strip = screen.getByRole("region", { name: "Usage" });
+    const topItems = Array.from(strip.querySelectorAll(".usage-strip-list > li"));
+    expect(topItems).toHaveLength(5);
+
+    const vendorOrder = topItems.map(item =>
+      item.querySelector(".usage-strip-vendor-name")?.textContent ??
+      item.querySelector(".usage-strip-name")?.textContent);
+    expect(vendorOrder).toEqual(["Claude", "Codex", "agy", "GLM", "OpenCode Go"]);
+
+    expect(strip.querySelectorAll(".usage-strip-vendor")).toHaveLength(1);
+    expect(within(strip).queryByText("Claude · Account 1")).toBeNull();
+    expect(within(strip).queryByText("Claude · Account 2")).toBeNull();
+
+    const claudeList = within(strip).getByRole("list", { name: "Claude" });
+    const claudeRows = within(claudeList).getAllByRole("button");
+    expect(claudeRows).toHaveLength(2);
+    expect(claudeRows.map(btn => btn.querySelector(".usage-strip-name")?.textContent)).toEqual(["Account 1", "Account 2"]);
+    expect(claudeRows.every(btn => btn.getAttribute("data-nested") === "true")).toBe(true);
+
+    expect(claudeRows[0].getAttribute("aria-label")).toContain("Claude · Account 1");
+    expect(claudeRows[0].getAttribute("aria-label")).toContain("5%");
+    expect(within(claudeRows[0]).getAllByRole("meter")).toHaveLength(2);
+    expect(within(claudeRows[0]).getByText("5%")).toBeTruthy();
+    expect(within(claudeRows[0]).getByText(/2d (11|12)h/)).toBeTruthy();
+    expect(within(claudeRows[0]).getByLabelText("Weekly allowance below threshold")).toBeTruthy();
+
+    expect(within(claudeRows[1]).getByText("84%")).toBeTruthy();
+    expect(within(claudeRows[1]).queryByLabelText("Weekly allowance below threshold")).toBeNull();
+
+    // Extra limits remain available on hover/focus without crowding the compact row.
+    fireEvent.focus(claudeRows[0]);
+    const tooltips = await screen.findAllByRole("tooltip");
+    expect(tooltips.some(tip => tip.textContent?.includes("7-day Fable 5 · 25%"))).toBe(true);
+
+    // Single-account vendors stay single compact rows carrying the vendor name and status.
+    expect(within(strip).getByRole("button", { name: /Codex usage/ })).toBeTruthy();
+    expect(within(strip).getByRole("button", { name: /agy usage/ })).toBeTruthy();
+    expect(within(strip).getByText("Login expired")).toBeTruthy();
+    expect(within(strip).getByText("Not seen yet")).toBeTruthy();
+  });
+
+  it("handles 3+ accounts with not-seen/error states and collapses to a single row when only one account is enabled", () => {
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 50, remaining_amount: null, resets_at: now + 3600 }],
+      }),
+      account("claude", {
+        slot: 2,
+        auth_state: "not_seen",
+        stale: true,
+        observed_at: null,
+        windows: [],
+      }),
+      account("claude", {
+        slot: 3,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 10, remaining_amount: null, resets_at: now + 3600 }],
+      }),
+      account("codex", { slot: 1, enabled: false }),
+      account("codex", {
+        slot: 2,
+        enabled: true,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 75, remaining_amount: null, resets_at: now + 7200 }],
+      }),
+    ];
+
+    render(<UsageStrip />);
+    const strip = screen.getByRole("region", { name: "Usage" });
+    expect(strip.querySelectorAll(".usage-strip-vendor")).toHaveLength(1);
+
+    const claudeList = within(strip).getByRole("list", { name: "Claude" });
+    const claudeRows = within(claudeList).getAllByRole("button");
+    // Accounts stay in slot order (Account 1, 2, 3) under their vendor header even when Account 3 is tighter.
+    expect(claudeRows.map(btn => btn.querySelector(".usage-strip-name")?.textContent)).toEqual([
+      "Account 1",
+      "Account 2",
+      "Account 3",
+    ]);
+    expect(within(claudeRows[1]).getByText("Usage unavailable")).toBeTruthy();
+
+    // Only one Codex account is enabled, so it renders as a single compact row rather than a section header.
+    const codexRow = within(strip).getByRole("button", { name: /Codex · Account 2 usage/ });
+    expect(codexRow.getAttribute("data-nested")).toBeNull();
+    expect(codexRow.querySelector(".usage-strip-name")?.textContent).toBe("Codex · Account 2");
+  });
+
+  it("restores focus to Account 1's live singleton button when closing quick view after disabling Account 2", async () => {
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: now + 3600 }],
+      }),
+      account("claude", {
+        slot: 2,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 84, remaining_amount: null, resets_at: now + 7200 }],
+      }),
+    ];
+
+    const view = render(<UsageStrip />);
+    const claudeList = screen.getByRole("list", { name: "Claude" });
+    const openerButton = within(claudeList).getByRole("button", { name: /Claude · Account 1 usage/ });
+    fireEvent.click(openerButton);
+    await screen.findByRole("dialog", { name: "Usage" });
+
+    usage.accounts = [usage.accounts[0], { ...usage.accounts[1], enabled: false }];
+    view.rerender(<UsageStrip />);
+    expect(screen.queryByRole("list", { name: "Claude" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close usage" }));
+    const liveSingleton = screen.getByRole("button", { name: /Claude · Account 1 usage/ });
+    expect(liveSingleton.getAttribute("data-nested")).toBeNull();
+    expect(document.activeElement).toBe(liveSingleton);
+  });
+
+  it("restores focus to Account 1's live nested button when closing quick view after enabling Account 2", async () => {
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        enabled: true,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: now + 3600 }],
+      }),
+      account("claude", {
+        slot: 2,
+        enabled: false,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 84, remaining_amount: null, resets_at: now + 7200 }],
+      }),
+    ];
+
+    const view = render(<UsageStrip />);
+    const openerButton = screen.getByRole("button", { name: /Claude · Account 1 usage/ });
+    expect(openerButton.getAttribute("data-nested")).toBeNull();
+    fireEvent.click(openerButton);
+    await screen.findByRole("dialog", { name: "Usage" });
+
+    usage.accounts = [usage.accounts[0], { ...usage.accounts[1], enabled: true }];
+    view.rerender(<UsageStrip />);
+    const claudeList = screen.getByRole("list", { name: "Claude" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Close usage" }));
+    const liveNested = within(claudeList).getByRole("button", { name: /Claude · Account 1 usage/ });
+    expect(liveNested.getAttribute("data-nested")).toBe("true");
+    expect(document.activeElement).toBe(liveNested);
+  });
+
+  it("falls back focus to the Usage strip header button when the opening account row is disabled inside quick view", async () => {
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        enabled: true,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: now + 3600 }],
+      }),
+      account("claude", {
+        slot: 2,
+        enabled: true,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 84, remaining_amount: null, resets_at: now + 7200 }],
+      }),
+    ];
+
+    const view = render(<UsageStrip />);
+    const claudeList = screen.getByRole("list", { name: "Claude" });
+    fireEvent.click(within(claudeList).getByRole("button", { name: /Claude · Account 1 usage/ }));
+    await screen.findByRole("dialog", { name: "Usage" });
+
+    usage.accounts = [{ ...usage.accounts[0], enabled: false }, usage.accounts[1]];
+    view.rerender(<UsageStrip />);
+    expect(screen.queryByRole("button", { name: /Claude · Account 1 usage/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close usage" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Open usage quick view" }));
+  });
+
+  it("derives compact percentage, reset countdown, tone, spoken label and ordering from the governing track windows only", async () => {
+    const t = Math.floor(Date.now() / 1000);
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        observed_at: t,
+        windows: [
+          { key: "seven_day_fable_5", label: "7-day Fable 5", weekly: true, percent_left: 2, remaining_amount: null, resets_at: t + 125 },
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 73, remaining_amount: null, resets_at: t + 4 * 86400 + 30 },
+          { key: "five_hour", label: "5-hour limit", weekly: false, percent_left: 70, remaining_amount: null, resets_at: t + 7230 },
+        ],
+      }),
+      account("codex", {
+        slot: 1,
+        observed_at: t,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 50, remaining_amount: null, resets_at: t + 3 * 86400 + 30 },
+        ],
+      }),
+    ];
+
+    render(<UsageStrip />);
+    const strip = screen.getByRole("region", { name: "Usage" });
+    const rows = within(strip).getAllByRole("button").filter(b => b.classList.contains("usage-strip-row"));
+    // Codex (50% governing) must sort ahead of Claude (70% governing) despite Claude's hover-only 2% Fable allowance.
+    expect(rows.map(r => r.querySelector(".usage-strip-name")?.textContent)).toEqual(["Codex", "Claude"]);
+
+    const claudeRow = rows[1];
+    expect(within(claudeRow).getByText("7d·5h")).toBeTruthy();
+    expect(claudeRow.querySelector(".usage-strip-value")?.textContent).toBe("70%");
+    expect(claudeRow.querySelector(".usage-countdown")?.textContent).toBe("2h 0m");
+    expect(claudeRow.getAttribute("data-tone")).toBe("neutral");
+    expect(claudeRow.getAttribute("aria-label")).toBe("Claude usage, 5-hour limit 70%, Signed in");
+    expect(claudeRow.getAttribute("aria-label")).not.toContain("Fable");
+    expect(claudeRow.getAttribute("aria-label")).not.toContain("2%");
+
+    // Hover/focus tooltip still keeps the extra scoped allowance visible.
+    fireEvent.focus(claudeRow);
+    const tip = await screen.findByRole("tooltip");
+    expect(tip.textContent).toContain("7-day Fable 5 · 2%");
+    expect(tip.textContent).toContain("7-day limit · 73%");
+    expect(tip.textContent).toContain("5-hour limit · 70%");
+  });
+
+  it("clears expired percentages from compact value, tone, spoken name, bell and tooltip", async () => {
+    const t = Math.floor(Date.now() / 1000);
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        observed_at: t,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 3, remaining_amount: null, resets_at: t - 10 },
+        ],
+      }),
+      account("codex", {
+        slot: 1,
+        observed_at: t,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 3, remaining_amount: null, resets_at: t - 10 },
+          { key: "five_hour", label: "5-hour limit", weekly: false, percent_left: 70, remaining_amount: null, resets_at: t + 7230 },
+        ],
+      }),
+    ];
+
+    render(<UsageStrip />);
+    const strip = screen.getByRole("region", { name: "Usage" });
+    const rows = within(strip).getAllByRole("button").filter(b => b.classList.contains("usage-strip-row"));
+    // Active Codex (70%) sorts ahead of elapsed Claude (no live percent).
+    expect(rows.map(r => r.querySelector(".usage-strip-name")?.textContent)).toEqual(["Codex", "Claude"]);
+
+    const codexRow = rows[0];
+    expect(codexRow.querySelector(".usage-strip-value")?.textContent).toBe("70%");
+    expect(codexRow.querySelector(".usage-countdown")?.textContent).toBe("2h 0m");
+    expect(codexRow.getAttribute("data-tone")).toBe("neutral");
+    expect(codexRow.getAttribute("aria-label")).toBe("Codex usage, 5-hour limit 70%, Signed in");
+    expect(within(codexRow).queryByLabelText("Weekly allowance below threshold")).toBeNull();
+
+    const claudeRow = rows[1];
+    expect(claudeRow.querySelector(".usage-strip-value")?.textContent).toBe("Awaiting");
+    expect(claudeRow.querySelector(".usage-countdown")?.textContent).toBe("—");
+    expect(claudeRow.getAttribute("data-tone")).toBe("neutral");
+    expect(claudeRow.getAttribute("aria-label")).toBe("Claude usage, 7-day limit Awaiting update, Signed in");
+    expect(claudeRow.getAttribute("aria-label")).not.toContain("3%");
+    expect(within(claudeRow).queryByLabelText("Weekly allowance below threshold")).toBeNull();
+
+    fireEvent.focus(claudeRow);
+    const tip = await screen.findByRole("tooltip");
+    expect(tip.textContent).toContain("7-day limit · Awaiting update");
+    expect(tip.textContent).not.toContain("3%");
+  });
+
+  it("prefers a live count-only governing window over an expired percentage window, while keeping a live percentage ahead of count-only", () => {
+    const t = Math.floor(Date.now() / 1000);
+    usage.accounts = [
+      account("agy", {
+        slot: 1,
+        observed_at: t,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 3, remaining_amount: null, resets_at: t - 10 },
+          { key: "five_hour", label: "5-hour calls", weekly: false, percent_left: null, remaining_amount: 9, resets_at: null },
+        ],
+      }),
+      account("glm", {
+        slot: 1,
+        observed_at: t,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 34, remaining_amount: null, resets_at: t + 7230 },
+          { key: "five_hour", label: "5-hour calls", weekly: false, percent_left: null, remaining_amount: 9, resets_at: null },
+        ],
+      }),
+    ];
+
+    render(<UsageStrip />);
+    const agyRow = screen.getByRole("button", { name: "agy usage, 5-hour calls 9 left, Signed in" });
+    expect(agyRow.querySelector(".usage-strip-value")?.textContent).toBe("9 left");
+    expect(agyRow.querySelector(".usage-countdown")?.textContent).toBe("—");
+    expect(agyRow.getAttribute("data-tone")).toBe("neutral");
+    expect(agyRow.getAttribute("aria-label")).not.toContain("3%");
+    expect(within(agyRow).queryByLabelText("Weekly allowance below threshold")).toBeNull();
+
+    const glmRow = screen.getByRole("button", { name: "GLM usage, 7-day limit 34%, Signed in" });
+    expect(glmRow.querySelector(".usage-strip-value")?.textContent).toBe("34%");
+    expect(glmRow.getAttribute("data-tone")).toBe("warn");
+  });
+
+  it("renders stale and read-failed readings in neutral tone without live alerts while preserving last-known status", () => {
+    const t = Math.floor(Date.now() / 1000);
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        stale: true,
+        observed_at: t - 3600,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: t + 3600 },
+        ],
+      }),
+      account("codex", {
+        slot: 1,
+        stale: true,
+        observed_at: t - 3600,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: t - 10 },
+        ],
+      }),
+    ];
+
+    const view = render(<UsageStrip />);
+    const claudeRow = screen.getByRole("button", { name: "Claude usage, 7-day limit 5%, Last known" });
+    expect(claudeRow.getAttribute("data-tone")).toBe("neutral");
+    expect(claudeRow.querySelector(".usage-countdown")?.textContent).toBe("Last known");
+    expect(within(claudeRow).queryByLabelText("Weekly allowance below threshold")).toBeNull();
+
+    const codexRow = screen.getByRole("button", { name: "Codex usage, 7-day limit Awaiting update, Last known" });
+    expect(codexRow.getAttribute("data-tone")).toBe("neutral");
+    expect(codexRow.querySelector(".usage-strip-value")?.textContent).toBe("Awaiting");
+    expect(codexRow.querySelector(".usage-countdown")?.textContent).toBe("Last known");
+    expect(within(codexRow).queryByLabelText("Weekly allowance below threshold")).toBeNull();
+
+    // Also verify transport readFailed suppresses live tone and bell even when account.stale is false.
+    (usage as { readFailed?: boolean }).readFailed = true;
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        stale: false,
+        observed_at: t - 60,
+        windows: [
+          { key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: t + 3600 },
+        ],
+      }),
+    ];
+    try {
+      view.rerender(<UsageStrip />);
+      const failedRow = screen.getByRole("button", { name: "Claude usage, 7-day limit 5%, Last known" });
+      expect(failedRow.getAttribute("data-tone")).toBe("neutral");
+      expect(failedRow.querySelector(".usage-countdown")?.textContent).toBe("Last known");
+      expect(within(failedRow).queryByLabelText("Weekly allowance below threshold")).toBeNull();
+    } finally {
+      (usage as { readFailed?: boolean }).readFailed = false;
+    }
+  });
+});
+
+describe("Claude sign-out advisory and unknown-impact gate", () => {
+  it("shows an explicitly unverified provider-wide advisory with formatted presence labels before removal, then a dismissible preflight list", async () => {
+    usage.listActiveAgents.mockResolvedValueOnce({
+      status: "available",
+      agents: [
+        { name: "quartz", agentId: "a_quartz", sessionId: "s_quartz", presence: "online", project: "lens" },
+        { name: "sage", agentId: "a_sage", sessionId: "s_sage", presence: "busy", project: "" },
+      ],
+    });
+    render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
+    const claude = within(screen.getByRole("region", { name: "Claude" }));
+
+    fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 1" }));
+    await claude.findByText("2 active Claude agents detected");
+    expect(usage.listActiveAgents).toHaveBeenCalledWith("claude");
+    expect(claude.getByText(/clears only Lens's saved credential and does not stop running agents/i)).toBeTruthy();
+    expect(claude.getByText(/cannot verify which Claude account each agent uses/i)).toBeTruthy();
+    expect(claude.queryByText(/will stop or need sign-in/i)).toBeNull();
+    expect(claude.getByText("quartz")).toBeTruthy();
+    expect(claude.getByText("Online")).toBeTruthy();
+    expect(claude.getByText("sage")).toBeTruthy();
+    expect(claude.getByText("Busy")).toBeTruthy();
+    expect(usage.removeAccount).not.toHaveBeenCalled();
+
+    fireEvent.click(claude.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(usage.removeAccount).toHaveBeenCalledWith("claude", 1, "local-v1"));
+
+    await claude.findByText("Active Claude agents from preflight check:");
+    expect(claude.getByText(/Lens removed only its saved login and cannot verify which account each agent uses/i)).toBeTruthy();
+    expect(claude.getByText("quartz")).toBeTruthy();
+    expect(claude.getByText("sage")).toBeTruthy();
+
+    fireEvent.click(claude.getByRole("button", { name: "Dismiss" }));
+    expect(claude.queryByText("Active Claude agents from preflight check:")).toBeNull();
+  });
+
+  it("uses singular wording when 1 Claude agent is detected", async () => {
+    usage.listActiveAgents.mockResolvedValueOnce({
+      status: "available",
+      agents: [{ name: "quartz", agentId: "a_quartz", sessionId: "s_quartz", presence: "online", project: "" }],
+    });
+    render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
+    const claude = within(screen.getByRole("region", { name: "Claude" }));
+
+    fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 1" }));
+    await claude.findByText("1 active Claude agent detected");
+    expect(claude.getByText("quartz")).toBeTruthy();
+    expect(claude.getByText("Online")).toBeTruthy();
+  });
+
+  it("keeps multi-account slot 2 removal explicitly provider-wide and formats health labels instead of raw wire values", async () => {
+    usage.accounts = [
+      account("claude", { slot: 1, connected: true, account_version: "local-v1" }),
+      account("claude", { slot: 2, connected: true, account_version: "local-v2" }),
+    ];
+    usage.listActiveAgents.mockResolvedValueOnce({
+      status: "available",
+      agents: [
+        { name: "setup-bot", agentId: "a_setup", sessionId: "s_setup", presence: "needs_setup", project: "" },
+        { name: "hung-bot", agentId: "a_hung", sessionId: "s_hung", presence: "not_responding", project: "" },
+      ],
+    });
+    render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
+    const claude = within(screen.getByRole("region", { name: "Claude" }));
+
+    fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 2" }));
+    await claude.findByText("2 active Claude agents detected");
+    expect(claude.getByText(/cannot verify which Claude account each agent uses/i)).toBeTruthy();
+    expect(claude.queryByText(/will stop or need sign-in/i)).toBeNull();
+    expect(claude.getByText("Needs setup")).toBeTruthy();
+    expect(claude.getByText("Not responding")).toBeTruthy();
+    expect(claude.queryByText("needs_setup")).toBeNull();
+    expect(claude.queryByText("not_responding")).toBeNull();
+
+    fireEvent.click(claude.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(usage.removeAccount).toHaveBeenCalledWith("claude", 2, "local-v2"));
+    await claude.findByText("Active Claude agents from preflight check:");
+    expect(claude.getByText("Needs setup")).toBeTruthy();
+    expect(claude.getByText("Not responding")).toBeTruthy();
+    expect(claude.queryByText("needs_setup")).toBeNull();
+    expect(claude.queryByText("not_responding")).toBeNull();
+  });
+
+  it("retains ordinary unblocked removal on verified empty inventory or non-Claude providers", async () => {
+    usage.listActiveAgents.mockResolvedValueOnce({ status: "available", agents: [] });
+    render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
+
+    const claude = within(screen.getByRole("region", { name: "Claude" }));
+    fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 1" }));
+    await waitFor(() => expect(usage.listActiveAgents).toHaveBeenCalledWith("claude"));
+    expect(claude.getByText("Remove this login from Lens?")).toBeTruthy();
+    expect(claude.queryByText(/active Claude agent/i)).toBeNull();
+    expect((claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(claude.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(usage.removeAccount).toHaveBeenCalledWith("claude", 1, "local-v1"));
+    expect(claude.queryByText(/preflight check/i)).toBeNull();
+
+    usage.listActiveAgents.mockClear();
+    const codex = within(screen.getByRole("region", { name: "Codex" }));
+    fireEvent.click(codex.getByRole("button", { name: "Remove Codex account 1" }));
+    expect(codex.getByText("Remove this login from Lens?")).toBeTruthy();
+    expect(codex.queryByText(/active Claude agent/i)).toBeNull();
+    expect(usage.listActiveAgents).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["unavailable status", () => usage.listActiveAgents.mockResolvedValueOnce({ status: "unavailable", reason: "gateway_unavailable", agents: [] })],
+    ["rejected request", () => usage.listActiveAgents.mockRejectedValueOnce(new Error("gateway offline"))],
+    ["malformed payload", () => usage.listActiveAgents.mockResolvedValueOnce({ agents: [] })],
+  ])("preserves explicit unknown state and blocks unacknowledged removal on %s", async (_label, setupMock) => {
+    setupMock();
+    render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
+    const claude = within(screen.getByRole("region", { name: "Claude" }));
+
+    fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 1" }));
+    await claude.findByText("Active Claude agent status unavailable");
+    const confirmRemove = claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement;
+    expect(confirmRemove.disabled).toBe(true);
+    fireEvent.click(confirmRemove);
+    expect(usage.removeAccount).not.toHaveBeenCalled();
+
+    // Explicit unknown-impact acknowledgement unlocks removal cleanly.
+    const ack = claude.getByRole("checkbox", { name: "Remove without active-agent check" });
+    fireEvent.click(ack);
+    expect((claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(claude.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(usage.removeAccount).toHaveBeenCalledWith("claude", 1, "local-v1"));
+    expect(claude.queryByText(/preflight check/i)).toBeNull();
+  });
+
+  it("allows retrying an unavailable active-agent check to recover ordinary removal", async () => {
+    usage.listActiveAgents
+      .mockResolvedValueOnce({ status: "unavailable", reason: "gateway_unavailable", agents: [] })
+      .mockResolvedValueOnce({ status: "available", agents: [] });
+    render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
+    const claude = within(screen.getByRole("region", { name: "Claude" }));
+
+    fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 1" }));
+    await claude.findByText("Active Claude agent status unavailable");
+    expect((claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(claude.getByRole("button", { name: "Retry check" }));
+    await waitFor(() => expect(claude.queryByText("Active Claude agent status unavailable")).toBeNull());
+    expect((claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(claude.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(usage.removeAccount).toHaveBeenCalledWith("claude", 1, "local-v1"));
+  });
+
+  it("treats a missing listActiveAgents port as unavailable rather than proven empty", async () => {
+    const saved = usage.listActiveAgents;
+    (usage as { listActiveAgents?: unknown }).listActiveAgents = undefined;
+    try {
+      render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
+      const claude = within(screen.getByRole("region", { name: "Claude" }));
+
+      fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 1" }));
+      await claude.findByText("Active Claude agent status unavailable");
+      expect((claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(true);
+      expect(usage.removeAccount).not.toHaveBeenCalled();
+    } finally {
+      usage.listActiveAgents = saved;
+    }
+  });
+
+  it("disables Remove while checking active Claude agents and does not show preflight list when removeAccount fails", async () => {
+    let release!: (result: { status: "available"; agents: { name: string; agentId: string; sessionId: string; presence: string; project: string }[] }) => void;
+    usage.listActiveAgents.mockImplementationOnce(
+      () => new Promise(resolve => { release = resolve; }),
+    );
+    usage.removeAccount.mockRejectedValueOnce(new Error("Account changed. Confirm removal again."));
+    render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
+    const claude = within(screen.getByRole("region", { name: "Claude" }));
+
+    fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 1" }));
+    const confirmRemove = claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement;
+    expect(confirmRemove.disabled).toBe(true);
+
+    release({ status: "available", agents: [{ name: "quartz", agentId: "a_quartz", sessionId: "s_quartz", presence: "online", project: "" }] });
+    await claude.findByText("1 active Claude agent detected");
+    expect((claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(claude.getByRole("button", { name: "Remove" }));
+    await claude.findByText("Account changed. Confirm removal again.");
+    expect(claude.queryByText(/preflight check/i)).toBeNull();
+  });
+
+  it("does not trigger Claude active-agents warning when removing an unconnected empty slot", async () => {
+    usage.accounts = [
+      account("claude", { slot: 1, connected: true }),
+      account("claude", { slot: 2, connected: false, account_version: null, auth_state: "not_seen", windows: [] }),
+    ];
+    render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
+    const claude = within(screen.getByRole("region", { name: "Claude" }));
+
+    fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 2" }));
+    expect(usage.listActiveAgents).not.toHaveBeenCalled();
+    expect(claude.getByText("Remove this login from Lens?")).toBeTruthy();
+    expect(claude.queryByText(/active Claude agent/i)).toBeNull();
+    fireEvent.click(claude.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(usage.removeAccount).toHaveBeenCalledWith("claude", 2, null));
+    expect(claude.queryByText(/preflight check/i)).toBeNull();
+  });
 });

@@ -40,6 +40,8 @@ import {
 import {
   codingAgentTabLabel,
   codingFileIsPreviewOnly,
+  codingTextIsShortened,
+  CODING_SHORTENED_TEXT_REASON,
   codingPreviewOnlyReason,
   codingGateStatus,
   codingLanguageLabel,
@@ -466,11 +468,23 @@ export function ProjectCodingSurface({
   const persistPlanContent = useCallback(
     async (nextContent: string): Promise<ProjectDoc | null> => {
       if (!projectId || !doc || !sessionId) return null;
+      // Neither plan writer may receive a shortened buffer (T-517): it would
+      // replace the whole plan with its transport preview.
+      if (codingTextIsShortened(savedContent, nextContent)) {
+        setConflict(CODING_SHORTENED_TEXT_REASON);
+        setStatus("Save blocked: the buffer is not the whole plan.");
+        return null;
+      }
       setSaving(true);
       setConflict("");
       setStatus("Checking for disk changes...");
       try {
         const latest = await readProjectDoc(projectId, doc.kind, doc.slug);
+        if (codingTextIsShortened(latest.content, nextContent)) {
+          setConflict(CODING_SHORTENED_TEXT_REASON);
+          setStatus("Save blocked: the buffer is not the whole plan.");
+          return null;
+        }
         if (
           hasCodingSaveConflict({
             latestContent: latest.content,
@@ -545,6 +559,11 @@ export function ProjectCodingSurface({
         // written back: it would replace the full file with the preview.
         if (codingFileIsPreviewOnly(fileTab.file)) {
           setStatus(codingPreviewOnlyReason(fileTab.file));
+          return false;
+        }
+        if (codingTextIsShortened(fileTab.savedContent, nextContent)) {
+          setConflict(CODING_SHORTENED_TEXT_REASON);
+          setStatus("Save blocked: the buffer is not the whole file.");
           return false;
         }
         setSaving(true);

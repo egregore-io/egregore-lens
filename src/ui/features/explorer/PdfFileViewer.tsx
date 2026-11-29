@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
-import { artifactUrlForPath } from "@/runtime/transports/electronArtifactServer";
+import { useLensRuntimeOptional } from "@/runtime";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 export function PdfFileViewer({ file }: { file: WorkspaceFileReadResult }) {
+  const runtime = useLensRuntimeOptional();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [status, setStatus] = useState("Preparing PDF");
   const title = useMemo(() => fileName(file.path), [file.path]);
@@ -15,8 +16,13 @@ export function PdfFileViewer({ file }: { file: WorkspaceFileReadResult }) {
     let cancelled = false;
     const canvas = canvasRef.current;
     if (!canvas) return;
+    if (!runtime?.artifacts?.artifactUrlForPath) {
+      setStatus("Electron artifact server bridge is not available.");
+      return;
+    }
 
-    void artifactUrlForPath("project", file.path)
+    void runtime.artifacts
+      .artifactUrlForPath("project", file.path)
       .then(async (url) => {
         setStatus("Loading PDF");
         const loadingTask = pdfjs.getDocument({ url });
@@ -42,7 +48,7 @@ export function PdfFileViewer({ file }: { file: WorkspaceFileReadResult }) {
     return () => {
       cancelled = true;
     };
-  }, [file.path]);
+  }, [file.path, runtime]);
 
   return (
     <section className="file-pdf-viewer" aria-label={`${title} PDF viewer`}>

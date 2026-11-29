@@ -6,7 +6,7 @@ import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { domainActionItemsRuntime } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { __actionColumnsTest, builtInColumns, columnsFor, columnsState, useActionColumns } from "./actionBoardColumns";
-import { refreshActionColumns } from "@/stores/actionColumns/actionColumns";
+import { refreshActionColumns } from "@/ui/extensions/host";
 import { KanbanBoard, TickTickActionList } from "./ActionBoardViews";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
 import { parseAssistantJsonActions } from "./actionBoardAssistant";

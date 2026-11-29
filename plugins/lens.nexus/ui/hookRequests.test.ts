@@ -6,10 +6,27 @@ import type { PluginContext } from "./plugin-api";
 import { useLaneAttention } from "./laneAttention";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
 import type { NexusSnapshot } from "./store";
+import type { NexusUi } from "./runtime";
+import { createWaitingRequestSource } from "./waitingRequests";
+import type { ProjectRuntimeLink } from "@/runtime/types/projects";
+import { presentWaitingRequests, requestWaitsInProject } from "@/ui/extensions/projects-dashboard/projectWaitingRequests";
 
 const lane = { gatewayUrl: "http://test", agentId: "a_one", sessionId: "s_one" };
 const other = { ...lane, agentId: "a_two", sessionId: "s_two" };
 const binding = { agentId: lane.agentId, sessionId: lane.sessionId, runtimeId: "rt_one" };
+const projectLink: ProjectRuntimeLink = {
+  id: "rt_linked",
+  project_id: "pj_linked",
+  kind: "nexus-agent",
+  source: lane.gatewayUrl,
+  target_id: lane.agentId,
+  role: "member",
+  created_at: 1,
+  updated_at: 1,
+  metadata: {},
+  provider_id: "lens.nexus",
+  integration_id: "nexus",
+};
 const option = { optionId: "once", name: "Allow once", kind: "allow_once" };
 const item = (requestId: string) => ({
   ...binding,
@@ -75,6 +92,7 @@ function source(epoch = 1, gatewayUrl = lane.gatewayUrl): NexusSnapshot {
 }
 function fixture() {
   const invoke = vi.fn().mockResolvedValue({ ok: true });
+  const openSurface = vi.fn();
   let event: (e: unknown) => void = () => {
     throw Error("listener missing");
   };
@@ -92,6 +110,7 @@ function fixture() {
       }),
     },
     backend: { invoke },
+    nav: { openSurface },
     fail: vi.fn(),
   } as unknown as PluginContext;
   const store = new HookRequestStore(ctx);
@@ -101,6 +120,7 @@ function fixture() {
     store,
     invoke,
     ctx,
+    openSurface,
     off,
     watches,
     async start() {
@@ -195,6 +215,197 @@ it.each([
 });
 
 describe("hook request ownership", () => {
+  it("projects a background Claude question into the exact linked Lens project, not a same-named Nexus namespace", async () => {
+    const f = fixture();
+    const base = source();
+    const member = { ...base.members[0], project: "default" };
+    const roster = { ...base, members: [member] };
+    const waiting = createWaitingRequestSource({
+      ctx: f.ctx,
+      store: { getSnapshot: () => roster, subscribe: () => () => {} },
+      hookRequests: f.store,
+      memberForAgent: () => member,
+      waitingRequestContext: async () => ({}),
+    } as unknown as NexusUi);
+    try {
+      await f.start();
+      const [watch] = f.watches();
+      f.emit(watch, snap([{
+        ...item("background-question"), harness: "claude", method: "elicitation/create",
+        params: { mode: "form", message: "Which approach?", requestedSchema: { properties: {
+          question_0: { type: "string" },
+        } } },
+      }]));
+      const [request] = waiting.getSnapshot();
+      expect(request.kind).toBe("question");
+      const projectMeta = { created_at: 1, updated_at: 1, session_count: 0 };
+      const linked = {
+        // lens-style-allow: test ProjectMeta color fixture
+        ...projectMeta, id: projectLink.project_id, name: "Linked", icon: "folder", color: "#338855",
+      };
+      const namespace = { ...projectMeta, id: "default", name: "Unlinked" };
+      const otherGateway = { ...projectMeta, id: "pj_other", name: "Other Gateway" };
+      const wrongGatewayLink = {
+        ...projectLink, id: "rt_other", project_id: otherGateway.id, source: "http://other",
+      };
+      expect([
+        requestWaitsInProject(request, { project: linked, links: [projectLink] }),
+        requestWaitsInProject(request, { project: namespace, links: [] }),
+      ]).toEqual([true, false]);
+      expect(request.projectId).toBeNull();
+      expect(requestWaitsInProject(request, { project: otherGateway, links: [wrongGatewayLink] })).toBe(false);
+
+      const projects = [linked, namespace, otherGateway];
+      const fleets = new Map([
+        [linked.id, { links: [projectLink] }],
+        [namespace.id, { links: [] }],
+        [otherGateway.id, { links: [wrongGatewayLink] }],
+      ]);
+      const { requests, byProject } = presentWaitingRequests([request], projects, fleets);
+      expect(projects.map(({ id }) => byProject.get(id)?.length ?? 0)).toEqual([1, 0, 0]);
+      expect(requests[0].project).toMatchObject({
+        name: linked.name, color: linked.color, glyph: expect.anything(),
+      });
+      expect(byProject.get(linked.id)?.[0].project).toEqual(requests[0].project);
+      requests[0].openLane!();
+      expect(f.openSurface.mock.lastCall?.[1]).toMatchObject({ ...lane, projectId: linked.id });
+
+      fleets.delete(linked.id);
+      const unlinked = presentWaitingRequests([request], projects, fleets);
+      expect(unlinked.byProject.size).toBe(0);
+      expect(unlinked.requests).toEqual([request]);
+      expect(unlinked.requests[0].project).toBeUndefined();
+      unlinked.requests[0].openLane!();
+      expect(f.openSurface.mock.lastCall?.[1]).toMatchObject(lane);
+      expect(f.openSurface.mock.lastCall?.[1]).not.toHaveProperty("projectId");
+
+      // Retired capture: cached links remain on the fleet object while loaded=false / isCurrent()=false.
+      let linkCurrent = true;
+      const retiringFleets = new Map([
+        [linked.id, { links: [projectLink], loaded: true, isCurrent: () => linkCurrent }],
+        [namespace.id, { links: [], loaded: true, isCurrent: () => true }],
+        [otherGateway.id, { links: [], loaded: true, isCurrent: () => true }],
+      ]);
+      const retained = presentWaitingRequests([request], projects, retiringFleets);
+      expect(retained.byProject.get(linked.id)).toHaveLength(1);
+      expect(retained.requests[0].project?.name).toBe(linked.name);
+
+      // Retire before projection re-runs: mark and count clear, exact lane stays globally available.
+      linkCurrent = false;
+      const whileRetiring = presentWaitingRequests([request], projects, new Map([[linked.id, { links: [projectLink], loaded: false, isCurrent: () => false }]]));
+      expect(whileRetiring.byProject.size).toBe(0);
+      expect(whileRetiring.requests[0].project).toBeUndefined();
+      whileRetiring.requests[0].openLane!();
+      expect(f.openSurface.mock.lastCall?.[1]).toMatchObject(lane);
+      expect(f.openSurface.mock.lastCall?.[1]).not.toHaveProperty("projectId");
+
+      // Retained callback clicked after retirement: opens exact lane WITHOUT removed projectId.
+      retained.requests[0].openLane!();
+      expect(f.openSurface.mock.lastCall?.[1]).toMatchObject(lane);
+      expect(f.openSurface.mock.lastCall?.[1]).not.toHaveProperty("projectId");
+    } finally {
+      waiting.dispose();
+      f.store.dispose();
+    }
+  });
+
+  it("projects each open request kind before a lane mounts and retires settled and replaced responders", async () => {
+    const f = fixture();
+    const roster = source();
+    const context = vi.fn().mockResolvedValue({
+      lastMessage: "I found a clean fix.",
+      steps: [{ kind: "agent", text: "I found a clean fix." }],
+    });
+    const waiting = createWaitingRequestSource({
+      ctx: f.ctx,
+      store: { getSnapshot: () => roster, subscribe: () => () => {} },
+      hookRequests: f.store,
+      memberForAgent: () => roster.members[0],
+      waitingRequestContext: context,
+    } as unknown as NexusUi);
+    const before = Date.now();
+    const command = { ...item("command"), createdAtMs: before };
+    const edit = {
+      ...item("edit"), createdAtMs: before + 1,
+      params: {
+        sessionId: lane.sessionId,
+        toolCall: {
+          toolCallId: "change", title: "Edit a.txt", kind: "edit",
+          content: [{ type: "diff", path: "a.txt", oldText: "old", newText: "new" }],
+        },
+        options: [option, { kind: "reject_once", optionId: "no", name: "Deny" }],
+      },
+    };
+    const question = {
+      ...item("question"), createdAtMs: before + 2,
+      method: "elicitation/create",
+      params: { mode: "form", message: "Which approach?", requestedSchema: { properties: { question_0: { type: "string" } } } },
+    };
+    const form = {
+      ...question, requestId: "form", createdAtMs: before + 3,
+      params: { mode: "form", message: "Choose a service", requestedSchema: { properties: { service: { type: "string" } } } },
+    };
+    const signIn = {
+      ...question, requestId: "sign-in", createdAtMs: before + 4,
+      params: { mode: "url", message: "Authorize access", url: "https://example.test/sign-in" },
+    };
+    try {
+      await f.start();
+      const [watch] = f.watches();
+      expect(waiting.getSnapshot()).toEqual([]);
+      f.emit(watch, snap([signIn, form, question, edit, command]));
+      const initial = waiting.getSnapshot();
+      expect(initial.map((row) => row.kind)).toEqual(["command", "edit", "question", "form", "sign-in"]);
+      expect(initial[0].runtimeLink).toEqual({ kind: "nexus-agent", source: lane.gatewayUrl, targetId: lane.agentId });
+      expect(initial[0].control.presentation?.deadlineAtMs).toBeUndefined();
+      expect(initial[1].quickActions).toEqual({ allow: "once", deny: "no" });
+      expect(initial[1].control.presentation?.details).toMatchObject({
+        path: "a.txt",
+        diffLines: [{ kind: "del", text: "- old" }, { kind: "add", text: "+ new" }],
+      });
+      expect(initial[4].control.presentation?.signInUrl).toBe(signIn.params.url);
+      await vi.waitFor(() => expect(waiting.getSnapshot()[0]?.lastMessage).toBe("I found a clean fix."));
+      expect(context).toHaveBeenCalledWith("one", expect.objectContaining(lane), before);
+
+      f.emit(watch, settlement("command", 1));
+      expect(waiting.getSnapshot()).toHaveLength(4);
+      await expect(initial[0].control.respond("once")).rejects.toThrow("no longer answerable");
+      f.signal(watch, "disconnected");
+      expect(waiting.getSnapshot()).toEqual([]);
+      const ambiguousEdit = {
+        ...edit,
+        params: {
+          ...edit.params,
+          options: [...edit.params.options, { ...option, optionId: "another-allow" }],
+        },
+      };
+      f.emit(watch, snap([ambiguousEdit, signIn], "reconnect"));
+      f.emit(watch, snap([ambiguousEdit, signIn], "reconnect"));
+      expect(waiting.getSnapshot().map((row) => row.kind)).toEqual(["edit", "sign-in"]);
+      expect(waiting.getSnapshot()[0].quickActions).toBeUndefined();
+      await expect(initial[1].control.respond("no")).rejects.toThrow("no longer answerable");
+      expect(f.invoke.mock.calls.filter(([verb]) => verb === "hook_request_reply")).toHaveLength(0);
+      f.invoke.mockResolvedValue({
+        requestId: "sign-in", state: "settled", settledAtMs: Date.now(), resolvedBy: "lens",
+      });
+      await waiting.getSnapshot()[1].control.respond("accept");
+      expect(f.invoke).toHaveBeenLastCalledWith("hook_request_reply", {
+        ...watch,
+        runtimeId: binding.runtimeId,
+        streamIncarnation: "reconnect",
+        offerSeq: 0,
+        requestId: "sign-in",
+        method: "elicitation/create",
+        action: "accept",
+      });
+      expect(waiting.getSnapshot().map((row) => row.kind)).toEqual(["edit"]);
+      expect(f.watches()).toHaveLength(1);
+    } finally {
+      waiting.dispose();
+      f.store.dispose();
+    }
+  });
+
   it("watches current agy lanes before selection, after event registration, and shares attention across mounts", async () => {
     const f = fixture();
     const empty = f.store.forLane(other);
@@ -960,6 +1171,39 @@ const receipt = (id: string, winner = "lens") => ({
 });
 
 describe("Lens approval rules", () => {
+  it("projects the approval-rule project independently of runtime links and roster namespace", async () => {
+    const f = fixture();
+    const base = source();
+    const member = { ...base.members[0], project: "default" };
+    const roster = { ...base, members: [member] };
+    const waiting = createWaitingRequestSource({
+      ctx: f.ctx,
+      store: { getSnapshot: () => roster, subscribe: () => () => {} },
+      hookRequests: f.store,
+      memberForAgent: () => member,
+      waitingRequestContext: async () => ({}),
+    } as unknown as NexusUi);
+    try {
+      await f.start();
+      const [watch] = f.watches();
+      f.invoke.mockResolvedValue({ status: "no_match" });
+      f.emit(watch, snap([eligible("scoped-approval")]));
+      const [request] = waiting.getSnapshot();
+      expect(request.projectId).toBe(policy.projectId);
+      expect(requestWaitsInProject(request, {
+        project: { id: policy.projectId, name: "Approvals" }, links: [],
+      })).toBe(true);
+      expect(requestWaitsInProject(request, {
+        project: { id: projectLink.project_id, name: "Linked" }, links: [projectLink],
+      })).toBe(false);
+      request.openLane!(projectLink.project_id);
+      expect(f.openSurface.mock.lastCall?.[1]).toMatchObject({ ...lane, projectId: policy.projectId });
+    } finally {
+      waiting.dispose();
+      f.store.dispose();
+    }
+  });
+
   it("checks an eligible snapshot and each new offer from the background; unmatched and ambiguous requests remain manual", async () => {
     const f = fixture();
     try {

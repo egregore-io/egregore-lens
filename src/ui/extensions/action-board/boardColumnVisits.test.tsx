@@ -12,9 +12,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { domainActionItemsRuntime } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
-import { builtInColumns, columnsFor, refreshActionColumns, useActionColumns } from "@/stores/actionColumns/actionColumns";
+import { refreshActionColumns } from "@/ui/extensions/host";
 import type { ActionColumnsResult } from "@/runtime/types/projects";
-import { __actionColumnsTest } from "./actionBoardColumns";
+import { __actionColumnsTest, builtInColumns, columnsFor, useActionColumns } from "./actionBoardColumns";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
 import { KanbanBoard } from "./ActionBoardViews";
 

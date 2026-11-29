@@ -1,6 +1,7 @@
 // The destination named by the chip menu and its peek.
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
+import type { LensRuntimeContract } from "@/runtime";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
@@ -25,7 +26,11 @@ export type SourceTarget =
   | { kind: "file"; path: string; line?: number };
 
 type Navigator = { to(ref: ReturnType<typeof projectsDashboardViewRef>): void };
-export type SourceContext = Readonly<{ layout?: LayoutPort; navigation?: Navigator }>;
+export type SourceContext = Readonly<{
+  layout?: LayoutPort;
+  navigation?: Navigator;
+  runtime?: LensRuntimeContract | null;
+}>;
 
 let landing = 0;
 
@@ -60,23 +65,31 @@ export function sourceLabel(target: SourceTarget): string {
   return style === "agent" ? "Open chat" : style === "channel" ? "Open channel" : "Go to conversation";
 }
 
-async function boardRecord(alias: string, kind: "task" | "decision"): Promise<AliasTarget | null> {
+async function boardRecord(
+  alias: string,
+  kind: "task" | "decision",
+  runtime?: LensRuntimeContract | null,
+): Promise<AliasTarget | null> {
   const key = aliasKey(alias);
   const known = readReferenceData<AliasTarget>(key);
   if (known?.status === "ready") return known.data;
-  const state = await aliasLoader(alias, kind)(new AbortController().signal);
+  const state = await aliasLoader(alias, kind, runtime ?? null)(new AbortController().signal);
   return state.status === "ready" ? state.data : null;
 }
 
 export async function goToSource(target: SourceTarget, context: SourceContext): Promise<boolean> {
   await afterClosing();
-  if (target.kind === "discussion") return context.layout ? openDiscussionReference(target.written, context.layout, target.expected) : false;
+  if (target.kind === "discussion") {
+    return context.layout
+      ? openDiscussionReference(target.written, context.layout, target.expected, context.runtime)
+      : false;
+  }
   if (target.kind === "file") {
     openFileInApp(target.path);
     return true;
   }
   if (target.kind === "scoped") return openScopedReference(target.reference, target.entry, target.scope);
-  const record = await boardRecord(target.alias, target.kind === "ticket" ? "task" : "decision");
+  const record = await boardRecord(target.alias, target.kind === "ticket" ? "task" : "decision", context.runtime);
   if (!record || !context.navigation) return false;
   const task = record.kind === "task" && target.kind === "ticket" && record.task.ref === target.alias ? record.task : null;
   const decision = record.kind === "decision" && target.kind === "decision" && record.decision.ref === target.alias ? record.decision : null;

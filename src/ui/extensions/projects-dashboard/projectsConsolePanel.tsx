@@ -16,7 +16,7 @@ export function HomeConsolePanel({
 }: {
   children: ReactNode;
   title: string;
-  meta: string;
+  meta?: string;
   tone?: "default" | "warning";
   headingId?: string;
   adornment?: ReactNode;
@@ -30,7 +30,7 @@ export function HomeConsolePanel({
       <header>
         <h2 id={headingId}>{title}</h2>
         {adornment}
-        <span>{meta}</span>
+        {meta && <span>{meta}</span>}
       </header>
       {children}
     </section>

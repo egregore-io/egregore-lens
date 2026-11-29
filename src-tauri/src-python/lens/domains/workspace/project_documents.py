@@ -48,10 +48,10 @@ def projects_root() -> str:
     return os.path.realpath(os.path.join(str(helpers.LENS_DATA_HOME), "projects"))
 
 
-def project_document_reason(canonical: str) -> tuple[bool, str | None]:
+def project_document_reason(canonical: str, selected: str | None = None) -> tuple[bool, str | None]:
     """(inside the projects folder, why it is not an editable project page).
 
-    ``(False, None)``: not this admission's concern (C44 decides).
+    ``(False, None)``: not this admission's concern.
     ``(True, None)``: an admitted project page. ``(True, reason)``: refused.
     """
     from pathlib import Path
@@ -60,9 +60,24 @@ def project_document_reason(canonical: str) -> tuple[bool, str | None]:
     from lens.domains.projects.docs import PROJECT_PAGE_KINDS, is_project_doc_page
 
     root = projects_root()
-    if not canonical.startswith(root.rstrip(os.sep) + os.sep):
+    prefix = root.rstrip(os.sep) + os.sep
+    selected_rel: str | None = None
+    if selected is not None:
+        raw_root = os.path.normpath(os.path.join(str(helpers.LENS_DATA_HOME), "projects"))
+        raw_prefix = raw_root.rstrip(os.sep) + os.sep
+        norm_selected = os.path.normpath(selected)
+        if norm_selected.startswith(prefix):
+            selected_rel = norm_selected[len(prefix):]
+        elif norm_selected.startswith(raw_prefix):
+            selected_rel = norm_selected[len(raw_prefix):]
+    if not canonical.startswith(prefix):
+        if selected_rel is not None:
+            return True, "Its project home could not be verified."
         return False, None
-    parts = canonical[len(root.rstrip(os.sep)) + 1:].split(os.sep)
+    canonical_rel = canonical[len(prefix):]
+    if selected_rel is not None and canonical_rel != selected_rel:
+        return True, "Its project home could not be verified."
+    parts = canonical_rel.split(os.sep)
     if len(parts) != 3:
         return True, _NOT_A_PAGE
     project_id, kind, name = parts

@@ -3,7 +3,7 @@ import { parseRuntimeModelReport, type RuntimeModelReport } from "./runtimeTelem
 export type RuntimeSnapshotRow = {
   runtimeId: string; agentId: string; harness: string;
   cwd?: string; transport?: string;
-  presence: "online" | "busy" | "offline"; active: boolean;
+  presence: "online" | "busy" | "offline" | "needs_setup" | "not_responding"; active: boolean;
   startedAt: number; stoppedAt?: number; lastHeartbeat?: number;
   modelReport?: RuntimeModelReport;
 };
@@ -40,7 +40,7 @@ function row(value: unknown): RuntimeSnapshotRow {
   const parsed: RuntimeSnapshotRow = {
     runtimeId: identity(wire.runtimeId, "runtimeId"), agentId: identity(wire.agentId, "agentId"),
     harness: identity(wire.harness, "harness"), active: wire.active,
-    presence: oneOf(wire.presence, ["online", "busy", "offline"], "presence"),
+    presence: oneOf(wire.presence, ["online", "busy", "offline", "needs_setup", "not_responding"], "presence"),
     startedAt: number(wire.startedAt, "startedAt"),
   };
   for (const key of ["cwd", "transport"] as const)

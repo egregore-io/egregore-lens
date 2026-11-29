@@ -3,6 +3,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { NativeSurfaceStateTransfer } from "@/ui/workbench/contracts/nativeSurfaceState";
 import type * as Ipc from "./implementations/tauriCommands";
 import type * as Domain from "./implementations/tauriDomains";
+import type * as ArtifactServer from "./transports/electronArtifactServer";
 import type {
   ChatPaneBinding,
   SurfaceAssociation,
@@ -318,6 +319,24 @@ export interface LensWindowsRuntime {
   openNativePaneWindow(input: LensNativePaneWindowInput): Promise<void>;
 }
 
+export interface LensArtifactsRuntime {
+  registerArtifactRoot: typeof ArtifactServer.registerArtifactRoot;
+  artifactUrlForPath: typeof ArtifactServer.artifactUrlForPath;
+  listArtifactRoots: typeof ArtifactServer.listArtifactRoots;
+  registerLocalhost: typeof ArtifactServer.registerLocalhost;
+  unregisterLocalhost: typeof ArtifactServer.unregisterLocalhost;
+  listLocalhost: typeof ArtifactServer.listLocalhost;
+}
+
+export type PluginInteropWireCommandId = `plugins.interop_${string}`;
+
+export interface LensPluginsRuntime {
+  invokeInterop(
+    command: PluginInteropWireCommandId,
+    args: Record<string, unknown>,
+  ): Promise<unknown>;
+}
+
 export type LensImageAttachmentWriteInput = {
   bytes: ArrayBuffer;
   mimeType: string;
@@ -354,5 +373,7 @@ export interface LensRuntimeContract {
   display: LensDisplayRuntime;
   logs: LensLogsRuntime;
   windows: LensWindowsRuntime;
+  artifacts: LensArtifactsRuntime;
+  plugins: LensPluginsRuntime;
   events: LensEventsRuntime;
 }

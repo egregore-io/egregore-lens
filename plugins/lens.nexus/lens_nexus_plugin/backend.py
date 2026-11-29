@@ -102,6 +102,9 @@ from lens_nexus_plugin.bridge_models import (
     NexusDmAgentArgs,
     NexusQuotaNotificationArgs,
     NexusQuotaNotificationResult,
+    NexusActiveAgent,
+    NexusActiveAgentsArgs,
+    NexusActiveAgentsResult,
     NexusDmAgentResult,
     NexusDmArgs,
     NexusDmHistoryArgs,
@@ -109,6 +112,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusCommandArgs,
     NexusCommandCatalogResult,
     NexusCompactArgs,
+    NexusSendNowArgs,
     NexusPromptArgs,
     NexusQueueMutationArgs,
     NexusQueueMutationResult,
@@ -132,6 +136,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusSessionModelCatalogResult,
     NexusSessionModelsArgs,
     NexusConfigureModelArgs,
+    NexusConfigureOptionArgs,
     NexusConfigureModelResult,
     NexusSessionArtifactsArgs,
     NexusSessionTranscriptArgs,
@@ -796,6 +801,9 @@ class NexusBackend:
         self._observers = ObserveRegistry()
         self._runtime_watches = RuntimeWatchRegistry()
         self._hook_watches = HookWatchRegistry()
+        # One in-flight send_now per exact lane, tagged with the session source generation it was
+        # admitted under: a caller under a newer source never joins (or inherits) an older task.
+        self._send_now_inflight: dict[tuple[str, str, str], tuple[str, asyncio.Task[NexusOkResult]]] = {}
         # Live terminal attaches, keyed by generated attachId.
         self._terminals: dict[str, TerminalAttach] = {}
         # Process-wide reserved-topic subscriber (the generic bus lane);
@@ -1876,6 +1884,56 @@ class NexusBackend:
                 delivered = False
         return NexusQuotaNotificationResult(delivered=delivered)
 
+    async def list_active_agents(
+        self, body: NexusActiveAgentsArgs, app_handle: "AppHandle",
+    ) -> NexusActiveAgentsResult:
+        """Read-only list of active (non-offline) agents for a harness provider."""
+        harness = "opencode" if body.provider in ("glm", "opencode-go") else body.provider
+        try:
+            gateway, _ = await self._resolve_gateway()
+            client, _, _ = await self._captured_source(gateway)
+            roster = await client.members.list()
+            if not isinstance(getattr(roster, "members", None), list):
+                raise NexusProtocolError("Nexus Gateway returned an invalid members roster")
+        except Exception:  # noqa: BLE001 — preserve explicit unavailable state when gateway unreachable
+            return NexusActiveAgentsResult(
+                status="unavailable",
+                reason="gateway_unavailable",
+                agents=[],
+            )
+        seen: set[str] = set()
+        agents: list[NexusActiveAgent] = []
+        for member in roster.members:
+            if not (member.kind and member.kind.rsplit(".", 1)[-1] == "agent"):
+                continue
+            if member.agent != harness:
+                continue
+            presence = (getattr(member, "presence", None) or "").strip().lower()
+            if presence in ("", "offline", "stopped", "unknown"):
+                continue
+            dedupe_key = member.agent_id or member.session_id or member.name
+            if dedupe_key:
+                if dedupe_key in seen:
+                    continue
+                seen.add(dedupe_key)
+            agents.append(
+                NexusActiveAgent(
+                    name=member.name or member.agent_id or "",
+                    agentId=member.agent_id or "",
+                    sessionId=member.session_id or "",
+                    presence=presence,
+                    project=str(getattr(member, "project", None) or ""),
+                )
+            )
+        agents.sort(key=lambda item: (item.name.lower(), item.name, item.agent_id))
+        return NexusActiveAgentsResult(status="available", agents=agents)
+
+    async def active_agents_inventory(
+        self, provider: str, app_handle: "AppHandle",
+    ) -> NexusActiveAgentsResult:
+        """Core active-agent inventory seat contributor."""
+        return await self.list_active_agents(NexusActiveAgentsArgs(provider=provider), app_handle)
+
     async def dm_agent(
         self, body: NexusDmAgentArgs, app_handle: "AppHandle"
     ) -> NexusDmAgentResult:
@@ -2793,6 +2851,30 @@ class NexusBackend:
             return NexusConfigureModelResult(status="unknown", method=result.method)
         return NexusConfigureModelResult.model_validate(result.model_dump(by_alias=True, exclude_unset=True))
 
+    async def configure_option(
+        self, body: NexusConfigureOptionArgs, app_handle: "AppHandle"
+    ) -> NexusConfigureModelResult:
+        """Set one exact-session option such as effort or mode; never retry."""
+        generation = self._session_source_generation
+        client = await self._source_client(body.expected_gateway_url)
+        bound = client.sessions.bind(
+            agent_id=body.agent_id, session_id=body.session_id, name=body.name,
+        )
+        try:
+            result = await bound.configure_option(
+                runtime_id=body.runtime_id, revision=body.revision,
+                config_id=body.config_id, value=body.value,
+            )
+        except NexusModelConfigureRefused:
+            return NexusConfigureModelResult(status="rejected", method=None, errorCode=-32602)
+        except RuntimeError as error:
+            raise PluginCommandError(
+                "Native option configuration outcome is unknown", kind="upstream"
+            ) from error
+        if generation != self._session_source_generation:
+            return NexusConfigureModelResult(status="unknown", method=result.method)
+        return NexusConfigureModelResult.model_validate(result.model_dump(by_alias=True, exclude_unset=True))
+
     async def _session_reader(
         self,
         name: str,
@@ -3662,10 +3744,100 @@ class NexusBackend:
         wire: nexus.command (SPEC-ws-full-command-access v1 §3/§13.5).
         command.err raises; command.done ok=false raises; ok=true returns."""
         self._bind_session_stream_emitter(app_handle)
-        reader = await self._session_reader(
+        if body.command != "send_now":
+            return await self._run_session_command(body)
+
+        def lane_busy() -> PluginCommandError:
+            return PluginCommandError(
+                "send now is already in progress for this agent; try again", kind="busy"
+            )
+
+        async def fenced(pending: asyncio.Task[NexusOkResult], generation: str) -> NexusOkResult:
+            """One completion fence for every waiter: a late success or failure that belongs to a
+            retired source reaches the caller as a neutral stale refusal, never the raw outcome."""
+            def stale() -> PluginCommandError:
+                return PluginCommandError(
+                    "Lens switched operator while send now ran; check the agent's queue", kind="stale"
+                )
+            try:
+                # Closing one seat must not release the lane or cancel other callers.
+                result = await asyncio.shield(pending)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                if generation != self._session_source_generation:
+                    raise stale() from error
+                raise
+            if generation != self._session_source_generation:
+                raise stale()
+            return result
+
+        arrival_generation = self._session_source_generation
+        gateway = body.expected_gateway_url
+        reader = None
+        overlapped: dict[tuple[str, str, str], tuple[str, asyncio.Task[NexusOkResult]]] = {}
+        if gateway is None:
+            # Legacy callers resolve the current Gateway first. Keep any send they overlapped while that
+            # authenticated reader was being acquired (it may finish meanwhile; they still join it).
+            overlapped = {
+                lane: entry for lane, entry in self._send_now_inflight.items()
+                if lane[1:] == (body.agent_id, body.session_id) and not entry[1].done()
+            }
+            reader = await self._session_command_reader(body)
+            gateway = reader.gateway
+        lane = (gateway.rstrip("/"), body.agent_id, body.session_id)
+
+        current = overlapped.get(lane)
+        live = self._send_now_inflight.get(lane)
+        if live is not None and not live[1].done():
+            current = live
+        if current is not None:
+            generation, pending = current
+            if reader is None:
+                # Authenticate a joining seat (with its own reader) before anything is shared.
+                await self._session_command_reader(body)
+            if generation != self._session_source_generation or generation != arrival_generation:
+                # Admitted under an earlier source (operator/credentials changed): never share its
+                # result or let it carry the new authority. The lane stays reserved; refuse neutrally.
+                raise lane_busy()
+            return await fenced(pending, generation)
+
+        generation = arrival_generation
+        if generation != self._session_source_generation:
+            # Retired while the ambient reader was being acquired.
+            raise PluginCommandError(
+                "Lens switched operator before send now was sent; nothing was sent", kind="stale"
+            )
+        pending = asyncio.create_task(self._run_session_command(body, reader, generation))
+        self._send_now_inflight[lane] = (generation, pending)
+
+        def retire(done: asyncio.Task[NexusOkResult]) -> None:
+            if (self._send_now_inflight.get(lane) or (None, None))[1] is done:
+                self._send_now_inflight.pop(lane)
+            # Retrieve failures even if every renderer stopped waiting.
+            if not done.cancelled():
+                done.exception()
+
+        pending.add_done_callback(retire)
+        return await fenced(pending, generation)
+
+    async def _session_command_reader(self, body: NexusCommandArgs):
+        return await self._session_reader(
             body.name or body.agent_id, body.session_id, body.agent_id,
             **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
         )
+
+    async def _run_session_command(
+        self, body: NexusCommandArgs, reader=None, generation: str | None = None
+    ) -> NexusOkResult:
+        if reader is None:
+            reader = await self._session_command_reader(body)
+        if generation is not None and generation != self._session_source_generation:
+            # The operator source this action was taken under was retired while its reader was being
+            # acquired: never send it with the replacement source's authority, and never retry it.
+            raise PluginCommandError(
+                "Lens switched operator before send now was sent; nothing was sent", kind="stale"
+            )
         client_command_id = body.client_command_id or uuid.uuid4().hex
         try:
             reader.send_command(
@@ -3718,6 +3890,18 @@ class NexusBackend:
         and transports without a compaction verb error loudly."""
         return await self.command(
             NexusCommandArgs(name=body.name, agentId=body.agent_id, sessionId=body.session_id, command="compact",
+                **({"expectedGatewayUrl": body.expected_gateway_url} if body.expected_gateway_url is not None else {})), app_handle
+        )
+
+    async def send_now(
+        self, body: NexusSendNowArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Release all native queued input on the exact session (Claude
+        Ctrl+X Ctrl+S, agy Alt+M) through its `send_now` command envelope.
+
+        Each input is delivered when its matching native user_input arrives."""
+        return await self.command(
+            NexusCommandArgs(name=body.name, agentId=body.agent_id, sessionId=body.session_id, command="send_now",
                 **({"expectedGatewayUrl": body.expected_gateway_url} if body.expected_gateway_url is not None else {})), app_handle
         )
 
@@ -4136,6 +4320,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.post)
     host.command(backend.models)
     host.command(backend.configure_model)
+    host.command(backend.configure_option)
     host.command(backend.prompt)
     host.command(backend.submission_recovery)
     host.command(backend.queue_dismiss)
@@ -4151,6 +4336,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.commands)
     host.command(backend.command)
     host.command(backend.compact)
+    host.command(backend.send_now)
     host.command(backend.agent_launch)
     host.command(backend.rename_agent)
     host.command(backend.kill_agent)
@@ -4165,9 +4351,13 @@ def register(host: BackendHost) -> None:
     host.command(backend.dm)
     host.command(backend.dm_agent)
     host.command(backend.notify_quota)
+    host.command(backend.list_active_agents)
     host.command(backend.observe_stop)
     host.command(backend.terminal_attach)
     host.command(backend.terminal_start)
     host.command(backend.terminal_input)
     host.command(backend.terminal_resize)
     host.command(backend.terminal_detach)
+    register_inventory = getattr(host, "register_active_agent_inventory", None)
+    if callable(register_inventory):
+        register_inventory(backend.active_agents_inventory)

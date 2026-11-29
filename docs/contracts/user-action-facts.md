@@ -105,13 +105,13 @@ file for a workspace edit only when both hold:
    path, and cached bytes never count as a host read. Edit is exposed only
    when the grant names the file the pane displayed. If the path now names
    another file, Files shows that file and requires a new explicit Edit.
-2. **Either a project's own page, or inside a folder currently linked to a
-   project, writable.**
+2. **Not restricted by Lens's internal project-home rules or a read-only
+   covering workspace link (T-578).**
    - *Project-document admission* (host-owned, separate from C44
-     discovery): an existing page in the home Lens created for a project,
-     `<data home>/projects/<id>/`, directly under `plans/`, `docs/` or
-     `reports/`. It counts as a page by the document view's own rule
-     (`is_project_doc_page`: Markdown, not hidden, not the generated
+     discovery): inside `<data home>/projects/<id>/`, only an existing page
+     in the home Lens created for a project, directly under `plans/`, `docs/`
+     or `reports/`, is admitted. It counts as a page by the document view's
+     own rule (`is_project_doc_page`: Markdown, not hidden, not the generated
      `index.md`). The project exists and is not retired, and the home and kind
      folders are real directories that resolve to themselves (no symlink
      escape). The project has a matching trusted internal folder record for
@@ -122,19 +122,24 @@ file for a workspace edit only when both hold:
      config, scripts, logs and every other internal file are refused. This is
      permission for Files Save of those pages only, not general internal-folder
      write or Git authority.
-   - *Workspace links* (C44): everywhere else, the target must lie inside a
-     `repo` or `folder` linked to a project. The most specific covering links
-     decide, and every one of them must be writable. When several projects
-     link the same folder and any of those links is read-only, editing is
-     denied, whatever the row order: Files names no project.
-
-This is the linked-folder first slice Bravo ruled on, plus project pages. A
-file outside both (for example in `~/Downloads`) stays readable, and Edit
-says why disk editing is unavailable. Lens never links a folder by itself.
+   - *Workspace links* (C44): inside a `repo` or `folder` linked to a project,
+     the most specific covering links decide, and every one of them must be
+     writable. When several projects link the same folder and any of those
+     links is read-only, editing is denied, whatever the row order: Files
+     names no project.
+   - *Any other file opened by the user*: outside `<data home>/projects/` and
+     outside any read-only linked folder (for example in `~/Downloads`), the
+     human user's Files editor may edit and save the file subject to the OS
+     filesystem permissions and the Begin/Save safety checks below. Lens never
+     links a folder by itself, and agent access rules (scaffolds, MCP, C44
+     automatic peeks) remain unchanged. Permission-denied (`EACCES`/`EPERM`/
+     `EROFS` or read-only file/folder) surfaces a clear user-facing error and
+     leaves the file unchanged with the draft intact.
 
 The link and project policy is read fail-closed, at Begin and at
-publication. A successful read with no links lets the project-page case
-stand. A failed read (for example a locked database) never counts as "no
+publication. A successful read with no covering links admits the user's file
+outside `<data home>/projects/` (and lets the project-page case stand inside
+it). A failed read (for example a locked database) never counts as "no
 restriction": Begin declines and Save refuses (`policy_unavailable`), saying
 it could not read the project settings and to try again. Nothing is
 published.
@@ -152,7 +157,8 @@ later. The conditions:
    that showed this same target, and either the project-document admission
    (existing, not retired project; verified home; matching trusted internal
    record; a page by the document view's rule; no read-only link over it) or
-   a currently linked folder whose most specific links are all writable;
+   (outside `<data home>/projects/`) no read-only most-specific covering
+   workspace link;
 4. the named path is the selected path, is not a link, and resolves to the
    granted target;
 5. a regular file with one link and the granted identity (device, inode);
@@ -225,6 +231,30 @@ Each `action_id` keeps the receipt of the request that published (or found
 its exact bytes already on disk). The same request again (same grant, path
 and text) returns that receipt, marked `replayed`. Any other request with the
 same `action_id` is refused (`action_reused`).
+
+### Whole text across the transport (T-517)
+
+The Files preview and the edit baseline share the 2 MiB ceiling, and both
+cross the Electron bridge whole up to it, never shortened to the bridge's
+500,000-character display cap. The result types declare it
+(`lens_transport`): a workspace file read is sent whole or, when it cannot
+be, shortened with `truncated: true` and no `content_hash` (Files then shows
+its read-only truncated hint and disables Edit); a Begin result, and a
+project document (`ProjectDoc`, which Coding Mode edits and saves back), is
+sent whole or replaced by an error, so nothing opens for editing. Only
+results that declare the policy are marked; another payload's `truncated`
+keeps its own meaning. The renderer accepts a Begin baseline only when its
+UTF-8 bytes (with the BOM) match the size and the SHA-256 the door measured;
+if the digest cannot be computed, Edit is refused. Defence in depth: the
+renderer refuses to send, and the door refuses (`incomplete`) to save, a text
+that carries more Electron transport truncation notes than the opened file
+did. The session writer and Coding Mode (plan and file tabs, whose baselines
+no door verifies) refuse any buffer whose baseline carries a note. Behind
+them, `projects.project_doc_write` refuses a text carrying more notes than
+the document on disk, and a UI `file_manager` write refuses a text carrying
+any note. That check reads the text only, never a path, and runs only once
+the session's filesystem seam has admitted the action for execution, so a
+committed replay returns its receipt unchecked.
 
 ### Lifecycle and fencing
 

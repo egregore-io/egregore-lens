@@ -1430,6 +1430,59 @@ The host checks that the captured contribution still owns the door before
 dispatch. The Action Board store sends the write and applies its result to
 its existing cache. The field is excluded from manifest plugin bindings.
 
+### Agents waiting (T-480)
+
+Projects Center shows pending agent offers in an **Agents waiting** group
+and read-only roster health alerts in an **Agent health** group above
+**Decisions, reviews and tickets**. The project Overview and Needs you panels
+show the pending offers scoped to that project. Project membership uses the
+provider's authoritative Lens project attribution or, when attribution is
+absent, a current (non-retired) runtime link matching the project ID, kind,
+source, and target ID. Both projection and retained lane-open callbacks
+revalidate that currentness: retired or failed link captures clear the project
+mark and count, and retained callbacks open the exact lane globally without
+stale project provenance. Membership drives project counts and marks. The global
+queue and toast show a project mark for an unattributed offer only when every
+active project's runtime links are current and prove a unique match (revalidated
+at activation; if any active project's links are pending, retired, or fail, or
+more than one matches, the offer stays unaffiliated globally while confirmed
+per-project membership remains intact). A project-scoped row opens the lane
+with that project's ID as provenance. Unattributed offers without a link stay
+available globally and open the lane without project provenance.
+
+Agent rows use the amber request-kind mark, agent and harness marks, and
+compact project mark. Each row opens its request controls and available
+context in place. Answer and See it in Needs you from the global toast are keyed
+and press-guarded to the active offer so a held press never navigates to a
+replacement offer, and land on the exact offer in Projects Center using a
+transient focus intent. That intent has no effect on execution or persisted
+layout.
+
+**Agent health** rows surface setup/sign-in and unreachable roster alerts in the
+Projects Center global queue with an **Open** control (omitted when the member
+lacks a valid `sessionId`) that opens the agent's own session lane (from which
+an attach-capable lane can switch to its terminal; nothing is answered from the
+health row).
+
+Unscoped tickets assigned to the person with no project (`egregoreProjectId`
+empty, `"Action Board"` scope `""`) appear in the Projects Center global queue
+alongside project-scoped needs; ticket details share the board-shape parser for
+the **Now** and **Left** summary (including dated headers such as `Now
+(date):`), install-window classification (`install` vs `do`) and metadata, and
+offer **Done** / **Open** (or **Go** / **Later** / **Open** for install
+tickets, plus **Send back** for reviews).
+
+The Projects icon counts pending agent offers plus agent health alerts plus
+the Projects Center Actionables total (including both active-project and
+unscoped no-project board needs). The queue and badge (`ProjectsNeedsBadge` /
+`ProjectsNeedsBadgeReader` when Projects Center is unmounted) use the same
+decision, review, and unscoped-ticket projection, including its handling of
+incomplete reads and pending writes. When the Action Board is unavailable or
+stale (even with zero active projects), the mounted global queue marks itself
+partial (`unknown`) rather than reporting `"Nothing needs you"`, and closing
+Projects Center retains the known board count across the same-source reader
+handoff until the fresh read settles (never retaining stale or failed counts).
+
 ### Project presentation and themes
 
 Project widgets use `PanelSurface` and `SectionHeaderCount`. A ticket

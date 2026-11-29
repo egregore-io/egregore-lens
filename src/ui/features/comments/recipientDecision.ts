@@ -66,11 +66,13 @@ export function removedFrom(entry: CommentThreadState, target: CommentDeliveryTa
  * The default when the person has made no choice:
  * - No delivery (or a port that cannot send, passed as null): Save only.
  * - The delivery's defaults still loading: not known.
- * - A new thread: the project manager, then the assignee, added to it; else Save only.
+ * - A new thread: the asking agent, then the project manager, then the
+ *   assignee, added to it; else Save only.
  * - A thread whose membership is unread, failed or incomplete: never "none".
  * - Its registered rows, counted BEFORE filtering to linked agents: several
  *   need a choice; one is the default if linked here; none, with removals
- *   known: the project manager, then the assignee (not removed), added; else Save only.
+ *   known: the asking agent, then the project manager, then the assignee (not
+ *   removed), added; else Save only.
  */
 export function defaultDecision(
   delivery: CommentDelivery | null,
@@ -79,10 +81,11 @@ export function defaultDecision(
   if (!delivery) return SAVE_ONLY;
   if (delivery.loading) return WAITING;
   const { targets } = delivery;
+  const asker = delivery.askerLinkId ? targets.find((target) => target.linkId === delivery.askerLinkId) : undefined;
   const projectManager = targets.find((target) => target.linkId === delivery.projectManagerLinkId);
   const assignee = targets.find((target) => target.linkId === delivery.assigneeLinkId);
   if (!entry) {
-    const fallback = projectManager ?? assignee;
+    const fallback = asker ?? projectManager ?? assignee;
     return fallback ? { targets: [fallback], note: null, registers: true } : SAVE_ONLY;
   }
   const unread = membershipUnread(entry);
@@ -93,7 +96,7 @@ export function defaultDecision(
     return only ? { targets: [only], note: null, registers: false } : { targets: [], note: NOT_LINKED_HERE, registers: false };
   }
   if (!entry.removalsKnown) return { targets: undefined, note: REMOVALS_UNKNOWN, registers: false };
-  const fallback = [projectManager, assignee].find((target) => target && !removedFrom(entry, target));
+  const fallback = [asker, projectManager, assignee].find((target) => target && !removedFrom(entry, target));
   return fallback ? { targets: [fallback], note: null, registers: true } : SAVE_ONLY;
 }
 

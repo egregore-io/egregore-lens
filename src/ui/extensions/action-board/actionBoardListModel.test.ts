@@ -1,7 +1,7 @@
 // Project grouping, filters and attention indicators read the ticket store directly.
 import { beforeEach, describe, expect, it } from "vitest";
 import { __actionColumnsTest, builtInColumns } from "./actionBoardColumns";
-import { installWindowReviewMetadata } from "@/stores/actionables/actionables";
+import { installWindowReviewMetadata } from "@/ui/extensions/host";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
 import {
   assigneeGroups,

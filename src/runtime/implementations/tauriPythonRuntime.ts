@@ -1,5 +1,6 @@
 import { usageTransport } from "./usage";
 import { fileReview } from "./fileReview";
+import { pluginInteropRuntime } from "./pluginInterop";
 import * as ipc from "./tauriCommands";
 import * as domain from "./tauriDomains";
 import type { LensRuntimeContract } from "../LensRuntimeContract";
@@ -17,6 +18,14 @@ import {
   runNativeWindowCommand,
   writeImageAttachment,
 } from "../transports/nativeDesktop";
+import {
+  artifactUrlForPath,
+  listArtifactRoots,
+  listLocalhost,
+  registerArtifactRoot,
+  registerLocalhost,
+  unregisterLocalhost,
+} from "../transports/electronArtifactServer";
 
 export function createTauriPythonRuntime(): LensRuntimeContract {
   return {
@@ -266,6 +275,15 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       runNativeWindowCommand,
       openNativePaneWindow,
     },
+    artifacts: {
+      registerArtifactRoot,
+      artifactUrlForPath,
+      listArtifactRoots,
+      registerLocalhost,
+      unregisterLocalhost,
+      listLocalhost,
+    },
+    plugins: pluginInteropRuntime,
     events: {
       subscribe: domain.subscribe,
       onToken: ipc.onToken,

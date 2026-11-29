@@ -1,6 +1,9 @@
+import { useMemo, useSyncExternalStore } from "react";
 import {
+  actionItemKind,
   boardIntentCurrent,
   captureBoardIntent,
+  currentActionItemsVisit,
   dispatchBoardGesture,
   installWindowReviewMetadata,
   doneColumnOf,
@@ -32,7 +35,7 @@ type Review = ProjectIntegrationContribution["ticketReview"];
 type NeedBody =
   | { kind: "ticket" | "install"; ticket: PersistedActionItem; review: Review }
   | { kind: "decision"; decision: AdmittedDecision; source: ProjectOpenDecisions }
-  | { kind: "discussion"; threadId: string }
+  | { kind: "discussion"; threadId: string; ticket: PersistedActionItem }
   | { kind: "archive"; prompt: ProjectsHomeArchivePrompt };
 
 export type ProjectsHomeNeed = {
@@ -43,6 +46,7 @@ export type ProjectsHomeNeed = {
   title: string;
   ref: string | null;
   askedBy: string | null;
+  askerId?: string | null;
   why: string;
   body: NeedBody;
 };
@@ -78,7 +82,9 @@ export function buildProjectsHomeNeeds({
       if (!ticket) continue;
       body = { kind: item.action === "install" ? "install" : "ticket", ticket, review };
     } else if (target.kind === "discussion") {
-      body = { kind: "discussion", threadId: target.threadId };
+      const ticket = ticketById.get(target.taskId);
+      if (!ticket) continue;
+      body = { kind: "discussion", threadId: target.threadId, ticket };
     } else {
       continue;
     }
@@ -114,6 +120,18 @@ export const subscribeNeedReceipts = (notify: () => void) => {
     listeners.delete(notify);
   };
 };
+
+export function useNeedReceipts() {
+  const all = useSyncExternalStore(subscribeNeedReceipts, readNeedReceipts, readNeedReceipts);
+  const visit = currentActionItemsVisit();
+  return useMemo(() => all.filter((receipt) => receipt.visit === visit), [all, visit]);
+}
+
+export function usePendingProjectsHomeKeys(): ReadonlySet<string> {
+  const receipts = useNeedReceipts();
+  return useMemo(() => new Set(receipts.map((receipt) => receipt.row.key)), [receipts]);
+}
+
 const publish = (next: readonly Receipt[]) => {
   receipts = next;
   for (const notify of listeners) notify();
@@ -265,7 +283,7 @@ export function changeNeedTicket(row: ProjectsHomeNeed, ticket: PersistedActionI
       return;
     }
     patch = { status: done };
-    label = "Accepting";
+    label = actionItemKind(ticket) === "review" ? "Accepting" : "Marking done";
   }
   const body = row.body;
   const review = body.kind === "ticket" || body.kind === "install" ? body.review : undefined;

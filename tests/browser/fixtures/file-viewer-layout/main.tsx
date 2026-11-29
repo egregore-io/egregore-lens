@@ -44,7 +44,7 @@ const file = files[scenario] ?? makeFile("/repo/app.ts", codeLines);
 
 const openEdit = scenario === "readonly-refusal"
   ? async (): Promise<FileEditBinding> => {
-      throw new Error("It is not inside a folder linked to a project. Link its folder to a project to edit it here.");
+      throw new Error("Permission denied: it is read-only.");
     }
   : async (target: WorkspaceFileReadResult): Promise<FileEditBinding> => ({
       writer: "workspace",

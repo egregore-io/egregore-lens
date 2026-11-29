@@ -26,11 +26,11 @@ describe("CodeMirrorViewer theme contract", () => {
       expect(container.querySelector(".cm-content")?.textContent).toContain(
         "enabled",
       );
+      expect(ruleForText(container, "// note")).toContain(
+        "var(--lens-syntax-comment)",
+      );
     });
 
-    expect(ruleForText(container, "// note")).toContain(
-      "var(--lens-syntax-comment)",
-    );
     expect(ruleForText(container, "const")).toContain(
       "var(--lens-syntax-keyword)",
     );

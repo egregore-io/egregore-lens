@@ -18,6 +18,7 @@ import { Button, IconButton, Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
+import { useLensRuntimeOptional } from "@/runtime";
 import { toast } from "@/stores/toasts";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { ReferenceText } from "../ReferenceLink";
@@ -162,6 +163,7 @@ export function ReferenceOverlayShell({ label, mark, title, source, copy, childr
   const dialog = useRef<HTMLDivElement>(null);
   const layout = useLayoutPortOptional();
   const navigation = useNavigationOptional();
+  const runtime = useLensRuntimeOptional();
   useEffect(() => {
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialog.current?.focus({ preventScroll: true });
@@ -176,7 +178,11 @@ export function ReferenceOverlayShell({ label, mark, title, source, copy, childr
       before?.focus({ preventScroll: true });
     };
   }, []);
-  const context = { ...(layout ? { layout } : {}), ...(navigation ? { navigation } : {}) };
+  const context = {
+    ...(layout ? { layout } : {}),
+    ...(navigation ? { navigation } : {}),
+    ...(runtime ? { runtime } : {}),
+  };
   return (
     <div className="lens-refoverlay-layer" onPointerDown={(event) => { if (event.target === event.currentTarget) closeReferenceOverlay(); }}>
       <div ref={dialog} className="lens-refoverlay" role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}>
@@ -256,6 +262,7 @@ function MessageOverlay({ reference, entry, scope }: { reference: Reference; ent
   const source: SourceTarget = { kind: "scoped", reference, entry, scope };
   const layout = useLayoutPortOptional();
   const navigation = useNavigationOptional();
+  const runtime = useLensRuntimeOptional();
   return (
     <ReferenceOverlayShell
       label={`Message ${reference.text}`}
@@ -286,7 +293,11 @@ function MessageOverlay({ reference, entry, scope }: { reference: Reference; ent
         <button type="button" className="lens-peek-btn"
           onClick={() => {
             closeReferenceOverlay();
-            void goToSource(source, { ...(layout ? { layout } : {}), ...(navigation ? { navigation } : {}) });
+            void goToSource(source, {
+              ...(layout ? { layout } : {}),
+              ...(navigation ? { navigation } : {}),
+              ...(runtime ? { runtime } : {}),
+            });
           }}>
           <ArrowUpRight aria-hidden="true" strokeWidth={1.75} />Go to conversation
         </button>

@@ -52,6 +52,7 @@ export type NexusRuntime = {
   harness: string;
   cwd?: string | null;
   startedAt?: number | null;
+  stoppedAt?: number | null;
   lastHeartbeat?: number | null;
   capabilities?: readonly string[];
   // Reported model from the gateway row; absent renders "not reported".
@@ -70,6 +71,7 @@ export type NexusStatus = {
   /** A transport/health failure identified this exact Gateway. It grants no write authority. */
   offlineGatewayUrl?: string | null;
   capabilitiesVersion?: number | null;
+  sendNowAvailable?: boolean;
   error?: string | null;
   /** Send-readiness, NOT connectivity: true iff the backend holds the
    * (nexus_human + nexus_csrf) pair or a bearer for the CURRENT gateway.
@@ -81,6 +83,12 @@ export type NexusStatus = {
  * `busy` is execution state, never a synonym for offline. */
 export function isLivePresence(presence: string | null | undefined): boolean {
   return presence === "online" || presence === "busy";
+}
+
+const WAITING_PRESENCE = new Set(["waiting", "needs_input", "awaiting_input"]);
+
+export function isWaitingPresence(presence: string | null | undefined): boolean {
+  return Boolean(presence && WAITING_PRESENCE.has(presence));
 }
 
 /** Launchable harnesses. pi is NOT offered — unsupported for now (Owner
@@ -137,6 +145,19 @@ export function harnessKind(raw: string | null | undefined): HarnessKind {
   return (KNOWN_HARNESSES as readonly string[]).includes(raw ?? "")
     ? (raw as HarnessKind)
     : "other";
+}
+
+const HARNESS_LABEL: Readonly<Partial<Record<HarnessKind, string>>> = {
+  agy: "Antigravity",
+  claude: "Claude Code",
+  codex: "Codex",
+  opencode: "OpenCode",
+  hermes: "Hermes",
+};
+
+export function harnessLabel(harness: string): string {
+  const name = harness.trim();
+  return HARNESS_LABEL[harnessKind(name)] ?? name;
 }
 
 /** Attach is INFERRED from transport until the declared capabilities[]

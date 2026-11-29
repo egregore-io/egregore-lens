@@ -561,6 +561,10 @@ export type ChatComposerContract = {
     path: string | null;
     status: "reported" | "unavailable";
   };
+  /** Read-only, adapter-reported session runtime presentation ("headed" or
+   * "headless"). Omitted when unknown, disconnected, retired, or not a
+   * runtime-backed session. Display evidence only. */
+  runtimeMode?: "headed" | "headless";
   submit(input: ChatInput): Promise<void> | void;
   /** Ordinary Send while active. Omission retains legacy steer-if-available;
    * "submit" delegates to submit regardless of the displayed activity bit.
@@ -603,6 +607,40 @@ export type ChatCoreContract = {
   lifecycle: ChatLifecycleContract;
 };
 
+export type ChatModelOptionChoice = {
+  id: string;
+  label: string;
+  description?: string;
+  /** Shown in place of selecting; the choice stays visible. */
+  disabledReason?: string;
+};
+
+export type ChatModelOptionControl = {
+  id: string;
+  label: string;
+  /** "reasoning" is the effort control; the chip names its current level. */
+  role?: "reasoning";
+  /** Opaque monotonic offer identity from the catalog read; when present,
+   * the picker fences gestures against this exact offer across replacements. */
+  offerKey?: string;
+  /** Stable binding identity of the underlying model runtime/owner (without
+   * read/revision stamps). Prior-mode return only applies across matching keys. */
+  bindingKey?: string;
+  current: string | null;
+  choices: readonly ChatModelOptionChoice[];
+  /** The whole control is locked, for example while a switch settles. */
+  disabledReason?: string;
+  select(choiceId: string): Promise<void> | void;
+};
+
+export type ChatModelOptions = {
+  /** Display name of the model these options belong to. */
+  modelLabel?: string;
+  controls: readonly ChatModelOptionControl[];
+  /** Why there is no reasoning control, shown in its place. */
+  reasoningUnavailableReason?: string;
+};
+
 export type ChatProfileAddOnCapability = {
   /** Runtime/native-reported model truth. Never infer from a desired choice. */
   activeModel: ModelSelection | null;
@@ -619,7 +657,14 @@ export type ChatProfileAddOnCapability = {
     title: string;
     readOnly: boolean;
     catalogWarning?: string;
+    /** Why the model list is read-only. Model writability is separate from
+     * option writability: a read-only model can still carry writable
+     * `modelOptions`, which the picker then offers on their own. */
+    readOnlyReason?: string;
   };
+  /** Options of the current model shown beside the model list: reasoning
+   * levels first, then other agent options such as a mode. */
+  modelOptions?: ChatModelOptions;
   /** Optional future-submit choice. Undefined preserves legacy/global
    * behavior; null means this chat has no desired next-turn choice. */
   desiredModel?: ModelSelection | null;
@@ -628,6 +673,9 @@ export type ChatProfileAddOnCapability = {
   /** Optional chat-scoped live catalog. When present, the shared picker uses
    * this catalog instead of the workspace-global provider port. */
   listModelGroups?(): Promise<ProviderGroup[]>;
+  /** Optional current snapshot of `listModelGroups`, updated synchronously when
+   * an in-menu option change republishes the catalog. */
+  modelGroups?: readonly ProviderGroup[];
   /** Provider groups to seat first in the shared model picker. Groups and
    * models still come from the selected live catalog source. */
   preferredProviders?: readonly string[];
@@ -694,6 +742,11 @@ export type ChatQueueAddOnCapability = {
     id: string,
     expectedRevision?: number,
   ): Promise<void> | void;
+  /** Send every message waiting in this lane's native queue. Each row stays
+   * Queued until the agent reports its matching input. */
+  sendQueuedNow?(): Promise<void> | void;
+  /** Why Send queued now is unavailable on this lane. */
+  sendNowDisabledReason?: string;
 };
 
 export type ChatControlRequestsAddOnCapability = {
@@ -740,8 +793,10 @@ export type ChatComposerCommand = {
   acceptsAttachments?: false;
 };
 
-/** Read-only, exact-chat display data. Presence forbids global provider fallback.
- * Percentages are source-supplied display values, not inferred token budgets. */
+/** Read-only, exact-chat display data. Canonical context and quota stay exact-runtime;
+ * optional `usageVendor` lets the composer popover surface Lens's signed-in account-wide
+ * allowance (explicitly labelled account-wide, never per-agent) when canonical quota has
+ * no observed windows. Percentages are source-supplied display values, not inferred token budgets. */
 export type ChatTelemetryAddOnCapability = {
   context: {
     state: string;
@@ -763,6 +818,8 @@ export type ChatTelemetryAddOnCapability = {
       summary?: string;
     }[];
   };
+  /** Known vendor/harness of an exact live session for account-wide quota fallback only. */
+  usageVendor?: "claude" | "codex" | "agy" | "opencode-go" | "glm";
 };
 
 export type ChatAddOnsContract = {
@@ -952,7 +1009,7 @@ export type ControlRequestDetails = {
   formattedArgs?: string;
 };
 
-export type ControlRequestKind = "permission" | "form";
+export type ControlRequestKind = "permission" | "form" | "sign-in";
 
 export type ControlRequestFormFieldOption = {
   value: string;
@@ -1020,6 +1077,7 @@ export type ControlRequestContract = {
     deadlineMs?: number;
     details?: ControlRequestDetails;
     formPrompt?: ControlRequestFormPrompt;
+    signInUrl?: string;
   };
   respond(action: string, payload?: Record<string, unknown>): Promise<unknown>;
 };

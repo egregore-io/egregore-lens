@@ -55,6 +55,8 @@ export type Actionable = Readonly<{
   title: string;
   /** Who asks (or passed it): an agent's name; null when the store does not say. */
   askedBy: string | null;
+  /** Exact asking agent id when recorded by the store; used for C40 recipient preselection. */
+  askerId?: string | null;
   /** Since when it has waited (epoch ms), and for how long at `now`. */
   since: number;
   waitedMs: number;
@@ -125,10 +127,52 @@ const OPEN: ReadonlySet<ActionColumnKind> = new Set(["not_started", "active", "w
 
 const kindOf = (ticket: ActionableTicket) => itemKind({ status: ticket.status, egregoreProjectId: ticket.egregoreProjectId ?? "" });
 
-/** The description's "Now:" line (the board's four-part shape), plain. */
+const stripBriefFormatting = (text: string) => text.replace(/\*\*|__/g, "").trim();
+const briefHeaderMatch = (line: string, word: string) =>
+  new RegExp(`^\\s*(?:\\*\\*|__)?${word}(?:\\s*\\([^)\\n]*\\))?\\s*:(?:\\*\\*|__)?\\s*(.*)$`, "i").exec(line);
+
+/** The board's four-part shape: the "Now:" paragraph and the "Left:" items, plain. */
+export function ticketBrief(description: string): { now: string; left: string[] } | null {
+  const lines = description.split("\n");
+  const sectionHead = /^\s*(?:---|(?:\*\*|__)?[A-Z][\w ]{0,30}(?:\s*\([^)\n]*\))?\s*:(?:\*\*|__)?)/;
+  const nowAt = lines.findIndex((line) => briefHeaderMatch(line, "now"));
+  const leftAt = lines.findIndex((line) => briefHeaderMatch(line, "left"));
+  if (nowAt < 0 && leftAt < 0) return null;
+  const nowParts: string[] = [];
+  if (nowAt >= 0) {
+    const firstNow = stripBriefFormatting(briefHeaderMatch(lines[nowAt]!, "now")![1]!);
+    if (firstNow) nowParts.push(firstNow);
+    for (const line of lines.slice(nowAt + 1)) {
+      if (!line.trim() || sectionHead.test(line)) break;
+      nowParts.push(stripBriefFormatting(line));
+    }
+  }
+  const now = nowParts.join(" ");
+  const left: string[] = [];
+  if (leftAt >= 0) {
+    const first = stripBriefFormatting(briefHeaderMatch(lines[leftAt]!, "left")![1]!);
+    if (first) left.push(first);
+    for (const line of lines.slice(leftAt + 1)) {
+      // The list runs until a blank line or the next section.
+      if (!line.trim() || sectionHead.test(line)) break;
+      left.push(stripBriefFormatting(line.replace(/^\s*(?:\d+[.)]|[-*•])\s*/, "")));
+    }
+  }
+  return now || left.length ? { now, left } : null;
+}
+
+/** The description's "Now:" summary (including dated headers such as "Now (date):"), plain. */
 function nowLine(description: string): string {
-  const match = /^\s*(?:\*\*|__)?now:(?:\*\*|__)?\s*(.*)$/im.exec(description);
-  return match ? match[1]!.replace(/\*\*|__/g, "").trim() : "";
+  return ticketBrief(description)?.now ?? "";
+}
+
+/** First line of the "Now:" header alone, for compatibility with persisted single-line tokens. */
+function nowFirstLine(description: string): string {
+  for (const line of description.split("\n")) {
+    const match = briefHeaderMatch(line, "now");
+    if (match) return stripBriefFormatting(match[1]!);
+  }
+  return "";
 }
 
 function ticketAction(ticket: ActionableTicket): { action: ActionableAction; reason: string; why: string } {
@@ -140,8 +184,8 @@ function ticketAction(ticket: ActionableTicket): { action: ActionableAction; rea
 
 const TERMINAL: ReadonlySet<ActionColumnKind> = new Set(["done", "dropped"]);
 
-function authorOf(entry: unknown): { kind?: string; label?: string } {
-  return entry && typeof entry === "object" ? (entry as { kind?: string; label?: string }) : {};
+function authorOf(entry: unknown): { kind?: string; label?: string; id?: string } {
+  return entry && typeof entry === "object" ? (entry as { kind?: string; label?: string; id?: string }) : {};
 }
 
 /** Persist the person's answer to this install request and its exact window on the ticket. */
@@ -162,8 +206,13 @@ export function ticketWaitsOnPerson(ticket: ActionableTicket, now: number): bool
   const kind = kindOf(ticket);
   if (TERMINAL.has(kind) || !isPersonAssignee(ticket.assignee.id)) return false;
   const metadata = ticket.metadata;
+  const fullNow = nowLine(ticket.description);
+  const firstNow = nowFirstLine(ticket.description);
+  const requestMatches =
+    metadata?.installWindowRequest === fullNow ||
+    (firstNow !== "" && metadata?.installWindowRequest === firstNow);
   if (!metadata?.installWindowDecision || ticketAction(ticket).action !== "install" ||
-    metadata.installWindowRequest !== nowLine(ticket.description) ||
+    !requestMatches ||
     metadata.installWindowStart !== (ticket.scheduledStart || "") ||
     metadata.installWindowEnd !== (ticket.scheduledEnd || "")) return true;
   if (metadata.installWindowDecision === "approved") return false;
@@ -195,6 +244,7 @@ export function projectActionables(input: ActionablesInput): Actionable[] {
       key: `decision:${decision.id}`, kind: "decision", ref: decision.ref, title: decision.title, reasons: ["Open decision"],
       // A decision the person put on the board themself names no asker.
       askedBy: decision.askedBy?.type === "user" ? null : decision.askedBy?.label || decision.askedBy?.id || null,
+      askerId: decision.askedBy?.type === "user" ? null : decision.askedBy?.id || null,
       since: decision.createdAt,
       action: "decide", why: "An open decision: it waits for your answer",
       target: { kind: "decision", decisionId: decision.id, ref: decision.ref },
@@ -205,9 +255,11 @@ export function projectActionables(input: ActionablesInput): Actionable[] {
     if (!ticketWaitsOnPerson(ticket, now)) continue;
     const { action, reason, why } = ticketAction(ticket);
     perTicket.set(ticket.id, out.length);
+    const asker = ticket.origin?.id && !isPersonAssignee(ticket.origin.id) ? ticket.origin.id : null;
     add({
       key: `ticket:${ticket.id}`, kind: "ticket", ref: ticket.ref ?? null, title: ticket.title, reasons: [reason],
-      askedBy: ticket.origin?.id && !isPersonAssignee(ticket.origin.id) ? ticket.origin.id : null,
+      askedBy: asker,
+      askerId: asker,
       since: ticket.statusChangedAt ?? ticket.completedAt ?? ticket.updatedAt,
       action, why, target: { kind: "ticket", taskId: ticket.id, ref: ticket.ref ?? null },
     });
@@ -229,7 +281,7 @@ export function projectActionables(input: ActionablesInput): Actionable[] {
     perTicket.set(ticket.id, out.length);
     add({
       key: `discussion:${thread.threadId}`, kind: "discussion", ref: ticket.ref ?? null, title: ticket.title, reasons: ["Asked you"],
-      askedBy: author.label || null, since: thread.latest.createdAt,
+      askedBy: author.label || null, askerId: author.id || null, since: thread.latest.createdAt,
       action: "answer", why: asked,
       target: { kind: "discussion", taskId: ticket.id, ref: ticket.ref ?? null, threadId: thread.threadId },
     });

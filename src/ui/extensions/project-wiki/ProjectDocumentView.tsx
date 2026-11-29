@@ -15,12 +15,15 @@ import { LoadingPlaceholder } from "@/ui/design/patterns";
 import {
   AssistantMarkdown,
   MarkdownPathLink,
+  ReferenceAnchor,
+  ReferenceScope,
   boardIntentCurrent,
   captureBoardIntent,
   referenceFor,
   referenceFromHref,
   useActionColumnScopes,
   useActionColumnsRevision,
+  useProjectReferenceScope,
   referenceMark,
   surfaceUserActionError,
   type ProjectDoc,
@@ -36,8 +39,6 @@ import {
 import { markdownWithWikiLinks, normalizeWikiTarget, type ProjectWikiKind } from "./projectWikiModel";
 import { ProjectDocumentHeader, ProjectDocumentOutline } from "./ProjectDocumentHeader";
 import { bodyWithoutTitle, documentOutline } from "./projectDocumentModel";
-import { ReferenceAnchor, ReferenceScope } from "@/ui/features/references/ReferenceLink";
-import { useProjectReferenceScope } from "@/ui/features/references/useProjectReferenceScope";
 
 export type WikiCommentState = {
   result: ProjectPlanCommentsResult | null;

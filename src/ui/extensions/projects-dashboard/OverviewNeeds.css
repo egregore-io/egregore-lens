@@ -1,4 +1,7 @@
 @layer lens-features {
   .pov-needs > .project-need-heading { padding: var(--lens-space-2) var(--lens-space-3); }
-  .pov-needs > .project-need-heading + * { border-block-start: var(--lens-border-width) solid var(--lens-border-default); }
+  .pov-needs > .project-need-heading + .project-need-empty { border-block-start: var(--lens-border-width) solid var(--lens-border-default); }
+  .pov-needs > .lens-waiting-group { padding-inline: var(--lens-space-3); }
+  .pov-needs > .lens-waiting-group-heading { margin-block-start: var(--lens-space-2); padding-inline: var(--lens-space-3); }
+  .pov-needs > ul { border-block-start: var(--lens-border-width) solid var(--lens-border-default); }
 }

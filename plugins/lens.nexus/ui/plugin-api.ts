@@ -19,6 +19,7 @@ import type { ScopedReferenceProvider } from "@/ui/features/references/reference
 import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 import type { ExtensionHeaderControlsProps } from "@/ports/extensions/ExtensionPort";
 import type { PersistedActionItem } from "@/runtime/types/projects";
+import type { AgentHealthSource, WaitingAgentSource } from "@/ports/attention";
 
 export type {
   ChatPlaneContract,
@@ -336,6 +337,7 @@ export interface PluginContext {
   events: {
     on<E>(stream: EventStream, handler: (event: E) => void): Unsubscribe;
   };
+  waitingAgentRequests?: { bind(source: WaitingAgentSource): void; bindHealth?(source: AgentHealthSource): void };
   fail: (action: string, error: unknown) => void;
   chatPlane?: ChatPlaneContract;
   terminal?: TerminalPlaneContract;

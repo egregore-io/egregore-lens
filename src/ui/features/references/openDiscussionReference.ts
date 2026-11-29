@@ -1,18 +1,28 @@
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
-import { isCurrentDiscussion, loadDiscussionReference, type DiscussionReference } from "./chips/discussionReference";
+import type { LensRuntimeContract } from "@/runtime";
+import {
+  discussionRuntime,
+  isCurrentDiscussion,
+  loadDiscussionReference,
+  type DiscussionReference,
+} from "./chips/discussionReference";
 
 // Each workbench has stable layout commands even as its rendered layout changes.
 const latestOpen = new WeakMap<LayoutPort["openSurface"], symbol>();
 
 /** A chip can outlive its owner. Resolve again before opening the addressed thread. */
 export async function openDiscussionReference(
-  written: string, layout: LayoutPort, expected?: DiscussionReference,
+  written: string,
+  layout: LayoutPort,
+  expected?: DiscussionReference,
+  runtime?: LensRuntimeContract | null,
 ): Promise<boolean> {
   const click = Symbol();
   latestOpen.set(layout.openSurface, click);
   const isLatest = () => latestOpen.get(layout.openSurface) === click;
   if (expected && !isCurrentDiscussion(expected)) return false;
-  const target = await loadDiscussionReference(written);
+  const activeRuntime = runtime ?? (expected ? discussionRuntime(expected) : null);
+  const target = await loadDiscussionReference(written, activeRuntime);
   if (!isLatest() || !target || (expected && (target.ownerId !== expected.ownerId || target.threadId !== expected.threadId ||
       target.ownerKind !== expected.ownerKind || target.ownerRef !== expected.ownerRef))) return false;
   const { ownerRef, threadRef } = target;

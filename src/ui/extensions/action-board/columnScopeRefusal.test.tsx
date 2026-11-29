@@ -4,8 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { domainActionItemsRuntime } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
-import { builtInColumns, columnsState, refreshActionColumns } from "@/stores/actionColumns/actionColumns";
-import { __actionColumnsTest } from "./actionBoardColumns";
+import { refreshActionColumns } from "@/ui/extensions/host";
+import { __actionColumnsTest, builtInColumns, columnsState } from "./actionBoardColumns";
 import { KanbanBoard } from "./ActionBoardViews";
 
 beforeEach(() => __actionColumnsTest.reset());

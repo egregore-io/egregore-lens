@@ -169,6 +169,20 @@
     background: oklch(82.8% 0.111 230.318);
   }
 
+  .lens-spine-needs-count {
+    position: absolute;
+    inset-block-start: calc(var(--lens-space-1) * -1);
+    inset-inline-end: calc(var(--lens-space-1) * -1);
+    min-inline-size: var(--lens-space-4);
+    padding-inline: var(--lens-space-1);
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-warning);
+    color: light-dark(var(--lens-text-primary), var(--lens-bg-primary));
+    box-shadow: 0 0 0 calc(var(--lens-space-1) / 2) var(--lens-bg-primary);
+    font: 700 var(--lens-text-micro)/var(--lens-space-4) var(--lens-font-mono);
+    text-align: center;
+  }
+
   .lens-spine-divider {
     width: 22px;
     flex: none;

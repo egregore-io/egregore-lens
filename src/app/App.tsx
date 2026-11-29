@@ -14,6 +14,9 @@ import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { ControlRequestsHost } from "@/ui/features/chat/ControlRequests";
 import { ToastHost } from "@/ui/features/notifications/ToastHost";
+import { useHookRequestPluginActivation } from "@/plugin/registerManifestPlugins";
+import { useOpenWaitingAgentRequest } from "@/ui/extensions/projects-dashboard/waitingRequestNavigation";
+import { usePresentedWaitingAgentRequests } from "@/ui/extensions/projects-dashboard/projectWaitingRequests";
 import { TooltipProvider } from "@/ui/design/primitives";
 import {
   LensRuntimeProvider,
@@ -25,6 +28,13 @@ import { createAppTestRuntime } from "@/runtime/implementations/appTestRuntime";
 const lensRuntime = createTauriPythonRuntime();
 const testRuntime = createTestRuntime();
 const appTestRuntime = createAppTestRuntime();
+
+function WorkbenchToasts({ startBackgroundRequests = false }: { startBackgroundRequests?: boolean }) {
+  useHookRequestPluginActivation(startBackgroundRequests);
+  const requests = usePresentedWaitingAgentRequests();
+  const onOpenRequest = useOpenWaitingAgentRequest();
+  return <ToastHost waiting={{ requests, onOpenRequest }} />;
+}
 
 export default function App() {
   const search =
@@ -58,9 +68,8 @@ export default function App() {
           <WindowStoreProvider>
             <SessionStoreProvider>
               <TooltipProvider>
-                <WorkbenchShell />
+                <WorkbenchShell toasts={<WorkbenchToasts />} />
                 <ControlRequestsHost />
-                <ToastHost />
               </TooltipProvider>
             </SessionStoreProvider>
           </WindowStoreProvider>
@@ -75,9 +84,12 @@ export default function App() {
         <WindowStoreProvider>
           <SessionStoreProvider>
             <TooltipProvider>
-              {nativePaneWindow ? <NativePaneWindow /> : <><UsageMonitorHost /><WorkbenchShell /></>}
+              {nativePaneWindow ? (
+                <><NativePaneWindow /><ToastHost /></>
+              ) : (
+                <><UsageMonitorHost /><WorkbenchShell toasts={<WorkbenchToasts startBackgroundRequests />} /></>
+              )}
               <ControlRequestsHost />
-              <ToastHost />
             </TooltipProvider>
           </SessionStoreProvider>
         </WindowStoreProvider>

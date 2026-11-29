@@ -31,7 +31,8 @@ export type PendingMessage = {
     | "terminal_uncertain"
     | "reconciling"
     | "dispatching"
-    | "sent";
+    | "sent"
+    | "native_queued";
   id: string;
   content: string;
   attachments?: ChatMediaAttachment[];

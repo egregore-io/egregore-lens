@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fixture from "../tests/fixtures/runtime.telemetry.json";
 import lastResponse from "../tests/fixtures/runtime.last-response-usage.json";
 import lastPrompt from "../tests/fixtures/runtime.last-prompt-usage.json";
-import { createRuntimeSnapshotState, reduceRuntimeSnapshotState } from "./runtimeSnapshotState";
+import { catalogRuntimeCurrent, createRuntimeSnapshotState, reduceRuntimeSnapshotState, runtimeUnhealthyReason } from "./runtimeSnapshotState";
 const binding = { gatewayUrl: "http://localhost:1", agentId: "a", runtimeId: "s" };
 const connecting = (generation = 1, subscriptionId = "one") => ({ ...binding, kind: "connecting", connectionGeneration: generation, subscriptionId });
 const frame = (sequence: number, revision: number, generation = 1, subscriptionId = "one") => ({
@@ -77,13 +77,141 @@ describe("runtime bridge connection and evidence order", () => {
     expect(state.phase).toBe("disconnected");
     expect(reduceRuntimeSnapshotState(state, frame(2, 11, 2, "two"))).toEqual(state);
   });
+  it.each(["needs_setup", "not_responding"] as const)("review: reconnect does not reopen the model offer after known %s", presence => {
+    const unhealthy = frame(2, 11);
+    unhealthy.frame.runtimes[0].presence = presence;
+    const observed = reduceRuntimeSnapshotState(ready(), unhealthy);
+    const pending = reduceRuntimeSnapshotState(observed, connecting(2, "two"));
+    const regressed = frame(1, 10, 2, "two");
+    regressed.frame.runtimes[0].presence = presence;
+    const unavailable = reduceRuntimeSnapshotState(pending, regressed);
+    const healthy = frame(2, 12, 2, "two");
+    healthy.frame.runtimes[0].presence = "online";
+    const recovered = reduceRuntimeSnapshotState(unavailable, healthy);
+    expect(observed.phase).toBe("ready");
+    expect(pending.phase).toBe("awaitingSnapshot");
+    expect(unavailable.phase).toBe("unavailable");
+    expect(unavailable.runtime?.presence).toBe(presence);
+    expect(catalogRuntimeCurrent(binding.runtimeId, observed)).toBe(false);
+    expect(catalogRuntimeCurrent(binding.runtimeId, recovered)).toBe(true);
+    expect.soft(catalogRuntimeCurrent(binding.runtimeId, pending)).toBe(false);
+    expect(catalogRuntimeCurrent(binding.runtimeId, unavailable)).toBe(false);
+    expect(runtimeUnhealthyReason(binding.runtimeId, pending)).toBeTruthy();
+    expect(runtimeUnhealthyReason(binding.runtimeId, unavailable)).toBeTruthy();
+    expect(runtimeUnhealthyReason(binding.runtimeId, recovered)).toBeUndefined();
+    const regressedOnline = frame(1, 10, 2, "two");
+    regressedOnline.frame.runtimes[0].presence = "online";
+    const stillUnavailable = reduceRuntimeSnapshotState(pending, regressedOnline);
+    expect(stillUnavailable.phase).toBe("unavailable");
+    expect(catalogRuntimeCurrent(binding.runtimeId, stillUnavailable)).toBe(false);
+    expect(runtimeUnhealthyReason(binding.runtimeId, stillUnavailable)).toBeTruthy();
+  });
+  it.each(["needs_setup", "not_responding"] as const)("review: a same-socket regressed model report cannot clear %s", presence => {
+    const unhealthy = frame(2, 11);
+    unhealthy.frame.runtimes[0].presence = presence;
+    const observed = reduceRuntimeSnapshotState(ready(), unhealthy);
+    expect(observed.phase).toBe("ready");
+    expect(catalogRuntimeCurrent(binding.runtimeId, observed)).toBe(false);
+    expect(runtimeUnhealthyReason(binding.runtimeId, observed)).toBeTruthy();
+    const regressedOnline = frame(3, 10);
+    regressedOnline.frame.runtimes[0].presence = "online";
+    const regressed = reduceRuntimeSnapshotState(observed, regressedOnline);
+    expect(catalogRuntimeCurrent(binding.runtimeId, regressed)).toBe(false);
+    expect(runtimeUnhealthyReason(binding.runtimeId, regressed)).toBeTruthy();
+    expect(regressed.phase).toBe("unavailable");
+    expect(regressed.sequence).toBe(3);
+    expect(regressed.report.revision).toBe(11);
+    const conflictingSameRev = frame(4, 11);
+    conflictingSameRev.frame.runtimes[0].presence = "online";
+    conflictingSameRev.frame.runtimes[0].modelReport.telemetry.usage.observation.totalTokens += 1;
+    const conflicting = reduceRuntimeSnapshotState(regressed, conflictingSameRev);
+    expect(conflicting.phase).toBe("unavailable");
+    expect(catalogRuntimeCurrent(binding.runtimeId, conflicting)).toBe(false);
+    expect(runtimeUnhealthyReason(binding.runtimeId, conflicting)).toBeTruthy();
+    const droppedReportFrame = frame(5, 11);
+    droppedReportFrame.frame.runtimes[0].presence = "online";
+    delete (droppedReportFrame.frame.runtimes[0] as { modelReport?: unknown }).modelReport;
+    const droppedReport = reduceRuntimeSnapshotState(conflicting, droppedReportFrame);
+    expect(droppedReport.phase).toBe("unavailable");
+    expect(catalogRuntimeCurrent(binding.runtimeId, droppedReport)).toBe(false);
+    expect(runtimeUnhealthyReason(binding.runtimeId, droppedReport)).toBeTruthy();
+    const freshOnline = frame(6, 12);
+    freshOnline.frame.runtimes[0].presence = "online";
+    const recovered = reduceRuntimeSnapshotState(droppedReport, freshOnline);
+    expect(recovered.phase).toBe("ready");
+    expect(catalogRuntimeCurrent(binding.runtimeId, recovered)).toBe(true);
+    expect(runtimeUnhealthyReason(binding.runtimeId, recovered)).toBeUndefined();
+  });
+  it("review: an exact runtime omitted from a ready roster cannot reopen on regressed readback", () => {
+    const online = ready();
+    expect(catalogRuntimeCurrent(binding.runtimeId, online)).toBe(true);
+    const empty = frame(2, 11);
+    empty.frame.runtimes = [];
+    const retired = reduceRuntimeSnapshotState(online, empty);
+    expect(retired.phase).toBe("ready");
+    expect(retired.runtime).toBeUndefined();
+    expect(catalogRuntimeCurrent(binding.runtimeId, retired)).toBe(false);
+    const pending = reduceRuntimeSnapshotState(retired, connecting(2, "two"));
+    expect(pending.phase).toBe("awaitingSnapshot");
+    expect(catalogRuntimeCurrent(binding.runtimeId, pending)).toBe(false);
+    const regressed = reduceRuntimeSnapshotState(pending, frame(1, 9, 2, "two"));
+    expect(regressed.phase).toBe("unavailable");
+    expect(catalogRuntimeCurrent(binding.runtimeId, regressed)).toBe(false);
+    const sameRevAfterAbsence = reduceRuntimeSnapshotState(regressed, frame(2, 10, 2, "two"));
+    expect(sameRevAfterAbsence.phase).toBe("unavailable");
+    expect(catalogRuntimeCurrent(binding.runtimeId, sameRevAfterAbsence)).toBe(false);
+    const sameSocketRegressed = reduceRuntimeSnapshotState(retired, frame(3, 9));
+    expect(sameSocketRegressed.phase).toBe("unavailable");
+    expect(catalogRuntimeCurrent(binding.runtimeId, sameSocketRegressed)).toBe(false);
+    const otherOnly = frame(2, 11);
+    otherOnly.frame.runtimes = [{ ...fixture, agentId: "a", runtimeId: "other", modelReport: { ...fixture.modelReport, reportRevision: 11 } }];
+    const omittedByOther = reduceRuntimeSnapshotState(online, otherOnly);
+    const omittedReconnect = reduceRuntimeSnapshotState(omittedByOther, connecting(2, "two"));
+    const omittedRegressed = reduceRuntimeSnapshotState(omittedReconnect, frame(1, 9, 2, "two"));
+    expect(omittedRegressed.phase).toBe("unavailable");
+    expect(catalogRuntimeCurrent(binding.runtimeId, omittedRegressed)).toBe(false);
+    const recovered = reduceRuntimeSnapshotState(sameRevAfterAbsence, frame(3, 11, 2, "two"));
+    expect(recovered.phase).toBe("ready");
+    expect(catalogRuntimeCurrent(binding.runtimeId, recovered)).toBe(true);
+  });
+  it("preserves independent pending-catalog eligibility when never observed, and keeps retired runtimes blocked across reconnect", () => {
+    const fresh = createRuntimeSnapshotState(binding);
+    const firstConnecting = reduceRuntimeSnapshotState(fresh, connecting(1, "one"));
+    expect(catalogRuntimeCurrent(binding.runtimeId, fresh)).toBe(true);
+    expect(catalogRuntimeCurrent(binding.runtimeId, firstConnecting)).toBe(true);
+    expect(runtimeUnhealthyReason(binding.runtimeId, firstConnecting)).toBeUndefined();
+    const empty = frame(2, 11);
+    empty.frame.runtimes = [];
+    const retired = reduceRuntimeSnapshotState(ready(), empty);
+    const reconnecting = reduceRuntimeSnapshotState(retired, connecting(2, "two"));
+    expect(catalogRuntimeCurrent(binding.runtimeId, retired)).toBe(false);
+    expect(catalogRuntimeCurrent(binding.runtimeId, reconnecting)).toBe(false);
+  });
   it("foreign sources and retired watches cannot reanimate state", () => {
     const state = ready();
-    for (const foreign of [{ ...frame(2, 11), agentId: "other" }, { ...frame(2, 11), gatewayUrl: "http://localhost:2" }])
+    for (const foreign of [
+      { ...frame(2, 11), agentId: "other" },
+      { ...frame(2, 11), gatewayUrl: "http://localhost:2" },
+      { ...frame(2, 11), gatewayUrl: "http://localhost:1/other" },
+    ])
       expect(reduceRuntimeSnapshotState(state, foreign)).toEqual(state);
     const closed = reduceRuntimeSnapshotState(state, { ...binding, kind: "closed" });
     expect(closed.phase).toBe("disconnected");
     expect(reduceRuntimeSnapshotState(closed, connecting(2, "two"))).toEqual(closed);
+  });
+  it("normalizes trailing slashes in gatewayUrl while preserving exact host/path matching", () => {
+    const slashed = { ...binding, gatewayUrl: " http://localhost:1/ " };
+    let state = createRuntimeSnapshotState(slashed);
+    expect(state.report.binding.gatewayUrl).toBe("http://localhost:1");
+    state = reduceRuntimeSnapshotState(state, connecting());
+    state = reduceRuntimeSnapshotState(state, frame(1, 10));
+    expect(state.phase).toBe("ready");
+    expect(state.runtime?.modelReport?.reportRevision).toBe(10);
+    // Events carrying trailing slashes also normalize against the stored binding.
+    const withSlashEvent = reduceRuntimeSnapshotState(state, { ...frame(2, 11), gatewayUrl: "http://localhost:1/" });
+    expect(withSlashEvent.runtime?.modelReport?.reportRevision).toBe(11);
+    // Different Gateway URL must still be rejected.
+    expect(reduceRuntimeSnapshotState(withSlashEvent, { ...frame(3, 12), gatewayUrl: "http://localhost:2/" })).toEqual(withSlashEvent);
   });
   it("invalid frame clears availability without accepting partial rows", () => {
     const broken = frame(2, 11); broken.frame.runtimes[0].presence = "bad";

@@ -372,7 +372,10 @@ function buildAgentBriefContract({
   const exactRuntime = runtime?.agentId && runtime.agentId === member?.agentId && runtime.runtimeId === member?.sessionId;
   const harness = harnessKind(exactRuntime ? runtime?.harness : member?.agent);
   const descriptor = harnessDescriptor(harness);
-  const presence = member?.presence ?? "offline";
+  const presence =
+    (runtimePhase === "ready" && exactRuntime ? runtime?.presence : undefined) ??
+    member?.presence ??
+    "offline";
   const live = isLivePresence(presence);
   const connected = ui.store.getSnapshot().status?.connected;
   // Connectivity is presentation evidence, not permission to mutate durable presence.
@@ -448,16 +451,7 @@ function buildAgentBriefContract({
         key: avatar.identity,
         node: <Identicon name={avatar.seed} />,
       },
-      status: {
-        state: unavailable ? "unknown" : presence === "busy" ? "running" : live ? "online" : "offline",
-        label:
-          unavailable ? `${unavailable} · ${member ? `last reported ${presence}` : "presence unknown"}`
-          : presence === "busy"
-            ? "busy"
-            : live
-              ? "online"
-              : `offline · ${relTime(lastSeen)}`,
-      },
+      status: agentBriefHeroStatus(presence, unavailable, member, lastSeen),
       // Reported state only: absent telemetry renders as "not reported".
       // No switcher — there is no real model-switch command, and a picker
       // that writes local storage would fabricate state the runtime never
@@ -704,6 +698,32 @@ function harnessLogoText(harness: string): string {
     default:
       return "NX";
   }
+}
+
+function formatPresenceLabel(presence: string): string {
+  if (presence === "needs_setup") return "needs setup";
+  if (presence === "not_responding") return "not responding";
+  return presence;
+}
+
+function agentBriefHeroStatus(
+  presence: string,
+  unavailable: string | undefined,
+  member: NexusMember | null,
+  lastSeen: number | null,
+): SessionBriefContract["hero"]["status"] {
+  if (unavailable) {
+    return {
+      state: "unknown",
+      label: `${unavailable} · ${member ? `last reported ${formatPresenceLabel(member.presence)}` : "presence unknown"}`,
+    };
+  }
+  if (presence === "busy") return { state: "running", label: "busy" };
+  if (isLivePresence(presence)) return { state: "online", label: "online" };
+  if (presence === "needs_setup") return { state: "warning", label: "needs setup" };
+  if (presence === "not_responding") return { state: "warning", label: "not responding" };
+  if (presence === "offline") return { state: "offline", label: `offline · ${relTime(lastSeen)}` };
+  return { state: "unknown", label: presence };
 }
 
 function relTime(ms: number | null | undefined): string {

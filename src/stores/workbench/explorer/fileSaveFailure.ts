@@ -12,7 +12,10 @@ export const FILE_SAVE_AGENT_NOT_RUNNING =
 const FILE_SAVE_FAILED = "Could not save file edit.";
 const BRIDGE_PREFIX = /^(?:Error:\s*)?Error invoking remote method '[^']*':\s*(?:Error:\s*)?/;
 const WIRE_PREFIX = /^[a-z_]+\.[a-z_]+:\s*/;
+const STACK_TAIL = /\r?\n(?:\s+at\s+|Traceback\b)[\s\S]*$/;
 const NO_LIVE_AGENT = /\bno live agent for session\b/;
+const RAW_EROFS = /\b(?:EROFS|Errno 30)\b/i;
+const RAW_PERMISSION_DENIED = /\b(?:EACCES|EPERM|Errno 13|Errno 1|PermissionError)\b/i;
 
 function rawMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -21,7 +24,17 @@ function rawMessage(error: unknown): string {
 }
 
 function plainReason(error: unknown): string {
-  return rawMessage(error).replace(BRIDGE_PREFIX, "").replace(WIRE_PREFIX, "").trim();
+  return rawMessage(error)
+    .replace(STACK_TAIL, "")
+    .replace(BRIDGE_PREFIX, "")
+    .replace(WIRE_PREFIX, "")
+    .trim();
+}
+
+function osPermissionReason(reason: string): string | null {
+  if (RAW_EROFS.test(reason)) return "The file system is read-only.";
+  if (RAW_PERMISSION_DENIED.test(reason)) return "Permission denied.";
+  return null;
 }
 
 export function fileSaveFailureMessage(error: unknown): string {
@@ -29,6 +42,8 @@ export function fileSaveFailureMessage(error: unknown): string {
   const reason = plainReason(error);
   // The workspace door already words its failures as a full sentence.
   if (reason.startsWith("Could not save")) return reason;
+  const permission = osPermissionReason(reason);
+  if (permission) return `${FILE_SAVE_FAILED} ${permission} Your text is still here.`;
   return reason ? `${FILE_SAVE_FAILED} ${reason}` : FILE_SAVE_FAILED;
 }
 
@@ -36,5 +51,6 @@ export function fileSaveFailureMessage(error: unknown): string {
 export function fileEditOpenFailureMessage(path: string, error: unknown): string {
   const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
   const reason = plainReason(error);
-  return reason ? `Can't edit ${name} here. ${reason}` : `Can't edit ${name} here.`;
+  const display = osPermissionReason(reason) ?? reason;
+  return display ? `Can't edit ${name} here. ${display}` : `Can't edit ${name} here.`;
 }

@@ -9,6 +9,7 @@ import { nexusPaneContextFromParams } from "./nexusPaneContext";
 import { RailUnreadTracker } from "./railUnread";
 import { LaneInboxReads } from "./laneInboxReads";
 import { HookRequestStore } from "./hookRequests";
+import type { ExactAgentIdentity } from "./exactAgentSideChat";
 import {
   compactLane, requestCompact,
   type CompactCommand, type CompactRequestOutcome, type CompactSupport, type ComposerCompactRequest,
@@ -20,8 +21,10 @@ import {
   isRowMarkdownSettled,
   isSourceNewer,
   normalizeTurnObservation,
+  operatorInput,
   rowIdentity,
   sameCompactionKey,
+  savedHookDocument,
   type NexusCompactionEpisode,
   type NexusCompactionKey,
   type NexusCompactionObservation,
@@ -54,7 +57,8 @@ import {
   type SessionModelSnapshot,
 } from "./sessionModelState";
 
-import type { NativeChoice } from "./acpModelCatalog";
+import type { AcpModelCatalog, NativeChoice, NativeConfigOption } from "./acpModelCatalog";
+import { catalogRuntimeCurrent, type RuntimeSnapshotState } from "./runtimeSnapshotState";
 
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
@@ -187,6 +191,13 @@ type HistoryRow = {
   gapBefore?: boolean;
 };
 
+type RequestContextStep = { kind: "agent" | "tool" | "user"; text: string };
+type RequestContext = {
+  lastMessage?: string;
+  steps?: readonly RequestContextStep[];
+  contextTiming?: "recent";
+};
+
 type NexusTranscriptPageWire = {
   viewer?: { gatewayUrl: string; localOperatorName: string; localOperatorProject: string };
   mode?: "append" | "replace";
@@ -255,21 +266,6 @@ type ComposerCompactEntry = {
   dispatchSequence?: number;
   wake?: () => void;
 };
-
-function operatorInput(row: NexusStreamRow): { clientMessageId?: string | null; text: string } | null {
-  if (row.evidence) {
-    const document = savedHookDocument(row);
-    if (document?.kind === "user_input" && typeof document.data.text === "string") {
-      const clientMessageId = document.data.clientMessageId;
-      return { text: document.data.text, clientMessageId: typeof clientMessageId === "string" ? clientMessageId : null };
-    }
-    return null;
-  }
-  if (row.role !== "operator") return null;
-  // The observer replaces a generated bracket ID with its occurrence ID.
-  const generated = row.messageId === row.occurrenceId && row.messageId?.startsWith("nexus-occurrence:v1:");
-  return { text: row.text, clientMessageId: generated ? null : row.messageId };
-}
 
 export type ComposerRoute =
   | { kind: "input" }
@@ -375,8 +371,15 @@ export class NexusUi {
   private sessionModelBindings = new Map<string, SessionModelBinding>();
   private sessionModelCatalogRequests = new Map<string, number>();
   private sessionModelCatalogRequestCounter = 0;
+  private nativeOptionWrites = new Set<string>();
+  /** The source epoch each published native catalog was read under. Option
+   * offers are admitted only while that epoch is still the proven one, so an
+   * operator/auth change retires them at once, before any catalog re-read. */
+  private catalogSourceEpochs = new WeakMap<object, number>();
+  /** The source epoch each native model switch began under. */
+  private nativeSwitchEpochs = new Map<number, number | null>();
   private nativeModelConfirmations = new Map<string, {
-    requestId: number; reads: number; refs: number; inFlight: boolean;
+    requestId: number; reads: number; waitTicks: number; refs: number; inFlight: boolean;
     timer: ReturnType<typeof setInterval> | null;
   }>();
   private sessionObserverRefs = new Map<
@@ -409,6 +412,9 @@ export class NexusUi {
   private sessionSourceGeneration: string | null = null;
   private sessionLoginPending = false;
   private readonly compactPrompts = new Map<string, Map<string, DispatchedCompactPrompt>>();
+  // One in-flight send per exact lane, tagged with the source epoch it started under: a caller under a
+  // newer source never joins (or inherits the result of) an older send.
+  private readonly queuedSends = new Map<string, { epoch: unknown; send: Promise<unknown> }>();
   private readonly submissionRecovery = new SubmissionRecoveryLoop();
   private readonly submissionRecoveryWatches = new Map<
     string,
@@ -2386,6 +2392,54 @@ export class NexusUi {
     return result;
   }
 
+  /** Read the moments preceding an offer without mounting a lane or starting an observer. */
+  async waitingRequestContext(
+    target: string,
+    authority: ExactAgentIdentity,
+    openedAtMs: number,
+  ): Promise<RequestContext> {
+    const collect = (rows: readonly HistoryRow[], recorded = false): RequestContext => {
+      const items: { step: RequestContextStep; untimed: boolean }[] = [];
+      let lastMessage: (typeof items)[number] | undefined;
+      for (const row of rows) {
+        if (row.evidence || row.channel || row.compaction || row.sessionId !== authority.sessionId || row.when > openedAtMs) continue;
+        if (!recorded && row.when <= 0) continue;
+        const text = (row.tool?.name ?? row.body).trim().slice(0, 1200);
+        if (!text) continue;
+        const kind: RequestContextStep["kind"] = row.tool ? "tool" : row.mine ? "user" : "agent";
+        const item = { step: { kind, text }, untimed: row.when <= 0 };
+        if (kind === "agent") lastMessage = item;
+        items.push(item);
+      }
+      const tail = items.slice(-4);
+      return {
+        ...(lastMessage ? { lastMessage: lastMessage.step.text } : {}),
+        ...(tail.length ? { steps: tail.map(({ step }) => step) } : {}),
+        ...(lastMessage?.untimed || tail.some(({ untimed }) => untimed) ? { contextTiming: "recent" } : {}),
+      };
+    };
+    if (!this.laneSourceCurrent(authority) || !this.memberForAgent(target, authority)) return {};
+    const retained = collect(this.sessionConversationRows(target, this.identityName(), authority));
+    if (retained.lastMessage && retained.steps && retained.steps.length >= 4) return retained;
+    if (this.store.getSnapshot().status?.recordingMode !== "gateway") return retained;
+    const isCurrent = this.captureHistoryRead(target, authority);
+    try {
+      const page = await this.readSessionHistory(target, authority, { limit: 32 });
+      if (!isCurrent()) return {};
+      // Saved hook entries give record order, but may have no timestamp to compare with the offer.
+      const saved = collect(this.historyFollowRows(target, this.identityName(), authority, page.events), true);
+      if (!saved.steps?.length) return retained;
+      const useSavedSteps = saved.steps.length > (retained.steps?.length ?? 0);
+      return {
+        lastMessage: retained.lastMessage ?? saved.lastMessage,
+        steps: useSavedSteps ? saved.steps : retained.steps,
+        contextTiming: useSavedSteps || !retained.lastMessage ? saved.contextTiming : undefined,
+      };
+    } catch {
+      return isCurrent() ? retained : {};
+    }
+  }
+
   private conversationRow(
     target: string, me: string, authority: NexusSessionLaneAuthority | undefined,
     state: ReturnType<NexusSessionStreamStore["getSnapshot"]>, event: NexusStreamRow, gapBefore: boolean,
@@ -2453,11 +2507,19 @@ export class NexusUi {
     const state = this.sessionStream.getSnapshot(key);
     const commands = state.queueCommands ?? new Map();
     const compactPrompts = this.compactPrompts.get(key);
+    const awaitingNativeSubmit = (command: NexusQueueCommand): boolean => {
+      const clientId = command.clientMessageId;
+      if (command.nativeQueued !== true || !clientId || !this.isCurrentQueueCorrelation(command, clientId)) {
+        return false;
+      }
+      const submission = state.nativeSubmissions.get(clientId);
+      return submission?.commandId !== command.commandId || submission.text !== command.text;
+    };
     return {
       messages: [...commands.values()]
         .filter(
           (command) =>
-            command.state !== "completed" &&
+            (command.state !== "completed" || awaitingNativeSubmit(command)) &&
             command.state !== "cancelled" &&
             !(command.clientMessageId &&
               this.isCurrentQueueCorrelation(command, command.clientMessageId) &&
@@ -2487,7 +2549,9 @@ export class NexusUi {
             ? { sequence: command.sequence }
             : {}),
           ...(command.error ? { error: command.error } : {}),
-          ...(command.deliveryEvidence
+          ...(command.nativeQueued === true
+            ? { deliveryEvidence: "native_queued" as const }
+            : command.deliveryEvidence
             ? { deliveryEvidence: command.deliveryEvidence }
             : command.state === "started"
               ? { deliveryEvidence: "dispatching" as const }
@@ -2593,6 +2657,53 @@ export class NexusUi {
         );
       },
     };
+  }
+
+  /** The native send key releases every queued input on the captured lane. */
+  async sendQueuedNow(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): Promise<void> {
+    const lane = this.captureQueueLane(target, authority);
+    if (!this.sessionStream.getSnapshot(lane.key).queueAuthority.available) {
+      throw new Error("Queue state unavailable");
+    }
+    const waiting = this.queueProjection(target, authority).messages.some(
+      (message) =>
+        message.deliveryEvidence === "native_queued" &&
+        message.sessionId === lane.args.sessionId,
+    );
+    if (!waiting) {
+      throw new Error("No messages are waiting in this agent's queue");
+    }
+    const { agentId, sessionId, expectedGatewayUrl: gateway } = lane.args;
+    const status = this.store.getSnapshot().status;
+    if (status?.sendNowAvailable !== true || status.gatewayUrl !== gateway) {
+      throw new Error("Send queued now is unavailable on this Nexus daemon");
+    }
+    const key = sessionModelBindingKey({ gateway, agentId, sessionId });
+    const epoch = this.store.getSnapshot().sourceEpoch;
+    const inflight = this.queuedSends.get(key);
+    let send: Promise<unknown>;
+    if (inflight) {
+      if (inflight.epoch !== epoch) {
+        throw new Error("Send now is already in progress for this agent; try again");
+      }
+      send = inflight.send;
+    } else {
+      const entry = {
+        epoch,
+        send: this.ctx.backend.invoke("send_now", lane.args).finally(() => {
+          if (this.queuedSends.get(key) === entry) this.queuedSends.delete(key);
+        }),
+      };
+      this.queuedSends.set(key, entry);
+      send = entry.send;
+    }
+    await send;
+    if (!lane.isCurrent()) {
+      throw new Error("Send queued now completed after the captured session binding changed");
+    }
   }
 
   async mutateQueue(
@@ -3943,6 +4054,7 @@ export class NexusUi {
       );
     }
     const requestGeneration = this.beginSessionModelCatalogRequest(binding);
+    const sourceEpoch = this.provenSourceEpoch();
     let catalog: unknown;
     try {
       catalog = await this.ctx.backend.invoke("models", args);
@@ -3955,7 +4067,7 @@ export class NexusUi {
           authority,
         )
       ) {
-        this.sessionModels.replaceCatalog(binding, null, error instanceof Error ? error.message : String(error));
+        this.publishSessionCatalog(binding, sourceEpoch, null, error instanceof Error ? error.message : String(error));
       }
       throw error;
     }
@@ -3976,7 +4088,8 @@ export class NexusUi {
         ? this.sessionModels.getSnapshot(current)
         : EMPTY_SESSION_MODEL_SNAPSHOT;
     }
-    this.sessionModels.replaceCatalog(binding, catalog);
+    // A catalog read under one viewer is never published for another.
+    this.publishSessionCatalog(binding, sourceEpoch, catalog);
     return this.sessionModels.getSnapshot(binding);
   }
 
@@ -3988,24 +4101,33 @@ export class NexusUi {
     let confirmation = this.nativeModelConfirmations.get(key);
     if (!confirmation || confirmation.requestId !== requestId) {
       if (confirmation && confirmation.timer !== null) clearInterval(confirmation.timer);
-      confirmation = { requestId, reads: 0, refs: 0, inFlight: false, timer: null };
+      confirmation = { requestId, reads: 0, waitTicks: 0, refs: 0, inFlight: false, timer: null };
       this.nativeModelConfirmations.set(key, confirmation);
     }
     const shared = confirmation;
     const exact = { agentId: binding.agentId, sessionId: binding.sessionId, gatewayUrl: binding.gateway };
     const stop = () => { if (shared.timer !== null) clearInterval(shared.timer); shared.timer = null; };
     shared.refs++;
-    if (shared.timer === null && shared.reads < 20) {
+    const request = this.sessionModels.getSnapshot(binding).nativeSwitch;
+    if (shared.timer === null && (shared.reads < 20 || request?.wait)) {
       shared.timer = setInterval(() => {
         const request = this.sessionModels.getSnapshot(binding).nativeSwitch;
         if (this.disposed || !this.laneSourceCurrent(exact)
           || this.reconcileSessionModelBinding(target, undefined, exact) !== binding
           || request?.id !== requestId || request.status === "rejected") { stop(); return; }
         if (shared.inFlight) return;
-        shared.reads++;
+        // A queue acknowledged by its native owner can outlast a turn. Poll
+        // less often during that wait, then give submission its full budget.
+        if (request.wait) {
+          shared.reads = 0;
+          if (++shared.waitTicks < 5) return;
+          shared.waitTicks = 0;
+        } else {
+          if (shared.reads >= 20) { stop(); return; }
+          shared.reads++;
+        }
         shared.inFlight = true;
         void this.refreshSessionModelCatalog(target, exact).catch(() => {}).finally(() => { shared.inFlight = false; });
-        if (shared.reads >= 20) stop();
       }, 1000);
     }
     let released = false;
@@ -4019,13 +4141,38 @@ export class NexusUi {
 
   async configureSessionModel(
     target: string, choice: NativeChoice, effort?: string, authority?: NexusSessionLaneAuthority,
+    runtimeSnapshot?: RuntimeSnapshotState | null,
   ): Promise<void> {
     if (!this.laneSourceCurrent(authority)) throw new Error("This conversation is linked on another Gateway");
     const binding = this.reconcileSessionModelBinding(target, undefined, authority);
     const args = binding ? this.sessionReadArgs(target, authority) : null;
     if (!binding || !args) throw new Error("Model switching requires the connected exact session");
+    const member = this.memberForAgent(target, authority);
+    if (!member || !isLivePresence(member.presence)) {
+      throw new Error("Model switching requires a live agent runtime");
+    }
+    const modelSourceEpoch = this.provenSourceEpoch();
+    // Admission: the clicked choice's own offer (load stamp, binding, runtime,
+    // revision, model, config, efforts) must be in the current catalog, and
+    // that catalog must have been read under the current, proven viewer.
+    const offeredBy = this.sessionModels.getSnapshot(binding).acpCatalog;
+    if (offeredBy && !catalogRuntimeCurrent(offeredBy.runtimeId, runtimeSnapshot)) {
+      throw new Error("Model switching requires a live agent runtime");
+    }
+    if (!this.admitOffer(choice, offeredBy, offeredBy?.choices.filter(value => value.id === choice.id), modelSourceEpoch)) {
+      throw new Error("This model is no longer offered by the exact session. Reopen the menu to see the current choices.");
+    }
     const request = this.sessionModels.beginNativeSwitch(binding, choice, effort);
     if (!request) throw new Error("Model switching is unavailable or already awaiting confirmation");
+    this.nativeSwitchEpochs.set(request.id, modelSourceEpoch);
+    // A reply that lands after the viewer changed retires A's operation and
+    // touches nothing of B's: no receipt, catalog or settlement, no retry.
+    const retiredByViewerChange = () => {
+      if (this.sessionResultCurrent(modelSourceEpoch)) return false;
+      this.sessionModels.retireNativeSwitch(binding, request.id);
+      return true;
+    };
+    const viewerChanged = "The viewer changed while this model change was sent. Its outcome is unknown; it was not retried.";
     let value: unknown;
     try {
       value = await this.ctx.backend.invoke("configure_model", {
@@ -4034,6 +4181,7 @@ export class NexusUi {
         modelId: choice.id, ...(request.offerBindingId ? { nativeBindingId: request.offerBindingId } : {}), ...(choice.configId ? { configId: choice.configId } : {}), ...(effort ? { effort } : {}),
       });
     } catch {
+      if (retiredByViewerChange()) throw new Error(viewerChanged);
       if (!this.laneSourceCurrent(authority) || this.reconcileSessionModelBinding(target, undefined, authority) !== binding
         || this.sessionModels.getSnapshot(binding).nativeSwitch?.id !== request.id) return;
       // Invocation errors cannot prove that no native mutation occurred.
@@ -4043,6 +4191,7 @@ export class NexusUi {
       this.sessionModels.settleNativeSwitch(binding, request.id, "unknown");
       throw new Error("Model switch outcome is unknown. Check the agent terminal; it was not retried.");
     }
+    if (retiredByViewerChange()) throw new Error(viewerChanged);
     if (!this.laneSourceCurrent(authority) || this.reconcileSessionModelBinding(target, undefined, authority) !== binding
       || this.sessionModels.getSnapshot(binding).nativeSwitch?.id !== request.id) return;
     const result = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -4055,7 +4204,7 @@ export class NexusUi {
       const currentCatalog = this.sessionModels.getSnapshot(binding).acpCatalog;
       const returned = result.catalog as Record<string, unknown>;
       if (!currentCatalog || (typeof returned.revision === "number" && returned.revision >= currentCatalog.revision)) {
-        this.sessionModels.replaceCatalog(binding, result.catalog);
+        this.publishSessionCatalog(binding, modelSourceEpoch, result.catalog);
       }
     }
     if (status === "acknowledged") this.sessionModels.acceptNativeConfiguredReceipt(binding, request.id, result?.configured);
@@ -4064,6 +4213,129 @@ export class NexusUi {
     if (status === "unknown" && this.sessionModels.getSnapshot(binding).nativeSwitch?.id === request.id) {
       throw new Error("Model switch outcome is unknown. Check the agent terminal; it was not retried.");
     }
+  }
+
+  /** One non-model session option (ACP thought level, mode). One RPC, never retried. */
+  async configureSessionOption(
+    target: string, offer: Pick<NativeConfigOption, "configId" | "offerKey">, value: string,
+    authority?: NexusSessionLaneAuthority, runtimeSnapshot?: RuntimeSnapshotState | null,
+  ): Promise<void> {
+    const configId = offer.configId;
+    if (!this.laneSourceCurrent(authority)) throw new Error("This conversation is linked on another Gateway");
+    const binding = this.reconcileSessionModelBinding(target, undefined, authority);
+    const args = binding ? this.sessionReadArgs(target, authority) : null;
+    if (!binding || !args) throw new Error("Changing this option requires the connected exact session");
+    const member = this.memberForAgent(target, authority);
+    if (!member || !isLivePresence(member.presence)) {
+      throw new Error("Changing this option requires a live agent runtime");
+    }
+    const snapshot = this.sessionModels.getSnapshot(binding);
+    const catalog = snapshot.acpCatalog;
+    if (catalog && !catalogRuntimeCurrent(catalog.runtimeId, runtimeSnapshot)) {
+      throw new Error("Changing this option requires a live agent runtime");
+    }
+    // Admission rechecks the displayed offer itself: a control rendered for an
+    // earlier runtime, revision or value set never writes to the current one.
+    const option = catalog?.options.find(candidate =>
+      candidate.offerKey === offer.offerKey && candidate.configId === configId);
+    // The offer must also come from a catalog read under the current, proven
+    // viewer: a pending authority, stale roster or retired operator refuses.
+    const sourceEpoch = this.provenSourceEpoch();
+    if (!option?.writable || !option.values.some(candidate => candidate.id === value)
+      || !this.admitOffer(offer, catalog, catalog?.options.filter(candidate => candidate.configId === configId), sourceEpoch)
+      || !catalog) {
+      throw new Error("This option is no longer offered by the exact session. Reopen the menu to see the current choices.");
+    }
+    // Only a switch begun under this viewer locks the options.
+    if (snapshot.nativeSwitch && snapshot.nativeSwitch.status !== "rejected"
+      && this.admit(this.nativeSwitchEpochs.get(snapshot.nativeSwitch.id), sourceEpoch)) {
+      throw new Error("Wait for the model change to finish");
+    }
+    const key = `${binding.gateway}\u0000${binding.agentId}\u0000${binding.sessionId}`;
+    if (this.nativeOptionWrites.has(key)) throw new Error("Another option change is still being sent");
+    this.nativeOptionWrites.add(key);
+    let result: Record<string, unknown> | null = null;
+    try {
+      const raw = await this.ctx.backend.invoke("configure_option", {
+        name: target, agentId: binding.agentId, sessionId: binding.sessionId,
+        expectedGatewayUrl: binding.gateway, runtimeId: catalog.runtimeId, revision: catalog.revision,
+        configId, value,
+      });
+      result = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
+    } catch {
+      throw new Error("The option change outcome is unknown. Check the agent terminal; it was not retried.");
+    } finally {
+      this.nativeOptionWrites.delete(key);
+    }
+    if (!this.laneSourceCurrent(authority) || this.reconcileSessionModelBinding(target, undefined, authority) !== binding) return;
+    // The viewer changed while sending: never publish the old viewer's result.
+    if (!this.sessionResultCurrent(sourceEpoch)) {
+      throw new Error("The option change outcome is unknown. Check the agent terminal; it was not retried.");
+    }
+    if (result?.catalog) {
+      const currentCatalog = this.sessionModels.getSnapshot(binding).acpCatalog;
+      const returned = result.catalog as Record<string, unknown>;
+      if (!currentCatalog || (typeof returned.revision === "number" && returned.revision >= currentCatalog.revision)) {
+        this.publishSessionCatalog(binding, sourceEpoch, result.catalog);
+      }
+    }
+    if (result?.status === "rejected") throw new Error("The agent rejected this option. Refresh and choose another.");
+    if (result?.status !== "acknowledged" || result.method !== "session/set_config_option") {
+      throw new Error("The option change outcome is unknown. Check the agent terminal; it was not retried.");
+    }
+  }
+
+  /** The store's source epoch while its viewer is proven: connected, not
+   * awaiting a replacement authority, and with a roster read under it. */
+  private provenSourceEpoch(): number | null {
+    const snapshot = this.store.getSnapshot();
+    if (!snapshot.status?.connected || this.store.replacingPublishedAuthority
+      || snapshot.sourceEpoch == null || snapshot.rosterEpoch !== snapshot.sourceEpoch) return null;
+    return snapshot.sourceEpoch;
+  }
+
+  /** The single fence for every async session-model result (catalog read
+   * success or failure, model reply, option reply): it may change state only
+   * while the proven source epoch it started under is still current. */
+  private sessionResultCurrent(sourceEpoch: number | null): boolean {
+    return this.admit(sourceEpoch);
+  }
+
+  /** THE admission rule for every session-model offer and async result:
+   * the captured proof (the source epoch a catalog was read, a switch began
+   * or a request started under) must equal the current proof, and both must
+   * be positive. Missing, null or pending proof never matches anything, not
+   * even another missing proof: absent proof fails closed. */
+  private admit(captured: number | null | undefined, current: number | null = this.provenSourceEpoch()): boolean {
+    return typeof captured === "number" && typeof current === "number" && captured === current;
+  }
+
+  /** admit() for a clicked model or option offer: its full opaque identity
+   * (load stamp, Gateway, agent/session, runtime, revision and offered
+   * values) must match a candidate of the current catalog, and that catalog's
+   * read epoch must pass admit(). A missing key never matches. */
+  private admitOffer(
+    offer: { offerKey?: string } | null | undefined,
+    catalog: AcpModelCatalog | null | undefined,
+    candidates: readonly { offerKey?: string }[] | undefined,
+    current: number | null,
+  ): boolean {
+    const key = offer?.offerKey;
+    return typeof key === "string" && key.length > 0 && Boolean(catalog)
+      && Boolean(candidates?.some(candidate => candidate.offerKey === key))
+      && this.admit(catalog ? this.catalogSourceEpochs.get(catalog) : undefined, current);
+  }
+
+  /** Every write of a native catalog (or its load error) goes through here:
+   * fenced by the epoch it was read under, and stamped with it. */
+  private publishSessionCatalog(
+    binding: SessionModelBinding, sourceEpoch: number | null, value: unknown, loadError?: string,
+  ): boolean {
+    if (!this.sessionResultCurrent(sourceEpoch)) return false;
+    this.sessionModels.replaceCatalog(binding, value, loadError);
+    const catalog = this.sessionModels.getSnapshot(binding).acpCatalog;
+    if (catalog && sourceEpoch !== null) this.catalogSourceEpochs.set(catalog, sourceEpoch);
+    return true;
   }
 
   setDesiredSessionModel(
@@ -5094,20 +5366,6 @@ function sessionPageMovesBefore(
 /** How long a live stream may stay behind its saved history before the lane follows the history. */
 const HISTORY_FOLLOW_AFTER_MS = 10_000;
 
-/** The agent-hook document a saved Gateway record carries, if it is one. */
-function savedHookDocument(
-  row: NexusStreamRow,
-): { kind: string; data: Record<string, unknown> } | null {
-  const entry = row.evidence?.entry;
-  if (!entry || entry.record.schema !== "nexus.recording.hook.v1") return null;
-  const payload = entry.record.payload as { event?: unknown } | undefined;
-  const event = (payload?.event ?? entry.hook) as { document?: unknown } | undefined;
-  const document = event?.document as { kind?: unknown; data?: unknown } | undefined;
-  if (!document || typeof document.kind !== "string" || !document.data
-      || typeof document.data !== "object" || Array.isArray(document.data)) return null;
-  return { kind: document.kind, data: document.data as Record<string, unknown> };
-}
-
 function reconcilePactAndLiveRows(
   durableRows: readonly NexusStreamRow[],
   liveRows: readonly NexusStreamRow[],
@@ -5232,6 +5490,9 @@ function normalizeQueueSnapshot(
         : {}),
       text: typeof command.text === "string" ? command.text : "",
       state: command.state,
+      ...(command.state === "completed" && command.nativeQueued === true
+        ? { nativeQueued: true }
+        : {}),
       ...(typeof command.mode === "string" ? { mode: command.mode } : {}),
       createdAt: finiteNumber(command.createdAt),
       revision: finiteNumber(command.revision),

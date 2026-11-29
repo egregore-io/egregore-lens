@@ -49,9 +49,12 @@ import {
 import { EMPTY_SESSION_MODEL_SNAPSHOT } from "../sessionModelState";
 import { AgentBrief } from "../agentBrief";
 import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
+import { normalizeGatewayUrl } from "../runtimeSnapshotState";
 import { buildComposerTelemetry } from "../telemetryBrief";
 import { usePermissionControls, type LateAnswerOffer } from "../permissionControls";
 import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
+import { rosterFromCapturedSource } from "../conversationHeader";
+import { resolveSessionRuntimeMode } from "../sessionRuntimeMode";
 import { ThreadBrief } from "../threadBrief";
 import { GatewayOfflineMark } from "./StatusBanner";
 import { Wizard } from "./Wizard";
@@ -65,6 +68,7 @@ import {
   type CompactCommand,
 } from "../composerCompact";
 import { countWaitingMessagesDuringCompaction } from "../sessionStreamStore";
+import { sendNowDisabledReason } from "../queueSendNow";
 import type { RailConversation, RailSeenAnchor } from "../railUnread";
 import { anchorFor, inboxItemsFromRows, isGatewayMessageId, type InboxItem } from "../laneInbox";
 
@@ -384,20 +388,63 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     );
     const laneMember = mode === "session" ? ui.memberForAgent(target, sessionAuthority) : null;
     const displayTarget = laneMember?.name ?? target;
-    const runtimeSnapshot = useRuntimeSnapshot(ui.ctx,
+    const capturedRuntimeGateway = linkedGatewayUrl ?? status?.gatewayUrl ?? "";
+    const expectedRuntimeGateway = normalizeGatewayUrl(capturedRuntimeGateway);
+    const runtimeAuthorityValid = Boolean(
+      expectedRuntimeGateway &&
+        !linkedSourceBlocked &&
+        !snapshot.gatewayOffline &&
+        !ui.store.replacingPublishedAuthority &&
+        snapshot.rosterEpoch === snapshot.sourceEpoch &&
+        rosterFromCapturedSource(snapshot, capturedRuntimeGateway),
+    );
+    const runtimeSnapshot = useRuntimeSnapshot(
+      ui.ctx,
       mode === "session" && sessionAuthority && status?.connected && status.gatewayUrl
         ? {
-            gatewayUrl: linkedGatewayUrl ?? status.gatewayUrl,
+            gatewayUrl: expectedRuntimeGateway,
             agentId: sessionAuthority.agentId,
             runtimeId: sessionAuthority.sessionId,
           }
-        : undefined);
+        : undefined,
+      snapshot.sourceEpoch,
+    );
     const composerTelemetry = useMemo(() => mode === "session"
       ? buildComposerTelemetry(runtimeSnapshot, status?.connected === true)
       : undefined, [mode, runtimeSnapshot, status?.connected]);
     const composerWorkingDirectory = useMemo(() => mode === "session"
       ? buildComposerWorkingDirectory(runtimeSnapshot, status?.connected === true)
       : undefined, [mode, runtimeSnapshot, status?.connected]);
+    const composerRuntimeMode = useMemo(
+      () =>
+        mode === "session" &&
+        !linkedSourceBlocked &&
+        sessionAuthority &&
+        expectedRuntimeGateway
+          ? resolveSessionRuntimeMode({
+              connected: status?.connected === true,
+              binding: {
+                gatewayUrl: expectedRuntimeGateway,
+                agentId: sessionAuthority.agentId,
+                sessionId: sessionAuthority.sessionId,
+              },
+              runtimeSnapshot,
+              authorityValid: runtimeAuthorityValid,
+              fleetRuntimes: snapshot.runtimes,
+              fleetProvenanceValid: runtimeAuthorityValid,
+            })
+          : undefined,
+      [
+        expectedRuntimeGateway,
+        linkedSourceBlocked,
+        mode,
+        runtimeAuthorityValid,
+        runtimeSnapshot,
+        sessionAuthority,
+        snapshot.runtimes,
+        status?.connected,
+      ],
+    );
     useEffect(() => {
       if (
         mode === "session" &&
@@ -619,7 +666,9 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       };
       return {
         label: `Commands for ${displayTarget}`,
-        items: [compact, ...(commandCatalog?.commands ?? []).filter((command) => command.name !== "compact")
+        // send_now belongs to the lane's queue controls.
+        items: [compact, ...(commandCatalog?.commands ?? []).filter((command) =>
+          command.name !== "compact" && command.name !== "send_now")
           .map((command): ChatComposerCommand => ({
             name: command.name,
             description: command.description || command.title || (
@@ -722,12 +771,16 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     useEffect(() => {
       setRetryModelError(null);
     }, [sessionModelSnapshot.retryDraft?.clientMessageId, target]);
+    const latestRuntimeSnapshot = status?.connected ? runtimeSnapshot ?? null : null;
+    const runtimeSnapshotRef = useRef(latestRuntimeSnapshot);
+    runtimeSnapshotRef.current = latestRuntimeSnapshot;
     const sessionModelProfile = useMemo(
       () =>
         mode === "session" && target && !linkedSourceBlocked
           ? createNexusSessionModelProfile({
               snapshot: sessionModelSnapshot,
-              runtimeSnapshot: status?.connected ? runtimeSnapshot ?? null : null,
+              runtimeSnapshot: latestRuntimeSnapshot,
+              readRuntimeSnapshot: () => runtimeSnapshotRef.current,
               refreshCatalog: async () => {
                 if (!ui.sessionForAgent(target, sessionAuthority)) {
                   await ui.store.refresh();
@@ -738,10 +791,14 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                 ui.sessionModelSnapshot(target, sessionAuthority),
               setDesired: (selection) =>
                 ui.setDesiredSessionModel(target, selection, sessionAuthority),
-              configureNative: (choice, effort) => ui.configureSessionModel(target, choice, effort, sessionAuthority),
+              configureNative: (choice, effort) =>
+                ui.configureSessionModel(target, choice, effort, sessionAuthority, runtimeSnapshotRef.current),
+              configureOption: (offer, value) =>
+                ui.configureSessionOption(target, offer, value, sessionAuthority, runtimeSnapshotRef.current),
+              ...(programLabel(harness) ? { programLabel: programLabel(harness) } : {}),
             })
           : undefined,
-      [linkedSourceBlocked, mode, sessionAuthority, sessionModelSnapshot, runtimeSnapshot, status?.connected, target, ui],
+      [harness, latestRuntimeSnapshot, linkedSourceBlocked, mode, sessionAuthority, sessionModelSnapshot, target, ui],
     );
     const conversationRevision =
       mode === "session"
@@ -1364,6 +1421,16 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
           : conversationIdentity,
       [conversationIdentity, liveSourceKey, sourceKey],
     );
+    const queueSendNowGateway = sessionAuthority?.gatewayUrl ?? currentVisit.gateway;
+    const queueSendNowBlocked = mode === "session"
+      ? sendNowDisabledReason({
+          connected: status?.connected === true && !snapshot.gatewayOffline,
+          bound: Boolean(sessionAuthority && queueSendNowGateway && laneMember),
+          harness,
+          queueAuthorityAvailable: streamSnapshot.queueAuthority.available,
+          daemonAvailable: status?.sendNowAvailable === true && status.gatewayUrl === queueSendNowGateway,
+        })
+      : undefined;
     const contract = useMemo(
       () =>
         buildNexusChatContract({
@@ -1481,12 +1548,25 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                       },
                       sessionAuthority,
                     ),
+                  sendQueuedNow: async () => {
+                    if (!sessionAuthority || !queueSendNowGateway) {
+                      throw new Error("This chat is not bound to one agent session");
+                    }
+                    await ui.sendQueuedNow(target, {
+                      ...sessionAuthority,
+                      gatewayUrl: queueSendNowGateway,
+                    });
+                  },
+                  ...(queueSendNowBlocked
+                    ? { sendNowDisabledReason: queueSendNowBlocked }
+                    : {}),
                 },
               }
             : {}),
           ...(sessionModelProfile ? { profile: sessionModelProfile } : {}),
           ...(composerTelemetry ? { telemetry: composerTelemetry } : {}),
           ...(composerWorkingDirectory ? { workingDirectory: composerWorkingDirectory } : {}),
+          ...(composerRuntimeMode ? { runtimeMode: composerRuntimeMode } : {}),
           ...(mode === "session" ? { commands, onCompact: submitCompact, onCompactRefused: refuseCompact } : {}),
           controlRequests,
           ...(mode === "session"
@@ -1634,11 +1714,14 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         interactive,
         thread,
         queueProjection,
+        queueSendNowBlocked,
+        queueSendNowGateway,
         sessionAuthority,
         sessionModelProfile,
         displayTarget,
         composerTelemetry,
         composerWorkingDirectory,
+        composerRuntimeMode,
         commands,
         refuseCompact,
         submitCompact,
@@ -1955,6 +2038,14 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       </div>
     );
   };
+}
+
+const PROGRAM_LABELS: Readonly<Record<string, string>> = {
+  claude: "Claude Code", codex: "Codex", agy: "Antigravity", antigravity: "Antigravity", opencode: "OpenCode",
+};
+
+function programLabel(harness: string | undefined): string | undefined {
+  return harness ? PROGRAM_LABELS[harness] : undefined;
 }
 
 function KeptSessionPreview({ ui, target, authority, operator, surfaceRole }: {

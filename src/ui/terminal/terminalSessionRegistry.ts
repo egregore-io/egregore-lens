@@ -1,4 +1,7 @@
-import type { TerminalEngineAdapter } from "./engine/TerminalEngineAdapter";
+import type {
+  TerminalEngineAdapter,
+  TerminalFitResult,
+} from "./engine/TerminalEngineAdapter";
 import { createWtermGhosttyAdapter } from "./engine/wtermGhosttyAdapter";
 import type { TerminalConnection } from "./provider/terminalProviderRegistry";
 import { connectTerminalEndpoint } from "./provider/terminalProviderRegistry";
@@ -8,6 +11,7 @@ import type {
 } from "@/ui/workbench/protocol/terminalBinding";
 
 const DEFAULT_DISPOSE_TTL_MS = 5_000;
+const RENDER_RECOVERY_COOLDOWN_MS = 5_000;
 const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
 // Replay cap for late-attaching views (a second pane opening on a live pty gets the
@@ -15,7 +19,193 @@ const DEFAULT_ROWS = 24;
 const OUTPUT_REPLAY_MAX_CHARS = 256_000;
 
 type OutputChunk = string | Uint8Array;
+type GridSize = { cols: number; rows: number };
+type ReplayEntry = { data: OutputChunk } | GridSize;
 type ErrorListener = (error: string | null) => void;
+type ViewerState = "active" | "passive";
+
+const AUTOMATIC_CSI_RESPONSE_PATTERNS: readonly RegExp[] = [
+  // DSR / CPR (\x1b[0n, \x1b[?6n reply, \x1b[1;1R)
+  /^\x1b\[\??\d+(?:;\d+)*[nR]$/,
+  // Primary / Secondary / Tertiary Device Attributes (\x1b[?1;2c, \x1b[>0;10;1c)
+  /^\x1b\[[?>=]?\d*(?:;\d+)*c$/,
+  // DECRPM (\x1b[?2026;2$y)
+  /^\x1b\[\??\d+;\d+\$y$/,
+  // XTWINOPS size/cell reports (\x1b[8;24;80t, \x1b[4;...t, \x1b[6;...t)
+  /^\x1b\[(?:4|6|8)(?:;\d+)*t$/,
+  // Kitty keyboard protocol query reply (\x1b[?0u)
+  /^\x1b\[\?\d+u$/,
+];
+
+const AUTOMATIC_OSC_RESPONSE_PATTERN =
+  /^\x1b\](?:4|10|11|12|104|110|111|112);[^\x07\x1b]*(?:\x07|\x1b\\)$/;
+
+const AUTOMATIC_DCS_RESPONSE_PATTERN = /^\x1bP[^\x1b]*\x1b\\$/;
+
+const MAX_RESPONSE_SEQUENCE_LEN = 256;
+
+type ClassifierState = "ground" | "esc" | "csi" | "osc" | "osc_esc" | "dcs" | "dcs_esc";
+
+/**
+ * Streaming VT input classifier that separates automatic terminal query responses
+ * (single, coalesced batches like CPR+DA, or chunk-split replies) from genuine human
+ * keyboard activity without ever dropping or rewriting transported bytes.
+ */
+class TerminalInputActivityClassifier {
+  private state: ClassifierState = "ground";
+  private buffer = "";
+
+  classifyChunk(data: string): boolean {
+    if (!data) return false;
+    let hasHumanInput = false;
+
+    for (let i = 0; i < data.length; i += 1) {
+      const ch = data[i]!;
+      const code = ch.charCodeAt(0);
+
+      switch (this.state) {
+        case "ground":
+          if (code === 0x1b) {
+            this.state = "esc";
+            this.buffer = ch;
+          } else {
+            hasHumanInput = true;
+          }
+          break;
+
+        case "esc":
+          if (ch === "[") {
+            this.state = "csi";
+            this.buffer += ch;
+          } else if (ch === "]") {
+            this.state = "osc";
+            this.buffer += ch;
+          } else if (ch === "P") {
+            this.state = "dcs";
+            this.buffer += ch;
+          } else if (code === 0x1b) {
+            // Standalone Escape followed by another Escape.
+            hasHumanInput = true;
+            this.buffer = ch;
+          } else {
+            // Alt+key, SS3 arrow (\x1bOA), etc. -> human input.
+            hasHumanInput = true;
+            this.state = "ground";
+            this.buffer = "";
+          }
+          break;
+
+        case "csi":
+          this.buffer += ch;
+          if (code >= 0x40 && code <= 0x7e) {
+            if (!AUTOMATIC_CSI_RESPONSE_PATTERNS.some((p) => p.test(this.buffer))) {
+              hasHumanInput = true;
+            }
+            this.state = "ground";
+            this.buffer = "";
+          } else if (this.buffer.length > MAX_RESPONSE_SEQUENCE_LEN || code < 0x20 || code > 0x3f) {
+            hasHumanInput = true;
+            this.state = "ground";
+            this.buffer = "";
+          }
+          break;
+
+        case "osc":
+          this.buffer += ch;
+          if (code === 0x07) {
+            if (!AUTOMATIC_OSC_RESPONSE_PATTERN.test(this.buffer)) {
+              hasHumanInput = true;
+            }
+            this.state = "ground";
+            this.buffer = "";
+          } else if (code === 0x1b) {
+            this.state = "osc_esc";
+          } else if (this.buffer.length > MAX_RESPONSE_SEQUENCE_LEN) {
+            hasHumanInput = true;
+            this.state = "ground";
+            this.buffer = "";
+          }
+          break;
+
+        case "osc_esc":
+          this.buffer += ch;
+          if (ch === "\\") {
+            if (!AUTOMATIC_OSC_RESPONSE_PATTERN.test(this.buffer)) {
+              hasHumanInput = true;
+            }
+            this.state = "ground";
+            this.buffer = "";
+          } else {
+            hasHumanInput = true;
+            this.state = code === 0x1b ? "esc" : "ground";
+            this.buffer = code === 0x1b ? ch : "";
+          }
+          break;
+
+        case "dcs":
+          this.buffer += ch;
+          if (code === 0x1b) {
+            this.state = "dcs_esc";
+          } else if (this.buffer.length > MAX_RESPONSE_SEQUENCE_LEN) {
+            hasHumanInput = true;
+            this.state = "ground";
+            this.buffer = "";
+          }
+          break;
+
+        case "dcs_esc":
+          this.buffer += ch;
+          if (ch === "\\") {
+            if (!AUTOMATIC_DCS_RESPONSE_PATTERN.test(this.buffer)) {
+              hasHumanInput = true;
+            }
+            this.state = "ground";
+            this.buffer = "";
+          } else {
+            hasHumanInput = true;
+            this.state = code === 0x1b ? "esc" : "ground";
+            this.buffer = code === 0x1b ? ch : "";
+          }
+          break;
+      }
+    }
+
+    // In Lens, a standalone "\x1b" chunk is an Escape keypress (engine query replies always
+    // start with at least "\x1b[" / "\x1b]" / "\x1bP").
+    if (this.state === "esc") {
+      hasHumanInput = true;
+      this.state = "ground";
+      this.buffer = "";
+    }
+
+    return hasHumanInput;
+  }
+
+  reset(): void {
+    this.state = "ground";
+    this.buffer = "";
+  }
+}
+
+function isViewElementFocused(container: HTMLElement): boolean {
+  const doc = container.ownerDocument;
+  if (!doc.hasFocus()) return false;
+  const active = doc.activeElement;
+  return Boolean(active && container.contains(active));
+}
+
+function measureEngineFit(
+  engine: TerminalEngineAdapter,
+  container: HTMLElement,
+  allowResizeToFitFallback: boolean,
+): TerminalFitResult | null {
+  const size = {
+    width: container.clientWidth,
+    height: container.clientHeight,
+  };
+  if (engine.measureFit) return engine.measureFit(size);
+  return allowResizeToFitFallback ? engine.resizeToFit(size) : null;
+}
 
 export type TerminalSessionHandle = {
   host: HTMLElement;
@@ -26,17 +216,17 @@ export type TerminalSessionHandle = {
 
 /**
  * One attach to a terminal endpoint's PTY. A pty has ONE winsize, so viewers follow
- * tmux-client semantics:
+ * latest-active viewer ownership:
  *
  * - connections are shared by default; a provider can give late views a fresh source attachment;
  *   each view forwards input only through its own connection lifetime;
  * - each pane gets its OWN engine (a `TerminalView`) so multiple panes render + interact
  *   independently;
  * - the GRID SIZE is the pty's authoritative size. Endpoints that grant `resizePty` let the
- *   pane being resized DRIVE the pty (fit on mount + debounced pane resize -> pty resize);
- *   the endpoint owner broadcasts the new size to every attached client (`onSize` frames),
- *   so all other views adopt it and stay coherent viewports — a smaller pane scrolls
- *   (terminal.css `overflow: auto`), it never reflows a private grid;
+ *   latest-active focused view drive the pty (fit on focused mount/claim + debounced resize
+ *   when active & window-focused -> pty resize); when another viewer (external like tmux or
+ *   a sibling Lens pane) resizes the pty, other views demote to `passive` and adopt the
+ *   declared size cleanly (clip/pad framing via `terminal.css`, never fighting over winsize);
  * - viewer-only endpoints (no `resizePty`) never mutate the pty: their grid follows the
  *   declared size frames, with a pane fit only as a provisional guess until one arrives.
  */
@@ -54,14 +244,18 @@ class TerminalConnectionSession {
   private rows = DEFAULT_ROWS;
   private sizeSettled = false;
   private remoteSized = false;
+  private ownsPtySize = false;
+  private activeView: TerminalView | null = null;
+  private readonly inFlightRequestedSizes: Array<{ cols: number; rows: number }> = [];
   private pendingPtySize: { cols: number; rows: number } | null = null;
   private unsubscribeSize: (() => void) | null = null;
-  private readonly replay: OutputChunk[] = [];
+  private readonly replay: ReplayEntry[] = [];
+  private replayStartSize: GridSize | null = null;
+  private replayTruncated = false;
   private replayChars = 0;
   private readonly views = new Set<TerminalView>();
   private readonly mountingViews = new Set<TerminalView>();
   private readonly mountWaiters = new Set<() => void>();
-  private readonly errorListeners = new Set<ErrorListener>();
 
   constructor(key: string, binding: TerminalPaneBinding, private readonly cacheable = true) {
     this.key = key;
@@ -70,28 +264,17 @@ class TerminalConnectionSession {
 
   acquire(binding: TerminalPaneBinding, container: HTMLElement): TerminalSessionHandle {
     this.binding = binding;
+    const view = new TerminalView(this, container);
+    this.retainView(view);
+    if (this.errorMessage) view.fail(this.errorMessage);
+    else void view.mount();
+    return view.handle();
+  }
+
+  private retainView(view: TerminalView): void {
     this.refCount += 1;
     this.cancelDisposeTimer();
-    const view = new TerminalView(this, container);
     this.mountingViews.add(view);
-    void view.mount();
-
-    let released = false;
-    return {
-      host: view.host,
-      error: () => this.errorMessage,
-      onError: (listener: ErrorListener) => {
-        this.errorListeners.add(listener);
-        listener(this.errorMessage);
-        return () => this.errorListeners.delete(listener);
-      },
-      release: () => {
-        if (released) return;
-        released = true;
-        view.dispose();
-        this.release();
-      },
-    };
   }
 
   prefersFreshConnection(): boolean {
@@ -106,12 +289,40 @@ class TerminalConnectionSession {
     return Boolean(this.binding.endpoint.writable);
   }
 
-  gridSize(): { cols: number; rows: number } {
+  gridSize(): GridSize {
     return { cols: this.cols, rows: this.rows };
   }
 
-  replaySnapshot(): readonly OutputChunk[] {
-    return this.replay;
+  replayGridSize(): GridSize {
+    return this.replayStartSize ?? this.gridSize();
+  }
+
+  replayTo(view: TerminalView): void {
+    const { cols, rows } = this.replayGridSize();
+    view.resizeEngine(cols, rows);
+    for (const entry of this.replay) {
+      if ("data" in entry) view.write(entry.data);
+      else view.resizeEngine(entry.cols, entry.rows);
+    }
+  }
+
+  recoverySessionFor(view: TerminalView): TerminalConnectionSession | null {
+    if (this.prefersFreshConnection()) {
+      const fresh = new TerminalConnectionSession(this.key, this.binding, false);
+      fresh.cols = this.cols;
+      fresh.rows = this.rows;
+      // Rebuild the viewer at the source size. Only the normal pane resize path
+      // can drive the PTY, and the new attachment will send its current size first.
+      fresh.sizeSettled = true;
+      freshSessions.add(fresh);
+      this.releaseView(view, true);
+      fresh.retainView(view);
+      return fresh;
+    }
+    if (this.replayTruncated) return null;
+    this.unregisterView(view);
+    this.mountingViews.add(view);
+    return this;
   }
 
   /** Whether this endpoint lets our panes drive the pty winsize (tmux-client resizer). */
@@ -119,59 +330,150 @@ class TerminalConnectionSession {
     return this.binding.endpoint.resizePty === true;
   }
 
-  /**
-   * The first mounted view fixes the initial grid by fitting its container once. When the
-   * endpoint grants `resizePty` the fit also drives the pty; otherwise it is only a
-   * provisional grid until the endpoint declares the authoritative size (adoptPtySize) —
-   * rendering a viewer-side fit against a differently-sized pty is exactly what garbles TUIs.
-   */
-  settleSizeFrom(engine: TerminalEngineAdapter, container: HTMLElement): void {
-    if (this.sizeSettled) return;
-    const fit = engine.resizeToFit({
-      width: container.clientWidth,
-      height: container.clientHeight,
-    });
-    if (!fit || fit.cols <= 0 || fit.rows <= 0) return;
-    this.sizeSettled = true;
-    if (this.drivesPty) {
-      this.applyGridSize(fit.cols, fit.rows);
-      this.sendPtyResize(fit.cols, fit.rows);
-    } else if (!this.remoteSized) {
-      this.cols = fit.cols;
-      this.rows = fit.rows;
-    }
+  isActiveView(view: TerminalView): boolean {
+    return (
+      this.drivesPty &&
+      this.activeView === view &&
+      endpointActiveViews.get(this.key) === view
+    );
+  }
+
+  hasPtyOwnership(): boolean {
+    return this.ownsPtySize;
   }
 
   /**
-   * A pane hosting `engine` was resized (debounced): re-fit and drive the pty to match.
-   * Other views (this window and any other attached client) adopt the new size via the
-   * endpoint's size frames — they viewport, they don't fight over the winsize.
+   * For viewer-only endpoints (no `resizePty`), the first mounted view fits its container once
+   * as a provisional grid until the endpoint declares the authoritative size (adoptPtySize).
    */
-  driveResizeFrom(engine: TerminalEngineAdapter, container: HTMLElement): void {
-    if (!this.drivesPty) return;
-    const fit = engine.resizeToFit({
-      width: container.clientWidth,
-      height: container.clientHeight,
-    });
+  settleSizeFrom(engine: TerminalEngineAdapter, container: HTMLElement): void {
+    if (this.drivesPty || this.sizeSettled || this.remoteSized) return;
+    const fit = measureEngineFit(engine, container, true);
     if (!fit || fit.cols <= 0 || fit.rows <= 0) return;
-    if (fit.cols === this.cols && fit.rows === this.rows) return;
+    this.sizeSettled = true;
+    this.cols = fit.cols;
+    this.rows = fit.rows;
+  }
+
+  /**
+   * Claim latest-active PTY size ownership for `view` (across all views/sessions sharing the
+   * same `endpointKey`). Demotes any previously active view to `passive` and drives the PTY
+   * to `view`'s fitted dimensions if needed.
+   */
+  claimActiveView(
+    view: TerminalView,
+    engine: TerminalEngineAdapter,
+    container: HTMLElement,
+  ): void {
+    if (!this.drivesPty || this.disposed) return;
+
+    const fit = measureEngineFit(engine, container, true);
+    if (!fit || fit.cols <= 0 || fit.rows <= 0) return;
+
+    claimGeneration += 1;
+    const previous = endpointActiveViews.get(this.key);
+    if (previous && previous !== view && !previous.sharesSessionWith(this)) {
+      previous.demoteFromEndpoint();
+    }
+    endpointActiveViews.set(this.key, view);
+    this.activeView = view;
+    for (const member of this.views) {
+      if (member !== view) member.setViewerState("passive");
+    }
+    for (const member of this.mountingViews) {
+      if (member !== view) member.setViewerState("passive");
+    }
+    view.setViewerState("active");
+
+    this.sizeSettled = true;
+    const needsPtyResize =
+      !this.ownsPtySize || fit.cols !== this.cols || fit.rows !== this.rows;
+    this.ownsPtySize = true;
+    this.applyGridSize(fit.cols, fit.rows);
+    if (needsPtyResize) {
+      this.sendPtyResize(fit.cols, fit.rows);
+    }
+  }
+
+  demoteView(view: TerminalView): void {
+    if (!this.drivesPty) return;
+    if (endpointActiveViews.get(this.key) === view) {
+      endpointActiveViews.delete(this.key);
+    }
+    if (this.activeView === view) {
+      this.demoteSessionToPassive();
+      return;
+    }
+    view.setViewerState("passive");
+  }
+
+  private demoteSessionToPassive(): void {
+    this.ownsPtySize = false;
+    this.inFlightRequestedSizes.length = 0;
+    this.pendingPtySize = null;
+    if (this.activeView && endpointActiveViews.get(this.key) === this.activeView) {
+      endpointActiveViews.delete(this.key);
+    }
+    this.activeView = null;
+    for (const view of this.views) view.setViewerState("passive");
+    for (const view of this.mountingViews) view.setViewerState("passive");
+  }
+
+  /**
+   * The active, focused pane was resized (debounced): re-fit and drive the pty to match.
+   * Passive or unfocused views never drive the pty.
+   */
+  driveResizeFrom(
+    view: TerminalView,
+    engine: TerminalEngineAdapter,
+    container: HTMLElement,
+  ): void {
+    if (!this.drivesPty || !this.isActiveView(view)) return;
+    if (!view.host.ownerDocument.hasFocus()) return;
+    const fit = measureEngineFit(engine, container, true);
+    if (!fit || fit.cols <= 0 || fit.rows <= 0) return;
+    if (this.ownsPtySize && fit.cols === this.cols && fit.rows === this.rows) return;
+    this.ownsPtySize = true;
     this.applyGridSize(fit.cols, fit.rows);
     this.sendPtyResize(fit.cols, fit.rows);
   }
 
   /**
    * Adopt an endpoint-declared pty size (sent on attach and after ANY viewer resizes).
-   * Always authoritative — the latest frame reflects the pty's real winsize; our own
-   * optimistic resize is confirmed by the frame the daemon broadcasts back.
+   * Always authoritative — echoes matching our in-flight requests (or matching our already
+   * owned size) confirm ownership, while any different size from another viewer demotes
+   * this session to `passive`.
    */
   private adoptPtySize(cols: number, rows: number): void {
     if (cols <= 0 || rows <= 0) return;
     this.remoteSized = true;
+    if (!this.drivesPty) {
+      this.applyGridSize(cols, rows);
+      return;
+    }
+    if (this.pendingPtySize) {
+      // Pre-flush daemon size arrived during attach/start before our queued initial resize
+      // was flushed. Let the initial screen snapshot parse at this size without demoting.
+      this.applyGridSize(cols, rows);
+      return;
+    }
+    if (this.ownsPtySize) {
+      const matchIndex = this.inFlightRequestedSizes.findIndex(
+        (size) => size.cols === cols && size.rows === rows,
+      );
+      if (matchIndex !== -1) {
+        this.inFlightRequestedSizes.splice(0, matchIndex + 1);
+        this.applyGridSize(cols, rows);
+        return;
+      }
+    }
+    this.demoteSessionToPassive();
     this.applyGridSize(cols, rows);
   }
 
   private applyGridSize(cols: number, rows: number): void {
     if (cols === this.cols && rows === this.rows) return;
+    if (this.replayStartSize) this.bufferReplay({ cols, rows });
     this.cols = cols;
     this.rows = rows;
     for (const view of this.views) view.resizeEngine(cols, rows);
@@ -187,21 +489,34 @@ class TerminalConnectionSession {
     if (!this.drivesPty || !this.connection || !this.pendingPtySize) return;
     const { cols, rows } = this.pendingPtySize;
     this.pendingPtySize = null;
+    this.inFlightRequestedSizes.push({ cols, rows });
+    if (this.inFlightRequestedSizes.length > 16) {
+      this.inFlightRequestedSizes.splice(0, this.inFlightRequestedSizes.length - 16);
+    }
+    this.applyGridSize(cols, rows);
     void this.connection.resize(cols, rows);
   }
 
-  registerView(view: TerminalView): void {
+  registerView(view: TerminalView): Promise<void> | null {
     this.views.add(view);
     this.mountingViews.delete(view);
     this.notifyMountsSettled();
     if (!this.initPromise && !this.connection && !this.errorMessage) {
       this.initPromise = this.initialize();
     }
+    return this.initPromise;
   }
 
   unregisterView(view: TerminalView): void {
     this.views.delete(view);
     this.mountingViews.delete(view);
+    if (endpointActiveViews.get(this.key) === view) {
+      endpointActiveViews.delete(this.key);
+    }
+    if (this.activeView === view || !this.views.size) {
+      this.demoteSessionToPassive();
+    }
+    view.setViewerState("passive");
     this.notifyMountsSettled();
   }
 
@@ -256,7 +571,7 @@ class TerminalConnectionSession {
       this.unsubscribeSize = null;
       const failed = this.connection;
       this.connection = null;
-      if (failed) void Promise.resolve().then(() => failed.close()).catch(() => undefined);
+      if (failed) closeConnection(failed);
       this.setError(error instanceof Error ? error.message : String(error));
     } finally {
       this.initPromise = null;
@@ -264,25 +579,28 @@ class TerminalConnectionSession {
   }
 
   private broadcast(data: OutputChunk): void {
-    this.bufferReplay(data);
+    this.bufferReplay({ data });
     for (const view of this.views) view.write(data);
   }
 
-  private bufferReplay(data: OutputChunk): void {
-    this.replay.push(data);
-    this.replayChars += typeof data === "string" ? data.length : data.byteLength;
+  private bufferReplay(entry: ReplayEntry): void {
+    this.replayStartSize ??= this.gridSize();
+    this.replay.push(entry);
+    this.replayChars += replayCost(entry);
     while (this.replayChars > OUTPUT_REPLAY_MAX_CHARS && this.replay.length > 1) {
-      const dropped = this.replay.shift();
-      if (dropped) {
-        this.replayChars -= typeof dropped === "string" ? dropped.length : dropped.byteLength;
-      }
+      const dropped = this.replay.shift()!;
+      this.replayChars -= replayCost(dropped);
+      if ("data" in dropped) this.replayTruncated = true;
+      else this.replayStartSize = dropped;
     }
   }
 
-  private release(): void {
+  releaseView(view: TerminalView, immediately = false): void {
+    this.unregisterView(view);
     this.refCount = Math.max(0, this.refCount - 1);
-    if (this.refCount > 0) return;
-    if (!this.cacheable) {
+    if (this.disposed || this.refCount > 0) return;
+    if (immediately || !this.cacheable) {
+      if (sessions.get(this.key) === this) sessions.delete(this.key);
       this.dispose();
       return;
     }
@@ -302,7 +620,7 @@ class TerminalConnectionSession {
 
   private setError(message: string): void {
     this.errorMessage = message;
-    for (const listener of this.errorListeners) listener(message);
+    for (const view of new Set([...this.views, ...this.mountingViews])) view.fail(message);
   }
 
   private dispose(): void {
@@ -318,88 +636,302 @@ class TerminalConnectionSession {
     for (const view of new Set([...this.views, ...this.mountingViews])) view.dispose();
     this.views.clear();
     this.mountingViews.clear();
-    void this.connection?.close();
+    const connection = this.connection;
     this.connection = null;
-    this.errorListeners.clear();
+    if (connection) closeConnection(connection);
   }
+}
+
+function closeConnection(connection: TerminalConnection): void {
+  try {
+    void Promise.resolve(connection.close()).catch(() => undefined);
+  } catch {
+    // The reader has already been retired locally.
+  }
+}
+
+function replayCost(entry: ReplayEntry): number {
+  if (!("data" in entry)) return 1;
+  const { data } = entry;
+  return Math.max(1, typeof data === "string" ? data.length : data.byteLength);
 }
 
 /**
  * One pane's own render of a shared terminal. Owns its engine + host DOM; the container
- * scrolls (terminal.css) so a pane smaller than the grid shows a scrollable viewport and a
- * larger pane just has slack. On `resizePty` endpoints, resizing THIS pane re-fits the grid
- * and drives the pty (debounced); on viewer endpoints pane resize stays viewport-only.
+ * scrolls (terminal.css) on pure-viewer endpoints, while `drivesPty` endpoints mark views
+ * `data-viewer-state="active" | "passive"` so only the latest-active focused viewer drives
+ * the PTY and passive views clip/pad cleanly.
  */
 class TerminalView {
   readonly host: HTMLElement;
   private engine: TerminalEngineAdapter | null = null;
   private disposed = false;
+  private faultQueued = false;
+  private recovering = false;
+  private lastRecoveryAt = -Infinity;
+  private replaying = false;
+  private errorMessage: string | null = null;
+  private readonly errorListeners = new Set<ErrorListener>();
   private resizeObserver: ResizeObserver | null = null;
   private resizeDebounce: ReturnType<typeof setTimeout> | null = null;
+  private mountStartGeneration = 0;
+  private pendingClaimGeneration: number | null = null;
+  private deferredResizeWhileUnfocused = false;
+  private readonly inputClassifier = new TerminalInputActivityClassifier();
 
   constructor(
-    private readonly session: TerminalConnectionSession,
+    private session: TerminalConnectionSession,
     private readonly container: HTMLElement,
   ) {
     this.host = document.createElement("div");
     this.host.className = "terminal-pane-host wterm";
+    if (this.session.drivesPty) {
+      this.mountStartGeneration = claimGeneration;
+      this.setViewerState("passive");
+      this.container.addEventListener("pointerdown", this.handlePointerDown);
+      this.container.addEventListener("focusin", this.handleFocusIn);
+      this.host.ownerDocument.addEventListener("focusin", this.handleDocumentFocusIn, true);
+      this.host.ownerDocument.defaultView?.addEventListener("focus", this.handleWindowFocus);
+      this.host.ownerDocument.defaultView?.addEventListener("blur", this.handleWindowBlur);
+    }
     container.append(this.host);
   }
 
+  handle(): TerminalSessionHandle {
+    return {
+      host: this.host,
+      error: () => this.errorMessage,
+      onError: (listener) => {
+        this.errorListeners.add(listener);
+        listener(this.errorMessage);
+        return () => this.errorListeners.delete(listener);
+      },
+      release: () => this.dispose(),
+    };
+  }
+
+  sharesSessionWith(session: TerminalConnectionSession): boolean {
+    return this.session === session;
+  }
+
+  setViewerState(state: ViewerState): void {
+    if (!this.session.drivesPty) return;
+    this.host.dataset.viewerState = state;
+  }
+
+  demoteFromEndpoint(): void {
+    this.session.demoteView(this);
+  }
+
+  private readonly handlePointerDown = (): void => {
+    if (this.disposed || !this.session.drivesPty) return;
+    if (!this.engine) {
+      claimGeneration += 1;
+      this.pendingClaimGeneration = claimGeneration;
+      return;
+    }
+    this.claimActive(true);
+  };
+
+  private readonly handleFocusIn = (): void => {
+    if (this.disposed || !this.session.drivesPty) return;
+    if (!this.engine) {
+      claimGeneration += 1;
+      this.pendingClaimGeneration = claimGeneration;
+      return;
+    }
+    this.claimActive(true);
+  };
+
+  private readonly handleDocumentFocusIn = (event: FocusEvent): void => {
+    if (this.disposed || this.engine || !this.session.drivesPty) return;
+    const target = event.target;
+    if (target instanceof Node && this.container.contains(target)) return;
+    claimGeneration += 1;
+    this.pendingClaimGeneration = null;
+  };
+
+  private readonly handleWindowFocus = (): void => {
+    if (this.disposed || !this.session.drivesPty) return;
+    const active = this.host.ownerDocument.activeElement;
+    if (!active || !this.container.contains(active)) return;
+    if (!this.engine) {
+      claimGeneration += 1;
+      this.pendingClaimGeneration = claimGeneration;
+      return;
+    }
+    this.claimActive(true);
+  };
+
+  private readonly handleWindowBlur = (): void => {
+    if (this.disposed || !this.session.drivesPty) return;
+    claimGeneration += 1;
+    this.pendingClaimGeneration = null;
+  };
+
+  private handleInput(data: string): void {
+    if (this.disposed || !this.engine || !this.session.drivesPty || !this.session.writable) return;
+    // Automatic terminal query replies (single, coalesced batches like CPR+DA, or chunked
+    // replies) are protocol transport, not human viewer activity, and an unfocused/passive pane
+    // must never steal PTY geometry on onData.
+    if (!this.inputClassifier.classifyChunk(data)) return;
+    if (!isViewElementFocused(this.container)) return;
+    if (
+      this.session.isActiveView(this) &&
+      this.session.hasPtyOwnership() &&
+      !this.deferredResizeWhileUnfocused
+    ) {
+      return;
+    }
+    this.claimActive();
+  }
+
+  private claimActive(forceMeasure = false): void {
+    if (this.disposed || this.faultQueued || this.recovering || !this.engine || !this.session.drivesPty) return;
+    if (
+      !forceMeasure &&
+      this.session.isActiveView(this) &&
+      this.session.hasPtyOwnership() &&
+      !this.deferredResizeWhileUnfocused
+    ) {
+      return;
+    }
+    this.deferredResizeWhileUnfocused = false;
+    this.session.claimActiveView(this, this.engine, this.container);
+  }
+
   async mount(): Promise<void> {
-    const { cols, rows } = this.session.gridSize();
-    let engine: TerminalEngineAdapter;
+    const { cols, rows } = this.session.replayGridSize();
     try {
-      engine = await createWtermGhosttyAdapter(this.host, {
+      const engine = await createWtermGhosttyAdapter(this.host, {
         cols,
         rows,
         autoResize: false,
         writable: this.session.writable,
-        onData: (data) => this.session.writeInput(data),
+        onData: (data) => {
+          // WTerm sends human keys and protocol replies through the same callback.
+          if (this.disposed || this.faultQueued || this.replaying || this.recovering) return;
+          this.handleInput(data);
+          this.session.writeInput(data);
+        },
         onTitle: () => undefined,
+        onError: (error) => this.handleEngineError(error),
       });
-    } catch {
-      // A failed engine cannot hold another view's initial stream behind its pending mount.
-      this.session.unregisterView(this);
+      if (this.disposed) {
+        engine.dispose();
+        return;
+      }
+      this.engine = engine;
+      this.host.ownerDocument.removeEventListener("focusin", this.handleDocumentFocusIn, true);
+      if (!this.recovering) {
+        if (this.session.drivesPty) {
+          const claimStillCurrent =
+            (this.pendingClaimGeneration ?? this.mountStartGeneration) === claimGeneration;
+          this.pendingClaimGeneration = null;
+          const doc = this.host.ownerDocument;
+          const focusedElsewhere =
+            doc.activeElement instanceof HTMLElement &&
+            doc.activeElement !== doc.body &&
+            !this.container.contains(doc.activeElement);
+          if (doc.hasFocus() && claimStillCurrent && !focusedElsewhere) {
+            this.session.claimActiveView(this, engine, this.container);
+          }
+        } else {
+          this.session.settleSizeFrom(engine, this.container);
+        }
+      }
+      // Replay and subscribe in the same turn so live output cannot be missed or doubled.
+      this.replaying = true;
+      this.session.replayTo(this);
+      this.replaying = false;
+      if (this.faultQueued) return;
+      const readiness = this.session.registerView(this);
+      // Fresh attachments can deliver output during start(), before readiness is confirmed.
+      if (this.recovering && readiness) await readiness;
+      if (this.disposed || this.faultQueued) return;
+      this.recovering = false;
+    } catch (error) {
+      this.replaying = false;
+      this.handleEngineError(error);
       return;
     }
-    if (this.disposed) {
-      engine.dispose();
-      return;
-    }
-    this.engine = engine;
-    // Fix the initial size from the first view, then match this engine to it.
-    this.session.settleSizeFrom(engine, this.container);
-    const settled = this.session.gridSize();
-    engine.resize(settled.cols, settled.rows);
-    // Replay the recent screen so a late-attaching pane isn't blank, THEN register for live
-    // output. Synchronous with no await between, so no chunk is missed or doubled.
-    for (const chunk of this.session.replaySnapshot()) engine.write(chunk);
-    this.session.registerView(this);
     // Panes that may drive the pty watch their own geometry (debounced — a drag emits a
     // burst). Viewer panes install no observer: their resize is a viewport scroll only.
-    if (this.session.drivesPty && typeof ResizeObserver !== "undefined") {
+    if (!this.resizeObserver && this.session.drivesPty && typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver(() => this.scheduleDriveResize());
       this.resizeObserver.observe(this.container);
     }
   }
 
+  private handleEngineError(error: unknown): void {
+    if (this.disposed || this.faultQueued) return;
+    this.faultQueued = true;
+    if (this.resizeDebounce) clearTimeout(this.resizeDebounce);
+    this.resizeDebounce = null;
+    // Let WTerm/IPC unwind before detaching listeners or destroying the engine.
+    queueMicrotask(() => {
+      if (this.disposed) return;
+      this.disposeEngine();
+      const now = performance.now();
+      const recovery = !this.recovering && now - this.lastRecoveryAt >= RENDER_RECOVERY_COOLDOWN_MS
+        ? this.session.recoverySessionFor(this)
+        : null;
+      if (!recovery) {
+        const detail = error instanceof Error ? error.message : String(error);
+        this.fail(`Terminal screen recovery failed: ${detail}`);
+        return;
+      }
+      this.lastRecoveryAt = now;
+      this.session = recovery;
+      this.recovering = true;
+      this.faultQueued = false;
+      void this.mount();
+    });
+  }
+
   private scheduleDriveResize(): void {
+    if (this.disposed || this.faultQueued || this.recovering) return;
     if (this.resizeDebounce) clearTimeout(this.resizeDebounce);
     this.resizeDebounce = setTimeout(() => {
       this.resizeDebounce = null;
-      if (this.disposed || !this.engine) return;
-      this.session.driveResizeFrom(this.engine, this.container);
+      if (this.disposed || this.faultQueued || this.recovering || !this.engine) return;
+      if (!this.session.isActiveView(this)) return;
+      if (!this.host.ownerDocument.hasFocus()) {
+        this.deferredResizeWhileUnfocused = true;
+        return;
+      }
+      this.deferredResizeWhileUnfocused = false;
+      this.session.driveResizeFrom(this, this.engine, this.container);
     }, 250);
   }
 
   write(data: OutputChunk): void {
-    this.engine?.write(data);
+    if (!this.faultQueued) this.engine?.write(data);
   }
 
   /** Re-size this view's grid to the (endpoint-declared) pty size. Viewport semantics stay. */
   resizeEngine(cols: number, rows: number): void {
-    this.engine?.resize(cols, rows);
+    if (!this.faultQueued) this.engine?.resize(cols, rows);
+  }
+
+  fail(message: string): void {
+    this.errorMessage = message;
+    this.dispose();
+    for (const listener of this.errorListeners) listener(message);
+    this.errorListeners.clear();
+  }
+
+  private disposeEngine(): void {
+    this.inputClassifier.reset();
+    const engine = this.engine;
+    this.engine = null;
+    try {
+      engine?.dispose();
+    } catch {
+      // Even a broken renderer teardown must not keep its DOM or prevent recovery.
+    } finally {
+      this.host.replaceChildren();
+    }
   }
 
   dispose(): void {
@@ -409,15 +941,21 @@ class TerminalView {
     this.resizeDebounce = null;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
-    this.session.unregisterView(this);
-    this.engine?.dispose();
-    this.engine = null;
+    this.container.removeEventListener("pointerdown", this.handlePointerDown);
+    this.container.removeEventListener("focusin", this.handleFocusIn);
+    this.host.ownerDocument.removeEventListener("focusin", this.handleDocumentFocusIn, true);
+    this.host.ownerDocument.defaultView?.removeEventListener("focus", this.handleWindowFocus);
+    this.host.ownerDocument.defaultView?.removeEventListener("blur", this.handleWindowBlur);
+    this.session.releaseView(this);
+    this.disposeEngine();
     this.host.remove();
   }
 }
 
 const sessions = new Map<string, TerminalConnectionSession>();
 const freshSessions = new Set<TerminalConnectionSession>();
+const endpointActiveViews = new Map<string, TerminalView>();
+let claimGeneration = 0;
 
 export function acquireTerminalSession(
   binding: TerminalPaneBinding,
@@ -446,4 +984,6 @@ export function clearTerminalSessionsForTest(): void {
   for (const session of freshSessions) session.forceDispose();
   sessions.clear();
   freshSessions.clear();
+  endpointActiveViews.clear();
+  claimGeneration = 0;
 }

@@ -12,6 +12,8 @@ import inspect
 import uuid
 from typing import TYPE_CHECKING, Any
 
+from lens.json_safety import count_transport_truncation_markers
+
 if TYPE_CHECKING:
     from lens.runtime.egregore_adapter.agent import LensAgent
 
@@ -76,6 +78,9 @@ class Scaffolds:
                     scaffold_key=scaffold_type,
                 ) as lease:
                     if getattr(lease, "execute", True):
+                        # Execution only, inside the authorised seam: a committed
+                        # replay is answered by its receipt and never re-checked.
+                        _refuse_shortened_text(operation, params)
                         result = await _invoke(method, params)
                         _raise_failed_result(result)
                     else:
@@ -96,6 +101,22 @@ class Scaffolds:
         if isinstance(result, dict):
             return {"ok": True, "result": result}
         return {"ok": True, "result": str(result) if result is not None else None}
+
+
+# A UI write whose text carries the Electron bridge's transport truncation note
+# is refused (T-517): that text is a shortened preview, and writing it would cut
+# the file's tail. Text only: this check opens nothing. The authorised scaffold
+# resolves the target; Lens never reads a renderer-supplied path to compare.
+# A file that really contains the note is saved through the workspace door or
+# an external editor instead.
+def _refuse_shortened_text(operation: str, params: dict[str, Any]) -> None:
+    if operation not in {"write", "create", "edit", "edit_exact"}:
+        return
+    text = params.get("content")
+    if isinstance(text, str) and count_transport_truncation_markers(text):
+        raise RuntimeError(
+            "This text is a shortened preview, not the whole file, so it was not saved."
+        )
 
 
 async def _invoke(method: Any, params: dict[str, Any]) -> Any:

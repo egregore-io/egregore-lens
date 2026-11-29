@@ -61,12 +61,13 @@ async def test_unconfigured_discovery_fails_loud_with_canonical_hint(tmp_path) -
 
 
 @pytest.mark.asyncio
-async def test_nexus_status_uses_public_health_and_authenticated_capabilities() -> None:
+@pytest.mark.parametrize("features, available", [({}, False), ({"sendNow": True}, True), ({"sendNow": "true"}, False)])
+async def test_nexus_status_uses_public_health_and_authenticated_capabilities(features, available) -> None:
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        payload = {"ok": True} if request.url.path.endswith("/health") else {"version": 7}
+        payload = {"ok": True} if request.url.path.endswith("/health") else {"version": 7, "features": features}
         return httpx.Response(200, json=payload, request=request)
 
     nexus = Nexus(
@@ -76,7 +77,9 @@ async def test_nexus_status_uses_public_health_and_authenticated_capabilities() 
     )
     status = await nexus.status()
 
+    assert status.send_now_available is available
     assert status.model_dump(by_alias=True) == {
+        **({"sendNowAvailable": True} if available else {}),
         "configured": True,
         "connected": True,
         "gatewayUrl": "http://127.0.0.1:4551",

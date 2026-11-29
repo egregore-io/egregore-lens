@@ -2,11 +2,11 @@ import { useEffect, useState } from "react";
 import type { SessionDetailsResult } from "@/ports";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import type { ScaffoldStateRecord } from "@/stores/ai/scaffolds";
-import type { SessionToolInfo } from "@/runtime";
 import type {
   SessionArtifactGroup,
   SessionArtifactInfo,
-} from "@/runtime/implementations/tauriCommands";
+  SessionToolInfo,
+} from "@/runtime";
 import type { AgentLaneEntry } from "@/stores/session/agentLanes";
 import type {
   SessionBriefArtifact,

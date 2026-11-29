@@ -1,5 +1,5 @@
 import { PluginNavBridge } from "@/plugin/registerManifestPlugins";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppHeader } from "./AppHeader";
 import { useCommandPaletteHotkey } from "./useCommandPaletteHotkey";
 import { useRailShellHotkey } from "./useRailShellHotkey";
@@ -45,7 +45,7 @@ import { ReferenceOverlayRoot } from "@/ui/features/references/chips/referenceOv
 
 const CHAT_PANE_ID = defaultPaneIdForContribution("chat");
 
-export function WorkbenchShell() {
+export function WorkbenchShell({ toasts }: { toasts?: ReactNode }) {
   const { activeProfileName, sessionCycle, sessionTitle } = useAppChromePort();
 
   return (
@@ -53,6 +53,7 @@ export function WorkbenchShell() {
       activeProfileName={activeProfileName}
       episode={sessionCycle}
       sessionTitle={sessionTitle}
+      toasts={toasts}
     />
   );
 }
@@ -61,10 +62,12 @@ function WorkbenchShellContent({
   activeProfileName,
   episode,
   sessionTitle,
+  toasts,
 }: {
   activeProfileName: string | null;
   episode: number | null;
   sessionTitle: string | null;
+  toasts?: ReactNode;
 }) {
   const windows = useWindowPort();
   // Read the port through a ref so this guard only re-runs when the active pane id ACTUALLY
@@ -111,6 +114,7 @@ function WorkbenchShellContent({
               episode={episode}
               sessionTitle={sessionTitle}
             />
+            {toasts}
           </NavigationProvider>
         </SettingsProvider>
       </LayoutMaxProvider>

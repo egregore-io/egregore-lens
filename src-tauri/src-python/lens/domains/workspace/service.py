@@ -114,9 +114,10 @@ class WorkspaceService(CommandService):
     ) -> WorkspaceFileEditBeginResult:
         """Open an existing regular file's exact bytes for a session-independent edit.
 
-        Admits only a path the Files pane read in this visit whose target lies
-        inside a folder linked to a project (not read-only), then mints the grant
-        ``save_file_edit`` requires. No session, agent or scaffold.
+        Admits any path the Files pane read in this visit unless restricted by
+        Lens's internal project-home rules or a read-only covering project link,
+        then mints the grant ``save_file_edit`` requires. No session, agent or
+        scaffold.
         wire: workspace.begin_file_edit
         """
         declined = file_edit.admit_file_edit(

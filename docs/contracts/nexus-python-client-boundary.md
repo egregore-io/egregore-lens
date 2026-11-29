@@ -304,6 +304,21 @@ for remote Gateways.
 8. PACTBIN2 and terminal failures remain independent from ordinary Gateway
    client operations.
 
+### Lane working-state ownership (T-126)
+
+Once an exact session has a stamped native owner/revision observation, that
+observation owns both directions of the lane's working state. Accepted
+`verifiedIdle` clears it even without assistant text or a `RUN_FINISHED`;
+a newer `nativeOpen` starts it again. Bare run brackets and legacy activity
+corrections cannot reopen or finish that owned lane or invalidate its native
+activity read. Unknown/unavailable evidence does not imply idle, and stale or
+foreign observations remain rejected. A delayed "no active turn" steer refusal
+settles that operation, not the current stamped lane's activity. Ownerless peers
+keep their existing run brackets and refusal correction. A completed tool alone
+is not a turn-end signal. This controls the
+working indicator only; row settlement and input/control authority stay with
+their existing owners.
+
 ### Weekly allowance notifications
 
 `nexus.notify_quota` receives a provider, a threshold message and a stable event
@@ -428,6 +443,54 @@ carries field IDs, labels, option values and labels, secrecy flags and the
 structure needed to render the fields. It drops defaults, descriptions, raw
 schema and answer content. A late answer uses the ordinary message path and
 leaves the settled request intact.
+
+### Workbench attention (T-480)
+
+The main workbench activates providers declaring `events:hook-requests`
+without requiring a rendered plugin surface. This declaration enables one
+optional `ctx.waitingAgentRequests.bind` source and one optional
+`ctx.waitingAgentRequests.bindHealth` source per activation. The host
+admits each source after the activation checks and retires its projection
+and responders with the activation. The provider starts its existing
+authenticated roster read after the event listener is ready.
+Roster presence values reporting that a lane is waiting for input keep an
+otherwise eligible background watch active.
+
+For agent health (`bindHealth`), Nexus projects visible non-human roster
+members only when the store's roster matches its current viewer/Gateway
+(`rosterEpoch === sourceEpoch` and no replacement authority announced) and
+presence reports a setup/sign-in screen
+(`needs_setup`, `setup_required`, `needs_login`, `login_required`,
+`needs_sign_in` → `"setup"`) or a live agent not reading input (`unreachable`,
+`not_responding`, `unresponsive` → `"unreachable"`). Plain `offline` and
+internal `egregore` members are excluded. Each `(gatewayUrl, agentId, kind)`
+alert retains the first-seen `sinceMs` timestamp while that state persists,
+clears immediately when a replacement authority is announced, the member
+recovers, or the Gateway disconnects, and offers a read-only `open` action
+(omitted when `sessionId` is missing/blank) that revalidates current authority,
+live alert presence, and exact `(agentId, sessionId)` before opening that
+agent's own session lane (without claiming to open the terminal directly or
+answering on the user's behalf).
+
+The Nexus hook store remains the authority for the frontend's live offers.
+The in-lane composer and the global attention source share the same
+permission and elicitation adapters, including URL elicitations. Submission
+from every seat verifies the same live offer before dispatch. The attention
+snapshot includes pending offers only. A settlement from Lens, the terminal,
+or policy removes the request from the toast, Projects counts, and agent
+waiting indicators as soon as the watch applies it. Reconnect rebuilds from
+an authoritative snapshot and keeps at most one display entry per live offer.
+The attention surfaces show elapsed wait. The Gateway owns any deadline.
+
+Nexus supplies Lens project attribution from the approval-rule offer when
+present. Other offers carry the request's exact Gateway and agent ID for the
+host's runtime-link lookup. The roster project is a Nexus namespace. Lane
+opening uses the approval-rule project or the Lens project matched by the host.
+
+Context previews use bounded, exact-lane history where it is available to
+the current viewer. Untimestamped saved records are labeled as recent context.
+Missing steps or messages are omitted. A context preview
+never supplies identity, routing authority, or approval rule evidence.
 
 ## Lens-owned approval rules
 

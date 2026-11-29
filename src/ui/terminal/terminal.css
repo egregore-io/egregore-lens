@@ -41,6 +41,10 @@
   padding: var(--lens-space-3);
 }
 
+.terminal-pane-host.wterm[data-viewer-state="passive"] {
+  overflow: hidden;
+}
+
 .terminal-pane-host.wterm .term-grid {
   min-width: max-content;
 }

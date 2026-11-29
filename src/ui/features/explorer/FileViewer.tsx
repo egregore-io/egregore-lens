@@ -13,6 +13,7 @@ import {
   ContextMenuTrigger,
 } from "@/ui/design/primitives/overlays";
 import type { WorkspaceFileReadResult } from "@/lib/types";
+import { useLensRuntimeOptional } from "@/runtime";
 import {
   useFileEditing,
   type FileEditWriter,
@@ -1407,6 +1408,8 @@ function HtmlFilePreview({
   path: string;
   projectRoot: string | null;
 }) {
+  const runtime = useLensRuntimeOptional();
+  const artifacts = runtime?.artifacts ?? null;
   const contents = plan.originalContents;
   const allowRemote = plan.allowRemote;
   const [resolved, setResolved] = useState<{
@@ -1441,7 +1444,7 @@ function HtmlFilePreview({
     const capturedAllowRemote = allowRemote;
     let cancelled = false;
 
-    void resolveHtmlPreviewImages(plan, capturedProjectRoot).then((html) => {
+    void resolveHtmlPreviewImages(plan, capturedProjectRoot, artifacts).then((html) => {
       if (cancelled || !mountedRef.current) return;
       if (generationRef.current !== generation) return;
       if (
@@ -1465,7 +1468,7 @@ function HtmlFilePreview({
       cancelled = true;
       generationRef.current += 1;
     };
-  }, [plan, path, contents, projectRoot, allowRemote]);
+  }, [plan, path, contents, projectRoot, allowRemote, artifacts]);
 
   const resolvedMatchesCurrent =
     resolved !== null &&

@@ -318,11 +318,11 @@
     visibility: hidden;
   }
 
+  /* Drawn on document.body (T-522): the composer frame clips its overflow.
+     ComposerInput places it (commandMenuPlacement.ts): inside the window,
+     above the input or flipped below, width and height capped to the room. */
   .lens-composer-command-menu {
-    position: absolute;
-    inset-block-end: calc(100% + var(--lens-space-4));
-    inset-inline-start: 0;
-    width: min(21rem, 100%);
+    position: fixed;
     min-width: 0;
     max-height: min(16rem, 35vh);
     padding: var(--lens-space-1);
@@ -366,43 +366,50 @@
     white-space: nowrap;
   }
 
+  /* ---- Model picker (T-525, mock-up v2): one narrow panel. Search, one
+     line per model, then the model's options as slim controls. ---- */
   .lens-composer-model-menu {
     display: flex;
     flex-direction: column;
-    min-width: 320px;
+    width: min(23rem, calc(100vw - var(--lens-space-4)));
+    padding: 0;
     overflow: hidden;
-    padding: var(--lens-space-1);
+    border-color: var(--lens-border-strong);
+    border-radius: var(--lens-radius-xl);
   }
 
   .lens-composer-model-search {
+    position: relative;
+    display: flex;
     flex-shrink: 0;
-    margin-bottom: var(--lens-space-1);
-  }
-
-  .lens-composer-model-search-icon {
-    pointer-events: none;
-    position: absolute;
-    left: calc(var(--lens-space-1) * 2.5);
-    top: 50%;
-    transform: translateY(-50%);
+    align-items: center;
+    gap: var(--lens-space-2);
+    height: 2.375rem;
+    padding: 0 var(--lens-space-3);
+    border-bottom: var(--lens-border-width) solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
     color: var(--lens-text-muted);
   }
 
-  .lens-composer-model-search-input {
-    height: var(--lens-space-8);
-    width: 100%;
-    border: var(--lens-border-width) solid var(--lens-border-subtle);
-    border-radius: calc(var(--lens-radius-md) - 2px);
-    background: var(--lens-bg-hover);
-    padding-inline: var(--lens-space-8);
-    font-size: var(--lens-text-xs);
-    line-height: 1.35;
-    color: var(--lens-text-primary);
-    outline: none;
+  .lens-composer-model-search-icon {
+    flex: none;
+    width: 0.875rem;
+    height: 0.875rem;
+    color: var(--lens-text-muted);
   }
 
-  .lens-composer-model-search-input:focus {
-    border-color: var(--lens-accent);
+  .lens-composer-model-search .lens-composer-model-search-input,
+  .lens-composer-model-search .lens-composer-model-search-input:focus {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    outline: none;
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-primary);
   }
 
   .lens-composer-model-search-input::placeholder {
@@ -410,56 +417,453 @@
   }
 
   .lens-composer-model-search-clear {
-    position: absolute;
-    right: calc(var(--lens-space-1) * 1.5);
-    top: 50%;
-    display: flex;
-    width: var(--lens-space-5);
-    height: var(--lens-space-5);
-    align-items: center;
-    justify-content: center;
-    transform: translateY(-50%);
-    border-radius: calc(var(--lens-radius-md) - 3px);
+    flex: none;
+    padding: 1px 4px;
+    border: var(--lens-border-width) solid var(--lens-border-strong);
+    border-radius: var(--lens-radius-xs);
+    background: none;
+    font: 500 0.6875rem var(--lens-font-mono);
     color: var(--lens-text-muted);
+    cursor: pointer;
   }
 
   .lens-composer-model-search-clear:hover {
-    background: var(--lens-bg-hover);
     color: var(--lens-text-primary);
   }
 
   .lens-composer-model-list {
     min-height: 0;
-    max-height: 12rem;
-    /* The menu wrapper is overflow:hidden — without a scrollbar here,
-       providers past 12rem were simply unreachable. */
+    max-height: 15rem;
     overflow-y: auto;
-    scrollbar-gutter: stable;
-    padding-right: var(--lens-space-1);
+    padding: var(--lens-space-1);
+  }
+
+  .lens-composer-model-row.lens-menu-item {
+    position: relative;
+    min-height: 2rem;
+    gap: 0.5625rem;
+    padding: 0 var(--lens-space-7) 0 var(--lens-space-2);
+    border-radius: var(--lens-radius-sm);
+    font-size: var(--lens-text-sm);
+    color: var(--lens-text-readable, var(--lens-text-secondary));
+  }
+
+  .lens-composer-model-row.lens-menu-item[data-disabled] {
+    pointer-events: auto;
+    cursor: default;
+  }
+
+  /* The check alone marks the current model; no filled row. */
+  .lens-composer-model-row.lens-menu-item[data-state="checked"] {
+    background: none;
+    color: var(--lens-text-primary);
+    font-weight: 500;
+  }
+
+  .lens-composer-model-row.lens-menu-item[data-highlighted] {
+    background: color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-composer-model-row .lens-menu-indicator {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-composer-model-mark {
+    flex: none;
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-composer-model-row[data-state="checked"] .lens-composer-model-mark {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-composer-model-name {
+    min-width: 0;
+  }
+
+  .lens-composer-model-list[data-query="true"] .lens-composer-model-name {
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-composer-model-name mark,
+  .lens-composer-model-id mark {
+    background: none;
+    color: var(--lens-text-primary);
+    font-weight: 600;
+  }
+
+  /* The id stays out of the way until the row is pointed at, highlighted
+     by keyboard, or the search is matching against it. */
+  .lens-composer-model-id {
+    flex: 0 1 auto;
+    margin-left: auto;
+    font: 400 var(--lens-text-micro) var(--lens-font-mono);
+    color: var(--lens-text-muted);
+    opacity: 0;
+    transition: opacity 0.15s;
+  }
+
+  .lens-composer-model-row:hover .lens-composer-model-id,
+  .lens-composer-model-row[data-highlighted] .lens-composer-model-id,
+  .lens-composer-model-list[data-query="true"] .lens-composer-model-id {
+    opacity: 1;
+  }
+
+  .lens-composer-model-caps {
+    display: inline-flex;
+    flex: none;
+    gap: 3px;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-model-gap {
+    height: var(--lens-border-width);
+    margin: var(--lens-space-1) var(--lens-space-2);
+    background: color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
   }
 
   .lens-composer-model-group-label {
     display: flex;
     align-items: center;
     gap: var(--lens-space-2);
-    font-size: var(--lens-text-xs);
-    text-transform: uppercase;
-    letter-spacing: 0.025em;
+    font-size: var(--lens-text-micro);
     color: var(--lens-text-muted);
   }
 
   .lens-composer-model-group-note {
-    text-transform: none;
-  }
-
-  .lens-composer-model-name {
-    font-size: var(--lens-text-sm);
-    line-height: 1.45;
-  }
-
-  .lens-composer-model-id {
-    font-size: var(--lens-text-tiny);
     color: var(--lens-text-muted);
+  }
+
+  .lens-composer-model-empty {
+    padding: var(--lens-space-2) var(--lens-space-3);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+  }
+
+  /* Options: label column, control column. */
+  .lens-composer-model-options {
+    display: grid;
+    gap: 0.375rem;
+    padding: var(--lens-space-2);
+    border-top: var(--lens-border-width) solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+  }
+
+  .lens-composer-model-opt {
+    display: grid;
+    grid-template-columns: 5.25rem minmax(0, 1fr);
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-composer-model-opt-label {
+    padding-left: var(--lens-space-1);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+    white-space: nowrap;
+  }
+
+  .lens-composer-model-options-reason {
+    padding: 0 var(--lens-space-1) 0 calc(5.25rem + var(--lens-space-3));
+    font-size: var(--lens-text-micro);
+    line-height: 1.4;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-model-seg {
+    display: flex;
+    gap: 2px;
+    padding: 2px;
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-control);
+    background: var(--lens-surface-inset, var(--lens-bg-primary));
+  }
+
+  .lens-composer-model-seg .lens-composer-model-seg-item,
+  .lens-composer-model-seg > .lens-composer-model-seg-item {
+    display: inline-flex;
+    flex: 1 1 auto;
+    justify-content: center;
+    min-width: 0;
+    min-height: 1.5rem;
+    height: 1.5rem;
+    padding: 0 0.4375rem;
+    border-radius: var(--lens-radius-sm);
+    font-size: var(--lens-text-micro);
+    line-height: 1;
+    white-space: nowrap;
+    color: var(--lens-text-muted);
+    cursor: pointer;
+  }
+
+  .lens-composer-model-seg .lens-composer-model-seg-item .lens-menu-indicator {
+    display: none;
+  }
+
+  .lens-composer-model-seg .lens-menu-check-item {
+    padding-right: 0.4375rem;
+  }
+
+  .lens-composer-model-seg .lens-composer-model-seg-item[data-highlighted] {
+    background: none;
+    color: var(--lens-text-primary);
+    box-shadow: 0 0 0 2px var(--lens-border-focus);
+  }
+
+  .lens-composer-model-seg .lens-composer-model-seg-item[data-state="checked"] {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+  }
+
+  .lens-composer-model-seg .lens-composer-model-seg-item[data-struck="true"] {
+    text-decoration: line-through;
+    text-decoration-color: var(--lens-border-strong);
+  }
+
+  .lens-composer-model-seg[data-off="true"] {
+    border-style: dashed;
+    border-color: var(--lens-border-strong);
+    background: none;
+    cursor: help;
+  }
+
+  .lens-composer-model-seg[data-off="true"] .lens-composer-model-seg-item {
+    opacity: 0.45;
+    cursor: inherit;
+  }
+
+  /* Permissions (and any other option): a quiet menu chip. */
+  .lens-composer-model-opt-chip.lens-menu-item {
+    justify-self: start;
+    max-width: 100%;
+    min-height: 1.875rem;
+    gap: 0.4375rem;
+    padding: 0 var(--lens-space-2) 0 0.625rem;
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-control);
+    background: var(--lens-surface-inset, var(--lens-bg-primary));
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-composer-model-opt-chip.lens-menu-item[data-highlighted],
+  .lens-composer-model-opt-chip.lens-menu-item[data-state="open"] {
+    border-color: var(--lens-border-strong);
+    background: var(--lens-surface-inset, var(--lens-bg-primary));
+  }
+
+  .lens-composer-model-opt-chip small {
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-model-opt-chip .lens-menu-sub-icon {
+    width: 0.75rem;
+    height: 0.75rem;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-model-option-menu {
+    width: 17rem;
+  }
+
+  .lens-composer-model-option-item.lens-menu-item {
+    min-height: 0;
+    padding-block: 0.375rem;
+  }
+
+  .lens-composer-model-option-item[data-state="checked"] {
+    background: none;
+    font-weight: 500;
+  }
+
+  .lens-composer-model-option-item[data-highlighted] {
+    background: color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
+  }
+
+  .lens-composer-model-option-copy {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.3;
+  }
+
+  .lens-composer-model-option-copy small {
+    font-size: var(--lens-text-micro);
+    font-weight: 400;
+    color: var(--lens-text-muted);
+  }
+
+  /* Plan mode: a switch and one line. */
+  .lens-composer-model-plan.lens-menu-item {
+    min-height: 1.75rem;
+    gap: 0.5625rem;
+    padding: 0 var(--lens-space-1);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-model-plan.lens-menu-item[data-state="checked"],
+  .lens-composer-model-plan.lens-menu-item[data-highlighted] {
+    background: none;
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-composer-model-plan .lens-menu-indicator {
+    display: none;
+  }
+
+  .lens-composer-model-plan[data-highlighted] .lens-composer-model-switch {
+    box-shadow: 0 0 0 2px var(--lens-border-focus);
+  }
+
+  .lens-composer-model-switch {
+    position: relative;
+    flex: none;
+    width: 1.875rem;
+    height: 1.125rem;
+    border: var(--lens-border-width) solid var(--lens-border-strong);
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-bg-hover);
+    transition: background 0.15s;
+  }
+
+  .lens-composer-model-switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 0.75rem;
+    height: 0.75rem;
+    border-radius: 50%;
+    background: var(--lens-text-muted);
+    transition: transform 0.15s, background 0.15s;
+  }
+
+  .lens-composer-model-switch[data-on="true"] {
+    border-color: var(--lens-text-primary);
+    background: var(--lens-text-primary);
+  }
+
+  .lens-composer-model-switch[data-on="true"]::after {
+    transform: translateX(0.75rem);
+    background: var(--lens-bg-primary);
+  }
+
+  .lens-composer-model-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.4375rem;
+    padding: var(--lens-space-2) var(--lens-space-3) 0.5625rem;
+    border-top: var(--lens-border-width) solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+    font-size: var(--lens-text-micro);
+    line-height: 1.4;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-model-note[data-tone="warning"] {
+    border-top: 0;
+    border-bottom: var(--lens-border-width) solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-composer-model-note-icon {
+    flex: none;
+    width: 0.75rem;
+    height: 0.75rem;
+    margin-top: 0.125rem;
+  }
+
+  .lens-composer-model-note[data-tone="warning"] .lens-composer-model-note-icon {
+    color: var(--lens-warning);
+  }
+
+  /* Closed chip: mark, model, a dot, the effort. */
+  .lens-composer-model-chip {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .lens-composer-chip-model {
+    min-width: 0;
+  }
+
+  .lens-composer-chip-dot {
+    margin: 0 -1px;
+    color: var(--lens-text-muted);
+    opacity: 0.6;
+  }
+
+  .lens-composer-chip-effort {
+    color: var(--lens-text-secondary);
+  }
+
+  /* Plan mode on: a bar across the top of the composer, with Exit. */
+  .lens-composer-plan-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-width: 0;
+    padding: 0.4375rem var(--lens-space-2) 0.4375rem var(--lens-space-3);
+    border-bottom: var(--lens-border-width) solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-composer-shell > .lens-composer-plan-bar {
+    margin: calc(var(--lens-space-3) * -1) calc(var(--lens-space-3) * -1)
+      var(--lens-space-1);
+    border-top-left-radius: inherit;
+    border-top-right-radius: inherit;
+  }
+
+  .lens-composer-plan-bar-icon {
+    flex: none;
+    width: 0.8125rem;
+    height: 0.8125rem;
+  }
+
+  .lens-composer-plan-bar b {
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .lens-composer-plan-bar small {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-plan-bar-exit {
+    flex: none;
+    height: 1.5rem;
+    padding: 0 0.5625rem;
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: none;
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-secondary);
+    cursor: pointer;
+  }
+
+  .lens-composer-plan-bar-exit:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-composer-plan-bar-exit:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-composer-model-id,
+    .lens-composer-model-switch,
+    .lens-composer-model-switch::after {
+      transition-duration: 0.001ms;
+    }
   }
 
   .lens-composer-usage-ring {
@@ -470,6 +874,24 @@
     align-items: center;
     justify-content: center;
     border-radius: calc(var(--lens-radius-md) - 3px);
+  }
+
+  .lens-composer-runtime-mode {
+    display: inline-flex;
+    width: var(--lens-space-6);
+    height: var(--lens-space-6);
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-runtime-mode:hover,
+  .lens-composer-runtime-mode:focus-visible {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+    outline: none;
   }
 
   .lens-composer-usage-ring[data-level="ok"] {
@@ -558,6 +980,24 @@
 
   .lens-composer-telemetry .lens-composer-usage-bar {
     gap: var(--lens-space-2);
+  }
+
+  .lens-composer-usage-account {
+    gap: var(--lens-space-2);
+  }
+
+  .lens-composer-usage-account + .lens-composer-usage-account {
+    border-top: 1px solid var(--lens-border-subtle);
+    padding-top: var(--lens-space-2);
+  }
+
+  .lens-composer-usage-account-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    font-size: var(--lens-text-tiny);
+    font-weight: 500;
+    color: var(--lens-text-secondary);
   }
 
   .lens-composer-telemetry .lens-composer-usage-bar-head > [data-metric="percent"] {
@@ -922,6 +1362,7 @@
 
   .lens-composer-auxbar-perm {
     min-width: 0;
+    container-type: inline-size;
   }
 
   .lens-composer-auxbar-perm-head {
@@ -1046,6 +1487,81 @@
     flex: 1 1 0%;
   }
 
+  .lens-composer-auxbar-sign-in {
+    display: grid;
+    justify-items: start;
+    gap: var(--lens-space-2);
+    padding: 0 var(--lens-space-3) var(--lens-space-2);
+  }
+
+  .lens-composer-auxbar-sign-in-host,
+  .lens-composer-auxbar-sign-in-opened {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    max-width: 100%;
+    padding: var(--lens-space-1);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-sm);
+    color: var(--lens-text-muted);
+    font: var(--lens-text-micro) var(--lens-font-mono);
+    overflow-wrap: anywhere;
+  }
+
+  .lens-composer-auxbar-sign-in-opened { color: var(--lens-good); }
+
+  .lens-composer-auxbar-sign-in svg {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    flex: none;
+  }
+
+  .lens-composer-auxbar-answer-actions,
+  .lens-composer-auxbar-write-in-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-composer-auxbar-answer-actions {
+    justify-self: stretch;
+    max-width: calc(var(--lens-chat-bar-max-width) - var(--lens-space-4));
+  }
+
+  :is(.lens-composer-auxbar-answer-actions, .lens-composer-auxbar-write-in-actions) .lens-composer-auxbar-control-btn {
+    gap: calc((var(--lens-space-1) + var(--lens-space-2)) / 2);
+    height: var(--lens-space-7);
+    padding-inline: calc((var(--lens-space-2) + var(--lens-space-3)) / 2);
+    border: var(--lens-border-width) solid var(--lens-border-default);
+    border-radius: var(--lens-radius-md);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-micro);
+  }
+
+  :is(.lens-composer-auxbar-answer-actions, .lens-composer-auxbar-write-in-actions) .lens-composer-auxbar-control-btn-primary {
+    color: var(--lens-bg-primary);
+    background: var(--lens-text-primary);
+    font-weight: 600;
+    border-color: transparent;
+  }
+
+  :is(.lens-composer-auxbar-answer-actions, .lens-composer-auxbar-write-in-actions) .lens-composer-auxbar-control-btn-primary:hover:not(:disabled) {
+    color: var(--lens-bg-primary);
+    background: var(--lens-text-secondary);
+  }
+
+  .lens-composer-auxbar-answer-actions .lens-composer-auxbar-control-btn-danger:hover:not(:disabled) {
+    color: var(--lens-danger);
+    background: var(--lens-bg-hover);
+  }
+
+  :is(.lens-composer-auxbar-answer-actions, .lens-composer-auxbar-write-in-actions) .lens-composer-auxbar-control-btn > svg {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    flex: none;
+  }
+
   .lens-composer-auxbar-perm-oneline {
     flex: 1 1 140px;
     min-width: 0;
@@ -1072,9 +1588,16 @@
   }
 
   .lens-composer-auxbar-fields {
+    --request-option-min-width: 11.5rem;
+    --request-write-in-max-width: 32.5rem;
     display: grid;
-    gap: var(--lens-space-2);
+    gap: var(--lens-space-3);
     padding: 0 var(--lens-space-2) var(--lens-space-2) var(--lens-space-3);
+    max-width: calc(var(--lens-chat-bar-max-width) - var(--lens-space-4));
+  }
+
+  .lens-composer-auxbar-fields[data-layout="form"] {
+    max-width: var(--request-write-in-max-width);
   }
 
   .lens-composer-auxbar-field {
@@ -1097,15 +1620,32 @@
     font-weight: 600;
   }
 
+  .lens-composer-auxbar-field-required {
+    color: var(--lens-warning);
+  }
+
+  .lens-composer-auxbar-fields[data-layout="form"] .lens-composer-auxbar-field-label {
+    color: var(--lens-text-muted);
+    font-weight: var(--lens-font-weight-regular);
+  }
+
+  @container (min-width: 35rem) {
+    .lens-composer-auxbar-fields[data-layout="form"] .lens-composer-auxbar-field {
+      grid-template-columns: 6.5rem minmax(0, 1fr);
+      align-items: center;
+      gap: calc((var(--lens-space-2) + var(--lens-space-3)) / 2);
+    }
+  }
+
   .lens-composer-auxbar-field-desc {
-    color: var(--lens-text-secondary);
+    color: var(--lens-text-muted);
     font-size: var(--lens-text-micro);
     line-height: 1.35;
   }
 
   .lens-composer-auxbar-field-control {
     display: grid;
-    gap: var(--lens-space-1);
+    gap: calc((var(--lens-space-2) + var(--lens-space-3)) / 2);
     min-width: 0;
   }
 
@@ -1116,21 +1656,27 @@
     gap: var(--lens-space-1);
   }
 
+  .lens-composer-auxbar-field-chips[data-layout="cards"] {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(var(--request-option-min-width), 100%), 1fr));
+    gap: var(--lens-space-2);
+  }
+
   .lens-composer-auxbar-chip-choice {
-    display: inline-flex;
-    flex-direction: column;
-    align-items: flex-start;
-    justify-content: center;
-    gap: calc(var(--lens-space-1) / 4);
+    display: grid;
+    grid-template-columns: var(--lens-space-5) minmax(0, 1fr);
+    align-items: center;
+    gap: var(--lens-space-2);
     min-height: var(--lens-space-6);
-    max-width: 100%;
-    padding: calc(var(--lens-space-1) * 0.75) var(--lens-space-2);
-    border-radius: var(--lens-radius-sm);
+    min-width: 0;
+    padding: calc((var(--lens-space-2) + var(--lens-space-3)) / 2) var(--lens-space-3);
+    border-radius: var(--lens-radius-lg);
     border: var(--lens-border-width) solid var(--lens-border-subtle);
-    background: transparent;
-    color: var(--lens-text-muted);
-    font-size: var(--lens-text-micro);
-    text-align: left;
+    background: var(--lens-bg-secondary);
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    text-align: start;
     cursor: pointer;
     transition:
       background-color var(--lens-duration-fast) var(--lens-easing-standard),
@@ -1146,8 +1692,7 @@
 
   .lens-composer-auxbar-chip-choice[aria-checked="true"] {
     background: var(--lens-bg-active);
-    border-color: var(--lens-border-strong);
-    color: var(--lens-text-primary);
+    border-color: var(--lens-border-default);
   }
 
   .lens-composer-auxbar-chip-choice:disabled {
@@ -1155,33 +1700,158 @@
     cursor: default;
   }
 
-  .lens-composer-auxbar-chip-main {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--lens-space-1);
+  .lens-composer-auxbar-choice-mark {
+    display: grid;
+    place-items: center;
+    width: var(--lens-space-5);
+    height: var(--lens-space-5);
+    border: var(--lens-border-width) solid var(--lens-border-default);
+    border-radius: var(--lens-radius-sm);
+    color: var(--lens-text-muted);
+    font: 600 var(--lens-text-micro) var(--lens-font-mono);
+  }
+
+  .lens-composer-auxbar-chip-choice[aria-checked="true"] .lens-composer-auxbar-choice-mark {
+    border-color: transparent;
+    background: var(--lens-text-primary);
+    color: var(--lens-bg-primary);
+  }
+
+  .lens-composer-auxbar-choice-copy {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .lens-composer-auxbar-chip-label {
-    font-weight: 500;
+    font-weight: 560;
   }
 
   .lens-composer-auxbar-chip-desc {
+    display: block;
     color: var(--lens-text-muted);
-    font-size: var(--lens-text-tiny);
-    line-height: 1.3;
+    font-size: var(--lens-text-micro);
+    font-weight: var(--lens-font-weight-regular);
   }
 
   .lens-composer-auxbar-chip-check {
-    width: calc(var(--lens-space-1) * 2.75);
-    height: calc(var(--lens-space-1) * 2.75);
-    flex-shrink: 0;
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    visibility: hidden;
+  }
+
+  .lens-composer-auxbar-chip-choice[aria-checked="true"] .lens-composer-auxbar-chip-check {
+    visibility: visible;
+  }
+
+  .lens-composer-auxbar-field-chips[data-layout="segments"] {
+    justify-self: start;
+    gap: calc(var(--lens-space-1) / 2);
+    padding: calc(var(--lens-space-1) / 2);
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-control);
+  }
+
+  .lens-composer-auxbar-field-chips[data-layout="segments"] .lens-composer-auxbar-chip-choice {
+    display: block;
+    min-height: var(--lens-space-6);
+    padding: var(--lens-space-1) calc((var(--lens-space-2) + var(--lens-space-3)) / 2);
+    border: 0;
+    border-radius: var(--lens-radius-md);
+    color: var(--lens-text-muted);
+    background: transparent;
+    font-size: var(--lens-text-micro);
+    overflow-wrap: anywhere;
+  }
+
+  .lens-composer-auxbar-field-chips[data-layout="segments"] .lens-composer-auxbar-chip-choice[aria-checked="true"] {
+    background: var(--lens-bg-active);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-composer-auxbar-field-chips[data-layout="segments"] .lens-composer-auxbar-choice-mark {
+    display: none;
+  }
+
+  .lens-composer-auxbar-field-switch {
+    justify-self: start;
+    width: var(--lens-space-8);
+    height: var(--lens-space-5);
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-border-strong);
+    color: var(--lens-text-muted);
+    justify-content: flex-start;
+  }
+
+  .lens-composer-auxbar-field-switch[aria-checked="true"] {
+    justify-content: flex-end;
+    background: var(--lens-text-primary);
+    color: var(--lens-bg-primary);
+  }
+
+  .lens-composer-auxbar-field-switch::after {
+    content: "";
+    width: var(--lens-text-xs);
+    height: var(--lens-text-xs);
+    margin-inline: calc(var(--lens-space-1) / 2);
+    border-radius: var(--lens-radius-full);
+    background: currentColor;
+  }
+
+  .lens-composer-auxbar-write-in {
+    display: flex;
+    align-items: center;
+    flex: 1 1 var(--request-option-min-width);
+    min-width: 0;
+    max-width: var(--request-write-in-max-width);
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-bg-primary);
+  }
+
+  .lens-composer-auxbar-write-in:focus-within {
+    border-color: var(--lens-border-focus);
+  }
+
+  .lens-composer-auxbar-write-in > .lens-composer-auxbar-field-input {
+    flex: 1;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .lens-composer-auxbar-write-in > .lens-icon-button {
+    flex: none;
+    width: var(--lens-space-8);
+    min-width: 0;
+    height: var(--lens-space-8);
+    min-height: 0;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-auxbar-write-in > .lens-icon-button > svg {
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
   }
 
   .lens-composer-auxbar-field-input {
-    height: var(--lens-space-6);
     width: 100%;
     min-width: 0;
-    font-size: var(--lens-text-micro);
+    min-height: calc(var(--lens-space-8) + var(--lens-space-1) / 2);
+    border-radius: var(--lens-radius-lg);
+    border-color: var(--lens-border-subtle);
+    background: var(--lens-bg-primary);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-composer-auxbar-field-input::placeholder {
+    color: var(--lens-text-faint);
+  }
+
+  .lens-composer-auxbar-standalone-write-in {
+    max-width: var(--request-write-in-max-width);
   }
 
   .lens-composer-auxbar-settled {

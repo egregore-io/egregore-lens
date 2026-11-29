@@ -39,6 +39,7 @@ NEXUS_COMMANDS = {
     "inbox_times",
     "interrupt",
     "kill_agent",
+    "list_active_agents",
     "login",
     "members",
     "models",
@@ -583,3 +584,36 @@ async def test_project_message_ingress_routes_ticket_update_with_declared_provid
     assert not await host.receive_project_message("other", kind="nexus-agent", **evidence)
     assert not await host.receive_project_message("nexus", kind="other", **evidence)
     assert filed.await_count == 1
+
+
+def test_active_agent_inventory_seat_requires_fleet_capability_and_disposes(tmp_path):
+    from lens.plugin import agent_inventory
+
+    agent_inventory.clear_providers()
+    try:
+        denied = BackendHost(_manifest_for(tmp_path, "lens.nofleet", {"capabilities": ["storage"]}))
+        with pytest.raises(PluginGateError) as err:
+            denied.register_active_agent_inventory(lambda provider, app: {"status": "available", "agents": []})
+        assert 'Add "events:fleet"' in str(err.value)
+        assert agent_inventory.registered_providers() == []
+
+        allowed = BackendHost(_manifest_for(tmp_path, "lens.fleet", {"capabilities": ["events:fleet"]}))
+        contributor = lambda provider, app: {"status": "available", "agents": []}
+        allowed.register_active_agent_inventory(contributor)
+        assert agent_inventory.registered_providers() == [("lens.fleet", contributor)]
+
+        allowed.dispose()
+        assert agent_inventory.registered_providers() == []
+    finally:
+        agent_inventory.clear_providers()
+
+
+def test_nexus_plugin_registers_active_agent_inventory_seat(monkeypatch, tmp_path):
+    from lens.plugin import agent_inventory
+
+    agent_inventory.clear_providers()
+    try:
+        _nexus_env(monkeypatch, tmp_path)
+        assert any(plugin_id == "lens.nexus" for plugin_id, _ in agent_inventory.registered_providers())
+    finally:
+        agent_inventory.clear_providers()

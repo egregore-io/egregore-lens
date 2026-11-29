@@ -8,6 +8,7 @@ import { AgentLaneOpened, ReferenceRailAvailable, TicketReferenceTarget, useRefe
 import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
+import { useLensRuntimeOptional } from "@/runtime";
 import { goToSource, openFileInApp, sourceLabel, type SourceTarget } from "./referenceSource";
 import { openReferenceOverlay, type OverlayTarget } from "./referenceOverlay";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/ui/design/primitives";
@@ -45,8 +46,13 @@ import { ReferencePeek, useInsidePeek } from "./ReferencePeek";
 function useOpenContext() {
   const layout = useLayoutPortOptional();
   const navigation = useNavigationOptional();
+  const runtime = useLensRuntimeOptional();
   const railAvailable = useContext(ReferenceRailAvailable);
-  return { ...(layout && railAvailable ? { layout } : {}), ...(navigation ? { navigation } : {}) };
+  return {
+    ...(layout && railAvailable ? { layout } : {}),
+    ...(navigation ? { navigation } : {}),
+    ...(runtime ? { runtime } : {}),
+  };
 }
 
 /** Inside a card or a row: the chip opens its thing, nothing around it does. */
@@ -214,7 +220,8 @@ export function FileChip({
   onClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
 }) {
   const projectId = useReferenceScope()?.projectId ?? null;
-  const state = useReferenceData<FileFacts>(fileKey(path), fileLoader(path));
+  const runtime = useLensRuntimeOptional();
+  const state = useReferenceData<FileFacts>(fileKey(path), fileLoader(path, runtime));
   const missing = state?.status === "missing";
   const folder = state?.status === "ready" && state.data.folder;
   const open = missing ? () => undefined : () => openFileInApp(path);
@@ -358,12 +365,12 @@ export function PersonChip({ name, scope: supplied, role, projectId, agent = tru
   return <ReferencePeek target={{ kind: "person", name, role }} actions={{}} label={`${name} preview`}>{chip}</ReferencePeek>;
 }
 
-type NamedPerson = { name: string; role?: string; projectId?: string | null };
+type NamedPerson = { name: string; role?: string; projectId?: string | null; state?: string };
 
 function PersonReferencePeek({ person, scope: supplied, openOnClick, anchor, children }: {
   person: NamedPerson; scope?: ReferenceScope | null; openOnClick: boolean; anchor?: "inline" | "row"; children: ReactElement;
 }) {
-  const { name, role, projectId } = person;
+  const { name, role, projectId, state } = person;
   const scope = usePersonScope(projectId, supplied);
   const laneOpened = useContext(AgentLaneOpened);
   useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
@@ -375,7 +382,7 @@ function PersonReferencePeek({ person, scope: supplied, openOnClick, anchor, chi
   }
   const known = resolveScopedName("agent", name, scope);
   if (!known) return (
-    <ReferencePeek anchor={anchor} target={{ kind: "person", name, role }} actions={{}} label={`${name} preview`}>
+    <ReferencePeek anchor={anchor} target={{ kind: "person", name, role, state }} actions={{}} label={`${name} preview`}>
       {children}
     </ReferencePeek>
   );
@@ -383,7 +390,7 @@ function PersonReferencePeek({ person, scope: supplied, openOnClick, anchor, chi
     if (openScopedReference(known.reference, known.entry, scope)) laneOpened?.();
   };
   return (
-    <ReferencePeek anchor={anchor} target={{ kind: "scoped", style: "agent", ...known, scope }}
+    <ReferencePeek anchor={anchor} target={{ kind: "scoped", style: "agent", ...known, scope, state }}
       actions={{ label: "Open chat", open }} label={`${name} preview`}>
       {openOnClick
         ? <button type="button" className="lens-agent-lane-trigger" aria-label={`Open ${name}’s lane`} onClick={clickOnly(open)}>{children}</button>

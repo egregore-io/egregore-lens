@@ -616,6 +616,9 @@ export type ChatModelOptionControl = {
   label: string;
   /** "reasoning" is the effort control; the chip names its current level. */
   role?: "reasoning";
+  /** Opaque monotonic offer identity from the catalog read; when present,
+   * the picker fences gestures against this exact offer across replacements. */
+  offerKey?: string;
   current: string | null;
   choices: readonly ChatModelOptionChoice[];
   /** The whole control is locked, for example while a switch settles. */
@@ -647,9 +650,6 @@ export type ChatProfileAddOnCapability = {
     title: string;
     readOnly: boolean;
     catalogWarning?: string;
-    /** A consequence of choosing here, shown as text at the point of choice
-     * in the open picker (never as a bare icon on the closed chip). */
-    choiceNote?: string;
     /** Why the model list is read-only. Model writability is separate from
      * option writability: a read-only model can still carry writable
      * `modelOptions`, which the picker then offers on their own. */
@@ -666,6 +666,9 @@ export type ChatProfileAddOnCapability = {
   /** Optional chat-scoped live catalog. When present, the shared picker uses
    * this catalog instead of the workspace-global provider port. */
   listModelGroups?(): Promise<ProviderGroup[]>;
+  /** Optional current snapshot of `listModelGroups`, updated synchronously when
+   * an in-menu option change republishes the catalog. */
+  modelGroups?: readonly ProviderGroup[];
   /** Provider groups to seat first in the shared model picker. Groups and
    * models still come from the selected live catalog source. */
   preferredProviders?: readonly string[];

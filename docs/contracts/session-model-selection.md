@@ -187,10 +187,11 @@ The shared picker uses only unambiguous choices from the exact v1 catalog.
 For headed sessions, choices come from `modelCatalog.options` only when
 `_nexus/session/queue_model_switch` is offered. For ACP, choices come from
 model-category select options only when `session/set_config_option` is
-offered. Legacy `availableModels` alone never grants a setter. Unavailable,
-unsupported, ambiguous or absent choices remain read-only. A native
-`globalDefaultRisk` and its original `note` appear in the chip title before
-selection; they survive the Python bridge unchanged.
+offered. Legacy `availableModels` alone never grants a setter. Unavailable, unsupported, ambiguous or absent choices remain read-only. A
+native `globalDefaultRisk` and its original `note` survive the Python
+bridge unchanged, though per Earl's T-525 decision the UI omits the
+`/model` global-default warning from both the closed chip title and the open
+model picker.
 
 The shared model menu prefers the space above the composer, with native
 collision fallback. Its search stays visible and the list shrinks to the
@@ -343,10 +344,11 @@ The open "/" command list follows its input every frame while open, so a
 floating pane moved by position alone carries the list with it.
 A pending native model switch locks the options with that reason.
 
-The closed chip names the current reasoning level after the model. A
-consequence of choosing, such as Claude's `/model` global-default risk, is
-shown as text at the point of choice in the open menu (`choiceNote`), not as
-a bare chip icon; status warnings keep the chip icon.
+The closed chip names the current reasoning level after the model. Per
+Earl's T-525 decision, neither the closed chip tooltip (`presentation.title`)
+nor the open model picker renders a global-default `/model` warning banner
+(`choiceNote` was removed); only status warnings (`catalogWarning`) keep the
+warning banner and chip icon.
 
 ### Unversioned configured-prompt catalog
 

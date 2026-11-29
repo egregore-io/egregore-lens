@@ -715,9 +715,6 @@ export function createNexusSessionModelProfile(options: {
     : catalogError === INVALID_SESSION_MODEL_CATALOG
       ? "The session returned an invalid model catalog."
       : "The session model catalog request failed.";
-  // T3-style: the consequence of a pick is said where the pick is made.
-  const choiceNote = catalogError === undefined && nativeSelectable && catalog?.globalDefaultRisk
-    ? globalDefaultNote(options.programLabel) : undefined;
   const binding = options.runtimeSnapshot?.report.binding;
   const boundCatalog = julyCatalog && binding?.runtimeId === julyCatalog.runtimeId
     && binding.agentId === julyCatalog.agentId && catalogRuntimeCurrent(julyCatalog.runtimeId, options.runtimeSnapshot)
@@ -764,13 +761,16 @@ export function createNexusSessionModelProfile(options: {
   const refresh = async () => {
     await options.refreshCatalog();
   };
+  const liveModelGroups = !catalogError
+    && (!catalog || catalogRuntimeCurrent(catalog.runtimeId, options.runtimeSnapshot))
+    ? snapshotModelGroups(options.snapshot, Boolean(options.configureNative))
+    : undefined;
   return {
     presentation: {
       label: nativeStatusLabel ?? desiredLabel ?? currentLabel ?? undefined,
-      title: `${selectedTitle}${currentTitle} ${actionTitle}${choiceNote && catalog?.note ? ` ${catalog.note}` : ""}`,
+      title: `${selectedTitle}${currentTitle} ${actionTitle}`,
       readOnly,
       ...(catalogWarning && { catalogWarning }),
-      ...(choiceNote && { choiceNote }),
       ...(readOnly && {
         readOnlyReason: nativeBusy ? "Wait for the model change to finish."
           : catalog?.readOnlyReason ?? "Model selection is read-only in Lens.",
@@ -800,13 +800,11 @@ export function createNexusSessionModelProfile(options: {
       : null,
     activeProfile: null,
     apiMode: "stream",
+    ...(liveModelGroups ? { modelGroups: liveModelGroups } : {}),
     listModelGroups: async () => {
       const snapshot = await options.refreshCatalog();
       if (snapshot.catalogError) throw new Error(snapshot.catalogError);
-      if (snapshot.acpCatalog && options.configureNative) return snapshot.acpCatalog.choices.map(choice => ({
-        provider: choice.id, available: true, models: [{ id: choice.id, label: choice.label, model: choice.id, catalogOffer: choice.offerKey }],
-      }));
-      return sessionModelGroups(snapshot.catalog);
+      return snapshotModelGroups(snapshot, Boolean(options.configureNative)) ?? [];
     },
     refreshProfiles: refresh,
     setApiMode() {
@@ -845,11 +843,6 @@ export function createNexusSessionModelProfile(options: {
   };
 }
 
-function globalDefaultNote(program: string | undefined): string {
-  const name = program ?? "the agent";
-  return `Picking a model runs /model in ${name}. ${program ? "It" : "That"} may also save the model as ${program ? "its" : "the agent's"} default for new sessions.`;
-}
-
 const EFFORT_LABELS: Readonly<Record<string, string>> = {
   none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High",
   xhigh: "Extra High", max: "Max", ultra: "Ultra",
@@ -883,6 +876,7 @@ export function sessionModelOptions(input: {
         : catalog.switchFacts.confirmed?.modelId === modelId ? catalog.switchFacts.confirmed.effort ?? null : null;
       controls.push({
         id: "effort", label: "Reasoning", role: "reasoning",
+        ...(choice.offerKey ? { offerKey: choice.offerKey } : {}),
         current: current && efforts.includes(current) ? current : null,
         choices: efforts.map(id => ({ id, label: effortLabel(id) })),
         ...(busyReason ? { disabledReason: busyReason } : {}),
@@ -907,6 +901,7 @@ export function sessionModelOptions(input: {
         id: option.configId,
         label: option.label,
         ...(option.role ? { role: option.role } : {}),
+        ...(option.offerKey ? { offerKey: option.offerKey } : {}),
         current: option.current?.id ?? null,
         choices: option.values.map(value => ({
           id: value.id, label: value.label, ...(value.description ? { description: value.description } : {}),
@@ -975,6 +970,21 @@ function composerReportedModel(snapshot: RuntimeSnapshotState | null | undefined
     };
   }
   return null;
+}
+
+function snapshotModelGroups(
+  snapshot: SessionModelSnapshot,
+  configureNative: boolean,
+): ProviderGroup[] | undefined {
+  if (snapshot.acpCatalog && configureNative) {
+    return snapshot.acpCatalog.choices.map((choice) => ({
+      provider: choice.id,
+      available: true,
+      models: [{ id: choice.id, label: choice.label, model: choice.id, catalogOffer: choice.offerKey }],
+    }));
+  }
+  if (snapshot.catalog) return sessionModelGroups(snapshot.catalog);
+  return undefined;
 }
 
 function sessionModelGroups(

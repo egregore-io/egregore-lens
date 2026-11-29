@@ -133,7 +133,7 @@ describe("exact-session ACP model projection", () => {
     expect(profile().activeModel?.provider).toBe("claude-opus-4-1");
   });
 
-  it("says the native global-default risk at the point of choice, not as a chip warning", () => {
+  it("omits the native global-default warning from both the chip title and open menu", () => {
     const store = new NexusSessionModelState();
     const target = { ...r8aFixture.binding, gateway: binding.gateway };
     store.replaceCatalog(target, r8aFixture);
@@ -141,9 +141,9 @@ describe("exact-session ACP model projection", () => {
     const profile = createNexusSessionModelProfile({ snapshot, configureNative: vi.fn(),
       refreshCatalog: async () => snapshot, readSnapshot: () => snapshot, setDesired: vi.fn() });
     expect(profile.presentation?.readOnly).toBe(false);
-    expect(profile.presentation?.title).toContain(r8aFixture.modelCatalog.note);
+    expect(profile.presentation?.title).not.toContain(r8aFixture.modelCatalog.note);
     expect(profile.presentation?.catalogWarning).toBeUndefined();
-    expect(profile.presentation?.choiceNote).toMatch(/runs \/model .*default for new sessions/);
+    expect("choiceNote" in (profile.presentation ?? {})).toBe(false);
     expect(profile.presentation?.title).toContain("response-reported");
     // Claude's headed catalog reports no effort levels; the column says why.
     expect(profile.modelOptions?.controls).toEqual([]);
@@ -446,7 +446,7 @@ describe("composer model options (T3-style effort column)", () => {
     };
     const configureNative = vi.fn(async () => {});
     const { profile } = profileFor(codex, { configureNative, programLabel: "Codex" });
-    expect(profile.presentation?.choiceNote).toBeUndefined();
+    expect("choiceNote" in (profile.presentation ?? {})).toBe(false);
     const [reasoning] = profile.modelOptions!.controls;
     expect(reasoning).toMatchObject({ role: "reasoning", current: "medium" });
     expect(reasoning.choices.map(choice => choice.label)).toEqual(["Low", "Medium", "High", "Extra High"]);
@@ -454,10 +454,9 @@ describe("composer model options (T3-style effort column)", () => {
     expect(configureNative).toHaveBeenCalledWith(expect.objectContaining({ id: "gpt-5.5" }), "high");
   });
 
-  it("names Claude Code in the global-default note and the missing-effort reason", () => {
+  it("names Claude Code in the missing-effort reason and omits any open-menu choiceNote", () => {
     const { profile } = profileFor(r8aFixture, { programLabel: "Claude Code" });
-    expect(profile.presentation?.choiceNote).toBe(
-      "Picking a model runs /model in Claude Code. It may also save the model as its default for new sessions.");
+    expect("choiceNote" in (profile.presentation ?? {})).toBe(false);
     expect(profile.modelOptions?.reasoningUnavailableReason)
       .toBe("Claude Code doesn't tell Lens its effort levels, so effort can't be set from here yet.");
   });

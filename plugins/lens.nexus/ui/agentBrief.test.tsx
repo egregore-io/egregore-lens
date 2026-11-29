@@ -1046,6 +1046,27 @@ describe("AgentBrief", () => {
           });
         }
 
+        if (scenario === "readyAbsent") {
+          expect(screen.queryByText("Compacting context · auto")).toBeNull();
+          act(() => {
+            ui.sessionStream.apply({
+              session: laneKey,
+              runtimeSessionId: "s_hugo",
+              op: "compaction_state",
+              state: "active",
+              compaction: {
+                operationId: "cmp-fresh",
+                phase: "started",
+                source: "claude",
+                trigger: "auto",
+              },
+            });
+          });
+          expect(await screen.findByText("Compacting context · auto")).toBeTruthy();
+          expect(document.querySelector('.lens-brief-dot[data-state="running"]')).toBeTruthy();
+          return;
+        }
+
         expect(await screen.findByText("Compacting context · auto")).toBeTruthy();
         expect(screen.getByText("1 held")).toBeTruthy();
         expect(screen.getByText("1 pending request")).toBeTruthy();

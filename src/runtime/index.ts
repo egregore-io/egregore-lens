@@ -19,9 +19,18 @@ export type {
   LensWorkspaceRuntime,
 } from "./LensRuntimeContract";
 export type {
+  SessionArtifactGroup,
+  SessionArtifactInfo,
   SessionToolInfo,
   SessionToolsResult,
 } from "./implementations/tauriCommands";
+export type {
+  ActionDecision,
+  CommentEntry,
+  PersistedActionItem,
+  RefLookupResult,
+  ThemePresetMeta,
+} from "./implementations/tauriDomains";
 export {
   getLensRuntime,
   installLensRuntime,

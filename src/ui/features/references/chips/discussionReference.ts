@@ -1,5 +1,5 @@
 import { getLensRuntime, lensRuntimeVisit } from "@/runtime/LensRuntimeProvider";
-import type { CommentEntry, RefLookupResult } from "@/runtime/implementations/tauriDomains";
+import type { CommentEntry, RefLookupResult } from "@/runtime";
 import { referenceKind } from "../references";
 
 export type DiscussionReference = Readonly<{

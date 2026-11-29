@@ -6,7 +6,7 @@
 // own peek for agents, channels and messages.
 import { isCredentialPreviewPath } from "@/lib/filePreviewName";
 import { getLensRuntime, lensRuntimeVisit, useLensRuntimeOptional } from "@/runtime/LensRuntimeProvider";
-import type { ActionDecision, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
+import type { ActionDecision, PersistedActionItem } from "@/runtime";
 import {
   peekScopedReference,
   type Reference,

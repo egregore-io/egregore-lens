@@ -15,7 +15,7 @@ import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
 import { TaskDescription } from "@/ui/extensions/action-board/ActionBoardTaskOpen";
-import type { ActionDecision, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
+import type { ActionDecision, PersistedActionItem } from "@/runtime";
 import { useReferenceProjectName } from "../useProjectReferenceScope";
 import { ProjectReferenceScope, ReferenceText } from "../ReferenceLink";
 import {

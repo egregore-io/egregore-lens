@@ -141,7 +141,7 @@ describe("buildNexusChatContract", () => {
     },
   );
   it("carries status telemetry only on exact session lanes", () => {
-    const telemetry = { context: { state: "Estimated", remainingPercent: 84 }, usage: { state: "Live", windows: [] } };
+    const telemetry = { context: { state: "Estimated", remainingPercent: 84 }, usage: { state: "Live", windows: [] }, usageVendor: "claude" as const };
     for (const mode of ["session", "thread", "dm"] as const) {
       const contract = buildNexusChatContract({ chatPlane, mode, target: "test", operatorName: "me", rows: [], inFlight: false,
         onSubmit: async () => {}, telemetry });

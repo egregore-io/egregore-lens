@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import type { PluginContext, Unsubscribe } from "./plugin-api";
 import type { RuntimeReportBinding } from "./runtimeReportState";
-import { createRuntimeSnapshotState, reduceRuntimeSnapshotState, type RuntimeSnapshotState } from "./runtimeSnapshotState";
+import { createRuntimeSnapshotState, normalizeGatewayUrl, reduceRuntimeSnapshotState, type RuntimeSnapshotState } from "./runtimeSnapshotState";
 
 export function useRuntimeSnapshot(ctx: Pick<PluginContext, "events" | "backend" | "fail">, binding: RuntimeReportBinding | undefined): RuntimeSnapshotState | undefined {
-  const owner = useMemo(() => ({ binding: binding ? { ...binding } : undefined }),
-    [ctx, binding?.gatewayUrl, binding?.agentId, binding?.runtimeId]);
+  const gatewayUrl = binding ? normalizeGatewayUrl(binding.gatewayUrl) : "";
+  const owner = useMemo(() => ({ binding: binding && gatewayUrl ? { ...binding, gatewayUrl } : undefined }),
+    [ctx, gatewayUrl, binding?.agentId, binding?.runtimeId]);
   const [current, setCurrent] = useState<{ owner: object; state: RuntimeSnapshotState }>();
   const [watchEpoch, setWatchEpoch] = useState(0);
   useEffect(() => {
@@ -20,7 +21,7 @@ export function useRuntimeSnapshot(ctx: Pick<PluginContext, "events" | "backend"
       listener = ctx.events.on("runtime-snapshot", (event: unknown) => {
         if (cancelled || failed || !event || typeof event !== "object" || (event as Record<string, unknown>).watchId !== watchId) return;
         const value = event as Record<string, unknown>;
-        if (value.kind === "closed" && value.gatewayUrl === target.gatewayUrl && value.agentId === target.agentId && !restart) {
+        if (value.kind === "closed" && typeof value.gatewayUrl === "string" && normalizeGatewayUrl(value.gatewayUrl) === target.gatewayUrl && value.agentId === target.agentId && !restart) {
           // Authentication/source replacement revokes the backend reader. Reacquire current
           // credentials in a fresh command; never mutate or revive the old watch.
           restart = setTimeout(() => setWatchEpoch(epoch => epoch + 1), 1000);

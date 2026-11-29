@@ -667,6 +667,24 @@
     gap: var(--lens-space-2);
   }
 
+  .lens-composer-usage-account {
+    gap: var(--lens-space-2);
+  }
+
+  .lens-composer-usage-account + .lens-composer-usage-account {
+    border-top: 1px solid var(--lens-border-subtle);
+    padding-top: var(--lens-space-2);
+  }
+
+  .lens-composer-usage-account-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    font-size: var(--lens-text-tiny);
+    font-weight: 500;
+    color: var(--lens-text-secondary);
+  }
+
   .lens-composer-telemetry .lens-composer-usage-bar-head > [data-metric="percent"] {
     color: var(--lens-text-primary);
     font-size: var(--lens-text-xl);

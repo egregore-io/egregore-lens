@@ -696,11 +696,16 @@ export function createNexusSessionModelProfile(options: {
   const catalog = options.snapshot.acpCatalog;
   const catalogCurrent = Boolean(catalog && catalogRuntimeCurrent(catalog.runtimeId, options.runtimeSnapshot));
   const nativeReport = catalogEvidence && catalogCurrent ? catalogEvidence.reported : null;
-  const reported = composerReportedModel(options.runtimeSnapshot) ?? (nativeReport ? {
+  const runtimeReport = composerReportedModel(options.runtimeSnapshot);
+  const latestNativeConfiguration = nativeReport?.kind === "configured"
+    && nativeReport.source === "antigravity.native.model_footer"
+    && nativeReport.observedAt > (runtimeReport?.observedAt ?? -Infinity);
+  const catalogReport = nativeReport ? {
     modelId: nativeReport.modelId, description: nativeReport.kind === "responseReported" ? "response" : "configured",
     brand: undefined,
     title: (label: string) => nativeReport.kind === "responseReported" ? `Running ${label} (response-reported).` : `Configured ${label}.`,
-  } : null);
+  } : null;
+  const reported = latestNativeConfiguration ? catalogReport : runtimeReport ?? catalogReport;
   const configured = catalog && catalogCurrent ? catalog.current : null;
   const receipt = options.runtimeSnapshot === undefined ? options.snapshot.reportedActive : null;
   const activeId = reported?.modelId ?? configured?.id ?? receipt?.modelId;
@@ -759,11 +764,15 @@ export function createNexusSessionModelProfile(options: {
     const choiceLabel = catalog?.displayModels.find(value => value.id === nativeRequest.modelId)?.label ?? nativeRequest.modelId;
     currentTitle += nativeRequest.status === "unknown" ? " Model switch outcome is unknown; check the agent terminal."
       : nativeRequest.status === "rejected" ? ` The agent rejected the change to ${choiceLabel}.`
+      : nativeRequest.wait === "waiting_for_turn" ? ` Switches to ${choiceLabel} after this turn.`
+      : nativeRequest.wait === "waiting_for_composer" ? ` Switches to ${choiceLabel} when the composer is ready.`
       : ` Waiting for the agent to confirm ${choiceLabel}.`;
   }
   const nativeChoiceLabel = nativeRequest && (catalog?.displayModels.find(value => value.id === nativeRequest.modelId)?.label ?? nativeRequest.modelId);
   const nativeStatusLabel = nativeRequest?.status === "unknown" ? "Model change unconfirmed"
     : nativeRequest?.status === "rejected" ? "Model change rejected"
+    : nativeRequest?.wait === "waiting_for_turn" ? "Switches after this turn"
+    : nativeRequest?.wait === "waiting_for_composer" ? "Switch queued"
     : nativeRequest ? `Switching to ${nativeChoiceLabel}…` : undefined;
   const selectedTitle = desiredLabel ? `Selected ${desiredLabel} for the next turn. ` : "";
   let actionTitle: string;
@@ -983,6 +992,7 @@ function composerReportedModel(snapshot: RuntimeSnapshotState | null | undefined
   ] as const) {
     if (slot.status === "observed") return {
       modelId: slot.observation.modelId,
+      observedAt: slot.observation.nativeReportedAt ?? slot.observation.observedAt,
       description,
       title,
       brand: slot.observation.providerId ?? runtime.harness,

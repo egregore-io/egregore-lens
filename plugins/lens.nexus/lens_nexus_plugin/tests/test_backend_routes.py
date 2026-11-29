@@ -4694,6 +4694,31 @@ def test_configure_model_retains_direct_request_receipt_apart_from_foreign_share
     assert 'configured' not in wire
 
 
+def test_headed_model_default_effort_retains_the_direct_native_owner(monkeypatch):
+    backend = _backend(monkeypatch)
+    catalog = _configure_model_fixture()
+    catalog["modelCatalog"]["options"][0]["efforts"] = ["low", "high"]
+    catalog["modelSwitch"] = {"bindingId": "binding-owner"}
+
+    def receive(request):
+        if request.method == "GET":
+            return httpx.Response(200, json=catalog)
+        body = json.loads(request.content)
+        assert "effort" not in body["params"]
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": {
+            "modelSwitch": {"bindingId": "binding-owner", "requested": {
+                "bindingId": "binding-owner", "requestId": 7, "modelId": "opus", "effort": "low",
+            }},
+        }})
+
+    _mock_async_client(monkeypatch, receive)
+    result = _run(backend.configure_model(_configure_model_args(nativeBindingId="binding-owner"), object()))
+    assert result.status == "acknowledged"
+    assert result.native_request is not None
+    assert result.native_request.request_id == 7
+    assert result.native_request.effort == "low"
+
+
 def test_configure_model_displayed_owner_change_returns_proven_refusal_before_post(monkeypatch):
     backend = _backend(monkeypatch)
     calls = []

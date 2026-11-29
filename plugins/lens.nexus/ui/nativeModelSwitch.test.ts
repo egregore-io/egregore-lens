@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import headed from "../tests/fixtures/session-model-catalog-r8a.json";
 import acp from "../tests/fixtures/session-model-catalog-v1.json";
 import { NexusSessionModelState } from "./sessionModelState";
+import { createNexusSessionModelProfile } from "./chatContract";
 
 const binding = { gateway: "http://gateway", ...headed.binding };
 function state(payload: unknown = headed) {
@@ -98,6 +99,33 @@ describe("native model switch authority and confirmation", () => {
     expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("pending");
     store.replaceCatalog(binding, catalog({ ...own, observedAt: 41 }));
     expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("unknown");
+  });
+
+  it("shows only the owned request queued behind a turn, then shows its confirmed model", () => {
+    const store = state();
+    const readSnapshot = () => store.getSnapshot(binding);
+    const request = store.beginNativeSwitch(binding, readSnapshot().acpCatalog!.choices[0]!)!;
+    const own = { bindingId: "owner-a", requestId: 9, modelId: "opus", observedAt: 45 };
+    const profile = () => createNexusSessionModelProfile({
+      snapshot: readSnapshot(), readSnapshot, refreshCatalog: async () => readSnapshot(),
+      setDesired: () => false, configureNative: async () => {},
+    });
+    store.bindNativeMutationReceipt(binding, request.id, own);
+    store.settleNativeSwitch(binding, request.id, "pending");
+    store.replaceCatalog(binding, {
+      ...headed, modelSwitch: { bindingId: "owner-a", requested: { ...own, requestId: 8 }, reason: "waiting_for_turn" },
+    });
+    expect(profile().presentation?.label).not.toBe("Switches after this turn");
+    store.replaceCatalog(binding, {
+      ...headed, modelSwitch: { bindingId: "owner-a", requested: own, reason: "waiting_for_turn" },
+    });
+    expect(profile().presentation?.label).toBe("Switches after this turn");
+    const confirmed = { ...own, kind: "configured", source: "antigravity.native.model_footer", observedAt: 46 };
+    store.replaceCatalog(binding, {
+      ...headed, reportedActive: confirmed, modelSwitch: { bindingId: "owner-a", requested: own, confirmed },
+    });
+    expect(readSnapshot().nativeSwitch).toBeUndefined();
+    expect(profile().presentation?.label).toBe("Opus");
   });
 
   it("confirms only the requested native effort and request id", () => {

@@ -28,7 +28,9 @@ from ..transport.websocket import SessionStream, SessionTarget
 from .base import Resource
 
 
-def _direct_native_request(result: dict[str, Any], model_id: str, effort: str | None) -> NativeModelRequest | None:
+def _direct_native_request(
+    result: dict[str, Any], model_id: str, effort: str | None, offered_efforts: list[str],
+) -> NativeModelRequest | None:
     switch = result.get("modelSwitch")
     raw = switch.get("requested") if isinstance(switch, dict) else None
     if not isinstance(raw, dict) or ("effort" in raw and not isinstance(raw["effort"], str)):
@@ -39,7 +41,8 @@ def _direct_native_request(result: dict[str, Any], model_id: str, effort: str | 
         return None
     return request if (
         switch.get("bindingId") == request.binding_id
-        and request.model_id == model_id and request.effort == effort
+        and request.model_id == model_id
+        and (request.effort == effort or (effort is None and request.effort in offered_efforts))
     ) else None
 
 
@@ -487,7 +490,9 @@ class BoundSession:
         configured = None
         if status == "acknowledged":
             if method == "_nexus/session/queue_model_switch":
-                native_request = _direct_native_request(response["result"], model_id, effort)
+                native_request = _direct_native_request(
+                    response["result"], model_id, effort, matches[0].efforts,
+                )
                 if native_binding_id is not None and (
                     native_request is None or native_request.binding_id != native_binding_id
                 ):

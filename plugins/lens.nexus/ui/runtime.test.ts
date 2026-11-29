@@ -7120,6 +7120,39 @@ describe("exact native model configuration", () => {
     } finally { ui.dispose(); vi.useRealTimers(); }
   });
 
+  it("polls a verified queued switch past the old budget without resending", async () => {
+    const requested = { bindingId: "native-owner", requestId: 1, modelId: "opaque-native", observedAt: 100 };
+    const busyCatalog = {
+      ...catalog, modelSwitch: { bindingId: "native-owner", requested, reason: "waiting_for_turn" },
+    };
+    const responses: Record<string, unknown> = {
+      ...CONNECTED, models: busyCatalog,
+      configure_model: { status: "acknowledged", method: "_nexus/session/queue_model_switch", nativeRequest: requested },
+    };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      await ui.refreshSessionModelCatalog("hugo", lane);
+      const snapshot = () => ui.sessionModelSnapshot("hugo", lane);
+      await ui.configureSessionModel("hugo", snapshot().acpCatalog!.choices[0]!, undefined, lane);
+      expect(snapshot().nativeSwitch?.wait).toBe("waiting_for_turn");
+      vi.useFakeTimers();
+      const release = ui.watchNativeModelConfirmation("hugo", snapshot().nativeSwitch!.id, lane);
+      await vi.advanceTimersByTimeAsync(125_000);
+      expect(snapshot().nativeSwitch?.wait).toBe("waiting_for_turn");
+      expect(invoke.mock.calls.filter(([verb]) => verb === "models")).toHaveLength(26);
+      const confirmed = { ...requested, source: "antigravity.native.model_footer", observedAt: 101 };
+      responses.models = {
+        ...busyCatalog, modelSwitch: { ...busyCatalog.modelSwitch, reason: null, confirmed },
+      };
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(snapshot().nativeSwitch).toBeUndefined();
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(1);
+      release();
+    } finally { ui.dispose(); vi.useRealTimers(); }
+  });
+
   it.each(["acknowledged", "unknown", "local-refusal"])("sends one exact-bound native RPC and distinguishes %s", async status => {
     const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
       configure_model: { status: status === "local-refusal" ? "rejected" : status,

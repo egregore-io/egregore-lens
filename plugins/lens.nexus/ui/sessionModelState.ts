@@ -101,6 +101,7 @@ export type NexusTerminalCommandReceipt = Readonly<{
 
 export type NativeModelSwitchRequest = Readonly<{
   id: number; runtimeId: string; revision: number; modelId: string; configId?: string; effort?: string;
+  wait?: import("./acpModelCatalog").NativeSwitchWait;
   nativeRequestId?: number; nativeBindingId?: string; offerBindingId?: string; afterNativeRequestId: number;
   observedAfter: number; status: "sending" | "pending" | "unknown" | "rejected";
 }>;
@@ -271,8 +272,8 @@ export class NexusSessionModelState {
     const request: NativeModelSwitchRequest = {
       id: ++this.nativeSwitchSequence, runtimeId: catalog.runtimeId, revision: catalog.revision,
       modelId: choice.id, ...(catalog.nativeBindingId ? { offerBindingId: catalog.nativeBindingId } : {}), ...(choice.configId ? { configId: choice.configId } : {}), ...(effort ? { effort } : {}),
-      afterNativeRequestId: Math.max(0, ...Object.values(catalog.switchFacts).map(fact => fact.requestId ?? 0)),
-      observedAfter: Math.max(-Infinity, ...Object.values(catalog.switchFacts).map(fact => fact.observedAt)),
+      afterNativeRequestId: Math.max(0, ...switchObservations(catalog).map(fact => fact.requestId ?? 0)),
+      observedAfter: Math.max(-Infinity, ...switchObservations(catalog).map(fact => fact.observedAt)),
       status: "sending",
     };
     this.commit(binding, { ...snapshot, nativeSwitch: request });
@@ -1197,12 +1198,17 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
+function switchObservations(catalog: AcpModelCatalog): import("./acpModelCatalog").NativeSwitchFact[] {
+  const { wait: _wait, ...observations } = catalog.switchFacts;
+  return Object.values(observations);
+}
+
 // Native facts, never the RPC acknowledgement, settle an outstanding choice.
 function reconcileNativeSwitch(request: NativeModelSwitchRequest | undefined, catalog: AcpModelCatalog): { nativeSwitch?: NativeModelSwitchRequest } {
   if (!request || request.runtimeId !== catalog.runtimeId) return {};
   const expectedOwner = request.offerBindingId ?? request.nativeBindingId;
   if (expectedOwner && catalog.nativeBindingId && expectedOwner !== catalog.nativeBindingId) return {};
-  const pending: NativeModelSwitchRequest = request;
+  const pending: NativeModelSwitchRequest = { ...request, wait: undefined };
   if (pending.status === "rejected") return { nativeSwitch: pending };
   const matches = (fact: import("./acpModelCatalog").NativeSwitchFact) =>
     (fact.requestedModelId ?? fact.modelId) === pending.modelId
@@ -1225,5 +1231,9 @@ function reconcileNativeSwitch(request: NativeModelSwitchRequest | undefined, ca
   }
   // Shared ACP configured state is display evidence. Only the setter's own
   // native configOptions response can settle this caller's operation.
+  const requested = catalog.switchFacts.requested;
+  if (requested && matches(requested) && owned(requested) && catalog.switchFacts.wait) {
+    return { nativeSwitch: { ...pending, wait: catalog.switchFacts.wait } };
+  }
   return { nativeSwitch: pending };
 }

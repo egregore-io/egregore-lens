@@ -4,7 +4,8 @@ type NativeValue = { id: string; label: string; description?: string };
 export type NativeChoice = NativeValue & { configId?: string; efforts?: string[]; offerKey?: string };
 export type NativeModelObservation = { kind: "configured" | "responseReported"; modelId: string; source: string; observedAt: number; effort?: string };
 export type NativeSwitchFact = { modelId: string; observedAt: number; requestedModelId?: string; effort?: string; requestId?: number; bindingId?: string };
-export type NativeSwitchFacts = { requested?: NativeSwitchFact; sent?: NativeSwitchFact; confirmed?: NativeSwitchFact; rejected?: NativeSwitchFact; unconfirmed?: NativeSwitchFact };
+export type NativeSwitchWait = "waiting_for_turn" | "waiting_for_composer";
+export type NativeSwitchFacts = { wait?: NativeSwitchWait; requested?: NativeSwitchFact; sent?: NativeSwitchFact; confirmed?: NativeSwitchFact; rejected?: NativeSwitchFact; unconfirmed?: NativeSwitchFact };
 
 /** A session select option beside the model, such as an ACP thought level or mode. */
 export type NativeConfigOption = {
@@ -89,6 +90,9 @@ function switchFacts(value: unknown): NativeSwitchFacts {
         ...(text(fact.bindingId) && fact.bindingId.length <= 256 ? { bindingId: fact.bindingId } : {}),
         ...(Number.isSafeInteger(fact.requestId) && Number(fact.requestId) > 0 ? { requestId: Number(fact.requestId) } : {}) };
     }
+  }
+  if (state?.reason === "waiting_for_turn" || state?.reason === "waiting_for_composer") {
+    facts.wait = state.reason;
   }
   return facts;
 }

@@ -379,7 +379,7 @@ export class NexusUi {
   /** The source epoch each native model switch began under. */
   private nativeSwitchEpochs = new Map<number, number | null>();
   private nativeModelConfirmations = new Map<string, {
-    requestId: number; reads: number; refs: number; inFlight: boolean;
+    requestId: number; reads: number; waitTicks: number; refs: number; inFlight: boolean;
     timer: ReturnType<typeof setInterval> | null;
   }>();
   private sessionObserverRefs = new Map<
@@ -4101,24 +4101,33 @@ export class NexusUi {
     let confirmation = this.nativeModelConfirmations.get(key);
     if (!confirmation || confirmation.requestId !== requestId) {
       if (confirmation && confirmation.timer !== null) clearInterval(confirmation.timer);
-      confirmation = { requestId, reads: 0, refs: 0, inFlight: false, timer: null };
+      confirmation = { requestId, reads: 0, waitTicks: 0, refs: 0, inFlight: false, timer: null };
       this.nativeModelConfirmations.set(key, confirmation);
     }
     const shared = confirmation;
     const exact = { agentId: binding.agentId, sessionId: binding.sessionId, gatewayUrl: binding.gateway };
     const stop = () => { if (shared.timer !== null) clearInterval(shared.timer); shared.timer = null; };
     shared.refs++;
-    if (shared.timer === null && shared.reads < 20) {
+    const request = this.sessionModels.getSnapshot(binding).nativeSwitch;
+    if (shared.timer === null && (shared.reads < 20 || request?.wait)) {
       shared.timer = setInterval(() => {
         const request = this.sessionModels.getSnapshot(binding).nativeSwitch;
         if (this.disposed || !this.laneSourceCurrent(exact)
           || this.reconcileSessionModelBinding(target, undefined, exact) !== binding
           || request?.id !== requestId || request.status === "rejected") { stop(); return; }
         if (shared.inFlight) return;
-        shared.reads++;
+        // A queue acknowledged by its native owner can outlast a turn. Poll
+        // less often during that wait, then give submission its full budget.
+        if (request.wait) {
+          shared.reads = 0;
+          if (++shared.waitTicks < 5) return;
+          shared.waitTicks = 0;
+        } else {
+          if (shared.reads >= 20) { stop(); return; }
+          shared.reads++;
+        }
         shared.inFlight = true;
         void this.refreshSessionModelCatalog(target, exact).catch(() => {}).finally(() => { shared.inFlight = false; });
-        if (shared.reads >= 20) stop();
       }, 1000);
     }
     let released = false;

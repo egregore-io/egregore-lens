@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useSyncExternalStore } from "react";
+import type { WaitingAgentSource } from "@/ports/attention";
+import { WaitingAgentGroup } from "@/ui/features/attention/WaitingAgentRequests";
 import { afterEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import type { PluginContext, SurfaceRender } from "./plugin-api";
@@ -16,13 +19,14 @@ afterEach(() => {
   localStorage.clear();
 });
 
-it("routes the exact lane's approval and cancellation through the shared composer control", async () => {
+it("shows an agy edit in Agents waiting and routes exact-lane approvals through the composer", async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   const gatewayUrl = "http://gateway";
   const authority = { agentId: "a_one", sessionId: "s_one" };
   const binding = { ...authority, runtimeId: "rt_one" };
   const listeners = new Map<string, (event: unknown) => void>();
   const surfaces = new Map<string, SurfaceRender>();
+  const bindWaiting = vi.fn<(source: WaitingAgentSource) => void>();
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
     switch (verb) {
       case "status": return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl, recordingMode: "gateway" };
@@ -49,12 +53,19 @@ it("routes the exact lane's approval and cancellation through the shared compose
     } },
     storage: { get: (_key: string, fallback: unknown) => fallback, set: vi.fn() },
     chatPlane: createChatPlaneContract(), fail: vi.fn(),
+    waitingAgentRequests: { bind: bindWaiting },
   } as unknown as PluginContext;
   await plugin.activate(ctx);
   const Conversation = surfaces.get("nexus-conversation")!;
+  const waitingSource = bindWaiting.mock.calls[0][0];
+  function AgentsWaiting() {
+    const requests = useSyncExternalStore(waitingSource.subscribe, waitingSource.getSnapshot);
+    return <WaitingAgentGroup requests={requests} />;
+  }
   const lane = (agent: typeof authority) =>
     <Conversation params={{ mode: "session", target: "trisha", ...agent, gatewayUrl }} active updateParams={() => {}} />;
   const view = render(lane(authority));
+  const waitingView = render(<AgentsWaiting />);
   const watches = () => invoke.mock.calls.filter(([verb]) => verb === "hook_requests_watch");
   await waitFor(() => expect(watches()).toHaveLength(1));
   const watch = watches()[0][1];
@@ -68,14 +79,51 @@ it("routes the exact lane's approval and cancellation through the shared compose
     },
   });
   const emit = (frame: unknown) => act(() => listeners.get("hook-requests")!({ ...watch, kind: "frame", frame }));
+  const agyEdit = {
+    ...permission("edit"),
+    params: {
+      sessionId: binding.sessionId,
+      toolCall: {
+        toolCallId: "edit",
+        title: "Edit: /tmp/agy-approval.txt",
+        kind: "edit",
+        status: "pending",
+        rawInput: {
+          tool: "Edit",
+          command: "/tmp/agy-approval.txt",
+          path: "/tmp/agy-approval.txt",
+          file_path: "/tmp/agy-approval.txt",
+          cwd: "/tmp",
+        },
+      },
+      options: [
+        { optionId: "allow_once", kind: "allow_once", name: "Approve" },
+        { optionId: "reject_once", kind: "reject_once", name: "Reject" },
+      ],
+    },
+  };
   emit({ ...binding, t: "acp.requests.snapshot", streamIncarnation: "inc", seq: 0,
-    items: [permission("r1"), permission("r2"), permission("r3")] });
+    items: [permission("r1"), permission("r2"), permission("r3"), agyEdit] });
+  const waiting = within(await screen.findByRole("region", { name: "Agents waiting" }));
+  fireEvent.click(waiting.getByRole("button", { name: /Wants to edit a file.*agy-approval\.txt/ }));
+  expect(waitingSource.getSnapshot().find((request) => request.kind === "edit")?.quickActions)
+    .toEqual({ allow: "allow_once", deny: "reject_once" });
+  expect(waiting.getByRole("button", { name: /^(Approve|Allow once)$/ })).toBeTruthy();
+  expect(waiting.getByRole("button", { name: /^(Reject|Deny)$/ })).toBeTruthy();
+  expect(waiting.queryByText(/private context/)).toBeNull();
+  emit({ ...binding, t: "acp.request.settled", requestId: "edit", state: "settled", resolvedBy: "tui",
+    streamIncarnation: "inc", seq: 1, settledAtMs: Date.now() });
+  expect(waiting.queryByRole("button", { name: /Wants to edit a file.*agy-approval\.txt/ })).toBeNull();
+  waitingView.unmount();
+
   const approval = await screen.findByRole("button", { name: "Allow just once" });
-  expect(approval.closest(".lens-composer-auxbar")).toBeTruthy();
-  expect(screen.getByText("trisha · agy")).toBeTruthy();
-  expect(screen.getByText("Run Bash")).toBeTruthy();
-  expect(screen.getByText(/echo preview/)).toBeTruthy();
-  expect(screen.queryByText(/private context/)).toBeNull();
+  const approvalBar = within(approval.closest(".lens-composer-auxbar")! as HTMLElement);
+  expect(approvalBar.getByText("trisha · agy")).toBeTruthy();
+  expect(approvalBar.getByText("Run Bash")).toBeTruthy();
+  expect(approvalBar.getAllByText(/echo preview/).length).toBeGreaterThan(0);
+  // Raw arguments stay in the collapsed disclosure, outside the inline preview.
+  expect(approvalBar.getByText(/private context/).closest(".lens-composer-auxbar-details"))
+    .toHaveProperty("dataset", expect.objectContaining({ open: "false" }));
   const replies = () => invoke.mock.calls.filter(([verb]) => verb === "hook_request_reply");
   expect(replies()).toHaveLength(0);
   view.rerender(lane({ agentId: "a_other", sessionId: "s_other" }));
@@ -83,7 +131,7 @@ it("routes the exact lane's approval and cancellation through the shared compose
   view.rerender(lane(authority));
   await screen.findByRole("button", { name: "Allow just once" });
   emit({ ...binding, t: "acp.request.settled", requestId: "r1", state: "settled", resolvedBy: "tui",
-    streamIncarnation: "inc", seq: 1, settledAtMs: Date.now() });
+    streamIncarnation: "inc", seq: 2, settledAtMs: Date.now() });
   fireEvent.click(screen.getByRole("button", { name: "Allow just once" }));
   await waitFor(() => expect(replies()).toHaveLength(1));
   expect(replies()[0][1]).toMatchObject({ ...authority, requestId: "r2", outcome: { outcome: "selected", optionId: "cancel" } });

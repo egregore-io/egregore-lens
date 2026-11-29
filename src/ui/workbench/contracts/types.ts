@@ -782,10 +782,20 @@ export type ChatReasoningAddOnCapability = {
   setReasoningEffort?(effort: ReasoningEffort): Promise<void> | void;
 };
 
+export type ChatComposerCommandSource = "builtin" | "project" | "user" | "plugin";
+export type ChatComposerCommandPrefix = "/" | "$";
+
 export type ChatComposerCommand = {
   name: string;
   description: string;
   icon?: "compact" | "model" | "clear";
+  source?: ChatComposerCommandSource;
+  sourceLabel?: string;
+  /** Leading invocation sigil displayed in the menu (defaults to "/"). */
+  displayPrefix?: ChatComposerCommandPrefix;
+  /** Exact text inserted into the composer on selection (defaults to `/${name} `). */
+  insertText?: string;
+  recent?: boolean;
   argument?: string;
   inputHint?: string;
   disabledReason?: string;
@@ -824,7 +834,13 @@ export type ChatTelemetryAddOnCapability = {
 
 export type ChatAddOnsContract = {
   /** Lane-owned catalog for inserting text into the shared composer. */
-  commands?: { label?: string; items: readonly ChatComposerCommand[] };
+  commands?: {
+    label?: string;
+    subtitle?: string;
+    emptyMessage?: string;
+    items: readonly ChatComposerCommand[];
+    onSelect?(command: ChatComposerCommand): void;
+  };
   telemetry?: ChatTelemetryAddOnCapability;
   profile: Capability<ChatProfileAddOnCapability>;
   context: Capability<ChatContextAddOnCapability>;

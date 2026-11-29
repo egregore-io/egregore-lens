@@ -6556,6 +6556,74 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
       sessionId: "s_hugo",
     });
   });
+
+  it("caches session_skills per gateway|harness|cwd, fences stale epochs, and fails open to []", async () => {
+    let resolveLate!: (value: unknown) => void;
+    const lateSkills = new Promise((resolve) => {
+      resolveLate = resolve;
+    });
+    let callCount = 0;
+    let gatewayUrl = CONNECTED.status.gatewayUrl;
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      status: () => ({ ...CONNECTED.status, gatewayUrl }),
+      session_skills: (args: Record<string, unknown>) => {
+        callCount += 1;
+        if (callCount === 1) return lateSkills;
+        return {
+          harness: args.harness,
+          skills: [{ name: "fresh-skill", description: "Fresh", source: "project" }],
+        };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+
+    ui.ensureSessionSkills("hugo", undefined, { harness: "claude", cwd: "/repo-a" });
+    // Gateway switches -> retires in-flight read from old epoch
+    gatewayUrl = "http://127.0.0.1:8888";
+    await ui.store.refresh();
+    resolveLate({
+      harness: "claude",
+      skills: [{ name: "stale-skill", description: "Stale", source: "project" }],
+    });
+    await Promise.resolve();
+    expect(
+      ui.sessionSkillsFor("hugo", undefined, { harness: "claude", cwd: "/repo-a" }),
+    ).toEqual([]);
+
+    // Fetch on current epoch populates cache
+    ui.ensureSessionSkills("hugo", undefined, { harness: "claude", cwd: "/repo-a" });
+    await vi.waitFor(() => {
+      expect(
+        ui.sessionSkillsFor("hugo", undefined, { harness: "claude", cwd: "/repo-a" }),
+      ).toEqual([{ name: "fresh-skill", description: "Fresh", source: "project" }]);
+    });
+    const callsBeforeRepeat = invoke.mock.calls.filter(([v]) => v === "session_skills").length;
+    ui.ensureSessionSkills("hugo", undefined, { harness: "claude", cwd: "/repo-a" });
+    expect(invoke.mock.calls.filter(([v]) => v === "session_skills")).toHaveLength(
+      callsBeforeRepeat,
+    );
+
+    // Unsupported backend error fails open to []
+    const failing = fakeCtx({
+      ...CONNECTED,
+      session_skills: new Error("unknown command session_skills"),
+    });
+    const failingUi = new NexusUi(failing.ctx);
+    await failingUi.store.refresh();
+    failingUi.ensureSessionSkills("hugo", undefined, { harness: "codex", cwd: "/repo-b" });
+    await vi.waitFor(() => {
+      expect(failing.invoke).toHaveBeenCalledWith("session_skills", {
+        harness: "codex",
+        cwd: "/repo-b",
+        expectedGatewayUrl: "http://g",
+      });
+    });
+    expect(
+      failingUi.sessionSkillsFor("hugo", undefined, { harness: "codex", cwd: "/repo-b" }),
+    ).toEqual([]);
+  });
 });
 
 it.each(["addThreadMember", "removeThreadMember"] as const)("refuses a stale membership confirmation before %s dispatch", async (method) => {

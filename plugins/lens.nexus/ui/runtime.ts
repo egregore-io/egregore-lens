@@ -14,6 +14,13 @@ import {
   compactLane, requestCompact,
   type CompactCommand, type CompactRequestOutcome, type CompactSupport, type ComposerCompactRequest,
 } from "./composerCompact";
+import {
+  normalizeHarnessName,
+  readRecentCommands as readStoredRecentCommands,
+  recordRecentCommand as writeStoredRecentCommand,
+  type AgentSkillEntry,
+  type SessionSkillsResult,
+} from "./composerCommands";
 import type { PendingMessage } from "@/ports/chat/ChatPort";
 import {
   NexusSessionStreamStore,
@@ -250,6 +257,20 @@ export type NexusCommandCatalog = {
   harness: string | null;
   catalogVersion: string;
   commands: readonly NexusCommandDescriptor[];
+};
+
+const SESSION_SKILLS_TTL_MS = 15_000;
+const EMPTY_AGENT_SKILLS: readonly AgentSkillEntry[] = [];
+const EMPTY_RECENT_COMMANDS: readonly string[] = [];
+
+type SessionSkillsOwner = {
+  epoch: object;
+  agentId: string | null;
+  sessionId: string | null;
+  gatewayUrl: string;
+  harness: string;
+  cwd: string;
+  fetchedAt: number;
 };
 
 type DispatchedCompactPrompt = {
@@ -3721,11 +3742,48 @@ export class NexusUi {
   >();
   private commandCatalogFetches = new Map<string, CommandCatalogOwner>();
   private commandCatalogListeners = new Set<() => void>();
+  private sessionSkills = new Map<
+    string,
+    { owner: SessionSkillsOwner; skills: readonly AgentSkillEntry[] }
+  >();
+  private sessionSkillsFetches = new Map<string, SessionSkillsOwner>();
+  private sessionSkillsListeners = new Set<() => void>();
+  private recentCommandsCache = new Map<string, readonly string[]>();
+  private recentCommandsListeners = new Set<() => void>();
 
   subscribeCommandCatalog = (listener: () => void) => {
     this.commandCatalogListeners.add(listener);
     return () => { this.commandCatalogListeners.delete(listener); };
   };
+
+  subscribeSessionSkills = (listener: () => void) => {
+    this.sessionSkillsListeners.add(listener);
+    return () => { this.sessionSkillsListeners.delete(listener); };
+  };
+
+  subscribeRecentCommands = (listener: () => void) => {
+    this.recentCommandsListeners.add(listener);
+    return () => { this.recentCommandsListeners.delete(listener); };
+  };
+
+  recentCommandsFor(scopeKey: string): readonly string[] {
+    const key = scopeKey.trim();
+    if (!key) return EMPTY_RECENT_COMMANDS;
+    const cached = this.recentCommandsCache.get(key);
+    if (cached !== undefined) return cached;
+    const loaded = readStoredRecentCommands(this.ctx.storage, key);
+    const stable = loaded.length > 0 ? loaded : EMPTY_RECENT_COMMANDS;
+    this.recentCommandsCache.set(key, stable);
+    return stable;
+  }
+
+  recordRecentCommand(scopeKey: string, commandName: string): void {
+    const key = scopeKey.trim();
+    if (!key || !commandName.trim()) return;
+    const next = writeStoredRecentCommand(this.ctx.storage, key, commandName);
+    this.recentCommandsCache.set(key, next.length > 0 ? next : EMPTY_RECENT_COMMANDS);
+    for (const listener of this.recentCommandsListeners) listener();
+  }
 
   /** The catalog identity and request args a lane may use right now, or null
    * when it may not read one: captured on another Gateway, or an exact
@@ -3781,6 +3839,128 @@ export class NexusUi {
     for (const [key, owner] of this.commandCatalogFetches) {
       if (!this.commandCatalogLive(owner)) this.commandCatalogFetches.delete(key);
     }
+    for (const [key, entry] of this.sessionSkills) {
+      if (!this.sessionSkillsOwnerLive(entry.owner)) this.sessionSkills.delete(key);
+    }
+    for (const [key, owner] of this.sessionSkillsFetches) {
+      if (!this.sessionSkillsOwnerLive(owner)) this.sessionSkillsFetches.delete(key);
+    }
+  }
+
+  private sessionSkillsRequest(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+    runtimeInfo?: { harness?: string | null; cwd?: string | null },
+  ): {
+    key: string;
+    gatewayUrl: string;
+    harness: string;
+    cwd: string;
+    agentId: string | null;
+    sessionId: string | null;
+  } | null {
+    const exact = normalizeSessionLaneAuthority(authority);
+    if (authority !== undefined && !exact) return null;
+    if (exact && (!this.laneSourceCurrent(exact) || !this.memberForAgent(target, exact))) {
+      return null;
+    }
+    const args = this.sessionReadArgs(target, exact ?? undefined);
+    if (!args) return null;
+    const harness = normalizeHarnessName(runtimeInfo?.harness);
+    if (!harness) return null;
+    const gatewayUrl = this.laneGateway(exact) ?? "";
+    const cwd = (runtimeInfo?.cwd ?? "").trim();
+    return {
+      key: `${gatewayUrl}|${harness}|${cwd}`,
+      gatewayUrl,
+      harness,
+      cwd,
+      agentId: args.agentId ?? null,
+      sessionId: args.sessionId ?? null,
+    };
+  }
+
+  private sessionSkillsOwnerLive(owner: SessionSkillsOwner): boolean {
+    if (owner.epoch !== this.historySourceEpoch) return false;
+    if (!owner.agentId || !owner.sessionId) return true;
+    return this.store.getSnapshot().members.some(
+      (member) =>
+        member.agentId === owner.agentId && member.sessionId === owner.sessionId,
+    );
+  }
+
+  ensureSessionSkills(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+    runtimeInfo?: { harness?: string | null; cwd?: string | null },
+  ): void {
+    if (this.sessionLoginPending) return;
+    const request = this.sessionSkillsRequest(target, authority, runtimeInfo);
+    if (!request) return;
+    const now = Date.now();
+    const { key } = request;
+    const cached = this.sessionSkills.get(key);
+    if (
+      cached &&
+      this.sessionSkillsOwnerLive(cached.owner) &&
+      now - cached.owner.fetchedAt < SESSION_SKILLS_TTL_MS
+    ) {
+      return;
+    }
+    const pending = this.sessionSkillsFetches.get(key);
+    if (pending && this.sessionSkillsOwnerLive(pending)) return;
+    const owner: SessionSkillsOwner = {
+      epoch: this.historySourceEpoch,
+      agentId: request.agentId,
+      sessionId: request.sessionId,
+      gatewayUrl: request.gatewayUrl,
+      harness: request.harness,
+      cwd: request.cwd,
+      fetchedAt: 0,
+    };
+    this.sessionSkillsFetches.set(key, owner);
+    const accept = (skills: readonly AgentSkillEntry[]) => {
+      if (
+        this.disposed ||
+        this.sessionSkillsFetches.get(key) !== owner ||
+        !this.sessionSkillsOwnerLive(owner) ||
+        this.sessionSkillsRequest(target, authority, runtimeInfo)?.key !== key
+      ) {
+        return;
+      }
+      this.sessionSkills.set(key, {
+        owner: { ...owner, fetchedAt: Date.now() },
+        skills: skills.length > 0 ? skills : EMPTY_AGENT_SKILLS,
+      });
+      for (const listener of this.sessionSkillsListeners) listener();
+    };
+    void this.ctx.backend
+      .invoke<SessionSkillsResult>("session_skills", {
+        harness: request.harness,
+        ...(request.cwd ? { cwd: request.cwd } : {}),
+        ...(request.gatewayUrl ? { expectedGatewayUrl: request.gatewayUrl } : {}),
+      })
+      .then(
+        (result) => accept(Array.isArray(result?.skills) ? result.skills : EMPTY_AGENT_SKILLS),
+        () => accept(EMPTY_AGENT_SKILLS),
+      )
+      .finally(() => {
+        if (this.sessionSkillsFetches.get(key) === owner) {
+          this.sessionSkillsFetches.delete(key);
+        }
+      });
+  }
+
+  sessionSkillsFor(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+    runtimeInfo?: { harness?: string | null; cwd?: string | null },
+  ): readonly AgentSkillEntry[] {
+    const request = this.sessionSkillsRequest(target, authority, runtimeInfo);
+    const cached = request ? this.sessionSkills.get(request.key) : undefined;
+    return cached && this.sessionSkillsOwnerLive(cached.owner)
+      ? cached.skills
+      : EMPTY_AGENT_SKILLS;
   }
 
   /** Fire-and-forget discovery (spec §13.6): routing always uses whatever is

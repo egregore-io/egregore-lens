@@ -24,6 +24,8 @@ import {
   Glasses,
   Hash,
   Image as ImageIcon,
+  Info,
+  ListChecks,
   Mic,
   Paperclip,
   Plus,
@@ -61,6 +63,7 @@ import {
   Textarea,
 } from "@/ui/design/primitives";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
+import { modelMarkKey } from "./modelMark";
 import type { ProviderUsageResult } from "@/ports";
 import type { ProviderGroup } from "@/lib/types";
 import {
@@ -719,6 +722,7 @@ export function ComposerInput({
   if (slim) {
     return (
       <>
+        <PlanModeBar />
         {imageFileInput}
         {attachmentPreview}
         {attachmentErrorRow}
@@ -742,6 +746,7 @@ export function ComposerInput({
 
   return (
     <>
+      <PlanModeBar />
       {imageFileInput}
       {composerInput}
       {attachmentPreview}
@@ -1043,22 +1048,26 @@ function ModelChip() {
       </Tooltip>
     </TooltipProvider>
   );
+  const chipMark = modelMarkKey(modelBrand ?? provider ?? "", provider ?? "");
   const modelLabel = (
     <>
-      {provider ? <ProviderLogo providerKey={modelBrand ?? provider} size={14} />
+      {provider ? <ProviderLogo providerKey={chipMark} size={14} />
         : !warning && <span aria-hidden>◆</span>}
-      {(provider || presentation?.label || !warning) && <span>{label}</span>}
+      {(provider || presentation?.label || !warning) && <span className="lens-composer-chip-model u-truncate">{label}</span>}
       {effortWord ? (
         // Visual only: the chip's title already states the effort, and its
         // accessible name stays the model's.
-        <span className="lens-composer-chip-effort" data-testid="composer-chip-effort" aria-hidden>{effortWord}</span>
+        <>
+          <span className="lens-composer-chip-dot" aria-hidden>·</span>
+          <span className="lens-composer-chip-effort" data-testid="composer-chip-effort" aria-hidden>{effortWord}</span>
+        </>
       ) : null}
     </>
   );
-  const menuNotes = [presentation?.catalogWarning, presentation?.choiceNote].filter(
-    (note): note is string => Boolean(note),
-  );
+  const catalogWarning = presentation?.catalogWarning;
+  const choiceNote = presentation?.choiceNote;
 
+  const listRef = useRef<HTMLDivElement | null>(null);
   // Option writability is separate from model writability: a read-only model
   // with writable effort or mode still opens the picker, its list locked.
   const optionsWritable = Boolean(modelOptions?.controls.some(
@@ -1074,6 +1083,29 @@ function ModelChip() {
     );
   }
 
+  const enabledRows = () =>
+    Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]:not([data-disabled])') ?? []);
+  const pickModel = (group: ProviderGroup, model: ProviderGroup["models"][number]) => {
+    if (modelListReadOnly || model.id === provider) return;
+    fireUserAction(
+      () =>
+        profile.available
+          ? profile.setModel({
+              provider: model.id,
+              reasoningEffort,
+              ...(model.catalogOffer ? { catalogOffer: model.catalogOffer } : {}),
+            })
+          : undefined,
+      {
+        area: "composer",
+        action: "model.change",
+        details: { provider: model.id, reasoningEffort, group: group.provider },
+        message: `Could not change model to ${model.label}.`,
+      },
+    );
+  };
+
+  let previousMark: string | null = null;
   return (
     <DropdownMenu
       onOpenChange={(open) => {
@@ -1099,7 +1131,7 @@ function ModelChip() {
           }
           variant="ghost"
           size="sm"
-          className="lens-composer-control lens-composer-chip"
+          className="lens-composer-control lens-composer-chip lens-composer-model-chip"
         >
           {modelLabel}
           <ChevronDown className="lens-composer-icon-sm u-shrink-0" />
@@ -1109,42 +1141,55 @@ function ModelChip() {
       <DropdownMenuContent
         align="start"
         side="top"
+        sideOffset={6}
         className="lens-composer-model-menu"
         data-with-options={modelOptions ? "true" : undefined}
       >
-        <div className="lens-composer-model-panes">
-        <div className="lens-composer-model-pane">
         {/* A locked list with nothing listed has nothing to search. */}
         {modelListReadOnly && !loading && !hasModels ? null : (
         <div
-          className="lens-composer-model-search u-relative"
+          className="lens-composer-model-search"
           onKeyDown={(event) => {
-            if (event.key !== "Escape") event.stopPropagation();
+            if (event.key === "ArrowDown") {
+              // Hand the keyboard to the list; the menu moves between rows.
+              event.preventDefault();
+              event.stopPropagation();
+              enabledRows()[0]?.focus();
+            } else if (event.key === "Enter") {
+              event.preventDefault();
+              event.stopPropagation();
+              enabledRows()[0]?.click();
+            } else if (event.key === "Escape" && query) {
+              // The first Escape clears the search; the next closes the menu.
+              event.preventDefault();
+              event.stopPropagation();
+              setQuery("");
+            } else if (event.key !== "Escape") event.stopPropagation();
           }}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
         >
-          <Search className="lens-composer-icon lens-composer-model-search-icon" />
+          <Search className="lens-composer-model-search-icon" aria-hidden />
           <Input
             autoFocus
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search models"
+            aria-label="Search models"
+            spellCheck={false}
             className="lens-composer-model-search-input"
           />
-          {query && (
-            <IconButton
+          {query ? (
+            <button
               type="button"
               aria-label="Clear model search"
-              title="Clear"
-              variant="ghost"
-              size="icon-xs"
+              title="Clear (Esc)"
               onClick={() => setQuery("")}
               className="lens-composer-model-search-clear"
             >
-              ×
-            </IconButton>
-          )}
+              esc
+            </button>
+          ) : null}
         </div>
         )}
         {modelListReadOnly ? (
@@ -1152,148 +1197,198 @@ function ModelChip() {
             {presentation?.readOnlyReason ?? "Model selection is read-only here."}
           </div>
         ) : null}
-        {menuNotes.map((note) => (
-          // Said where the choice is made, not as a bare icon on the chip.
-          <div key={note} className="lens-composer-model-note" role="note" data-testid="composer-model-note">
+        {catalogWarning ? (
+          <div className="lens-composer-model-note" data-tone="warning" role="note" data-testid="composer-model-note">
             <TriangleAlert className="lens-composer-model-note-icon" aria-hidden />
-            <span>{note}</span>
+            <span>{catalogWarning}</span>
           </div>
-        ))}
+        ) : null}
         {loading && (
-          <DropdownMenuItem disabled>Loading models...</DropdownMenuItem>
+          <div className="lens-composer-model-empty" role="status">Loading models…</div>
         )}
         {!loading && catalogError && (
-          <DropdownMenuItem disabled>Could not load model choices</DropdownMenuItem>
+          <div className="lens-composer-model-empty" role="status">Could not load model choices</div>
         )}
         {!loading && !catalogError && !hasModels && !modelListReadOnly && (
-          <DropdownMenuItem disabled>No models available</DropdownMenuItem>
+          <div className="lens-composer-model-empty" role="status">No models available</div>
         )}
         {!loading && hasModels && !hasMatchingModels && (
-          <DropdownMenuItem disabled>No matching models</DropdownMenuItem>
+          <div className="lens-composer-model-empty" role="status">No models match “{query.trim()}”.</div>
         )}
         {!loading && hasMatchingModels && (
           <>
-            <div className="lens-composer-model-list u-scroll-y">
+            <div
+              ref={listRef}
+              className="lens-composer-model-list u-scroll-y"
+              data-query={normalizedQuery ? "true" : undefined}
+            >
               {filteredGroups.map((group, groupIndex) => {
                 if (group.models.length === 0) return null;
+                // A chat's own catalog is short: each row carries its maker's
+                // mark and a hairline gap separates makers. The workspace-wide
+                // catalog keeps provider headings to find a provider in ~150.
+                const headed = !chatScopedCatalog;
                 return (
-                  <div key={group.provider}>
-                    {groupIndex > 0 && <DropdownMenuSeparator />}
-                    <DropdownMenuLabel className="lens-composer-model-group-label">
-                      <ProviderLogo providerKey={group.provider} size={13} />
-                      <span>{group.provider}</span>
-                      {!group.available && (
-                        <span className="lens-composer-model-group-note">
-                          (no key)
-                        </span>
-                      )}
-                    </DropdownMenuLabel>
-                    {group.models.map((model) => (
-                      <DropdownMenuCheckboxItem
-                        key={model.id}
-                        checked={model.id === provider}
-                        disabled={
-                          modelListReadOnly || !group.available || (inFlight && !chatScopedCatalog)
-                        }
-                        onCheckedChange={() => {
-                          if (!modelListReadOnly && model.id !== provider) {
-                            fireUserAction(
-                              () =>
-                                profile.available
-                                  ? profile.setModel({
-                                      provider: model.id,
-                                      reasoningEffort,
-                                      ...(model.catalogOffer ? { catalogOffer: model.catalogOffer } : {}),
-                                    })
-                                  : undefined,
-                              {
-                                area: "composer",
-                                action: "model.change",
-                                details: {
-                                  provider: model.id,
-                                  reasoningEffort,
-                                },
-                                message: `Could not change model to ${model.label}.`,
-                              },
-                            );
-                          }
-                        }}
-                      >
-                        <span className="u-stack">
-                          <span className="lens-composer-model-name u-truncate">
-                            {model.label}
-                          </span>
-                          <span className="lens-composer-model-id u-truncate">
-                            {model.id}
-                          </span>
-                          {(model.attachment ||
-                            model.reasoning ||
-                            model.tool_call) && (
-                            <span className="lens-composer-model-id u-row">
-                              {model.attachment && (
-                                <Paperclip
-                                  size={11}
-                                  aria-label="Accepts image / file attachments"
-                                />
-                              )}
-                              {model.reasoning && (
-                                <Brain size={11} aria-label="Reasoning model" />
-                              )}
-                              {model.tool_call && (
-                                <Wrench
-                                  size={11}
-                                  aria-label="Supports tool calling"
-                                />
-                              )}
+                  <div key={group.provider} role="group" aria-label={group.provider}>
+                    {headed && groupIndex > 0 && <DropdownMenuSeparator />}
+                    {headed ? (
+                      <DropdownMenuLabel className="lens-composer-model-group-label">
+                        <ProviderLogo providerKey={group.provider} size={13} />
+                        <span>{group.provider}</span>
+                        {!group.available && (
+                          <span className="lens-composer-model-group-note">(no key)</span>
+                        )}
+                      </DropdownMenuLabel>
+                    ) : null}
+                    {group.models.map((model) => {
+                      const mark = modelMarkKey(group.provider, model.id);
+                      const gap = !headed && previousMark !== null && previousMark !== mark;
+                      previousMark = mark;
+                      return (
+                        <div key={model.id}>
+                          {gap ? <div className="lens-composer-model-gap" aria-hidden /> : null}
+                          <DropdownMenuCheckboxItem
+                            checked={model.id === provider}
+                            disabled={
+                              modelListReadOnly || !group.available || (inFlight && !chatScopedCatalog)
+                            }
+                            title={!group.available ? "No key for this provider" : undefined}
+                            onCheckedChange={() => pickModel(group, model)}
+                            className="lens-composer-model-row"
+                          >
+                            <ProviderLogo providerKey={mark} size={14} className="lens-composer-model-mark" />
+                            <span className="lens-composer-model-name u-truncate">
+                              <Highlight text={model.label} query={normalizedQuery} />
                             </span>
-                          )}
-                        </span>
-                      </DropdownMenuCheckboxItem>
-                    ))}
+                            <span className="lens-composer-model-id u-truncate">
+                              <Highlight text={model.id} query={normalizedQuery} />
+                            </span>
+                            {headed && (model.attachment || model.reasoning || model.tool_call) ? (
+                              <span className="lens-composer-model-caps" aria-hidden>
+                                {model.attachment && <Paperclip size={11} />}
+                                {model.reasoning && <Brain size={11} />}
+                                {model.tool_call && <Wrench size={11} />}
+                              </span>
+                            ) : null}
+                          </DropdownMenuCheckboxItem>
+                        </div>
+                      );
+                    })}
                   </div>
                 );
               })}
             </div>
             {totalMatches > shownMatches && (
-              <DropdownMenuItem disabled>
-                Showing first {shownMatches} of {totalMatches} models. Type to
-                narrow.
-              </DropdownMenuItem>
+              <div className="lens-composer-model-empty" role="status">
+                Showing first {shownMatches} of {totalMatches} models. Type to narrow.
+              </div>
             )}
           </>
         )}
-        </div>
-        {modelOptions ? <ModelOptionsColumn options={modelOptions} /> : null}
-        </div>
+        {modelOptions ? <ModelOptionsPanel options={modelOptions} /> : null}
+        {choiceNote ? (
+          // Said where the choice is made, not as a bare icon on the chip.
+          <div className="lens-composer-model-note" role="note" data-testid="composer-model-note">
+            <Info className="lens-composer-model-note-icon" aria-hidden />
+            <span>{choiceNote}</span>
+          </div>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
-// The model menu's options column, after T3 Code's effort column: the current
-// model's reasoning levels under a heading naming the model, then any other
-// agent option (such as a mode) as one row that opens its choices beside it.
-function ModelOptionsColumn({ options }: { options: ChatModelOptions }) {
+/** The search match in bold; the rest stays as it was. */
+function Highlight({ text, query }: { text: string; query: string }) {
+  if (!query) return <>{text}</>;
+  const at = text.toLowerCase().indexOf(query);
+  if (at < 0) return <>{text}</>;
+  return (
+    <>
+      {text.slice(0, at)}
+      <mark>{text.slice(at, at + query.length)}</mark>
+      {text.slice(at + query.length)}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Options under the model list (mock-up v2): effort as a segmented row, the
+// agent's mode split into Permissions (a menu chip) and a Plan mode switch,
+// then any other option as a menu chip.
+
+function isModeControl(control: ChatModelOptionControl): boolean {
+  return control.role !== "reasoning" && (control.id === "mode" || /^mode$/i.test(control.label));
+}
+
+function planChoiceOf(control: ChatModelOptionControl): ChatModelOptionControl["choices"][number] | undefined {
+  if (!isModeControl(control)) return undefined;
+  return control.choices.find((choice) => choice.id.toLowerCase() === "plan" || /^plan( mode)?$/i.test(choice.label));
+}
+
+/** Where leaving plan mode goes: the agent's default, else its first other mode. */
+function exitPlanChoiceOf(control: ChatModelOptionControl) {
+  const plan = planChoiceOf(control);
+  const rest = control.choices.filter((choice) => choice !== plan && !choice.disabledReason);
+  return rest.find((choice) => choice.id.toLowerCase() === "default") ?? rest[0];
+}
+
+/** The plan-mode state of the current options, for the composer's plan bar. */
+function planModeOf(options: ChatModelOptions | undefined) {
+  const control = options?.controls.find((value) => planChoiceOf(value) !== undefined);
+  if (!control) return null;
+  const plan = planChoiceOf(control)!;
+  return { control, plan, active: control.current === plan.id, exit: exitPlanChoiceOf(control) };
+}
+
+function optionLabel(control: ChatModelOptionControl): string {
+  if (isModeControl(control)) return "Permissions";
+  if (control.role === "reasoning" && /^reasoning$/i.test(control.label)) return "Effort";
+  return control.label.replace(/\s+level$/i, "");
+}
+
+/** "Default" reads as nothing in particular; say what it does. */
+function permissionCopy(choice: { id: string; label: string }): { label: string; tag?: string } {
+  if (/^(default|manual)$/i.test(choice.label)) return { label: "Ask first", tag: "default" };
+  return { label: choice.label };
+}
+
+function levelLabel(label: string): string {
+  return label.replace(/^extra high$/i, "Extra");
+}
+
+const PLACEHOLDER_LEVELS = ["Low", "Medium", "High", "Extra"];
+
+function ModelOptionsPanel({ options }: { options: ChatModelOptions }) {
   const reasoning = options.controls.find((control) => control.role === "reasoning");
   const others = options.controls.filter((control) => control !== reasoning);
   return (
     <div className="lens-composer-model-options" data-testid="composer-model-options">
-      <div className="lens-composer-model-options-head">
-        <span>{reasoning?.label ?? "Reasoning"}</span>
-        {options.modelLabel ? (
-          <span className="lens-composer-model-options-model u-truncate">{options.modelLabel}</span>
-        ) : null}
+      <div className="lens-composer-model-opt">
+        <span className="lens-composer-model-opt-label">{reasoning ? optionLabel(reasoning) : "Effort"}</span>
+        {reasoning ? (
+          <ModelOptionLevels control={reasoning} />
+        ) : (
+          // Drawn but switched off, with the reason on hover and for readers.
+          <div
+            className="lens-composer-model-seg"
+            data-off="true"
+            role="note"
+            aria-label={options.reasoningUnavailableReason ?? "No effort levels"}
+            title={options.reasoningUnavailableReason ?? "No effort levels"}
+            data-testid="composer-model-effort-off"
+          >
+            {PLACEHOLDER_LEVELS.map((level) => (
+              <span key={level} className="lens-composer-model-seg-item" aria-hidden>{level}</span>
+            ))}
+          </div>
+        )}
       </div>
-      {reasoning ? (
-        <ModelOptionLevels control={reasoning} />
-      ) : (
-        <div className="lens-composer-model-options-reason" role="note">
-          {options.reasoningUnavailableReason ?? "No effort levels"}
-        </div>
-      )}
-      {others.length > 0 ? <DropdownMenuSeparator /> : null}
+      {reasoning?.disabledReason ? (
+        <div className="lens-composer-model-options-reason" role="note">{reasoning.disabledReason}</div>
+      ) : null}
       {others.map((control) => (
-        <ModelOptionRow key={control.id} control={control} />
+        <ModelOptionRows key={control.id} control={control} />
       ))}
     </div>
   );
@@ -1307,84 +1402,143 @@ function pickModelOption(control: ChatModelOptionControl, choiceId: string) {
     area: "composer",
     action: control.role === "reasoning" ? "reasoning.change" : "model.option.change",
     details: { option: control.id, value: choiceId },
-    message: `Could not change ${control.label.toLowerCase()} to ${choice.label}.`,
+    message: `Could not change ${optionLabel(control).toLowerCase()} to ${choice.label}.`,
   });
 }
 
 function ModelOptionLevels({ control }: { control: ChatModelOptionControl }) {
   return (
+    <DropdownMenuRadioGroup
+      aria-label={optionLabel(control)}
+      value={control.current ?? ""}
+      onValueChange={(next) => pickModelOption(control, next)}
+      className="lens-composer-model-seg"
+      data-off={control.disabledReason ? "true" : undefined}
+    >
+      {control.choices.map((choice) => (
+        <DropdownMenuRadioItem
+          key={choice.id}
+          value={choice.id}
+          aria-label={choice.label}
+          disabled={Boolean(control.disabledReason || choice.disabledReason)}
+          title={choice.disabledReason ?? choice.description ?? (levelLabel(choice.label) !== choice.label ? choice.label : undefined)}
+          // Stays open: the level lighting up confirms the change.
+          onSelect={(event) => event.preventDefault()}
+          className="lens-composer-model-seg-item"
+          data-struck={choice.disabledReason ? "true" : undefined}
+        >
+          {levelLabel(choice.label)}
+        </DropdownMenuRadioItem>
+      ))}
+    </DropdownMenuRadioGroup>
+  );
+}
+
+function ModelOptionRows({ control }: { control: ChatModelOptionControl }) {
+  const plan = planChoiceOf(control);
+  const planActive = plan !== undefined && control.current === plan.id;
+  const exit = exitPlanChoiceOf(control);
+  const menuChoices = plan ? control.choices.filter((choice) => choice !== plan) : control.choices;
+  // In plan mode the permissions chip names where leaving plan mode returns.
+  const shownChoice = planActive ? exit : control.choices.find((choice) => choice.id === control.current);
+  const shown = shownChoice
+    ? isModeControl(control) ? permissionCopy(shownChoice) : { label: shownChoice.label }
+    : { label: "Not set" };
+  const label = optionLabel(control);
+  return (
     <>
+      <div className="lens-composer-model-opt">
+        <span className="lens-composer-model-opt-label">{label}</span>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger
+            disabled={Boolean(control.disabledReason)}
+            aria-label={`${label}: ${shown.label}`}
+            className="lens-composer-model-opt-chip"
+          >
+            <span className="u-truncate">{shown.label}</span>
+            {shown.tag ? <small>{shown.tag}</small> : null}
+          </DropdownMenuSubTrigger>
+          <DropdownMenuPortal>
+            <DropdownMenuSubContent className="lens-composer-model-option-menu" sideOffset={6}>
+              <DropdownMenuRadioGroup
+                aria-label={label}
+                value={planActive ? "" : control.current ?? ""}
+                onValueChange={(next) => pickModelOption(control, next)}
+              >
+                {menuChoices.map((choice) => {
+                  const copy = isModeControl(control) ? permissionCopy(choice) : { label: choice.label };
+                  return (
+                    <DropdownMenuRadioItem
+                      key={choice.id}
+                      value={choice.id}
+                      disabled={Boolean(choice.disabledReason)}
+                      title={choice.disabledReason}
+                      className="lens-composer-model-option-item"
+                    >
+                      <span className="lens-composer-model-option-copy">
+                        <span>{copy.label}</span>
+                        {choice.description ? <small>{choice.description}</small> : null}
+                      </span>
+                    </DropdownMenuRadioItem>
+                  );
+                })}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuSubContent>
+          </DropdownMenuPortal>
+        </DropdownMenuSub>
+      </div>
+      {plan ? (
+        <div className="lens-composer-model-opt">
+          <span className="lens-composer-model-opt-label">Plan mode</span>
+          <DropdownMenuCheckboxItem
+            checked={planActive}
+            disabled={Boolean(control.disabledReason || plan.disabledReason || (planActive && !exit))}
+            aria-label="Plan mode"
+            title={plan.disabledReason ?? plan.description}
+            // Stays open: the switch moving confirms the change.
+            onSelect={(event) => event.preventDefault()}
+            onCheckedChange={(next) => {
+              const target = next ? plan.id : exit?.id;
+              if (target) pickModelOption(control, target);
+            }}
+            className="lens-composer-model-plan"
+          >
+            <span className="lens-composer-model-switch" data-on={planActive ? "true" : undefined} aria-hidden />
+            <span className="u-truncate">Plans only, changes nothing</span>
+          </DropdownMenuCheckboxItem>
+        </div>
+      ) : null}
       {control.disabledReason ? (
         <div className="lens-composer-model-options-reason" role="note">{control.disabledReason}</div>
       ) : null}
-      <DropdownMenuRadioGroup
-        aria-label={control.label}
-        value={control.current ?? ""}
-        onValueChange={(next) => pickModelOption(control, next)}
-      >
-        {control.choices.map((choice) => (
-          <DropdownMenuRadioItem
-            key={choice.id}
-            value={choice.id}
-            disabled={Boolean(control.disabledReason || choice.disabledReason)}
-            title={choice.disabledReason ?? choice.description}
-            // Stays open: the check moving to the level confirms the change.
-            onSelect={(event) => event.preventDefault()}
-            className="lens-composer-model-level"
-          >
-            {choice.label}
-          </DropdownMenuRadioItem>
-        ))}
-      </DropdownMenuRadioGroup>
     </>
   );
 }
 
-function ModelOptionRow({ control }: { control: ChatModelOptionControl }) {
-  const current = control.choices.find((choice) => choice.id === control.current)?.label ?? "Not set";
+/** Plan mode is a state of the composer, not a word on the chip: a bar on
+ * top of the composer while it is on, with a way out. */
+function PlanModeBar() {
+  const { addOns } = useChatContract();
+  const state = planModeOf(addOns.profile.available ? addOns.profile.modelOptions : undefined);
+  if (!state?.active) return null;
+  const { control, exit } = state;
   return (
-    <>
-      <DropdownMenuSub>
-        <DropdownMenuSubTrigger
+    <div className="lens-composer-plan-bar" role="status" data-testid="composer-plan-bar">
+      <ListChecks className="lens-composer-plan-bar-icon" aria-hidden />
+      <b>Plan mode</b>
+      <small className="u-truncate">Plans only, changes nothing</small>
+      {exit ? (
+        <button
+          type="button"
+          className="lens-composer-plan-bar-exit"
           disabled={Boolean(control.disabledReason)}
-          aria-label={`${control.label}: ${current}`}
-          className="lens-composer-model-option-row"
+          title={control.disabledReason ?? `Leave plan mode for ${permissionCopy(exit).label}`}
+          onClick={() => pickModelOption(control, exit.id)}
         >
-          <span className="lens-composer-model-option-copy">
-            <span className="lens-composer-model-id">{control.label}</span>
-            <span className="u-truncate">{current}</span>
-          </span>
-        </DropdownMenuSubTrigger>
-        <DropdownMenuPortal>
-          <DropdownMenuSubContent className="lens-composer-model-option-menu" sideOffset={6}>
-            <DropdownMenuRadioGroup
-              aria-label={control.label}
-              value={control.current ?? ""}
-              onValueChange={(next) => pickModelOption(control, next)}
-            >
-              {control.choices.map((choice) => (
-                <DropdownMenuRadioItem
-                  key={choice.id}
-                  value={choice.id}
-                  disabled={Boolean(choice.disabledReason)}
-                  title={choice.disabledReason}
-                >
-                  <span className="lens-composer-model-option-copy">
-                    <span>{choice.label}</span>
-                    {choice.description ? (
-                      <span className="lens-composer-model-id">{choice.description}</span>
-                    ) : null}
-                  </span>
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuSubContent>
-        </DropdownMenuPortal>
-      </DropdownMenuSub>
-      {control.disabledReason ? (
-        <div className="lens-composer-model-options-reason" role="note">{control.disabledReason}</div>
+          Exit
+        </button>
       ) : null}
-    </>
+    </div>
   );
 }
 

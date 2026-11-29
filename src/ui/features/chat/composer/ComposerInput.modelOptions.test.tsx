@@ -59,26 +59,76 @@ describe("composer model options column", () => {
     expect(screen.getByTestId("composer-chip-effort").textContent).toBe("Medium");
   });
 
-  it("lists the model's levels beside the models and sends a pick", async () => {
+  it("lists the model's levels under the models and sends a pick", async () => {
     const select = vi.fn();
     composer({ modelOptions: levels(select) });
     openMenu();
-    const column = await screen.findByTestId("composer-model-options");
-    expect(column.textContent).toContain("Reasoning");
-    expect(column.textContent).toContain("GPT-5.5");
+    const panel = await screen.findByTestId("composer-model-options");
+    // "Reasoning" reads as Effort; the mode reads as Permissions (T-525).
+    expect(panel.textContent).toContain("Effort");
     const medium = screen.getByRole("menuitemradio", { name: "Medium" });
     expect(medium.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(screen.getByRole("menuitemradio", { name: "High" }));
     await waitFor(() => expect(select).toHaveBeenCalledWith("high"));
-    // Other options sit below as one row naming the current choice.
-    expect(screen.getByRole("menuitem", { name: "Mode: Default" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Permissions: Ask first" })).toBeTruthy();
   });
 
-  it("says why there are no levels instead of hiding the column", async () => {
+  it("splits plan out of the mode into its own switch", async () => {
+    const options = levels();
+    const select = vi.fn();
+    composer({ modelOptions: { ...options, controls: [options.controls[0], { ...options.controls[1], select }] } });
+    openMenu();
+    const plan = await screen.findByRole("menuitemcheckbox", { name: "Plan mode" });
+    expect(plan.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(plan);
+    await waitFor(() => expect(select).toHaveBeenCalledWith("plan"));
+  });
+
+  it("shows a plan bar on the composer while plan mode is on, and Exit returns to the default", async () => {
+    const options = levels();
+    const select = vi.fn();
+    composer({ modelOptions: { ...options, controls: [options.controls[0], { ...options.controls[1], current: "plan", select }] } });
+    expect(screen.getByTestId("composer-plan-bar").textContent).toContain("Plan mode");
+    // The chip stays model and effort only: plan is a composer state.
+    expect(screen.getByRole("button", { name: /GPT-5.5/ }).textContent).not.toContain("Plan");
+    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    await waitFor(() => expect(select).toHaveBeenCalledWith("default"));
+  });
+
+  it("has no plan bar or switch for an agent without a plan mode", async () => {
+    const options = levels();
+    composer({ modelOptions: { ...options, controls: [options.controls[0]] } });
+    expect(screen.queryByTestId("composer-plan-bar")).toBeNull();
+    openMenu();
+    await screen.findByTestId("composer-model-options");
+    expect(screen.queryByRole("menuitemcheckbox", { name: "Plan mode" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /Permissions/ })).toBeNull();
+  });
+
+  it("picks the first match with Enter in the search", async () => {
+    const setModel = vi.fn();
+    composer({
+      setModel,
+      listModelGroups: async () => [
+        { provider: "gpt-5.5", available: true, models: [{ id: "gpt-5.5", label: "GPT-5.5", model: "gpt-5.5" }] },
+        { provider: "gpt-5.5-mini", available: true, models: [{ id: "gpt-5.5-mini", label: "GPT-5.5 Mini", model: "gpt-5.5-mini" }] },
+      ],
+    });
+    openMenu();
+    await screen.findByRole("menuitemcheckbox", { name: /Mini/ });
+    const search = screen.getByRole("textbox", { name: "Search models" });
+    fireEvent.change(search, { target: { value: "mini" } });
+    await waitFor(() => expect(screen.queryAllByRole("menuitemcheckbox")).toHaveLength(1));
+    fireEvent.keyDown(search, { key: "Enter" });
+    await waitFor(() => expect(setModel).toHaveBeenCalledWith(expect.objectContaining({ provider: "gpt-5.5-mini" })));
+  });
+
+  it("says why there are no levels instead of hiding the row", async () => {
     composer({ modelOptions: { controls: [], reasoningUnavailableReason: "Claude Code doesn't tell Lens its effort levels." } });
     openMenu();
-    expect((await screen.findByTestId("composer-model-options")).textContent)
-      .toContain("Claude Code doesn't tell Lens its effort levels.");
+    const off = await screen.findByTestId("composer-model-effort-off");
+    expect(off.getAttribute("title")).toBe("Claude Code doesn't tell Lens its effort levels.");
+    expect(off.getAttribute("aria-label")).toBe("Claude Code doesn't tell Lens its effort levels.");
   });
 
   it("disables locked levels and shows the reason", async () => {
@@ -187,5 +237,15 @@ describe("slash command list (T-522)", () => {
     const list = screen.getByRole("listbox", { name: "Commands for trisha" });
     expect(screen.getByTestId("composer-frame").contains(list)).toBe(false);
     expect(document.body.contains(list)).toBe(true);
+  });
+});
+
+describe("model marks (T-525)", () => {
+  it("reads the maker off the model id when the group key is not a mark", async () => {
+    const { modelMarkKey } = await import("./modelMark");
+    expect(modelMarkKey("gemini-4-neon", "gemini-4-neon")).toBe("gemini");
+    expect(modelMarkKey("claude-opus-5-5", "claude-opus-5-5")).toBe("claude");
+    expect(modelMarkKey("gpt-5.5", "gpt-5.5")).toBe("openai");
+    expect(modelMarkKey("anthropic", "anything")).toBe("anthropic");
   });
 });

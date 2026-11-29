@@ -366,150 +366,50 @@
     white-space: nowrap;
   }
 
+  /* ---- Model picker (T-525, mock-up v2): one narrow panel. Search, one
+     line per model, then the model's options as slim controls. ---- */
   .lens-composer-model-menu {
     display: flex;
     flex-direction: column;
-    min-width: 320px;
+    width: min(23rem, calc(100vw - var(--lens-space-4)));
+    padding: 0;
     overflow: hidden;
-    padding: var(--lens-space-1);
-  }
-
-  /* Model list and, when the chat offers them, the options column beside it
-     (T3 Code's docked effort column). */
-  .lens-composer-model-panes {
-    display: flex;
-    min-height: 0;
-  }
-
-  .lens-composer-model-pane {
-    display: flex;
-    flex: 1 1 auto;
-    flex-direction: column;
-    min-width: 0;
-  }
-
-  .lens-composer-model-menu[data-with-options="true"] {
-    min-width: min(34rem, calc(100vw - var(--lens-space-8)));
-  }
-
-  .lens-composer-model-options {
-    display: flex;
-    flex: 0 0 13rem;
-    flex-direction: column;
-    min-width: 0;
-    margin-inline-start: var(--lens-space-1);
-    padding-inline-start: var(--lens-space-1);
-    border-inline-start: var(--lens-border-width) solid var(--lens-border-subtle);
-    overflow-y: auto;
-  }
-
-  .lens-composer-model-options-head {
-    display: flex;
-    align-items: baseline;
-    gap: var(--lens-space-2);
-    padding: var(--lens-space-1) var(--lens-space-2) var(--lens-space-2);
-    color: var(--lens-text-muted);
-    font-size: var(--lens-text-xs);
-  }
-
-  .lens-composer-model-options-head > span:first-child {
-    flex-shrink: 0;
-    white-space: nowrap;
-  }
-
-  .lens-composer-model-options-model {
-    margin-inline-start: auto;
-    min-width: 0;
-    font-size: var(--lens-text-tiny);
-  }
-
-  .lens-composer-model-options-reason {
-    padding: var(--lens-space-1) var(--lens-space-2) var(--lens-space-2);
-    color: var(--lens-text-muted);
-    font-size: var(--lens-text-xs);
-    line-height: 1.4;
-  }
-
-  .lens-composer-model-option-copy {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-
-  .lens-composer-model-option-menu {
-    max-width: 18rem;
-  }
-
-  .lens-composer-model-note {
-    /* Wraps to the list's width instead of widening the menu. */
-    contain: inline-size;
-    display: flex;
-    align-items: flex-start;
-    gap: var(--lens-space-2);
-    margin-bottom: var(--lens-space-1);
-    padding: var(--lens-space-1) var(--lens-space-2);
-    border-radius: calc(var(--lens-radius-md) - 2px);
-    background: color-mix(in srgb, var(--lens-warning) 10%, transparent);
-    color: var(--lens-text-secondary);
-    font-size: var(--lens-text-xs);
-    line-height: 1.4;
-  }
-
-  .lens-composer-model-note-icon {
-    flex-shrink: 0;
-    width: 0.875rem;
-    height: 0.875rem;
-    margin-top: 0.1rem;
-    color: var(--lens-warning);
-  }
-
-  .lens-composer-chip-effort {
-    color: var(--lens-text-muted);
-  }
-
-  @media (max-width: 40rem) {
-    .lens-composer-model-panes {
-      flex-direction: column;
-    }
-
-    .lens-composer-model-options {
-      flex-basis: auto;
-      margin: var(--lens-space-1) 0 0;
-      padding: var(--lens-space-1) 0 0;
-      border-inline-start: 0;
-      border-top: var(--lens-border-width) solid var(--lens-border-subtle);
-    }
+    border-color: var(--lens-border-strong);
+    border-radius: var(--lens-radius-xl);
   }
 
   .lens-composer-model-search {
+    position: relative;
+    display: flex;
     flex-shrink: 0;
-    margin-bottom: var(--lens-space-1);
-  }
-
-  .lens-composer-model-search-icon {
-    pointer-events: none;
-    position: absolute;
-    left: calc(var(--lens-space-1) * 2.5);
-    top: 50%;
-    transform: translateY(-50%);
+    align-items: center;
+    gap: var(--lens-space-2);
+    height: 2.375rem;
+    padding: 0 var(--lens-space-3);
+    border-bottom: var(--lens-border-width) solid var(--lens-border-hairline, color-mix(in srgb, var(--lens-text-primary) 6%, transparent));
     color: var(--lens-text-muted);
   }
 
-  .lens-composer-model-search-input {
-    height: var(--lens-space-8);
-    width: 100%;
-    border: var(--lens-border-width) solid var(--lens-border-subtle);
-    border-radius: calc(var(--lens-radius-md) - 2px);
-    background: var(--lens-bg-hover);
-    padding-inline: var(--lens-space-8);
-    font-size: var(--lens-text-xs);
-    line-height: 1.35;
-    color: var(--lens-text-primary);
-    outline: none;
+  .lens-composer-model-search-icon {
+    flex: none;
+    width: 0.875rem;
+    height: 0.875rem;
+    color: var(--lens-text-muted);
   }
 
-  .lens-composer-model-search-input:focus {
-    border-color: var(--lens-accent);
+  .lens-composer-model-search .lens-composer-model-search-input,
+  .lens-composer-model-search .lens-composer-model-search-input:focus {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    outline: none;
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-primary);
   }
 
   .lens-composer-model-search-input::placeholder {
@@ -517,56 +417,440 @@
   }
 
   .lens-composer-model-search-clear {
-    position: absolute;
-    right: calc(var(--lens-space-1) * 1.5);
-    top: 50%;
-    display: flex;
-    width: var(--lens-space-5);
-    height: var(--lens-space-5);
-    align-items: center;
-    justify-content: center;
-    transform: translateY(-50%);
-    border-radius: calc(var(--lens-radius-md) - 3px);
+    flex: none;
+    padding: 1px 4px;
+    border: var(--lens-border-width) solid var(--lens-border-strong);
+    border-radius: var(--lens-radius-xs);
+    background: none;
+    font: 500 0.6875rem var(--lens-font-mono);
     color: var(--lens-text-muted);
+    cursor: pointer;
   }
 
   .lens-composer-model-search-clear:hover {
-    background: var(--lens-bg-hover);
     color: var(--lens-text-primary);
   }
 
   .lens-composer-model-list {
     min-height: 0;
-    max-height: 12rem;
-    /* The menu wrapper is overflow:hidden — without a scrollbar here,
-       providers past 12rem were simply unreachable. */
+    max-height: 15rem;
     overflow-y: auto;
-    scrollbar-gutter: stable;
-    padding-right: var(--lens-space-1);
+    padding: var(--lens-space-1);
+  }
+
+  .lens-composer-model-row.lens-menu-item {
+    position: relative;
+    min-height: 2rem;
+    gap: 0.5625rem;
+    padding: 0 var(--lens-space-2);
+    border-radius: var(--lens-radius-sm);
+    font-size: var(--lens-text-sm);
+    color: var(--lens-text-readable, var(--lens-text-secondary));
+  }
+
+  /* The check alone marks the current model; no filled row. */
+  .lens-composer-model-row.lens-menu-item[data-state="checked"] {
+    background: none;
+    color: var(--lens-text-primary);
+    font-weight: 500;
+  }
+
+  .lens-composer-model-row.lens-menu-item[data-highlighted] {
+    background: color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-composer-model-row .lens-menu-indicator {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-composer-model-mark {
+    flex: none;
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-composer-model-row[data-state="checked"] .lens-composer-model-mark {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-composer-model-name {
+    min-width: 0;
+  }
+
+  .lens-composer-model-list[data-query="true"] .lens-composer-model-name {
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-composer-model-name mark,
+  .lens-composer-model-id mark {
+    background: none;
+    color: var(--lens-text-primary);
+    font-weight: 600;
+  }
+
+  /* The id stays out of the way until the row is pointed at, highlighted
+     by keyboard, or the search is matching against it. */
+  .lens-composer-model-id {
+    flex: 0 1 auto;
+    margin-left: auto;
+    font: 400 var(--lens-text-micro) var(--lens-font-mono);
+    color: var(--lens-text-muted);
+    opacity: 0;
+    transition: opacity 0.15s;
+  }
+
+  .lens-composer-model-row[data-highlighted] .lens-composer-model-id,
+  .lens-composer-model-list[data-query="true"] .lens-composer-model-id {
+    opacity: 1;
+  }
+
+  .lens-composer-model-caps {
+    display: inline-flex;
+    flex: none;
+    gap: 3px;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-model-gap {
+    height: var(--lens-border-width);
+    margin: var(--lens-space-1) var(--lens-space-2);
+    background: color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
   }
 
   .lens-composer-model-group-label {
     display: flex;
     align-items: center;
     gap: var(--lens-space-2);
-    font-size: var(--lens-text-xs);
-    text-transform: uppercase;
-    letter-spacing: 0.025em;
+    font-size: var(--lens-text-micro);
     color: var(--lens-text-muted);
   }
 
   .lens-composer-model-group-note {
-    text-transform: none;
-  }
-
-  .lens-composer-model-name {
-    font-size: var(--lens-text-sm);
-    line-height: 1.45;
-  }
-
-  .lens-composer-model-id {
-    font-size: var(--lens-text-tiny);
     color: var(--lens-text-muted);
+  }
+
+  .lens-composer-model-empty {
+    padding: var(--lens-space-2) var(--lens-space-3);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+  }
+
+  /* Options: label column, control column. */
+  .lens-composer-model-options {
+    display: grid;
+    gap: 0.375rem;
+    padding: var(--lens-space-2);
+    border-top: var(--lens-border-width) solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+  }
+
+  .lens-composer-model-opt {
+    display: grid;
+    grid-template-columns: 5.25rem minmax(0, 1fr);
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-composer-model-opt-label {
+    padding-left: var(--lens-space-1);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+    white-space: nowrap;
+  }
+
+  .lens-composer-model-options-reason {
+    padding: 0 var(--lens-space-1) 0 calc(5.25rem + var(--lens-space-3));
+    font-size: var(--lens-text-micro);
+    line-height: 1.4;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-model-seg {
+    display: flex;
+    gap: 2px;
+    padding: 2px;
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-control);
+    background: var(--lens-surface-inset, var(--lens-bg-primary));
+  }
+
+  .lens-composer-model-seg .lens-composer-model-seg-item,
+  .lens-composer-model-seg > .lens-composer-model-seg-item {
+    display: inline-flex;
+    flex: 1 1 auto;
+    justify-content: center;
+    min-width: 0;
+    min-height: 1.5rem;
+    height: 1.5rem;
+    padding: 0 0.4375rem;
+    border-radius: var(--lens-radius-sm);
+    font-size: var(--lens-text-micro);
+    line-height: 1;
+    white-space: nowrap;
+    color: var(--lens-text-muted);
+    cursor: pointer;
+  }
+
+  .lens-composer-model-seg .lens-composer-model-seg-item .lens-menu-indicator {
+    display: none;
+  }
+
+  .lens-composer-model-seg .lens-menu-check-item {
+    padding-right: 0.4375rem;
+  }
+
+  .lens-composer-model-seg .lens-composer-model-seg-item[data-highlighted] {
+    background: none;
+    color: var(--lens-text-primary);
+    box-shadow: 0 0 0 2px var(--lens-focus-halo, color-mix(in srgb, var(--lens-text-primary) 16%, transparent));
+  }
+
+  .lens-composer-model-seg .lens-composer-model-seg-item[data-state="checked"] {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+  }
+
+  .lens-composer-model-seg .lens-composer-model-seg-item[data-struck="true"] {
+    text-decoration: line-through;
+    text-decoration-color: var(--lens-border-strong);
+  }
+
+  .lens-composer-model-seg[data-off="true"] {
+    border-style: dashed;
+    border-color: var(--lens-border-strong);
+    background: none;
+    cursor: help;
+  }
+
+  .lens-composer-model-seg[data-off="true"] .lens-composer-model-seg-item {
+    opacity: 0.45;
+    cursor: inherit;
+  }
+
+  /* Permissions (and any other option): a quiet menu chip. */
+  .lens-composer-model-opt-chip.lens-menu-item {
+    justify-self: start;
+    max-width: 100%;
+    min-height: 1.875rem;
+    gap: 0.4375rem;
+    padding: 0 var(--lens-space-2) 0 0.625rem;
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-control);
+    background: var(--lens-surface-inset, var(--lens-bg-primary));
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-composer-model-opt-chip.lens-menu-item[data-highlighted],
+  .lens-composer-model-opt-chip.lens-menu-item[data-state="open"] {
+    border-color: var(--lens-border-strong);
+    background: var(--lens-surface-inset, var(--lens-bg-primary));
+  }
+
+  .lens-composer-model-opt-chip small {
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-model-opt-chip .lens-menu-sub-icon {
+    width: 0.75rem;
+    height: 0.75rem;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-model-option-menu {
+    width: 17rem;
+  }
+
+  .lens-composer-model-option-item.lens-menu-item {
+    min-height: 0;
+    padding-block: 0.375rem;
+  }
+
+  .lens-composer-model-option-item[data-state="checked"] {
+    background: none;
+    font-weight: 500;
+  }
+
+  .lens-composer-model-option-item[data-highlighted] {
+    background: color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
+  }
+
+  .lens-composer-model-option-copy {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.3;
+  }
+
+  .lens-composer-model-option-copy small {
+    font-size: var(--lens-text-micro);
+    font-weight: 400;
+    color: var(--lens-text-muted);
+  }
+
+  /* Plan mode: a switch and one line. */
+  .lens-composer-model-plan.lens-menu-item {
+    min-height: 1.75rem;
+    gap: 0.5625rem;
+    padding: 0 var(--lens-space-1);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-model-plan.lens-menu-item[data-state="checked"],
+  .lens-composer-model-plan.lens-menu-item[data-highlighted] {
+    background: none;
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-composer-model-plan .lens-menu-indicator {
+    display: none;
+  }
+
+  .lens-composer-model-plan[data-highlighted] .lens-composer-model-switch {
+    box-shadow: 0 0 0 2px var(--lens-focus-halo, color-mix(in srgb, var(--lens-text-primary) 16%, transparent));
+  }
+
+  .lens-composer-model-switch {
+    position: relative;
+    flex: none;
+    width: 1.875rem;
+    height: 1.125rem;
+    border: var(--lens-border-width) solid var(--lens-border-strong);
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-bg-hover);
+    transition: background 0.15s;
+  }
+
+  .lens-composer-model-switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 0.75rem;
+    height: 0.75rem;
+    border-radius: 50%;
+    background: var(--lens-text-muted);
+    transition: transform 0.15s, background 0.15s;
+  }
+
+  .lens-composer-model-switch[data-on="true"] {
+    border-color: var(--lens-text-primary);
+    background: var(--lens-text-primary);
+  }
+
+  .lens-composer-model-switch[data-on="true"]::after {
+    transform: translateX(0.75rem);
+    background: var(--lens-bg-primary);
+  }
+
+  .lens-composer-model-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.4375rem;
+    padding: var(--lens-space-2) var(--lens-space-3) 0.5625rem;
+    border-top: var(--lens-border-width) solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+    font-size: var(--lens-text-micro);
+    line-height: 1.4;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-model-note[data-tone="warning"] {
+    border-top: 0;
+    border-bottom: var(--lens-border-width) solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-composer-model-note-icon {
+    flex: none;
+    width: 0.75rem;
+    height: 0.75rem;
+    margin-top: 0.125rem;
+  }
+
+  .lens-composer-model-note[data-tone="warning"] .lens-composer-model-note-icon {
+    color: var(--lens-warning);
+  }
+
+  /* Closed chip: mark, model, a dot, the effort. */
+  .lens-composer-model-chip {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .lens-composer-chip-model {
+    min-width: 0;
+  }
+
+  .lens-composer-chip-dot {
+    margin: 0 -1px;
+    color: var(--lens-text-muted);
+    opacity: 0.6;
+  }
+
+  .lens-composer-chip-effort {
+    color: var(--lens-text-secondary);
+  }
+
+  /* Plan mode on: a bar across the top of the composer, with Exit. */
+  .lens-composer-plan-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-width: 0;
+    padding: 0.4375rem var(--lens-space-2) 0.4375rem var(--lens-space-3);
+    border-bottom: var(--lens-border-width) solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-composer-plan-bar-icon {
+    flex: none;
+    width: 0.8125rem;
+    height: 0.8125rem;
+  }
+
+  .lens-composer-plan-bar b {
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .lens-composer-plan-bar small {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-plan-bar-exit {
+    flex: none;
+    height: 1.5rem;
+    padding: 0 0.5625rem;
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: none;
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-secondary);
+    cursor: pointer;
+  }
+
+  .lens-composer-plan-bar-exit:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-composer-plan-bar-exit:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-composer-model-id,
+    .lens-composer-model-switch,
+    .lens-composer-model-switch::after {
+      transition-duration: 0.001ms;
+    }
   }
 
   .lens-composer-usage-ring {

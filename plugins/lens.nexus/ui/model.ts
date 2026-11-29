@@ -301,6 +301,7 @@ const HARNESS_LABEL: Readonly<Partial<Record<HarnessKind, string>>> = {
   codex: "Codex",
   opencode: "OpenCode",
   hermes: "Hermes",
+  pi: "Pi",
 };
 
 export function harnessLabel(harness: string): string {

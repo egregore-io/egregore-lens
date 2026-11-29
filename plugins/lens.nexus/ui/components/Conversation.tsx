@@ -53,6 +53,8 @@ import { normalizeGatewayUrl } from "../runtimeSnapshotState";
 import { buildComposerTelemetry } from "../telemetryBrief";
 import { usePermissionControls, type LateAnswerOffer } from "../permissionControls";
 import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
+import { rosterFromCapturedSource } from "../conversationHeader";
+import { resolveSessionRuntimeMode } from "../sessionRuntimeMode";
 import { ThreadBrief } from "../threadBrief";
 import { GatewayOfflineMark } from "./StatusBanner";
 import { Wizard } from "./Wizard";
@@ -386,20 +388,63 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     );
     const laneMember = mode === "session" ? ui.memberForAgent(target, sessionAuthority) : null;
     const displayTarget = laneMember?.name ?? target;
-    const runtimeSnapshot = useRuntimeSnapshot(ui.ctx,
+    const capturedRuntimeGateway = linkedGatewayUrl ?? status?.gatewayUrl ?? "";
+    const expectedRuntimeGateway = normalizeGatewayUrl(capturedRuntimeGateway);
+    const runtimeAuthorityValid = Boolean(
+      expectedRuntimeGateway &&
+        !linkedSourceBlocked &&
+        !snapshot.gatewayOffline &&
+        !ui.store.replacingPublishedAuthority &&
+        snapshot.rosterEpoch === snapshot.sourceEpoch &&
+        rosterFromCapturedSource(snapshot, capturedRuntimeGateway),
+    );
+    const runtimeSnapshot = useRuntimeSnapshot(
+      ui.ctx,
       mode === "session" && sessionAuthority && status?.connected && status.gatewayUrl
         ? {
-            gatewayUrl: normalizeGatewayUrl(linkedGatewayUrl ?? status.gatewayUrl),
+            gatewayUrl: expectedRuntimeGateway,
             agentId: sessionAuthority.agentId,
             runtimeId: sessionAuthority.sessionId,
           }
-        : undefined);
+        : undefined,
+      snapshot.sourceEpoch,
+    );
     const composerTelemetry = useMemo(() => mode === "session"
       ? buildComposerTelemetry(runtimeSnapshot, status?.connected === true)
       : undefined, [mode, runtimeSnapshot, status?.connected]);
     const composerWorkingDirectory = useMemo(() => mode === "session"
       ? buildComposerWorkingDirectory(runtimeSnapshot, status?.connected === true)
       : undefined, [mode, runtimeSnapshot, status?.connected]);
+    const composerRuntimeMode = useMemo(
+      () =>
+        mode === "session" &&
+        !linkedSourceBlocked &&
+        sessionAuthority &&
+        expectedRuntimeGateway
+          ? resolveSessionRuntimeMode({
+              connected: status?.connected === true,
+              binding: {
+                gatewayUrl: expectedRuntimeGateway,
+                agentId: sessionAuthority.agentId,
+                sessionId: sessionAuthority.sessionId,
+              },
+              runtimeSnapshot,
+              authorityValid: runtimeAuthorityValid,
+              fleetRuntimes: snapshot.runtimes,
+              fleetProvenanceValid: runtimeAuthorityValid,
+            })
+          : undefined,
+      [
+        expectedRuntimeGateway,
+        linkedSourceBlocked,
+        mode,
+        runtimeAuthorityValid,
+        runtimeSnapshot,
+        sessionAuthority,
+        snapshot.runtimes,
+        status?.connected,
+      ],
+    );
     useEffect(() => {
       if (
         mode === "session" &&
@@ -1515,6 +1560,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
           ...(sessionModelProfile ? { profile: sessionModelProfile } : {}),
           ...(composerTelemetry ? { telemetry: composerTelemetry } : {}),
           ...(composerWorkingDirectory ? { workingDirectory: composerWorkingDirectory } : {}),
+          ...(composerRuntimeMode ? { runtimeMode: composerRuntimeMode } : {}),
           ...(mode === "session" ? { commands, onCompact: submitCompact, onCompactRefused: refuseCompact } : {}),
           controlRequests,
           ...(mode === "session"
@@ -1669,6 +1715,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         displayTarget,
         composerTelemetry,
         composerWorkingDirectory,
+        composerRuntimeMode,
         commands,
         refuseCompact,
         submitCompact,

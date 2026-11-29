@@ -1,14 +1,25 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { PluginContext, Unsubscribe } from "./plugin-api";
 import type { RuntimeReportBinding } from "./runtimeReportState";
 import { createRuntimeSnapshotState, normalizeGatewayUrl, reduceRuntimeSnapshotState, type RuntimeSnapshotState } from "./runtimeSnapshotState";
 
-export function useRuntimeSnapshot(ctx: Pick<PluginContext, "events" | "backend" | "fail">, binding: RuntimeReportBinding | undefined): RuntimeSnapshotState | undefined {
+export function useRuntimeSnapshot(
+  ctx: Pick<PluginContext, "events" | "backend" | "fail">,
+  binding: RuntimeReportBinding | undefined,
+  sourceEpoch?: number,
+): RuntimeSnapshotState | undefined {
   const gatewayUrl = binding ? normalizeGatewayUrl(binding.gatewayUrl) : "";
-  const owner = useMemo(() => ({ binding: binding && gatewayUrl ? { ...binding, gatewayUrl } : undefined }),
-    [ctx, gatewayUrl, binding?.agentId, binding?.runtimeId]);
+  const owner = useMemo(
+    () => ({ binding: binding && gatewayUrl ? { ...binding, gatewayUrl } : undefined, sourceEpoch }),
+    [ctx, gatewayUrl, binding?.agentId, binding?.runtimeId, sourceEpoch],
+  );
   const [current, setCurrent] = useState<{ owner: object; state: RuntimeSnapshotState }>();
   const [watchEpoch, setWatchEpoch] = useState(0);
+  const streamSupportedRef = useRef(false);
+  const pendingState = useMemo(
+    () => (owner.binding ? createRuntimeSnapshotState(owner.binding) : undefined),
+    [owner],
+  );
   useEffect(() => {
     const target = owner.binding;
     if (!target || !ctx.events) return;
@@ -33,6 +44,7 @@ export function useRuntimeSnapshot(ctx: Pick<PluginContext, "events" | "backend"
       return;
     }
     if (!listener.ready) { listener(); return; }
+    streamSupportedRef.current = true;
     setCurrent(previous => ({ owner, state: previous?.owner === owner
       ? { ...previous.state, phase: "awaitingSnapshot", closed: false, generation: 0, sequence: 0, subscriptionId: "",
           report: { ...previous.state.report, phase: "awaitingSnapshot" } }
@@ -66,5 +78,6 @@ export function useRuntimeSnapshot(ctx: Pick<PluginContext, "events" | "backend"
       if (started && settled) unwatch();
     };
   }, [ctx, owner, watchEpoch]);
-  return current?.owner === owner ? current.state : undefined;
+  if (current?.owner === owner) return current.state;
+  return streamSupportedRef.current ? pendingState : undefined;
 }

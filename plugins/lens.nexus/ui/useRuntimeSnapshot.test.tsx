@@ -128,5 +128,57 @@ describe("runtime watch hook lifetime", () => {
     expect(hook.result.current?.phase).toBe("ready");
     hook.unmount();
   });
+
+  it("retires the active watch immediately when sourceEpoch advances for the same binding", async () => {
+    const f = fixture();
+    const hook = renderHook(
+      ({ epoch }) => useRuntimeSnapshot(f.ctx, binding, epoch),
+      { initialProps: { epoch: 1 } },
+    );
+    await act(async () => f.register());
+    await waitFor(() => expect(f.invoke).toHaveBeenCalledWith("runtime_watch", expect.anything()));
+    const watch1 = f.invoke.mock.calls[0][1].watchId;
+    act(() => {
+      f.emit({ ...binding, watchId: watch1, kind: "connecting", connectionGeneration: 1, subscriptionId: "sub-1" });
+      f.emit({
+        ...binding, watchId: watch1, kind: "frame", connectionGeneration: 1, subscriptionId: "sub-1",
+        frame: { t: "runtime.snapshot", subscriptionId: "sub-1", agentId: "a", sequence: 1, runtimes: [{ agentId: "a", runtimeId: "s", harness: "claude", transport: "pty", presence: "online", active: true, startedAt: 1 }] },
+      });
+    });
+    expect(hook.result.current?.phase).toBe("ready");
+    expect(hook.result.current?.runtime?.transport).toBe("pty");
+
+    hook.rerender({ epoch: 2 });
+    expect(hook.result.current?.phase).toBe("awaitingSnapshot");
+    expect(hook.result.current?.runtime).toBeUndefined();
+    expect(f.invoke).toHaveBeenCalledWith("runtime_unwatch", { watchId: watch1 });
+
+    await act(async () => f.register());
+    const starts = f.invoke.mock.calls.filter(([verb]) => verb === "runtime_watch");
+    expect(starts).toHaveLength(2);
+    const watch2 = starts[1][1].watchId;
+    expect(watch2).not.toBe(watch1);
+
+    // Late frame from epoch 1 is ignored.
+    act(() => {
+      f.emit({
+        ...binding, watchId: watch1, kind: "frame", connectionGeneration: 1, subscriptionId: "sub-1",
+        frame: { t: "runtime.snapshot", subscriptionId: "sub-1", agentId: "a", sequence: 2, runtimes: [{ agentId: "a", runtimeId: "s", harness: "claude", transport: "pty", presence: "online", active: true, startedAt: 1 }] },
+      });
+    });
+    expect(hook.result.current?.phase).toBe("awaitingSnapshot");
+
+    // Epoch 2 snapshot restores ready state.
+    act(() => {
+      f.emit({ ...binding, watchId: watch2, kind: "connecting", connectionGeneration: 1, subscriptionId: "sub-2" });
+      f.emit({
+        ...binding, watchId: watch2, kind: "frame", connectionGeneration: 1, subscriptionId: "sub-2",
+        frame: { t: "runtime.snapshot", subscriptionId: "sub-2", agentId: "a", sequence: 1, runtimes: [{ agentId: "a", runtimeId: "s", harness: "claude", transport: "acp", presence: "online", active: true, startedAt: 1 }] },
+      });
+    });
+    expect(hook.result.current?.phase).toBe("ready");
+    expect(hook.result.current?.runtime?.transport).toBe("acp");
+    hook.unmount();
+  });
 });
 function bindingWithoutRuntime() { return { gatewayUrl: binding.gatewayUrl, agentId: binding.agentId }; }

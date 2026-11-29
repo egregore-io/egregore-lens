@@ -21,12 +21,14 @@ import {
   Brain,
   ChevronDown,
   ChevronsDownUp,
+  Cpu,
   Eraser,
   Glasses,
   Hash,
   Image as ImageIcon,
   ListChecks,
   Mic,
+  Monitor,
   Paperclip,
   Plus,
   Search,
@@ -809,6 +811,9 @@ export function ComposerInput({
       ? priorNonPlanMode.choiceId
       : undefined;
 
+  const runtimeMode = contract.core.composer.runtimeMode;
+  const validRuntimeMode =
+    runtimeMode === "headed" || runtimeMode === "headless" ? runtimeMode : null;
   if (slim) {
     return (
       <>
@@ -830,6 +835,7 @@ export function ComposerInput({
             confirmedPriorModeId={confirmedPriorModeId}
             gestureGuard={optionGestureGuard}
           />
+          {validRuntimeMode ? <RuntimeModeIndicator mode={validRuntimeMode} /> : null}
           {contract.addOns.telemetry ? <UsageRing /> : null}
           {!chatScopedModelCatalog ? <ReasoningEffortSelect /> : null}
           <ChromeChip title="Visualize (coming soon)" disabled iconOnly>
@@ -878,6 +884,7 @@ export function ComposerInput({
           />
         ) : null}
         <div className="u-flex-1" />
+        {validRuntimeMode ? <RuntimeModeIndicator mode={validRuntimeMode} /> : null}
         {contract.addOns.telemetry ? <UsageRing /> : null}
         {contract.addOns.profile.available && !chatScopedModelCatalog ? (
           <>
@@ -888,6 +895,26 @@ export function ComposerInput({
         <span className="lens-composer-send-slot">{sendButton}</span>
       </div>
     </>
+  );
+}
+
+function RuntimeModeIndicator({ mode }: { mode: "headed" | "headless" }) {
+  const label = mode === "headed" ? "Headed" : "Headless";
+  const Icon = mode === "headed" ? Monitor : Cpu;
+  return (
+    <TooltipProvider>
+      <Tooltip side="top" label={label}>
+        <span
+          className="lens-composer-runtime-mode"
+          role="img"
+          tabIndex={0}
+          aria-label={label}
+          data-runtime-mode={mode}
+        >
+          <Icon className="lens-composer-icon" aria-hidden="true" />
+        </span>
+      </Tooltip>
+    </TooltipProvider>
   );
 }
 

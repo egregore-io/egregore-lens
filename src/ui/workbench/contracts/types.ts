@@ -561,6 +561,10 @@ export type ChatComposerContract = {
     path: string | null;
     status: "reported" | "unavailable";
   };
+  /** Read-only, adapter-reported session runtime presentation ("headed" or
+   * "headless"). Omitted when unknown, disconnected, retired, or not a
+   * runtime-backed session. Display evidence only. */
+  runtimeMode?: "headed" | "headless";
   submit(input: ChatInput): Promise<void> | void;
   /** Ordinary Send while active. Omission retains legacy steer-if-available;
    * "submit" delegates to submit regardless of the displayed activity bit.

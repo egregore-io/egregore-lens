@@ -34,6 +34,7 @@ import type { ChatControlRequestsAddOnCapability } from "@/ui/workbench/contract
 import { parseCompactCommand, type CompactCommand } from "./composerCompact";
 import type { AcpModelCatalog, NativeChoice, NativeConfigOption } from "./acpModelCatalog";
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
+import type { NexusSessionRuntimeMode } from "./sessionRuntimeMode";
 import { NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import { NEXUS_COMPACTION_KIND } from "./components/CompactionTranscriptMarker";
@@ -369,6 +370,7 @@ export function buildNexusChatContract(options: {
   profile?: NexusSessionModelProfile;
   telemetry?: NexusComposerTelemetry;
   workingDirectory?: NexusComposerWorkingDirectory;
+  runtimeMode?: NexusSessionRuntimeMode;
   controlRequests?: ChatControlRequestsAddOnCapability;
   pagination?: {
     hasBefore: boolean;
@@ -607,6 +609,9 @@ export function buildNexusChatContract(options: {
         : {}),
       ...(options.mode === "session" && options.workingDirectory
         ? { workingDirectory: options.workingDirectory }
+        : {}),
+      ...(options.mode === "session" && options.runtimeMode
+        ? { runtimeMode: options.runtimeMode }
         : {}),
       ...(options.prepareSubmit
         ? { prepareSubmit: options.prepareSubmit }

@@ -876,6 +876,24 @@
     border-radius: calc(var(--lens-radius-md) - 3px);
   }
 
+  .lens-composer-runtime-mode {
+    display: inline-flex;
+    width: var(--lens-space-6);
+    height: var(--lens-space-6);
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-runtime-mode:hover,
+  .lens-composer-runtime-mode:focus-visible {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+    outline: none;
+  }
+
   .lens-composer-usage-ring[data-level="ok"] {
     color: var(--lens-good);
   }

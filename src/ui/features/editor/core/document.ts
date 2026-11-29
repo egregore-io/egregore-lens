@@ -17,7 +17,7 @@ import {
   type CallbackFence,
   type ReportCallbackError,
 } from "./fence";
-import { languageSupport } from "./language";
+import { cachedLanguageSupport, loadLanguageSupport } from "./language";
 import {
   marksStateField,
   setMarksLayerEffect,
@@ -387,6 +387,9 @@ export function createEditorDocument(
   let phase: DocumentPhase = "open";
   let finalized = false;
 
+  const language = input.language ?? "plain";
+  const initialLanguage = cachedLanguageSupport(language);
+
   let state = EditorState.create({
     doc: input.text,
     extensions: [
@@ -399,12 +402,10 @@ export function createEditorDocument(
         tr.docChanged && (phase === "disposing" || phase === "disposed") ? [] : tr,
       ),
       compartments.readOnly.of(EditorState.readOnly.of(readOnly)),
-      compartments.language.of(languageSupport(input.language ?? "plain")),
+      compartments.language.of(initialLanguage ?? []),
       compartments.view.of([]),
     ],
   });
-
-  const language = input.language ?? "plain";
   let view: EditorView | null = null;
   const viewFence = createFence();
   let scrollAnchor: StateEffect<unknown> | null = null;
@@ -620,6 +621,17 @@ export function createEditorDocument(
     const tr = state.update(spec);
     state = tr.state;
     onTransactions([tr], state);
+  }
+
+  if (language !== "plain" && !initialLanguage) {
+    void loadLanguageSupport(language)
+      .then((extension) => {
+        if (!alive() || !extension) return;
+        dispatch({ effects: compartments.language.reconfigure(extension) });
+      })
+      .catch(() => {
+        // Graceful degradation: leave plain text rendering if grammar load fails.
+      });
   }
 
   function applyExternalChange(nextText: string): ExternalChangeResult {

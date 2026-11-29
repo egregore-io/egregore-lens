@@ -16,7 +16,11 @@ import {
   syntaxHighlighting,
 } from "@codemirror/language";
 import { lensCursorPosition } from "./core/cursor";
-import { languageForPath, languageSupport } from "./core/language";
+import {
+  cachedLanguageSupport,
+  languageForPath,
+  loadLanguageSupport,
+} from "./core/language";
 import { lensCodeTheme, lensHighlightStyle } from "./core/theme";
 import { editorFeatures } from "./features";
 import { editorFindEnabled, editorMenuEnabled } from "./features/defaults";
@@ -103,10 +107,12 @@ export default function CodeMirrorViewer({
   const applyingExternalContentRef = useRef(false);
   const editableCompartment = useMemo(() => new Compartment(), []);
   const appearanceCompartment = useMemo(() => new Compartment(), []);
+  const languageCompartment = useMemo(() => new Compartment(), []);
+  const languageEpochRef = useRef(0);
   // The file's own line break. The editor always holds canonical lines;
   // this separator is applied only when text leaves it (onChange, save).
   const fileLineBreakRef = useRef("\n");
-  const language = useMemo(() => languageSupport(languageForPath(path)), [path]);
+  const languageId = useMemo(() => languageForPath(path), [path]);
   // Vim: opt-in, loaded lazily; :w/:q/:q!/:wq/:x use this editor's own paths.
   const vimMode = useMemo(
     () =>
@@ -161,6 +167,7 @@ export default function CodeMirrorViewer({
     localDirtyRef.current = false;
     // A new file starts with its own separator; only same-file refreshes inherit it.
     fileLineBreakRef.current = fileLineBreakFor(contents, "\n");
+    const initialLanguage = cachedLanguageSupport(languageId);
     const extensions: Extension[] = [
       editableCompartment.of(bufferAccess(path, editable, savePending)),
       compositionKeysStayWithTheIme,
@@ -187,7 +194,7 @@ export default function CodeMirrorViewer({
       syntaxHighlighting(lensHighlightStyle, { fallback: true }),
       lensCodeTheme,
       EditorView.lineWrapping,
-      language,
+      languageCompartment.of(initialLanguage ?? []),
       EditorView.updateListener.of((update) => {
         if (update.docChanged && !applyingExternalContentRef.current) {
           const next = serialize(update.state, fileLineBreakRef.current);
@@ -224,14 +231,46 @@ export default function CodeMirrorViewer({
     vimMode.attach(view);
     if (editorFindEnabled) onFindReady?.(() => { openSearchPanel(view); });
 
+    const epoch = ++languageEpochRef.current;
+    let cancelled = false;
+    if (languageId !== "plain" && !initialLanguage) {
+      void loadLanguageSupport(languageId)
+        .then((extension) => {
+          if (
+            cancelled ||
+            epoch !== languageEpochRef.current ||
+            viewRef.current !== view ||
+            !extension
+          ) {
+            return;
+          }
+          view.dispatch({
+            effects: languageCompartment.reconfigure(extension),
+          });
+        })
+        .catch(() => {
+          // Graceful degradation: leave plain text rendering if grammar load fails.
+        });
+    }
+
     return () => {
+      cancelled = true;
+      languageEpochRef.current += 1;
       onFindReady?.(null);
       host.removeEventListener("keydown", handleKeyDown);
       vimMode.detach(view);
       viewRef.current = null;
       view.destroy();
     };
-  }, [appearanceCompartment, editableCompartment, language, onFindReady, path, vimMode]);
+  }, [
+    appearanceCompartment,
+    editableCompartment,
+    languageCompartment,
+    languageId,
+    onFindReady,
+    path,
+    vimMode,
+  ]);
 
   useEffect(() => {
     vimMode.setEditable(editable);
@@ -308,7 +347,7 @@ export default function CodeMirrorViewer({
   // Threads go in as data; the view is never remounted for them.
   useEffect(() => {
     viewRef.current?.dispatch({ effects: setLineComments.of(lineComments ?? null) });
-  }, [language, lineComments, path]);
+  }, [languageId, lineComments, path]);
 
   useEffect(() => {
     viewRef.current?.dispatch({

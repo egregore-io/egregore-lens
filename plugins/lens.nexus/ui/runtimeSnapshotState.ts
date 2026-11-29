@@ -6,7 +6,6 @@ export type RuntimeSnapshotState = {
   phase: "awaitingSnapshot" | "ready" | "unavailable" | "disconnected";
   generation: number; sequence: number; subscriptionId: string;
   runtime?: RuntimeSnapshotRow; runtimes?: RuntimeSnapshotRow[]; report: RuntimeReportState; closed: boolean;
-  retainedUnhealthy?: Readonly<Record<string, RuntimeSnapshotRow["presence"]>>;
 };
 
 function isSnapshotRuntimeLive(runtime: RuntimeSnapshotRow): boolean {
@@ -44,12 +43,10 @@ export function catalogRuntimeCurrent(
     return Boolean(runtime && isSnapshotRuntimeLive(runtime));
   }
   // The runtime report stream and exact-session catalog are independent reads:
-  // allow pending/unavailable streams when no negative health or retirement
-  // observation exists for this runtime, but retain known blocks across
-  // reconnects and regressed snapshots until fresh live evidence supersedes them.
-  if (snapshot.retainedUnhealthy && Object.prototype.hasOwnProperty.call(snapshot.retainedUnhealthy, runtimeId)) {
-    return false;
-  }
+  // allow pending/unavailable streams when no accepted snapshot has been
+  // observed yet, but keep last-accepted unhealthy or absent/retired evidence
+  // closed across reconnects and regressed snapshots until a fresh accepted
+  // ready frame supersedes it.
   if (!observed) return true;
   return Boolean(runtime && isSnapshotRuntimeLive(runtime));
 }
@@ -60,13 +57,7 @@ export function runtimeUnhealthyReason(
 ): string | undefined {
   if (!runtimeId || !snapshot || snapshot.closed || snapshot.phase === "disconnected") return undefined;
   const { runtime } = snapshotRuntimeRow(runtimeId, snapshot);
-  const direct = runtime ? unhealthyReasonForPresence(runtime.presence) : undefined;
-  if (direct) return direct;
-  if (snapshot.phase !== "ready" && snapshot.retainedUnhealthy
-    && Object.prototype.hasOwnProperty.call(snapshot.retainedUnhealthy, runtimeId)) {
-    return unhealthyReasonForPresence(snapshot.retainedUnhealthy[runtimeId]);
-  }
-  return undefined;
+  return runtime ? unhealthyReasonForPresence(runtime.presence) : undefined;
 }
 export function createRuntimeSnapshotState(binding: RuntimeReportBinding): RuntimeSnapshotState {
   return { phase: "awaitingSnapshot", generation: 0, sequence: 0, subscriptionId: "", report: createRuntimeReportState({ ...binding }), closed: false };
@@ -97,27 +88,26 @@ export function reduceRuntimeSnapshotState(state: RuntimeSnapshotState, value: u
     if (frame.t === "runtime.unavailable") return { ...state, sequence: frame.sequence, phase: "unavailable" };
     const runtime = frame.runtimes.find(row => row.runtimeId === binding.runtimeId);
     const report = reduceRuntimeReport(state.report, { type: "snapshot", generation: state.report.generation, runtime: runtime ?? null });
-    // A reconnect snapshot cannot make a regressed/conflicting report current.
-    const phase = runtime?.modelReport && report.phase !== "ready" ? "unavailable" : "ready";
+    // Check explicit acceptance of the incoming report (not the inherited ready
+    // phase) so regressed, conflicting, or report-dropping frames on the same
+    // socket or after reconnect never overwrite the last accepted roster.
+    const reportAccepted = report !== state.report && report.phase === "ready" && !report.invalid;
+    if (!reportAccepted) {
+      return {
+        ...state,
+        phase: "unavailable",
+        sequence: frame.sequence,
+        report,
+      };
+    }
     const runtimes = frame.runtimes.map(row => row.runtimeId === binding.runtimeId ? { ...row, modelReport: report.report } : row);
-    const { retainedUnhealthy: prevUnhealthy, ...base } = state;
-    const retainedUnhealthy: Record<string, RuntimeSnapshotRow["presence"]> = {};
-    if (phase !== "ready" && prevUnhealthy) {
-      Object.assign(retainedUnhealthy, prevUnhealthy);
-    }
-    for (const row of runtimes) {
-      if (!isSnapshotRuntimeLive(row)) {
-        retainedUnhealthy[row.runtimeId] = row.presence;
-      }
-    }
     return {
-      ...base,
-      phase,
+      ...state,
+      phase: "ready",
       sequence: frame.sequence,
       report,
       runtimes,
       runtime: runtime ? { ...runtime, modelReport: report.report } : undefined,
-      ...(Object.keys(retainedUnhealthy).length > 0 ? { retainedUnhealthy } : {}),
     };
   } catch {
     return { ...state, phase: "unavailable" };

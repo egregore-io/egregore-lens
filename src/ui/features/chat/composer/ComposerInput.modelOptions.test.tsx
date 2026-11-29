@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import type { ChatModelOptions, ChatProfileAddOnCapability } from "@/ui/workbench/contracts";
+import { createNexusSessionModelProfile } from "../../../../../plugins/lens.nexus/ui/chatContract";
+import { NexusSessionModelState } from "../../../../../plugins/lens.nexus/ui/sessionModelState";
 import { ChatContractProvider } from "../chatContractContext";
 import { ComposerInput } from "./ComposerInput";
 
@@ -11,9 +13,12 @@ vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({ listProviders: vi.fn().mockResolvedValue({ groups: [] }) }),
 }));
 
-function composer(profile: Partial<ChatProfileAddOnCapability>) {
-  const contract = createChatPlaneContract().buildConversation({
-    identity: { chatId: "model-options", scope: "primary" },
+function buildContract(
+  profile: Partial<ChatProfileAddOnCapability>,
+  identity?: Partial<Parameters<ReturnType<typeof createChatPlaneContract>["buildConversation"]>[0]["identity"]>,
+) {
+  return createChatPlaneContract().buildConversation({
+    identity: { chatId: "model-options", scope: "primary", ...identity },
     transcript: { messages: [], rows: [] },
     composer: { submit: vi.fn() },
     addOns: {
@@ -28,11 +33,31 @@ function composer(profile: Partial<ChatProfileAddOnCapability>) {
       },
     },
   });
-  return render(
+}
+
+function composer(
+  profile: Partial<ChatProfileAddOnCapability>,
+  identity?: Partial<Parameters<ReturnType<typeof createChatPlaneContract>["buildConversation"]>[0]["identity"]>,
+) {
+  const contract = buildContract(profile, identity);
+  const view = render(
     <ChatContractProvider contract={contract}>
       <div data-testid="composer-frame"><ComposerInput /></div>
     </ChatContractProvider>,
   );
+  return {
+    ...view,
+    rerenderProfile(
+      nextProfile: Partial<ChatProfileAddOnCapability>,
+      nextIdentity?: Partial<Parameters<ReturnType<typeof createChatPlaneContract>["buildConversation"]>[0]["identity"]>,
+    ) {
+      view.rerender(
+        <ChatContractProvider contract={buildContract(nextProfile, nextIdentity ?? identity)}>
+          <div data-testid="composer-frame"><ComposerInput /></div>
+        </ChatContractProvider>,
+      );
+    },
+  };
 }
 
 function openMenu() {
@@ -46,7 +71,7 @@ const levels = (select = vi.fn()): ChatModelOptions => ({
   controls: [
     { id: "effort", label: "Reasoning", role: "reasoning", current: "medium", select,
       choices: [{ id: "low", label: "Low" }, { id: "medium", label: "Medium" }, { id: "high", label: "High" }] },
-    { id: "mode", label: "Mode", current: "default", select: vi.fn(),
+    { id: "mode", label: "Mode", bindingKey: "rt-1", current: "default", select: vi.fn(),
       choices: [{ id: "default", label: "Default", description: "Ask before edits" }, { id: "plan", label: "Plan" }] },
   ],
 });
@@ -59,26 +84,616 @@ describe("composer model options column", () => {
     expect(screen.getByTestId("composer-chip-effort").textContent).toBe("Medium");
   });
 
-  it("lists the model's levels beside the models and sends a pick", async () => {
+  it("lists the model's levels under the models and sends a pick", async () => {
     const select = vi.fn();
     composer({ modelOptions: levels(select) });
     openMenu();
-    const column = await screen.findByTestId("composer-model-options");
-    expect(column.textContent).toContain("Reasoning");
-    expect(column.textContent).toContain("GPT-5.5");
+    const panel = await screen.findByTestId("composer-model-options");
+    // "Reasoning" reads as Effort; the mode reads as Permissions (T-525).
+    expect(panel.textContent).toContain("Effort");
     const medium = screen.getByRole("menuitemradio", { name: "Medium" });
     expect(medium.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(screen.getByRole("menuitemradio", { name: "High" }));
     await waitFor(() => expect(select).toHaveBeenCalledWith("high"));
-    // Other options sit below as one row naming the current choice.
-    expect(screen.getByRole("menuitem", { name: "Mode: Default" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Permissions: Ask first" })).toBeTruthy();
   });
 
-  it("says why there are no levels instead of hiding the column", async () => {
+  it("splits plan out of the mode into its own switch", async () => {
+    const options = levels();
+    const select = vi.fn();
+    composer({ modelOptions: { ...options, controls: [options.controls[0], { ...options.controls[1], select }] } });
+    openMenu();
+    const plan = await screen.findByRole("menuitemcheckbox", { name: "Plan mode" });
+    expect(plan.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(plan);
+    await waitFor(() => expect(select).toHaveBeenCalledWith("plan"));
+  });
+
+  it("shows a plan bar on the composer while plan mode is on, and Exit returns to the confirmed prior mode", async () => {
+    const options = levels();
+    const select = vi.fn();
+    const view = composer({ modelOptions: { ...options, controls: [options.controls[0], { ...options.controls[1], current: "default", select }] } });
+    view.rerenderProfile({ modelOptions: { ...options, controls: [options.controls[0], { ...options.controls[1], current: "plan", select }] } });
+    expect(screen.getByTestId("composer-plan-bar").textContent).toContain("Plan mode");
+    // The chip stays model and effort only: plan is a composer state.
+    expect(screen.getByRole("button", { name: /GPT-5.5/ }).textContent).not.toContain("Plan");
+    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    await waitFor(() => expect(select).toHaveBeenCalledWith("default"));
+  });
+
+  it("does not silently choose Auto when Exit is clicked without a confirmed prior non-plan mode", async () => {
+    const select = vi.fn();
+    composer({
+      modelOptions: {
+        modelLabel: "GPT-5.5",
+        controls: [{
+          id: "mode", label: "Mode", current: "plan", select,
+          choices: [
+            { id: "auto", label: "Auto" },
+            { id: "plan", label: "Plan" },
+            { id: "manual", label: "Manual" },
+          ],
+        }],
+      },
+    });
+    expect(screen.getByTestId("composer-plan-bar").textContent).toContain("Plan mode");
+    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    expect(select).not.toHaveBeenCalled();
+    await screen.findByTestId("composer-model-options");
+    expect(screen.getByRole("menuitemcheckbox", { name: "Plan mode" }).getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("requires an explicit choice on Exit after the confirmed prior mode is removed or session identity changes", async () => {
+    const select = vi.fn();
+    const choicesWithAccept = [
+      { id: "auto", label: "Auto" },
+      { id: "accept_edits", label: "Accept edits" },
+      { id: "plan", label: "Plan" },
+    ];
+    const view = composer(
+      { modelOptions: { controls: [{ id: "mode", label: "Mode", bindingKey: "rt-one", current: "accept_edits", select, choices: choicesWithAccept }] } },
+      { sessionId: "s_one" },
+    );
+    view.rerenderProfile(
+      { modelOptions: { controls: [{ id: "mode", label: "Mode", bindingKey: "rt-one", current: "plan", select, choices: choicesWithAccept }] } },
+      { sessionId: "s_one" },
+    );
+    // Changing session identity invalidates the prior mode from s_one.
+    view.rerenderProfile(
+      { modelOptions: { controls: [{ id: "mode", label: "Mode", bindingKey: "rt-one", current: "plan", select, choices: choicesWithAccept }] } },
+      { sessionId: "s_two" },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    expect(select).not.toHaveBeenCalled();
+    await screen.findByTestId("composer-model-options");
+  });
+
+  it("does not restore a prior permission from a different model runtime bindingKey or without a bindingKey", async () => {
+    const selectA = vi.fn();
+    const selectB = vi.fn();
+    const modeChoices = [
+      { id: "auto", label: "Auto" },
+      { id: "plan", label: "Plan" },
+      { id: "manual", label: "Manual" },
+    ];
+    const identity = { chatId: "same-chat", sessionId: "s_same", sourceKey: "gw|a|s_same" };
+    const view = composer(
+      {
+        modelOptions: {
+          controls: [{ id: "mode", label: "Mode", bindingKey: "rt-a", current: "auto", select: selectA, choices: modeChoices }],
+        },
+      },
+      identity,
+    );
+    // Same mounted chat/session/sourceKey, replaced by runtime B in Plan mode.
+    view.rerenderProfile(
+      {
+        modelOptions: {
+          controls: [{ id: "mode", label: "Mode", bindingKey: "rt-b", current: "plan", select: selectB, choices: modeChoices }],
+        },
+      },
+      identity,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    expect(selectA).not.toHaveBeenCalled();
+    expect(selectB).not.toHaveBeenCalled();
+    await screen.findByTestId("composer-model-options");
+
+    // Without any bindingKey on the mode control, prior non-plan evidence is not retained across reads.
+    cleanup();
+    const selectNoBind = vi.fn();
+    const viewNoBind = composer(
+      { modelOptions: { controls: [{ id: "mode", label: "Mode", current: "auto", select: selectNoBind, choices: modeChoices }] } },
+      identity,
+    );
+    viewNoBind.rerenderProfile(
+      { modelOptions: { controls: [{ id: "mode", label: "Mode", current: "plan", select: selectNoBind, choices: modeChoices }] } },
+      identity,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    expect(selectNoBind).not.toHaveBeenCalled();
+    await screen.findByTestId("composer-model-options");
+  });
+
+  it("enforces nativeBindingId incarnation proof across the real Nexus wire parser and option projector", async () => {
+    const wireTarget = { gateway: "http://gateway", agentId: "a_agy", sessionId: "s_shared" };
+    const makePayload = (revision: number, modeValue: string, bindingId?: string) => ({
+      version: 1,
+      binding: { agentId: "a_agy", runtimeId: "s_shared", sessionId: "s_shared" },
+      backend: "acp",
+      revision,
+      availability: "available",
+      reason: null,
+      selectors: [{ id: "model", name: "Model", category: "model", type: "select", currentValue: "m1", options: [{ value: "m1", name: "M1" }] }],
+      configured: [{ configId: "model", value: "m1" }],
+      configOptions: [
+        { id: "model", name: "Model", category: "model", type: "select", currentValue: "m1", options: [{ value: "m1", name: "M1" }] },
+        {
+          id: "mode",
+          name: "Mode",
+          category: "mode",
+          type: "select",
+          currentValue: modeValue,
+          options: [
+            { value: "auto", name: "Auto" },
+            { value: "plan", name: "Plan" },
+            { value: "manual", name: "Manual" },
+          ],
+        },
+      ],
+      reportedActive: null,
+      methods: ["session/set_config_option"],
+      ...(bindingId ? { modelSwitch: { bindingId } } : {}),
+    });
+    const projectWire = (
+      store: NexusSessionModelState,
+      payload: ReturnType<typeof makePayload>,
+      configureOption: NonNullable<Parameters<typeof createNexusSessionModelProfile>[0]["configureOption"]>,
+    ) => {
+      store.replaceCatalog(wireTarget, payload);
+      const snapshot = store.getSnapshot(wireTarget);
+      const projected = createNexusSessionModelProfile({
+        snapshot,
+        refreshCatalog: async () => snapshot,
+        readSnapshot: () => snapshot,
+        setDesired: vi.fn(),
+        configureNative: vi.fn(),
+        configureOption,
+      });
+      return { presentation: projected.presentation, modelOptions: projected.modelOptions };
+    };
+    const identity = { chatId: "wire-chat", agentId: "a_agy", sessionId: "s_shared", sourceKey: "gw|a_agy|s_shared" };
+
+    // 1. Same incarnation witness across reread preserves confirmed prior mode.
+    const store1 = new NexusSessionModelState();
+    const configure1 = vi.fn(async () => {});
+    const view1 = composer(projectWire(store1, makePayload(1, "auto", "inc-a"), configure1), identity);
+    view1.rerenderProfile(projectWire(store1, makePayload(2, "plan", "inc-a"), configure1), identity);
+    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    await waitFor(() => expect(configure1).toHaveBeenCalledWith(expect.objectContaining({ configId: "mode" }), "auto"));
+    cleanup();
+
+    // 2. Same (gateway, agentId, sessionId, runtimeId) but distinct incarnation rejects A's prior Auto.
+    const store2 = new NexusSessionModelState();
+    const configureA = vi.fn(async () => {});
+    const configureB = vi.fn(async () => {});
+    const view2 = composer(projectWire(store2, makePayload(1, "auto", "inc-a"), configureA), identity);
+    view2.rerenderProfile(projectWire(store2, makePayload(2, "plan", "inc-b"), configureB), identity);
+    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    expect(configureA).not.toHaveBeenCalled();
+    expect(configureB).not.toHaveBeenCalled();
+    await screen.findByTestId("composer-model-options");
+    cleanup();
+
+    // 3. Same tuple with no nativeBindingId witness rejects prior Auto.
+    const store3 = new NexusSessionModelState();
+    const configureNoWitness = vi.fn(async () => {});
+    const view3 = composer(projectWire(store3, makePayload(1, "auto"), configureNoWitness), identity);
+    view3.rerenderProfile(projectWire(store3, makePayload(2, "plan"), configureNoWitness), identity);
+    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    expect(configureNoWitness).not.toHaveBeenCalled();
+    await screen.findByTestId("composer-model-options");
+  });
+
+  it("does not select a model when Enter is held/repeated across fallback Plan Exit, while fresh search Enter still works", async () => {
+    const setModel = vi.fn();
+    const select = vi.fn();
+    const modeChoices = [
+      { id: "auto", label: "Auto" },
+      { id: "plan", label: "Plan" },
+      { id: "manual", label: "Manual" },
+    ];
+    composer({
+      setModel,
+      listModelGroups: async () => [
+        { provider: "gpt-5.5-mini", available: true, models: [{ id: "gpt-5.5-mini", label: "GPT-5.5 Mini", model: "gpt-5.5-mini", catalogOffer: "offer-1" }] },
+      ],
+      modelOptions: {
+        controls: [{ id: "mode", label: "Mode", bindingKey: "rt-a", current: "plan", select, choices: modeChoices }],
+      },
+    });
+    const exitBtn = screen.getByRole("button", { name: "Exit" });
+    exitBtn.focus();
+    fireEvent.keyDown(exitBtn, { key: "Enter", repeat: false });
+    fireEvent.click(exitBtn);
+
+    await screen.findByTestId("composer-model-options");
+    await screen.findByRole("menuitemcheckbox", { name: /GPT-5.5 Mini/ });
+    const search = screen.getByRole("textbox", { name: "Search models" });
+    expect(document.activeElement).not.toBe(search);
+
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Enter", repeat: true });
+    fireEvent.keyDown(search, { key: "Enter", repeat: true });
+    expect(setModel).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
+
+    // Fresh Enter in a deliberately focused search still selects the first enabled model.
+    search.focus();
+    fireEvent.keyDown(search, { key: "Enter", repeat: false });
+    await waitFor(() =>
+      expect(setModel).toHaveBeenCalledWith(expect.objectContaining({ provider: "gpt-5.5-mini", catalogOffer: "offer-1" })),
+    );
+  });
+
+  it("lands keyboard focus on enabled Permissions during option-only Plan Exit fallback and hands ArrowDown from empty search to option controls", async () => {
+    const setModel = vi.fn();
+    const select = vi.fn();
+    const modeChoices = [
+      { id: "auto", label: "Auto" },
+      { id: "plan", label: "Plan" },
+      { id: "manual", label: "Manual" },
+    ];
+    composer({
+      setModel,
+      listModelGroups: async () => [],
+      modelOptions: {
+        controls: [{ id: "mode", label: "Mode", bindingKey: "rt-a", current: "plan", select, choices: modeChoices }],
+      },
+    });
+    const exitBtn = screen.getByRole("button", { name: "Exit" });
+    exitBtn.focus();
+    fireEvent.keyDown(exitBtn, { key: "Enter", repeat: false });
+    fireEvent.click(exitBtn);
+
+    await screen.findByTestId("composer-model-options");
+    const permTrigger = await screen.findByRole("menuitem", { name: "Permissions: Choose…" });
+    await waitFor(() => expect(document.activeElement).toBe(permTrigger));
+
+    // Also when search is focused with no model rows, ArrowDown hands focus to enabled option controls.
+    const search = screen.getByRole("textbox", { name: "Search models" });
+    search.focus();
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(permTrigger);
+
+    // Complete keyboard-only path into Permissions submenu -> Manual.
+    fireEvent.keyDown(permTrigger, { key: "Enter", repeat: false });
+    const manualItem = await screen.findByRole("menuitemradio", { name: "Ask first" });
+    fireEvent.keyDown(manualItem, { key: "Enter", repeat: false });
+    fireEvent.click(manualItem);
+    await waitFor(() => expect(select).toHaveBeenCalledWith("manual"));
+    expect(setModel).not.toHaveBeenCalled();
+  });
+
+  it("focuses the exact Plan-owning Permissions control even when a preceding non-Plan Mode control exists", async () => {
+    const selectSpeed = vi.fn();
+    const selectPlan = vi.fn();
+    composer({
+      listModelGroups: async () => [],
+      modelOptions: {
+        controls: [
+          {
+            id: "speed_mode",
+            label: "Mode",
+            bindingKey: "rt-a",
+            current: "fast",
+            select: selectSpeed,
+            choices: [
+              { id: "fast", label: "Fast" },
+              { id: "careful", label: "Careful" },
+            ],
+          },
+          {
+            id: "mode",
+            label: "Mode",
+            bindingKey: "rt-a",
+            current: "plan",
+            select: selectPlan,
+            choices: [
+              { id: "auto", label: "Auto" },
+              { id: "plan", label: "Plan" },
+              { id: "manual", label: "Manual" },
+            ],
+          },
+        ],
+      },
+    });
+    const exitBtn = screen.getByRole("button", { name: "Exit" });
+    exitBtn.focus();
+    fireEvent.keyDown(exitBtn, { key: "Enter", repeat: false });
+    fireEvent.click(exitBtn);
+
+    await screen.findByTestId("composer-model-options");
+    const planOwnerTrigger = await screen.findByRole("menuitem", { name: "Permissions: Choose…" });
+    const speedTrigger = screen.getByRole("menuitem", { name: "Permissions: Fast" });
+    await waitFor(() => expect(document.activeElement).toBe(planOwnerTrigger));
+    expect(document.activeElement).not.toBe(speedTrigger);
+  });
+
+  it("disables the Permissions trigger with a reason when the Plan owner offers no eligible non-plan alternatives", async () => {
+    const select = vi.fn();
+    composer({
+      modelOptions: {
+        controls: [
+          {
+            id: "mode",
+            label: "Mode",
+            bindingKey: "rt-a",
+            current: "plan",
+            select,
+            choices: [
+              { id: "plan", label: "Plan" },
+              { id: "auto", label: "Auto", disabledReason: "Locked by policy" },
+            ],
+          },
+        ],
+      },
+    });
+    openMenu();
+    const panel = await screen.findByTestId("composer-model-options");
+    const permTrigger = await screen.findByRole("menuitem", { name: "Permissions: Choose…" });
+    expect(permTrigger.getAttribute("aria-disabled")).toBe("true");
+    expect(panel.textContent).toContain("No other permission modes are available.");
+    fireEvent.click(permTrigger);
+    expect(screen.queryByRole("menuitemradio", { name: "Auto" })).toBeNull();
+  });
+
+  it("disables PlanModeBar Exit with reason and does not open picker onto Low effort when no non-plan alternative is eligible", () => {
+    const selectEffort = vi.fn();
+    const selectMode = vi.fn();
+    composer({
+      modelOptions: {
+        controls: [
+          {
+            id: "effort",
+            label: "Reasoning",
+            role: "reasoning",
+            current: "high",
+            select: selectEffort,
+            choices: [
+              { id: "low", label: "Low" },
+              { id: "high", label: "High" },
+            ],
+          },
+          {
+            id: "mode",
+            label: "Mode",
+            bindingKey: "rt-a",
+            current: "plan",
+            select: selectMode,
+            choices: [
+              { id: "plan", label: "Plan" },
+              { id: "auto", label: "Auto", disabledReason: "Locked by policy" },
+            ],
+          },
+        ],
+      },
+    });
+    const bar = screen.getByTestId("composer-plan-bar");
+    expect(bar.textContent).toContain("No other permission modes are available.");
+    const exitBtn = screen.getByRole("button", { name: "Exit" }) as HTMLButtonElement;
+    expect(exitBtn.disabled).toBe(true);
+    expect(exitBtn.getAttribute("title")).toBe("No other permission modes are available.");
+
+    fireEvent.click(exitBtn);
+    expect(screen.queryByTestId("composer-model-options")).toBeNull();
+    expect(screen.queryByRole("menuitemradio", { name: "Low" })).toBeNull();
+    expect(selectEffort).not.toHaveBeenCalled();
+    expect(selectMode).not.toHaveBeenCalled();
+  });
+
+  it("rejects a held gesture on an effort segment when the offer is replaced before release, while a fresh press succeeds", async () => {
+    const selectA = vi.fn();
+    const selectB = vi.fn();
+    const view = composer({ modelOptions: levels(selectA) });
+    openMenu();
+    const highA = await screen.findByRole("menuitemradio", { name: "High" });
+    fireEvent.pointerDown(highA);
+    view.rerenderProfile({ modelOptions: levels(selectB) });
+    const highB = screen.getByRole("menuitemradio", { name: "High" });
+    fireEvent.pointerUp(highB);
+    fireEvent.click(highB);
+    expect(selectA).not.toHaveBeenCalled();
+    expect(selectB).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(highB);
+    fireEvent.pointerUp(highB);
+    fireEvent.click(highB);
+    await waitFor(() => expect(selectB).toHaveBeenCalledWith("high"));
+    expect(selectB).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a held gesture on Plan mode switch when replaced and ignores repeated Enter/Space", async () => {
+    const options = levels();
+    const selectA = vi.fn();
+    const selectB = vi.fn();
+    const view = composer({
+      modelOptions: { ...options, controls: [options.controls[0], { ...options.controls[1], select: selectA }] },
+    });
+    openMenu();
+    const planA = await screen.findByRole("menuitemcheckbox", { name: "Plan mode" });
+    fireEvent.pointerDown(planA);
+    view.rerenderProfile({
+      modelOptions: { ...options, controls: [options.controls[0], { ...options.controls[1], select: selectB }] },
+    });
+    const planB = screen.getByRole("menuitemcheckbox", { name: "Plan mode" });
+    fireEvent.pointerUp(planB);
+    fireEvent.click(planB);
+    expect(selectA).not.toHaveBeenCalled();
+    expect(selectB).not.toHaveBeenCalled();
+
+    // Repeated Enter keydown must not activate.
+    fireEvent.keyDown(planB, { key: "Enter", repeat: true });
+    expect(selectB).not.toHaveBeenCalled();
+
+    // Fresh non-repeat Enter succeeds once.
+    fireEvent.keyDown(planB, { key: "Enter", repeat: false });
+    await waitFor(() => expect(selectB).toHaveBeenCalledWith("plan"));
+  });
+
+  it("rejects a held gesture on PlanModeBar Exit when the mode offer is replaced before release", async () => {
+    const options = levels();
+    const selectA = vi.fn();
+    const selectB = vi.fn();
+    const view = composer({
+      modelOptions: { ...options, controls: [options.controls[0], { ...options.controls[1], current: "default", select: selectA }] },
+    });
+    view.rerenderProfile({
+      modelOptions: { ...options, controls: [options.controls[0], { ...options.controls[1], current: "plan", select: selectA }] },
+    });
+    const exitBtn = screen.getByRole("button", { name: "Exit" });
+    fireEvent.pointerDown(exitBtn);
+    view.rerenderProfile({
+      modelOptions: { ...options, controls: [options.controls[0], { ...options.controls[1], current: "plan", select: selectB }] },
+    });
+    fireEvent.pointerUp(exitBtn);
+    fireEvent.click(exitBtn);
+    expect(selectA).not.toHaveBeenCalled();
+    expect(selectB).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(exitBtn);
+    fireEvent.pointerUp(exitBtn);
+    fireEvent.click(exitBtn);
+    await waitFor(() => expect(selectB).toHaveBeenCalledWith("default"));
+  });
+
+  it("rejects a held gesture on a Permissions menu item when replaced before release", async () => {
+    const options = levels();
+    const selectA = vi.fn();
+    const selectB = vi.fn();
+    const modeChoices = [
+      { id: "default", label: "Default", description: "Ask before edits" },
+      { id: "accept_edits", label: "Accept edits" },
+      { id: "plan", label: "Plan" },
+    ];
+    const view = composer({
+      modelOptions: { ...options, controls: [options.controls[0], { ...options.controls[1], choices: modeChoices, select: selectA }] },
+    });
+    openMenu();
+    const permTrigger = await screen.findByRole("menuitem", { name: "Permissions: Ask first" });
+    fireEvent.click(permTrigger);
+    const acceptA = await screen.findByRole("menuitemradio", { name: "Accept edits" });
+    fireEvent.pointerDown(acceptA);
+    view.rerenderProfile({
+      modelOptions: { ...options, controls: [options.controls[0], { ...options.controls[1], choices: modeChoices, select: selectB }] },
+    });
+    const acceptB = screen.getByRole("menuitemradio", { name: "Accept edits" });
+    fireEvent.pointerUp(acceptB);
+    fireEvent.click(acceptB);
+    expect(selectA).not.toHaveBeenCalled();
+    expect(selectB).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(acceptB);
+    fireEvent.pointerUp(acceptB);
+    fireEvent.click(acceptB);
+    await waitFor(() => expect(selectB).toHaveBeenCalledWith("accept_edits"));
+  });
+
+  it("refreshes model offers when options republish while the model menu stays open", async () => {
+    const setModel = vi.fn();
+    let offer = "offer-1";
+    const listModelGroups = vi.fn(async () => [
+      { provider: "gpt-5.5", available: true, models: [{ id: "gpt-5.5", label: "GPT-5.5", model: "gpt-5.5", catalogOffer: offer }] },
+      { provider: "gpt-5.5-mini", available: true, models: [{ id: "gpt-5.5-mini", label: "GPT-5.5 Mini", model: "gpt-5.5-mini", catalogOffer: offer }] },
+    ]);
+    const view = composer({ setModel, listModelGroups, modelOptions: levels() });
+    openMenu();
+    await screen.findByRole("menuitemcheckbox", { name: /Mini/ });
+
+    // Option change republishes catalog (new modelOptions) while menu stays open.
+    offer = "offer-2";
+    view.rerenderProfile({ setModel, listModelGroups, modelOptions: levels() });
+    await waitFor(() => expect(listModelGroups).toHaveBeenCalledTimes(2));
+    const mini = await screen.findByRole("menuitemcheckbox", { name: /Mini/ });
+    await waitFor(() => expect(mini.getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(mini);
+    await waitFor(() => expect(setModel).toHaveBeenCalledWith(expect.objectContaining({ provider: "gpt-5.5-mini", catalogOffer: "offer-2" })));
+  });
+
+  it("has no plan bar or switch for an agent without a plan mode", async () => {
+    const options = levels();
+    composer({ modelOptions: { ...options, controls: [options.controls[0]] } });
+    expect(screen.queryByTestId("composer-plan-bar")).toBeNull();
+    openMenu();
+    await screen.findByTestId("composer-model-options");
+    expect(screen.queryByRole("menuitemcheckbox", { name: "Plan mode" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /Permissions/ })).toBeNull();
+  });
+
+  it("picks the first match with Enter in the search", async () => {
+    const setModel = vi.fn();
+    composer({
+      setModel,
+      listModelGroups: async () => [
+        { provider: "gpt-5.5", available: true, models: [{ id: "gpt-5.5", label: "GPT-5.5", model: "gpt-5.5" }] },
+        { provider: "gpt-5.5-mini", available: true, models: [{ id: "gpt-5.5-mini", label: "GPT-5.5 Mini", model: "gpt-5.5-mini" }] },
+      ],
+    });
+    openMenu();
+    await screen.findByRole("menuitemcheckbox", { name: /Mini/ });
+    const search = screen.getByRole("textbox", { name: "Search models" });
+    fireEvent.change(search, { target: { value: "mini" } });
+    await waitFor(() => expect(screen.queryAllByRole("menuitemcheckbox")).toHaveLength(1));
+    fireEvent.keyDown(search, { key: "Enter" });
+    await waitFor(() => expect(setModel).toHaveBeenCalledWith(expect.objectContaining({ provider: "gpt-5.5-mini" })));
+  });
+
+  it("hides maker hairline gaps while searching", async () => {
+    composer({
+      listModelGroups: async () => [
+        { provider: "gemini-4-neon", available: true, models: [{ id: "gemini-4-neon", label: "Gemini 4 Neon", model: "gemini-4-neon" }] },
+        { provider: "claude-opus-5-5", available: true, models: [{ id: "claude-opus-5-5", label: "Claude Opus 5.5", model: "claude-opus-5-5" }] },
+      ],
+    });
+    openMenu();
+    await screen.findByRole("menuitemcheckbox", { name: /Claude Opus/ });
+    const list = document.body.querySelector(".lens-composer-model-list")!;
+    expect(list.querySelectorAll(".lens-composer-model-gap")).toHaveLength(1);
+    fireEvent.change(screen.getByRole("textbox", { name: "Search models" }), { target: { value: "-" } });
+    await waitFor(() => expect(list.getAttribute("data-query")).toBe("true"));
+    expect(list.querySelectorAll(".lens-composer-model-gap")).toHaveLength(0);
+  });
+
+  it("moves focus across enabled effort segments with ArrowLeft and ArrowRight", async () => {
+    const options = levels();
+    composer({
+      modelOptions: {
+        ...options,
+        controls: [{
+          ...options.controls[0],
+          choices: [
+            { id: "low", label: "Low" },
+            { id: "medium", label: "Medium", disabledReason: "Unavailable" },
+            { id: "high", label: "High" },
+          ],
+        }],
+      },
+    });
+    openMenu();
+    const low = await screen.findByRole("menuitemradio", { name: "Low" });
+    const high = screen.getByRole("menuitemradio", { name: "High" });
+    low.focus();
+    fireEvent.keyDown(low, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(high);
+    fireEvent.keyDown(high, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(low);
+  });
+
+  it("says why there are no levels instead of hiding the row", async () => {
     composer({ modelOptions: { controls: [], reasoningUnavailableReason: "Claude Code doesn't tell Lens its effort levels." } });
     openMenu();
-    expect((await screen.findByTestId("composer-model-options")).textContent)
-      .toContain("Claude Code doesn't tell Lens its effort levels.");
+    const off = await screen.findByTestId("composer-model-effort-off");
+    expect(off.getAttribute("title")).toBe("Claude Code doesn't tell Lens its effort levels.");
+    expect(off.getAttribute("aria-label")).toBe("Claude Code doesn't tell Lens its effort levels.");
   });
 
   it("disables locked levels and shows the reason", async () => {
@@ -90,12 +705,77 @@ describe("composer model options column", () => {
     expect(screen.getByRole("menuitemradio", { name: "High" }).getAttribute("aria-disabled")).toBe("true");
   });
 
-  it("shows the global-default risk as text in the open menu, not as a chip icon", async () => {
-    const note = "Picking a model runs /model in Claude Code. It may also save the model as its default for new sessions.";
-    composer({ presentation: { label: "GPT-5.5", title: "Configured GPT-5.5.", readOnly: false, choiceNote: note } });
-    expect(screen.queryByRole("img", { name: note })).toBeNull();
+  it("renders no open-menu global-default note banner while preserving catalogWarning error banners", async () => {
+    composer({ presentation: { label: "GPT-5.5", title: "Configured GPT-5.5.", readOnly: false } });
     openMenu();
-    expect((await screen.findByTestId("composer-model-note")).textContent).toBe(note);
+    expect(screen.queryByTestId("composer-model-note")).toBeNull();
+
+    cleanup();
+    composer({
+      presentation: {
+        label: "GPT-5.5",
+        title: "Catalog unavailable",
+        readOnly: true,
+        catalogWarning: "Catalog failed to refresh",
+      },
+      modelOptions: levels(),
+    });
+    openMenu();
+    const warning = await screen.findByTestId("composer-model-note");
+    expect(warning.getAttribute("data-tone")).toBe("warning");
+    expect(warning.textContent).toContain("Catalog failed to refresh");
+  });
+
+  it("refreshes open-menu catalogOffers immediately when profile.modelGroups updates without waiting for listModelGroups", async () => {
+    const setModel = vi.fn();
+    let resolvePending: ((groups: never[]) => void) | undefined;
+    const listModelGroups = vi.fn(
+      () =>
+        new Promise<never[]>((resolve) => {
+          resolvePending = resolve;
+        }),
+    );
+    const oldGroups = [
+      {
+        provider: "claude",
+        available: true,
+        models: [{ id: "sonnet-4", label: "Sonnet 4", model: "sonnet-4", catalogOffer: "offer-v1" }],
+      },
+    ];
+    const newGroups = [
+      {
+        provider: "claude",
+        available: true,
+        models: [{ id: "sonnet-4", label: "Sonnet 4", model: "sonnet-4", catalogOffer: "offer-v2" }],
+      },
+    ];
+
+    const view = composer({
+      setModel,
+      listModelGroups,
+      modelGroups: oldGroups,
+    });
+    openMenu();
+    await waitFor(() => expect(listModelGroups).toHaveBeenCalledTimes(1));
+    resolvePending?.(oldGroups as never[]);
+
+    await screen.findByRole("menuitemcheckbox", { name: /Sonnet 4/ });
+    listModelGroups.mockImplementationOnce(() => new Promise<never[]>(() => {}));
+    view.rerenderProfile({
+      setModel,
+      listModelGroups,
+      modelGroups: newGroups,
+    });
+
+    const row = await screen.findByRole("menuitemcheckbox", { name: /Sonnet 4/ });
+    expect(row.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.pointerDown(row, { button: 0, ctrlKey: false });
+    fireEvent.click(row);
+    await waitFor(() =>
+      expect(setModel).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: "sonnet-4", catalogOffer: "offer-v2" }),
+      ),
+    );
   });
 });
 
@@ -131,6 +811,29 @@ describe("read-only model with writable options", () => {
     });
     expect(screen.queryByRole("button", { name: /GPT-5.5/ })).toBeNull();
     expect(screen.getByRole("group", { name: "Configured GPT-5.5." })).toBeTruthy();
+  });
+
+  it("switches cleanly between readOnly/locked and writable states without hook-order violations", async () => {
+    const options = levels();
+    const locked = { ...options, controls: options.controls.map((control) => ({ ...control, disabledReason: "Locked." })) };
+    const view = composer({
+      presentation: { label: "GPT-5.5", title: "Configured GPT-5.5.", readOnly: true },
+      modelOptions: locked,
+    });
+    expect(screen.getByRole("group", { name: "Configured GPT-5.5." })).toBeTruthy();
+
+    view.rerenderProfile({
+      presentation: { label: "GPT-5.5", title: "Configured GPT-5.5.", readOnly: false },
+      modelOptions: options,
+    });
+    openMenu();
+    await screen.findByTestId("composer-model-options");
+
+    view.rerenderProfile({
+      presentation: { label: "GPT-5.5", title: "Configured GPT-5.5.", readOnly: true },
+      modelOptions: locked,
+    });
+    await waitFor(() => expect(screen.getByRole("group", { name: "Configured GPT-5.5." })).toBeTruthy());
   });
 });
 
@@ -187,5 +890,15 @@ describe("slash command list (T-522)", () => {
     const list = screen.getByRole("listbox", { name: "Commands for trisha" });
     expect(screen.getByTestId("composer-frame").contains(list)).toBe(false);
     expect(document.body.contains(list)).toBe(true);
+  });
+});
+
+describe("model marks (T-525)", () => {
+  it("reads the maker off the model id when the group key is not a mark", async () => {
+    const { modelMarkKey } = await import("./modelMark");
+    expect(modelMarkKey("gemini-4-neon", "gemini-4-neon")).toBe("gemini");
+    expect(modelMarkKey("claude-opus-5-5", "claude-opus-5-5")).toBe("claude");
+    expect(modelMarkKey("gpt-5.5", "gpt-5.5")).toBe("openai");
+    expect(modelMarkKey("anthropic", "anything")).toBe("anthropic");
   });
 });

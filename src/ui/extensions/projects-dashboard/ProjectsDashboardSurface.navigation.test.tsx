@@ -2303,6 +2303,51 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(mockActionSourceRefresh).toHaveBeenCalledOnce();
   });
 
+  it("lists the person's tickets that have no project, with their Now and Left, Done and Open (T-480)", async () => {
+    mockActionSourceRefresh.mockResolvedValue([{
+      id: "earl-install",
+      ref: "T-541",
+      title: "Earl: test the r8g build",
+      description: "Now: READY. Lens-only.\nLeft:\n1. Earl runs it.\n2. trisha verifies.\n\nWhat it is: a test.",
+      status: "todo",
+      project: "",
+      egregoreProjectId: "",
+      assignee: { type: "user", id: "earl" },
+      metadata: {},
+      updatedAt: 20,
+    }, {
+      id: "someone-else",
+      title: "Not Earl's ticket",
+      description: "",
+      status: "todo",
+      project: "",
+      egregoreProjectId: "",
+      assignee: { type: "user", id: "trisha" },
+      metadata: {},
+      updatedAt: 20,
+    }]);
+    projectIntegrations.push({
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board", contract: "lens.project-action-board", version: 1, title: "Action Board",
+        goToLabel: "Go to Action Board", Render: () => null,
+        open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+        actionItems: { getSnapshot: () => [], subscribe: () => () => undefined, refresh: mockActionSourceRefresh },
+        ticketReview: { Description: ({ text }: { text: string }) => <p>{text}</p> },
+      },
+    });
+    render(homeSurface());
+    const row = await screen.findByRole("button", { name: /Action Board, Earl: test the r8g build/ });
+    expect(screen.queryByText("Not Earl's ticket")).toBeNull();
+    fireEvent.click(row);
+    const brief = await screen.findByTestId("project-need-brief");
+    expect(brief.textContent).toContain("READY. Lens-only.");
+    expect(within(brief).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Earl runs it.", "trisha verifies."]);
+    expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Send back" })).toBeNull();
+  });
+
   function homeSurface() {
     const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
     return (

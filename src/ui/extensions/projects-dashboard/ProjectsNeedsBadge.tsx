@@ -4,6 +4,7 @@ import {
   listRegisteredProjectIntegrations,
   registeredExtensionsRevision,
   subscribeRegisteredExtensions,
+  useAgentHealthAlerts,
   useWaitingAgentRequests,
 } from "@/ui/extensions/host";
 import { officialProjectIntegration } from "./projectDependencyState";
@@ -21,7 +22,8 @@ type Props = {
 
 /** Follow the visible Center when present, otherwise project the same queue beside the icon. */
 export function ProjectsNeedsBadge({ homePaneId, projects, sessions, children }: Props) {
-  const requestCount = useWaitingAgentRequests().length;
+  // Everything that needs the person: agent requests, health alerts, then the board.
+  const requestCount = useWaitingAgentRequests().length + useAgentHealthAlerts().length;
   const { boardCount } = useProjectsHomeRail(homePaneId);
   if (homePaneId) return children(boardCount + requestCount);
   return <ProjectsNeedsBadgeReader projects={projects} sessions={sessions}>

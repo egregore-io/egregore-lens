@@ -136,7 +136,7 @@ it("puts the exact project's amber agent requests above decisions and removes th
   render(<Panel {...base} detail={detail} />);
   const panel = within(screen.getByRole("region", { name: "Needs you" }));
   const agents = panel.getByRole("heading", { name: /Agents waiting/ });
-  const decisions = panel.getByRole("heading", { name: /Decisions and reviews/ });
+  const decisions = panel.getByRole("heading", { name: /Decisions, reviews and tickets/ });
   expect(agents.compareDocumentPosition(decisions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(panel.getByRole("img", { name: "Wants to run a command" }).classList.contains("lens-waiting-kind")).toBe(true);
   expect(panel.getByTitle("Nexus").classList.contains("lens-waiting-project")).toBe(true);
@@ -149,7 +149,7 @@ it("puts the exact project's amber agent requests above decisions and removes th
     waiting.publish();
   });
   expect(panel.queryByRole("heading", { name: /Agents waiting/ })).toBeNull();
-  expect(panel.getByRole("heading", { name: /Decisions and reviews/ })).toBeTruthy();
+  expect(panel.getByRole("heading", { name: /Decisions, reviews and tickets/ })).toBeTruthy();
   expect(screen.getByTestId("header-count").textContent).toBe("2");
 });
 

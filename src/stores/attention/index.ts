@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { WaitingAgentRequest, WaitingAgentSource } from "@/ports/attention";
+import type { AgentHealthAlert, AgentHealthSource, WaitingAgentRequest, WaitingAgentSource } from "@/ports/attention";
 
 const EMPTY: readonly WaitingAgentRequest[] = [];
 const registrations = new Set<{ rows: readonly WaitingAgentRequest[] }>();
@@ -94,4 +94,65 @@ function subscribe(listener: () => void) {
 
 export function useWaitingAgentRequests(): readonly WaitingAgentRequest[] {
   return useSyncExternalStore(subscribe, () => snapshot, () => EMPTY);
+}
+
+// ---- Agent health alerts (T-480 item 4): a second, read-only attention lane.
+const NO_ALERTS: readonly AgentHealthAlert[] = [];
+const healthRegistrations = new Set<{ rows: readonly AgentHealthAlert[] }>();
+const healthListeners = new Set<() => void>();
+let healthSnapshot = NO_ALERTS;
+
+function refreshHealth() {
+  const byKey = new Map<string, AgentHealthAlert>();
+  for (const { rows } of healthRegistrations) for (const alert of rows) byKey.set(alert.key, alert);
+  const next = [...byKey.values()].sort((a, b) => a.sinceMs - b.sinceMs || a.key.localeCompare(b.key));
+  if (next.length === healthSnapshot.length && next.every((alert, i) => alert === healthSnapshot[i])) return;
+  healthSnapshot = next.length ? next : NO_ALERTS;
+  for (const listener of healthListeners) listener();
+}
+
+/** Bind a plugin's health alerts for the lifetime of its activation. */
+export function registerAgentHealthSource(source: AgentHealthSource, onReadError?: (error: unknown) => void): () => void {
+  const registration: { rows: readonly AgentHealthAlert[] } = { rows: NO_ALERTS };
+  const read = () => {
+    if (!healthRegistrations.has(registration)) return;
+    registration.rows = source.getSnapshot();
+    refreshHealth();
+  };
+  healthRegistrations.add(registration);
+  let unsubscribe: (() => void) | undefined;
+  try {
+    unsubscribe = source.subscribe(() => {
+      try {
+        read();
+      } catch (error) {
+        registration.rows = NO_ALERTS;
+        refreshHealth();
+        onReadError?.(error);
+      }
+    });
+    read();
+  } catch (error) {
+    healthRegistrations.delete(registration);
+    unsubscribe?.();
+    refreshHealth();
+    throw error;
+  }
+  return () => {
+    if (!healthRegistrations.delete(registration)) return;
+    try {
+      unsubscribe?.();
+    } finally {
+      refreshHealth();
+    }
+  };
+}
+
+function subscribeHealth(listener: () => void) {
+  healthListeners.add(listener);
+  return () => { healthListeners.delete(listener); };
+}
+
+export function useAgentHealthAlerts(): readonly AgentHealthAlert[] {
+  return useSyncExternalStore(subscribeHealth, () => healthSnapshot, () => NO_ALERTS);
 }

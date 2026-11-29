@@ -240,6 +240,7 @@ describe("hook request ownership", () => {
       expect(request.kind).toBe("question");
       const projectMeta = { created_at: 1, updated_at: 1, session_count: 0 };
       const linked = {
+        // lens-style-allow: test ProjectMeta color fixture
         ...projectMeta, id: projectLink.project_id, name: "Linked", icon: "folder", color: "#338855",
       };
       const namespace = { ...projectMeta, id: "default", name: "Unlinked" };

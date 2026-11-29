@@ -51,6 +51,7 @@ import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration"
 import { bindNexusChat } from "./interop";
 import { createNexusReferenceOwners, loadedMessagesOf } from "./nexusReferences";
 import { createWaitingRequestSource } from "./waitingRequests";
+import { createAgentHealthSource } from "./agentHealth";
 
 let unregisterTerminalProvider: (() => void) | null = null;
 let unregisterBriefLane: (() => void) | null = null;
@@ -321,6 +322,14 @@ const plugin: LensPlugin = {
       const source = createWaitingRequestSource(ui);
       disposeWaitingRequests = source.dispose;
       ctx.waitingAgentRequests.bind(source);
+      if (ctx.waitingAgentRequests.bindHealth) {
+        const health = createAgentHealthSource(ui);
+        const disposeRequests = disposeWaitingRequests;
+        disposeWaitingRequests = () => {
+          try { disposeRequests?.(); } finally { health.dispose(); }
+        };
+        ctx.waitingAgentRequests.bindHealth(health);
+      }
     }
     return bindNexusChat(ctx);
   },

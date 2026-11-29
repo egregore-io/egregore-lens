@@ -1,1 +1,1 @@
-export { NeedsYouGroupHeading, WaitingAgentGroup, WaitingAgentToast } from "./WaitingAgentRequests";
+export { AgentHealthGroup, NeedsYouGroupHeading, WaitingAgentGroup, WaitingAgentToast } from "./WaitingAgentRequests";

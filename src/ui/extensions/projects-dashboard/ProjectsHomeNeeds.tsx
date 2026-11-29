@@ -1,4 +1,4 @@
-import { NeedsYouGroupHeading, SubjectDiscussionProvider, WaitingAgentGroup } from "@/ui/extensions/host";
+import { AgentHealthGroup, NeedsYouGroupHeading, SubjectDiscussionProvider, WaitingAgentGroup } from "@/ui/extensions/host";
 import {
   createContext,
   useContext,
@@ -11,7 +11,7 @@ import {
 import { Archive, ChevronDown, Clock3, PanelRightOpen } from "lucide-react";
 import { Chip, PanelSurface, SectionHeader, TicketPresenter } from "@/ui/design/patterns";
 import { Button, IconButton, Identicon } from "@/ui/design/primitives";
-import type { WaitingAgentRequest } from "@/ports/attention";
+import type { AgentHealthAlert, WaitingAgentRequest } from "@/ports/attention";
 import { ProjectNeedActions } from "./ProjectNeedActions";
 import { ProjectNeedEmpty, ProjectNeedHeading, ProjectNeedReceipt, ProjectNeedRow } from "./ProjectNeedPresentation";
 import {
@@ -116,12 +116,15 @@ export function ProjectsHomeNeeds({
   projectId,
   unknown = false,
   requests = [],
+  alerts = [],
   active = false,
 }: {
   scope: Scope;
   projectId?: string;
   unknown?: boolean;
   requests?: readonly WaitingAgentRequest[];
+  /** Agent health alerts (setup screens, unreachable agents): the global queue only. */
+  alerts?: readonly AgentHealthAlert[];
   active?: boolean;
 }) {
   const ctx = useNeeds();
@@ -157,15 +160,16 @@ export function ProjectsHomeNeeds({
       aria-labelledby={scope === "queue" ? heading : undefined}
       aria-label={scope === "card" ? "Needs you in this project" : undefined}
     >
-      {scope === "queue" && <ProjectNeedHeading id={heading} count={total + requests.length} partial={unknown}/>}
+      {scope === "queue" && <ProjectNeedHeading id={heading} count={total + requests.length + alerts.length} partial={unknown}/>}
       <WaitingAgentGroup
         requests={requests}
         focusRequest={focusRequest ?? undefined}
         openKey={focusKey ?? (ctx.open?.startsWith(requestPrefix) ? ctx.open.slice(requestPrefix.length) : null)}
         onOpenChange={(key) => ctx.setOpen(key ? requestPrefix + key : null, scope)}
       />
+      <AgentHealthGroup alerts={alerts} />
       {!!all.length && <NeedsYouGroupHeading kind="decisions" count={total} />}
-      {(all.length > 0 || !requests.length) && <PanelSurface className="project-need-panel">
+      {(all.length > 0 || (!requests.length && !alerts.length)) && <PanelSurface className="project-need-panel">
         {all.length ? (
           <ul>
             {shown.map((row) => (

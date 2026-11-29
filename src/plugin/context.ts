@@ -34,7 +34,7 @@ import type { TerminalPlaneContract } from "./terminal-plane";
 import type { EditorPlaneContract } from "./editor-plane";
 import type { ProjectIntegrationBinding } from "@/ports";
 import type { PluginInteropAPI } from "./interopTypes";
-import type { WaitingAgentSource } from "@/ports/attention";
+import type { AgentHealthSource, WaitingAgentSource } from "@/ports/attention";
 
 /** Surface params — the restorable identity keys declared in the manifest. */
 export type Params = Readonly<Record<string, unknown>>;
@@ -156,6 +156,8 @@ export interface PluginContext {
   /** Publish pending hook offers (capability `events:hook-requests`). */
   waitingAgentRequests?: {
     bind(source: WaitingAgentSource): void;
+    /** Agents that need the person to fix their state (setup screen, unreachable). */
+    bindHealth?(source: AgentHealthSource): void;
   };
 
   /** House failure channel — the ONLY sanctioned error surface. */

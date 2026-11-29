@@ -31,8 +31,8 @@ import {
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import { useSettings } from "@/stores/workbench/appChrome";
-import type { WaitingAgentSource } from "@/ports/attention";
-import { registerWaitingAgentSource } from "@/stores/attention";
+import type { AgentHealthSource, WaitingAgentSource } from "@/ports/attention";
+import { registerAgentHealthSource, registerWaitingAgentSource } from "@/stores/attention";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 import {
@@ -216,6 +216,7 @@ type Binds = {
   projectIntegrations: Map<string, ProjectIntegrationBinding>;
   referenceKinds: Map<string, ScopedReferenceProvider>;
   waitingAgentRequests?: WaitingAgentSource;
+  agentHealthAlerts?: AgentHealthSource;
 };
 
 const waitingRequestBindings = new Map<string, () => void>();
@@ -973,6 +974,17 @@ function buildCtx(
             }
             binds.waitingAgentRequests = source;
           },
+          bindHealth(source) {
+            if (
+              binds.agentHealthAlerts ||
+              typeof source?.subscribe !== "function" ||
+              typeof source.getSnapshot !== "function"
+            ) {
+              bindErrors.push(`[plugin-gate] ${manifest.id}: expected one agent-health source with subscribe and getSnapshot.`);
+              return;
+            }
+            binds.agentHealthAlerts = source;
+          },
         }
       : undefined,
     // C13 §1: every resolver is stamped with this plugin and THIS activation,
@@ -1204,6 +1216,22 @@ async function ensureActivated(
       );
       if (!isCurrent()) { unbind(); retireResolvers(); await cleanup(); return; }
       waitingRequestBindings.set(manifest.id, unbind);
+    }
+    if (binds.agentHealthAlerts) {
+      const unbind = registerAgentHealthSource(binds.agentHealthAlerts, (error) =>
+        surfaceUserActionError(error, {
+          area: "plugins",
+          action: `${manifest.id}:agentHealthAlerts`,
+          message: `${manifest.name}: could not read agent health`,
+          toast: false,
+        }),
+      );
+      if (!isCurrent()) { unbind(); retireResolvers(); await cleanup(); return; }
+      // Released with the waiting requests: one attention binding per plugin.
+      const previous = waitingRequestBindings.get(manifest.id);
+      waitingRequestBindings.set(manifest.id, () => {
+        try { previous?.(); } finally { unbind(); }
+      });
     }
     // Registration was admitted while activating; backing is served from here.
     resolverLifetime.markReady();

@@ -2,7 +2,7 @@ import { Chip, SectionHeaderCount } from "@/ui/design/patterns";
 import { PROJECTS_CENTER_TITLE } from "./projectsDashboardNavigation";
 import { useEffect, useMemo, useState } from "react";
 import { Folder } from "lucide-react";
-import { useWaitingAgentRequests, type PersistedActionItem, type ProjectMeta } from "@/ui/extensions/host";
+import { useAgentHealthAlerts, useWaitingAgentRequests, type PersistedActionItem, type ProjectMeta } from "@/ui/extensions/host";
 import { useLensRuntime } from "@/runtime";
 import type { SessionMeta } from "@/runtime/types/sessions";
 import { ProjectsHomeCards } from "./ProjectsHomeCards";
@@ -50,6 +50,7 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, projectsLo
     projects: active, actions, actionsUnavailable, now, sessions,
   });
   const waiting = useWaitingAgentRequests();
+  const alerts = useAgentHealthAlerts();
   usePublishWaitingRequestProjects(projects, fleets);
   const { requests, byProject } = useMemo(
     () => presentWaitingRequests(waiting, projects, fleets), [waiting, projects, fleets],
@@ -58,7 +59,7 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, projectsLo
     id, (counts[id] ?? 0) + (byProject.get(id)?.length ?? 0),
   ])), [active, byProject, counts]);
   const boardCount = Object.values(counts).reduce((total, count) => total + count, 0);
-  usePublishProjectsHomeCounts(homePaneId, allCounts, fleets, boardCount + requests.length, boardCount);
+  usePublishProjectsHomeCounts(homePaneId, allCounts, fleets, boardCount + requests.length + alerts.length, boardCount);
   const pending = !projectsLoaded || projections.length < active.length;
   const partial = pending || projections.some(p => p.partial);
   const cards = projections.map(({ card }) => {
@@ -75,7 +76,7 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, projectsLo
       <SectionHeaderCount as="header" className="ph-header" title={PROJECTS_CENTER_TITLE} titleAs="h1" countClassName="ph-chips" count={<>
         <Chip title="Active projects" aria-label={`${active.length} active projects`}><Folder />{projectsLoaded ? active.length : "–"}</Chip>
       </>} />
-      <ProjectsHomeNeeds scope="queue" unknown={partial} requests={requests} active={homeActive} />
+      <ProjectsHomeNeeds scope="queue" unknown={partial} requests={requests} alerts={alerts} active={homeActive} />
       <ProjectsHomeCards rows={cards} archived={archived} expandedId={activeCard}
         onExpand={setExpandedId} onGo={onOpenProject} onRestore={restoreProjectsHomeProject}
         renderNeeds={id => <ProjectsHomeNeeds scope="card" projectId={id} unknown={results.get(id)?.partial} requests={byProject.get(id)} />} />

@@ -1433,8 +1433,9 @@ its existing cache. The field is excluded from manifest plugin bindings.
 ### Agents waiting (T-480)
 
 Projects Center shows pending agent offers in an **Agents waiting** group
-above **Decisions and reviews**. The project Overview and Needs you panels
-show the offers scoped to that project. Project membership uses the
+and read-only roster health alerts in an **Agent health** group above
+**Decisions, reviews and tickets**. The project Overview and Needs you panels
+show the pending offers scoped to that project. Project membership uses the
 provider's authoritative Lens project attribution or, when attribution is
 absent, a current runtime link matching the project ID, kind, source, and
 target ID. Membership drives project counts and marks. The global queue and
@@ -1448,9 +1449,23 @@ context in place. Answer from the global toast lands on the exact offer in
 Projects Center using a transient focus intent. That intent has no effect
 on execution or persisted layout.
 
-The Projects icon counts pending agent offers plus the Projects Center
-Actionables total. The queue and badge use the same decision and review
-projection, including its handling of incomplete reads and pending writes.
+**Agent health** rows surface setup/sign-in and unreachable roster alerts in the
+Projects Center global queue with an **Open** control that opens the agent's own
+lane and terminal (nothing is answered from the health row).
+
+Unscoped tickets assigned to the person with no project (`egregoreProjectId`
+empty, `"Action Board"` scope `""`) appear in the Projects Center global queue
+alongside project-scoped needs; ticket details surface the board's **Now** and
+**Left** summary first (with the full ticket under a disclosure) and offer
+**Done** and **Open** actions (plus **Send back** / **Later** for review or
+install tickets).
+
+The Projects icon counts pending agent offers plus agent health alerts plus
+the Projects Center Actionables total (including both active-project and
+unscoped no-project board needs). The queue and badge (`ProjectsNeedsBadge` /
+`ProjectsNeedsBadgeReader` when Projects Center is unmounted) use the same
+decision, review, and unscoped-ticket projection, including its handling of
+incomplete reads and pending writes.
 
 ### Project presentation and themes
 

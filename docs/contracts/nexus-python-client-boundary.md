@@ -448,12 +448,24 @@ leaves the settled request intact.
 
 The main workbench activates providers declaring `events:hook-requests`
 without requiring a rendered plugin surface. This declaration enables one
-optional `ctx.waitingAgentRequests.bind` source per activation. The host
-admits the source after the activation checks and retires its projection
+optional `ctx.waitingAgentRequests.bind` source and one optional
+`ctx.waitingAgentRequests.bindHealth` source per activation. The host
+admits each source after the activation checks and retires its projection
 and responders with the activation. The provider starts its existing
 authenticated roster read after the event listener is ready.
 Roster presence values reporting that a lane is waiting for input keep an
 otherwise eligible background watch active.
+
+For agent health (`bindHealth`), Nexus projects visible non-human roster
+members on the connected Gateway whose presence reports a setup/sign-in screen
+(`needs_setup`, `setup_required`, `needs_login`, `login_required`,
+`needs_sign_in` → `"setup"`) or a live agent not reading input (`unreachable`,
+`not_responding`, `unresponsive` → `"unreachable"`). Plain `offline` and
+internal `egregore` members are excluded. Each `(gatewayUrl, agentId, kind)`
+alert retains the first-seen `sinceMs` timestamp while that state persists,
+clears when the member recovers or disconnects, and offers a read-only `open`
+action to open that agent's own session lane (when `agentId` and a non-blank
+`sessionId` are present) without answering on the user's behalf.
 
 The Nexus hook store remains the authority for the frontend's live offers.
 The in-lane composer and the global attention source share the same

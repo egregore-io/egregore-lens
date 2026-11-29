@@ -9,6 +9,7 @@ import {
   Diamond,
   FileText,
   Folder,
+  HeartPulse,
   KeyRound,
   MessageSquare,
   MessageSquareWarning,
@@ -16,10 +17,11 @@ import {
   Pencil,
   Shield,
   TerminalSquare,
+  Unplug,
   UserRound,
   X,
 } from "lucide-react";
-import type { WaitingAgentRequest } from "@/ports/attention";
+import type { AgentHealthAlert, WaitingAgentRequest } from "@/ports/attention";
 import { fireUserAction } from "@/stores/userActions";
 import {
   useHeldControlPressGuard,
@@ -301,14 +303,73 @@ export function WaitingAgentToast({
   );
 }
 
-export function NeedsYouGroupHeading({ kind, count }: { kind: "agents" | "decisions"; count: number }) {
-  const agents = kind === "agents";
+const GROUP_HEADINGS = {
+  agents: { icon: MessageSquareWarning, label: "Agents waiting" },
+  health: { icon: HeartPulse, label: "Agent health" },
+  decisions: { icon: Diamond, label: "Decisions, reviews and tickets" },
+};
+
+export function NeedsYouGroupHeading({ kind, count }: { kind: keyof typeof GROUP_HEADINGS; count: number }) {
+  const { icon: Icon, label } = GROUP_HEADINGS[kind];
   return (
     <h3 className="lens-waiting-group-heading" data-kind={kind}>
-      {agents ? <MessageSquareWarning aria-hidden="true" /> : <Diamond aria-hidden="true" />}
-      {agents ? "Agents waiting" : "Decisions and reviews"}
+      <Icon aria-hidden="true" />
+      {label}
       <span>{count}</span>
     </h3>
+  );
+}
+
+const HEALTH_MARKS = {
+  setup: { icon: KeyRound, label: "Needs setup or sign-in" },
+  unreachable: { icon: Unplug, label: "Not taking input" },
+};
+
+/** Agents that cannot go on until the person fixes their state (T-480 item 4). Nothing
+ * is answered from here: the row opens the agent's own lane, where its terminal is. */
+export function AgentHealthGroup({ alerts }: { alerts: readonly AgentHealthAlert[] }) {
+  const now = useWaitClock(alerts.length > 0);
+  if (!alerts.length) return null;
+  return (
+    <section className="lens-waiting-group" aria-label="Agent health" data-testid="agent-health-group">
+      <NeedsYouGroupHeading kind="health" count={alerts.length} />
+      <ul className="lens-waiting-rows">
+        {alerts.map((alert) => {
+          const { icon: Icon, label } = HEALTH_MARKS[alert.kind];
+          return (
+            <li key={alert.key} className="lens-waiting-row lens-health-row" data-kind={alert.kind}>
+              <div className="lens-waiting-row-header">
+                <div className="lens-waiting-row-toggle lens-health-row-main" title={alert.detail}>
+                  <span className="lens-waiting-kind" data-kind={alert.kind} role="img" aria-label={label} title={label}>
+                    <Icon aria-hidden="true" />
+                  </span>
+                  <span className="lens-waiting-row-agent">
+                    <AgentAvatar agent={alert.agent} />
+                    <HarnessMark agent={alert.agent} />
+                  </span>
+                  <span className="lens-waiting-title">{alert.title}</span>
+                  <WaitAge openedAtMs={alert.sinceMs} now={now} />
+                </div>
+                {alert.open && (
+                  <Button
+                    className="lens-health-row-open"
+                    size="xs"
+                    variant="outline"
+                    title={`Open ${alert.agent.name}’s lane and terminal`}
+                    onClick={() => fireUserAction(() => alert.open?.(), {
+                      area: "attention", action: "health.open", message: `Could not open ${alert.agent.name}.`,
+                    })}
+                  >
+                    <TerminalSquare aria-hidden="true" />
+                    Open
+                  </Button>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 

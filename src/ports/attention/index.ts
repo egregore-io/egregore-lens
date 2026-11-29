@@ -47,3 +47,25 @@ export type WaitingAgentSource = {
   getSnapshot(): readonly WaitingAgentRequest[];
   subscribe(listener: () => void): () => void;
 };
+
+/** An agent that cannot go on until the person does something about it (T-480 item 4):
+ * its harness sits on a setup or sign-in screen (T-546), or it is alive but takes no
+ * input (T-547). Health only: nothing here answers on the person's behalf. */
+export type AgentHealthAlert = {
+  key: string;
+  kind: "setup" | "unreachable";
+  /** One line, such as "neon needs setup in its terminal". */
+  title: string;
+  detail?: string;
+  agent: WaitingAgentRequest["agent"];
+  runtimeLink?: { kind: string; source: string; targetId: string };
+  /** When Lens first saw this state (the roster gives no time for it). */
+  sinceMs: number;
+  /** Open the agent's own lane, where its terminal is. */
+  open?(): void;
+};
+
+export type AgentHealthSource = {
+  getSnapshot(): readonly AgentHealthAlert[];
+  subscribe(listener: () => void): () => void;
+};

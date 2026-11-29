@@ -9,7 +9,7 @@ import { projectsHomeArchivePrompt, projectsHomeTicketCounts, useProjectsHomeArc
 import { ProjectsHomeManagerAvatar, useProjectsHomeFleet, type ProjectsHomeFleet } from "./ProjectsHomeFleet";
 import { buildProjectsHomeNeeds, usePendingProjectsHomeKeys, type ProjectsHomeNeed } from "./ProjectsHomeNeedsModel";
 import { useProjectActivity } from "./useProjectActivity";
-import { useProjectOpenDecisions } from "./useProjectOpenDecisions";
+import { useProjectOpenDecisions, type ProjectOpenDecisions } from "./useProjectOpenDecisions";
 
 type Projection = { fleet: ProjectsHomeFleet; card: ProjectsHomeCardRow; rows: ProjectsHomeNeed[]; partial: boolean };
 type ProjectReaderProps = {
@@ -69,7 +69,10 @@ export function useProjectsHomeProjection({
   now: number;
   sessions: readonly SessionMeta[] | null;
 }) {
-  useActionColumnScopes(projects.map(p => p.id));
+  // "" is the board scope of tickets with no project: Earl's own tickets (installs,
+  // tests, sign-ins) usually have none, and they need him all the same (T-480).
+  useActionColumnScopes([...projects.map(p => p.id), UNSCOPED.id]);
+  const columnsRevision = useActionColumnsRevision();
   const byProject = useMemo(() => {
     const grouped = new Map<string, PersistedActionItem[]>();
     for (const ticket of actions) {
@@ -90,11 +93,23 @@ export function useProjectsHomeProjection({
     setResults(prev => [...prev.keys()].some(id => !ids.has(id)) ? new Map([...prev].filter(([id]) => ids.has(id))) : prev);
   }, [projects]);
   const projections = useMemo(() => projects.flatMap(p => results.get(p.id) ?? []), [projects, results]);
-  const rows = useMemo(() => projections.flatMap(p => p.rows), [projections]);
+  // Tickets assigned to the person with no project, read straight from the board.
+  const unscopedRows = useMemo(() => {
+    if (actionsUnavailable) return [];
+    const items = projectActionables({ projectId: UNSCOPED.id, now, tickets: actions, decisions: [], discussions: [] });
+    return buildProjectsHomeNeeds({
+      project: UNSCOPED, items, tickets: actions.filter(t => !t.egregoreProjectId), decisions: NO_DECISIONS,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actions, actionsUnavailable, now, columnsRevision]);
+  const rows = useMemo(() => [...unscopedRows, ...projections.flatMap(p => p.rows)], [projections, unscopedRows]);
   const pendingKeys = usePendingProjectsHomeKeys();
-  const counts = useMemo(() => Object.fromEntries(projections.map(p => [
-    p.card.project.id, p.rows.filter(row => !pendingKeys.has(row.key)).length,
-  ])), [projections, pendingKeys]);
+  const counts = useMemo(() => ({
+    ...Object.fromEntries(projections.map(p => [
+      p.card.project.id, p.rows.filter(row => !pendingKeys.has(row.key)).length,
+    ])),
+    ...(unscopedRows.length ? { [UNSCOPED.id]: unscopedRows.filter(row => !pendingKeys.has(row.key)).length } : {}),
+  }), [projections, pendingKeys, unscopedRows]);
   const fleets = useMemo(() => new Map(projections.map(p => [p.card.project.id, p.fleet])), [projections]);
   const readers = projects.map(project => (
     <ProjectReader key={project.id} project={project} now={now} publish={publish}
@@ -113,3 +128,10 @@ export function useProjectsHomeNow() {
 }
 
 const EMPTY_TICKETS: readonly PersistedActionItem[] = [];
+
+/** The board's no-project scope, as Needs you names it. */
+export const UNSCOPED: Pick<ProjectMeta, "id" | "name" | "icon" | "color"> = { id: "", name: "Action Board", icon: null, color: null };
+const NO_DECISIONS: ProjectOpenDecisions = {
+  view: { state: "current", decisions: [], openTotal: 0, readAt: 0 }, retry: null, answer: null, reopen: null,
+  remove: null, decided: { state: "unavailable" }, retryDecided: null, notice: null, setNotice: () => {},
+};

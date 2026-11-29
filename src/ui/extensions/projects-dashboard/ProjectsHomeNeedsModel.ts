@@ -1,5 +1,6 @@
 import { useMemo, useSyncExternalStore } from "react";
 import {
+  actionItemKind,
   boardIntentCurrent,
   captureBoardIntent,
   currentActionItemsVisit,
@@ -279,7 +280,7 @@ export function changeNeedTicket(row: ProjectsHomeNeed, ticket: PersistedActionI
       return;
     }
     patch = { status: done };
-    label = "Accepting";
+    label = actionItemKind(ticket) === "review" ? "Accepting" : "Marking done";
   }
   const body = row.body;
   const review = body.kind === "ticket" || body.kind === "install" ? body.review : undefined;

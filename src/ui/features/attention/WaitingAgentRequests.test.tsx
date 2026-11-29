@@ -151,7 +151,7 @@ describe("WaitingAgentGroup", () => {
         <NeedsYouGroupHeading kind="decisions" count={2} />
       </>,
     );
-    expect(screen.getAllByRole("heading").map((heading) => heading.textContent)).toEqual(["Agents waiting1", "Decisions and reviews2"]);
+    expect(screen.getAllByRole("heading").map((heading) => heading.textContent)).toEqual(["Agents waiting1", "Decisions, reviews and tickets2"]);
     const row = screen.getByRole("button", { name: /Wants to edit a file.*Request ada/ });
     expect(row.getAttribute("aria-expanded")).toBe("true");
     expect(document.activeElement).toBe(row);

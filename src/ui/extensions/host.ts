@@ -137,8 +137,8 @@ export {
   type ActionColumnsResult,
 } from "@/stores/actionColumns";
 export { surfaceUserActionError } from "@/stores/userActions";
-export { useWaitingAgentRequests } from "@/stores/attention";
-export { NeedsYouGroupHeading, WaitingAgentGroup, WaitingAgentToast } from "@/ui/features/attention";
+export { useAgentHealthAlerts, useWaitingAgentRequests } from "@/stores/attention";
+export { AgentHealthGroup, NeedsYouGroupHeading, WaitingAgentGroup, WaitingAgentToast } from "@/ui/features/attention";
 export { AuthoredMarkdown } from "@/ui/features/chat/rendering/AuthoredMarkdown";
 export { AssistantMarkdown, type AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
 // The Markdown link that opens a local path in a Files tab (and a web link in

@@ -309,6 +309,11 @@
   }
 
   .lens-waiting-row-header:has(> .lens-waiting-row-side) { padding-inline-end: .625rem; }
+  .lens-health-row .lens-waiting-row-header { padding-inline-end: .625rem; }
+  .lens-health-row .lens-waiting-row-toggle { padding-inline-end: 0; cursor: default; }
+  .lens-health-row .lens-waiting-row-header:hover { background: none; }
+  .lens-health-row-open.lens-button { flex: none; gap: var(--lens-space-1); }
+  .lens-health-row-open svg { width: .875rem; height: .875rem; }
 
   .lens-waiting-row-toggle {
     flex: 1;

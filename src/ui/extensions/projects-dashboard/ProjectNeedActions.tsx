@@ -1,7 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { Check, Clock3, CornerUpLeft, Send, X } from "lucide-react";
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { Check, Clock3, CornerUpLeft, ExternalLink, Send, X } from "lucide-react";
 import { useDecisionCardSender } from "./DecisionDiscussSlot";
-import { InlineSubjectDiscussion } from "@/ui/extensions/host";
+import { actionItemKind, InlineSubjectDiscussion, openReferenceOverlay, openTicketAnywhere } from "@/ui/extensions/host";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import type { CommentEntryView } from "@/ports/comments/CommentsPort";
 import { Button, IconButton, Identicon, Input } from "@/ui/design/primitives";
@@ -174,13 +174,40 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
     const ticket = body.ticket;
     const Description = body.review?.Description;
     const install = body.kind === "install";
+    const review = actionItemKind(ticket) === "review";
+    const brief = ticketBrief(ticket.description);
+    const full = ticket.description && (
+      <div className="project-need-description">
+        {Description ? <Description text={ticket.description} /> : <p>{ticket.description}</p>}
+      </div>
+    );
+    const open = (event: MouseEvent<HTMLElement>) => {
+      if (openTicketAnywhere(ticket.id, "rail", event.currentTarget) !== "fallback") return;
+      if (ticket.ref) openReferenceOverlay({ kind: "ticket", alias: ticket.ref });
+    };
+    const openButton = (
+      <Button variant="outline" size="sm" type="button" title="Open this ticket on the Action Board" onClick={open}>
+        <ExternalLink />
+        Open
+      </Button>
+    );
     content = (
       <>
-        {ticket.description && (
-          <div className="project-need-description">
-            {Description ? <Description text={ticket.description} /> : <p>{ticket.description}</p>}
+        {brief ? (
+          // The board's Now / Left first; the whole ticket stays one click away.
+          <div className="project-need-brief" data-testid="project-need-brief">
+            {brief.now && <p><strong>Now</strong> {brief.now}</p>}
+            {brief.left.length > 0 && (
+              <div>
+                <strong>Left</strong>
+                {brief.left.length === 1 ? <span> {brief.left[0]}</span> : (
+                  <ol>{brief.left.map((line, index) => <li key={index}>{line}</li>)}</ol>
+                )}
+              </div>
+            )}
+            {full && <details className="project-need-full"><summary>Full ticket</summary>{full}</details>}
           </div>
-        )}
+        ) : full}
         {install && ticket.scheduledStart && (
           <p>
             <Clock3 /> {ticket.scheduledStart.replace("T", " ")}
@@ -229,13 +256,14 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
               variant="primary"
               size="sm"
               type="button"
-              title={install ? "Approve this install window" : "Accept and move this ticket to Done"}
+              title={install ? "Approve this install window" : review ? "Accept and move this ticket to Done" : "Move this ticket to Done"}
               onClick={() => changeNeedTicket(row, ticket, { kind: install ? "approve-install" : "accept" })}
             >
               <Check />
-              {install ? "Go" : "Accept"}
+              {install ? "Go" : review ? "Accept" : "Done"}
             </Button>
-            <Button
+            {openButton}
+            {(install || review) && <Button
               variant="outline"
               size="sm"
               type="button"
@@ -250,7 +278,7 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
             >
               {install ? <Clock3 /> : <CornerUpLeft />}
               {install ? "Later" : "Send back"}
-            </Button>
+            </Button>}
           </div>
         )}
       </>
@@ -263,4 +291,36 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
     {(body.kind === "ticket" || body.kind === "install") && <InlineSubjectDiscussion alias={body.ticket.ref ?? body.ticket.title}
       subject={{ kind: "task", taskId: body.ticket.id, alias: body.ticket.ref ?? undefined }} />}
   </div>;
+}
+
+/** The board's four-part shape: the "Now:" paragraph and the "Left:" items, plain. */
+export function ticketBrief(description: string): { now: string; left: string[] } | null {
+  const lines = description.split("\n");
+  const strip = (text: string) => text.replace(/\*\*|__/g, "").trim();
+  const head = (line: string, word: string) => new RegExp(`^\\s*(?:\\*\\*|__)?${word}(?:\\s*\\([^)\\n]*\\))?\\s*:(?:\\*\\*|__)?\\s*(.*)$`, "i").exec(line);
+  const sectionHead = /^\s*(?:---|(?:\*\*|__)?[A-Z][\w ]{0,30}(?:\s*\([^)\n]*\))?\s*:(?:\*\*|__)?)/;
+  const nowAt = lines.findIndex((line) => head(line, "now"));
+  const leftAt = lines.findIndex((line) => head(line, "left"));
+  if (nowAt < 0 && leftAt < 0) return null;
+  const nowParts: string[] = [];
+  if (nowAt >= 0) {
+    const firstNow = strip(head(lines[nowAt]!, "now")![1]!);
+    if (firstNow) nowParts.push(firstNow);
+    for (const line of lines.slice(nowAt + 1)) {
+      if (!line.trim() || sectionHead.test(line)) break;
+      nowParts.push(strip(line));
+    }
+  }
+  const now = nowParts.join(" ");
+  const left: string[] = [];
+  if (leftAt >= 0) {
+    const first = strip(head(lines[leftAt]!, "left")![1]!);
+    if (first) left.push(first);
+    for (const line of lines.slice(leftAt + 1)) {
+      // The list runs until a blank line or the next section.
+      if (!line.trim() || sectionHead.test(line)) break;
+      left.push(strip(line.replace(/^\s*(?:\d+[.)]|[-*•])\s*/, "")));
+    }
+  }
+  return now || left.length ? { now, left } : null;
 }

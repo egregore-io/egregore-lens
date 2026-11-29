@@ -2086,6 +2086,35 @@ def test_send_now_does_not_share_a_receipt_after_operator_replacement(monkeypatc
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("gateway", ["http://localhost:19999", None], ids=["captured", "ambient"])
+def test_send_now_retired_before_reader_acquisition_does_not_dispatch(monkeypatch, gateway):
+    reader_b = _CommandReader(result={"t": "command.done", "ok": True})
+    backend = _command_backend(monkeypatch, reader_b)
+
+    async def exercise():
+        acquiring, release = asyncio.Event(), asyncio.Event()
+        old_generation = backend._session_source_generation
+
+        async def exact_authenticated_reader(*_args, **_kwargs):
+            acquiring.set()
+            await release.wait()
+            assert backend._session_source_generation != old_generation
+            return reader_b
+
+        monkeypatch.setattr(backend, "_session_reader", exact_authenticated_reader)
+        args = NexusSendNowArgs(name="otto", agentId="a_otto", sessionId="s_otto",
+                               **({"expectedGatewayUrl": gateway} if gateway else {}))
+        request_a = asyncio.create_task(backend.send_now(args, object()))
+        await asyncio.wait_for(acquiring.wait(), 1)
+        backend._invalidate_session_sources()
+        release.set()
+        results = await asyncio.wait_for(asyncio.gather(request_a, return_exceptions=True), 1)
+        assert reader_b.sent == []
+        assert isinstance(results[0], backend_module.PluginCommandError)
+
+    asyncio.run(exercise())
+
+
 def test_commands_returns_the_session_catalog(monkeypatch):
     catalog = {
         "t": "commands.catalog",

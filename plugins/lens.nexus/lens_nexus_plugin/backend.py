@@ -3705,8 +3705,13 @@ class NexusBackend:
             # Closing one seat must not release the lane or cancel other callers.
             return await asyncio.shield(pending)
 
-        generation = self._session_source_generation
-        pending = asyncio.create_task(self._run_session_command(body, reader))
+        generation = arrival_generation
+        if generation != self._session_source_generation:
+            # Retired while the ambient reader was being acquired.
+            raise PluginCommandError(
+                "Lens switched operator before send now was sent; nothing was sent", kind="stale"
+            )
+        pending = asyncio.create_task(self._run_session_command(body, reader, generation))
         self._send_now_inflight[lane] = (generation, pending)
 
         def retire(done: asyncio.Task[NexusOkResult]) -> None:
@@ -3717,7 +3722,13 @@ class NexusBackend:
                 done.exception()
 
         pending.add_done_callback(retire)
-        return await asyncio.shield(pending)
+        result = await asyncio.shield(pending)
+        if generation != self._session_source_generation:
+            # Completion belongs to the retired source; do not publish it into the new one.
+            raise PluginCommandError(
+                "Lens switched operator while send now ran; check the agent's queue", kind="stale"
+            )
+        return result
 
     async def _session_command_reader(self, body: NexusCommandArgs):
         return await self._session_reader(
@@ -3725,9 +3736,17 @@ class NexusBackend:
             **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
         )
 
-    async def _run_session_command(self, body: NexusCommandArgs, reader=None) -> NexusOkResult:
+    async def _run_session_command(
+        self, body: NexusCommandArgs, reader=None, generation: str | None = None
+    ) -> NexusOkResult:
         if reader is None:
             reader = await self._session_command_reader(body)
+        if generation is not None and generation != self._session_source_generation:
+            # The operator source this action was taken under was retired while its reader was being
+            # acquired: never send it with the replacement source's authority, and never retry it.
+            raise PluginCommandError(
+                "Lens switched operator before send now was sent; nothing was sent", kind="stale"
+            )
         client_command_id = body.client_command_id or uuid.uuid4().hex
         try:
             reader.send_command(

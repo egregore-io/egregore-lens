@@ -121,7 +121,22 @@
   .usage-switch[aria-checked="true"]::after { left: 13px; background: var(--lens-bg-primary); }
   .usage-account { padding: 10px 0; }
   .usage-account-row { display: grid; grid-template-columns: minmax(120px, 1fr) 150px 128px 28px 26px; gap: 10px; align-items: center; }
-  .usage-removal { padding: 8px 0; }
+  .usage-removal { display: grid; gap: 8px; padding: 8px 0; }
+  .usage-removal-warning, .usage-resume-notice {
+    display: grid; gap: 6px; padding: 8px 10px; border-radius: var(--lens-radius-sm);
+    background: var(--lens-bg-secondary); border: 1px solid var(--lens-border-strong);
+  }
+  .usage-removal-warning { border-left: 3px solid var(--lens-warning); }
+  .usage-removal-warning strong { color: var(--lens-warning); font-weight: 600; }
+  .usage-resume-notice { margin-top: 8px; border-left: 3px solid var(--lens-text-secondary); }
+  .usage-resume-notice strong { color: var(--lens-text-primary); font-weight: 600; }
+  .usage-agent-list { display: flex; flex-wrap: wrap; gap: 6px; }
+  .usage-agent-list li {
+    display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px;
+    border-radius: var(--lens-radius-xs); border: 1px solid var(--lens-border-default);
+    background: var(--lens-bg-primary); font: 500 12px var(--lens-font-mono); color: var(--lens-text-primary);
+  }
+  .usage-agent-presence { font: 400 11px var(--lens-font-ui); color: var(--lens-text-muted); }
   .usage-login { margin: 6px 0 10px; padding: 10px; background: var(--lens-bg-secondary); border: 1px solid var(--lens-border-default); border-radius: 6px; }
   .usage-login form { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
   .usage-login label { display: grid; gap: 4px; font-size: 12px; color: var(--lens-text-secondary); }

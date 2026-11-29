@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Gauge, KeyRound, List, Plus, Route, Server, Trash2, Users } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { useNavigation, type ExtensionSurfaceRenderProps } from "@/ui/extensions/host";
-import { useUsage, type UsageProvider } from "@/ports/usage/UsagePort";
+import { useUsage, type ActiveProviderAgent, type UsageProvider } from "@/ports/usage/UsagePort";
 import { useAccountLogin } from "./AccountLogin";
 import { AccountSwitch, Seen, UsageDetails } from "./UsageDetails";
 import { localLabel, profiles, proxyView, readingStatus, useUsageClock, type ProxySection, type UsageData } from "./usagePresentation";
@@ -13,14 +13,58 @@ function VendorAccounts({ provider, usage, now }: {provider: UsageProvider; usag
   const accounts = usage.accounts.filter(a => a.provider === provider);
   const login = useAccountLogin(provider, usage);
   const [remove, setRemove] = useState<{slot: number; version: string | null} | null>(null);
+  const [affectedAgents, setAffectedAgents] = useState<ActiveProviderAgent[]>([]);
+  const [checkingAgents, setCheckingAgents] = useState(false);
+  const [resumeAgents, setResumeAgents] = useState<ActiveProviderAgent[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const checkSeqRef = useRef(0);
   useEffect(() => {
     if (remove && !usage.accounts.some(a =>
       a.provider === provider && a.slot === remove.slot && a.account_version === remove.version)) {
+      checkSeqRef.current++;
       setRemove(null);
+      setAffectedAgents([]);
+      setCheckingAgents(false);
     }
   }, [provider, remove, usage.accounts]);
+  const cancelRemove = () => {
+    checkSeqRef.current++;
+    setRemove(null);
+    setAffectedAgents([]);
+    setCheckingAgents(false);
+  };
+  const startRemove = (slot: number, version: string | null, connected: boolean) => {
+    setError("");
+    setRemove({ slot, version });
+    setAffectedAgents([]);
+    if (provider !== "claude" || !connected) {
+      checkSeqRef.current++;
+      setCheckingAgents(false);
+      return;
+    }
+    const seq = ++checkSeqRef.current;
+    setCheckingAgents(true);
+    const request = typeof usage.listActiveAgents === "function"
+      ? usage.listActiveAgents("claude")
+      : Promise.resolve([]);
+    void request
+      .then(agents => {
+        if (checkSeqRef.current === seq) {
+          setAffectedAgents(Array.isArray(agents) ? agents : []);
+        }
+      })
+      .catch(() => {
+        if (checkSeqRef.current === seq) {
+          setAffectedAgents([]);
+        }
+      })
+      .finally(() => {
+        if (checkSeqRef.current === seq) {
+          setCheckingAgents(false);
+        }
+      });
+  };
   return <section className="usage-group" aria-label={name}>
     <h3><span className="usage-mark">{mark}</span>{name}<small>{accounts.filter(a => a.connected).length}</small>
       <Button className="usage-trailing" size="xs" variant="outline" disabled={login.busy || busy}
@@ -32,21 +76,54 @@ function VendorAccounts({ provider, usage, now }: {provider: UsageProvider; usag
         <span className="usage-auth" data-state={a.auth_state}><KeyRound />{readingStatus(a, usage.readFailed)}</span>
         <Seen a={a} now={now} /><AccountSwitch account={a} usage={usage} />
         {(a.connected || a.slot > 1) && <button type="button" className="usage-icon" aria-label={`Remove ${name} account ${a.slot}`}
-          disabled={login.busy || busy} onClick={() => { setError(""); setRemove({slot:a.slot, version:a.account_version}); }}><Trash2 /></button>}
+          disabled={login.busy || busy} onClick={() => startRemove(a.slot, a.account_version, a.connected)}><Trash2 /></button>}
       </div>
       {(a.auth_state === "expired" || a.auth_state === "no_access" || (a.connected && a.auth_state === "not_seen")) && <Button size="xs" variant="outline" disabled={login.busy || busy}
         onClick={e => void login.start(e.currentTarget, a)}><KeyRound />Log in again</Button>}
-      {remove?.slot === a.slot && remove.version === a.account_version && <div className="usage-flex usage-removal">Remove this login from Lens?
-        <Button size="xs" disabled={busy} variant="outline" onClick={async () => {
-          setBusy(true); setError(""); setRemove(null);
-          try { await usage.removeAccount(provider, remove.slot, remove.version); }
-          catch (error) {
-            setError(error instanceof Error && error.message === "Account changed. Confirm removal again."
-              ? error.message : "Could not remove account.");
-          }
-          finally { setBusy(false); }
-        }}>Remove</Button><Button size="xs" disabled={busy} variant="ghost" onClick={() => setRemove(null)}>Cancel</Button></div>}
+      {remove?.slot === a.slot && remove.version === a.account_version && <div className="usage-removal">
+        {provider === "claude" && checkingAgents && <p className="usage-muted" role="status">Checking active Claude agents…</p>}
+        {provider === "claude" && affectedAgents.length > 0 && <div className="usage-removal-warning" role="alert">
+          <p><strong>{`${affectedAgents.length} Claude ${affectedAgents.length === 1 ? "agent" : "agents"} will stop or need sign-in`}</strong></p>
+          <ul className="usage-agent-list" aria-label="Affected Claude agents">
+            {affectedAgents.map(agent => <li key={agent.agentId || agent.sessionId || agent.name}>
+              <span>{agent.name}</span>
+              {agent.presence && <small className="usage-agent-presence">{agent.presence}</small>}
+            </li>)}
+          </ul>
+        </div>}
+        <div className="usage-flex">Remove this login from Lens?
+          <Button size="xs" disabled={busy || checkingAgents} variant="outline" onClick={async () => {
+            const target = remove;
+            const pendingAgents = provider === "claude" ? affectedAgents : [];
+            checkSeqRef.current++;
+            setBusy(true); setError(""); setRemove(null); setAffectedAgents([]); setCheckingAgents(false);
+            try {
+              await usage.removeAccount(provider, target.slot, target.version);
+              if (provider === "claude" && pendingAgents.length > 0) {
+                setResumeAgents(pendingAgents);
+              }
+            }
+            catch (error) {
+              setError(error instanceof Error && error.message === "Account changed. Confirm removal again."
+                ? error.message : "Could not remove account.");
+            }
+            finally { setBusy(false); }
+          }}>Remove</Button><Button size="xs" disabled={busy} variant="ghost" onClick={cancelRemove}>Cancel</Button>
+        </div>
+      </div>}
     </div>)}
+    {provider === "claude" && resumeAgents.length > 0 && <div className="usage-resume-notice" role="status">
+      <div className="usage-flex">
+        <p><strong>{resumeAgents.length === 1 ? "Resume this Claude agent after signing back in:" : "Resume these Claude agents after signing back in:"}</strong></p>
+        <Button className="usage-trailing" size="xs" variant="ghost" onClick={() => setResumeAgents([])}>Dismiss</Button>
+      </div>
+      <ul className="usage-agent-list" aria-label="Claude agents to resume">
+        {resumeAgents.map(agent => <li key={agent.agentId || agent.sessionId || agent.name}>
+          <span>{agent.name}</span>
+          {agent.presence && <small className="usage-agent-presence">{agent.presence}</small>}
+        </li>)}
+      </ul>
+    </div>}
     {error && <p role="alert">{error}</p>}
   </section>;
 }

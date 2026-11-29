@@ -126,3 +126,81 @@ def test_empty_provider_id_falls_back_to_active_profile(svc: UsageService, monke
     # Resolved provider_root == "gemini-cli"; extension faked absent → default.
     assert result.provider == "gemini-cli"
     assert result.available is False
+
+
+def test_registers_active_agents_wire_name(svc: UsageService) -> None:
+    assert "usage.active_agents" in _REGISTRY
+
+
+def test_active_agents_dispatches_to_nexus_when_present(
+    svc: UsageService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lens.domains.usage import service as usage_service_mod
+    from lens.schemas.usage import UsageVendor
+
+    captured: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_dispatch(command: str, payload: dict[str, Any], app_handle: Any) -> dict[str, Any]:
+        captured.append((command, payload))
+        return {
+            "agents": [
+                {
+                    "name": "quill",
+                    "agentId": "a_quill",
+                    "sessionId": "s_quill",
+                    "presence": "online",
+                    "project": "lens",
+                },
+                {
+                    "name": "sage",
+                    "agentId": "a_sage",
+                    "sessionId": "s_sage",
+                    "presence": "busy",
+                    "project": "",
+                },
+            ]
+        }
+
+    monkeypatch.setattr(usage_service_mod, "dispatch", fake_dispatch)
+    result = _run(svc.active_agents(UsageVendor(provider="claude"), _AppHandle()))
+    assert captured == [("nexus.list_active_agents", {"provider": "claude"})]
+    expected = {
+        "agents": [
+            {
+                "name": "quill",
+                "agentId": "a_quill",
+                "sessionId": "s_quill",
+                "presence": "online",
+                "project": "lens",
+            },
+            {
+                "name": "sage",
+                "agentId": "a_sage",
+                "sessionId": "s_sage",
+                "presence": "busy",
+                "project": "",
+            },
+        ]
+    }
+    assert result.model_dump() == expected
+    assert result.model_dump(by_alias=True) == expected
+
+
+def test_active_agents_falls_back_to_empty_when_nexus_absent_or_offline(
+    svc: UsageService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lens.domains.usage import service as usage_service_mod
+    from lens.schemas.usage import UsageVendor
+
+    # Case 1: Nexus plugin not registered in real command registry
+    monkeypatch.delitem(_REGISTRY, "nexus.list_active_agents", raising=False)
+    missing = _run(svc.active_agents(UsageVendor(provider="claude"), _AppHandle()))
+    assert missing.model_dump(by_alias=True) == {"agents": []}
+
+    # Case 2: Nexus plugin raises (e.g. gateway offline)
+    async def failing_dispatch(command: str, payload: dict[str, Any], app_handle: Any) -> Any:
+        raise RuntimeError("gateway offline")
+
+    monkeypatch.setattr(usage_service_mod, "dispatch", failing_dispatch)
+    offline = _run(svc.active_agents(UsageVendor(provider="claude"), _AppHandle()))
+    assert offline.model_dump(by_alias=True) == {"agents": []}

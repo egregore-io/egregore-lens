@@ -173,3 +173,20 @@ it.each([true, false])("returns cancelSignIn in_flight=%s status from transport"
   expect(result).toEqual({ status: "cancelled", in_flight: inFlight });
   expect(api.cancelSignIn).toHaveBeenCalledWith("agy", 1, "flow-1");
 });
+
+it("lists active provider agents and degrades cleanly to [] when unavailable or failing", async () => {
+  const agents = [
+    { name: "quill", agentId: "a_quill", sessionId: "s_quill", presence: "online", project: "lens" },
+    { name: "sage", agentId: "a_sage", sessionId: "s_sage", presence: "busy", project: "" },
+  ];
+  const api = {
+    listActiveAgents: vi.fn().mockResolvedValueOnce(agents).mockRejectedValueOnce(new Error("offline")),
+  } as unknown as UsageTransport;
+  const store = new UsageStore(api);
+  await expect(store.listActiveAgents("claude")).resolves.toEqual(agents);
+  expect(api.listActiveAgents).toHaveBeenCalledWith("claude");
+  await expect(store.listActiveAgents("claude")).resolves.toEqual([]);
+
+  const unavailableStore = new UsageStore(null);
+  await expect(unavailableStore.listActiveAgents("claude")).resolves.toEqual([]);
+});

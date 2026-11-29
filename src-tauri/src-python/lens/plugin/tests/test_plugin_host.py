@@ -39,6 +39,7 @@ NEXUS_COMMANDS = {
     "inbox_times",
     "interrupt",
     "kill_agent",
+    "list_active_agents",
     "login",
     "members",
     "models",

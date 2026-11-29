@@ -47,6 +47,14 @@ export interface UsageDashboard {
   alert: number;
 }
 
+export interface ActiveProviderAgent {
+  name: string;
+  agentId?: string;
+  sessionId?: string;
+  presence: string;
+  project?: string;
+}
+
 export interface UsageTransport {
   dashboard(): Promise<UsageDashboard>;
   refresh(): Promise<UsageDashboard>;
@@ -59,4 +67,5 @@ export interface UsageTransport {
   cancelSignIn(provider: OAuthProvider, slot: number, loginId: string): Promise<{status: "cancelled"; in_flight?: boolean}>;
   connectKey(provider: KeyProvider, slot: number, apiKey: string): Promise<UsageDashboard>;
   redeemReset(slot: number, accountVersion: string, requestId: string): Promise<{outcome: ResetOutcome; dashboard: UsageDashboard}>;
+  listActiveAgents(provider: string): Promise<ActiveProviderAgent[]>;
 }

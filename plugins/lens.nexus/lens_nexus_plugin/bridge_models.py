@@ -263,6 +263,24 @@ class NexusQuotaNotificationResult(_Camel):
     delivered: bool
 
 
+class NexusActiveAgentsArgs(_Camel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    provider: StrictStr = Field(min_length=1, max_length=64)
+
+
+class NexusActiveAgent(_Camel):
+    name: str
+    agent_id: str = Field(default="", alias="agentId")
+    session_id: str = Field(default="", alias="sessionId")
+    presence: str
+    project: str = ""
+
+
+class NexusActiveAgentsResult(_Camel):
+    agents: list[NexusActiveAgent] = Field(default_factory=list)
+
+
 class NexusDmAgentArgs(_Camel):
     """One DM to one agent by its stable id, for a Lens comment delivery.
 

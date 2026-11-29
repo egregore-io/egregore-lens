@@ -1,4 +1,4 @@
-import type { KeyProvider, OAuthProvider, ResetOutcome, UsageDashboard, UsageProvider, UsageTransport } from "@/runtime/types/usage";
+import type { ActiveProviderAgent, KeyProvider, OAuthProvider, ResetOutcome, UsageDashboard, UsageProvider, UsageTransport } from "@/runtime/types/usage";
 
 type View = UsageDashboard & { loading: boolean; error: string | null; readFailed: boolean };
 
@@ -159,5 +159,15 @@ export class UsageStore {
     }).finally(() => { this.redemptions.delete(slot); });
     this.redemptions.set(slot, operation);
     return operation;
+  };
+
+  listActiveAgents = async (provider: string): Promise<ActiveProviderAgent[]> => {
+    if (!this.api || typeof this.api.listActiveAgents !== "function") return [];
+    try {
+      const agents = await this.api.listActiveAgents(provider);
+      return Array.isArray(agents) ? agents : [];
+    } catch {
+      return [];
+    }
   };
 }

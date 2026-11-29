@@ -102,6 +102,9 @@ from lens_nexus_plugin.bridge_models import (
     NexusDmAgentArgs,
     NexusQuotaNotificationArgs,
     NexusQuotaNotificationResult,
+    NexusActiveAgent,
+    NexusActiveAgentsArgs,
+    NexusActiveAgentsResult,
     NexusDmAgentResult,
     NexusDmArgs,
     NexusDmHistoryArgs,
@@ -1880,6 +1883,44 @@ class NexusBackend:
             except (PluginCommandError, NexusError, ValueError):
                 delivered = False
         return NexusQuotaNotificationResult(delivered=delivered)
+
+    async def list_active_agents(
+        self, body: NexusActiveAgentsArgs, app_handle: "AppHandle",
+    ) -> NexusActiveAgentsResult:
+        """Read-only list of active (non-offline) agents for a harness provider."""
+        harness = "opencode" if body.provider in ("glm", "opencode-go") else body.provider
+        try:
+            gateway, _ = await self._resolve_gateway()
+            client, _, _ = await self._captured_source(gateway)
+            roster = await client.members.list()
+        except Exception:  # noqa: BLE001 — gateway disconnected/unavailable returns empty list
+            return NexusActiveAgentsResult(agents=[])
+        seen: set[str] = set()
+        agents: list[NexusActiveAgent] = []
+        for member in roster.members:
+            if not (member.kind and member.kind.rsplit(".", 1)[-1] == "agent"):
+                continue
+            if member.agent != harness:
+                continue
+            presence = (getattr(member, "presence", None) or "").strip().lower()
+            if presence in ("", "offline", "stopped", "unknown"):
+                continue
+            dedupe_key = member.agent_id or member.session_id or member.name
+            if dedupe_key:
+                if dedupe_key in seen:
+                    continue
+                seen.add(dedupe_key)
+            agents.append(
+                NexusActiveAgent(
+                    name=member.name or member.agent_id or "",
+                    agentId=member.agent_id or "",
+                    sessionId=member.session_id or "",
+                    presence=presence,
+                    project=str(getattr(member, "project", None) or ""),
+                )
+            )
+        agents.sort(key=lambda item: (item.name.lower(), item.name, item.agent_id))
+        return NexusActiveAgentsResult(agents=agents)
 
     async def dm_agent(
         self, body: NexusDmAgentArgs, app_handle: "AppHandle"
@@ -4298,6 +4339,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.dm)
     host.command(backend.dm_agent)
     host.command(backend.notify_quota)
+    host.command(backend.list_active_agents)
     host.command(backend.observe_stop)
     host.command(backend.terminal_attach)
     host.command(backend.terminal_start)

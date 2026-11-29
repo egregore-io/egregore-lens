@@ -24,3 +24,18 @@ it("keeps vendor sign-in, cancellation, key connection and confirmed reset on th
     ["usage.remove_account", {provider: "glm", slot: 2, account_version: null}],
   ]);
 });
+
+it("queries usage.active_agents and falls back to an empty list when unavailable", async () => {
+  const mocked = vi.mocked(invokeBackend);
+  mocked.mockReset();
+  mocked.mockResolvedValueOnce({
+    agents: [{ name: "quill", agentId: "a_quill", sessionId: "s_quill", presence: "online", project: "lens" }],
+  });
+  await expect(usageTransport.listActiveAgents("claude")).resolves.toEqual([
+    { name: "quill", agentId: "a_quill", sessionId: "s_quill", presence: "online", project: "lens" },
+  ]);
+  expect(mocked).toHaveBeenCalledWith("usage.active_agents", { provider: "claude" });
+
+  mocked.mockRejectedValueOnce(new Error("offline"));
+  await expect(usageTransport.listActiveAgents("claude")).resolves.toEqual([]);
+});

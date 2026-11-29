@@ -1,4 +1,7 @@
-import type { TerminalEngineAdapter } from "./engine/TerminalEngineAdapter";
+import type {
+  TerminalEngineAdapter,
+  TerminalFitResult,
+} from "./engine/TerminalEngineAdapter";
 import { createWtermGhosttyAdapter } from "./engine/wtermGhosttyAdapter";
 import type { TerminalConnection } from "./provider/terminalProviderRegistry";
 import { connectTerminalEndpoint } from "./provider/terminalProviderRegistry";
@@ -16,6 +19,20 @@ const OUTPUT_REPLAY_MAX_CHARS = 256_000;
 
 type OutputChunk = string | Uint8Array;
 type ErrorListener = (error: string | null) => void;
+type ViewerState = "active" | "passive";
+
+function measureEngineFit(
+  engine: TerminalEngineAdapter,
+  container: HTMLElement,
+  allowResizeToFitFallback: boolean,
+): TerminalFitResult | null {
+  const size = {
+    width: container.clientWidth,
+    height: container.clientHeight,
+  };
+  if (engine.measureFit) return engine.measureFit(size);
+  return allowResizeToFitFallback ? engine.resizeToFit(size) : null;
+}
 
 export type TerminalSessionHandle = {
   host: HTMLElement;
@@ -26,17 +43,17 @@ export type TerminalSessionHandle = {
 
 /**
  * One attach to a terminal endpoint's PTY. A pty has ONE winsize, so viewers follow
- * tmux-client semantics:
+ * latest-active viewer ownership:
  *
  * - connections are shared by default; a provider can give late views a fresh source attachment;
  *   each view forwards input only through its own connection lifetime;
  * - each pane gets its OWN engine (a `TerminalView`) so multiple panes render + interact
  *   independently;
  * - the GRID SIZE is the pty's authoritative size. Endpoints that grant `resizePty` let the
- *   pane being resized DRIVE the pty (fit on mount + debounced pane resize -> pty resize);
- *   the endpoint owner broadcasts the new size to every attached client (`onSize` frames),
- *   so all other views adopt it and stay coherent viewports — a smaller pane scrolls
- *   (terminal.css `overflow: auto`), it never reflows a private grid;
+ *   latest-active focused view drive the pty (fit on focused mount/claim + debounced resize
+ *   when active & window-focused -> pty resize); when another viewer (external like tmux or
+ *   a sibling Lens pane) resizes the pty, other views demote to `passive` and adopt the
+ *   declared size cleanly (clip/pad framing via `terminal.css`, never fighting over winsize);
  * - viewer-only endpoints (no `resizePty`) never mutate the pty: their grid follows the
  *   declared size frames, with a pane fit only as a provisional guess until one arrives.
  */
@@ -54,6 +71,9 @@ class TerminalConnectionSession {
   private rows = DEFAULT_ROWS;
   private sizeSettled = false;
   private remoteSized = false;
+  private ownsPtySize = false;
+  private activeView: TerminalView | null = null;
+  private readonly inFlightRequestedSizes: Array<{ cols: number; rows: number }> = [];
   private pendingPtySize: { cols: number; rows: number } | null = null;
   private unsubscribeSize: (() => void) | null = null;
   private readonly replay: OutputChunk[] = [];
@@ -119,54 +139,146 @@ class TerminalConnectionSession {
     return this.binding.endpoint.resizePty === true;
   }
 
-  /**
-   * The first mounted view fixes the initial grid by fitting its container once. When the
-   * endpoint grants `resizePty` the fit also drives the pty; otherwise it is only a
-   * provisional grid until the endpoint declares the authoritative size (adoptPtySize) —
-   * rendering a viewer-side fit against a differently-sized pty is exactly what garbles TUIs.
-   */
-  settleSizeFrom(engine: TerminalEngineAdapter, container: HTMLElement): void {
-    if (this.sizeSettled) return;
-    const fit = engine.resizeToFit({
-      width: container.clientWidth,
-      height: container.clientHeight,
-    });
-    if (!fit || fit.cols <= 0 || fit.rows <= 0) return;
-    this.sizeSettled = true;
-    if (this.drivesPty) {
-      this.applyGridSize(fit.cols, fit.rows);
-      this.sendPtyResize(fit.cols, fit.rows);
-    } else if (!this.remoteSized) {
-      this.cols = fit.cols;
-      this.rows = fit.rows;
-    }
+  isActiveView(view: TerminalView): boolean {
+    return (
+      this.drivesPty &&
+      this.activeView === view &&
+      endpointActiveViews.get(this.key) === view
+    );
+  }
+
+  hasPtyOwnership(): boolean {
+    return this.ownsPtySize;
   }
 
   /**
-   * A pane hosting `engine` was resized (debounced): re-fit and drive the pty to match.
-   * Other views (this window and any other attached client) adopt the new size via the
-   * endpoint's size frames — they viewport, they don't fight over the winsize.
+   * For viewer-only endpoints (no `resizePty`), the first mounted view fits its container once
+   * as a provisional grid until the endpoint declares the authoritative size (adoptPtySize).
    */
-  driveResizeFrom(engine: TerminalEngineAdapter, container: HTMLElement): void {
-    if (!this.drivesPty) return;
-    const fit = engine.resizeToFit({
-      width: container.clientWidth,
-      height: container.clientHeight,
-    });
+  settleSizeFrom(engine: TerminalEngineAdapter, container: HTMLElement): void {
+    if (this.drivesPty || this.sizeSettled || this.remoteSized) return;
+    const fit = measureEngineFit(engine, container, true);
     if (!fit || fit.cols <= 0 || fit.rows <= 0) return;
-    if (fit.cols === this.cols && fit.rows === this.rows) return;
+    this.sizeSettled = true;
+    this.cols = fit.cols;
+    this.rows = fit.rows;
+  }
+
+  /**
+   * Claim latest-active PTY size ownership for `view` (across all views/sessions sharing the
+   * same `endpointKey`). Demotes any previously active view to `passive` and drives the PTY
+   * to `view`'s fitted dimensions if needed.
+   */
+  claimActiveView(
+    view: TerminalView,
+    engine: TerminalEngineAdapter,
+    container: HTMLElement,
+  ): void {
+    if (!this.drivesPty || this.disposed) return;
+
+    const fit = measureEngineFit(engine, container, true);
+    if (!fit || fit.cols <= 0 || fit.rows <= 0) return;
+
+    const previous = endpointActiveViews.get(this.key);
+    if (previous && previous !== view && !previous.sharesSessionWith(this)) {
+      previous.demoteFromEndpoint();
+    }
+    endpointActiveViews.set(this.key, view);
+    this.activeView = view;
+    for (const member of this.views) {
+      if (member !== view) member.setViewerState("passive");
+    }
+    for (const member of this.mountingViews) {
+      if (member !== view) member.setViewerState("passive");
+    }
+    view.setViewerState("active");
+
+    this.sizeSettled = true;
+    const needsPtyResize =
+      !this.ownsPtySize || fit.cols !== this.cols || fit.rows !== this.rows;
+    this.ownsPtySize = true;
+    this.applyGridSize(fit.cols, fit.rows);
+    if (needsPtyResize) {
+      this.sendPtyResize(fit.cols, fit.rows);
+    }
+  }
+
+  demoteView(view: TerminalView): void {
+    if (!this.drivesPty) return;
+    if (endpointActiveViews.get(this.key) === view) {
+      endpointActiveViews.delete(this.key);
+    }
+    if (this.activeView === view) {
+      this.demoteSessionToPassive();
+      return;
+    }
+    view.setViewerState("passive");
+  }
+
+  private demoteSessionToPassive(): void {
+    this.ownsPtySize = false;
+    this.inFlightRequestedSizes.length = 0;
+    this.pendingPtySize = null;
+    if (this.activeView && endpointActiveViews.get(this.key) === this.activeView) {
+      endpointActiveViews.delete(this.key);
+    }
+    this.activeView = null;
+    for (const view of this.views) view.setViewerState("passive");
+    for (const view of this.mountingViews) view.setViewerState("passive");
+  }
+
+  /**
+   * The active, focused pane was resized (debounced): re-fit and drive the pty to match.
+   * Passive or unfocused views never drive the pty.
+   */
+  driveResizeFrom(
+    view: TerminalView,
+    engine: TerminalEngineAdapter,
+    container: HTMLElement,
+  ): void {
+    if (!this.drivesPty || !this.isActiveView(view)) return;
+    if (!view.host.ownerDocument.hasFocus()) return;
+    const fit = measureEngineFit(engine, container, true);
+    if (!fit || fit.cols <= 0 || fit.rows <= 0) return;
+    if (this.ownsPtySize && fit.cols === this.cols && fit.rows === this.rows) return;
+    this.ownsPtySize = true;
     this.applyGridSize(fit.cols, fit.rows);
     this.sendPtyResize(fit.cols, fit.rows);
   }
 
   /**
    * Adopt an endpoint-declared pty size (sent on attach and after ANY viewer resizes).
-   * Always authoritative — the latest frame reflects the pty's real winsize; our own
-   * optimistic resize is confirmed by the frame the daemon broadcasts back.
+   * Always authoritative — echoes matching our in-flight requests (or matching our already
+   * owned size) confirm ownership, while any different size from another viewer demotes
+   * this session to `passive`.
    */
   private adoptPtySize(cols: number, rows: number): void {
     if (cols <= 0 || rows <= 0) return;
     this.remoteSized = true;
+    if (!this.drivesPty) {
+      this.applyGridSize(cols, rows);
+      return;
+    }
+    if (this.pendingPtySize) {
+      // Pre-flush daemon size arrived during attach/start before our queued initial resize
+      // was flushed. Let the initial screen snapshot parse at this size without demoting.
+      this.applyGridSize(cols, rows);
+      return;
+    }
+    if (this.ownsPtySize) {
+      const matchIndex = this.inFlightRequestedSizes.findIndex(
+        (size) => size.cols === cols && size.rows === rows,
+      );
+      if (matchIndex !== -1) {
+        this.inFlightRequestedSizes.splice(0, matchIndex + 1);
+        this.applyGridSize(cols, rows);
+        return;
+      }
+      if (this.inFlightRequestedSizes.length === 0 && this.cols === cols && this.rows === rows) {
+        return;
+      }
+    }
+    this.demoteSessionToPassive();
     this.applyGridSize(cols, rows);
   }
 
@@ -187,6 +299,11 @@ class TerminalConnectionSession {
     if (!this.drivesPty || !this.connection || !this.pendingPtySize) return;
     const { cols, rows } = this.pendingPtySize;
     this.pendingPtySize = null;
+    this.inFlightRequestedSizes.push({ cols, rows });
+    if (this.inFlightRequestedSizes.length > 16) {
+      this.inFlightRequestedSizes.splice(0, this.inFlightRequestedSizes.length - 16);
+    }
+    this.applyGridSize(cols, rows);
     void this.connection.resize(cols, rows);
   }
 
@@ -202,6 +319,17 @@ class TerminalConnectionSession {
   unregisterView(view: TerminalView): void {
     this.views.delete(view);
     this.mountingViews.delete(view);
+    if (endpointActiveViews.get(this.key) === view) {
+      endpointActiveViews.delete(this.key);
+    }
+    if (this.activeView === view) {
+      this.activeView = null;
+    }
+    if (!this.views.size) {
+      this.ownsPtySize = false;
+      this.inFlightRequestedSizes.length = 0;
+      this.pendingPtySize = null;
+    }
     this.notifyMountsSettled();
   }
 
@@ -326,9 +454,9 @@ class TerminalConnectionSession {
 
 /**
  * One pane's own render of a shared terminal. Owns its engine + host DOM; the container
- * scrolls (terminal.css) so a pane smaller than the grid shows a scrollable viewport and a
- * larger pane just has slack. On `resizePty` endpoints, resizing THIS pane re-fits the grid
- * and drives the pty (debounced); on viewer endpoints pane resize stays viewport-only.
+ * scrolls (terminal.css) on pure-viewer endpoints, while `drivesPty` endpoints mark views
+ * `data-viewer-state="active" | "passive"` so only the latest-active focused viewer drives
+ * the PTY and passive views clip/pad cleanly.
  */
 class TerminalView {
   readonly host: HTMLElement;
@@ -336,6 +464,8 @@ class TerminalView {
   private disposed = false;
   private resizeObserver: ResizeObserver | null = null;
   private resizeDebounce: ReturnType<typeof setTimeout> | null = null;
+  private pendingClaimOnMount = false;
+  private deferredResizeWhileUnfocused = false;
 
   constructor(
     private readonly session: TerminalConnectionSession,
@@ -343,7 +473,81 @@ class TerminalView {
   ) {
     this.host = document.createElement("div");
     this.host.className = "terminal-pane-host wterm";
+    if (this.session.drivesPty) {
+      this.setViewerState("passive");
+      this.container.addEventListener("pointerdown", this.handlePointerDown);
+      this.container.addEventListener("focusin", this.handleFocusIn);
+      this.host.ownerDocument.defaultView?.addEventListener("focus", this.handleWindowFocus);
+    }
     container.append(this.host);
+  }
+
+  sharesSessionWith(session: TerminalConnectionSession): boolean {
+    return this.session === session;
+  }
+
+  setViewerState(state: ViewerState): void {
+    if (!this.session.drivesPty) return;
+    this.host.dataset.viewerState = state;
+  }
+
+  demoteFromEndpoint(): void {
+    this.session.demoteView(this);
+  }
+
+  private readonly handlePointerDown = (): void => {
+    if (this.disposed || !this.session.drivesPty) return;
+    if (!this.engine) {
+      this.pendingClaimOnMount = true;
+      return;
+    }
+    this.claimActive(true);
+  };
+
+  private readonly handleFocusIn = (): void => {
+    if (this.disposed || !this.session.drivesPty) return;
+    if (!this.engine) {
+      this.pendingClaimOnMount = true;
+      return;
+    }
+    this.claimActive(true);
+  };
+
+  private readonly handleWindowFocus = (): void => {
+    if (this.disposed || !this.session.drivesPty) return;
+    const active = this.host.ownerDocument.activeElement;
+    if (!active || !this.container.contains(active)) return;
+    if (!this.engine) {
+      this.pendingClaimOnMount = true;
+      return;
+    }
+    this.claimActive(true);
+  };
+
+  private handleInput(): void {
+    if (this.disposed || !this.engine || !this.session.drivesPty || !this.session.writable) return;
+    if (
+      this.session.isActiveView(this) &&
+      this.session.hasPtyOwnership() &&
+      !this.deferredResizeWhileUnfocused
+    ) {
+      return;
+    }
+    this.claimActive();
+  }
+
+  private claimActive(forceMeasure = false): void {
+    if (this.disposed || !this.engine || !this.session.drivesPty) return;
+    if (
+      !forceMeasure &&
+      this.session.isActiveView(this) &&
+      this.session.hasPtyOwnership() &&
+      !this.deferredResizeWhileUnfocused
+    ) {
+      return;
+    }
+    this.deferredResizeWhileUnfocused = false;
+    this.session.claimActiveView(this, this.engine, this.container);
   }
 
   async mount(): Promise<void> {
@@ -355,7 +559,10 @@ class TerminalView {
         rows,
         autoResize: false,
         writable: this.session.writable,
-        onData: (data) => this.session.writeInput(data),
+        onData: (data) => {
+          this.handleInput();
+          this.session.writeInput(data);
+        },
         onTitle: () => undefined,
       });
     } catch {
@@ -368,8 +575,17 @@ class TerminalView {
       return;
     }
     this.engine = engine;
-    // Fix the initial size from the first view, then match this engine to it.
-    this.session.settleSizeFrom(engine, this.container);
+    if (this.session.drivesPty) {
+      if (this.pendingClaimOnMount || this.host.ownerDocument.hasFocus()) {
+        this.pendingClaimOnMount = false;
+        this.session.claimActiveView(this, engine, this.container);
+      } else {
+        this.setViewerState("passive");
+      }
+    } else {
+      // Pure-viewer endpoints fix a provisional size from the first view until onSize arrives.
+      this.session.settleSizeFrom(engine, this.container);
+    }
     const settled = this.session.gridSize();
     engine.resize(settled.cols, settled.rows);
     // Replay the recent screen so a late-attaching pane isn't blank, THEN register for live
@@ -389,7 +605,13 @@ class TerminalView {
     this.resizeDebounce = setTimeout(() => {
       this.resizeDebounce = null;
       if (this.disposed || !this.engine) return;
-      this.session.driveResizeFrom(this.engine, this.container);
+      if (!this.session.isActiveView(this)) return;
+      if (!this.host.ownerDocument.hasFocus()) {
+        this.deferredResizeWhileUnfocused = true;
+        return;
+      }
+      this.deferredResizeWhileUnfocused = false;
+      this.session.driveResizeFrom(this, this.engine, this.container);
     }, 250);
   }
 
@@ -409,6 +631,9 @@ class TerminalView {
     this.resizeDebounce = null;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.container.removeEventListener("pointerdown", this.handlePointerDown);
+    this.container.removeEventListener("focusin", this.handleFocusIn);
+    this.host.ownerDocument.defaultView?.removeEventListener("focus", this.handleWindowFocus);
     this.session.unregisterView(this);
     this.engine?.dispose();
     this.engine = null;
@@ -418,6 +643,7 @@ class TerminalView {
 
 const sessions = new Map<string, TerminalConnectionSession>();
 const freshSessions = new Set<TerminalConnectionSession>();
+const endpointActiveViews = new Map<string, TerminalView>();
 
 export function acquireTerminalSession(
   binding: TerminalPaneBinding,
@@ -446,4 +672,5 @@ export function clearTerminalSessionsForTest(): void {
   for (const session of freshSessions) session.forceDispose();
   sessions.clear();
   freshSessions.clear();
+  endpointActiveViews.clear();
 }

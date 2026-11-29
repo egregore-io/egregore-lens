@@ -61,6 +61,9 @@ export async function createWtermGhosttyAdapter(
     resize(cols, rows) {
       terminal.resize(cols, rows);
     },
+    measureFit(size) {
+      return measureTerminalFit(host, size);
+    },
     resizeToFit(size) {
       return resizeTerminalToFit(terminal, host, size);
     },
@@ -119,8 +122,7 @@ function invalidateCursorVisibility(core: GhosttyCore): GhosttyCore {
   });
 }
 
-function resizeTerminalToFit(
-  terminal: WTerm,
+function measureTerminalFit(
   host: HTMLElement,
   size: TerminalViewportSize,
 ): TerminalFitResult | null {
@@ -138,10 +140,20 @@ function resizeTerminalToFit(
   const content = terminalContentSize(host, size);
   const cols = Math.max(1, Math.floor(content.width / cell.charWidth));
   const rows = Math.max(1, Math.floor(content.height / cell.rowHeight));
-  if (terminal.cols !== cols || terminal.rows !== rows) {
-    terminal.resize(cols, rows);
-  }
   return { cols, rows };
+}
+
+function resizeTerminalToFit(
+  terminal: WTerm,
+  host: HTMLElement,
+  size: TerminalViewportSize,
+): TerminalFitResult | null {
+  const fit = measureTerminalFit(host, size);
+  if (!fit) return null;
+  if (terminal.cols !== fit.cols || terminal.rows !== fit.rows) {
+    terminal.resize(fit.cols, fit.rows);
+  }
+  return fit;
 }
 
 function measureTerminalCell(

@@ -95,7 +95,7 @@ function ResetCredits({ account, usage, now }: { account: UsageAccount; usage: U
   const requestId = useRef<string | null>(null);
   const sending = useRef(false);
   const expired = credits?.expires_at.filter(t => t <= now).length ?? 0;
-  const eligible = !!(account.connected && account.account_version && account.enabled && !account.stale &&
+  const eligible = !!(account.connected && account.account_version && account.enabled && !account.stale && !usage.readFailed &&
     account.auth_state === "ok" && credits && credits.available_count > expired &&
     (credits.applicable_count ?? credits.available_count) > 0);
   async function redeem() {
@@ -177,14 +177,14 @@ function VendorDetails({provider, usage, now, onCheckError}: {
       <div className="usage-who"><strong>{localLabel(a, usage)}</strong><p>{a.plan && <b>{a.plan} · </b>}{source}</p></div>
       <div className="usage-windows">
         {a.auth_state === "ok" && <UsageAllowanceBars windows={a.windows} now={now} label={profileName(a, usage)} />}
-        {a.auth_state === "ok" && !a.windows.length && !a.stale && <p>Awaiting a quota reading</p>}
+        {a.auth_state === "ok" && !a.windows.length && !a.stale && !usage.readFailed && <p>Awaiting a quota reading</p>}
         {a.auth_state === "expired" && <div className="usage-flex"><Button size="xs" variant="outline"
           disabled={login.busy} onClick={e => void login.start(e.currentTarget, a)}>Log in again</Button></div>}
         {a.provider === "codex" && <ResetCredits key={JSON.stringify([a.account_version, a.enabled, a.connected])} account={a} usage={usage} now={now} />}
       </div>
       <div className="usage-account-side">
         <div className="usage-flex"><History account={a} usage={usage} />
-          <span className="usage-auth" data-state={a.auth_state}>{readingStatus(a)}</span>
+          <span className="usage-auth" data-state={a.auth_state}>{readingStatus(a, usage.readFailed)}</span>
           <AccountSwitch account={a} usage={usage} /></div>
         <Seen a={a} now={now} />
         {a.next_check_at !== null && <div className="usage-check">

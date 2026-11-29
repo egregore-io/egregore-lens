@@ -10,11 +10,17 @@ export function UsageAllowanceBars({ windows, now, label, compact = false }: {
 }) {
   // Prefer the vendor's governing weekly + short window. Additional scoped
   // model allowances remain visible in the legend rather than being discarded.
-  const weekly = windows.find(w => w.weekly && w.key === "seven_day") ?? windows.find(w => w.weekly);
-  const short = windows.find(w => w.key === "five_hour") ?? windows.find(w => !w.weekly);
+  // Consumer order is not evidence: Details receives producer order, whereas
+  // other surfaces may sort by remaining quota. Prefer canonical windows,
+  // otherwise the most restrictive reported percentage of each kind, with a
+  // stable key tie-break. Count-only windows have no comparable percentage.
+  const ordered = [...windows].sort((a, b) =>
+    ((a.percent_left ?? Infinity) - (b.percent_left ?? Infinity)) || a.key.localeCompare(b.key));
+  const weekly = ordered.find(w => w.weekly && w.key === "seven_day") ?? ordered.find(w => w.weekly);
+  const short = ordered.find(w => w.key === "five_hour") ?? ordered.find(w => !w.weekly);
   const selected = [weekly, short].filter((w): w is UsageWindow => !!w);
-  for (const window of windows) if (selected.length < 2 && !selected.includes(window)) selected.push(window);
-  const shown = [...selected, ...windows.filter(w => !selected.includes(w))];
+  for (const window of ordered) if (selected.length < 2 && !selected.includes(window)) selected.push(window);
+  const shown = [...selected, ...ordered.filter(w => !selected.includes(w))];
   if (!shown.length) return null;
   return <div className="usage-allowance-bars" data-compact={compact || undefined}>
     <div className="usage-allowance-tracks" style={{ "--usage-bar-count": selected.length } as CSSProperties}>

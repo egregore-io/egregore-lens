@@ -259,6 +259,67 @@ def test_test_lens_long_backoff_cannot_spend_daily_lens_budget(tmp_path):
     assert row.stale and row.next_check_at == 4600
 
 
+def _legacy_local_retry_after(path):
+    """Retain the predecessor's real local dispatch fields, without a scoped gate."""
+    store = UsageMonitor(path)
+    second_slot = store.add_profile("glm")
+    store.snapshot()
+
+    def throttled(*_):
+        raise UsageUnavailable(3600)
+
+    assert not store.poll("glm", 1, throttled, 1000)
+    row = next(a for a in store.snapshot().accounts if a.provider == "glm" and a.slot == 1)
+    assert row.next_check_at == 4600
+    with store.transaction(outbound=True) as db:
+        db.execute("DELETE FROM shared.poll_deadlines")
+        db.execute("PRAGMA shared.user_version=0")
+    return second_slot
+
+
+def test_upgrade_keeps_own_retry_after_across_all_slots_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(credential_store, "generation", lambda *_: "fixture-generation")
+    path = tmp_path / "daily" / "subscriptions.sqlite3"
+    second_slot = _legacy_local_retry_after(path)
+    upgraded = UsageMonitor(path)
+    assert not upgraded.poll("glm", second_slot, lambda *_: pytest.fail("own Retry-After bypassed"), 1300)
+    assert not UsageMonitor(path).poll("glm", second_slot, lambda *_: pytest.fail("restart lost embargo"), 4599)
+    assert upgraded.poll("glm", second_slot, lambda *_: observation(4600), 4600)
+    # A later migration must not re-import a stale local next_at witness.
+    with upgraded.transaction() as db:
+        db.execute("UPDATE profiles SET next_at=9000 WHERE provider='glm' AND slot=1")
+    assert UsageMonitor(path).poll("glm", second_slot, lambda *_: observation(4900), 4900)
+
+
+def test_upgrade_captures_own_retry_after_before_owner_change_erases_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(credential_store, "generation", lambda *_: "old-fixture-generation")
+    path = tmp_path / "daily" / "subscriptions.sqlite3"
+    second_slot = _legacy_local_retry_after(path)
+    monkeypatch.setattr(credential_store, "generation", lambda *_: "new-fixture-generation")
+    upgraded = UsageMonitor(path)
+    # The normal first snapshot synchronizes owners and resets profile deadlines.
+    assert all(a.next_check_at is None for a in upgraded.snapshot().accounts if a.provider == "glm")
+    assert not upgraded.poll("glm", second_slot, lambda *_: pytest.fail("owner sync erased embargo witness"), 1300)
+    assert upgraded.poll("glm", second_slot, lambda *_: observation(4600), 4600)
+
+
+def test_upgrade_never_spreads_foreign_blocked_deadline_without_local_dispatch(tmp_path, monkeypatch):
+    monkeypatch.setattr(credential_store, "generation", lambda *_: "fixture-generation")
+    path = tmp_path / "daily" / "subscriptions.sqlite3"
+    store = UsageMonitor(path)
+    second_slot = store.add_profile("glm")
+    store.snapshot()
+    with store.transaction(outbound=True) as db:
+        # The old global gate could set next_at/stale without dispatching here.
+        db.execute("UPDATE profiles SET next_at=9000,stale=1 WHERE provider='glm' AND slot=1")
+        db.execute("DELETE FROM shared.poll_deadlines")
+        db.execute("PRAGMA shared.user_version=0")
+    upgraded = UsageMonitor(path)
+    assert upgraded.poll("glm", second_slot, lambda *_: observation(1300), 1300)
+    local = next(a for a in upgraded.snapshot().accounts if a.provider == "glm" and a.slot == 1)
+    assert local.next_check_at == 9000  # retained only on its existing row, not promoted
+
+
 def test_backoff_starts_at_receipt_and_survives_monitor_toggle_and_restart(tmp_path, monkeypatch):
     from lens.domains.usage import monitor
 

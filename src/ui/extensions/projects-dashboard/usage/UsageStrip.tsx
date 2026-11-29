@@ -17,7 +17,7 @@ function StripRow({ account, usage, now, onOpen }: {
   const windows = sortedWindows(account);
   const [main] = windows;
   const warning = weeklyWarning(account, usage, now);
-  const status = readingStatus(account);
+  const status = readingStatus(account, usage.readFailed);
   return (
     <li>
       <Tooltip side="top" label={
@@ -32,11 +32,11 @@ function StripRow({ account, usage, now, onOpen }: {
           aria-label={name + " usage, " + (main ? main.label + " " + amount(main) + ", " : "") + status}
           data-tone={tone(main?.percent_left ?? null, usage)}>
           <span className="usage-mark" aria-hidden="true">{mark}</span>
-          <span className="usage-strip-name">{name}{account.stale && main && <small>{status}</small>}</span>
+          <span className="usage-strip-name">{name}{(account.stale || usage.readFailed) && main && <small>{status}</small>}</span>
           {main ? <>
             <UsageAllowanceBars windows={windows} now={now} compact />
             <span className="usage-bell">{warning && <Bell aria-label="Weekly allowance below threshold" />}</span>
-          </> : <span className="usage-strip-state">{account.auth_state === "ok" && !account.stale ? "Awaiting a quota reading" : status}</span>}
+          </> : <span className="usage-strip-state">{account.auth_state === "ok" && !account.stale && !usage.readFailed ? "Awaiting a quota reading" : status}</span>}
         </button>
       </Tooltip>
     </li>

@@ -15,8 +15,8 @@ export const authLabels = {
   ok: "Signed in", expired: "Login expired", no_access: "No access on this plan", not_seen: "Not seen yet",
 };
 /** A failed refresh can only describe a last-known reading when one was recorded. */
-export function readingStatus(account: UsageAccount) {
-  if (!account.stale) return authLabels[account.auth_state];
+export function readingStatus(account: UsageAccount, readFailed = false) {
+  if (!account.stale && !readFailed) return authLabels[account.auth_state];
   const recorded = account.observed_at !== null && (account.windows.length > 0 || account.reset_credits !== null);
   return recorded ? "Last known" : "Usage unavailable";
 }
@@ -60,7 +60,7 @@ export function sortedWindows(a: UsageAccount) {
   return a.auth_state === "ok" ? [...a.windows].sort((x, y) => (x.percent_left ?? Infinity) - (y.percent_left ?? Infinity)) : [];
 }
 export function weeklyWarning(a: UsageAccount, usage: UsageData, now: number) {
-  if (!a.enabled || a.stale || a.auth_state !== "ok" || a.observed_at === null) return null;
+  if (!a.enabled || a.stale || usage.readFailed || a.auth_state !== "ok" || a.observed_at === null) return null;
   const weekly = sortedWindows(a).find(w => w.weekly && w.percent_left !== null && (w.resets_at === null || w.resets_at > now));
   if (!weekly || weekly.percent_left === null || weekly.percent_left >= usage.warn) return null;
   return weekly.resets_at === null && now - a.observed_at > 300 ? null : weekly;

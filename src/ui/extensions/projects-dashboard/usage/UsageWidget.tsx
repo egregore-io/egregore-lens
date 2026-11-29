@@ -16,7 +16,7 @@ export function UsageWidget() {
       <div><h2 id={titleId}>Harness usage</h2><p>Machine-wide · allowance left, not tokens spent</p></div>
       <button type="button" onClick={() => navigation.to(proxyView("usage"))}>Usage details</button>
     </header>
-    {usage.error && <p role="alert" className="usage-widget-error">{usage.error} Open Usage details to retry.</p>}
+    {(usage.error || usage.readFailed) && <p role="alert" className="usage-widget-error">{usage.error || "Usage check unavailable."} Open Usage details to retry.</p>}
     <div className="usage-widget-rows">
       {Object.entries(profiles).map(([provider, profile]) => {
         const accounts = usage.accounts.filter(account => account.provider === provider);
@@ -25,7 +25,7 @@ export function UsageWidget() {
         </div>;
         return accounts.map(account => {
           const windows = account.enabled ? sortedWindows(account) : [];
-          const status = !account.enabled ? "Not monitored" : readingStatus(account);
+          const status = !account.enabled ? "Not monitored" : readingStatus(account, usage.readFailed);
           return <div className="usage-widget-row" key={`${provider}:${account.slot}`}>
             <div className="usage-widget-name"><h3>{profileName(account, usage)}</h3>
               <small>{status}{account.enabled && account.observed_at !== null
@@ -33,7 +33,7 @@ export function UsageWidget() {
             </div>
             {windows.length ? <UsageAllowanceBars windows={windows} now={now} label={profileName(account, usage)} />
               : <p>{!account.enabled ? "Include this account in Usage details" : usage.loading ? "Checking usage…"
-              : account.auth_state === "ok" && !account.stale ? "Awaiting a quota reading" : status}</p>}
+              : account.auth_state === "ok" && !account.stale && !usage.readFailed ? "Awaiting a quota reading" : status}</p>}
           </div>;
         });
       })}

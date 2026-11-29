@@ -3,9 +3,11 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { UsageAccount } from "@/ports/usage/UsagePort";
 import { UsageWidget } from "./UsageWidget";
+import { UsageStore } from "@/stores/usage/usageStore";
+import type { UsageTransport } from "@/runtime/types/usage";
 
 const { usage, navigate } = vi.hoisted(() => ({
-  navigate: vi.fn(), usage: { accounts: [] as UsageAccount[], warn: 40, alert: 15, loading: false, error: null as string | null },
+  navigate: vi.fn(), usage: { accounts: [] as UsageAccount[], warn: 40, alert: 15, loading: false, error: null as string | null, readFailed: false },
 }));
 vi.mock("@/ports/usage/UsagePort", () => ({ useUsage: () => usage }));
 vi.mock("@/ui/extensions/host", () => ({ useNavigation: () => ({ to: navigate }) }));
@@ -16,9 +18,35 @@ const row = (provider: UsageAccount["provider"], changes: Partial<UsageAccount> 
   windows: [{ key: "weekly", label: "Weekly", weekly: true, percent_left: 68, remaining_amount: null, resets_at: now + 7200 }],
   ...changes,
 });
-beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now * 1000); usage.loading = false; usage.error = null;
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now * 1000); usage.loading = false; usage.error = null; usage.readFailed = false;
   usage.accounts = [row("claude"), row("agy"), row("codex"), row("glm"), row("opencode-go")]; navigate.mockClear(); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+it("labels all retained readings last known after a real store refresh rejection, recovering only on a successful refresh", async () => {
+  const data = { accounts: usage.accounts, warn: 40, alert: 15 };
+  const api = { refresh: vi.fn().mockResolvedValueOnce(data).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(data),
+    setThresholds: vi.fn(async () => data) } as unknown as UsageTransport;
+  const store = new UsageStore(api);
+  await store.refresh(); Object.assign(usage, store.snapshot());
+  const { rerender } = render(<UsageWidget />);
+  expect(screen.queryByText(/Last known/)).toBeNull();
+  await store.refresh(); Object.assign(usage, store.snapshot()); rerender(<UsageWidget />);
+  expect(screen.getAllByText(/Last known/)).toHaveLength(5);
+  expect(screen.getAllByText("68%")).toHaveLength(5);
+  await store.setThresholds(42, 15); Object.assign(usage, store.snapshot()); rerender(<UsageWidget />);
+  expect(screen.getAllByText(/Last known/)).toHaveLength(5);
+  expect(screen.getByRole("alert")).toBeTruthy();
+  await store.refresh(); Object.assign(usage, store.snapshot()); rerender(<UsageWidget />);
+  expect(screen.queryByText(/Last known/)).toBeNull();
+  expect(screen.getAllByText(/Signed in/)).toHaveLength(5);
+});
+
+it("does not present a settings failure as failed quota freshness", () => {
+  usage.error = "Could not save usage settings.";
+  render(<UsageWidget />);
+  expect(screen.queryByText(/Last known/)).toBeNull();
+  expect(screen.getAllByText(/Signed in/)).toHaveLength(5);
+});
 
 it("shows every harness in the global quota view without aggregating incompatible allowances or printing identity", () => {
   render(<UsageWidget />);

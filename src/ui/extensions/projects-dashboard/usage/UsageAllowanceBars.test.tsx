@@ -8,6 +8,18 @@ const weekly: UsageWindow = { key: "seven_day", label: "Weekly", weekly: true, p
 const short: UsageWindow = { key: "five_hour", label: "5-hour limit", weekly: false, percent_left: 72, remaining_amount: null, resets_at: 5000 };
 afterEach(cleanup);
 
+it("breaks equal or unreported window ties by key instead of caller order", () => {
+  const a = { ...weekly, key: "a", label: "Alpha weekly" }, b = { ...weekly, key: "b", label: "Zulu weekly" };
+  const { rerender } = render(<UsageAllowanceBars windows={[b, a]} now={1000} />);
+  const read = () => screen.getAllByRole("meter").map(m => m.getAttribute("aria-valuenow"));
+  expect(read()).toEqual(["34", "34"]);
+  const keys = () => Array.from(document.querySelectorAll(".usage-allowance-reading")).map(el => el.textContent);
+  const first = keys();
+  expect(first[0]).toContain("Alpha weekly");
+  rerender(<UsageAllowanceBars windows={[a, b]} now={1000} />);
+  expect(keys()).toEqual(first);
+});
+
 it("gives the weekly and short window their own overlapping layer, value and reset", () => {
   render(<UsageAllowanceBars windows={[short, weekly]} now={1000} label="Claude" />);
   const meters = screen.getAllByRole("meter");

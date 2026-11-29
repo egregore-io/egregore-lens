@@ -87,7 +87,7 @@ class UsageMonitor:
         # Alias paths must not create a second admission budget for one store.
         self.path = path.resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.transaction() as db:
+        with self.transaction(outbound=True) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS profiles (
                 provider TEXT, slot INTEGER, enabled INTEGER DEFAULT 1, retired INTEGER DEFAULT 0,
                 next_at INTEGER DEFAULT 0, revision INTEGER DEFAULT 0, stale INTEGER DEFAULT 0,
@@ -198,6 +198,25 @@ class UsageMonitor:
                         if not level:
                             db.execute("UPDATE marks SET event_id=NULL WHERE provider=? AND slot=?", profile)
                 db.execute("PRAGMA main.user_version=3")
+            self._migrate_poll_deadlines(db)
+
+    @staticmethod
+    def _migrate_poll_deadlines(db):
+        if db.execute("PRAGMA shared.user_version").fetchone()[0] >= 1:
+            return
+        # Before owner sync can reset next_at, carry a locally witnessed
+        # dispatch's deadline across this store's slots. A blocked global read
+        # had next_at but no last_attempt; it must not consume a new budget.
+        # Older rows cannot distinguish a later conservative deadline after
+        # their own dispatch, so retain that ambiguity rather than bypass it.
+        rows = db.execute("""SELECT provider,max(next_at) FROM profiles
+            WHERE last_attempt>0 AND next_at>last_attempt GROUP BY provider""").fetchall()
+        for provider, deadline in rows:
+            if provider in PROVIDERS:
+                db.execute("""INSERT INTO shared.poll_deadlines VALUES (?,?,0)
+                    ON CONFLICT(provider) DO UPDATE SET next_at=max(next_at,excluded.next_at)""",
+                           (provider, deadline))
+        db.execute("PRAGMA shared.user_version=1")
 
     def _poll_gate_root(self):
         # Observations and credentials are Lens-home-local. A different store

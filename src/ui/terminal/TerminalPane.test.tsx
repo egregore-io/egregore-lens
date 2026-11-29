@@ -773,7 +773,8 @@ describe("TerminalPane", () => {
     expect(host.dataset.viewerState).toBe("active");
     expect(resize).toHaveBeenLastCalledWith(80, 24);
 
-    // 3. onData re-claims active
+    // 3. Real typing (onData) in a focused-but-passive pane re-claims active
+    host.focus();
     act(() => emitSize?.({ cols: 118, rows: 39 }));
     expect(host.dataset.viewerState).toBe("passive");
     const options = vi.mocked(createWtermGhosttyAdapter).mock.calls.at(-1)?.[1];
@@ -966,7 +967,9 @@ describe("TerminalPane", () => {
     expect(hostB.dataset.viewerState).toBe("active");
     expect(hostA.dataset.viewerState).toBe("passive");
 
-    // Typing in Pane A claims active for Pane A (80x24) and demotes Pane B
+    // Focusing and typing in Pane A claims active for Pane A (80x24) and demotes Pane B
+    hostA.tabIndex = -1;
+    hostA.focus();
     const optionsA = vi.mocked(createWtermGhosttyAdapter).mock.calls[0]?.[1];
     act(() => {
       optionsA?.onData("pwd\r");
@@ -1232,6 +1235,238 @@ describe("TerminalPane", () => {
     expect(hostA.dataset.viewerState).toBe("active");
     expect(hostB.dataset.viewerState).toBe("passive");
     expect(resize).toHaveBeenCalledTimes(callsBefore);
+    view.unmount();
+  });
+
+  it("review: passive engine protocol response reaches write without stealing resize ownership", async () => {
+    const write = vi.fn();
+    const resize = vi.fn();
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          onOutput() {
+            return () => undefined;
+          },
+          write,
+          resize,
+          close: vi.fn(),
+        };
+      },
+    });
+
+    const resizeEndpoint = {
+      ...pane.terminalBinding.endpoint,
+      resizePty: true,
+    };
+    const view = render(
+      <div>
+        <TerminalPane pane={{ ...pane, id: "pane-a", terminalBinding: { endpoint: resizeEndpoint } }} />
+        <TerminalPane pane={{ ...pane, id: "pane-b", terminalBinding: { endpoint: resizeEndpoint } }} />
+      </div>,
+    );
+
+    await waitFor(() => expect(terminalMockState.engines).toHaveLength(2));
+    const slots = view.container.querySelectorAll<HTMLElement>(".terminal-pane-host-slot");
+    const hosts = view.container.querySelectorAll<HTMLElement>(".terminal-pane-host");
+    const [slotA, slotB] = [slots[0]!, slots[1]!];
+    const [hostA, hostB] = [hosts[0]!, hosts[1]!];
+
+    Object.defineProperty(slotA, "clientWidth", { value: 640, configurable: true });
+    Object.defineProperty(slotA, "clientHeight", { value: 384, configurable: true });
+    Object.defineProperty(slotB, "clientWidth", { value: 800, configurable: true });
+    Object.defineProperty(slotB, "clientHeight", { value: 480, configurable: true });
+
+    // Activate Pane B (100x30) so Pane A (80x24) is passive.
+    hostB.tabIndex = -1;
+    hostB.focus();
+    act(() => {
+      hostB.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    });
+    expect(hostB.dataset.viewerState).toBe("active");
+    expect(hostA.dataset.viewerState).toBe("passive");
+    const callsAfterB = resize.mock.calls.length;
+
+    // Passive Pane A emits a VT DSR response ("\x1b[0n"): transport write succeeds unchanged,
+    // but Pane A must NOT reclaim ownership or resize the shared PTY to 80x24.
+    const optionsA = vi.mocked(createWtermGhosttyAdapter).mock.calls[0]?.[1];
+    act(() => {
+      optionsA?.onData("\x1b[0n");
+    });
+    expect(write).toHaveBeenCalledWith("\x1b[0n");
+    expect(resize).toHaveBeenCalledTimes(callsAfterB);
+    expect(hostB.dataset.viewerState).toBe("active");
+    expect(hostA.dataset.viewerState).toBe("passive");
+
+    // Even if Pane A held DOM focus while passive, a DSR/DA reply still does not reclaim.
+    hostA.tabIndex = -1;
+    hostA.focus();
+    act(() => {
+      hostB.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    });
+    const callsBeforeDa = resize.mock.calls.length;
+    act(() => {
+      optionsA?.onData("\x1b[?1;2c");
+    });
+    expect(write).toHaveBeenCalledWith("\x1b[?1;2c");
+    expect(resize).toHaveBeenCalledTimes(callsBeforeDa);
+    expect(hostA.dataset.viewerState).toBe("passive");
+    view.unmount();
+  });
+
+  it("review: a pending mount claim cannot steal PTY resize after focus loss or superseding focus", async () => {
+    const factory = vi.mocked(createWtermGhosttyAdapter);
+    const original = factory.getMockImplementation()!;
+    let releaseEngine!: () => void;
+    const engineGate = new Promise<void>((resolve) => {
+      releaseEngine = resolve;
+    });
+    factory.mockImplementationOnce(async (host, options) => {
+      await engineGate;
+      return original(host, options);
+    });
+
+    const resize = vi.fn();
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          onOutput() {
+            return () => undefined;
+          },
+          write: vi.fn(),
+          resize,
+          close: vi.fn(),
+        };
+      },
+    });
+
+    const resizeEndpoint = {
+      ...pane.terminalBinding.endpoint,
+      resizePty: true,
+    };
+    const view = render(
+      <TerminalPane pane={{ ...pane, id: "deferred-a", terminalBinding: { endpoint: resizeEndpoint } }} />,
+    );
+    const host = view.container.querySelector<HTMLElement>(".terminal-pane-host")!;
+
+    // User clicks A before its WASM engine finishes loading, then window loses focus.
+    act(() => {
+      host.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    });
+    hasFocusSpy?.mockReturnValue(false);
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+
+    await act(async () => {
+      releaseEngine();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(terminalMockState.engines).toHaveLength(1));
+    expect(host.dataset.viewerState).toBe("passive");
+    expect(resize).not.toHaveBeenCalled();
+    view.unmount();
+
+    // Second check: focus moves to an outside control while window stays focused.
+    let releaseEngine2!: () => void;
+    const engineGate2 = new Promise<void>((resolve) => {
+      releaseEngine2 = resolve;
+    });
+    factory.mockImplementationOnce(async (host2, options2) => {
+      await engineGate2;
+      return original(host2, options2);
+    });
+    hasFocusSpy?.mockReturnValue(true);
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    const view2 = render(
+      <TerminalPane pane={{ ...pane, id: "deferred-b", terminalBinding: { endpoint: resizeEndpoint } }} />,
+    );
+    const host2 = view2.container.querySelector<HTMLElement>(".terminal-pane-host")!;
+    act(() => {
+      host2.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      outside.focus();
+    });
+    await act(async () => {
+      releaseEngine2();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(terminalMockState.engines).toHaveLength(2));
+    expect(host2.dataset.viewerState).toBe("passive");
+    expect(resize).not.toHaveBeenCalled();
+    outside.remove();
+    view2.unmount();
+  });
+
+  it("review: equal-size foreign broadcast revokes Lens ownership so passive ResizeObserver cannot steal", async () => {
+    const observed: Array<{ callback: ResizeObserverCallback; target: Element | null }> = [];
+    class TestResizeObserver {
+      private entry: { callback: ResizeObserverCallback; target: Element | null };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, target: null };
+        observed.push(this.entry);
+      }
+      observe = vi.fn((target: Element) => {
+        this.entry.target = target;
+      });
+      disconnect = vi.fn();
+      unobserve = vi.fn();
+    }
+    vi.stubGlobal("ResizeObserver", TestResizeObserver);
+
+    let emitSize: ((size: { cols: number; rows: number }) => void) | undefined;
+    const resize = vi.fn();
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          onSize(listener) {
+            emitSize = listener;
+            return () => undefined;
+          },
+          onOutput() {
+            return () => undefined;
+          },
+          write: vi.fn(),
+          resize,
+          close: vi.fn(),
+        };
+      },
+    });
+
+    const view = render(
+      <TerminalPane
+        pane={{
+          ...pane,
+          terminalBinding: {
+            endpoint: {
+              ...pane.terminalBinding.endpoint,
+              resizePty: true,
+            },
+          },
+        }}
+      />,
+    );
+
+    await waitFor(() => expect(resize).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(observed).toHaveLength(1));
+    const slot = observed[0]!.target as HTMLElement;
+    const host = slot.querySelector<HTMLElement>(".terminal-pane-host")!;
+    const [initialCols, initialRows] = resize.mock.calls[0] as [number, number];
+
+    // Confirm our own initial resize echo -> in-flight queue is now empty, still active.
+    act(() => emitSize?.({ cols: initialCols, rows: initialRows }));
+    expect(host.dataset.viewerState).toBe("active");
+
+    // Another viewer at the EXACT SAME dimensions claims the PTY -> unmatched equal-size
+    // broadcast must revoke Lens ownership.
+    act(() => emitSize?.({ cols: initialCols, rows: initialRows }));
+    expect(host.dataset.viewerState).toBe("passive");
+
+    // A passive ResizeObserver firing must NOT steal the PTY back.
+    Object.defineProperty(slot, "clientWidth", { value: 960, configurable: true });
+    Object.defineProperty(slot, "clientHeight", { value: 512, configurable: true });
+    observed[0]!.callback([], new TestResizeObserver(() => undefined) as never);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(resize).toHaveBeenCalledTimes(1);
     view.unmount();
   });
 

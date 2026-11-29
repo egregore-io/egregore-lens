@@ -21,6 +21,31 @@ type OutputChunk = string | Uint8Array;
 type ErrorListener = (error: string | null) => void;
 type ViewerState = "active" | "passive";
 
+const AUTOMATIC_TERMINAL_RESPONSE_PATTERNS: readonly RegExp[] = [
+  // DSR / CPR (\x1b[0n, \x1b[?6n reply, \x1b[1;1R)
+  /^\x1b\[\??\d+(?:;\d+)*[nR]$/,
+  // Primary / Secondary / Tertiary Device Attributes (\x1b[?1;2c, \x1b[>0;10;1c)
+  /^\x1b\[[?>=]?\d*(?:;\d+)*c$/,
+  // DECRPM (\x1b[?2026;2$y)
+  /^\x1b\[\??\d+;\d+\$y$/,
+  // DCS replies (XTVERSION, DECRQSS)
+  /^\x1bP[^\x1b]*\x1b\\$/,
+  // OSC color/palette query replies
+  /^\x1b\](?:4|10|11|12|104|110|111|112);[^\x07\x1b]*(?:\x07|\x1b\\)$/,
+];
+
+function isAutomaticTerminalResponse(data: string): boolean {
+  if (!data.startsWith("\x1b")) return false;
+  return AUTOMATIC_TERMINAL_RESPONSE_PATTERNS.some((pattern) => pattern.test(data));
+}
+
+function isViewElementFocused(container: HTMLElement): boolean {
+  const doc = container.ownerDocument;
+  if (!doc.hasFocus()) return false;
+  const active = doc.activeElement;
+  return Boolean(active && container.contains(active));
+}
+
 function measureEngineFit(
   engine: TerminalEngineAdapter,
   container: HTMLElement,
@@ -179,6 +204,7 @@ class TerminalConnectionSession {
     const fit = measureEngineFit(engine, container, true);
     if (!fit || fit.cols <= 0 || fit.rows <= 0) return;
 
+    claimGeneration += 1;
     const previous = endpointActiveViews.get(this.key);
     if (previous && previous !== view && !previous.sharesSessionWith(this)) {
       previous.demoteFromEndpoint();
@@ -272,9 +298,6 @@ class TerminalConnectionSession {
       if (matchIndex !== -1) {
         this.inFlightRequestedSizes.splice(0, matchIndex + 1);
         this.applyGridSize(cols, rows);
-        return;
-      }
-      if (this.inFlightRequestedSizes.length === 0 && this.cols === cols && this.rows === rows) {
         return;
       }
     }
@@ -464,7 +487,8 @@ class TerminalView {
   private disposed = false;
   private resizeObserver: ResizeObserver | null = null;
   private resizeDebounce: ReturnType<typeof setTimeout> | null = null;
-  private pendingClaimOnMount = false;
+  private mountStartGeneration = 0;
+  private pendingClaimGeneration: number | null = null;
   private deferredResizeWhileUnfocused = false;
 
   constructor(
@@ -474,10 +498,13 @@ class TerminalView {
     this.host = document.createElement("div");
     this.host.className = "terminal-pane-host wterm";
     if (this.session.drivesPty) {
+      this.mountStartGeneration = claimGeneration;
       this.setViewerState("passive");
       this.container.addEventListener("pointerdown", this.handlePointerDown);
       this.container.addEventListener("focusin", this.handleFocusIn);
+      this.host.ownerDocument.addEventListener("focusin", this.handleDocumentFocusIn, true);
       this.host.ownerDocument.defaultView?.addEventListener("focus", this.handleWindowFocus);
+      this.host.ownerDocument.defaultView?.addEventListener("blur", this.handleWindowBlur);
     }
     container.append(this.host);
   }
@@ -498,7 +525,8 @@ class TerminalView {
   private readonly handlePointerDown = (): void => {
     if (this.disposed || !this.session.drivesPty) return;
     if (!this.engine) {
-      this.pendingClaimOnMount = true;
+      claimGeneration += 1;
+      this.pendingClaimGeneration = claimGeneration;
       return;
     }
     this.claimActive(true);
@@ -507,10 +535,19 @@ class TerminalView {
   private readonly handleFocusIn = (): void => {
     if (this.disposed || !this.session.drivesPty) return;
     if (!this.engine) {
-      this.pendingClaimOnMount = true;
+      claimGeneration += 1;
+      this.pendingClaimGeneration = claimGeneration;
       return;
     }
     this.claimActive(true);
+  };
+
+  private readonly handleDocumentFocusIn = (event: FocusEvent): void => {
+    if (this.disposed || this.engine || !this.session.drivesPty) return;
+    const target = event.target;
+    if (target instanceof Node && this.container.contains(target)) return;
+    claimGeneration += 1;
+    this.pendingClaimGeneration = null;
   };
 
   private readonly handleWindowFocus = (): void => {
@@ -518,14 +555,25 @@ class TerminalView {
     const active = this.host.ownerDocument.activeElement;
     if (!active || !this.container.contains(active)) return;
     if (!this.engine) {
-      this.pendingClaimOnMount = true;
+      claimGeneration += 1;
+      this.pendingClaimGeneration = claimGeneration;
       return;
     }
     this.claimActive(true);
   };
 
-  private handleInput(): void {
+  private readonly handleWindowBlur = (): void => {
+    if (this.disposed || !this.session.drivesPty) return;
+    claimGeneration += 1;
+    this.pendingClaimGeneration = null;
+  };
+
+  private handleInput(data: string): void {
     if (this.disposed || !this.engine || !this.session.drivesPty || !this.session.writable) return;
+    // Automatic terminal query replies (DSR/DA/CPR/OSC) are protocol transport, not human
+    // viewer activity, and an unfocused/passive pane must never steal PTY geometry on onData.
+    if (isAutomaticTerminalResponse(data)) return;
+    if (!isViewElementFocused(this.container)) return;
     if (
       this.session.isActiveView(this) &&
       this.session.hasPtyOwnership() &&
@@ -560,7 +608,7 @@ class TerminalView {
         autoResize: false,
         writable: this.session.writable,
         onData: (data) => {
-          this.handleInput();
+          this.handleInput(data);
           this.session.writeInput(data);
         },
         onTitle: () => undefined,
@@ -575,9 +623,19 @@ class TerminalView {
       return;
     }
     this.engine = engine;
+    this.host.ownerDocument.removeEventListener("focusin", this.handleDocumentFocusIn, true);
     if (this.session.drivesPty) {
-      if (this.pendingClaimOnMount || this.host.ownerDocument.hasFocus()) {
-        this.pendingClaimOnMount = false;
+      const claimStillCurrent =
+        this.pendingClaimGeneration !== null
+          ? this.pendingClaimGeneration === claimGeneration
+          : this.mountStartGeneration === claimGeneration;
+      this.pendingClaimGeneration = null;
+      const doc = this.host.ownerDocument;
+      const focusedElsewhere =
+        doc.activeElement instanceof HTMLElement &&
+        doc.activeElement !== doc.body &&
+        !this.container.contains(doc.activeElement);
+      if (doc.hasFocus() && claimStillCurrent && !focusedElsewhere) {
         this.session.claimActiveView(this, engine, this.container);
       } else {
         this.setViewerState("passive");
@@ -633,7 +691,9 @@ class TerminalView {
     this.resizeObserver = null;
     this.container.removeEventListener("pointerdown", this.handlePointerDown);
     this.container.removeEventListener("focusin", this.handleFocusIn);
+    this.host.ownerDocument.removeEventListener("focusin", this.handleDocumentFocusIn, true);
     this.host.ownerDocument.defaultView?.removeEventListener("focus", this.handleWindowFocus);
+    this.host.ownerDocument.defaultView?.removeEventListener("blur", this.handleWindowBlur);
     this.session.unregisterView(this);
     this.engine?.dispose();
     this.engine = null;
@@ -644,6 +704,7 @@ class TerminalView {
 const sessions = new Map<string, TerminalConnectionSession>();
 const freshSessions = new Set<TerminalConnectionSession>();
 const endpointActiveViews = new Map<string, TerminalView>();
+let claimGeneration = 0;
 
 export function acquireTerminalSession(
   binding: TerminalPaneBinding,
@@ -673,4 +734,5 @@ export function clearTerminalSessionsForTest(): void {
   sessions.clear();
   freshSessions.clear();
   endpointActiveViews.clear();
+  claimGeneration = 0;
 }

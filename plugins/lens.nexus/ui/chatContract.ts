@@ -740,8 +740,11 @@ export function createNexusSessionModelProfile(options: {
   const receiptCatalog = julyCatalog && receipt?.runtimeId === julyCatalog.runtimeId
     && receipt.catalogRevision === julyCatalog.catalogRevision && receipt.adapterGeneration === julyCatalog.adapterGeneration
     ? julyCatalog : null;
+  const agyResponseChoice = reported?.brand === "agy" && reportCatalog?.choices.find(choice =>
+    choice.efforts?.some(level => reported.modelId === `${choice.id}-${level}`));
   const currentLabel = reported
     ? reportCatalog?.displayModels.find(model => model.id === reported.modelId)?.label
+      ?? (agyResponseChoice ? agyResponseChoice.label : undefined)
       ?? julyModelLabel(boundCatalog, reported.modelId)
     : configured?.label ?? (receipt && julyModelLabel(receiptCatalog, receipt.modelId));
   // Desired state carries the catalog revision but no runtime or adapter identity.

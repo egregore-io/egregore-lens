@@ -128,4 +128,124 @@ describe("AgentsGrid live compaction badge", () => {
     act(() => setSnapshot({ ...snapshot, gatewayOffline: true }));
     expect(screen.queryByTestId("nexus-agent-card-compacting")).toBeNull();
   });
+
+  it("vetoes live badge and waiting count when exact runtime is stopped despite online roster, ignores foreign runtimes, and recovers on fresh live evidence", () => {
+    const { ui, stream, snapshot, setSnapshot } = makeGridHarness();
+    const paulLane = "exact:a_paul:s_paul";
+    stream.bindRuntimeSession(paulLane, "s_paul");
+
+    render(<AgentsGrid ui={ui} />);
+    act(() => {
+      setSnapshot({
+        ...snapshot,
+        runtimes: [
+          {
+            agentId: "a_paul",
+            runtimeId: "s_paul",
+            active: true,
+            presence: "online",
+            harness: "claude",
+            transport: "pty",
+          },
+        ],
+      });
+      stream.apply({
+        session: paulLane,
+        runtimeSessionId: "s_paul",
+        op: "compaction_state",
+        state: "active",
+        compaction: { operationId: "cmp-grid-1", phase: "started", source: "claude", trigger: "auto" },
+      });
+      stream.apply({
+        session: paulLane,
+        runtimeSessionId: "s_paul",
+        op: "queue_snapshot",
+        queueRevision: 1,
+        queueSequence: 1,
+        commands: [
+          { commandId: "q1", text: "msg 1", state: "queued", createdAt: 1, sequence: 1, revision: 1 },
+        ],
+      });
+    });
+    expect(screen.getAllByTestId("nexus-agent-card-compacting")).toHaveLength(1);
+    expect(screen.getByTestId("nexus-agent-card-compacting-waiting").textContent).toContain("1");
+
+    // Foreign stopped runtime (even with matching display name) must not veto paul's exact lane.
+    act(() => {
+      setSnapshot({
+        ...snapshot,
+        runtimes: [
+          {
+            agentId: "a_other",
+            runtimeId: "s_other",
+            name: "paul",
+            active: false,
+            presence: "offline",
+            stoppedAt: 2,
+            harness: "claude",
+          },
+          {
+            agentId: "a_paul",
+            runtimeId: "s_paul",
+            active: true,
+            presence: "online",
+            harness: "claude",
+            transport: "pty",
+          },
+        ],
+      });
+    });
+    expect(screen.getAllByTestId("nexus-agent-card-compacting")).toHaveLength(1);
+
+    // Contradictory stopped canonical runtime for (a_paul, s_paul) vetoes badge & waiting count.
+    act(() => {
+      setSnapshot({
+        ...snapshot,
+        runtimes: [
+          {
+            agentId: "a_paul",
+            runtimeId: "s_paul",
+            active: false,
+            presence: "offline",
+            stoppedAt: 2,
+            harness: "claude",
+          },
+        ],
+      });
+    });
+    expect(screen.queryByTestId("nexus-agent-card-compacting")).toBeNull();
+    expect(screen.queryByTestId("nexus-agent-card-compacting-waiting")).toBeNull();
+
+    // Recovery requires fresh current evidence; cleared/stopped state never revives stale start.
+    act(() => {
+      stream.clearCompaction(paulLane);
+      setSnapshot({
+        ...snapshot,
+        runtimes: [
+          {
+            agentId: "a_paul",
+            runtimeId: "s_paul",
+            active: true,
+            presence: "online",
+            harness: "claude",
+          },
+        ],
+      });
+    });
+    expect(screen.queryByTestId("nexus-agent-card-compacting")).toBeNull();
+
+    act(() => {
+      stream.apply({
+        session: paulLane,
+        runtimeSessionId: "s_paul",
+        op: "compaction_state",
+        state: "active",
+        compaction: { operationId: "cmp-grid-2", phase: "started", source: "claude", trigger: "manual" },
+      });
+    });
+    expect(screen.getAllByTestId("nexus-agent-card-compacting")).toHaveLength(1);
+    expect(screen.getByTestId("nexus-agent-card-compacting").getAttribute("title")).toBe(
+      "Compacting context · manual",
+    );
+  });
 });

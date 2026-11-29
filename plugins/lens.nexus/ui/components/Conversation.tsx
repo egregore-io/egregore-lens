@@ -56,7 +56,11 @@ import { ThreadBrief } from "../threadBrief";
 import { GatewayOfflineMark } from "./StatusBanner";
 import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
-import { CompactingStrip, compactingTooltip } from "./CompactingStrip";
+import {
+  CompactingStrip,
+  compactingTooltip,
+  isRuntimeCompactionLive,
+} from "./CompactingStrip";
 import {
   compactHint,
   compactPhase,
@@ -599,6 +603,15 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     const fleetRuntime = sessionAuthority && snapshot.runtimes.find((row) =>
       row.agentId === sessionAuthority.agentId && row.runtimeId === sessionAuthority.sessionId);
     const laneRuntime = runtimeSnapshot?.runtime ?? fleetRuntime;
+    const compactionLive = isRuntimeCompactionLive({
+      gatewayOffline: snapshot.gatewayOffline,
+      connected: status?.connected === true && !linkedSourceBlocked,
+      memberPresence: laneMember?.presence,
+      runtime: runtimeSnapshot
+        ? (runtimeSnapshot.runtime ?? null)
+        : (fleetRuntime ?? null),
+      runtimePhase: runtimeSnapshot?.phase,
+    });
     const harness = laneRuntime?.harness ?? laneMember?.agent;
     const support = compactSupport(harness, laneRuntime?.transport);
     const commands = useMemo(() => {
@@ -1711,12 +1724,12 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
 
     const waitingMessagesCount = useMemo(
       () =>
-        mode === "session" && !linkedSourceBlocked
+        mode === "session" && !linkedSourceBlocked && compactionLive
           ? countWaitingMessagesDuringCompaction(streamSnapshot, (id) =>
               ui.sessionStream.isQueueCommandDismissed(sessionLaneKey, id),
             )
           : 0,
-      [linkedSourceBlocked, mode, sessionLaneKey, streamSnapshot, ui],
+      [compactionLive, linkedSourceBlocked, mode, sessionLaneKey, streamSnapshot, ui],
     );
 
     if (waitingForRoster && explicitSessionAuthority) {
@@ -1887,8 +1900,12 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
               // occlusion. As the first row of .nx-main it rendered under the header, unseen.
               header={mode === "session" && !linkedSourceBlocked ? (
                 <CompactingStrip
-                  compaction={streamSnapshot.compaction}
-                  waitingCount={waitingMessagesCount}
+                  compaction={
+                    compactionLive
+                      ? streamSnapshot.compaction
+                      : { active: null, lastCompleted: null }
+                  }
+                  waitingCount={compactionLive ? waitingMessagesCount : 0}
                 />
               ) : undefined}
               overlays={mode === "session" ? (
@@ -1934,6 +1951,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                     </div>
                   ) : mode === "session" &&
                   !linkedSourceBlocked &&
+                  compactionLive &&
                   streamSnapshot.compaction.active !== null ? (
                     waitingMessagesCount > 0 ? (
                       <div

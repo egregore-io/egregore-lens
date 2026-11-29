@@ -52,6 +52,7 @@ export type NexusRuntime = {
   harness: string;
   cwd?: string | null;
   startedAt?: number | null;
+  stoppedAt?: number | null;
   lastHeartbeat?: number | null;
   capabilities?: readonly string[];
   // Reported model from the gateway row; absent renders "not reported".

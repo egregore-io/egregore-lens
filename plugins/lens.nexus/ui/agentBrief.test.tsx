@@ -708,6 +708,145 @@ describe("AgentBrief", () => {
       ui.dispose();
     },
   );
+
+  it("vetoes cached active compaction when exact runtime is stopped despite online roster", async () => {
+    const { ui } = await fakeUi({
+      runtime: {
+        agentId: "a_hugo",
+        runtimeId: "s_hugo",
+        active: false,
+        presence: "offline",
+        stoppedAt: 2,
+      },
+    });
+    const authority = { agentId: "a_hugo", sessionId: "s_hugo" };
+    const lane = ui.sessionLaneKey("hugo", authority);
+    ui.sessionStream.bindRuntimeSession(lane, "s_hugo");
+
+    render(<AgentBrief ui={ui} name="hugo" authority={authority} gatewayUrl="http://nexus" />);
+    await screen.findByTestId("nexus-agent-brief");
+    await waitFor(() => expect(screen.getByText("deploying")).toBeTruthy());
+
+    act(() => {
+      ui.sessionStream.apply({
+        session: lane,
+        runtimeSessionId: "s_hugo",
+        op: "compaction_state",
+        state: "active",
+        compaction: { operationId: "cmp-stopped", phase: "started", source: "claude", trigger: "auto" },
+      });
+    });
+
+    expect(screen.queryByText(/Compacting context/)).toBeNull();
+    expect(screen.getByText("deploying")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    expect(screen.getByText("Compaction")).toBeTruthy();
+    expect(screen.queryByText(/Compacting \(/)).toBeNull();
+    expect(screen.queryByText("idle")).toBeNull();
+    ui.dispose();
+  });
+
+  it.each([
+    { state: "unavailable", expected: "connection unavailable" },
+    { state: "disconnected", expected: "disconnected" },
+    { state: "awaitingSnapshot", expected: "awaiting runtime snapshot" },
+    { state: "ready-absent", expected: "runtime absent" },
+  ] as const)(
+    "vetoes Brief compaction under runtimeSnapshot state $state and recovers only with live runtime and fresh episode",
+    async ({ state, expected }) => {
+      const { ui, invoke, emit } = await fakeUi({ runtimeStream: true });
+      const authority = { agentId: "a_hugo", sessionId: "s_hugo" };
+      const lane = ui.sessionLaneKey("hugo", authority);
+      ui.sessionStream.bindRuntimeSession(lane, "s_hugo");
+
+      render(<AgentBrief ui={ui} name="hugo" authority={authority} gatewayUrl="http://nexus" />);
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything()));
+      const call = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")!;
+      const watchId = (call as unknown as [string, { watchId: string }])[1].watchId;
+      const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_hugo", connectionGeneration: 1, subscriptionId: "sub" };
+      const liveRow = { ...structuredClone(telemetryFixture), agentId: "a_hugo", runtimeId: "s_hugo", active: true, presence: "online" };
+
+      act(() => {
+        ui.sessionStream.apply({
+          session: lane,
+          runtimeSessionId: "s_hugo",
+          op: "compaction_state",
+          state: "active",
+          compaction: { operationId: "cmp-watch", phase: "started", source: "claude", trigger: "auto" },
+        });
+      });
+
+      if (state !== "awaitingSnapshot") {
+        act(() => {
+          emit("runtime-snapshot", { ...common, kind: "connecting" });
+          if (state === "disconnected") {
+            emit("runtime-snapshot", { ...common, kind: "disconnected" });
+          } else if (state === "unavailable") {
+            emit("runtime-snapshot", {
+              ...common,
+              kind: "frame",
+              frame: { t: "runtime.unavailable", subscriptionId: "sub", agentId: "a_hugo", sequence: 1, reason: "unavailable" },
+            });
+          } else {
+            emit("runtime-snapshot", {
+              ...common,
+              kind: "frame",
+              frame: { t: "runtime.snapshot", subscriptionId: "sub", agentId: "a_hugo", sequence: 1, runtimes: [] },
+            });
+          }
+        });
+      }
+
+      expect(screen.queryByText(/Compacting context/)).toBeNull();
+      expect(screen.getByText("deploying")).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      expect(screen.getByText("Compaction")).toBeTruthy();
+      expect(screen.queryByText(/Compacting \(/)).toBeNull();
+      expect(screen.getByText(expected)).toBeTruthy();
+
+      // Recovery: return ready + live runtime with fresh episode (after clearing stale start).
+      act(() => {
+        ui.sessionStream.clearCompaction(lane);
+        if (state === "disconnected" || state === "awaitingSnapshot") {
+          const nextGen = state === "disconnected" ? 2 : 1;
+          const nextSub = state === "disconnected" ? "sub2" : "sub";
+          if (state === "disconnected") {
+            emit("runtime-snapshot", { ...common, connectionGeneration: nextGen, subscriptionId: nextSub, kind: "connecting" });
+          } else {
+            emit("runtime-snapshot", { ...common, kind: "connecting" });
+          }
+          emit("runtime-snapshot", {
+            ...common,
+            connectionGeneration: nextGen,
+            subscriptionId: nextSub,
+            kind: "frame",
+            frame: { t: "runtime.snapshot", subscriptionId: nextSub, agentId: "a_hugo", sequence: 2, runtimes: [liveRow] },
+          });
+        } else {
+          emit("runtime-snapshot", {
+            ...common,
+            kind: "frame",
+            frame: { t: "runtime.snapshot", subscriptionId: "sub", agentId: "a_hugo", sequence: 2, runtimes: [liveRow] },
+          });
+        }
+      });
+      expect(screen.getByText("idle")).toBeTruthy();
+
+      act(() => {
+        ui.sessionStream.apply({
+          session: lane,
+          runtimeSessionId: "s_hugo",
+          op: "compaction_state",
+          state: "active",
+          compaction: { operationId: "cmp-watch-recover", phase: "started", source: "claude", trigger: "manual" },
+        });
+      });
+      expect(screen.getByText("Compacting (manual)")).toBeTruthy();
+      ui.dispose();
+    },
+  );
 });
 
 async function fakeUi(

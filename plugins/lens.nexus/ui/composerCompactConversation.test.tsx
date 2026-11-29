@@ -199,13 +199,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mountLane({ harness = "claude", transport = "pty", compactError, compactAck, lateCatalog = false, acknowledgePrompt = true }: {
+async function mountLane({ harness = "claude", transport = "pty", compactError, compactAck, lateCatalog = false, acknowledgePrompt = true, runtimeStream = false }: {
   compactAck?: Promise<void>;
   harness?: string;
   transport?: string;
   compactError?: string;
   lateCatalog?: boolean;
   acknowledgePrompt?: boolean;
+  runtimeStream?: boolean;
 } = {}) {
   const catalog: NexusCommandCatalog = {
     harness,
@@ -221,17 +222,24 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
   });
   let connectedGateway = gateway;
   let compactFailure = compactError;
+  let currentRuntimes: Array<Record<string, unknown>> = [
+    { agentId: ids.agentId, runtimeId: ids.sessionId, active: true, harness, transport, presence: "online" },
+  ];
   let onStream: ((mutation: NexusSessionStreamMutation) => void) | undefined;
+  const runtimeSnapshotListeners = new Set<(event: unknown) => void>();
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
     switch (verb) {
       case "status": return { configured: true, connected: true, gatewayUrl: connectedGateway, writeAuthenticated: true, recordingMode: "gateway" };
       case "members": return { members: [{ name: "one", ...ids, agent: harness, presence: "online" }] };
-      case "runtimes": return { runtimes: [{ agentId: ids.agentId, runtimeId: ids.sessionId, active: true, harness, transport, presence: "online" }] };
+      case "runtimes": return { runtimes: currentRuntimes };
       case "threads": return { threads: [] };
       case "observe_tail": return { events: [], turnActive: false };
       case "session_transcript": return { events: [] };
       case "queue_snapshot": return { target: "one", sessionId: ids.sessionId, commands: [], seq: 0, revision: 0 };
       case "commands": return lateCatalog ? deferredCatalog : catalog;
+      case "runtime_watch":
+      case "runtime_unwatch":
+        return { ok: true };
       case "compact": {
         if (compactAck) await compactAck;
         const error = compactFailure;
@@ -255,6 +263,12 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
     backend: { invoke },
     events: { on: (stream: string, listener: (mutation: NexusSessionStreamMutation) => void) => {
       if (stream === "session-stream") onStream = listener;
+      if (runtimeStream && stream === "runtime-snapshot") {
+        const handler = listener as unknown as (event: unknown) => void;
+        runtimeSnapshotListeners.add(handler);
+        const stop = () => { runtimeSnapshotListeners.delete(handler); };
+        return Object.assign(stop, { ready: Promise.resolve() });
+      }
       return () => {};
     } },
     nav: { openSurface: vi.fn() },
@@ -276,6 +290,16 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
     act(() => ui.sessionStream.apply({ ...mutation, session: "one", laneKey: key }));
   const emit = (mutation: Omit<NexusSessionStreamMutation, "session" | "laneKey">) =>
     onStream?.({ ...mutation, session: "one", gateway, agentId: ids.agentId, runtimeSessionId: ids.sessionId });
+  const emitRuntime = (event: unknown) =>
+    act(() => {
+      for (const listener of runtimeSnapshotListeners) listener(event);
+    });
+  const setRuntimes = async (next: Array<Record<string, unknown>>) => {
+    currentRuntimes = next;
+    await act(async () => {
+      await ui.store.refresh();
+    });
+  };
   const type = (value: string) => fireEvent.change(input, { target: { value } });
   const send = (text: string) => {
     type(text);
@@ -285,7 +309,7 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
     connectedGateway = nextGateway;
     await ui.store.refresh();
   });
-  return { input, calls, apply, emit, type, send, releaseCatalog, switchGateway, handle, view };
+  return { ui, key, input, calls, apply, emit, emitRuntime, setRuntimes, type, send, releaseCatalog, switchGateway, handle, view };
 }
 
 it("review r2: replacing the pane cannot arm the same lane twice before one turn end", async () => {
@@ -757,3 +781,161 @@ it("shows compacting composer cue with 0 waiting messages and held cue when mess
   });
   expect(screen.queryByTestId("nexus-compacting-composer-cue")).toBeNull();
 });
+
+it("vetoes CompactingStrip and composer cues when exact runtime stops without fabricating completion or destroying transcript markers", async () => {
+  const { apply, setRuntimes, ui, key } = await mountLane();
+  apply({
+    op: "upsert",
+    row: {
+      id: "cmp-marker-hist",
+      role: "system",
+      channel: "compaction",
+      when: 10,
+      text: "",
+      compaction: { operationId: "cmp-hist", phase: "ended", source: "claude", trigger: "auto" },
+    },
+  });
+  apply({
+    op: "compaction_state",
+    state: "active",
+    compaction: { operationId: "cmp-stop", phase: "started", source: "claude", trigger: "auto" },
+  });
+  apply({
+    op: "queue_snapshot",
+    runtimeSessionId: ids.sessionId,
+    queueRevision: 1,
+    queueSequence: 1,
+    commands: [
+      { commandId: "q1", text: "queued msg", state: "queued", createdAt: 1, sequence: 1, revision: 1 },
+    ],
+  });
+  expect(screen.getByTestId("nexus-compacting-strip").getAttribute("data-state")).toBe("active");
+  expect(screen.getByTestId("nexus-compacting-held-cue")).toBeTruthy();
+
+  // Contradictory stopped canonical runtime vetoes strip and composer cues quietly.
+  await setRuntimes([
+    { agentId: ids.agentId, runtimeId: ids.sessionId, active: false, harness: "claude", transport: "pty", presence: "offline", stoppedAt: 2 },
+  ]);
+  expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
+  expect(screen.queryByText("Context compacted")).toBeNull();
+  expect(screen.queryByTestId("nexus-compacting-composer-cue")).toBeNull();
+  expect(screen.queryByTestId("nexus-compacting-held-cue")).toBeNull();
+
+  // Historical compaction marker in stream & transcript rows remains intact.
+  expect(ui.sessionStream.getSnapshot(key).rows.get("cmp-marker-hist")?.channel).toBe("compaction");
+  expect(
+    ui.sessionConversationRows("one", ui.identityName(), authority).some(
+      (row) => row.key.includes("cmp-marker-hist") || row.channel === "compaction",
+    ),
+  ).toBe(true);
+
+  // Recovery requires fresh current live evidence; stopped/cleared runtime never revives stale start.
+  apply({ op: "compaction_state", state: "cleared", reason: "stopped" });
+  await setRuntimes([
+    { agentId: ids.agentId, runtimeId: ids.sessionId, active: true, harness: "claude", transport: "pty", presence: "online" },
+  ]);
+  expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
+
+  apply({
+    op: "compaction_state",
+    state: "active",
+    compaction: { operationId: "cmp-recover", phase: "started", source: "claude", trigger: "manual" },
+  });
+  expect(screen.getByTestId("nexus-compacting-strip").getAttribute("data-state")).toBe("active");
+  expect(screen.getByTestId("nexus-compacting-held-cue")).toBeTruthy();
+});
+
+it.each(["unavailable", "disconnected", "awaitingSnapshot", "ready-absent"] as const)(
+  "vetoes CompactingStrip and composer cue when runtimeSnapshot phase is %s without fabricating completion",
+  async (phaseCase) => {
+    const { apply, calls, emitRuntime } = await mountLane({ runtimeStream: true });
+    await waitFor(() => expect(calls("runtime_watch")).toHaveLength(1));
+    const watchId = (calls("runtime_watch")[0] as { watchId: string }).watchId;
+    const common = {
+      watchId,
+      gatewayUrl: gateway,
+      agentId: ids.agentId,
+      connectionGeneration: 1,
+      subscriptionId: "conv-sub",
+    };
+    const liveRow = {
+      agentId: ids.agentId,
+      runtimeId: ids.sessionId,
+      harness: "claude",
+      transport: "pty",
+      active: true,
+      presence: "online",
+      startedAt: 1,
+    };
+
+    // Start in ready live state with active compaction.
+    emitRuntime({ ...common, kind: "connecting" });
+    if (phaseCase !== "awaitingSnapshot") {
+      emitRuntime({
+        ...common,
+        kind: "frame",
+        frame: { t: "runtime.snapshot", subscriptionId: "conv-sub", agentId: ids.agentId, sequence: 1, runtimes: [liveRow] },
+      });
+    }
+    apply({
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-phase", phase: "started", source: "claude", trigger: "auto" },
+    });
+
+    if (phaseCase === "awaitingSnapshot") {
+      expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
+      expect(screen.queryByTestId("nexus-compacting-composer-cue")).toBeNull();
+    } else {
+      expect(screen.getByTestId("nexus-compacting-strip").getAttribute("data-state")).toBe("active");
+      expect(screen.getByTestId("nexus-compacting-composer-cue")).toBeTruthy();
+
+      if (phaseCase === "disconnected") {
+        emitRuntime({ ...common, kind: "disconnected" });
+      } else if (phaseCase === "unavailable") {
+        emitRuntime({
+          ...common,
+          kind: "frame",
+          frame: { t: "runtime.unavailable", subscriptionId: "conv-sub", agentId: ids.agentId, sequence: 2, reason: "unavailable" },
+        });
+      } else {
+        emitRuntime({
+          ...common,
+          kind: "frame",
+          frame: { t: "runtime.snapshot", subscriptionId: "conv-sub", agentId: ids.agentId, sequence: 2, runtimes: [] },
+        });
+      }
+      expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
+      expect(screen.queryByText("Context compacted")).toBeNull();
+      expect(screen.queryByTestId("nexus-compacting-composer-cue")).toBeNull();
+      expect(screen.queryByTestId("nexus-compacting-held-cue")).toBeNull();
+    }
+
+    // Recovery on ready live runtime + fresh episode.
+    apply({ op: "compaction_state", state: "cleared", reason: "disconnect" });
+    if (phaseCase === "disconnected") {
+      emitRuntime({ ...common, connectionGeneration: 2, subscriptionId: "conv-sub-2", kind: "connecting" });
+      emitRuntime({
+        ...common,
+        connectionGeneration: 2,
+        subscriptionId: "conv-sub-2",
+        kind: "frame",
+        frame: { t: "runtime.snapshot", subscriptionId: "conv-sub-2", agentId: ids.agentId, sequence: 1, runtimes: [liveRow] },
+      });
+    } else {
+      emitRuntime({
+        ...common,
+        kind: "frame",
+        frame: { t: "runtime.snapshot", subscriptionId: "conv-sub", agentId: ids.agentId, sequence: 3, runtimes: [liveRow] },
+      });
+    }
+    expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
+    apply({
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-phase-recover", phase: "started", source: "claude", trigger: "manual" },
+    });
+    expect(screen.getByTestId("nexus-compacting-strip").getAttribute("data-state")).toBe("active");
+    expect(screen.getByTestId("nexus-compacting-composer-cue")).toBeTruthy();
+  },
+);

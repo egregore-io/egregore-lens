@@ -1453,6 +1453,117 @@ describe("Nexus project integration: fleet source", () => {
 
     unsubscribe();
   });
+
+  it("vetoes fleet and linked-row compacting when exact runtime is stopped despite online roster, and recovers on fresh live evidence", async () => {
+    const { NexusSessionStreamStore } = await import("./sessionStreamStore");
+    const stream = new NexusSessionStreamStore();
+    const ada = member({ name: "ada", agentId: "a_ada", sessionId: "s1", presence: "online" });
+    const laneKey = (name: string, authority?: { agentId: string; sessionId: string; gatewayUrl?: string }) =>
+      authority ? `${authority.gatewayUrl ?? GATEWAY}::${authority.agentId}::${authority.sessionId}` : name;
+    const adaLane = laneKey("ada", { gatewayUrl: GATEWAY, agentId: "a_ada", sessionId: "s1" });
+    stream.bindRuntimeSession(adaLane, "s1");
+    stream.apply({
+      session: adaLane,
+      runtimeSessionId: "s1",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-fleet-veto", phase: "started", source: "codex", trigger: "auto" },
+    });
+    stream.apply({
+      session: adaLane,
+      runtimeSessionId: "s1",
+      op: "queue_snapshot",
+      queueRevision: 1,
+      queueSequence: 1,
+      commands: [
+        { commandId: "q1", text: "wait", state: "queued", createdAt: 1, sequence: 1, revision: 1 },
+      ],
+    });
+
+    let currentSnapshot = snapshotWith({
+      members: [ada],
+      runtimes: [
+        {
+          agentId: "a_ada",
+          runtimeId: "s1",
+          active: false,
+          presence: "offline",
+          stoppedAt: 2,
+          harness: "codex",
+        },
+        {
+          agentId: "a_other",
+          runtimeId: "s_other",
+          active: true,
+          presence: "online",
+          harness: "codex",
+        },
+      ],
+    });
+    const listeners = new Set<() => void>();
+    const ui: ProjectNexusUi = {
+      ...fakeUi(),
+      store: {
+        getSnapshot: () => currentSnapshot,
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        refresh: async () => undefined,
+      },
+      sessionStream: stream,
+      sessionLaneKey: laneKey,
+    };
+    const commitSnapshot = (next: NexusSnapshot) => {
+      currentSnapshot = next;
+      for (const fn of listeners) fn();
+    };
+
+    const binding = createProjectNexusIntegrationBinding(ui);
+    // Exact stopped runtime vetoes fleet compacting even while roster member is still online.
+    const vetoedRows = binding.fleet!.getSnapshot([agentLink("a_ada")])!;
+    expect("compacting" in vetoedRows[0]!).toBe(false);
+
+    render(view({ ui, runtimeLinks: [agentLink("a_ada")] }));
+    expect(screen.queryByTestId("projects-fleet-compacting")).toBeNull();
+
+    // Clearing stale start + restoring live active runtime does not revive old episode;
+    // fresh live episode for the live runtime displays again.
+    act(() => {
+      stream.clearCompaction(adaLane);
+      commitSnapshot(
+        snapshotWith({
+          members: [ada],
+          runtimes: [
+            {
+              agentId: "a_ada",
+              runtimeId: "s1",
+              active: true,
+              presence: "online",
+              harness: "codex",
+            },
+          ],
+        }),
+      );
+    });
+    expect("compacting" in binding.fleet!.getSnapshot([agentLink("a_ada")])![0]!).toBe(false);
+    expect(screen.queryByTestId("projects-fleet-compacting")).toBeNull();
+
+    act(() => {
+      stream.apply({
+        session: adaLane,
+        runtimeSessionId: "s1",
+        op: "compaction_state",
+        state: "active",
+        compaction: { operationId: "cmp-fleet-recover", phase: "started", source: "codex", trigger: "manual" },
+      });
+    });
+    expect(binding.fleet!.getSnapshot([agentLink("a_ada")])![0]?.compacting).toEqual({
+      trigger: "manual",
+      waitingCount: 1,
+    });
+    expect(screen.getByTestId("projects-fleet-compacting")).toBeTruthy();
+  });
 });
 
 describe("Nexus project integration: manifest entry", () => {

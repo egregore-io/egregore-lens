@@ -23,7 +23,12 @@ import {
   countWaitingMessagesDuringCompaction,
   type NexusSessionStreamStore,
 } from "./sessionStreamStore";
-import { compactingTooltip, waitingMessagesTooltip } from "./components/CompactingStrip";
+import {
+  compactingTooltip,
+  findExactRuntimeForMember,
+  isRuntimeCompactionLive,
+  waitingMessagesTooltip,
+} from "./components/CompactingStrip";
 import {
   harnessKind,
   isLivePresence,
@@ -268,10 +273,14 @@ function activeFleetCompaction(
   snapshot: NexusSnapshot,
   source?: ProjectNexusCompactionReader,
 ): ProjectFleetCompaction | undefined {
+  const exactRuntime = findExactRuntimeForMember(snapshot.runtimes, member);
   if (
-    snapshot.gatewayOffline === true ||
-    snapshot.status?.connected !== true ||
-    !isLivePresence(member.presence) ||
+    !isRuntimeCompactionLive({
+      gatewayOffline: snapshot.gatewayOffline,
+      connected: snapshot.status?.connected === true,
+      memberPresence: member.presence,
+      runtime: exactRuntime,
+    }) ||
     !member.agentId?.trim() ||
     !member.sessionId?.trim() ||
     !source?.sessionStream ||

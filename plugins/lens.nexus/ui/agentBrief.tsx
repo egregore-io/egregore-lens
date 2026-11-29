@@ -44,7 +44,11 @@ import {
   NO_COMPACTION_SIGNAL_HARNESSES,
   harnessDescriptor,
 } from "./harnesses";
-import { compactingTooltip } from "./components/CompactingStrip";
+import {
+  compactingTooltip,
+  findExactRuntimeForMember,
+  isRuntimeCompactionLive,
+} from "./components/CompactingStrip";
 import {
   countWaitingMessagesDuringCompaction,
   type NexusCompactionEpisode,
@@ -257,8 +261,20 @@ export function AgentBrief({
         : null,
     () => null,
   );
+  const fleetRuntime = sourceCurrent
+    ? findExactRuntimeForMember(snapshot.runtimes, member)
+    : null;
+  const compactionLive = isRuntimeCompactionLive({
+    gatewayOffline: snapshot.gatewayOffline,
+    connected: snapshot.status?.connected === true && sourceCurrent,
+    memberPresence: member?.presence,
+    runtime: runtimeSnapshot
+      ? (runtimeSnapshot.runtime ?? null)
+      : (runtime ?? fleetRuntime),
+    runtimePhase: runtimeSnapshot?.phase,
+  });
   const activeCompaction =
-    liveSource && isLivePresence(member?.presence)
+    liveSource && compactionLive
       ? (compactionStream?.compaction.active ?? null)
       : null;
   const compactionWaitingCount =
@@ -309,6 +325,7 @@ export function AgentBrief({
         liveArtifacts: liveArtifactProjection.artifacts,
         turnActive: liveArtifactProjection.turnActive,
         activeCompaction,
+        compactionLive,
         compactionWaitingCount,
         refreshAfterLifecycle,
         onAttach: terminalGateway && terminalAgentId && terminalSessionId
@@ -330,6 +347,7 @@ export function AgentBrief({
       sourceCurrent,
       liveArtifactProjection,
       activeCompaction,
+      compactionLive,
       compactionWaitingCount,
       terminalGateway,
       terminalAgentId,
@@ -383,6 +401,7 @@ function buildAgentBriefContract({
   liveArtifacts,
   turnActive,
   activeCompaction,
+  compactionLive,
   compactionWaitingCount,
   refreshAfterLifecycle,
   onAttach,
@@ -402,6 +421,7 @@ function buildAgentBriefContract({
   liveArtifacts: readonly SessionBriefArtifact[];
   turnActive: boolean;
   activeCompaction: NexusCompactionEpisode | null;
+  compactionLive: boolean;
   compactionWaitingCount: number;
   refreshAfterLifecycle: (verb: LifecycleVerb) => Promise<void>;
   onAttach?: () => void;
@@ -427,6 +447,7 @@ function buildAgentBriefContract({
     : runtimePhase === "unavailable" ? "connection unavailable"
     : runtimePhase === "awaitingSnapshot" ? "awaiting runtime snapshot"
     : runtimePhase === "ready" && !runtime ? "runtime absent" : undefined;
+  const compactionShown = !unavailable && compactionLive ? activeCompaction : null;
   let telemetry: SessionBriefContract["telemetry"];
   if (runtime?.modelReport != null && member?.agentId && member.sessionId
       && runtime.agentId === member.agentId && runtime.runtimeId === member.sessionId) {
@@ -545,12 +566,12 @@ function buildAgentBriefContract({
       // currentWork is the roster's real activity line; the gateway does not
       // report when the turn started, so no elapsed clock. Active compaction
       // takes precedence over generic currentWork while compacting.
-      live: activeCompaction
+      live: compactionShown
         ? {
             label:
               compactionWaitingCount > 0
-                ? `${compactingTooltip(activeCompaction.trigger)} · ${compactionWaitingCount} waiting`
-                : compactingTooltip(activeCompaction.trigger),
+                ? `${compactingTooltip(compactionShown.trigger)} · ${compactionWaitingCount} waiting`
+                : compactingTooltip(compactionShown.trigger),
           }
         : live && member?.currentWork
           ? { label: member.currentWork }
@@ -615,13 +636,13 @@ function buildAgentBriefContract({
           { label: "Runtimes", value: runtimes ? runtimes.length : "…" },
           {
             label: "Compaction",
-            value: activeCompaction
-              ? `Compacting (${activeCompaction.trigger ?? "live"})${compactionWaitingCount > 0 ? ` · ${compactionWaitingCount} waiting` : ""}`
-              : NO_COMPACTION_SIGNAL_HARNESSES.has(harness)
-                ? "not reported by harness"
-                : !unavailable && live
+            value: NO_COMPACTION_SIGNAL_HARNESSES.has(harness)
+              ? "not reported by harness"
+              : compactionShown
+                ? `Compacting (${compactionShown.trigger ?? "live"})${compactionWaitingCount > 0 ? ` · ${compactionWaitingCount} waiting` : ""}`
+                : !unavailable && compactionLive && live
                   ? "idle"
-                  : "—",
+                  : unavailable ?? "—",
           },
         ],
         storage: [

@@ -1,5 +1,11 @@
 import { useEffect, useState } from "react";
 import { Check, Mail } from "lucide-react";
+import {
+  isLivePresence,
+  type NexusMember,
+  type NexusRuntime,
+} from "../model";
+import type { RuntimeSnapshotState } from "../runtimeSnapshotState";
 import type {
   NexusCompactionEpisode,
   NexusLaneCompactionState,
@@ -7,6 +13,69 @@ import type {
 
 const CONFIRM_HOLD_MS = 1800;
 const COLLAPSE_DURATION_MS = 800;
+
+/** Fail-closed veto for projecting cached live compaction when current runtime/source evidence contradicts it. */
+export function isRuntimeCompactionLive(options: {
+  gatewayOffline?: boolean;
+  connected?: boolean;
+  memberPresence?: string | null;
+  runtime?:
+    | (Pick<NexusRuntime, "active" | "presence"> & {
+        stoppedAt?: number | null;
+      })
+    | null;
+  runtimePhase?: RuntimeSnapshotState["phase"];
+}): boolean {
+  if (options.gatewayOffline === true || options.connected === false) {
+    return false;
+  }
+  if (
+    options.memberPresence !== undefined &&
+    !isLivePresence(options.memberPresence)
+  ) {
+    return false;
+  }
+  if (options.runtimePhase !== undefined) {
+    if (options.runtimePhase !== "ready") {
+      return false;
+    }
+    if (!options.runtime) {
+      return false;
+    }
+  }
+  if (options.runtime) {
+    if (
+      options.runtime.active === false ||
+      options.runtime.stoppedAt != null ||
+      !isLivePresence(options.runtime.presence)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Resolve the exact runtime row for a member by strict `(agentId, runtimeId)` authority. */
+export function findExactRuntimeForMember(
+  runtimes: readonly NexusRuntime[] | null | undefined,
+  member: Pick<NexusMember, "agentId" | "sessionId" | "name"> | null | undefined,
+): NexusRuntime | null {
+  if (!runtimes?.length || !member) return null;
+  if (member.agentId && member.sessionId) {
+    return (
+      runtimes.find(
+        (row) =>
+          row.agentId === member.agentId &&
+          row.runtimeId === member.sessionId,
+      ) ?? null
+    );
+  }
+  return (
+    runtimes.find(
+      (row) => !row.agentId && !row.runtimeId && row.name === member.name,
+    ) ?? null
+  );
+}
 
 /** Fallback first-seen clock for completion episodes without an explicit store observedAtMs. */
 const fallbackObservedAt = new WeakMap<NexusCompactionEpisode, number>();

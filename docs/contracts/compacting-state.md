@@ -16,6 +16,7 @@ Lens never fabricates compaction state from presence (`busy`), `turnActive`, tok
 2. **Verified completion (`compaction.lastCompleted`)**: transitions from `active` only when a matching `(operationId, source)` completion arrives (`state: "completed"`). Unmatched `operationId` or `source` fails closed.
 3. **Fail-closed clear**: disconnects (`clearAllCompactions`), runtime session swaps (`bindRuntimeSession`), or explicit `state: "cleared"` reset `compaction.active` (and `lastCompleted`) to `null` quietly, without flashing a false `"Context compacted"` confirmation.
 4. **Waiting messages count**: `countWaitingMessagesDuringCompaction` counts queued/held commands only while `compaction.active !== null` and `queueAuthority.available === true`, excluding dismissed commands.
+5. **Current-runtime veto (`isRuntimeCompactionLive`)**: Positive current-runtime stop, absence, or unavailability evidence (`gatewayOffline === true`, `connected === false`, non-live `member.presence`, `runtimeSnapshot.phase !== "ready"`, `runtimeSnapshot.phase === "ready"` with absent runtime, or an exact `(agentId, runtimeId)` runtime with `active === false`, `stoppedAt != null`, or non-live `runtime.presence`) immediately vetoes all live compaction projections across `CompactingStrip`, composer cue, `RailSection`, `AgentsGrid`, `AgentBrief`, and `ProjectNexusIntegration` without fabricating `"Context compacted"` or destroying historical transcript markers. Recovery requires fresh current live/active/ready runtime evidence and a live episode for the current runtime.
 
 ## Lens Surface Projections
 
@@ -41,9 +42,9 @@ Lens never fabricates compaction state from presence (`busy`), `turnActive`, tok
    - Clears immediately when `snapshot.gatewayOffline` or `!isLivePresence(member.presence)`.
 
 6. **Session Brief (`plugins/lens.nexus/ui/agentBrief.tsx`)**
-   - Subscribes to `ui.sessionStream` for the exact bound lane (guarded on `liveSource` and `isLivePresence(member?.presence)`).
-   - While compacting, `drilldown.live` displays `compactingTooltip(activeCompaction.trigger)` (with `· ${waitingCount} waiting` when `waitingCount > 0`), taking precedence over `member.currentWork` and returning to `member.currentWork` once compaction ends or clears.
-   - Runtime details card includes a `"Compaction"` row: `Compacting (${trigger ?? "live"})` (+ waiting count when `> 0`) while active, `"not reported by harness"` for `NO_COMPACTION_SIGNAL_HARNESSES`, `"idle"` when online and supported, and `"—"` otherwise.
+   - Subscribes to `ui.sessionStream` for the exact bound lane (guarded on `liveSource` and `isRuntimeCompactionLive`).
+   - While compacting, `drilldown.live` displays `compactingTooltip(activeCompaction.trigger)` (with `· ${waitingCount} waiting` when `waitingCount > 0`), taking precedence over `member.currentWork` and returning to `member.currentWork` once compaction ends, clears, or is vetoed.
+   - Runtime details card includes a `"Compaction"` row: `"not reported by harness"` for `NO_COMPACTION_SIGNAL_HARNESSES`, `Compacting (${trigger ?? "live"})` (+ waiting count when `> 0`) while active and `!unavailable && isRuntimeCompactionLive(...)`, `"idle"` when online, live, available, and supported, and `unavailable ?? "—"` otherwise (never `"Compacting"` when `unavailable` or vetoed).
 
 7. **Projects Center Fleet (`plugins/lens.nexus/ui/ProjectNexusIntegration.tsx`, `src/ports/extensions/ProjectIntegrationPort.ts`, `src/ui/extensions/projects-dashboard/projectFleet.ts`, `src/ui/extensions/projects-dashboard/ProjectsHomeFleet.tsx`, `src/ui/extensions/projects-dashboard/ProjectDashboardWidgets.tsx`, `src/ui/extensions/projects-dashboard/OverviewRightColumn.tsx`, `src/ui/features/projects/rail/ProjectHomeIndex.tsx`)**
    - `ProjectFleetLinkRow` carries an optional `compacting?: ProjectFleetCompaction` (`{ trigger?, waitingCount? }`), omitted completely when not compacting so non-compacting rows preserve their exact object shape.

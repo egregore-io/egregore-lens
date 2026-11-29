@@ -15,7 +15,12 @@ import { HarnessBadge, Presence } from "../shared";
 import { Identicon } from "../identicon";
 import { avatarForMember } from "../store";
 import { countWaitingMessagesDuringCompaction } from "../sessionStreamStore";
-import { compactingTooltip, waitingMessagesTooltip } from "./CompactingStrip";
+import {
+  compactingTooltip,
+  findExactRuntimeForMember,
+  isRuntimeCompactionLive,
+  waitingMessagesTooltip,
+} from "./CompactingStrip";
 
 const NOOP_SUBSCRIBE = () => () => {};
 
@@ -37,16 +42,18 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
     () => 0,
   );
   const members = visibleMembers(snapshot.members);
-  const runtimesByName = new Map(
-    snapshot.runtimes.map((runtime) => [runtime.name, runtime]),
-  );
   return (
     <div className="nx-agents-grid">
       {members.map((member) => {
-        const runtime = runtimesByName.get(member.name);
+        const runtime = findExactRuntimeForMember(snapshot.runtimes, member);
+        const compactionLive = isRuntimeCompactionLive({
+          gatewayOffline: offline,
+          connected: snapshot.status?.connected !== false,
+          memberPresence: member.presence,
+          runtime,
+        });
         const laneKey =
-          !offline &&
-          isLivePresence(member.presence) &&
+          compactionLive &&
           ui.sessionStream &&
           typeof ui.sessionLaneKey === "function"
             ? ui.sessionLaneKey(
@@ -57,7 +64,9 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
               )
             : null;
         const laneStream = laneKey ? ui.sessionStream.getSnapshot(laneKey) : null;
-        const activeCompaction = laneStream?.compaction.active ?? null;
+        const activeCompaction = compactionLive
+          ? (laneStream?.compaction.active ?? null)
+          : null;
         const waitingCount =
           laneKey && laneStream && activeCompaction
             ? countWaitingMessagesDuringCompaction(laneStream, (id) =>

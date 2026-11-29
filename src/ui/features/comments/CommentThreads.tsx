@@ -6,9 +6,11 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type RefObject,
 } from "react";
 import { ChevronRight, CircleCheck, MessageSquarePlus, Send, UserPlus, Users } from "lucide-react";
+import { lensRuntimeVisit, useLensRuntimeOptional } from "@/runtime";
 import { Button, Identicon, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
 import type {
   CommentEntryView,
@@ -20,13 +22,18 @@ import type {
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import {
-  NO_DRAFTS,
   commentDraftKey,
   editCommentDraft,
   readCommentDraft,
   settleCommentDraft,
   type CommentDrafts,
 } from "./commentDrafts";
+import {
+  CommentPanelUiSeat,
+  getCommentPanelUiSeat,
+  useCommentPanelStateOwner,
+  type CommentChoice,
+} from "./commentPanelState";
 import { NOT_SENT_TOOLTIP, SAVE_ONLY_OPTION, SEND_TO_LABEL, unavailableText } from "./commentFormat";
 import {
   CommentCardEntry,
@@ -155,7 +162,7 @@ const MEMBERS_FAILED = "Lens could not read who this thread goes to.";
  * and the thread recipient row it was picked as (`null`: picked to join a
  * thread with no recipient, or a new thread's first recipient).
  */
-type Choice = { linkId: string; identity: string; rowId: string | null };
+type Choice = CommentChoice;
 
 /** One recipient identity as a key. */
 function identityKey(recipient: CommentRecipientInput): string {
@@ -200,8 +207,15 @@ function CommentThreadsPanel({
   checkBeforeNew,
   composeRequest = null,
 }: CommentThreadsProps) {
+  const seatOwner = useCommentPanelStateOwner();
+  const runtime = useLensRuntimeOptional();
+  const visit = lensRuntimeVisit();
   const runtimePort = useRuntimeCommentsPort();
-  const port = givenPort === undefined ? runtimePort : givenPort;
+  const sharedOwner =
+    givenPort === undefined && seatOwner && seatOwner.runtime === runtime && seatOwner.visit === visit
+      ? seatOwner
+      : null;
+  const port = givenPort === undefined ? (sharedOwner ? sharedOwner.port : runtimePort) : givenPort;
   const threads = useCommentThreads(port, subject);
   const { identity, state } = threads;
   // Per-scope UI state: a new thread's draft, the selected reply thread and
@@ -211,23 +225,52 @@ function CommentThreadsPanel({
     () => (threadFilter ? state.threads.filter((entry) => threadFilter(entry.thread)) : state.threads),
     [state.threads, threadFilter],
   );
-  const [drafts, setDrafts] = useState<CommentDrafts>(NO_DRAFTS);
+  const seatKey = subject.kind === "decision" ? `${identity}\u0000${subject.projectId ?? ""}` : identity;
+  const localSeat = useMemo(() => new CommentPanelUiSeat(), []);
+  const uiSeat = sharedOwner ? getCommentPanelUiSeat(sharedOwner, seatKey) : localSeat;
+  const uiState = useSyncExternalStore(uiSeat.subscribe, uiSeat.snapshot, uiSeat.snapshot);
+  const { drafts, choices, replyThreads, composingNew } = uiState;
+  const setDrafts = useCallback(
+    (updater: (current: CommentDrafts) => CommentDrafts) =>
+      uiSeat.update((current) => {
+        const next = updater(current.drafts);
+        return next === current.drafts ? current : { ...current, drafts: next };
+      }),
+    [uiSeat],
+  );
+  const setChoices = useCallback(
+    (updater: (current: Readonly<Record<string, readonly Choice[]>>) => Readonly<Record<string, readonly Choice[]>>) =>
+      uiSeat.update((current) => {
+        const next = updater(current.choices);
+        return next === current.choices ? current : { ...current, choices: next };
+      }),
+    [uiSeat],
+  );
+  const setReplyThreads = useCallback(
+    (updater: (current: Readonly<Record<string, string>>) => Readonly<Record<string, string>>) =>
+      uiSeat.update((current) => {
+        const next = updater(current.replyThreads);
+        return next === current.replyThreads ? current : { ...current, replyThreads: next };
+      }),
+    [uiSeat],
+  );
+  const setComposingNew = useCallback(
+    (updater: string | null | ((current: string | null) => string | null)) =>
+      uiSeat.update((current) => {
+        const next = typeof updater === "function" ? updater(current.composingNew) : updater;
+        return next === current.composingNew ? current : { ...current, composingNew: next };
+      }),
+    [uiSeat],
+  );
   const [acks, setAcks] = useState<Readonly<Record<string, string>>>({});
-  const [composingNew, setComposingNew] = useState<string | null>(null);
   const card = presentation === "card";
   const compact = presentation === "discussion" || card;
   // The card: earlier comments shown, per thread.
   const [earlierShown, setEarlierShown] = useState<Readonly<Record<string, boolean>>>({});
-  const [replyThreads, setReplyThreads] = useState<Readonly<Record<string, string>>>({});
   const selectReply = (id: string) => {
     setReplyThreads((previous) => ({ ...previous, [local]: id }));
     setComposingNew((previous) => previous === local ? null : previous);
   };
-  // The person's explicit targets per draft key, or [] to save only. Each
-  // pick is bound to the exact identity it was made for AND, on a thread
-  // with recipients, to the registered row it was picked as: losing that row
-  // needs a fresh choice (Bob 2026-11-24).
-  const [choices, setChoices] = useState<Readonly<Record<string, readonly Choice[]>>>({});
 
   const unavailable = Boolean(unavailableReason) || state.unavailable;
   // A refused comment store (latched in the hook, which also refuses these
@@ -634,7 +677,7 @@ function CommentThreadsPanel({
   const edit = useCallback((key: string, text: string) => {
     setDrafts((current) => editCommentDraft(current, key, text));
     setAcks((current) => (key in current ? withoutKey(current, key) : current));
-  }, []);
+  }, [setDrafts]);
 
   // Saved, and (with a target) handed on to be sent: the row shows the send.
   const acknowledge = (key: string, entry: CommentEntryView | null, sending: boolean) => {

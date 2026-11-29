@@ -392,3 +392,19 @@ it("opens inline discussion on either kind without answering or accepting", asyn
   expect(await screen.findByRole("textbox", { name: "Start a comment thread" })).toBeTruthy();
   expect(save).not.toHaveBeenCalled();
 });
+
+it("keeps a ticket row draft across collapse and fences it on runtime replacement", async () => {
+  const { rerender } = render(<Panel {...base} actions={[ticket]} />);
+  const toggle = screen.getByRole("button", { name: /T-1 Review package/ });
+  fireEvent.click(toggle);
+  fireEvent.change(await screen.findByRole("textbox", { name: "Start a comment thread" }), {
+    target: { value: "Overview draft" },
+  });
+  fireEvent.click(toggle);
+  expect(screen.queryByRole("textbox", { name: "Start a comment thread" })).toBeNull();
+  fireEvent.click(toggle);
+  expect((await screen.findByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Overview draft");
+  installLensRuntime(createTestRuntime());
+  rerender(<Panel {...base} actions={[ticket]} />);
+  expect((await screen.findByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("");
+});

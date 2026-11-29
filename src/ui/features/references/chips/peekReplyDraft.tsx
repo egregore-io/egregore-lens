@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
+import { CommentPanelStateProvider } from "@/ui/features/comments/commentPanelState";
 
 type DraftState = { chosen: string; drafts: Record<string, string>; busy: boolean };
 
@@ -32,5 +33,9 @@ export function useNewPeekReplyOwner(): PeekReplyOwner {
 
 export function PeekReplyProvider({ children }: { children: ReactNode }) {
   const owner = useNewPeekReplyOwner();
-  return <OwnerContext.Provider value={owner}>{children}</OwnerContext.Provider>;
+  return (
+    <CommentPanelStateProvider>
+      <OwnerContext.Provider value={owner}>{children}</OwnerContext.Provider>
+    </CommentPanelStateProvider>
+  );
 }

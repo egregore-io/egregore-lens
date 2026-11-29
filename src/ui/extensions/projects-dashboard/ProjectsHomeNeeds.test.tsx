@@ -640,3 +640,130 @@ it("ticket row Reply defaults to the asking agent, lets you change recipients, a
     unregisterExtension("test.nexus");
   }
 });
+
+it("preserves unsent draft and recipient choice across ticket/install row collapse and inspector switch, and fences runtime/subject replacement", async () => {
+  const send = vi.fn(async () => ({ status: "accepted" as const, messageId: "msg-3" }));
+  const makeProjectsRuntime = () => ({
+    projects: {
+      get: async () => ({
+        project: { id: "p" },
+        runtime_links: [
+          {
+            id: "link-ray", project_id: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100",
+            target_id: "a_ray", role: "pm", created_at: 1, updated_at: 1, metadata: { label: "ray" },
+            provider_id: "test.nexus", integration_id: "nexus",
+          },
+          {
+            id: "link-trisha", project_id: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100",
+            target_id: "a_trisha", role: "member", created_at: 1, updated_at: 1, metadata: { label: "trisha" },
+            provider_id: "test.nexus", integration_id: "nexus",
+          },
+        ],
+      }),
+      getManager: async () => ({
+        project_id: "p",
+        status: "set",
+        link: { link_row_id: "link-ray", kind: "nexus-agent", source: "http://127.0.0.1:4100", target_id: "a_ray" },
+      }),
+    } as never,
+  });
+  installLensRuntime(createTestRuntime(makeProjectsRuntime()));
+  registerBundledExtension(
+    { id: "test.nexus", name: "Test Nexus", description: "Test Nexus", status: "installed", Icon: () => null },
+    (host) => {
+      host.projectIntegrations.register({
+        id: "nexus",
+        title: "Nexus",
+        goToLabel: "Open Nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        Render: () => null,
+        open: () => null,
+        fleetDeclaration: { kinds: ["nexus-agent"], label: "Nexus agent" },
+        commentDelivery: { send },
+      });
+    },
+  );
+  try {
+    const t1 = { ...ticket, id: "t1", ref: "T-1", title: "Layouts", origin: { type: "agent", id: "a_trisha" } } as PersistedActionItem;
+    const t2 = {
+      ...ticket,
+      id: "t2",
+      ref: "T-2",
+      title: "Install update",
+      status: "todo",
+      description: "**Now:** Install the release.",
+      origin: { type: "agent", id: "a_trisha" },
+    } as PersistedActionItem;
+    const rows = needs([t1, t2]);
+    const t1Key = rows.find((row) => row.ref === "T-1")!.key;
+    const t2Key = rows.find((row) => row.ref === "T-2")!.key;
+
+    // 1. Ticket row collapse -> re-expand preserves both draft text and explicit recipient choice.
+    const { rerender } = view(rows, t1Key);
+    const queue = screen.getByRole("region", { name: /Needs you/i });
+    const rowToggle = within(queue).getByRole("button", { name: "Lens, Layouts" });
+    fireEvent.click(rowToggle);
+    const picker = await within(queue).findByRole("button", { name: "Change recipient: trisha" });
+    fireEvent.click(picker);
+    const group = await screen.findByRole("group", { name: "Send to" });
+    fireEvent.click(within(group).getByRole("checkbox", { name: "trisha" }));
+    fireEvent.click(within(group).getByRole("checkbox", { name: "ray" }));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    fireEvent.change(within(queue).getByRole("textbox", { name: "Start a comment thread" }), {
+      target: { value: "Keep across collapse" },
+    });
+
+    // Collapse the ticket row (unmounts TicketNeedDiscussion -> CommentThreads) and re-expand it.
+    fireEvent.click(rowToggle);
+    expect(within(queue).queryByRole("textbox", { name: "Start a comment thread" })).toBeNull();
+    fireEvent.click(rowToggle);
+    expect(await within(queue).findByRole("button", { name: "Change recipient: ray" })).toBeTruthy();
+    expect((within(queue).getByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Keep across collapse");
+
+    // 2. Install row collapse -> re-expand preserves its own draft without bleeding from T-1.
+    const installToggle = within(queue).getByRole("button", { name: "Lens, Install update" });
+    fireEvent.click(installToggle);
+    const installBox = await within(queue).findByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement;
+    expect(installBox.value).toBe("");
+    fireEvent.change(installBox, { target: { value: "Install note" } });
+    fireEvent.click(installToggle);
+    fireEvent.click(installToggle);
+    expect((await within(queue).findByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Install note");
+    fireEvent.click(installToggle);
+
+    // 3. Inspector switch-away (T-1 -> T-2) and switch-back (T-2 -> T-1): T-2 gets its own seat (no bleed), T-1 restores draft + recipient.
+    const panel = () => within(screen.getByRole("complementary"));
+    expect((await panel().findByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Keep across collapse");
+    expect(await panel().findByRole("button", { name: "Change recipient: ray" })).toBeTruthy();
+    rerender(
+      <ProjectsHomeNeedsProvider rows={rows} onOpenItem={vi.fn()}>
+        <ProjectsHomeNeeds scope="queue" />
+        <aside><ProjectsHomeNeedDetail itemKey={t2Key} /></aside>
+      </ProjectsHomeNeedsProvider>,
+    );
+    expect((await panel().findByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Install note");
+    expect(await panel().findByRole("button", { name: "Change recipient: trisha" })).toBeTruthy();
+    rerender(
+      <ProjectsHomeNeedsProvider rows={rows} onOpenItem={vi.fn()}>
+        <ProjectsHomeNeeds scope="queue" />
+        <aside><ProjectsHomeNeedDetail itemKey={t1Key} /></aside>
+      </ProjectsHomeNeedsProvider>,
+    );
+    expect((await panel().findByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Keep across collapse");
+    expect(await panel().findByRole("button", { name: "Change recipient: ray" })).toBeTruthy();
+
+    // 4. Runtime replacement negative: drafts and recipient selections cannot bleed into a replacement runtime.
+    installLensRuntime(createTestRuntime(makeProjectsRuntime()));
+    rerender(
+      <ProjectsHomeNeedsProvider rows={rows} onOpenItem={vi.fn()}>
+        <ProjectsHomeNeeds scope="queue" />
+        <aside><ProjectsHomeNeedDetail itemKey={t1Key} /></aside>
+      </ProjectsHomeNeedsProvider>,
+    );
+    expect(await panel().findByRole("button", { name: "Change recipient: trisha" })).toBeTruthy();
+    expect((panel().getByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("");
+  } finally {
+    unregisterExtension("test.nexus");
+  }
+});

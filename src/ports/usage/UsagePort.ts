@@ -2,7 +2,8 @@ import { useEffect, useSyncExternalStore } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
 import { UsageStore } from "@/stores/usage/usageStore";
 import type { UsageTransport } from "@/runtime/types/usage";
-export type { ActiveProviderAgent, UsageWindow, UsageAccount, UsageProvider, OAuthProvider, KeyProvider, SignInAttempt, ResetOutcome } from "@/runtime/types/usage";
+export { parseActiveProviderAgentsResult } from "@/runtime/types/usage";
+export type { ActiveProviderAgent, ActiveProviderAgentsResult, UsageWindow, UsageAccount, UsageProvider, OAuthProvider, KeyProvider, SignInAttempt, ResetOutcome } from "@/runtime/types/usage";
 
 const stores = new WeakMap<UsageTransport, UsageStore>();
 const unavailable = new UsageStore(null);

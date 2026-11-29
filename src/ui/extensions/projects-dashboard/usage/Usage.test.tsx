@@ -16,7 +16,10 @@ const { usage, navigate } = vi.hoisted(() => ({
     listActiveAgents: vi.fn(),
   },
 }));
-vi.mock("@/ports/usage/UsagePort", () => ({ useUsage: () => usage }));
+vi.mock("@/ports/usage/UsagePort", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/ports/usage/UsagePort")>();
+  return { ...actual, useUsage: () => usage };
+});
 vi.mock("@/ui/extensions/host", () => ({ useNavigation: () => ({ to: navigate }) }));
 
 const now = Math.floor(Date.now() / 1000);
@@ -46,7 +49,7 @@ beforeEach(() => {
   usage.redeemReset.mockResolvedValue("reset");
   usage.setThresholds.mockResolvedValue(undefined);
   usage.setEnabled.mockResolvedValue(undefined);
-  usage.listActiveAgents.mockResolvedValue([]);
+  usage.listActiveAgents.mockResolvedValue({ status: "available", agents: [] });
 });
 afterEach(cleanup);
 
@@ -369,81 +372,172 @@ it("exits waiting state on failed or expired sign-in, shows step diagnostic, and
   expect(agy.queryByText(/Sign-in timed out\./)).toBeNull();
 });
 
-describe("Claude sign-out warning and post-sign-out resume list", () => {
-  it("warns with affected Claude agent count and names before sign-out, then lists agents to resume and allows dismissing", async () => {
-    usage.listActiveAgents.mockResolvedValueOnce([
-      { name: "quill", agentId: "a_quill", sessionId: "s_quill", presence: "online", project: "lens" },
-      { name: "sage", agentId: "a_sage", sessionId: "s_sage", presence: "busy", project: "" },
-    ]);
+describe("Claude sign-out advisory and unknown-impact gate", () => {
+  it("shows an explicitly unverified provider-wide advisory with formatted presence labels before removal, then a dismissible preflight list", async () => {
+    usage.listActiveAgents.mockResolvedValueOnce({
+      status: "available",
+      agents: [
+        { name: "quill", agentId: "a_quill", sessionId: "s_quill", presence: "online", project: "lens" },
+        { name: "sage", agentId: "a_sage", sessionId: "s_sage", presence: "busy", project: "" },
+      ],
+    });
     render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
     const claude = within(screen.getByRole("region", { name: "Claude" }));
 
     fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 1" }));
-    await claude.findByText("2 Claude agents will stop or need sign-in");
+    await claude.findByText("2 active Claude agents detected");
     expect(usage.listActiveAgents).toHaveBeenCalledWith("claude");
+    expect(claude.getByText(/clears only Lens's saved credential and does not stop running agents/i)).toBeTruthy();
+    expect(claude.getByText(/cannot verify which Claude account each agent uses/i)).toBeTruthy();
+    expect(claude.queryByText(/will stop or need sign-in/i)).toBeNull();
     expect(claude.getByText("quill")).toBeTruthy();
+    expect(claude.getByText("Online")).toBeTruthy();
     expect(claude.getByText("sage")).toBeTruthy();
+    expect(claude.getByText("Busy")).toBeTruthy();
     expect(usage.removeAccount).not.toHaveBeenCalled();
 
     fireEvent.click(claude.getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(usage.removeAccount).toHaveBeenCalledWith("claude", 1, "local-v1"));
 
-    await claude.findByText(/Resume these Claude agents after signing back in/i);
+    await claude.findByText("Active Claude agents from preflight check:");
+    expect(claude.getByText(/Lens removed only its saved login and cannot verify which account each agent uses/i)).toBeTruthy();
     expect(claude.getByText("quill")).toBeTruthy();
     expect(claude.getByText("sage")).toBeTruthy();
 
     fireEvent.click(claude.getByRole("button", { name: "Dismiss" }));
-    expect(claude.queryByText(/Resume these Claude agents after signing back in/i)).toBeNull();
+    expect(claude.queryByText("Active Claude agents from preflight check:")).toBeNull();
   });
 
-  it("uses singular wording when 1 Claude agent is active", async () => {
-    usage.listActiveAgents.mockResolvedValueOnce([
-      { name: "quill", agentId: "a_quill", sessionId: "s_quill", presence: "online", project: "" },
-    ]);
+  it("uses singular wording when 1 Claude agent is detected", async () => {
+    usage.listActiveAgents.mockResolvedValueOnce({
+      status: "available",
+      agents: [{ name: "quill", agentId: "a_quill", sessionId: "s_quill", presence: "online", project: "" }],
+    });
     render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
     const claude = within(screen.getByRole("region", { name: "Claude" }));
 
     fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 1" }));
-    await claude.findByText("1 Claude agent will stop or need sign-in");
+    await claude.findByText("1 active Claude agent detected");
     expect(claude.getByText("quill")).toBeTruthy();
+    expect(claude.getByText("Online")).toBeTruthy();
   });
 
-  it("shows normal confirmation without warning when 0 Claude agents are active or on non-Claude providers", async () => {
-    usage.listActiveAgents.mockResolvedValueOnce([]);
+  it("keeps multi-account slot 2 removal explicitly provider-wide and formats health labels instead of raw wire values", async () => {
+    usage.accounts = [
+      account("claude", { slot: 1, connected: true, account_version: "local-v1" }),
+      account("claude", { slot: 2, connected: true, account_version: "local-v2" }),
+    ];
+    usage.listActiveAgents.mockResolvedValueOnce({
+      status: "available",
+      agents: [
+        { name: "setup-bot", agentId: "a_setup", sessionId: "s_setup", presence: "needs_setup", project: "" },
+        { name: "hung-bot", agentId: "a_hung", sessionId: "s_hung", presence: "not_responding", project: "" },
+      ],
+    });
+    render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
+    const claude = within(screen.getByRole("region", { name: "Claude" }));
+
+    fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 2" }));
+    await claude.findByText("2 active Claude agents detected");
+    expect(claude.getByText(/cannot verify which Claude account each agent uses/i)).toBeTruthy();
+    expect(claude.queryByText(/will stop or need sign-in/i)).toBeNull();
+    expect(claude.getByText("Needs setup")).toBeTruthy();
+    expect(claude.getByText("Not responding")).toBeTruthy();
+    expect(claude.queryByText("needs_setup")).toBeNull();
+    expect(claude.queryByText("not_responding")).toBeNull();
+
+    fireEvent.click(claude.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(usage.removeAccount).toHaveBeenCalledWith("claude", 2, "local-v2"));
+    await claude.findByText("Active Claude agents from preflight check:");
+    expect(claude.getByText("Needs setup")).toBeTruthy();
+    expect(claude.getByText("Not responding")).toBeTruthy();
+    expect(claude.queryByText("needs_setup")).toBeNull();
+    expect(claude.queryByText("not_responding")).toBeNull();
+  });
+
+  it("retains ordinary unblocked removal on verified empty inventory or non-Claude providers", async () => {
+    usage.listActiveAgents.mockResolvedValueOnce({ status: "available", agents: [] });
     render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
 
     const claude = within(screen.getByRole("region", { name: "Claude" }));
     fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 1" }));
     await waitFor(() => expect(usage.listActiveAgents).toHaveBeenCalledWith("claude"));
     expect(claude.getByText("Remove this login from Lens?")).toBeTruthy();
-    expect(claude.queryByText(/will stop or need sign-in/i)).toBeNull();
+    expect(claude.queryByText(/active Claude agent/i)).toBeNull();
+    expect((claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(claude.getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(usage.removeAccount).toHaveBeenCalledWith("claude", 1, "local-v1"));
-    expect(claude.queryByText(/Resume/i)).toBeNull();
+    expect(claude.queryByText(/preflight check/i)).toBeNull();
 
     usage.listActiveAgents.mockClear();
     const codex = within(screen.getByRole("region", { name: "Codex" }));
     fireEvent.click(codex.getByRole("button", { name: "Remove Codex account 1" }));
     expect(codex.getByText("Remove this login from Lens?")).toBeTruthy();
-    expect(codex.queryByText(/will stop or need sign-in/i)).toBeNull();
+    expect(codex.queryByText(/active Claude agent/i)).toBeNull();
     expect(usage.listActiveAgents).not.toHaveBeenCalled();
   });
 
-  it("degrades cleanly without crashing if listing active Claude agents fails", async () => {
-    usage.listActiveAgents.mockRejectedValueOnce(new Error("gateway offline"));
+  it.each([
+    ["unavailable status", () => usage.listActiveAgents.mockResolvedValueOnce({ status: "unavailable", reason: "gateway_unavailable", agents: [] })],
+    ["rejected request", () => usage.listActiveAgents.mockRejectedValueOnce(new Error("gateway offline"))],
+    ["malformed payload", () => usage.listActiveAgents.mockResolvedValueOnce({ agents: [] })],
+  ])("preserves explicit unknown state and blocks unacknowledged removal on %s", async (_label, setupMock) => {
+    setupMock();
     render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
     const claude = within(screen.getByRole("region", { name: "Claude" }));
 
     fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 1" }));
-    await waitFor(() => expect(usage.listActiveAgents).toHaveBeenCalledWith("claude"));
-    expect(claude.getByText("Remove this login from Lens?")).toBeTruthy();
-    expect(claude.queryByText(/will stop or need sign-in/i)).toBeNull();
+    await claude.findByText("Active Claude agent status unavailable");
+    const confirmRemove = claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement;
+    expect(confirmRemove.disabled).toBe(true);
+    fireEvent.click(confirmRemove);
+    expect(usage.removeAccount).not.toHaveBeenCalled();
+
+    // Explicit unknown-impact acknowledgement unlocks removal cleanly.
+    const ack = claude.getByRole("checkbox", { name: "Remove without active-agent check" });
+    fireEvent.click(ack);
+    expect((claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(claude.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(usage.removeAccount).toHaveBeenCalledWith("claude", 1, "local-v1"));
+    expect(claude.queryByText(/preflight check/i)).toBeNull();
+  });
+
+  it("allows retrying an unavailable active-agent check to recover ordinary removal", async () => {
+    usage.listActiveAgents
+      .mockResolvedValueOnce({ status: "unavailable", reason: "gateway_unavailable", agents: [] })
+      .mockResolvedValueOnce({ status: "available", agents: [] });
+    render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
+    const claude = within(screen.getByRole("region", { name: "Claude" }));
+
+    fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 1" }));
+    await claude.findByText("Active Claude agent status unavailable");
+    expect((claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(claude.getByRole("button", { name: "Retry check" }));
+    await waitFor(() => expect(claude.queryByText("Active Claude agent status unavailable")).toBeNull());
+    expect((claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(claude.getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(usage.removeAccount).toHaveBeenCalledWith("claude", 1, "local-v1"));
   });
 
-  it("disables Remove while checking active Claude agents and does not show resume list when removeAccount fails", async () => {
-    let release!: (agents: { name: string; agentId: string; sessionId: string; presence: string; project: string }[]) => void;
+  it("treats a missing listActiveAgents port as unavailable rather than proven empty", async () => {
+    const saved = usage.listActiveAgents;
+    (usage as { listActiveAgents?: unknown }).listActiveAgents = undefined;
+    try {
+      render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
+      const claude = within(screen.getByRole("region", { name: "Claude" }));
+
+      fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 1" }));
+      await claude.findByText("Active Claude agent status unavailable");
+      expect((claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(true);
+      expect(usage.removeAccount).not.toHaveBeenCalled();
+    } finally {
+      usage.listActiveAgents = saved;
+    }
+  });
+
+  it("disables Remove while checking active Claude agents and does not show preflight list when removeAccount fails", async () => {
+    let release!: (result: { status: "available"; agents: { name: string; agentId: string; sessionId: string; presence: string; project: string }[] }) => void;
     usage.listActiveAgents.mockImplementationOnce(
       () => new Promise(resolve => { release = resolve; }),
     );
@@ -455,13 +549,13 @@ describe("Claude sign-out warning and post-sign-out resume list", () => {
     const confirmRemove = claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement;
     expect(confirmRemove.disabled).toBe(true);
 
-    release([{ name: "quill", agentId: "a_quill", sessionId: "s_quill", presence: "online", project: "" }]);
-    await claude.findByText("1 Claude agent will stop or need sign-in");
+    release({ status: "available", agents: [{ name: "quill", agentId: "a_quill", sessionId: "s_quill", presence: "online", project: "" }] });
+    await claude.findByText("1 active Claude agent detected");
     expect((claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(false);
 
     fireEvent.click(claude.getByRole("button", { name: "Remove" }));
     await claude.findByText("Account changed. Confirm removal again.");
-    expect(claude.queryByText(/Resume/i)).toBeNull();
+    expect(claude.queryByText(/preflight check/i)).toBeNull();
   });
 
   it("does not trigger Claude active-agents warning when removing an unconnected empty slot", async () => {
@@ -475,9 +569,9 @@ describe("Claude sign-out warning and post-sign-out resume list", () => {
     fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 2" }));
     expect(usage.listActiveAgents).not.toHaveBeenCalled();
     expect(claude.getByText("Remove this login from Lens?")).toBeTruthy();
-    expect(claude.queryByText(/will stop or need sign-in/i)).toBeNull();
+    expect(claude.queryByText(/active Claude agent/i)).toBeNull();
     fireEvent.click(claude.getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(usage.removeAccount).toHaveBeenCalledWith("claude", 2, null));
-    expect(claude.queryByText(/Resume/i)).toBeNull();
+    expect(claude.queryByText(/preflight check/i)).toBeNull();
   });
 });

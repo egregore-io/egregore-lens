@@ -63,3 +63,28 @@ authorize reset-credit spending or current quota alerts.
 Focused monitor, store and widget tests enforce these rules. Test Lens
 acceptance must use private state under the shared test-Lens lock; fixture
 quota readings are labeled synthetic, never presented as vendor verification.
+
+## Active-agent inventory seat (T-546)
+
+Core usage flows must never name a concrete extension to check active provider
+agents before account removal. Instead, Lens exposes a declared generic backend
+seat (`lens.plugin.agent_inventory`) via
+`BackendHost.register_active_agent_inventory(provider)`, gated on the
+`events:fleet` capability and cleaned up on `BackendHost.dispose()`.
+
+- `usage.active_agents` queries only this generic seat and returns a typed
+  `{ status: "available" | "unavailable", reason?, agents }` result.
+- Absence of any contributor (`no_provider`), contributor/gateway failure,
+  request rejection, missing transport port, or malformed payload MUST preserve
+  `status: "unavailable"` across backend, transport, store and view — never
+  collapsing into an empty `status: "available"` list.
+- Provider-wide preflight data is explicitly labeled as unverified and
+  point-in-time: removing a login from Lens clears only Lens's stored
+  credential and does not stop native runtimes or prove account-to-agent
+  binding. Presence states are formatted as human labels (`Needs setup`,
+  `Not responding`, `Online`, `Busy`), never raw wire tokens.
+- When the inventory check is `unavailable`, ordinary unacknowledged removal is
+  prevented; the operator must either retry until available or explicitly
+  acknowledge removing without an active-agent check. A verified empty
+  `{ status: "available", agents: [] }` result retains the ordinary removal
+  path.

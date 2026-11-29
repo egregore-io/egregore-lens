@@ -29,6 +29,7 @@ import {
 } from "./sessionModelState";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
+import { isLivePresence } from "./model";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { ChatControlRequestsAddOnCapability } from "@/ui/workbench/contracts/types";
 import { parseCompactCommand, type CompactCommand } from "./composerCompact";
@@ -943,7 +944,7 @@ function catalogRuntimeCurrent(runtimeId: string, snapshot: RuntimeSnapshotState
   const runtime = snapshot.runtimes
     ? snapshot.runtimes.find(row => row.runtimeId === runtimeId)
     : snapshot.runtime;
-  return runtime?.runtimeId === runtimeId && runtime.active && runtime.presence !== "offline" && runtime.stoppedAt == null;
+  return runtime?.runtimeId === runtimeId && runtime.active && isLivePresence(runtime.presence) && runtime.stoppedAt == null;
 }
 
 function profileEffort(value: string | undefined): ReasoningEffort {
@@ -961,7 +962,7 @@ function composerReportedModel(snapshot: RuntimeSnapshotState | null | undefined
   const binding = snapshot.report.binding;
   const report = runtime?.modelReport;
   if (!runtime || runtime.agentId !== binding.agentId || runtime.runtimeId !== binding.runtimeId
-    || !runtime.active || runtime.presence === "offline" || runtime.stoppedAt != null || !report?.observerActive) return null;
+    || !runtime.active || !isLivePresence(runtime.presence) || runtime.stoppedAt != null || !report?.observerActive) return null;
   for (const [slot, description, title] of [
     [report.responseReported, "response", (label: string) => `Running ${label} (response-reported).`],
     [report.turnSelected, "turn selection", (label: string) => `Selected ${label} for this turn.`],

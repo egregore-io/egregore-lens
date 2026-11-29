@@ -54,6 +54,11 @@ describe("composer context and usage-limit projection", () => {
     state.runtime!.presence = "offline";
     expect(buildComposerTelemetry(state, true)).toEqual({ context: { state: "Stale" }, usage: { state: "Stale", windows: [] } });
   });
+  it.each(["needs_setup", "not_responding"] as const)("marks %s runtime evidence stale rather than live", (presence) => {
+    const state = ready();
+    state.runtime!.presence = presence;
+    expect(buildComposerTelemetry(state, true)).toEqual({ context: { state: "Stale" }, usage: { state: "Stale", windows: [] } });
+  });
   it("preserves estimated remaining-token provenance without a percentage", () => {
     const state = ready();
     const slot = state.runtime!.modelReport!.telemetry!.context;

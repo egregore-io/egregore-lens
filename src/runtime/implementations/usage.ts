@@ -1,5 +1,5 @@
 import { invokeBackend } from "@/runtime/transports/nativeBackend";
-import type { ActiveProviderAgent, UsageDashboard, UsageTransport } from "@/runtime/types/usage";
+import { parseActiveProviderAgentsResult, type UsageDashboard, type UsageTransport } from "@/runtime/types/usage";
 
 export const usageTransport: UsageTransport = {
   dashboard: () => invokeBackend<UsageDashboard>("usage.dashboard", {}),
@@ -20,10 +20,10 @@ export const usageTransport: UsageTransport = {
     invokeBackend("usage.redeem_reset", {slot, account_version: accountVersion, request_id: requestId, confirmed: true}),
   listActiveAgents: async provider => {
     try {
-      const result = await invokeBackend<{ agents?: ActiveProviderAgent[] }>("usage.active_agents", { provider });
-      return Array.isArray(result?.agents) ? result.agents : [];
+      const result = await invokeBackend<unknown>("usage.active_agents", { provider });
+      return parseActiveProviderAgentsResult(result);
     } catch {
-      return [];
+      return { status: "unavailable", reason: "request_failed", agents: [] };
     }
   },
 };

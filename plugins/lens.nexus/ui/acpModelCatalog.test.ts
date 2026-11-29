@@ -326,10 +326,12 @@ describe("exact-session ACP model projection", () => {
     expect(read(payload, pending).profile.activeModel).toEqual({ provider: "m/a", reasoningEffort: "low" });
   });
 
-  it.each(["stopped", "replaced", "disconnected"])("suppresses a cached configured model after %s", phase => {
+  it.each(["stopped", "replaced", "disconnected", "needs_setup", "not_responding"])("suppresses a cached configured model after %s", phase => {
     const state = createRuntimeSnapshotState({ gatewayUrl: binding.gateway, agentId: binding.agentId, runtimeId: binding.sessionId });
     const row: RuntimeSnapshotRow = { runtimeId: phase === "replaced" ? "replacement" : binding.runtimeId,
-      agentId: binding.agentId, harness: "test", presence: "online", active: phase !== "stopped", startedAt: 1 };
+      agentId: binding.agentId, harness: "test",
+      presence: phase === "needs_setup" || phase === "not_responding" ? phase : "online",
+      active: phase !== "stopped", startedAt: 1 };
     const runtime = { ...state, phase: phase === "disconnected" ? "disconnected" as const : "ready" as const, runtimes: [row] };
     expect(read(fixture, runtime).profile.activeModel).toBeNull();
   });

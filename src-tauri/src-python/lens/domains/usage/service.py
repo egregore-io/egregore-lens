@@ -248,13 +248,9 @@ class UsageService(CommandService):
 
     @register_command
     async def active_agents(self, body: UsageVendor, app_handle: "AppHandle") -> UsageActiveAgentsResult:
-        try:
-            result = await dispatch("nexus.list_active_agents", {"provider": body.provider}, app_handle)
-            raw = result.model_dump(by_alias=True) if hasattr(result, "model_dump") else result
-            return UsageActiveAgentsResult.model_validate(raw)
-        except Exception:
-            # Optional Nexus installation or unavailable gateway.
-            return UsageActiveAgentsResult(agents=[])
+        from lens.plugin.agent_inventory import query_active_agents
+
+        return await query_active_agents(body.provider, app_handle)
 
 
 @lru_cache(maxsize=4)

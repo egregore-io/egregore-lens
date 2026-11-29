@@ -278,6 +278,8 @@ class NexusActiveAgent(_Camel):
 
 
 class NexusActiveAgentsResult(_Camel):
+    status: Literal["available", "unavailable"] = "available"
+    reason: str | None = None
     agents: list[NexusActiveAgent] = Field(default_factory=list)
 
 

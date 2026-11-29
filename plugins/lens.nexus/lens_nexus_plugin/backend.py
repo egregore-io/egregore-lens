@@ -1893,8 +1893,12 @@ class NexusBackend:
             gateway, _ = await self._resolve_gateway()
             client, _, _ = await self._captured_source(gateway)
             roster = await client.members.list()
-        except Exception:  # noqa: BLE001 — gateway disconnected/unavailable returns empty list
-            return NexusActiveAgentsResult(agents=[])
+        except Exception:  # noqa: BLE001 — preserve explicit unavailable state when gateway unreachable
+            return NexusActiveAgentsResult(
+                status="unavailable",
+                reason="gateway_unavailable",
+                agents=[],
+            )
         seen: set[str] = set()
         agents: list[NexusActiveAgent] = []
         for member in roster.members:
@@ -1920,7 +1924,13 @@ class NexusBackend:
                 )
             )
         agents.sort(key=lambda item: (item.name.lower(), item.name, item.agent_id))
-        return NexusActiveAgentsResult(agents=agents)
+        return NexusActiveAgentsResult(status="available", agents=agents)
+
+    async def active_agents_inventory(
+        self, provider: str, app_handle: "AppHandle",
+    ) -> NexusActiveAgentsResult:
+        """Core active-agent inventory seat contributor."""
+        return await self.list_active_agents(NexusActiveAgentsArgs(provider=provider), app_handle)
 
     async def dm_agent(
         self, body: NexusDmAgentArgs, app_handle: "AppHandle"
@@ -4346,3 +4356,6 @@ def register(host: BackendHost) -> None:
     host.command(backend.terminal_input)
     host.command(backend.terminal_resize)
     host.command(backend.terminal_detach)
+    register_inventory = getattr(host, "register_active_agent_inventory", None)
+    if callable(register_inventory):
+        register_inventory(backend.active_agents_inventory)

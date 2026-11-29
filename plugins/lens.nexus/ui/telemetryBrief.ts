@@ -1,5 +1,6 @@
 import type { SessionBriefTelemetry } from "@/ui/features/sessionBrief/telemetryContract";
 import type { ChatTelemetryAddOnCapability } from "@/ui/workbench/contracts";
+import { isLivePresence } from "./model";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { RuntimeTelemetry, TokenUsageObservation, ContextObservation, AccountQuotaObservation } from "./runtimeTelemetry";
 
@@ -144,7 +145,7 @@ export function buildComposerTelemetry(
   const runtime = snapshot.runtime;
   if (!runtime) return unavailable("Not reported");
   const report = runtime.modelReport;
-  if (!runtime.active || runtime.presence === "offline" || runtime.stoppedAt != null || report?.observerActive === false) return unavailable("Stale");
+  if (!runtime.active || !isLivePresence(runtime.presence) || runtime.stoppedAt != null || report?.observerActive === false) return unavailable("Stale");
   const telemetry = report?.telemetry;
   const result = unavailable("Not reported");
   const context = telemetry?.context;

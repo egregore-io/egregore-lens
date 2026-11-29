@@ -29,15 +29,21 @@ def _row(
     }
 
 
-def test_register_exposes_list_active_agents() -> None:
+def test_register_exposes_list_active_agents_and_inventory_seat() -> None:
     registered: list[str] = []
+    inventory_callbacks: list[object] = []
 
     class _Host:
         def command(self, fn) -> None:
             registered.append(fn.__name__)
 
+        def register_active_agent_inventory(self, fn) -> None:
+            inventory_callbacks.append(fn)
+
     module.register(_Host())
     assert "list_active_agents" in registered
+    assert len(inventory_callbacks) == 1
+    assert callable(inventory_callbacks[0])
 
 
 def test_list_active_agents_filters_provider_non_offline_agents_sorted(monkeypatch) -> None:
@@ -65,6 +71,8 @@ def test_list_active_agents_filters_provider_non_offline_agents_sorted(monkeypat
     result = _run(backend.list_active_agents(args, object()))
     payload = result.model_dump()
     assert payload == {
+        "status": "available",
+        "reason": None,
         "agents": [
             {
                 "name": "quill",
@@ -80,7 +88,7 @@ def test_list_active_agents_filters_provider_non_offline_agents_sorted(monkeypat
                 "presence": "busy",
                 "project": "",
             },
-        ]
+        ],
     }
 
 
@@ -114,12 +122,14 @@ def test_list_active_agents_deduplicates_and_normalizes_presence(monkeypatch) ->
 
     result = _run(backend.list_active_agents(module.NexusActiveAgentsArgs(provider="claude"), object()))
     assert result.model_dump() == {
+        "status": "available",
+        "reason": None,
         "agents": [
             {"name": "dup-no-id", "agentId": "", "sessionId": "s_dup", "presence": "online", "project": ""},
             {"name": "hung-bot", "agentId": "a_hung", "sessionId": "s_hung", "presence": "not_responding", "project": ""},
             {"name": "quill", "agentId": "a_quill", "sessionId": "s_q1", "presence": "online", "project": ""},
             {"name": "setup-bot", "agentId": "a_setup", "sessionId": "s_setup", "presence": "needs_setup", "project": ""},
-        ]
+        ],
     }
 
 
@@ -143,7 +153,7 @@ def test_list_active_agents_maps_opencode_providers(monkeypatch, provider: str) 
     assert [a["name"] for a in result.model_dump()["agents"]] == ["oc-worker"]
 
 
-def test_list_active_agents_returns_empty_when_gateway_unavailable(monkeypatch) -> None:
+def test_list_active_agents_returns_unavailable_when_gateway_unavailable(monkeypatch) -> None:
     backend = _backend(monkeypatch)
 
     async def broken_gateway():
@@ -152,4 +162,8 @@ def test_list_active_agents_returns_empty_when_gateway_unavailable(monkeypatch) 
     monkeypatch.setattr(backend, "_resolve_gateway", broken_gateway)
     args = module.NexusActiveAgentsArgs(provider="claude")
     result = _run(backend.list_active_agents(args, object()))
-    assert result.model_dump() == {"agents": []}
+    assert result.model_dump() == {
+        "status": "unavailable",
+        "reason": "gateway_unavailable",
+        "agents": [],
+    }

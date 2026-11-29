@@ -49,6 +49,7 @@ import {
 import { EMPTY_SESSION_MODEL_SNAPSHOT } from "../sessionModelState";
 import { AgentBrief } from "../agentBrief";
 import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
+import { normalizeGatewayUrl } from "../runtimeSnapshotState";
 import { buildComposerTelemetry } from "../telemetryBrief";
 import { usePermissionControls, type LateAnswerOffer } from "../permissionControls";
 import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
@@ -388,7 +389,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     const runtimeSnapshot = useRuntimeSnapshot(ui.ctx,
       mode === "session" && sessionAuthority && status?.connected && status.gatewayUrl
         ? {
-            gatewayUrl: linkedGatewayUrl ?? status.gatewayUrl,
+            gatewayUrl: normalizeGatewayUrl(linkedGatewayUrl ?? status.gatewayUrl),
             agentId: sessionAuthority.agentId,
             runtimeId: sessionAuthority.sessionId,
           }

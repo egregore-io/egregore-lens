@@ -65,6 +65,7 @@ import {
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import { modelMarkKey } from "./modelMark";
 import type { ProviderUsageResult } from "@/ports";
+import { useUsage, type UsageAccount, type UsageWindow } from "@/ports/usage/UsagePort";
 import type { ProviderGroup } from "@/lib/types";
 import {
   buildModelSearchIndex,
@@ -2139,9 +2140,40 @@ function UsageRingGlyph({ percent }: { percent?: number }) {
   );
 }
 
+function formatAccountUsageValue(window: UsageWindow): string {
+  if (window.percent_left != null) return `${Math.round(window.percent_left)}%`;
+  if (window.remaining_amount != null) return `${window.remaining_amount.toLocaleString()} left`;
+  return "Unavailable";
+}
+
+function safeUnixSecondsIso(seconds: number | null | undefined): string | null {
+  if (seconds == null || !Number.isFinite(seconds)) return null;
+  const date = new Date(seconds * 1000);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function matchingVendorAccounts(
+  accounts: readonly UsageAccount[],
+  usageVendor: string | undefined,
+): UsageAccount[] {
+  if (!usageVendor) return [];
+  return accounts
+    .filter(
+      (account) =>
+        account.enabled &&
+        account.auth_state === "ok" &&
+        account.provider === usageVendor &&
+        account.windows.length > 0,
+    )
+    .sort((left, right) => left.slot - right.slot);
+}
+
 function TelemetryUsageRing() {
   const telemetry = useChatContract().addOns.telemetry!;
-  const { context, usage } = telemetry;
+  const usageStore = useUsage();
+  const [open, setOpen] = useState(false);
+  const [clockTick, setClockTick] = useState(0);
+  const { context, usage, usageVendor } = telemetry;
   const percent = context.remainingPercent;
   const title = `Context remaining${percent === undefined ? "" : ` · ${percent}%`} · ${context.state}`;
   const level =
@@ -2152,8 +2184,55 @@ function TelemetryUsageRing() {
         : percent <= 30
           ? "warn"
           : "ok";
+  const hasCanonicalWindows = usage.windows.length > 0;
+  const vendorAccounts = hasCanonicalWindows
+    ? []
+    : matchingVendorAccounts(usageStore.accounts, usageVendor);
+  const fallbackActive = vendorAccounts.length > 0;
+  const quotaReadFailed = Boolean(usageStore.readFailed);
+  const allFallbackStale =
+    fallbackActive && vendorAccounts.every((account) => account.stale || quotaReadFailed);
+  const nowMs = Date.now();
+  let nextResetMs: number | null = null;
+  if (fallbackActive) {
+    for (const account of vendorAccounts) {
+      for (const window of account.windows) {
+        if (window.resets_at == null || !Number.isFinite(window.resets_at)) continue;
+        const resetMs = window.resets_at * 1000;
+        if (resetMs > nowMs && (nextResetMs === null || resetMs < nextResetMs)) {
+          nextResetMs = resetMs;
+        }
+      }
+    }
+  }
+  useEffect(() => {
+    if (!open || nextResetMs === null) return;
+    const delay = Math.min(Math.max(1, nextResetMs - Date.now()), 2_147_483_647);
+    const timer = window.setTimeout(() => {
+      setClockTick((tick) => tick + 1);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [open, nextResetMs, clockTick]);
+
+  const usageScopeLabel = hasCanonicalWindows
+    ? usage.scopeLabel
+    : fallbackActive
+      ? "Account-wide"
+      : usage.scopeLabel;
+  const usageStateLabel = hasCanonicalWindows
+    ? usage.state === "Live"
+      ? "Remaining"
+      : usage.state
+    : fallbackActive
+      ? allFallbackStale
+        ? "Last known"
+        : "Remaining"
+      : usage.state === "Live"
+        ? "Remaining"
+        : usage.state;
+
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <IconButton
           type="button"
@@ -2169,9 +2248,19 @@ function TelemetryUsageRing() {
       <PopoverContent align="end" className="lens-composer-usage-popover lens-composer-telemetry">
         <div className="lens-composer-usage-body u-stack u-gap-2">
           <div className="lens-composer-usage-head u-row">
-            <span className="lens-composer-usage-plan" title={usage.scope}>Usage limits{usage.scopeLabel && <span className="lens-composer-usage-note"> · {usage.scopeLabel}</span>}</span>
-            <span className="lens-composer-muted">{usage.state === "Live" ? "Remaining" : usage.state}</span>
+            <span className="lens-composer-usage-plan" title={usage.scope}>
+              Usage limits
+              {usageScopeLabel && (
+                <span className="lens-composer-usage-note"> · {usageScopeLabel}</span>
+              )}
+            </span>
+            <span className="lens-composer-muted">{usageStateLabel}</span>
           </div>
+          {fallbackActive && (
+            <div className="lens-composer-usage-note">
+              Account-wide · not per agent
+            </div>
+          )}
           <div className="lens-composer-usage-buckets u-stack">
             {usage.windows.map((window) => (
               <UsageBar
@@ -2191,9 +2280,50 @@ function TelemetryUsageRing() {
                 resetsAt={window.resetsAt ?? null}
               />
             ))}
-            {usage.windows.length === 0 && (
+            {fallbackActive &&
+              vendorAccounts.map((account) => {
+                const accountStale = account.stale || quotaReadFailed;
+                const showAccountHeader = vendorAccounts.length > 1 || accountStale;
+                return (
+                  <div
+                    key={`${account.provider}:${account.slot}`}
+                    className="lens-composer-usage-account u-stack"
+                  >
+                    {showAccountHeader && (
+                      <div className="lens-composer-usage-account-head">
+                        <span>Account {account.slot}</span>
+                        {accountStale && (
+                          <span className="lens-composer-muted">Last known</span>
+                        )}
+                      </div>
+                    )}
+                    {account.windows.map((window) => {
+                      const resetIso = safeUnixSecondsIso(window.resets_at);
+                      const windowExpired =
+                        window.resets_at != null &&
+                        Number.isFinite(window.resets_at) &&
+                        window.resets_at * 1000 <= nowMs;
+                      return (
+                        <UsageBar
+                          key={`${account.slot}:${window.key}`}
+                          label={window.label}
+                          pct={windowExpired ? null : window.percent_left}
+                          remaining
+                          valueLabel={windowExpired ? "Awaiting" : formatAccountUsageValue(window)}
+                          hideUnknownTrack
+                          compactReset
+                          resetsAt={windowExpired ? null : resetIso}
+                        />
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            {!hasCanonicalWindows && !fallbackActive && (
               <div className="lens-composer-usage-note">
-                No usage limits reported
+                {usage.state === "Not supported"
+                  ? "Usage limits not supported by this harness"
+                  : "No usage limits reported"}
               </div>
             )}
           </div>
@@ -2213,6 +2343,22 @@ function TelemetryUsageRing() {
               {usage.scope && <div>{usage.scope}</div>}
               {usage.note && <div>{usage.note}</div>}
               {usage.windows.map(window => <div key={window.id}>{window.id}{window.summary ? ` · ${window.summary}` : ""}</div>)}
+              {fallbackActive && (
+                <>
+                  <div>Account-wide fallback from Lens signed-in accounts (not per-agent attribution)</div>
+                  {vendorAccounts.map((account) => {
+                    const accountStale = account.stale || quotaReadFailed;
+                    const observedIso = safeUnixSecondsIso(account.observed_at);
+                    const observed = observedIso ? ` · Observed ${observedIso}` : "";
+                    return (
+                      <div key={`detail:${account.provider}:${account.slot}`}>
+                        Account {account.slot} · {accountStale ? "Last known" : "Signed in"}
+                        {observed}
+                      </div>
+                    );
+                  })}
+                </>
+              )}
               <div>{context.state}</div>
               {context.summary && <div>{context.summary}</div>}
               {context.note && <div>{context.note}</div>}

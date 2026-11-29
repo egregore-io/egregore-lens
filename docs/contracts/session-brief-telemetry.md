@@ -41,9 +41,19 @@ display data; only the Nexus plugin understands the Nexus wire schema.
 8. Reuse composer controls: the ring shows context remaining; its popover shows
    usage-limit windows and reset times. Here “usage” means native allowance,
    not cumulative token totals. Account limits remain account-scoped even when
-    inspected from an agent. Use existing tokens and keyboard-accessible controls.
-    In the full composer, native and supplied telemetry occupy the same trailing
-    control group beside Send, after the flexible spacer.
+   inspected from an agent. When canonical `runtime.snapshot` `telemetry.quota`
+   has no observed windows for an exact live bound Nexus session whose harness/provider
+   is known (`claude`, `codex`, `agy`, `opencode-go`, `glm`), the composer popover
+   may fall back to Lens's already-mounted `UsagePort` (`useUsage()`) store for
+   enabled, signed-in (`auth_state === "ok"`) accounts matching that exact
+   vendor, **explicitly labelled `Account-wide` (`Account-wide · not per agent`)**.
+   If multiple accounts are signed in for that vendor, list all of them clearly
+   labelled (`Account 1`, `Account 2`) without guessing per-agent attribution;
+   mark stale or failed-refresh readings `Last known`. This fallback adds no
+   new vendor polling and never alters canonical `context` or the composer ring
+   fill. Use existing tokens and keyboard-accessible controls.
+   In the full composer, native and supplied telemetry occupy the same trailing
+   control group beside Send, after the flexible spacer.
 9. Preserve the existing Compact operation, captured-binding guards and failure
    handling. Telemetry adds no automatic action or local runtime authority.
 10. The composer model chip uses the exact live runtime report, with the same
@@ -65,11 +75,17 @@ display data; only the Nexus plugin understands the Nexus wire schema.
 ## Gates
 
 The generic chat `telemetry` input is optional: omitted preserves legacy house
-subscription behavior; present but unavailable must never poll a global provider
-or reuse its cached limits. Nexus maps only its exact runtime snapshot. Supplied
-native-display percentages take precedence over token ratios; stale or missing
-context has no current ring fill. Cumulative accounting remains a distinct data
-category, not a prediction of how many prompts remain.
+subscription behavior; present preserves exact-session `context` and canonical
+`quota` precedence without adding new polling. When canonical `runtime.snapshot`
+`telemetry.quota` carries no observed windows (`Not reported` / `Not supported`),
+an explicit `usageVendor` from a live exact runtime allows `TelemetryUsageRing`
+to display existing `UsagePort` signed-in vendor accounts labelled
+`Account-wide · not per agent`; unknown, disconnected, stale or non-session lanes
+omit `usageVendor` and render honest `Not reported` / `Not supported` with zero
+cross-vendor leakage. Supplied native-display percentages take precedence over
+token ratios; stale or missing context has no current ring fill. Cumulative
+accounting remains a distinct data category, not a prediction of how many prompts
+remain.
 
 Canonical fixture roundtrip and invalid-value tests; reducer duplicate/order/
 reset/replacement/reconnect cases; component unavailable/provenance/overage and

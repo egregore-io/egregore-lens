@@ -79,11 +79,29 @@ describe("runtime bridge connection and evidence order", () => {
   });
   it("foreign sources and retired watches cannot reanimate state", () => {
     const state = ready();
-    for (const foreign of [{ ...frame(2, 11), agentId: "other" }, { ...frame(2, 11), gatewayUrl: "http://localhost:2" }])
+    for (const foreign of [
+      { ...frame(2, 11), agentId: "other" },
+      { ...frame(2, 11), gatewayUrl: "http://localhost:2" },
+      { ...frame(2, 11), gatewayUrl: "http://localhost:1/other" },
+    ])
       expect(reduceRuntimeSnapshotState(state, foreign)).toEqual(state);
     const closed = reduceRuntimeSnapshotState(state, { ...binding, kind: "closed" });
     expect(closed.phase).toBe("disconnected");
     expect(reduceRuntimeSnapshotState(closed, connecting(2, "two"))).toEqual(closed);
+  });
+  it("normalizes trailing slashes in gatewayUrl while preserving exact host/path matching", () => {
+    const slashed = { ...binding, gatewayUrl: " http://localhost:1/ " };
+    let state = createRuntimeSnapshotState(slashed);
+    expect(state.report.binding.gatewayUrl).toBe("http://localhost:1");
+    state = reduceRuntimeSnapshotState(state, connecting());
+    state = reduceRuntimeSnapshotState(state, frame(1, 10));
+    expect(state.phase).toBe("ready");
+    expect(state.runtime?.modelReport?.reportRevision).toBe(10);
+    // Events carrying trailing slashes also normalize against the stored binding.
+    const withSlashEvent = reduceRuntimeSnapshotState(state, { ...frame(2, 11), gatewayUrl: "http://localhost:1/" });
+    expect(withSlashEvent.runtime?.modelReport?.reportRevision).toBe(11);
+    // Different Gateway URL must still be rejected.
+    expect(reduceRuntimeSnapshotState(withSlashEvent, { ...frame(3, 12), gatewayUrl: "http://localhost:2/" })).toEqual(withSlashEvent);
   });
   it("invalid frame clears availability without accepting partial rows", () => {
     const broken = frame(2, 11); broken.frame.runtimes[0].presence = "bad";

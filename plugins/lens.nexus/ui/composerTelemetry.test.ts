@@ -86,4 +86,26 @@ describe("composer context and usage-limit projection", () => {
     expect(display.usage.windows[0]?.remainingPercent).toBeUndefined();
     expect(display.usage.windows[1]?.remainingPercent).toBe(0);
   });
+  it("sets usageVendor only for live exact-runtime supported harnesses and clears it when non-live", () => {
+    for (const [harness, expected] of [
+      ["claude", "claude"],
+      ["codex", "codex"],
+      ["agy", "agy"],
+      ["opencode-go", "opencode-go"],
+      ["glm", "glm"],
+      ["opencode", undefined],
+      ["hermes", undefined],
+      ["unknown-harness", undefined],
+    ] as const) {
+      const row = structuredClone(fixture);
+      row.harness = harness;
+      expect(buildComposerTelemetry(ready(row), true).usageVendor).toBe(expected);
+    }
+    const stale = ready();
+    stale.runtime!.active = false;
+    expect(buildComposerTelemetry(stale, true).usageVendor).toBeUndefined();
+    expect(buildComposerTelemetry(ready(), false).usageVendor).toBeUndefined();
+    expect(buildComposerTelemetry({ ...ready(), phase: "awaitingSnapshot" }, true).usageVendor).toBeUndefined();
+    expect(buildComposerTelemetry({ ...ready(), runtime: undefined }, true).usageVendor).toBeUndefined();
+  });
 });

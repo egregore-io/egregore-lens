@@ -2431,6 +2431,15 @@ record-free transcript policy.
   observer recovery. Dedicated inline and expanded Gateway compaction records
   require the native `operationId` and `phase`.
 
+- 2026-11-29 — T-550: [session brief telemetry](./session-brief-telemetry.md)
+  normalizes `gatewayUrl` at the `runtime-snapshot` binding boundary,
+  distinguishes `Not supported` from `Not reported` in `TelemetryUsageRing`,
+  and adds an explicitly labelled `Account-wide · not per agent` `UsagePort`
+  fallback in the composer popover when canonical `telemetry.quota` has no
+  observed windows for a live exact session's known vendor (listing all
+  signed-in vendor accounts without guessing per-agent attribution, adding no
+  polling, and leaving canonical `context` and ring fill untouched).
+
 - 2026-11-28 — T-395/C13: Enter submits an exact composer command name with
   optional trailing spaces. Enter still completes partial names in the picker,
   and Tab still inserts the highlighted enabled command.

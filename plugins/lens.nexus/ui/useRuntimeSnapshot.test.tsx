@@ -101,5 +101,32 @@ describe("runtime watch hook lifetime", () => {
     expect(hook.result.current?.closed).not.toBe(true);
     hook.unmount();
   });
+  it("normalizes trailing slashes on gatewayUrl across runtime_watch and snapshot events", async () => {
+    const f = fixture();
+    const slashedBinding = { ...binding, gatewayUrl: "http://localhost:1/" };
+    const hook = renderHook(() => useRuntimeSnapshot(f.ctx, slashedBinding));
+    await act(async () => f.register());
+    await waitFor(() =>
+      expect(f.invoke).toHaveBeenCalledWith("runtime_watch", expect.objectContaining({
+        gatewayUrl: "http://localhost:1",
+        agentId: "a",
+      })),
+    );
+    const watchId = f.invoke.mock.calls[0][1].watchId;
+    act(() => {
+      f.emit({ gatewayUrl: "http://localhost:1", agentId: "a", watchId, kind: "connecting", connectionGeneration: 1, subscriptionId: "one" });
+      f.emit({
+        gatewayUrl: "http://localhost:1", agentId: "a", watchId, kind: "frame", connectionGeneration: 1, subscriptionId: "one",
+        frame: { t: "runtime.snapshot", subscriptionId: "one", agentId: "a", sequence: 1, runtimes: [] },
+      });
+    });
+    expect(hook.result.current?.phase).toBe("ready");
+    // Foreign gateway must still be rejected.
+    act(() => {
+      f.emit({ gatewayUrl: "http://localhost:2", agentId: "a", watchId, kind: "closed" });
+    });
+    expect(hook.result.current?.phase).toBe("ready");
+    hook.unmount();
+  });
 });
 function bindingWithoutRuntime() { return { gatewayUrl: binding.gatewayUrl, agentId: binding.agentId }; }

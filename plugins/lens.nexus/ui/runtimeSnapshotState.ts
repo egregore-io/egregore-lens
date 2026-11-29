@@ -6,8 +6,13 @@ export type RuntimeSnapshotState = {
   generation: number; sequence: number; subscriptionId: string;
   runtime?: RuntimeSnapshotRow; runtimes?: RuntimeSnapshotRow[]; report: RuntimeReportState; closed: boolean;
 };
+export function normalizeGatewayUrl(gatewayUrl: string): string {
+  return gatewayUrl.trim().replace(/\/+$/, "");
+}
+
 export function createRuntimeSnapshotState(binding: RuntimeReportBinding): RuntimeSnapshotState {
-  return { phase: "awaitingSnapshot", generation: 0, sequence: 0, subscriptionId: "", report: createRuntimeReportState({ ...binding }), closed: false };
+  const normalized = { ...binding, gatewayUrl: normalizeGatewayUrl(binding.gatewayUrl) };
+  return { phase: "awaitingSnapshot", generation: 0, sequence: 0, subscriptionId: "", report: createRuntimeReportState(normalized), closed: false };
 }
 
 /** The integration watch ID is checked by the hook. Socket generation is Lens transport
@@ -17,7 +22,8 @@ export function reduceRuntimeSnapshotState(state: RuntimeSnapshotState, value: u
   if (!value || typeof value !== "object" || state.closed) return state;
   const event = value as Record<string, unknown>;
   const binding = state.report.binding;
-  if (event.gatewayUrl !== binding.gatewayUrl || event.agentId !== binding.agentId) return state;
+  const expectedGateway = normalizeGatewayUrl(binding.gatewayUrl);
+  if (typeof event.gatewayUrl !== "string" || normalizeGatewayUrl(event.gatewayUrl) !== expectedGateway || event.agentId !== binding.agentId) return state;
   if (event.kind === "closed") return { ...state, phase: "disconnected", closed: true };
   const generation = event.connectionGeneration;
   if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 1) return state;

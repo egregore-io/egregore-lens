@@ -789,8 +789,10 @@ export type ChatComposerCommand = {
   acceptsAttachments?: false;
 };
 
-/** Read-only, exact-chat display data. Presence forbids global provider fallback.
- * Percentages are source-supplied display values, not inferred token budgets. */
+/** Read-only, exact-chat display data. Canonical context and quota stay exact-runtime;
+ * optional `usageVendor` lets the composer popover surface Lens's signed-in account-wide
+ * allowance (explicitly labelled account-wide, never per-agent) when canonical quota has
+ * no observed windows. Percentages are source-supplied display values, not inferred token budgets. */
 export type ChatTelemetryAddOnCapability = {
   context: {
     state: string;
@@ -812,6 +814,8 @@ export type ChatTelemetryAddOnCapability = {
       summary?: string;
     }[];
   };
+  /** Known vendor/harness of an exact live session for account-wide quota fallback only. */
+  usageVendor?: "claude" | "codex" | "agy" | "opencode-go" | "glm";
 };
 
 export type ChatAddOnsContract = {

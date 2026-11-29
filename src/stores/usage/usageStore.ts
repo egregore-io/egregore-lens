@@ -1,9 +1,9 @@
 import type { KeyProvider, OAuthProvider, ResetOutcome, UsageDashboard, UsageProvider, UsageTransport } from "@/runtime/types/usage";
 
-type View = UsageDashboard & { loading: boolean; error: string | null };
+type View = UsageDashboard & { loading: boolean; error: string | null; readFailed: boolean };
 
 export class UsageStore {
-  private view: View = { accounts: [], warn: 40, alert: 15, loading: true, error: null };
+  private view: View = { accounts: [], warn: 40, alert: 15, loading: true, error: null, readFailed: false };
   private readonly listeners = new Set<() => void>();
   private pending: Promise<void> | null = null;
   private changes: Promise<void> = Promise.resolve();
@@ -46,9 +46,14 @@ export class UsageStore {
     const revision = this.revision;
     this.pending = this.api.refresh()
       .then(data => {
-        if (revision === this.revision) this.publish({ ...data, loading: false, error: null });
+        if (revision === this.revision) this.publish({ ...data, loading: false, error: null, readFailed: false });
       })
-      .catch(() => { if (revision === this.revision) this.publish({ error: "Usage check unavailable.", loading: false }); })
+      .catch(() => {
+        // A settings write cannot make a failed read current. Keep freshness
+        // independent of settings errors and preserve the authentic readings.
+        this.publish({ readFailed: true, ...(revision === this.revision
+          ? { error: "Usage check unavailable.", loading: false } : {}) });
+      })
       .finally(() => { this.pending = null; });
     return this.pending;
   };

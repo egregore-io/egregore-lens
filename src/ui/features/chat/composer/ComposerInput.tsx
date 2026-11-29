@@ -1465,6 +1465,8 @@ function matchingVendorAccounts(
 function TelemetryUsageRing() {
   const telemetry = useChatContract().addOns.telemetry!;
   const usageStore = useUsage();
+  const [open, setOpen] = useState(false);
+  const [clockTick, setClockTick] = useState(0);
   const { context, usage, usageVendor } = telemetry;
   const percent = context.remainingPercent;
   const title = `Context remaining${percent === undefined ? "" : ` · ${percent}%`} · ${context.state}`;
@@ -1481,9 +1483,31 @@ function TelemetryUsageRing() {
     ? []
     : matchingVendorAccounts(usageStore.accounts, usageVendor);
   const fallbackActive = vendorAccounts.length > 0;
-  const storeError = Boolean(usageStore.error);
+  const quotaReadFailed = Boolean(usageStore.readFailed);
   const allFallbackStale =
-    fallbackActive && vendorAccounts.every((account) => account.stale || storeError);
+    fallbackActive && vendorAccounts.every((account) => account.stale || quotaReadFailed);
+  const nowMs = Date.now();
+  let nextResetMs: number | null = null;
+  if (fallbackActive) {
+    for (const account of vendorAccounts) {
+      for (const window of account.windows) {
+        if (window.resets_at == null || !Number.isFinite(window.resets_at)) continue;
+        const resetMs = window.resets_at * 1000;
+        if (resetMs > nowMs && (nextResetMs === null || resetMs < nextResetMs)) {
+          nextResetMs = resetMs;
+        }
+      }
+    }
+  }
+  useEffect(() => {
+    if (!open || nextResetMs === null) return;
+    const delay = Math.min(Math.max(1, nextResetMs - Date.now()), 2_147_483_647);
+    const timer = window.setTimeout(() => {
+      setClockTick((tick) => tick + 1);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [open, nextResetMs, clockTick]);
+
   const usageScopeLabel = hasCanonicalWindows
     ? usage.scopeLabel
     : fallbackActive
@@ -1502,7 +1526,7 @@ function TelemetryUsageRing() {
         : usage.state;
 
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <IconButton
           type="button"
@@ -1552,7 +1576,7 @@ function TelemetryUsageRing() {
             ))}
             {fallbackActive &&
               vendorAccounts.map((account) => {
-                const accountStale = account.stale || storeError;
+                const accountStale = account.stale || quotaReadFailed;
                 const showAccountHeader = vendorAccounts.length > 1 || accountStale;
                 return (
                   <div
@@ -1572,7 +1596,7 @@ function TelemetryUsageRing() {
                       const windowExpired =
                         window.resets_at != null &&
                         Number.isFinite(window.resets_at) &&
-                        window.resets_at * 1000 <= Date.now();
+                        window.resets_at * 1000 <= nowMs;
                       return (
                         <UsageBar
                           key={`${account.slot}:${window.key}`}
@@ -1617,7 +1641,7 @@ function TelemetryUsageRing() {
                 <>
                   <div>Account-wide fallback from Lens signed-in accounts (not per-agent attribution)</div>
                   {vendorAccounts.map((account) => {
-                    const accountStale = account.stale || storeError;
+                    const accountStale = account.stale || quotaReadFailed;
                     const observedIso = safeUnixSecondsIso(account.observed_at);
                     const observed = observedIso ? ` · Observed ${observedIso}` : "";
                     return (

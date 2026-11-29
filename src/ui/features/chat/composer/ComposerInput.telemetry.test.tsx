@@ -14,6 +14,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import type { ChatProfileAddOnCapability } from "@/ui/workbench/contracts";
 import type { UsageAccount } from "@/ports/usage/UsagePort";
+import type { UsageTransport } from "@/runtime/types/usage";
+import { UsageStore } from "@/stores/usage/usageStore";
 import { ChatContractProvider } from "../chatContractContext";
 import { ComposerInput } from "./ComposerInput";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
@@ -33,6 +35,7 @@ const { providerPort, usageState } = vi.hoisted(() => ({
     alert: 15,
     loading: false,
     error: null as string | null,
+    readFailed: false,
   },
 }));
 vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => null }));
@@ -121,9 +124,13 @@ describe("ComposerInput context and usage affordance", () => {
     localStorage.clear();
     usageState.accounts = [];
     usageState.error = null;
+    usageState.readFailed = false;
     usageState.loading = false;
   });
-  afterEach(cleanup);
+  afterEach(() => {
+    vi.useRealTimers();
+    cleanup();
+  });
 
   it("places supplied context in the same trailing control group as native usage", () => {
     const view = render(<ChatContractProvider contract={contract({
@@ -610,7 +617,7 @@ describe("ComposerInput context and usage affordance", () => {
 
     cleanup();
     usageState.accounts = [vendorAccount("claude", { stale: false })];
-    usageState.error = "Usage check unavailable.";
+    usageState.readFailed = true;
     render(
       <ChatContractProvider
         contract={contract({
@@ -625,6 +632,145 @@ describe("ComposerInput context and usage affordance", () => {
     fireEvent.click(screen.getByRole("button", { name: "Context remaining · Not reported" }));
     await screen.findByText("Usage limits");
     expect(screen.getAllByText("Last known").length).toBeGreaterThan(0);
+  });
+
+  it("review: settings success cannot make a failed quota refresh current", async () => {
+    const account = vendorAccount("claude", { stale: false });
+    const dashboard = { accounts: [account], warn: 40, alert: 15 };
+    const transport: UsageTransport = {
+      dashboard: vi.fn().mockResolvedValue(dashboard),
+      refresh: vi.fn().mockRejectedValue(new Error("vendor offline")),
+      setEnabled: vi.fn().mockResolvedValue(dashboard),
+      setThresholds: vi.fn().mockResolvedValue(dashboard),
+      addAccount: vi.fn(),
+      removeAccount: vi.fn(),
+      beginSignIn: vi.fn(),
+      completeSignIn: vi.fn(),
+      cancelSignIn: vi.fn(),
+      connectKey: vi.fn(),
+      redeemReset: vi.fn(),
+    };
+    const store = new UsageStore(transport);
+    await store.setThresholds(40, 15);
+    await store.refresh();
+    Object.assign(usageState, store.snapshot());
+
+    const view = render(
+      <ChatContractProvider
+        contract={contract({
+          context: { state: "Not reported" },
+          usage: { state: "Not reported", windows: [] },
+          usageVendor: "claude",
+        })}
+      >
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Context remaining · Not reported" }));
+    await screen.findByText("Usage limits");
+    expect(screen.getAllByText("Last known").length).toBeGreaterThan(0);
+
+    // Second successful settings write returns the same retained dashboard without a refresh.
+    await store.setThresholds(35, 10);
+    expect(store.snapshot().error).toBeNull();
+    expect(store.snapshot().readFailed).toBe(true);
+    Object.assign(usageState, store.snapshot());
+    view.rerender(
+      <ChatContractProvider
+        contract={contract({
+          context: { state: "Not reported" },
+          usage: { state: "Not reported", windows: [] },
+          usageVendor: "claude",
+        })}
+      >
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+    expect(screen.getAllByText("Last known").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Remaining")).toBeNull();
+    expect(screen.queryByText(/Account 1 · Signed in/)).toBeNull();
+  });
+
+  it("review: settings-only failure does not falsely label fresh quota Last known", async () => {
+    const account = vendorAccount("claude", { stale: false });
+    const dashboard = { accounts: [account], warn: 40, alert: 15 };
+    const transport: UsageTransport = {
+      dashboard: vi.fn().mockResolvedValue(dashboard),
+      refresh: vi.fn().mockResolvedValue(dashboard),
+      setEnabled: vi.fn().mockResolvedValue(dashboard),
+      setThresholds: vi.fn().mockRejectedValue(new Error("disk busy")),
+      addAccount: vi.fn(),
+      removeAccount: vi.fn(),
+      beginSignIn: vi.fn(),
+      completeSignIn: vi.fn(),
+      cancelSignIn: vi.fn(),
+      connectKey: vi.fn(),
+      redeemReset: vi.fn(),
+    };
+    const store = new UsageStore(transport);
+    await store.refresh();
+    await expect(store.setThresholds(35, 10)).rejects.toThrow("Could not save usage settings.");
+    expect(store.snapshot().error).toBe("Could not save usage settings.");
+    expect(store.snapshot().readFailed).toBe(false);
+    Object.assign(usageState, store.snapshot());
+
+    render(
+      <ChatContractProvider
+        contract={contract({
+          context: { state: "Not reported" },
+          usage: { state: "Not reported", windows: [] },
+          usageVendor: "claude",
+        })}
+      >
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Context remaining · Not reported" }));
+    await screen.findByText("Usage limits");
+    expect(screen.getByText("Remaining")).toBeTruthy();
+    expect(screen.queryByText("Last known")).toBeNull();
+  });
+
+  it("review: an open fallback expires without a quota source update", async () => {
+    vi.useFakeTimers();
+    const start = new Date("2026-11-29T18:00:00.000Z").getTime();
+    vi.setSystemTime(start);
+    usageState.accounts = [
+      vendorAccount("claude", {
+        windows: [
+          {
+            key: "seven_day",
+            label: "7-day limit",
+            weekly: true,
+            percent_left: 5,
+            remaining_amount: null,
+            resets_at: Math.floor((start + 1000) / 1000),
+          },
+        ],
+      }),
+    ];
+    render(
+      <ChatContractProvider
+        contract={contract({
+          context: { state: "Not reported" },
+          usage: { state: "Not reported", windows: [] },
+          usageVendor: "claude",
+        })}
+      >
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Context remaining · Not reported" }));
+    expect(screen.getByText("Usage limits")).toBeTruthy();
+    expect(screen.getByText("5%")).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+
+    expect(screen.queryByText("5%")).toBeNull();
+    expect(screen.getByText("Awaiting")).toBeTruthy();
+    expect(screen.queryByText(/resets /i)).toBeNull();
   });
 
   it("renders Awaiting without expired percentage when an account-wide window has already reset", async () => {

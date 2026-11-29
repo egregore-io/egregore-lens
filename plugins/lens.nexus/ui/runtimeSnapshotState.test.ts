@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fixture from "../tests/fixtures/runtime.telemetry.json";
 import lastResponse from "../tests/fixtures/runtime.last-response-usage.json";
 import lastPrompt from "../tests/fixtures/runtime.last-prompt-usage.json";
-import { createRuntimeSnapshotState, reduceRuntimeSnapshotState } from "./runtimeSnapshotState";
+import { catalogRuntimeCurrent, createRuntimeSnapshotState, reduceRuntimeSnapshotState, runtimeUnhealthyReason } from "./runtimeSnapshotState";
 const binding = { gatewayUrl: "http://localhost:1", agentId: "a", runtimeId: "s" };
 const connecting = (generation = 1, subscriptionId = "one") => ({ ...binding, kind: "connecting", connectionGeneration: generation, subscriptionId });
 const frame = (sequence: number, revision: number, generation = 1, subscriptionId = "one") => ({
@@ -76,6 +76,48 @@ describe("runtime bridge connection and evidence order", () => {
     state = reduceRuntimeSnapshotState(state, { ...connecting(2, "two"), kind: "disconnected" });
     expect(state.phase).toBe("disconnected");
     expect(reduceRuntimeSnapshotState(state, frame(2, 11, 2, "two"))).toEqual(state);
+  });
+  it.each(["needs_setup", "not_responding"] as const)("review: reconnect does not reopen the model offer after known %s", presence => {
+    const unhealthy = frame(2, 11);
+    unhealthy.frame.runtimes[0].presence = presence;
+    const observed = reduceRuntimeSnapshotState(ready(), unhealthy);
+    const pending = reduceRuntimeSnapshotState(observed, connecting(2, "two"));
+    const regressed = frame(1, 10, 2, "two");
+    regressed.frame.runtimes[0].presence = presence;
+    const unavailable = reduceRuntimeSnapshotState(pending, regressed);
+    const healthy = frame(2, 12, 2, "two");
+    healthy.frame.runtimes[0].presence = "online";
+    const recovered = reduceRuntimeSnapshotState(unavailable, healthy);
+    expect(observed.phase).toBe("ready");
+    expect(pending.phase).toBe("awaitingSnapshot");
+    expect(unavailable.phase).toBe("unavailable");
+    expect(unavailable.runtime?.presence).toBe(presence);
+    expect(catalogRuntimeCurrent(binding.runtimeId, observed)).toBe(false);
+    expect(catalogRuntimeCurrent(binding.runtimeId, recovered)).toBe(true);
+    expect.soft(catalogRuntimeCurrent(binding.runtimeId, pending)).toBe(false);
+    expect(catalogRuntimeCurrent(binding.runtimeId, unavailable)).toBe(false);
+    expect(runtimeUnhealthyReason(binding.runtimeId, pending)).toBeTruthy();
+    expect(runtimeUnhealthyReason(binding.runtimeId, unavailable)).toBeTruthy();
+    expect(runtimeUnhealthyReason(binding.runtimeId, recovered)).toBeUndefined();
+    const regressedOnline = frame(1, 10, 2, "two");
+    regressedOnline.frame.runtimes[0].presence = "online";
+    const stillUnavailable = reduceRuntimeSnapshotState(pending, regressedOnline);
+    expect(stillUnavailable.phase).toBe("unavailable");
+    expect(catalogRuntimeCurrent(binding.runtimeId, stillUnavailable)).toBe(false);
+    expect(runtimeUnhealthyReason(binding.runtimeId, stillUnavailable)).toBeTruthy();
+  });
+  it("preserves independent pending-catalog eligibility when never observed, and keeps retired runtimes blocked across reconnect", () => {
+    const fresh = createRuntimeSnapshotState(binding);
+    const firstConnecting = reduceRuntimeSnapshotState(fresh, connecting(1, "one"));
+    expect(catalogRuntimeCurrent(binding.runtimeId, fresh)).toBe(true);
+    expect(catalogRuntimeCurrent(binding.runtimeId, firstConnecting)).toBe(true);
+    expect(runtimeUnhealthyReason(binding.runtimeId, firstConnecting)).toBeUndefined();
+    const empty = frame(2, 11);
+    empty.frame.runtimes = [];
+    const retired = reduceRuntimeSnapshotState(ready(), empty);
+    const reconnecting = reduceRuntimeSnapshotState(retired, connecting(2, "two"));
+    expect(catalogRuntimeCurrent(binding.runtimeId, retired)).toBe(false);
+    expect(catalogRuntimeCurrent(binding.runtimeId, reconnecting)).toBe(false);
   });
   it("foreign sources and retired watches cannot reanimate state", () => {
     const state = ready();

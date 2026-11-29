@@ -6,33 +6,66 @@ export type RuntimeSnapshotState = {
   phase: "awaitingSnapshot" | "ready" | "unavailable" | "disconnected";
   generation: number; sequence: number; subscriptionId: string;
   runtime?: RuntimeSnapshotRow; runtimes?: RuntimeSnapshotRow[]; report: RuntimeReportState; closed: boolean;
+  retainedUnhealthy?: Readonly<Record<string, RuntimeSnapshotRow["presence"]>>;
 };
+
+function isSnapshotRuntimeLive(runtime: RuntimeSnapshotRow): boolean {
+  return runtime.active && isLivePresence(runtime.presence) && runtime.stoppedAt == null;
+}
+
+function snapshotRuntimeRow(
+  runtimeId: string,
+  snapshot: RuntimeSnapshotState | null | undefined,
+): { observed: boolean; runtime?: RuntimeSnapshotRow } {
+  if (!snapshot) return { observed: false };
+  if (snapshot.runtimes !== undefined) {
+    return { observed: true, runtime: snapshot.runtimes.find(row => row.runtimeId === runtimeId) };
+  }
+  if (snapshot.runtime !== undefined) {
+    return { observed: true, runtime: snapshot.runtime.runtimeId === runtimeId ? snapshot.runtime : undefined };
+  }
+  return { observed: false };
+}
+
+function unhealthyReasonForPresence(presence: RuntimeSnapshotRow["presence"] | undefined): string | undefined {
+  if (presence === "needs_setup") return "Agent needs setup before changing models.";
+  if (presence === "not_responding") return "Agent is not responding.";
+  return undefined;
+}
 
 export function catalogRuntimeCurrent(
   runtimeId: string,
   snapshot: RuntimeSnapshotState | null | undefined,
 ): boolean {
-  if (snapshot?.closed || snapshot?.phase === "disconnected") return false;
-  // The runtime report stream and exact-session catalog are independent reads.
-  // Only a complete live roster can establish that this runtime has retired.
-  if (snapshot?.phase !== "ready") return true;
-  const runtime = snapshot.runtimes
-    ? snapshot.runtimes.find(row => row.runtimeId === runtimeId)
-    : snapshot.runtime;
-  return runtime?.runtimeId === runtimeId && runtime.active && isLivePresence(runtime.presence) && runtime.stoppedAt == null;
+  if (!snapshot) return true;
+  if (snapshot.closed || snapshot.phase === "disconnected") return false;
+  const { observed, runtime } = snapshotRuntimeRow(runtimeId, snapshot);
+  if (snapshot.phase === "ready") {
+    return Boolean(runtime && isSnapshotRuntimeLive(runtime));
+  }
+  // The runtime report stream and exact-session catalog are independent reads:
+  // allow pending/unavailable streams when no negative health or retirement
+  // observation exists for this runtime, but retain known blocks across
+  // reconnects and regressed snapshots until fresh live evidence supersedes them.
+  if (snapshot.retainedUnhealthy && Object.prototype.hasOwnProperty.call(snapshot.retainedUnhealthy, runtimeId)) {
+    return false;
+  }
+  if (!observed) return true;
+  return Boolean(runtime && isSnapshotRuntimeLive(runtime));
 }
 
 export function runtimeUnhealthyReason(
   runtimeId: string | undefined,
   snapshot: RuntimeSnapshotState | null | undefined,
 ): string | undefined {
-  if (!runtimeId || snapshot?.phase !== "ready" || snapshot.closed) return undefined;
-  const runtime = snapshot.runtimes
-    ? snapshot.runtimes.find(row => row.runtimeId === runtimeId)
-    : snapshot.runtime;
-  if (!runtime || runtime.runtimeId !== runtimeId) return undefined;
-  if (runtime.presence === "needs_setup") return "Agent needs setup before changing models.";
-  if (runtime.presence === "not_responding") return "Agent is not responding.";
+  if (!runtimeId || !snapshot || snapshot.closed || snapshot.phase === "disconnected") return undefined;
+  const { runtime } = snapshotRuntimeRow(runtimeId, snapshot);
+  const direct = runtime ? unhealthyReasonForPresence(runtime.presence) : undefined;
+  if (direct) return direct;
+  if (snapshot.phase !== "ready" && snapshot.retainedUnhealthy
+    && Object.prototype.hasOwnProperty.call(snapshot.retainedUnhealthy, runtimeId)) {
+    return unhealthyReasonForPresence(snapshot.retainedUnhealthy[runtimeId]);
+  }
   return undefined;
 }
 export function createRuntimeSnapshotState(binding: RuntimeReportBinding): RuntimeSnapshotState {
@@ -66,9 +99,26 @@ export function reduceRuntimeSnapshotState(state: RuntimeSnapshotState, value: u
     const report = reduceRuntimeReport(state.report, { type: "snapshot", generation: state.report.generation, runtime: runtime ?? null });
     // A reconnect snapshot cannot make a regressed/conflicting report current.
     const phase = runtime?.modelReport && report.phase !== "ready" ? "unavailable" : "ready";
-    return { ...state, phase, sequence: frame.sequence, report,
-      runtimes: frame.runtimes.map(row => row.runtimeId === binding.runtimeId ? { ...row, modelReport: report.report } : row),
-      runtime: runtime ? { ...runtime, modelReport: report.report } : undefined };
+    const runtimes = frame.runtimes.map(row => row.runtimeId === binding.runtimeId ? { ...row, modelReport: report.report } : row);
+    const { retainedUnhealthy: prevUnhealthy, ...base } = state;
+    const retainedUnhealthy: Record<string, RuntimeSnapshotRow["presence"]> = {};
+    if (phase !== "ready" && prevUnhealthy) {
+      Object.assign(retainedUnhealthy, prevUnhealthy);
+    }
+    for (const row of runtimes) {
+      if (!isSnapshotRuntimeLive(row)) {
+        retainedUnhealthy[row.runtimeId] = row.presence;
+      }
+    }
+    return {
+      ...base,
+      phase,
+      sequence: frame.sequence,
+      report,
+      runtimes,
+      runtime: runtime ? { ...runtime, modelReport: report.report } : undefined,
+      ...(Object.keys(retainedUnhealthy).length > 0 ? { retainedUnhealthy } : {}),
+    };
   } catch {
     return { ...state, phase: "unavailable" };
   }

@@ -6693,6 +6693,51 @@ describe("exact native model configuration", () => {
     } finally { ui.dispose(); }
   });
 
+  it("review: cached model cannot dispatch while reconnect retains setup evidence", async () => {
+    const { createRuntimeSnapshotState, reduceRuntimeSnapshotState } = await import("./runtimeSnapshotState");
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
+      configure_model: { status: "acknowledged", method: "_nexus/session/queue_model_switch" } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const choice = ui.sessionModelSnapshot("hugo", lane).acpCatalog!.choices[0]!;
+      const binding = { gatewayUrl: lane.gatewayUrl, agentId: lane.agentId, runtimeId: "runtime-native" };
+      const common = { ...binding, subscriptionId: "one", connectionGeneration: 1 };
+      const connected = reduceRuntimeSnapshotState(createRuntimeSnapshotState(binding), { ...common, kind: "connecting" });
+      const unhealthy = reduceRuntimeSnapshotState(connected, { ...common, kind: "frame", frame: {
+        t: "runtime.snapshot", subscriptionId: "one", agentId: lane.agentId, sequence: 1,
+        runtimes: [{ ...binding, harness: "claude", presence: "needs_setup", active: true, startedAt: 1 }],
+      } });
+      expect(unhealthy.phase).toBe("ready");
+      await expect(ui.configureSessionModel("hugo", choice, undefined, lane, unhealthy)).rejects.toThrow(/live/i);
+      const pending = reduceRuntimeSnapshotState(unhealthy, { ...common, kind: "connecting", connectionGeneration: 2, subscriptionId: "two" });
+      expect(pending.runtime?.presence).toBe("needs_setup");
+      await expect(ui.configureSessionModel("hugo", choice, undefined, lane, pending)).rejects.toThrow(/live/i);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toEqual([]);
+    } finally { ui.dispose(); }
+  });
+
+  it.each(["needs_setup", "not_responding"] as const)("blocks configureSessionOption while reconnect retains %s evidence", async (presence) => {
+    const { createRuntimeSnapshotState, reduceRuntimeSnapshotState } = await import("./runtimeSnapshotState");
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: acpOptions,
+      configure_option: { status: "acknowledged", method: "session/set_config_option" } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const offer = ui.sessionModelSnapshot("hugo", lane).acpCatalog!.options[0]!;
+      const binding = { gatewayUrl: lane.gatewayUrl, agentId: lane.agentId, runtimeId: "runtime-native" };
+      const common = { ...binding, subscriptionId: "one", connectionGeneration: 1 };
+      const connected = reduceRuntimeSnapshotState(createRuntimeSnapshotState(binding), { ...common, kind: "connecting" });
+      const unhealthy = reduceRuntimeSnapshotState(connected, { ...common, kind: "frame", frame: {
+        t: "runtime.snapshot", subscriptionId: "one", agentId: lane.agentId, sequence: 1,
+        runtimes: [{ ...binding, harness: "claude", presence, active: true, startedAt: 1 }],
+      } });
+      const pending = reduceRuntimeSnapshotState(unhealthy, { ...common, kind: "connecting", connectionGeneration: 2, subscriptionId: "two" });
+      await expect(ui.configureSessionOption("hugo", offer, "low", lane, pending)).rejects.toThrow(/live/i);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toEqual([]);
+    } finally { ui.dispose(); }
+  });
+
   it("refuses an option value the session does not offer without sending", async () => {
     const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: acpOptions });
     const ui = new NexusUi(ctx);

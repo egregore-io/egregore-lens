@@ -273,11 +273,11 @@
     gap: 1px;
   }
 
-  .lens-composer-menu-copy span:first-child {
+  .lens-composer-menu-copy > span:first-child {
     color: var(--lens-text-primary);
   }
 
-  .lens-composer-menu-copy span:last-child {
+  .lens-composer-menu-copy > span:last-child {
     color: var(--lens-text-muted);
     font-size: var(--lens-text-tiny);
   }
@@ -372,8 +372,7 @@
   .lens-composer-command-source {
     display: inline-grid;
     place-items: center;
-    height: var(--lens-space-4);
-    color: var(--lens-text-faint);
+    height: calc(var(--lens-text-sm) * var(--lens-line-normal));
   }
 
   .lens-composer-command-option[aria-selected="true"],
@@ -395,6 +394,9 @@
   }
 
   .lens-composer-command-title > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     color: var(--lens-text-primary);
     font-family: var(--lens-font-mono);
     font-weight: 600;

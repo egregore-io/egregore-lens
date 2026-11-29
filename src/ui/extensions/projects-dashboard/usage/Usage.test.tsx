@@ -490,4 +490,89 @@ describe("UsageStrip vendor grouping", () => {
     expect(codexRow.getAttribute("data-nested")).toBeNull();
     expect(codexRow.querySelector(".usage-strip-name")?.textContent).toBe("Codex · Account 2");
   });
+
+  it("restores focus to Account 1's live singleton button when closing quick view after disabling Account 2", async () => {
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: now + 3600 }],
+      }),
+      account("claude", {
+        slot: 2,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 84, remaining_amount: null, resets_at: now + 7200 }],
+      }),
+    ];
+
+    const view = render(<UsageStrip />);
+    const claudeList = screen.getByRole("list", { name: "Claude" });
+    const openerButton = within(claudeList).getByRole("button", { name: /Claude · Account 1 usage/ });
+    fireEvent.click(openerButton);
+    await screen.findByRole("dialog", { name: "Usage" });
+
+    usage.accounts = [usage.accounts[0], { ...usage.accounts[1], enabled: false }];
+    view.rerender(<UsageStrip />);
+    expect(screen.queryByRole("list", { name: "Claude" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close usage" }));
+    const liveSingleton = screen.getByRole("button", { name: /Claude · Account 1 usage/ });
+    expect(liveSingleton.getAttribute("data-nested")).toBeNull();
+    expect(document.activeElement).toBe(liveSingleton);
+  });
+
+  it("restores focus to Account 1's live nested button when closing quick view after enabling Account 2", async () => {
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        enabled: true,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: now + 3600 }],
+      }),
+      account("claude", {
+        slot: 2,
+        enabled: false,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 84, remaining_amount: null, resets_at: now + 7200 }],
+      }),
+    ];
+
+    const view = render(<UsageStrip />);
+    const openerButton = screen.getByRole("button", { name: /Claude · Account 1 usage/ });
+    expect(openerButton.getAttribute("data-nested")).toBeNull();
+    fireEvent.click(openerButton);
+    await screen.findByRole("dialog", { name: "Usage" });
+
+    usage.accounts = [usage.accounts[0], { ...usage.accounts[1], enabled: true }];
+    view.rerender(<UsageStrip />);
+    const claudeList = screen.getByRole("list", { name: "Claude" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Close usage" }));
+    const liveNested = within(claudeList).getByRole("button", { name: /Claude · Account 1 usage/ });
+    expect(liveNested.getAttribute("data-nested")).toBe("true");
+    expect(document.activeElement).toBe(liveNested);
+  });
+
+  it("falls back focus to the Usage strip header button when the opening account row is disabled inside quick view", async () => {
+    usage.accounts = [
+      account("claude", {
+        slot: 1,
+        enabled: true,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 5, remaining_amount: null, resets_at: now + 3600 }],
+      }),
+      account("claude", {
+        slot: 2,
+        enabled: true,
+        windows: [{ key: "seven_day", label: "7-day limit", weekly: true, percent_left: 84, remaining_amount: null, resets_at: now + 7200 }],
+      }),
+    ];
+
+    const view = render(<UsageStrip />);
+    const claudeList = screen.getByRole("list", { name: "Claude" });
+    fireEvent.click(within(claudeList).getByRole("button", { name: /Claude · Account 1 usage/ }));
+    await screen.findByRole("dialog", { name: "Usage" });
+
+    usage.accounts = [{ ...usage.accounts[0], enabled: false }, usage.accounts[1]];
+    view.rerender(<UsageStrip />);
+    expect(screen.queryByRole("button", { name: /Claude · Account 1 usage/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close usage" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Open usage quick view" }));
+  });
 });

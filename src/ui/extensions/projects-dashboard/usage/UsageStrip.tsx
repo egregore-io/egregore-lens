@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Bell, ChevronDown, ChevronUp, Clock3, Gauge, Maximize2 } from "lucide-react";
 import { useUsage, type UsageAccount } from "@/ports/usage/UsagePort";
@@ -9,10 +9,16 @@ import { UsageDetails } from "./UsageDetails";
 import { allowanceBarWindows, allowanceChipLabel, UsageAllowanceBars } from "./UsageAllowanceBars";
 import "./usage.css";
 
-function StripRow({ account, usage, now, nested = false, onOpen }: {
-  account: UsageAccount; usage: UsageData; now: number; nested?: boolean; onOpen: (el: HTMLElement) => void;
+type StripOpener = { kind: "header" } | { kind: "account"; key: string };
+
+function StripRow({ account, usage, now, nested = false, onOpen, onRowRef }: {
+  account: UsageAccount; usage: UsageData; now: number; nested?: boolean;
+  onOpen: (key: string) => void;
+  onRowRef: (key: string, el: HTMLButtonElement | null) => void;
 }) {
   const { mark } = profiles[account.provider];
+  const accountKey = account.provider + ":" + account.slot;
+  const buttonRef = useCallback((el: HTMLButtonElement | null) => onRowRef(accountKey, el), [accountKey, onRowRef]);
   const fullName = profileName(account, usage);
   const label = stripAccountLabel(account, usage, nested);
   const windows = sortedWindows(account);
@@ -30,7 +36,7 @@ function StripRow({ account, usage, now, nested = false, onOpen }: {
           ))}
         </span>
       }>
-        <button type="button" className="usage-strip-row" data-nested={nested || undefined} onClick={e => onOpen(e.currentTarget)}
+        <button ref={buttonRef} type="button" className="usage-strip-row" data-nested={nested || undefined} onClick={() => onOpen(accountKey)}
           aria-label={fullName + " usage, " + (main ? main.label + " " + amount(main) + ", " : "") + status}
           data-tone={tone(main?.percent_left ?? null, usage)}>
           {nested ? <span className="usage-strip-indent" aria-hidden="true" /> : <span className="usage-mark" aria-hidden="true">{mark}</span>}
@@ -55,9 +61,16 @@ export function UsageStrip({ paneRef }: {paneRef?: RefObject<HTMLDivElement | nu
   const usage = useUsage();
   const now = useUsageClock();
   const navigation = useNavigation();
-  const [opener, setOpener] = useState<HTMLElement | null>(null);
+  const [opener, setOpener] = useState<StripOpener | null>(null);
   const groups = groupStripAccounts(usage.accounts);
+  const headerButtonRef = useRef<HTMLButtonElement>(null);
+  const rowButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const closeButton = useRef<HTMLButtonElement>(null);
+  const registerRowButton = useCallback((key: string, el: HTMLButtonElement | null) => {
+    if (el) rowButtonRefs.current.set(key, el);
+    else if (!rowButtonRefs.current.get(key)?.isConnected) rowButtonRefs.current.delete(key);
+  }, []);
+  const openAccount = useCallback((key: string) => setOpener({ kind: "account", key }), []);
   useEffect(() => {
     if (!opener) return;
     const content = paneRef?.current?.querySelector<HTMLElement>(".lens-projects-dashboard-inner");
@@ -67,8 +80,10 @@ export function UsageStrip({ paneRef }: {paneRef?: RefObject<HTMLDivElement | nu
   }, [opener, paneRef]);
   function close() {
     paneRef?.current?.querySelector(".lens-projects-dashboard-inner")?.removeAttribute("inert");
+    const rowTarget = opener?.kind === "account" ? rowButtonRefs.current.get(opener.key) : undefined;
+    const target = (rowTarget?.isConnected ? rowTarget : undefined) ?? headerButtonRef.current;
     setOpener(null);
-    opener?.focus({preventScroll: true});
+    target?.focus({preventScroll: true});
   }
   const sheet = opener && <div className="usage-sheet-overlay"
     onMouseDown={e => { if (e.target === e.currentTarget) close(); }}>
@@ -85,8 +100,8 @@ export function UsageStrip({ paneRef }: {paneRef?: RefObject<HTMLDivElement | nu
   </div>;
   return (
     <section aria-label="Usage" className="usage-strip">
-      <button type="button" className="usage-strip-header" aria-label="Open usage quick view" aria-expanded={!!opener}
-        onClick={e => setOpener(e.currentTarget)}>
+      <button ref={headerButtonRef} type="button" className="usage-strip-header" aria-label="Open usage quick view" aria-expanded={!!opener}
+        onClick={() => setOpener({ kind: "header" })}>
         <Gauge />Usage<small>% left · 100% is full</small><ChevronUp className="usage-trailing" />
       </button>
       <TooltipProvider>
@@ -95,7 +110,7 @@ export function UsageStrip({ paneRef }: {paneRef?: RefObject<HTMLDivElement | nu
             const vendor = profiles[group.provider];
             if (group.accounts.length === 1) {
               const account = group.accounts[0];
-              return <StripRow key={account.provider + ":" + account.slot} account={account} usage={usage} now={now} onOpen={setOpener} />;
+              return <StripRow key={account.provider + ":" + account.slot} account={account} usage={usage} now={now} onOpen={openAccount} onRowRef={registerRowButton} />;
             }
             return (
               <li key={group.provider} className="usage-strip-group">
@@ -105,7 +120,7 @@ export function UsageStrip({ paneRef }: {paneRef?: RefObject<HTMLDivElement | nu
                 </div>
                 <ul className="usage-strip-sublist" aria-label={vendor.name}>
                   {group.accounts.map(account => (
-                    <StripRow key={account.provider + ":" + account.slot} account={account} usage={usage} now={now} nested onOpen={setOpener} />
+                    <StripRow key={account.provider + ":" + account.slot} account={account} usage={usage} now={now} nested onOpen={openAccount} onRowRef={registerRowButton} />
                   ))}
                 </ul>
               </li>

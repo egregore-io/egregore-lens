@@ -21,6 +21,7 @@
     gap: 10px; align-items: center; min-height: 28px; text-align: left; padding: 0 6px; border-radius: 6px;
   }
   .usage-strip-row:hover, .usage-strip-row:focus-visible, .usage-icon:hover:not(:disabled) { background: var(--lens-bg-hover); }
+  .usage-strip-row:has(.usage-allowance-bars) { grid-template-columns: 22px minmax(110px, 196px) minmax(0, 1fr) 18px; padding-block: 8px; }
   .usage-mark {
     background: var(--lens-bg-tertiary);
     display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; border: 1px solid var(--lens-border-strong);
@@ -30,6 +31,7 @@
   .usage-strip-name, .usage-strip-label, .usage-other > span:first-child, .usage-window-head > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .usage-strip-label { justify-self: start; max-width: 100%; padding: 0 4px; border: 1px solid var(--lens-border-default); border-radius: var(--lens-radius-xs); font-size: 10.5px; }
   .usage-strip-name { color: var(--lens-text-secondary); }
+  .usage-strip-name small { display: block; font: 12px var(--lens-font-ui); color: var(--lens-text-muted); }
   .usage-strip-label, .usage-countdown, .usage-other { color: var(--lens-text-muted); }
   :is(.usage-strip, .usage-details) [data-tone="neutral"] { --usage-tone: var(--lens-text-secondary); }
   :is(.usage-strip, .usage-details) [data-tone="warn"] { --usage-tone: var(--lens-warning); }
@@ -99,6 +101,7 @@
   .usage-who p, .usage-window p, .usage-credit small { font-size: 12px; margin-top: 5px; color: var(--lens-text-muted); }
   .usage-who p b { color: var(--lens-text-secondary); font-weight: 550; }
   .usage-windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(148px, 100%), 1fr)); gap: 14px 20px; }
+  .usage-windows > .usage-allowance-bars { grid-column: 1/-1; }
   .usage-window-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 6px; }
   .usage-window-head b { font: 600 14px var(--lens-font-mono); }
   .usage-window-head small { font: 400 11px var(--lens-font-ui); color: var(--lens-text-muted); }
@@ -132,6 +135,8 @@
   @container usage-strip (max-width: 520px) {
     .usage-strip-row { grid-template-columns: 22px minmax(0,1fr) minmax(28px,.65fr) 52px 68px; gap: 6px; }
     .usage-strip-label, .usage-bell { display: none; }
+    .usage-strip-row:has(.usage-allowance-bars) { grid-template-columns: 22px minmax(0, 1fr); }
+    .usage-strip-row > .usage-allowance-bars { grid-column: 1/-1; }
   }
   @container usage-details (max-width: 800px) {
     .usage-top { grid-template-columns: 1fr; }

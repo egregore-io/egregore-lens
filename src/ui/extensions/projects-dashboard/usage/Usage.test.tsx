@@ -112,7 +112,7 @@ describe("Projects usage", () => {
     })];
     render(<CliProxyPage section="usage" onSection={vi.fn()} />);
     expect(screen.queryByText(/% weekly left,/)).toBeNull();
-    expect(screen.getByText("Awaiting an update")).toBeTruthy();
+    expect(screen.getByText("Awaiting update")).toBeTruthy();
     expect((screen.getByRole("button", { name: "Reset" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
@@ -125,7 +125,7 @@ it("uses compact strip labels and keeps full names on meter descriptions", () =>
   ] })];
   render(<UsageStrip />);
   for (const label of ["7d Fable", "5h", "7d"]) expect(screen.getByText(label)).toBeTruthy();
-  expect(screen.getByRole("meter", { name: "7-day Fable 5 left" })).toBeTruthy();
+  expect(screen.getByRole("meter", { name: "7-day limit left" })).toBeTruthy();
 });
 
 it("starts vendor login in the newly allocated slot and cancels the active attempt", async () => {
@@ -202,7 +202,7 @@ it.each(["strip", "quick view", "Accounts"] as const)(
     expect(withinSurface.getByText(/last known/i)).toBeTruthy();
     expect(withinSurface.queryByText(/weekly left,/)).toBeNull();
     if (surface !== "Accounts") {
-      expect(withinSurface.getByRole("meter", { name: "Weekly left" }).getAttribute("aria-valuenow")).toBe("38");
+      expect(withinSurface.getByRole("meter", { name: /Weekly left$/ }).getAttribute("aria-valuenow")).toBe("38");
     }
   },
 );

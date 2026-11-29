@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Bell, BellOff, Clock3, Eye, RefreshCw, SlidersHorizontal } from "lucide-react";
-import type { ResetOutcome, UsageAccount, UsageProvider, UsageWindow } from "@/ports/usage/UsagePort";
+import type { ResetOutcome, UsageAccount, UsageProvider } from "@/ports/usage/UsagePort";
 import { useAccountLogin } from "./AccountLogin";
-import { Button, Meter } from "@/ui/design/primitives";
-import { amount, duration, localLabel, profileName, profiles, readingStatus, resetTime, tone, weeklyWarning, type UsageData } from "./usagePresentation";
+import { Button } from "@/ui/design/primitives";
+import { amount, duration, localLabel, profileName, profiles, readingStatus, tone, weeklyWarning, type UsageData } from "./usagePresentation";
+import { UsageAllowanceBars } from "./UsageAllowanceBars";
 
 export function AccountSwitch({ account, usage }: { account: UsageAccount; usage: UsageData }) {
   const [saving, setSaving] = useState(false);
@@ -74,16 +75,6 @@ function AgentAlerts({ usage, now }: { usage: UsageData; now: number }) {
     {alerts.length ? <><p>Weekly allowance below threshold</p><ul className="usage-alerts">{alerts}</ul></>
       : <p className="usage-flex"><BellOff />No current weekly alerts</p>}
   </section>;
-}
-
-function QuotaWindow({ w, now, usage }: { w: UsageWindow; now: number; usage: UsageData }) {
-  return <div className="usage-window" data-tone={tone(w.percent_left, usage)}>
-    <div className="usage-window-head"><span title={w.label}>{w.label}</span><b>{amount(w)}{w.percent_left !== null && <small> left</small>}</b></div>
-    {w.percent_left !== null && <Meter className="usage-meter" label={w.label + " left"} value={w.percent_left} max={100} warnAt={2} />}
-    <p>{w.resets_at !== null && w.resets_at > now ? <time dateTime={new Date(w.resets_at * 1000).toISOString()}
-      title={new Date(w.resets_at * 1000).toLocaleString()}>In {duration(w.resets_at - now)} · {new Date(w.resets_at * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</time>
-      : resetTime(w, now)}</p>
-  </div>;
 }
 
 const resetMessages: Record<ResetOutcome, string> = {
@@ -185,7 +176,7 @@ function VendorDetails({provider, usage, now, onCheckError}: {
     {accounts.map(a => <div key={a.slot} className="usage-account-detail" data-enabled={a.enabled}>
       <div className="usage-who"><strong>{localLabel(a, usage)}</strong><p>{a.plan && <b>{a.plan} · </b>}{source}</p></div>
       <div className="usage-windows">
-        {a.auth_state === "ok" && a.windows.map(w => <QuotaWindow key={w.key} w={w} now={now} usage={usage} />)}
+        {a.auth_state === "ok" && <UsageAllowanceBars windows={a.windows} now={now} label={profileName(a, usage)} />}
         {a.auth_state === "ok" && !a.windows.length && !a.stale && <p>Awaiting a quota reading</p>}
         {a.auth_state === "expired" && <div className="usage-flex"><Button size="xs" variant="outline"
           disabled={login.busy} onClick={e => void login.start(e.currentTarget, a)}>Log in again</Button></div>}

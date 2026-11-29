@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Bell, ChevronDown, ChevronUp, Clock3, Gauge, Maximize2 } from "lucide-react";
+import { Bell, ChevronDown, ChevronUp, Gauge, Maximize2 } from "lucide-react";
 import { useUsage, type UsageAccount } from "@/ports/usage/UsagePort";
 import { useNavigation } from "@/ui/extensions/host";
-import { Meter, Tooltip, TooltipProvider } from "@/ui/design/primitives";
-import { amount, compactLabel, profiles, profileName, proxyView, readingStatus, resetTime, sortedWindows, tone, useUsageClock, weeklyWarning, type UsageData } from "./usagePresentation";
+import { Tooltip, TooltipProvider } from "@/ui/design/primitives";
+import { amount, profiles, profileName, proxyView, readingStatus, resetTime, sortedWindows, tone, useUsageClock, weeklyWarning, type UsageData } from "./usagePresentation";
 import { UsageDetails } from "./UsageDetails";
+import { UsageAllowanceBars } from "./UsageAllowanceBars";
 import "./usage.css";
 
 function StripRow({ account, usage, now, onOpen }: {
@@ -13,7 +14,8 @@ function StripRow({ account, usage, now, onOpen }: {
 }) {
   const { mark } = profiles[account.provider];
   const name = profileName(account, usage);
-  const [main, ...others] = sortedWindows(account);
+  const windows = sortedWindows(account);
+  const [main] = windows;
   const warning = weeklyWarning(account, usage, now);
   const status = readingStatus(account);
   return (
@@ -30,23 +32,9 @@ function StripRow({ account, usage, now, onOpen }: {
           aria-label={name + " usage, " + (main ? main.label + " " + amount(main) + ", " : "") + status}
           data-tone={tone(main?.percent_left ?? null, usage)}>
           <span className="usage-mark" aria-hidden="true">{mark}</span>
-          <span className="usage-strip-name">{name}</span>
+          <span className="usage-strip-name">{name}{account.stale && main && <small>{status}</small>}</span>
           {main ? <>
-            <span className="usage-strip-label" title={main.label}>{compactLabel(main)}</span>
-            {main.percent_left === null ? <span /> :
-              <Meter label={main.label + " left"} className="usage-meter" value={main.percent_left} max={100} warnAt={2} />}
-            <strong className="usage-strip-value">{amount(main)}</strong>
-            <span className="usage-countdown" title={resetTime(main, now)}>
-              {account.stale ? status : main.resets_at === null ? "—" : main.resets_at <= now ? "Awaiting" : <><Clock3 />{resetTime(main, now)}</>}
-            </span>
-            <span className="usage-others">
-              {others.slice(0, 2).map(w => <span className="usage-other" key={w.key} data-tone={tone(w.percent_left, usage)} title={w.label}>
-                <span>{compactLabel(w)}</span>
-                {w.percent_left === null ? <span /> :
-                  <Meter label={w.label + " left"} className="usage-meter" value={w.percent_left} max={100} warnAt={2} />}
-                <b>{amount(w)}</b>
-              </span>)}
-            </span>
+            <UsageAllowanceBars windows={windows} now={now} compact />
             <span className="usage-bell">{warning && <Bell aria-label="Weekly allowance below threshold" />}</span>
           </> : <span className="usage-strip-state">{account.auth_state === "ok" && !account.stale ? "Awaiting a quota reading" : status}</span>}
         </button>

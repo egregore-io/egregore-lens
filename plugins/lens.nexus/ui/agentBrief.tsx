@@ -264,19 +264,45 @@ export function AgentBrief({
   const fleetRuntime = sourceCurrent
     ? findExactRuntimeForMember(snapshot.runtimes, member)
     : null;
+  const compactionRuntime = runtimeSnapshot
+    ? (runtimeSnapshot.runtime ?? null)
+    : (runtime ?? fleetRuntime);
+  const rawActiveCompaction = compactionStream?.compaction.active ?? null;
   const compactionLive = isRuntimeCompactionLive({
     gatewayOffline: snapshot.gatewayOffline,
     connected: snapshot.status?.connected === true && sourceCurrent,
     memberPresence: member?.presence,
-    runtime: runtimeSnapshot
-      ? (runtimeSnapshot.runtime ?? null)
-      : (runtime ?? fleetRuntime),
+    runtime: compactionRuntime,
     runtimePhase: runtimeSnapshot?.phase,
   });
+  const compactionEpisodeLive = isRuntimeCompactionLive({
+    gatewayOffline: snapshot.gatewayOffline,
+    connected: snapshot.status?.connected === true && sourceCurrent,
+    memberPresence: member?.presence,
+    runtime: compactionRuntime,
+    runtimePhase: runtimeSnapshot?.phase,
+    activeEpisode: rawActiveCompaction,
+    runtimeInvalidatedEpoch: runtimeSnapshot?.compactionInvalidatedEpoch,
+  });
+  const shouldInvalidateCachedCompaction = Boolean(
+    compactionLane &&
+      ui.sessionStream &&
+      rawActiveCompaction &&
+      !compactionEpisodeLive &&
+      (runtimeSnapshot?.phase !== "awaitingSnapshot" ||
+        (runtimeSnapshot?.compactionInvalidatedEpoch ?? 0) > 0 ||
+        !liveSource ||
+        snapshot.gatewayOffline === true ||
+        snapshot.status?.connected === false ||
+        (member != null && !isLivePresence(member.presence))),
+  );
+  useEffect(() => {
+    if (shouldInvalidateCachedCompaction && compactionLane && ui.sessionStream) {
+      ui.sessionStream.clearCompaction(compactionLane);
+    }
+  }, [compactionLane, shouldInvalidateCachedCompaction, ui.sessionStream]);
   const activeCompaction =
-    liveSource && compactionLive
-      ? (compactionStream?.compaction.active ?? null)
-      : null;
+    liveSource && compactionEpisodeLive ? rawActiveCompaction : null;
   const compactionWaitingCount =
     compactionLane && compactionStream && activeCompaction && ui.sessionStream
       ? countWaitingMessagesDuringCompaction(compactionStream, (id) =>

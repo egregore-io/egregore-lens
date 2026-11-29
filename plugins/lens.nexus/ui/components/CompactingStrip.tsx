@@ -25,6 +25,10 @@ export function isRuntimeCompactionLive(options: {
       })
     | null;
   runtimePhase?: RuntimeSnapshotState["phase"];
+  /** Monotonic invalidation epoch from `RuntimeSnapshotState.compactionInvalidatedEpoch`. */
+  runtimeInvalidatedEpoch?: number;
+  /** Active cached episode being checked; episodes started at or before `runtimeInvalidatedEpoch` stay vetoed after recovery. */
+  activeEpisode?: Pick<NexusCompactionEpisode, "startedEpoch"> | null;
 }): boolean {
   if (options.gatewayOffline === true || options.connected === false) {
     return false;
@@ -51,6 +55,14 @@ export function isRuntimeCompactionLive(options: {
     ) {
       return false;
     }
+  }
+  if (
+    options.runtimeInvalidatedEpoch &&
+    options.runtimeInvalidatedEpoch > 0 &&
+    options.activeEpisode &&
+    (options.activeEpisode.startedEpoch ?? 0) <= options.runtimeInvalidatedEpoch
+  ) {
+    return false;
   }
   return true;
 }

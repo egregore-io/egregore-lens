@@ -829,12 +829,14 @@ it("vetoes CompactingStrip and composer cues when exact runtime stops without fa
     ),
   ).toBe(true);
 
-  // Recovery requires fresh current live evidence; stopped/cleared runtime never revives stale start.
-  apply({ op: "compaction_state", state: "cleared", reason: "stopped" });
+  // Recovery without any manual clear: returning live runtime NEVER revives stale start.
   await setRuntimes([
     { agentId: ids.agentId, runtimeId: ids.sessionId, active: true, harness: "claude", transport: "pty", presence: "online" },
   ]);
   expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
+  expect(screen.queryByText("Context compacted")).toBeNull();
+  expect(screen.queryByTestId("nexus-compacting-composer-cue")).toBeNull();
+  expect(screen.queryByTestId("nexus-compacting-held-cue")).toBeNull();
 
   apply({
     op: "compaction_state",
@@ -845,10 +847,10 @@ it("vetoes CompactingStrip and composer cues when exact runtime stops without fa
   expect(screen.getByTestId("nexus-compacting-held-cue")).toBeTruthy();
 });
 
-it.each(["unavailable", "disconnected", "awaitingSnapshot", "ready-absent"] as const)(
-  "vetoes CompactingStrip and composer cue when runtimeSnapshot phase is %s without fabricating completion",
+it.each(["unavailable", "disconnected", "awaitingSnapshot", "ready-absent", "stopped"] as const)(
+  "vetoes CompactingStrip and composer cue on %s and never revives old-op on ready recovery without a fresh start",
   async (phaseCase) => {
-    const { apply, calls, emitRuntime } = await mountLane({ runtimeStream: true });
+    const { apply, calls, emitRuntime, key, ui } = await mountLane({ runtimeStream: true });
     await waitFor(() => expect(calls("runtime_watch")).toHaveLength(1));
     const watchId = (calls("runtime_watch")[0] as { watchId: string }).watchId;
     const common = {
@@ -868,53 +870,75 @@ it.each(["unavailable", "disconnected", "awaitingSnapshot", "ready-absent"] as c
       startedAt: 1,
     };
 
-    // Start in ready live state with active compaction.
+    // Start in ready live state with active old-op compaction + historical marker.
     emitRuntime({ ...common, kind: "connecting" });
-    if (phaseCase !== "awaitingSnapshot") {
-      emitRuntime({
-        ...common,
-        kind: "frame",
-        frame: { t: "runtime.snapshot", subscriptionId: "conv-sub", agentId: ids.agentId, sequence: 1, runtimes: [liveRow] },
-      });
-    }
+    emitRuntime({
+      ...common,
+      kind: "frame",
+      frame: { t: "runtime.snapshot", subscriptionId: "conv-sub", agentId: ids.agentId, sequence: 1, runtimes: [liveRow] },
+    });
+    apply({
+      op: "upsert",
+      row: {
+        id: "cmp-hist-marker",
+        role: "system",
+        channel: "compaction",
+        when: 50,
+        text: "Earlier compaction summary",
+        settled: true,
+      },
+    });
     apply({
       op: "compaction_state",
       state: "active",
       compaction: { operationId: "cmp-phase", phase: "started", source: "claude", trigger: "auto" },
     });
+    expect(screen.getByTestId("nexus-compacting-strip").getAttribute("data-state")).toBe("active");
+    expect(screen.getByTestId("nexus-compacting-composer-cue")).toBeTruthy();
 
-    if (phaseCase === "awaitingSnapshot") {
-      expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
-      expect(screen.queryByTestId("nexus-compacting-composer-cue")).toBeNull();
-    } else {
-      expect(screen.getByTestId("nexus-compacting-strip").getAttribute("data-state")).toBe("active");
-      expect(screen.getByTestId("nexus-compacting-composer-cue")).toBeTruthy();
-
-      if (phaseCase === "disconnected") {
-        emitRuntime({ ...common, kind: "disconnected" });
-      } else if (phaseCase === "unavailable") {
-        emitRuntime({
-          ...common,
-          kind: "frame",
-          frame: { t: "runtime.unavailable", subscriptionId: "conv-sub", agentId: ids.agentId, sequence: 2, reason: "unavailable" },
-        });
-      } else {
-        emitRuntime({
-          ...common,
-          kind: "frame",
-          frame: { t: "runtime.snapshot", subscriptionId: "conv-sub", agentId: ids.agentId, sequence: 2, runtimes: [] },
-        });
-      }
-      expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
-      expect(screen.queryByText("Context compacted")).toBeNull();
-      expect(screen.queryByTestId("nexus-compacting-composer-cue")).toBeNull();
-      expect(screen.queryByTestId("nexus-compacting-held-cue")).toBeNull();
-    }
-
-    // Recovery on ready live runtime + fresh episode.
-    apply({ op: "compaction_state", state: "cleared", reason: "disconnect" });
+    // Positive outage / contradictory runtime transition (NO manual clear!).
     if (phaseCase === "disconnected") {
+      emitRuntime({ ...common, kind: "disconnected" });
+    } else if (phaseCase === "awaitingSnapshot") {
+      emitRuntime({ ...common, kind: "disconnected" });
       emitRuntime({ ...common, connectionGeneration: 2, subscriptionId: "conv-sub-2", kind: "connecting" });
+    } else if (phaseCase === "unavailable") {
+      emitRuntime({
+        ...common,
+        kind: "frame",
+        frame: { t: "runtime.unavailable", subscriptionId: "conv-sub", agentId: ids.agentId, sequence: 2, reason: "unavailable" },
+      });
+    } else if (phaseCase === "stopped") {
+      emitRuntime({
+        ...common,
+        kind: "frame",
+        frame: {
+          t: "runtime.snapshot",
+          subscriptionId: "conv-sub",
+          agentId: ids.agentId,
+          sequence: 2,
+          runtimes: [{ ...liveRow, active: false, presence: "offline", stoppedAt: 2 }],
+        },
+      });
+    } else {
+      emitRuntime({
+        ...common,
+        kind: "frame",
+        frame: { t: "runtime.snapshot", subscriptionId: "conv-sub", agentId: ids.agentId, sequence: 2, runtimes: [] },
+      });
+    }
+    expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
+    expect(screen.queryByText("Context compacted")).toBeNull();
+    expect(screen.queryByTestId("nexus-compacting-composer-cue")).toBeNull();
+    expect(screen.queryByTestId("nexus-compacting-held-cue")).toBeNull();
+    expect(ui.sessionStream.getSnapshot(key).rows.get("cmp-hist-marker")?.channel).toBe("compaction");
+
+    // Recovery to ready + same live runtime WITHOUT manual clear or new compaction start:
+    // old-op MUST remain suppressed!
+    if (phaseCase === "disconnected" || phaseCase === "awaitingSnapshot") {
+      if (phaseCase === "disconnected") {
+        emitRuntime({ ...common, connectionGeneration: 2, subscriptionId: "conv-sub-2", kind: "connecting" });
+      }
       emitRuntime({
         ...common,
         connectionGeneration: 2,
@@ -930,6 +954,10 @@ it.each(["unavailable", "disconnected", "awaitingSnapshot", "ready-absent"] as c
       });
     }
     expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
+    expect(screen.queryByText("Context compacted")).toBeNull();
+    expect(screen.queryByTestId("nexus-compacting-composer-cue")).toBeNull();
+
+    // Fresh compaction start event on the recovered live runtime displays normally.
     apply({
       op: "compaction_state",
       state: "active",

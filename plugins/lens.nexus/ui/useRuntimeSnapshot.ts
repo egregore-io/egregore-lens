@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { PluginContext, Unsubscribe } from "./plugin-api";
 import type { RuntimeReportBinding } from "./runtimeReportState";
 import { createRuntimeSnapshotState, reduceRuntimeSnapshotState, type RuntimeSnapshotState } from "./runtimeSnapshotState";
+import { nextCompactionEpoch } from "./sessionStreamStore";
 
 export function useRuntimeSnapshot(ctx: Pick<PluginContext, "events" | "backend" | "fail">, binding: RuntimeReportBinding | undefined): RuntimeSnapshotState | undefined {
   const owner = useMemo(() => ({ binding: binding ? { ...binding } : undefined }),
@@ -53,7 +54,7 @@ export function useRuntimeSnapshot(ctx: Pick<PluginContext, "events" | "backend"
         failed = true;
         listener();
         if (started) unwatch();
-        setCurrent(previous => ({ owner, state: { ...(previous?.owner === owner ? previous.state : initial), phase: "unavailable" } }));
+        setCurrent(previous => ({ owner, state: { ...(previous?.owner === owner ? previous.state : initial), phase: "unavailable", compactionInvalidatedEpoch: nextCompactionEpoch() } }));
         ctx.fail("runtime_watch", error);
       }
     });

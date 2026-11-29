@@ -14,6 +14,14 @@ export type NexusStreamTool = {
 
 export type NexusCompactionTrigger = "auto" | "manual";
 
+let compactionEpochCounter = 0;
+
+/** Strictly monotonic local counter ordering compaction starts against runtime invalidation transitions. */
+export function nextCompactionEpoch(): number {
+  compactionEpochCounter += 1;
+  return compactionEpochCounter;
+}
+
 export type NexusCompactionEpisode = Readonly<{
   operationId: string;
   phase: "started" | "ended";
@@ -25,6 +33,8 @@ export type NexusCompactionEpisode = Readonly<{
   durationMs?: number | null;
   /** Local wall-clock ms when Lens observed verified completion (gates confirmation window across remounts). */
   observedAtMs?: number | null;
+  /** Monotonic local epoch assigned when Lens accepted this live start; invalidated by later runtime/source outages. */
+  startedEpoch?: number;
 }>;
 
 export type NexusLaneCompactionState = Readonly<{
@@ -1393,14 +1403,18 @@ export class NexusSessionStreamStore {
       if (mutation.state === "active" && episode.phase === "started") {
         const previous = current.compaction.active ?? current.compaction.lastCompleted;
         if (sameCompactionKey(episode, previous)) return;
+        const stamped: NexusCompactionEpisode = {
+          ...episode,
+          startedEpoch: nextCompactionEpoch(),
+        };
         this.commit(mutation.session, {
           ...current,
           seenSourceEvents: commitSeen(),
-          compaction: { active: episode, lastCompleted: null },
+          compaction: { active: stamped, lastCompleted: null },
         });
         if (mutation.compactionStartObserved !== false) {
           this.onCompactionObserved?.(mutation.session, {
-            kind: "started", episode, revision: current.revision + 1,
+            kind: "started", episode: stamped, revision: current.revision + 1,
             receiveSequence: mutation.compactionReceiveSequence,
           });
         }

@@ -752,8 +752,9 @@ describe("AgentBrief", () => {
     { state: "disconnected", expected: "disconnected" },
     { state: "awaitingSnapshot", expected: "awaiting runtime snapshot" },
     { state: "ready-absent", expected: "runtime absent" },
+    { state: "stopped", expected: "—" },
   ] as const)(
-    "vetoes Brief compaction under runtimeSnapshot state $state and recovers only with live runtime and fresh episode",
+    "vetoes Brief compaction under runtimeSnapshot state $state and never revives old-op on ready recovery without a fresh start",
     async ({ state, expected }) => {
       const { ui, invoke, emit } = await fakeUi({ runtimeStream: true });
       const authority = { agentId: "a_hugo", sessionId: "s_hugo" };
@@ -767,36 +768,57 @@ describe("AgentBrief", () => {
       const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_hugo", connectionGeneration: 1, subscriptionId: "sub" };
       const liveRow = { ...structuredClone(telemetryFixture), agentId: "a_hugo", runtimeId: "s_hugo", active: true, presence: "online" };
 
+      // 1. Establish ready live runtime with an active old-op compaction episode.
       act(() => {
+        emit("runtime-snapshot", { ...common, kind: "connecting" });
+        emit("runtime-snapshot", {
+          ...common,
+          kind: "frame",
+          frame: { t: "runtime.snapshot", subscriptionId: "sub", agentId: "a_hugo", sequence: 1, runtimes: [liveRow] },
+        });
         ui.sessionStream.apply({
           session: lane,
           runtimeSessionId: "s_hugo",
           op: "compaction_state",
           state: "active",
-          compaction: { operationId: "cmp-watch", phase: "started", source: "claude", trigger: "auto" },
+          compaction: { operationId: "cmp-old-op", phase: "started", source: "claude", trigger: "auto" },
         });
       });
+      expect(screen.getByText(/Compacting context/)).toBeTruthy();
 
-      if (state !== "awaitingSnapshot") {
-        act(() => {
-          emit("runtime-snapshot", { ...common, kind: "connecting" });
-          if (state === "disconnected") {
-            emit("runtime-snapshot", { ...common, kind: "disconnected" });
-          } else if (state === "unavailable") {
-            emit("runtime-snapshot", {
-              ...common,
-              kind: "frame",
-              frame: { t: "runtime.unavailable", subscriptionId: "sub", agentId: "a_hugo", sequence: 1, reason: "unavailable" },
-            });
-          } else {
-            emit("runtime-snapshot", {
-              ...common,
-              kind: "frame",
-              frame: { t: "runtime.snapshot", subscriptionId: "sub", agentId: "a_hugo", sequence: 1, runtimes: [] },
-            });
-          }
-        });
-      }
+      // 2. Positive outage / contradictory runtime transition (NO manual clearCompaction!).
+      act(() => {
+        if (state === "disconnected") {
+          emit("runtime-snapshot", { ...common, kind: "disconnected" });
+        } else if (state === "awaitingSnapshot") {
+          emit("runtime-snapshot", { ...common, kind: "disconnected" });
+          emit("runtime-snapshot", { ...common, connectionGeneration: 2, subscriptionId: "sub2", kind: "connecting" });
+        } else if (state === "unavailable") {
+          emit("runtime-snapshot", {
+            ...common,
+            kind: "frame",
+            frame: { t: "runtime.unavailable", subscriptionId: "sub", agentId: "a_hugo", sequence: 2, reason: "unavailable" },
+          });
+        } else if (state === "stopped") {
+          emit("runtime-snapshot", {
+            ...common,
+            kind: "frame",
+            frame: {
+              t: "runtime.snapshot",
+              subscriptionId: "sub",
+              agentId: "a_hugo",
+              sequence: 2,
+              runtimes: [{ ...liveRow, active: false, presence: "offline", stoppedAt: 2 }],
+            },
+          });
+        } else {
+          emit("runtime-snapshot", {
+            ...common,
+            kind: "frame",
+            frame: { t: "runtime.snapshot", subscriptionId: "sub", agentId: "a_hugo", sequence: 2, runtimes: [] },
+          });
+        }
+      });
 
       expect(screen.queryByText(/Compacting context/)).toBeNull();
       expect(screen.getByText("deploying")).toBeTruthy();
@@ -804,36 +826,38 @@ describe("AgentBrief", () => {
       fireEvent.click(screen.getByRole("tab", { name: "Details" }));
       expect(screen.getByText("Compaction")).toBeTruthy();
       expect(screen.queryByText(/Compacting \(/)).toBeNull();
-      expect(screen.getByText(expected)).toBeTruthy();
+      if (state !== "stopped") {
+        expect(screen.getByText(expected)).toBeTruthy();
+      } else {
+        expect(screen.queryByText("idle")).toBeNull();
+      }
 
-      // Recovery: return ready + live runtime with fresh episode (after clearing stale start).
+      // 3. Recover to ready + same live runtime WITHOUT any manual clear or new compaction start:
+      //    old-op MUST remain suppressed and Details reports idle!
       act(() => {
-        ui.sessionStream.clearCompaction(lane);
         if (state === "disconnected" || state === "awaitingSnapshot") {
-          const nextGen = state === "disconnected" ? 2 : 1;
-          const nextSub = state === "disconnected" ? "sub2" : "sub";
           if (state === "disconnected") {
-            emit("runtime-snapshot", { ...common, connectionGeneration: nextGen, subscriptionId: nextSub, kind: "connecting" });
-          } else {
-            emit("runtime-snapshot", { ...common, kind: "connecting" });
+            emit("runtime-snapshot", { ...common, connectionGeneration: 2, subscriptionId: "sub2", kind: "connecting" });
           }
           emit("runtime-snapshot", {
             ...common,
-            connectionGeneration: nextGen,
-            subscriptionId: nextSub,
+            connectionGeneration: 2,
+            subscriptionId: "sub2",
             kind: "frame",
-            frame: { t: "runtime.snapshot", subscriptionId: nextSub, agentId: "a_hugo", sequence: 2, runtimes: [liveRow] },
+            frame: { t: "runtime.snapshot", subscriptionId: "sub2", agentId: "a_hugo", sequence: 1, runtimes: [liveRow] },
           });
         } else {
           emit("runtime-snapshot", {
             ...common,
             kind: "frame",
-            frame: { t: "runtime.snapshot", subscriptionId: "sub", agentId: "a_hugo", sequence: 2, runtimes: [liveRow] },
+            frame: { t: "runtime.snapshot", subscriptionId: "sub", agentId: "a_hugo", sequence: 3, runtimes: [liveRow] },
           });
         }
       });
+      expect(screen.queryByText(/Compacting \(/)).toBeNull();
       expect(screen.getByText("idle")).toBeTruthy();
 
+      // 4. A genuinely fresh start event for the current owner displays normally.
       act(() => {
         ui.sessionStream.apply({
           session: lane,

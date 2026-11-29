@@ -38,7 +38,7 @@ import {
 } from "../exactAgentSideChat";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusSnapshot } from "../store";
-import type { NexusStatus } from "../model";
+import { isLivePresence, type NexusStatus } from "../model";
 import {
   buildNexusChatContract,
   createNexusSessionModelProfile,
@@ -603,6 +603,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     const fleetRuntime = sessionAuthority && snapshot.runtimes.find((row) =>
       row.agentId === sessionAuthority.agentId && row.runtimeId === sessionAuthority.sessionId);
     const laneRuntime = runtimeSnapshot?.runtime ?? fleetRuntime;
+    const rawActiveCompaction = streamSnapshot.compaction.active;
     const compactionLive = isRuntimeCompactionLive({
       gatewayOffline: snapshot.gatewayOffline,
       connected: status?.connected === true && !linkedSourceBlocked,
@@ -611,7 +612,26 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         ? (runtimeSnapshot.runtime ?? null)
         : (fleetRuntime ?? null),
       runtimePhase: runtimeSnapshot?.phase,
+      activeEpisode: rawActiveCompaction,
+      runtimeInvalidatedEpoch: runtimeSnapshot?.compactionInvalidatedEpoch,
     });
+    const shouldInvalidateCachedCompaction = Boolean(
+      mode === "session" &&
+        sessionLaneKey &&
+        rawActiveCompaction &&
+        !compactionLive &&
+        (runtimeSnapshot?.phase !== "awaitingSnapshot" ||
+          (runtimeSnapshot?.compactionInvalidatedEpoch ?? 0) > 0 ||
+          linkedSourceBlocked ||
+          snapshot.gatewayOffline === true ||
+          status?.connected === false ||
+          (laneMember != null && !isLivePresence(laneMember.presence))),
+    );
+    useEffect(() => {
+      if (shouldInvalidateCachedCompaction && sessionLaneKey) {
+        ui.sessionStream.clearCompaction(sessionLaneKey);
+      }
+    }, [sessionLaneKey, shouldInvalidateCachedCompaction, ui.sessionStream]);
     const harness = laneRuntime?.harness ?? laneMember?.agent;
     const support = compactSupport(harness, laneRuntime?.transport);
     const commands = useMemo(() => {

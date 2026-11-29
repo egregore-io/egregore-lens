@@ -6,6 +6,10 @@ import {
   findExactRuntimeForMember,
   isRuntimeCompactionLive,
 } from "./CompactingStrip";
+import {
+  createRuntimeSnapshotState,
+  reduceRuntimeSnapshotState,
+} from "../runtimeSnapshotState";
 import { CompactionTranscriptMarker } from "./CompactionTranscriptMarker";
 import { makeRailSection } from "./RailSection";
 import { buildLaneHeader } from "../laneHeader";
@@ -617,6 +621,140 @@ describe("Lane header: Antigravity label and no-signal harness indicator", () =>
         avatarSeed: "ray",
       });
       expect(decl.items.find((i) => i.id === "compaction-unsupported")).toBeUndefined();
+    },
+  );
+});
+
+describe("isRuntimeCompactionLive recovery invalidation without manual clear", () => {
+  it.each(["unavailable", "stopped", "ready-absent", "disconnected"] as const)(
+    "keeps old-op vetoed across ready -> %s -> ready(same live runtime) until a fresh start arrives",
+    (outage) => {
+      const stream = new NexusSessionStreamStore();
+      const laneKey = "exact:a_hugo:s_hugo";
+      stream.bindRuntimeSession(laneKey, "s_hugo");
+      const binding = { gatewayUrl: "http://nexus", agentId: "a_hugo", runtimeId: "s_hugo" };
+      const liveRow = {
+        agentId: "a_hugo",
+        runtimeId: "s_hugo",
+        harness: "claude",
+        active: true,
+        presence: "online",
+        startedAt: 1,
+      };
+
+      // 1. Initial ready runtime + cached old-op start
+      let snap = reduceRuntimeSnapshotState(createRuntimeSnapshotState(binding), {
+        ...binding,
+        kind: "connecting",
+        connectionGeneration: 1,
+        subscriptionId: "s1",
+      });
+      snap = reduceRuntimeSnapshotState(snap, {
+        ...binding,
+        kind: "frame",
+        connectionGeneration: 1,
+        subscriptionId: "s1",
+        frame: { t: "runtime.snapshot", subscriptionId: "s1", agentId: "a_hugo", sequence: 1, runtimes: [liveRow] },
+      });
+      stream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_hugo",
+        op: "compaction_state",
+        state: "active",
+        compaction: { operationId: "old-op", phase: "started", source: "claude", trigger: "auto" },
+      });
+
+      const check = () =>
+        isRuntimeCompactionLive({
+          gatewayOffline: false,
+          connected: true,
+          memberPresence: "online",
+          runtime: snap.runtime ?? null,
+          runtimePhase: snap.phase,
+          runtimeInvalidatedEpoch: snap.compactionInvalidatedEpoch,
+          activeEpisode: stream.getSnapshot(laneKey).compaction.active,
+        });
+
+      expect(check()).toBe(true);
+
+      // 2. Positive outage / contradiction transition (NO manual clearCompaction!)
+      if (outage === "unavailable") {
+        snap = reduceRuntimeSnapshotState(snap, {
+          ...binding,
+          kind: "frame",
+          connectionGeneration: 1,
+          subscriptionId: "s1",
+          frame: { t: "runtime.unavailable", subscriptionId: "s1", agentId: "a_hugo", sequence: 2, reason: "unavailable" },
+        });
+      } else if (outage === "stopped") {
+        snap = reduceRuntimeSnapshotState(snap, {
+          ...binding,
+          kind: "frame",
+          connectionGeneration: 1,
+          subscriptionId: "s1",
+          frame: {
+            t: "runtime.snapshot",
+            subscriptionId: "s1",
+            agentId: "a_hugo",
+            sequence: 2,
+            runtimes: [{ ...liveRow, active: false, presence: "offline", stoppedAt: 2 }],
+          },
+        });
+      } else if (outage === "ready-absent") {
+        snap = reduceRuntimeSnapshotState(snap, {
+          ...binding,
+          kind: "frame",
+          connectionGeneration: 1,
+          subscriptionId: "s1",
+          frame: { t: "runtime.snapshot", subscriptionId: "s1", agentId: "a_hugo", sequence: 2, runtimes: [] },
+        });
+      } else {
+        snap = reduceRuntimeSnapshotState(snap, {
+          ...binding,
+          kind: "disconnected",
+          connectionGeneration: 1,
+          subscriptionId: "s1",
+        });
+      }
+      expect(check()).toBe(false);
+
+      // 3. Recovery to ready(same live runtime) WITHOUT any new compaction start -> old-op MUST remain vetoed!
+      if (outage === "disconnected") {
+        snap = reduceRuntimeSnapshotState(snap, {
+          ...binding,
+          kind: "connecting",
+          connectionGeneration: 2,
+          subscriptionId: "s2",
+        });
+        expect(check()).toBe(false);
+        snap = reduceRuntimeSnapshotState(snap, {
+          ...binding,
+          kind: "frame",
+          connectionGeneration: 2,
+          subscriptionId: "s2",
+          frame: { t: "runtime.snapshot", subscriptionId: "s2", agentId: "a_hugo", sequence: 1, runtimes: [liveRow] },
+        });
+      } else {
+        snap = reduceRuntimeSnapshotState(snap, {
+          ...binding,
+          kind: "frame",
+          connectionGeneration: 1,
+          subscriptionId: "s1",
+          frame: { t: "runtime.snapshot", subscriptionId: "s1", agentId: "a_hugo", sequence: 3, runtimes: [liveRow] },
+        });
+      }
+      expect(snap.phase).toBe("ready");
+      expect(check()).toBe(false);
+
+      // 4. Fresh compaction start event on the recovered live runtime displays normally.
+      stream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_hugo",
+        op: "compaction_state",
+        state: "active",
+        compaction: { operationId: "fresh-op", phase: "started", source: "claude", trigger: "manual" },
+      });
+      expect(check()).toBe(true);
     },
   );
 });

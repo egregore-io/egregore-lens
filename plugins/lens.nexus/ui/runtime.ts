@@ -36,6 +36,10 @@ import {
 } from "./sessionStreamStore";
 import { isLivePresence, type NexusMember } from "./model";
 import {
+  findExactRuntimeForMember,
+  isRuntimeCompactionLive,
+} from "./components/CompactingStrip";
+import {
   CHANNEL_WINDOW,
   ChannelLanes,
   type ChannelBeforeAnswer,
@@ -638,6 +642,33 @@ export class NexusUi {
         }
       } else if (gatewayOffline && !wasOffline) {
         this.sessionStream.clearAllCompactions();
+      } else if (status?.connected === false) {
+        this.sessionStream.clearAllCompactions();
+      } else {
+        for (const member of snapshot.members) {
+          const exactRuntime = findExactRuntimeForMember(
+            snapshot.runtimes,
+            member,
+          );
+          if (
+            !isRuntimeCompactionLive({
+              gatewayOffline,
+              connected: true,
+              memberPresence: member.presence,
+              runtime: exactRuntime,
+            })
+          ) {
+            if (member.agentId && member.sessionId) {
+              this.sessionStream.clearCompaction(
+                this.sessionLaneKey(member.name, {
+                  agentId: member.agentId,
+                  sessionId: member.sessionId,
+                }),
+              );
+            }
+            this.sessionStream.clearCompaction(this.sessionLaneKey(member.name));
+          }
+        }
       }
       if (status || publishedEpoch !== undefined) publishedEpoch = sourceEpoch;
       previousViewer = viewer ?? null;

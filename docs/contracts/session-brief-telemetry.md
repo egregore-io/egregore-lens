@@ -127,3 +127,25 @@ presentation state `unknown` with an explicit connectivity label and, when
 available, `last reported busy/online/offline`. This does not set durable presence
 to offline or idle. A connected source with a present runtime retains the normal
 reported presence display.
+
+## Composer-to-Brief Live-Fact Parity (T-399)
+
+Both the agent Composer and `AgentBrief` project live session state from the
+same canonical stores (`runtimeSnapshot`, `sessionModels`, `sessionStream`, and
+`hookRequests`) through shared pure rules (`telemetryBrief.ts` and
+`briefLiveFacts.ts`):
+
+- **Model, effort & switch state**: follows the `responseReported -> turnSelected -> configured`
+  precedence aligned with `createNexusSessionModelProfile`, surfaces catalog
+  reasoning effort and active/rejected switch status separately, and never
+  fabricates a running model from local desired picks when disconnected,
+  stopped, or absent.
+- **Context & allowance**: projects live `context` numbers (`used`, `max`,
+  `remainingPercent`, provenance) and account allowance states from
+  `buildComposerTelemetry`; when disconnected, unavailable, awaiting snapshot, or
+  stale, live context gauges and numbers clear fail-closed and retain only
+  explicitly labeled history in `TelemetrySummary`.
+- **Lane activity, queue & requests**: projects active compaction (trigger and
+  waiting message count, or `"Not reported by harness"` for no-signal
+  harnesses), pending queue counts, waiting approval/question requests, and
+  active turn status for the exact bound `(agentId, sessionId)` lane only.

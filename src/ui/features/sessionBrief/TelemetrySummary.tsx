@@ -28,7 +28,7 @@ export function TelemetrySummary({ telemetry }: { telemetry: SessionBriefTelemet
             </div>)}
           </dl>
         </Disclosure>
-        {observed && row.meter && <Meter
+        {observed && row.meter && (row.freshness === "connected" || row.freshness === "snapshot") && <Meter
           value={Math.min(row.meter.max, Math.max(0, row.meter.value))}
           max={row.meter.max} label={row.meter.label} warnAt={2}
           className="lens-brief-telemetry-meter"

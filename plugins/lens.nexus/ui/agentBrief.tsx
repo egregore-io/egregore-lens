@@ -46,16 +46,23 @@ import {
   overlayLatestArtifacts,
 } from "./liveArtifacts";
 import { parseRuntimeModelReport } from "./runtimeTelemetry";
-import { buildTelemetrySummary } from "./telemetryBrief";
+import {
+  resolveBriefLiveFacts,
+  selectObservedModelSlot,
+} from "./briefLiveFacts";
 import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
 import type { ExactAgentIdentity } from "./exactAgentSideChat";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import { compactLane } from "./composerCompact";
+import { EMPTY_SESSION_MODEL_SNAPSHOT } from "./sessionModelState";
+import type { LaneHookRequest } from "./hookRequests";
 
 type LifecycleVerb = "kill_agent" | "evict_agent" | "delete_agent";
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
+const EMPTY_HOOK_REQUESTS: readonly LaneHookRequest[] = [];
+const NOOP_SUBSCRIBE = () => () => {};
 
 /** Reported state ONLY: the live wire report or null. A locally stored
  * pick is not "the model" — nothing here may fabricate one, so null renders
@@ -70,8 +77,9 @@ export function agentModel(
     if (!member.agentId || !member.sessionId || runtime.agentId !== member.agentId || runtime.runtimeId !== member.sessionId) return null;
     try {
       const report = parseRuntimeModelReport(runtime.modelReport);
-      for (const [slot, label] of [[report.responseReported, "response"], [report.turnSelected, "turn selection"], [report.configured, "configured"]] as const) {
-        if (slot.status === "observed") return `${slot.observation.modelId} · ${label}${report.observerActive ? "" : " · historical"}`;
+      const observed = selectObservedModelSlot(report);
+      if (observed) {
+        return `${observed.modelId} · ${observed.sourceLabel}${report.observerActive ? "" : " · historical"}`;
       }
     } catch { /* Invalid canonical evidence must not fall back to a cached model string. */ }
     return null;
@@ -164,8 +172,80 @@ export function AgentBrief({
 
   const runtime = runtimeSnapshot ? runtimeSnapshot.runtime ?? null : selectRuntime(runtimes);
 
-  // Reported state only — derived straight from live runtime telemetry.
-  const model = agentModel(ui, member, runtime);
+  const modelAuthority = useMemo<NexusSessionLaneAuthority | undefined>(() => {
+    if (authority) return authority;
+    if (member?.agentId && member?.sessionId) {
+      return {
+        agentId: member.agentId,
+        sessionId: member.sessionId,
+        ...(gatewayUrl ? { gatewayUrl } : {}),
+      };
+    }
+    return undefined;
+  }, [authority, gatewayUrl, member?.agentId, member?.sessionId]);
+
+  const subscribeSessionModel = useCallback(
+    (listener: () => void) => {
+      if (!liveSource || !modelAuthority || !member) return NOOP_SUBSCRIBE();
+      const subscribe = ui.subscribeSessionModel ?? ui.sessionModels?.subscribe;
+      return subscribe ? subscribe(listener) : NOOP_SUBSCRIBE();
+    },
+    [liveSource, member, modelAuthority, ui],
+  );
+  const readSessionModelSnapshot = useCallback(
+    () =>
+      liveSource && modelAuthority && member && typeof ui.sessionModelSnapshot === "function"
+        ? ui.sessionModelSnapshot(displayName, modelAuthority)
+        : EMPTY_SESSION_MODEL_SNAPSHOT,
+    [displayName, liveSource, member, modelAuthority, ui],
+  );
+  const modelSnapshot = useSyncExternalStore(
+    subscribeSessionModel,
+    readSessionModelSnapshot,
+    () => EMPTY_SESSION_MODEL_SNAPSHOT,
+  );
+
+  const hookLane = useMemo<ExactAgentIdentity | null>(() => {
+    if (
+      !liveSource ||
+      !snapshot.status?.connected ||
+      !snapshot.status.gatewayUrl ||
+      !member?.agentId ||
+      !member?.sessionId
+    ) {
+      return null;
+    }
+    return {
+      gatewayUrl: snapshot.status.gatewayUrl,
+      agentId: member.agentId,
+      sessionId: member.sessionId,
+    };
+  }, [
+    liveSource,
+    member?.agentId,
+    member?.sessionId,
+    snapshot.status?.connected,
+    snapshot.status?.gatewayUrl,
+  ]);
+  useEffect(() => {
+    if (!hookLane || !ui.hookRequests?.watchLane) return;
+    return ui.hookRequests.watchLane(hookLane);
+  }, [hookLane, ui.hookRequests]);
+  const subscribeHookRequests = useCallback(
+    (listener: () => void) =>
+      hookLane && ui.hookRequests?.subscribe ? ui.hookRequests.subscribe(listener) : NOOP_SUBSCRIBE(),
+    [hookLane, ui.hookRequests],
+  );
+  const readHookRequests = useCallback(
+    () =>
+      hookLane && ui.hookRequests?.forLane ? ui.hookRequests.forLane(hookLane) : EMPTY_HOOK_REQUESTS,
+    [hookLane, ui.hookRequests],
+  );
+  const hookRequests = useSyncExternalStore(
+    subscribeHookRequests,
+    readHookRequests,
+    () => EMPTY_HOOK_REQUESTS,
+  );
 
   const refreshAfterLifecycle = useCallback(
     async (verb: LifecycleVerb) => {
@@ -229,26 +309,35 @@ export function AgentBrief({
   });
   const artifactLane = sourceCurrent && (!authority || member)
     ? ui.sessionLaneKey(name, authority) : null;
-  const liveArtifactRevision = useSyncExternalStore(
+  const streamSnapshot = useSyncExternalStore(
     ui.sessionStream.subscribe,
-    () => artifactLane ? ui.sessionStream.getArtifactRevision(artifactLane) : 0,
-    () => artifactLane ? ui.sessionStream.getArtifactRevision(artifactLane) : 0,
+    () => (artifactLane ? ui.sessionStream.getSnapshot(artifactLane) : null),
+    () => (artifactLane ? ui.sessionStream.getSnapshot(artifactLane) : null),
   );
+  const liveArtifactRevision = artifactLane
+    ? ui.sessionStream.getArtifactRevision(artifactLane)
+    : 0;
   const openLiveArtifact = useCallback((path: string) => {
     requestPaneActivation(FILES_SURFACE_ID);
     requestExplorerFileOpen(path);
   }, []);
   const liveArtifactProjection = useMemo(() => {
-    if (!artifactLane) return { artifacts: [], turnActive: false };
-    const stream = ui.sessionStream.getSnapshot(artifactLane);
+    if (!artifactLane || !streamSnapshot) return { artifacts: [], turnActive: false };
     return {
       artifacts: latestArtifactsFromStream(
-        [...stream.rows.values()],
+        [...streamSnapshot.rows.values()],
         openLiveArtifact,
       ),
-      turnActive: stream.turnActive,
+      turnActive: streamSnapshot.turnActive,
     };
-  }, [liveArtifactRevision, artifactLane, openLiveArtifact, ui.sessionStream]);
+  }, [liveArtifactRevision, artifactLane, openLiveArtifact, streamSnapshot]);
+  const queueProjection = useMemo(
+    () =>
+      liveSource && artifactLane && typeof ui.queueProjection === "function"
+        ? ui.queueProjection(name, authority)
+        : null,
+    [artifactLane, authority, liveSource, name, streamSnapshot, ui],
+  );
 
   const terminalGateway = snapshot.status?.connected && sourceCurrent ? snapshot.status.gatewayUrl : null;
   const terminalAgentId = member?.agentId;
@@ -260,12 +349,18 @@ export function AgentBrief({
         name: displayName,
         authority,
         gatewayUrl,
+        liveSource,
         member,
         runtime,
         runtimePhase: runtimeSnapshot?.phase,
+        runtimeInvalid: runtimeSnapshot?.report.invalid,
         runtimes,
         avatar,
-        model,
+        modelSnapshot,
+        streamSnapshot,
+        artifactLane,
+        queueMessages: queueProjection?.messages ?? [],
+        hookRequests,
         threads: snapshot.threads,
         artifacts,
         liveArtifacts: liveArtifactProjection.artifacts,
@@ -278,23 +373,29 @@ export function AgentBrief({
           : undefined,
       }),
     [
+      artifactLane,
       artifacts,
       avatar,
       member,
-      model,
+      modelSnapshot,
       name,
       displayName,
       authority?.agentId,
       authority?.sessionId,
       gatewayUrl,
+      hookRequests,
+      liveSource,
       sourceCurrent,
       liveArtifactProjection,
+      queueProjection,
+      streamSnapshot,
       terminalGateway,
       terminalAgentId,
       terminalSessionId,
       refreshAfterLifecycle,
       runtime,
       runtimeSnapshot?.phase,
+      runtimeSnapshot?.report.invalid,
       runtimes,
       snapshot.threads,
       snapshot.status?.gatewayUrl,
@@ -330,12 +431,18 @@ function buildAgentBriefContract({
   name,
   authority,
   gatewayUrl,
+  liveSource,
   member,
   runtime,
   runtimePhase,
+  runtimeInvalid,
   runtimes,
   avatar,
-  model,
+  modelSnapshot,
+  streamSnapshot,
+  artifactLane,
+  queueMessages,
+  hookRequests,
   threads,
   artifacts,
   liveArtifacts,
@@ -347,12 +454,18 @@ function buildAgentBriefContract({
   name: string;
   authority?: NexusSessionLaneAuthority;
   gatewayUrl?: string;
+  liveSource: boolean;
   member: NexusMember | null;
   runtime: NexusRuntime | null;
   runtimePhase?: RuntimeSnapshotState["phase"];
+  runtimeInvalid?: boolean;
   runtimes: readonly NexusRuntime[] | null;
   avatar: NexusAvatar;
-  model: string | null;
+  modelSnapshot: ReturnType<NexusUi["sessionModelSnapshot"]>;
+  streamSnapshot: ReturnType<NexusUi["sessionStream"]["getSnapshot"]> | null;
+  artifactLane: string | null;
+  queueMessages: ReturnType<NexusUi["queueProjection"]>["messages"];
+  hookRequests: readonly LaneHookRequest[];
   threads: readonly NexusThread[];
   artifacts: EgregoreBriefArtifacts | null;
   liveArtifacts: readonly SessionBriefArtifact[];
@@ -381,22 +494,21 @@ function buildAgentBriefContract({
     : runtimePhase === "unavailable" ? "connection unavailable"
     : runtimePhase === "awaitingSnapshot" ? "awaiting runtime snapshot"
     : runtimePhase === "ready" && !runtime ? "runtime absent" : undefined;
-  let telemetry: SessionBriefContract["telemetry"];
-  if (runtime?.modelReport != null && member?.agentId && member.sessionId
-      && runtime.agentId === member.agentId && runtime.runtimeId === member.sessionId) {
-    try {
-      const report = parseRuntimeModelReport(runtime.modelReport);
-      telemetry = buildTelemetrySummary(report.telemetry, !connected ? "disconnected"
-        : runtimePhase && runtimePhase !== "ready" ? runtimePhase
-        : !live || runtime.active === false || !isLivePresence(runtime.presence) || !report.observerActive
-          ? "stale" : runtimePhase === "ready" ? "connected" : "snapshot");
-    } catch {
-      telemetry = { rows: buildTelemetrySummary(undefined).rows.map((row) => ({ ...row, status: "invalid" })) };
-    }
-  }
-  if (!telemetry && runtimePhase) {
-    telemetry = buildTelemetrySummary(undefined, runtimePhase === "ready" ? "connected" : runtimePhase);
-  }
+  const liveFacts = resolveBriefLiveFacts({
+    member,
+    runtime,
+    runtimePhase,
+    runtimeInvalid,
+    connected: Boolean(connected),
+    liveSource,
+    modelSnapshot,
+    streamSnapshot,
+    queueMessages,
+    isQueueCommandDismissed: artifactLane
+      ? (id) => ui.sessionStream.isQueueCommandDismissed(artifactLane, id)
+      : undefined,
+    hookRequests,
+  });
   const lastSeen = runtime?.lastHeartbeat ?? runtime?.startedAt ?? null;
   const joinedThreads = threads.filter((thread) =>
     thread.members.includes(name),
@@ -449,7 +561,13 @@ function buildAgentBriefContract({
         node: <Identicon name={avatar.seed} />,
       },
       status: {
-        state: unavailable ? "unknown" : presence === "busy" ? "running" : live ? "online" : "offline",
+        state: unavailable
+          ? "unknown"
+          : presence === "busy" || liveFacts.compactionActive || liveFacts.turnActive
+            ? "running"
+            : live
+              ? "online"
+              : "offline",
         label:
           unavailable ? `${unavailable} · ${member ? `last reported ${presence}` : "presence unknown"}`
           : presence === "busy"
@@ -462,9 +580,12 @@ function buildAgentBriefContract({
       // No switcher — there is no real model-switch command, and a picker
       // that writes local storage would fabricate state the runtime never
       // acknowledged.
-      model: { id: model ?? "not reported" },
+      model: { id: liveFacts.model.displayModel ?? "not reported" },
       project: member?.project ?? projectFromCwd(cwd),
       worktree: worktreeFromCwd(cwd),
+      ...(liveFacts.model.pendingSwitch
+        ? { meta: [{ label: "Switch", value: liveFacts.model.pendingSwitch }] }
+        : {}),
       provenance: {
         id: harness,
         logo: { kind: "text", value: harnessLogoText(harness) },
@@ -473,9 +594,10 @@ function buildAgentBriefContract({
         title: descriptor?.name ?? member?.agent ?? "unknown",
       },
     },
-    telemetry,
+    telemetry: liveFacts.telemetry,
     // Canonical telemetry owns numbers; Compact remains a separate guarded action.
     context: ui.store.getSnapshot().gatewayOffline ? {} : {
+      ...liveFacts.context,
       compact: () => compactLane(ui, name, member, capturedGateway),
     },
     drilldown: {
@@ -496,16 +618,23 @@ function buildAgentBriefContract({
             { title: `${descriptor?.name ?? harness} harness` },
           ),
       },
-      // currentWork is the roster's real activity line; the gateway does not
-      // report when the turn started, so no elapsed clock.
-      live:
-        live && member?.currentWork ? { label: member.currentWork } : undefined,
+      // Live activity priority: active compaction > waiting requests >
+      // roster currentWork > active turn.
+      live: liveFacts.liveActivity ? { label: liveFacts.liveActivity } : undefined,
     },
     tasks: {
       subagents: [],
       background: [],
     },
     session: [
+      {
+        kind: "facts",
+        id: "live-status",
+        label: "Live status",
+        meta: liveFacts.liveTag,
+        defaultOpen: true,
+        rows: liveFacts.liveStatusRows,
+      },
       {
         kind: "chips",
         id: "tools",
@@ -530,7 +659,11 @@ function buildAgentBriefContract({
         id: "profile",
         title: "Profile",
         rows: [
-          { label: "Model", value: model, mono: true },
+          { label: "Model", value: liveFacts.model.displayModel, mono: true },
+          { label: "Reasoning", value: liveFacts.model.effortLabel },
+          ...(liveFacts.model.pendingSwitch
+            ? [{ label: "Model switch", value: liveFacts.model.pendingSwitch }]
+            : []),
           { label: "Role", value: member?.role ?? "unassigned" },
           { label: "Project", value: member?.project ?? projectFromCwd(cwd) },
           {
@@ -543,6 +676,13 @@ function buildAgentBriefContract({
             value: cwd ? `${worktreeFromCwd(cwd)} · current` : "—",
           },
         ],
+      },
+      {
+        id: "live-status",
+        title: "Live status",
+        tag: liveFacts.liveTag,
+        tone: liveFacts.waitingRequestsCount > 0 ? "warn" : "normal",
+        rows: liveFacts.liveStatusRows,
       },
       {
         id: "runtime",

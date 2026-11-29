@@ -53,20 +53,33 @@ function usageRow(value: TokenUsageObservation) {
 function contextRow(value: ContextObservation) {
   let summary = "Context reported";
   let meter: Row["meter"];
+  const derivedRemaining = !value.remainingPercent && value.usedPercent && value.usedPercent.value <= 100
+    ? {
+        value: 100 - value.usedPercent.value,
+        provenance: value.usedPercent.provenance === "native" ? "derived" : value.usedPercent.provenance,
+      }
+    : null;
   if (value.remainingPercent) meter = { value: value.remainingPercent.value, max: 100, label: `Remaining context · ${value.remainingPercent.provenance}` };
+  else if (derivedRemaining) meter = { value: derivedRemaining.value, max: 100, label: `Remaining context · ${derivedRemaining.provenance}` };
   else if (value.usedPercent) meter = { value: value.usedPercent.value, max: 100, label: `Used context · ${value.usedPercent.provenance}` };
   else if (value.effectiveCapacityTokens) {
     const metric = value.remainingTokens ?? value.usedTokens;
     if (metric) meter = { value: metric.value, max: value.effectiveCapacityTokens.value,
       label: `${value.remainingTokens ? "Remaining" : "Used"} context · ${metric.provenance} · capacity ${value.effectiveCapacityTokens.provenance}` };
   }
-  const priorities = [
-    ["remainingPercent", "% remaining"], ["remainingTokens", " tokens remaining"],
-    ["usedPercent", "% used"], ["usedTokens", " tokens used"], ["effectiveCapacityTokens", " tokens capacity"],
-  ] as const;
-  for (const [key, suffix] of priorities) {
-    const metric = value[key];
-    if (metric) { summary = `${count(metric.value)}${suffix} · ${metric.provenance}`; break; }
+  if (value.remainingPercent) {
+    summary = `${count(value.remainingPercent.value)}% remaining · ${value.remainingPercent.provenance}`;
+  } else if (derivedRemaining) {
+    summary = `${count(derivedRemaining.value)}% remaining · ${derivedRemaining.provenance}`;
+  } else {
+    const priorities = [
+      ["remainingTokens", " tokens remaining"],
+      ["usedPercent", "% used"], ["usedTokens", " tokens used"], ["effectiveCapacityTokens", " tokens capacity"],
+    ] as const;
+    for (const [key, suffix] of priorities) {
+      const metric = value[key];
+      if (metric) { summary = `${count(metric.value)}${suffix} · ${metric.provenance}`; break; }
+    }
   }
   const details = evidence(value);
   for (const [key, label, unit] of [["effectiveCapacityTokens", "Effective capacity", " tokens"],

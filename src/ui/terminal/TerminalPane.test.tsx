@@ -626,4 +626,97 @@ describe("TerminalPane", () => {
     expect(first.container.textContent?.includes("CURRENT SCREEN")).toBe(true);
   });
 
+  it("replays complete history and its grid changes without reattaching by name", async () => {
+    let output!: (data: string) => void;
+    let size!: (value: { cols: number; rows: number }) => void;
+    const connect = vi.fn(async () => ({
+      onOutput(listener: typeof output) { output = listener; return vi.fn(); },
+      onSize(listener: typeof size) { size = listener; return vi.fn(); },
+      write: vi.fn(), resize: vi.fn(), close: vi.fn(),
+    }));
+    registerTerminalProvider(pane.terminalBinding.endpoint.providerId, { connect });
+    const view = render(<TerminalPane pane={pane} />);
+    await waitFor(() => expect(output).toBeDefined());
+    act(() => {
+      size({ cols: 80, rows: 24 });
+      output("FIRST");
+      size({ cols: 100, rows: 30 });
+      output("SECOND");
+    });
+
+    const factory = vi.mocked(createWtermGhosttyAdapter);
+    const original = factory.getMockImplementation()!;
+    const events: Array<string | [number, number]> = [];
+    factory.mockImplementationOnce(async (...args) => {
+      const engine = await original(...args);
+      return {
+        ...engine,
+        write(data) { events.push(String(data)); engine.write(data); },
+        resize(cols, rows) { events.push([cols, rows]); engine.resize(cols, rows); },
+      };
+    });
+    act(() => {
+      factory.mock.calls[0]![1].onError?.(new WebAssembly.RuntimeError("unreachable"));
+      output("DURING RECOVERY");
+    });
+
+    await waitFor(() => expect(events).toEqual([[80, 24], "FIRST", [100, 30], "SECOND", "DURING RECOVERY"]));
+    expect(view.getByTestId("terminal-pane").textContent).toBe("FIRSTSECONDDURING RECOVERY");
+    expect(terminalMockState.engines[0]?.dispose).toHaveBeenCalledOnce();
+    expect(connect).toHaveBeenCalledOnce();
+  });
+
+  it("removes a failed view when a complete replay is unavailable", async () => {
+    let output!: (data: string | Uint8Array) => void;
+    const connect = vi.fn(async () => ({
+      onOutput(listener: typeof output) { output = listener; return vi.fn(); },
+      write: vi.fn(), resize: vi.fn(), close: vi.fn(),
+    }));
+    registerTerminalProvider(pane.terminalBinding.endpoint.providerId, { connect });
+    const view = render(<TerminalPane pane={pane} />);
+    await waitFor(() => expect(output).toBeDefined());
+    act(() => {
+      output("INITIAL SCREEN");
+      output(new Uint8Array(300_000));
+      vi.mocked(createWtermGhosttyAdapter).mock.calls[0]![1].onError?.(new WebAssembly.RuntimeError("unreachable"));
+    });
+    await waitFor(() => expect(view.getByRole("alert").textContent).toContain("Terminal screen recovery failed"));
+    expect(view.queryByTestId("terminal-pane")).toBeNull();
+    expect(terminalMockState.engines[0]?.dispose).toHaveBeenCalledOnce();
+    expect(connect).toHaveBeenCalledOnce();
+  });
+
+  it("ignores output and start rejection from the retired exact attachment", async () => {
+    const factory = vi.mocked(createWtermGhosttyAdapter);
+    let staleOutput!: (data: string) => void;
+    let rejectStart!: (error: Error) => void;
+    const oldStart = new Promise<void>((_resolve, reject) => { rejectStart = reject; });
+    const close = vi.fn();
+    const connect = vi.fn()
+      .mockImplementationOnce(async () => ({
+        replayStrategy: "fresh-connection",
+        onOutput(listener: typeof staleOutput) { staleOutput = listener; return vi.fn(); },
+        start() {
+          factory.mock.calls[0]![1].onError?.(new WebAssembly.RuntimeError("unreachable"));
+          return oldStart;
+        },
+        write: vi.fn(), resize: vi.fn(), close,
+      }))
+      .mockImplementationOnce(async () => ({
+        replayStrategy: "fresh-connection",
+        onOutput(listener: typeof staleOutput) { listener("CURRENT SCREEN"); return vi.fn(); },
+        write: vi.fn(), resize: vi.fn(), close: vi.fn(),
+      }));
+    registerTerminalProvider(pane.terminalBinding.endpoint.providerId, { connect });
+    const view = render(<TerminalPane pane={pane} />);
+    await waitFor(() => expect(view.getByTestId("terminal-pane").textContent).toBe("CURRENT SCREEN"));
+    await act(async () => {
+      staleOutput("STALE SCREEN");
+      rejectStart(new Error("Retired terminal attach"));
+    });
+    expect(view.getByTestId("terminal-pane").textContent).toBe("CURRENT SCREEN");
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(close).toHaveBeenCalledOnce();
+  });
 });

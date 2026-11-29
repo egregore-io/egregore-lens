@@ -8,6 +8,7 @@ import type {
 } from "@/ui/workbench/protocol/terminalBinding";
 
 const DEFAULT_DISPOSE_TTL_MS = 5_000;
+const RENDER_RECOVERY_COOLDOWN_MS = 5_000;
 const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
 // Replay cap for late-attaching views (a second pane opening on a live pty gets the
@@ -15,6 +16,8 @@ const DEFAULT_ROWS = 24;
 const OUTPUT_REPLAY_MAX_CHARS = 256_000;
 
 type OutputChunk = string | Uint8Array;
+type GridSize = { cols: number; rows: number };
+type ReplayEntry = { data: OutputChunk } | GridSize;
 type ErrorListener = (error: string | null) => void;
 
 export type TerminalSessionHandle = {
@@ -56,12 +59,13 @@ class TerminalConnectionSession {
   private remoteSized = false;
   private pendingPtySize: { cols: number; rows: number } | null = null;
   private unsubscribeSize: (() => void) | null = null;
-  private readonly replay: OutputChunk[] = [];
+  private readonly replay: ReplayEntry[] = [];
+  private replayStartSize: GridSize | null = null;
+  private replayTruncated = false;
   private replayChars = 0;
   private readonly views = new Set<TerminalView>();
   private readonly mountingViews = new Set<TerminalView>();
   private readonly mountWaiters = new Set<() => void>();
-  private readonly errorListeners = new Set<ErrorListener>();
 
   constructor(key: string, binding: TerminalPaneBinding, private readonly cacheable = true) {
     this.key = key;
@@ -70,28 +74,17 @@ class TerminalConnectionSession {
 
   acquire(binding: TerminalPaneBinding, container: HTMLElement): TerminalSessionHandle {
     this.binding = binding;
+    const view = new TerminalView(this, container);
+    this.retainView(view);
+    if (this.errorMessage) view.fail(this.errorMessage);
+    else void view.mount();
+    return view.handle();
+  }
+
+  private retainView(view: TerminalView): void {
     this.refCount += 1;
     this.cancelDisposeTimer();
-    const view = new TerminalView(this, container);
     this.mountingViews.add(view);
-    void view.mount();
-
-    let released = false;
-    return {
-      host: view.host,
-      error: () => this.errorMessage,
-      onError: (listener: ErrorListener) => {
-        this.errorListeners.add(listener);
-        listener(this.errorMessage);
-        return () => this.errorListeners.delete(listener);
-      },
-      release: () => {
-        if (released) return;
-        released = true;
-        view.dispose();
-        this.release();
-      },
-    };
   }
 
   prefersFreshConnection(): boolean {
@@ -106,12 +99,40 @@ class TerminalConnectionSession {
     return Boolean(this.binding.endpoint.writable);
   }
 
-  gridSize(): { cols: number; rows: number } {
+  gridSize(): GridSize {
     return { cols: this.cols, rows: this.rows };
   }
 
-  replaySnapshot(): readonly OutputChunk[] {
-    return this.replay;
+  replayGridSize(): GridSize {
+    return this.replayStartSize ?? this.gridSize();
+  }
+
+  replayTo(view: TerminalView): void {
+    const { cols, rows } = this.replayGridSize();
+    view.resizeEngine(cols, rows);
+    for (const entry of this.replay) {
+      if ("data" in entry) view.write(entry.data);
+      else view.resizeEngine(entry.cols, entry.rows);
+    }
+  }
+
+  recoverySessionFor(view: TerminalView): TerminalConnectionSession | null {
+    if (this.prefersFreshConnection()) {
+      const fresh = new TerminalConnectionSession(this.key, this.binding, false);
+      fresh.cols = this.cols;
+      fresh.rows = this.rows;
+      // Rebuild the viewer at the source size. Only the normal pane resize path
+      // can drive the PTY, and the new attachment will send its current size first.
+      fresh.sizeSettled = true;
+      freshSessions.add(fresh);
+      this.releaseView(view, true);
+      fresh.retainView(view);
+      return fresh;
+    }
+    if (this.replayTruncated) return null;
+    this.unregisterView(view);
+    this.mountingViews.add(view);
+    return this;
   }
 
   /** Whether this endpoint lets our panes drive the pty winsize (tmux-client resizer). */
@@ -137,8 +158,7 @@ class TerminalConnectionSession {
       this.applyGridSize(fit.cols, fit.rows);
       this.sendPtyResize(fit.cols, fit.rows);
     } else if (!this.remoteSized) {
-      this.cols = fit.cols;
-      this.rows = fit.rows;
+      this.applyGridSize(fit.cols, fit.rows);
     }
   }
 
@@ -172,6 +192,7 @@ class TerminalConnectionSession {
 
   private applyGridSize(cols: number, rows: number): void {
     if (cols === this.cols && rows === this.rows) return;
+    if (this.replayStartSize) this.bufferReplay({ cols, rows });
     this.cols = cols;
     this.rows = rows;
     for (const view of this.views) view.resizeEngine(cols, rows);
@@ -256,7 +277,7 @@ class TerminalConnectionSession {
       this.unsubscribeSize = null;
       const failed = this.connection;
       this.connection = null;
-      if (failed) void Promise.resolve().then(() => failed.close()).catch(() => undefined);
+      if (failed) closeConnection(failed);
       this.setError(error instanceof Error ? error.message : String(error));
     } finally {
       this.initPromise = null;
@@ -264,25 +285,28 @@ class TerminalConnectionSession {
   }
 
   private broadcast(data: OutputChunk): void {
-    this.bufferReplay(data);
+    this.bufferReplay({ data });
     for (const view of this.views) view.write(data);
   }
 
-  private bufferReplay(data: OutputChunk): void {
-    this.replay.push(data);
-    this.replayChars += typeof data === "string" ? data.length : data.byteLength;
+  private bufferReplay(entry: ReplayEntry): void {
+    this.replayStartSize ??= this.gridSize();
+    this.replay.push(entry);
+    this.replayChars += replayCost(entry);
     while (this.replayChars > OUTPUT_REPLAY_MAX_CHARS && this.replay.length > 1) {
-      const dropped = this.replay.shift();
-      if (dropped) {
-        this.replayChars -= typeof dropped === "string" ? dropped.length : dropped.byteLength;
-      }
+      const dropped = this.replay.shift()!;
+      this.replayChars -= replayCost(dropped);
+      if ("data" in dropped) this.replayTruncated = true;
+      else this.replayStartSize = dropped;
     }
   }
 
-  private release(): void {
+  releaseView(view: TerminalView, immediately = false): void {
+    this.unregisterView(view);
     this.refCount = Math.max(0, this.refCount - 1);
-    if (this.refCount > 0) return;
-    if (!this.cacheable) {
+    if (this.disposed || this.refCount > 0) return;
+    if (immediately || !this.cacheable) {
+      if (sessions.get(this.key) === this) sessions.delete(this.key);
       this.dispose();
       return;
     }
@@ -302,7 +326,7 @@ class TerminalConnectionSession {
 
   private setError(message: string): void {
     this.errorMessage = message;
-    for (const listener of this.errorListeners) listener(message);
+    for (const view of new Set([...this.views, ...this.mountingViews])) view.fail(message);
   }
 
   private dispose(): void {
@@ -318,10 +342,24 @@ class TerminalConnectionSession {
     for (const view of new Set([...this.views, ...this.mountingViews])) view.dispose();
     this.views.clear();
     this.mountingViews.clear();
-    void this.connection?.close();
+    const connection = this.connection;
     this.connection = null;
-    this.errorListeners.clear();
+    if (connection) closeConnection(connection);
   }
+}
+
+function closeConnection(connection: TerminalConnection): void {
+  try {
+    void Promise.resolve(connection.close()).catch(() => undefined);
+  } catch {
+    // The reader has already been retired locally.
+  }
+}
+
+function replayCost(entry: ReplayEntry): number {
+  if (!("data" in entry)) return 1;
+  const { data } = entry;
+  return Math.max(1, typeof data === "string" ? data.length : data.byteLength);
 }
 
 /**
@@ -334,11 +372,16 @@ class TerminalView {
   readonly host: HTMLElement;
   private engine: TerminalEngineAdapter | null = null;
   private disposed = false;
+  private faultQueued = false;
+  private lastRecoveryAt = -Infinity;
+  private replaying = false;
+  private errorMessage: string | null = null;
+  private readonly errorListeners = new Set<ErrorListener>();
   private resizeObserver: ResizeObserver | null = null;
   private resizeDebounce: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
-    private readonly session: TerminalConnectionSession,
+    private session: TerminalConnectionSession,
     private readonly container: HTMLElement,
   ) {
     this.host = document.createElement("div");
@@ -346,60 +389,117 @@ class TerminalView {
     container.append(this.host);
   }
 
-  async mount(): Promise<void> {
-    const { cols, rows } = this.session.gridSize();
-    let engine: TerminalEngineAdapter;
+  handle(): TerminalSessionHandle {
+    return {
+      host: this.host,
+      error: () => this.errorMessage,
+      onError: (listener) => {
+        this.errorListeners.add(listener);
+        listener(this.errorMessage);
+        return () => this.errorListeners.delete(listener);
+      },
+      release: () => this.dispose(),
+    };
+  }
+
+  async mount(recovering = false): Promise<void> {
+    const { cols, rows } = this.session.replayGridSize();
     try {
-      engine = await createWtermGhosttyAdapter(this.host, {
+      const engine = await createWtermGhosttyAdapter(this.host, {
         cols,
         rows,
         autoResize: false,
         writable: this.session.writable,
-        onData: (data) => this.session.writeInput(data),
+        onData: (data) => {
+          if (!this.disposed && !this.faultQueued && !this.replaying) this.session.writeInput(data);
+        },
         onTitle: () => undefined,
+        onError: (error) => this.handleEngineError(error),
       });
-    } catch {
-      // A failed engine cannot hold another view's initial stream behind its pending mount.
-      this.session.unregisterView(this);
+      if (this.disposed) {
+        engine.dispose();
+        return;
+      }
+      this.engine = engine;
+      if (!recovering) this.session.settleSizeFrom(engine, this.container);
+      // Replay and subscribe in the same turn so live output cannot be missed or doubled.
+      this.replaying = true;
+      this.session.replayTo(this);
+      this.replaying = false;
+      if (this.faultQueued) return;
+      this.session.registerView(this);
+    } catch (error) {
+      this.replaying = false;
+      this.handleEngineError(error);
       return;
     }
-    if (this.disposed) {
-      engine.dispose();
-      return;
-    }
-    this.engine = engine;
-    // Fix the initial size from the first view, then match this engine to it.
-    this.session.settleSizeFrom(engine, this.container);
-    const settled = this.session.gridSize();
-    engine.resize(settled.cols, settled.rows);
-    // Replay the recent screen so a late-attaching pane isn't blank, THEN register for live
-    // output. Synchronous with no await between, so no chunk is missed or doubled.
-    for (const chunk of this.session.replaySnapshot()) engine.write(chunk);
-    this.session.registerView(this);
     // Panes that may drive the pty watch their own geometry (debounced — a drag emits a
     // burst). Viewer panes install no observer: their resize is a viewport scroll only.
-    if (this.session.drivesPty && typeof ResizeObserver !== "undefined") {
+    if (!this.resizeObserver && this.session.drivesPty && typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver(() => this.scheduleDriveResize());
       this.resizeObserver.observe(this.container);
     }
+  }
+
+  private handleEngineError(error: unknown): void {
+    if (this.disposed || this.faultQueued) return;
+    this.faultQueued = true;
+    if (this.resizeDebounce) clearTimeout(this.resizeDebounce);
+    this.resizeDebounce = null;
+    // Let WTerm/IPC unwind before detaching listeners or destroying the engine.
+    queueMicrotask(() => {
+      if (this.disposed) return;
+      this.disposeEngine();
+      const now = performance.now();
+      const recovery = now - this.lastRecoveryAt >= RENDER_RECOVERY_COOLDOWN_MS
+        ? this.session.recoverySessionFor(this)
+        : null;
+      if (!recovery) {
+        const detail = error instanceof Error ? error.message : String(error);
+        this.fail(`Terminal screen recovery failed: ${detail}`);
+        return;
+      }
+      this.lastRecoveryAt = now;
+      this.session = recovery;
+      this.faultQueued = false;
+      void this.mount(true);
+    });
   }
 
   private scheduleDriveResize(): void {
     if (this.resizeDebounce) clearTimeout(this.resizeDebounce);
     this.resizeDebounce = setTimeout(() => {
       this.resizeDebounce = null;
-      if (this.disposed || !this.engine) return;
-      this.session.driveResizeFrom(this.engine, this.container);
+      if (this.engine && !this.faultQueued) this.session.driveResizeFrom(this.engine, this.container);
     }, 250);
   }
 
   write(data: OutputChunk): void {
-    this.engine?.write(data);
+    if (!this.faultQueued) this.engine?.write(data);
   }
 
   /** Re-size this view's grid to the (endpoint-declared) pty size. Viewport semantics stay. */
   resizeEngine(cols: number, rows: number): void {
-    this.engine?.resize(cols, rows);
+    if (!this.faultQueued) this.engine?.resize(cols, rows);
+  }
+
+  fail(message: string): void {
+    this.errorMessage = message;
+    this.dispose();
+    for (const listener of this.errorListeners) listener(message);
+    this.errorListeners.clear();
+  }
+
+  private disposeEngine(): void {
+    const engine = this.engine;
+    this.engine = null;
+    try {
+      engine?.dispose();
+    } catch {
+      // Even a broken renderer teardown must not keep its DOM or prevent recovery.
+    } finally {
+      this.host.replaceChildren();
+    }
   }
 
   dispose(): void {
@@ -409,9 +509,8 @@ class TerminalView {
     this.resizeDebounce = null;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
-    this.session.unregisterView(this);
-    this.engine?.dispose();
-    this.engine = null;
+    this.session.releaseView(this);
+    this.disposeEngine();
     this.host.remove();
   }
 }

@@ -25,14 +25,16 @@ export async function createWtermGhosttyAdapter(
   options: TerminalEngineOptions,
 ): Promise<TerminalEngineAdapter> {
   const core = await GhosttyCore.load({ wasmPath: ghosttyWasmUrl });
+  const { renderCore, invalidateAll } = withRowInvalidation(core);
   const terminal = new WTerm(host, {
     cols: options.cols,
     rows: options.rows,
-    core: invalidateCursorVisibility(core),
+    core: renderCore,
     autoResize: options.autoResize ?? typeof ResizeObserver !== "undefined",
     cursorBlink: true,
     debug: true,
-    onData: options.writable ? options.onData : undefined,
+    // A missing callback makes WTerm echo keyboard input into its local parser.
+    onData: options.writable ? options.onData : () => undefined,
     onResize: options.onResize,
     onTitle: options.onTitle,
   });
@@ -40,7 +42,59 @@ export async function createWtermGhosttyAdapter(
   // after Pop out focused the frame or the user moved to another control.
   const doc = host.ownerDocument;
   const previousFocus = doc.activeElement;
-  await terminal.init();
+  let initialized = false;
+  let failed = false;
+  let checking = false;
+  function guard<T>(operation: () => T): T | undefined {
+    if (failed) return;
+    if (checking) return operation();
+    checking = true;
+    // The pinned Ghostty loader exposes integrity diagnostics only through this
+    // synchronous WASM import. Scope interception to one operation on this instance.
+    const log = console.log;
+    console.log = (...args: unknown[]) => {
+      log.apply(console, args);
+      if (args[0] === "[ghostty-vt]" && typeof args[1] === "string" &&
+          args[1].includes("page integrity violation")) {
+        throw new Error(args[1].trim());
+      }
+    };
+    try {
+      return operation();
+    } catch (error) {
+      failed = true;
+      if (!initialized || !options.onError) throw error;
+      options.onError(error);
+    } finally {
+      console.log = log;
+      checking = false;
+    }
+  }
+
+  // WTerm 0.3.4 calls these from RAF and its synchronized-output timeout,
+  // outside write/resize. Keep the private integration local to the adapter.
+  const render = terminal["_doRender"].bind(terminal);
+  terminal["_doRender"] = () => { guard(render); };
+  const setupRenderer: (cols: number, rows: number) => void = terminal["_setupRenderer"].bind(terminal);
+  terminal["_setupRenderer"] = (cols: number, rows: number) => { guard(() => setupRenderer(cols, rows)); };
+  const write = terminal.write.bind(terminal);
+  terminal.write = (data) => {
+    guard(() => {
+      const wasAlternate = core.usingAltScreen();
+      write(data);
+      if (wasAlternate !== core.usingAltScreen()) invalidateAll();
+    });
+  };
+  const resize = terminal.resize.bind(terminal);
+  terminal.resize = (cols, rows) => {
+    if (terminal.cols === cols && terminal.rows === rows) return;
+    guard(() => {
+      invalidateAll();
+      resize(cols, rows);
+    });
+  };
+  await guard(() => terminal.init());
+  initialized = true;
   if (
     previousFocus instanceof HTMLElement && previousFocus !== doc.body &&
     previousFocus.isConnected && !host.contains(previousFocus) && host.contains(doc.activeElement)
@@ -62,7 +116,7 @@ export async function createWtermGhosttyAdapter(
       terminal.resize(cols, rows);
     },
     resizeToFit(size) {
-      return resizeTerminalToFit(terminal, host, size);
+      return guard(() => resizeTerminalToFit(terminal, host, size)) ?? null;
     },
     focus() {
       terminal.focus();
@@ -91,14 +145,14 @@ export async function createWtermGhosttyAdapter(
  */
 export function resetGhosttyCoreForTest(): void {}
 
-/** wterm 0.3.4 invalidates a cursor row on position changes, but not visibility
- * changes. Keep using its public core contract: only mark the affected cursor
- * rows dirty when visibility changes between rendered frames. VT state stays
- * entirely in Ghostty; no private renderer fields or replacement parser. */
-function invalidateCursorVisibility(core: GhosttyCore): GhosttyCore {
+/** Ghostty marks erased rows dirty. Also repaint the full viewport on new grids
+ * and screen switches, and invalidate the cursor rows on visibility changes. */
+function withRowInvalidation(core: GhosttyCore) {
   let previous: ReturnType<GhosttyCore["getCursor"]> | undefined;
+  let repaintAll = true;
   const methods = new Map<PropertyKey, unknown>();
   const isDirtyRow = (row: number): boolean => {
+    if (repaintAll) return true;
     const cursor = core.getCursor();
     return core.isDirtyRow(row) || Boolean(previous && previous.visible !== cursor.visible &&
       (row === previous.row || row === cursor.row));
@@ -106,8 +160,9 @@ function invalidateCursorVisibility(core: GhosttyCore): GhosttyCore {
   const clearDirty = () => {
     previous = { ...core.getCursor() };
     core.clearDirty();
+    repaintAll = false;
   };
-  return new Proxy(core, {
+  const renderCore = new Proxy(core, {
     get(target, property) {
       if (property === "isDirtyRow") return isDirtyRow;
       if (property === "clearDirty") return clearDirty;
@@ -117,6 +172,7 @@ function invalidateCursorVisibility(core: GhosttyCore): GhosttyCore {
       return methods.get(property);
     },
   });
+  return { renderCore, invalidateAll: () => { repaintAll = true; } };
 }
 
 function resizeTerminalToFit(

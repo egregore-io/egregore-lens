@@ -92,6 +92,8 @@ is:
 - `onData(bytes)` emits encoded input bytes when the endpoint is writable.
 - `onResize(cols, rows)` is optional and emits terminal geometry to the provider
   only when the endpoint explicitly declares `resizePty: true`.
+- `onError(error)` is optional and reports a renderer failure to the owner so it
+  can replace the engine and restore the view (§10).
 - `snapshotText()` is test/debug-only.
 - `dispose()` releases engine/provider resources.
 
@@ -286,3 +288,26 @@ an additional authenticated viewer, never another PTY or agent runtime.
 Legacy name-only endpoints keep their existing restoration policy. A name may have been
 reassigned; it cannot authorize an automatic fresh connection to a replacement runtime.
 The initial listener-before-reader fix applies to both exact and legacy attachments.
+
+## 10. Renderer recovery and full redraws (T-545)
+
+The engine adapter contains renderer exceptions and Ghostty integrity failures during
+terminal operations and deferred paints. Lens immediately retires the affected engine
+and clears its pane's damaged display. The replacement has a fresh WASM instance and
+repaints the source screen. Other views keep their own engines and connections.
+
+For a provider declaring `replayStrategy: "fresh-connection"`, the affected view opens
+its own fresh attachment to the same endpoint under §9. It subscribes to authoritative
+size and output before starting the reader, then renders that source's current screen
+and subsequent output in order. The affected view stops consuming the original stream
+before switching. The existing attachment continues serving any other views.
+
+Shared providers without a fresh-screen guarantee may restore a view from a complete
+retained stream, with PTY geometry applied in stream order. This replay is bounded.
+Legacy name-only endpoints stay on their original attachment. When no complete replay
+is available, the source fails, or the replacement fails during restoration, the pane
+uses its terminal error display. Recovery sends no input or PTY resize commands.
+
+Full-screen clears and alternate-screen changes repaint the affected grid from Ghostty's
+current cells, including when a control sequence crosses output chunks. Ghostty owns
+the VT state throughout redraw and recovery.

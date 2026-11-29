@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Bell, ChevronDown, ChevronUp, Gauge, Maximize2 } from "lucide-react";
+import { Bell, ChevronDown, ChevronUp, Clock3, Gauge, Maximize2 } from "lucide-react";
 import { useUsage, type UsageAccount } from "@/ports/usage/UsagePort";
 import { useNavigation } from "@/ui/extensions/host";
 import { Tooltip, TooltipProvider } from "@/ui/design/primitives";
 import { amount, profiles, profileName, proxyView, readingStatus, resetTime, sortedWindows, tone, useUsageClock, weeklyWarning, type UsageData } from "./usagePresentation";
 import { UsageDetails } from "./UsageDetails";
-import { UsageAllowanceBars } from "./UsageAllowanceBars";
+import { allowanceBarWindows, allowanceChipLabel, UsageAllowanceBars } from "./UsageAllowanceBars";
 import "./usage.css";
 
 function StripRow({ account, usage, now, onOpen }: {
@@ -16,6 +16,7 @@ function StripRow({ account, usage, now, onOpen }: {
   const name = profileName(account, usage);
   const windows = sortedWindows(account);
   const [main] = windows;
+  const { selected } = allowanceBarWindows(windows);
   const warning = weeklyWarning(account, usage, now);
   const status = readingStatus(account, usage.readFailed);
   return (
@@ -32,9 +33,15 @@ function StripRow({ account, usage, now, onOpen }: {
           aria-label={name + " usage, " + (main ? main.label + " " + amount(main) + ", " : "") + status}
           data-tone={tone(main?.percent_left ?? null, usage)}>
           <span className="usage-mark" aria-hidden="true">{mark}</span>
-          <span className="usage-strip-name">{name}{(account.stale || usage.readFailed) && main && <small>{status}</small>}</span>
+          <span className="usage-strip-name">{name}</span>
           {main ? <>
-            <UsageAllowanceBars windows={windows} now={now} compact />
+            <span className="usage-strip-label" title={selected.map(w => w.label).join(" · ")}>{selected.map(allowanceChipLabel).join("·")}</span>
+            <UsageAllowanceBars windows={windows} now={now} trackOnly />
+            <strong className="usage-strip-value">{main.resets_at !== null && main.resets_at <= now ? "Awaiting" : amount(main)}</strong>
+            <span className="usage-countdown" title={resetTime(main, now)}>
+              {account.stale || usage.readFailed ? status : main.resets_at === null ? "—" : main.resets_at <= now ? "Awaiting" : <><Clock3 />{resetTime(main, now)}</>}
+            </span>
+            <span className="usage-others" aria-hidden="true" />
             <span className="usage-bell">{warning && <Bell aria-label="Weekly allowance below threshold" />}</span>
           </> : <span className="usage-strip-state">{account.auth_state === "ok" && !account.stale && !usage.readFailed ? "Awaiting a quota reading" : status}</span>}
         </button>

@@ -4,7 +4,6 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageAccount } from "@/ports/usage/UsagePort";
 import { UsageStrip } from "./UsageStrip";
-import { UsageWidget } from "./UsageWidget";
 import { CliProxyPage } from "./CliProxyPage";
 
 const { usage, navigate } = vi.hoisted(() => ({
@@ -48,24 +47,24 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("uses the same agy bars in the widget and details regardless of producer or percentage order", () => {
+it("uses the same agy bars in the compact strip and details regardless of producer or percentage order", () => {
   usage.accounts = [account("agy", { windows: [
     { key: "bucket_1", label: "Gemini Weekly", weekly: true, percent_left: 85, remaining_amount: null, resets_at: now + 5000 },
     { key: "bucket_2", label: "Gemini Daily", weekly: false, percent_left: 74, remaining_amount: null, resets_at: now + 2400 },
     { key: "bucket_3", label: "Claude and GPT Weekly", weekly: true, percent_left: 21, remaining_amount: null, resets_at: now + 5000 },
     { key: "bucket_4", label: "Claude and GPT Daily", weekly: false, percent_left: 14, remaining_amount: null, resets_at: now + 2400 },
   ] })];
-  const dashboard = render(<UsageWidget />);
+  const dashboard = render(<UsageStrip />);
   const meters = (el: HTMLElement) => within(el).getAllByRole("meter").map(m => m.getAttribute("aria-label"));
   const selected = meters(dashboard.container);
-  expect(selected).toEqual(["agy Claude and GPT Weekly left", "agy Claude and GPT Daily left"]);
-  for (const label of ["Gemini Weekly", "Gemini Daily"]) expect(within(dashboard.container).getByText(label)).toBeTruthy();
+  expect(selected).toEqual(["Claude and GPT Weekly left", "Claude and GPT Daily left"]);
+  expect(dashboard.container.querySelector(".usage-allowance-legend")).toBeNull();
   dashboard.unmount();
   const details = render(<CliProxyPage section="usage" onSection={vi.fn()} />);
-  expect(meters(details.container)).toEqual(selected);
+  expect(meters(details.container)).toEqual(selected.map(label => "agy " + label));
   usage.accounts[0].windows.reverse();
   details.rerender(<CliProxyPage section="usage" onSection={vi.fn()} />);
-  expect(meters(details.container)).toEqual(selected);
+  expect(meters(details.container)).toEqual(selected.map(label => "agy " + label));
 });
 
 describe("Projects usage", () => {
@@ -145,7 +144,10 @@ it("uses compact strip labels and keeps full names on meter descriptions", () =>
     { key: "seven_day", label: "7-day limit", percent_left: 73, remaining_amount: null, resets_at: null, weekly: true },
   ] })];
   render(<UsageStrip />);
-  for (const label of ["7d Fable", "5h", "7d"]) expect(screen.getByText(label)).toBeTruthy();
+  expect(screen.getByText("7d·5h")).toBeTruthy();
+  expect(screen.getByTitle("7-day limit · 5-hour limit")).toBeTruthy();
+  expect(screen.queryByText("5h")).toBeNull();
+  expect(document.querySelector(".usage-allowance-legend")).toBeNull();
   expect(screen.getByRole("meter", { name: "7-day limit left" })).toBeTruthy();
 });
 

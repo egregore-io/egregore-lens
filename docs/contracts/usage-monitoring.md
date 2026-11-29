@@ -25,7 +25,7 @@ vendor observations, not a sum of agent tokens or a project cost estimate.
 
 ## Shared allowance bars (T-553)
 
-The shipped usage panel and Projects Center widget use one
+The shipped usage panel and compact Projects Center strip use one
 `UsageAllowanceBars` component. A vendor's governing weekly and short-window
 allowances overlap on the same 0–100% track, each with a distinct series colour,
 label, percentage and reset. One reported window produces one bar, not a
@@ -34,20 +34,21 @@ with their own values and resets. Count-only or unknown windows use an
 unreported track, never a fabricated percent. Elapsed windows await update.
 Selection is independent of consumer order: prefer canonical `seven_day` and
 `five_hour`; otherwise choose the lowest reported percentage in each kind,
-breaking ties by key. Other windows remain labelled. The legacy quick strip
-also reuses this component but is no longer mounted in production: the widget
-intentionally replaces its Projects Center seat. Strip tests are not evidence
-of an additional shipped surface.
+breaking ties by key. Other windows remain labelled in details and hover.
+The compact strip retains its original seat below the projects list, 28px rows,
+account/window labels, percentage and reset columns. Only its meter track uses
+the overlapping fills; the full legend does not add lines to a strip row.
 
-## Projects Center usage widget (T-302)
+## Projects Center usage seat (T-302 correction)
 
-The global Projects Center seats one machine-wide harness usage widget. It
+The global Projects Center mounts the original compact Usage strip, not the
+large Harness usage widget. It
 subscribes through `useUsage` to the same `UsageStore` as the monitor host,
 usage details and CLI Proxy. Mounting another view does not add a poll loop.
 There is no project-dashboard copy or project attribution of these quotas.
 
-Claude, agy, Codex, GLM and OpenCode Go remain visible, including disabled,
-unavailable, disconnected and loading states. Every account retains its own
+The strip retains its original enabled-account visibility policy and unavailable,
+disconnected and loading states. Every account retains its own
 quota windows and observation time. Incompatible allowances are never summed.
 An elapsed reset is awaiting update, not a current percentage. A failed read
 with retained observations is last-known evidence. Account identifiers,
@@ -60,6 +61,6 @@ or cached dashboard reads cannot clear that state; a failed settings write alone
 does not imply failed quota freshness. Unconfirmed quota freshness cannot
 authorize reset-credit spending or current quota alerts.
 
-Focused monitor, store and widget tests enforce these rules. Test Lens
+Focused monitor, store and strip tests enforce these rules. Test Lens
 acceptance must use private state under the shared test-Lens lock; fixture
 quota readings are labeled synthetic, never presented as vendor verification.

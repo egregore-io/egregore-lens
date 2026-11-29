@@ -150,6 +150,7 @@ export function presentWaitingRequests(
     if (!allCurrent || matches.length !== 1) return request;
     const single = matches[0]!;
     return withRequestProject(request, single.project, () => {
+      if (!witnessCurrent(inventoryWitness)) return false;
       const latest = getLatest();
       if (!witnessCurrent(latest.inventoryWitness)) return false;
       const latestApplicable = latest.projects.filter((project) => project.status !== "archived");
@@ -243,16 +244,21 @@ export function usePresentedWaitingAgentRequests() {
       ? fallback.projects
       : [];
   const activeFleets = selected ? selected.fleets : noFleets;
-  const activeInventoryWitness = useMemo<InventoryWitness>(
-    () => ({
-      current: Boolean(selected) && matching.every((entry) => witnessCurrent(entry.inventoryWitness)),
+  const activeInventoryWitness = useMemo<InventoryWitness>(() => {
+    const witnessLiveAtRender =
+      Boolean(selected) && matching.every((entry) => witnessCurrent(entry.inventoryWitness));
+    return {
+      current: witnessLiveAtRender,
       isCurrent: () => {
+        if (!witnessLiveAtRender || !selected) return false;
         const live = readCatalogs().filter((entry) => entry.source === source);
-        return live.length > 0 && live.every((entry) => witnessCurrent(entry.inventoryWitness));
+        if (!live.includes(selected) || !witnessCurrent(selected.inventoryWitness)) {
+          return false;
+        }
+        return live.every((entry) => witnessCurrent(entry.inventoryWitness));
       },
-    }),
-    [matching, selected, source],
-  );
+    };
+  }, [matching, selected, source]);
   const latestCatalog = useRef<WaitingRequestCatalogSnapshot>({
     projects: activeProjects,
     fleets: activeFleets,

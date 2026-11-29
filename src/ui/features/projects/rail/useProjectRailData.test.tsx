@@ -45,3 +45,23 @@ it("marks projectsInventoryWitness non-current while a project list refresh is p
   expect(result.current.projectsInventoryWitness.current).toBe(false);
   expect(result.current.projectsInventoryWitness.isCurrent?.()).toBe(false);
 });
+
+it("keeps an older epoch inventory witness permanently non-current once a newer refresh starts and settles", async () => {
+  let resolveRestore!: (rows: Array<{ id: string; status: string }>) => void;
+  port.listProjects
+    .mockResolvedValueOnce([{ id: "p1", status: "active" }, { id: "p2", status: "archived" }])
+    .mockImplementationOnce(() => new Promise((resolve) => { resolveRestore = resolve; }));
+
+  const { result } = renderHook(() => useProjectRailData(true));
+  await waitFor(() => expect(result.current.projectsInventoryWitness.current).toBe(true));
+  const epoch1Witness = result.current.projectsInventoryWitness;
+  expect(epoch1Witness.isCurrent?.()).toBe(true);
+
+  act(() => window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: "p2" } })));
+  expect(epoch1Witness.isCurrent?.()).toBe(false);
+
+  await act(async () => resolveRestore([{ id: "p1", status: "active" }, { id: "p2", status: "active" }]));
+  await waitFor(() => expect(result.current.projectsInventoryWitness.current).toBe(true));
+  expect(result.current.projectsInventoryWitness.isCurrent?.()).toBe(true);
+  expect(epoch1Witness.isCurrent?.()).toBe(false);
+});

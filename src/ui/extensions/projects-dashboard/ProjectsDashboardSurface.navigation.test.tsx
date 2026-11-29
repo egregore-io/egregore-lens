@@ -73,6 +73,7 @@ vi.mock("@/runtime", () => ({
     runtimeStub.current ??= {
       sessions: { list: mockListSessions },
       projects: {
+        list: (...args: unknown[]) => mockListProjects(...args),
         get: mockGetProject,
         addResource: mockAddResource,
         removeResource: vi.fn(),
@@ -2514,6 +2515,68 @@ describe("ProjectsDashboardSurface navigation", () => {
       await waitFor(() => expect(mockListProjects).toHaveBeenCalledTimes(3));
       await waitFor(() => expect(within(queue).queryByTitle("Project A")).toBeNull());
     } finally {
+      waiting.rows = [];
+    }
+  });
+
+  it("never publishes provider A's inventory as current under provider B when runtime.projects switches", async () => {
+    const openLane = vi.fn();
+    waiting.rows = [{
+      key: "prov-q1",
+      kind: "question",
+      title: "Which provider",
+      openedAtMs: 1000,
+      projectId: null,
+      runtimeLink: { kind: "nexus-agent", source: "http://gw", targetId: "a_pliny" },
+      agent: { name: "Pliny", harnessLabel: "Claude" },
+      openLane,
+      control: {
+        id: "prov-q1", key: "prov-q1", purpose: "elicitation_form", targetId: "pliny", sessionId: "s_pliny",
+        audience: "user", instructions: "Which provider", placement: "dock", allowedActions: ["accept"],
+        metadata: {}, resolution: null, respond: vi.fn(async () => {}),
+      },
+    }];
+    const projectA = { id: "project-1", name: "Project A", status: "active", created_at: 1, updated_at: 1, session_count: 0 };
+    const projectB = { id: "project-2", name: "Project B", status: "active", created_at: 1, updated_at: 1, session_count: 0 };
+    mockListProjects.mockResolvedValueOnce({ projects: [projectA] });
+    let resolveB!: (v: { projects: Array<typeof projectB> }) => void;
+    const listB = vi.fn(() => new Promise<{ projects: Array<typeof projectB> }>((resolve) => {
+      resolveB = resolve;
+    }));
+    mockGetProject.mockImplementation(async (id: string) => ({
+      project: { id, name: id === "project-1" ? "Project A" : "Project B", description: "", trust_policy: { default_resource_trust: "trusted" } },
+      resources: [],
+      runtime_links: [{
+        id: `link-${id}`, project_id: id, kind: "nexus-agent", source: "http://gw", target_id: "a_pliny",
+        role: "member", metadata: {}, created_at: 1, updated_at: 1,
+      }],
+      sessions: [],
+    }));
+
+    const view = render(homeSurface());
+    const originalRuntime = runtimeStub.current as Record<string, any>;
+    try {
+      const queue = await screen.findByRole("region", { name: "Agents waiting" });
+      await waitFor(() => expect(within(queue).getByTitle("Project A")).toBeTruthy());
+      expect(screen.getByLabelText("1 active projects")).toBeTruthy();
+
+      // Switch runtime.projects from provider A to provider B while B's inventory read is still pending.
+      runtimeStub.current = {
+        ...originalRuntime,
+        projects: {
+          ...originalRuntime.projects,
+          list: listB,
+        },
+      };
+      view.rerender(homeSurface());
+      await waitFor(() => expect(listB).toHaveBeenCalledTimes(1));
+      expect(within(queue).queryByTitle("Project A")).toBeNull();
+      expect(screen.queryByLabelText("1 active projects")).toBeNull();
+
+      await act(async () => resolveB({ projects: [projectB] }));
+      await waitFor(() => expect(within(queue).getByTitle("Project B")).toBeTruthy());
+    } finally {
+      runtimeStub.current = originalRuntime;
       waiting.rows = [];
     }
   });

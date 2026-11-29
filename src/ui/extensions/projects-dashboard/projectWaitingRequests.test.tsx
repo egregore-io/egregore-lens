@@ -229,4 +229,44 @@ describe("presentWaitingRequests global uniqueness proof (T-480)", () => {
       unbind();
     }
   });
+
+  it("drops retained click attribution from an older published catalog entry once superseded by a newer current entry", () => {
+    const req = offer();
+    const unbind = registerWaitingAgentSource({
+      getSnapshot: () => [req],
+      subscribe: () => () => {},
+    });
+    const runtime = createTestRuntime();
+    const projects = [projectA];
+    const fleets = new Map([
+      [projectA.id, { links: [linkFor(projectA.id)], loaded: true, isCurrent: () => true }],
+    ]);
+    const check1 = () => true;
+    const check2 = () => true;
+    try {
+      const { result, rerender } = renderHook(
+        ({ witness }: { witness: { current: boolean; isCurrent: () => boolean } }) => {
+          usePublishWaitingRequestProjects(projects, fleets, witness);
+          return usePresentedWaitingAgentRequests();
+        },
+        {
+          initialProps: { witness: { current: true, isCurrent: check1 } },
+          wrapper: ({ children }) => <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>,
+        },
+      );
+      expect(result.current[0]!.project?.name).toBe("Project A");
+      const retainedOpen1 = result.current[0]!.openLane!;
+
+      // Publish a newer current Catalog entry; retainedOpen1 from the superseded entry must drop projectId.
+      act(() => rerender({ witness: { current: true, isCurrent: check2 } }));
+      retainedOpen1();
+      expect(req.openLane).toHaveBeenCalledExactlyOnceWith();
+
+      vi.mocked(req.openLane!).mockClear();
+      result.current[0]!.openLane!();
+      expect(req.openLane).toHaveBeenCalledExactlyOnceWith(projectA.id);
+    } finally {
+      unbind();
+    }
+  });
 });

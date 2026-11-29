@@ -35,7 +35,6 @@ import {
   enterProjectCodingMode,
   getProject,
   listRegisteredProjectIntegrations,
-  listProjects,
   openProjectWorkspaceFolder,
   pickFolderPath,
   projectStatusDigest,
@@ -58,7 +57,7 @@ import type {
   PaneParams,
   SurfaceOpenInput,
 } from "@/ui/workbench/protocol";
-import { useLensRuntime } from "@/runtime";
+import { useLensRuntime, type LensRuntimeContract } from "@/runtime";
 import { RegionErrorBoundary } from "@/ui/workbench/layout/RegionErrorBoundary";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import {
@@ -120,6 +119,10 @@ export function ProjectsDashboardSurface({
   pane,
   updateParams,
 }: ExtensionSurfaceRenderProps) {
+  const runtime = useLensRuntime();
+  const projectsSource = runtime.projects;
+  const projectsSourceLatest = useRef(projectsSource);
+  projectsSourceLatest.current = projectsSource;
   const projectsPane = useRef<HTMLDivElement>(null);
   const surfaceParams = contract.params ?? pane.params ?? {};
   const projectCapability = contract.capabilities.project.available
@@ -160,24 +163,41 @@ export function ProjectsDashboardSurface({
   // "Project settings" (rail) opens the dashboard with edit=1 to drop the
   // hero straight into its purpose/instructions editor.
   const editRequested = surfaceParams.edit === "1";
-  const [projects, setProjects] = useState<ProjectMeta[]>([]);
-  const [projectsLoaded, setProjectsLoaded] = useState(false);
-  const [projectsInventoryState, setProjectsInventoryState] = useState({
+  const [projectsInventoryState, setProjectsInventoryState] = useState<{
+    source: LensRuntimeContract["projects"] | null;
+    projects: ProjectMeta[];
+    loaded: boolean;
+    sequence: number;
+    current: boolean;
+  }>({
+    source: null,
+    projects: [],
+    loaded: false,
     sequence: 0,
     current: false,
   });
   const projectsInventoryReads = useRef({ started: 0 });
   const projectsInventoryLatest = useRef(projectsInventoryState);
   projectsInventoryLatest.current = projectsInventoryState;
-  const projectsInventoryWitness = useMemo<InventoryWitness>(
-    () => ({
-      current: projectsInventoryState.current,
+  const inventoryMatchesSource = projectsInventoryState.source === projectsSource;
+  const visibleProjects = inventoryMatchesSource ? projectsInventoryState.projects : [];
+  const visibleProjectsLoaded = inventoryMatchesSource && projectsInventoryState.loaded;
+  const projectsInventoryWitness = useMemo<InventoryWitness>(() => {
+    const capturedSequence = projectsInventoryState.sequence;
+    const capturedSource = projectsInventoryState.source;
+    const witnessCurrentAtRender =
+      projectsInventoryState.current && capturedSource === projectsSource;
+    return {
+      current: witnessCurrentAtRender,
       isCurrent: () =>
+        witnessCurrentAtRender &&
         projectsInventoryLatest.current.current &&
-        projectsInventoryLatest.current.sequence === projectsInventoryReads.current.started,
-    }),
-    [projectsInventoryState.current],
-  );
+        projectsInventoryLatest.current.sequence === capturedSequence &&
+        projectsInventoryLatest.current.source === capturedSource &&
+        projectsInventoryReads.current.started === capturedSequence &&
+        projectsSourceLatest.current === capturedSource,
+    };
+  }, [projectsInventoryState.current, projectsInventoryState.sequence, projectsInventoryState.source, projectsSource]);
   const [detailState, setDetailState] = useState<{
     visit: ProjectVisit | null;
     detail: ProjectDetail | null;
@@ -334,7 +354,6 @@ export function ProjectsDashboardSurface({
     }),
     [projectDetailCurrent],
   );
-  const runtime = useLensRuntime();
   const [roster, setRoster] = useState<{
     visit: ProjectVisit;
     sessions: ProjectDetail["sessions"];
@@ -432,19 +451,31 @@ export function ProjectsDashboardSurface({
     let active = true;
     const refresh = () => {
       const request = ++projectsInventoryReads.current.started;
-      setProjectsInventoryState((prev) =>
-        prev.current || prev.sequence !== request
-          ? { sequence: request, current: false }
-          : prev,
-      );
-      void listProjects().then(result => {
+      setProjectsInventoryState((prev) => ({
+        source: projectsSource,
+        projects: prev.source === projectsSource ? prev.projects : [],
+        loaded: prev.source === projectsSource ? prev.loaded : false,
+        sequence: request,
+        current: false,
+      }));
+      void projectsSource.list().then(result => {
         if (!active || request !== projectsInventoryReads.current.started) return;
-        setProjects(result.projects);
-        setProjectsLoaded(true);
-        setProjectsInventoryState({ sequence: request, current: true });
+        setProjectsInventoryState({
+          source: projectsSource,
+          projects: result.projects,
+          loaded: true,
+          sequence: request,
+          current: true,
+        });
       }, err => {
         if (!active || request !== projectsInventoryReads.current.started) return;
-        setProjectsInventoryState({ sequence: request, current: false });
+        setProjectsInventoryState((prev) => ({
+          source: projectsSource,
+          projects: prev.source === projectsSource ? prev.projects : [],
+          loaded: prev.source === projectsSource ? prev.loaded : false,
+          sequence: request,
+          current: false,
+        }));
         setError(errorMessage(err, "Could not load projects."));
       });
     };
@@ -453,10 +484,14 @@ export function ProjectsDashboardSurface({
     return () => {
       active = false;
       const cancelled = ++projectsInventoryReads.current.started;
-      setProjectsInventoryState({ sequence: cancelled, current: false });
+      setProjectsInventoryState((prev) => ({
+        ...prev,
+        sequence: cancelled,
+        current: false,
+      }));
       window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
     };
-  }, []);
+  }, [projectsSource]);
 
 
   useEffect(() => {
@@ -589,7 +624,7 @@ export function ProjectsDashboardSurface({
   }, [contract.bus, scope.kind, scope.kind === "project" ? scope.projectId : ""]);
 
   const selectedProject =
-    projectDetail?.project ?? projects.find((project) => project.id === projectId);
+    projectDetail?.project ?? visibleProjects.find((project) => project.id === projectId);
   const scopedActions = useMemo(() => {
     if (!projectId) return actions;
     return actions.filter((item) => item.egregoreProjectId === projectId);
@@ -826,8 +861,8 @@ export function ProjectsDashboardSurface({
             actions={actions}
             actionsUnavailable={!actionItemsSource || actionsUnavailable || loadedActionSource !== actionItemsSource || actionItemsSource.readStatus?.()?.state === "stale"}
             actionItemsSource={actionItemsSource ?? null}
-            projects={projects}
-            projectsLoaded={projectsLoaded}
+            projects={visibleProjects}
+            projectsLoaded={visibleProjectsLoaded}
             projectsInventoryWitness={projectsInventoryWitness}
             homePaneId={pane.id}
             homeActive={contract.active}

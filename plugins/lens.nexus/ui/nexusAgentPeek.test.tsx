@@ -434,7 +434,7 @@ describe("Nexus agent peek session wiring", () => {
     expect(liveSnap.state).toBe("waiting");
     expect(liveSnap.waitingRequest?.id).toBe("req-stale-1");
 
-    // Stopped exact runtime vetoes live waitingRequest, liveTool, work, streaming, and send
+    // Stopped exact runtime vetoes live waitingRequest, liveTool, work, streaming, AND rejects previously captured send/reply callbacks (same Gateway/session/busy roster!)
     act(() => {
       ctx.setSnapshot(
         makeSnapshot({
@@ -450,6 +450,29 @@ describe("Nexus agent peek session wiring", () => {
     expect(stoppedSnap.work).toBeNull();
     expect(stoppedSnap.canSend).toBe(false);
     expect(stoppedSnap.messages.every((m) => !m.streaming)).toBe(true);
+
+    await expect(liveSnap.send?.("stale send while stopped")).rejects.toThrow(/stopped|offline/i);
+    if (liveSnap.waitingRequest?.kind === "permission") {
+      await expect(liveSnap.waitingRequest.allowOnce?.()).rejects.toThrow(/stopped|offline/i);
+      await expect(liveSnap.waitingRequest.deny?.()).rejects.toThrow(/stopped|offline/i);
+    }
+    expect(ctx.send).not.toHaveBeenCalled();
+    expect(ctx.invoke).not.toHaveBeenCalledWith("hook_request_reply", expect.anything());
+
+    // Legitimate recovery to active/online runtime allows fresh send again
+    act(() => {
+      ctx.setSnapshot(
+        makeSnapshot({
+          members: [makeMember({ presence: "online", currentWork: "Ready" })],
+          runtimes: [{ agentId: "a_bob", runtimeId: "s_bob", active: true, presence: "online", harness: "codex" }],
+        }),
+      );
+    });
+    const recoveredSnap = session.getSnapshot()!;
+    expect(recoveredSnap.canSend).toBe(true);
+    await recoveredSnap.send?.("recovered send");
+    expect(ctx.send).toHaveBeenCalledTimes(1);
+    ctx.send.mockClear();
 
     // Gateway swap fences stale send(), openMain(), and previously captured allowOnce()
     act(() => {
@@ -471,6 +494,193 @@ describe("Nexus agent peek session wiring", () => {
     liveSnap.openMain?.();
     expect(ctx.send).not.toHaveBeenCalled();
     expect(ctx.openAgentSession).not.toHaveBeenCalled();
+
+    unsub();
+  });
+
+  it("never claims 'answered in Lens' on terminal-first silent no-op or tui settlement for permissions and questions", async () => {
+    const ctx = setupNexusScope();
+    cleanupScope = ctx.dispose;
+
+    const session = createNexusAgentPeekSession(
+      ctx.runtime,
+      "Bob",
+      { gatewayUrl: GATEWAY, agentId: "a_bob", sessionId: "s_bob" },
+      (snap) => snap.members[0] ?? null,
+    );
+    const unsub = session.subscribe(() => undefined);
+    await waitFor(() => expect(ctx.invoke).toHaveBeenCalledWith("hook_requests_watch", expect.any(Object)));
+    const watchArgs = ctx.invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")?.[1] as { watchId: string };
+
+    // 1. Permission settled in terminal mid-RPC (offer removed before reply resolves -> HookRequestStore.reply returns null)
+    act(() => {
+      ctx.emitHook({
+        kind: "frame",
+        gatewayUrl: GATEWAY,
+        agentId: "a_bob",
+        sessionId: "s_bob",
+        watchId: watchArgs.watchId,
+        frame: {
+          t: "acp.requests.snapshot",
+          agentId: "a_bob",
+          sessionId: "s_bob",
+          streamIncarnation: "inc-1",
+          runtimeId: "s_bob",
+          seq: 0,
+          items: [
+            {
+              requestId: "req-tui-1",
+              agentId: "a_bob",
+              sessionId: "s_bob",
+              runtimeId: "s_bob",
+              harness: "codex",
+              createdAtMs: 1000,
+              method: "session/request_permission",
+              params: {
+                sessionId: "s_bob",
+                toolCall: { toolCallId: "tc-tui", title: "git status" },
+                options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+              },
+            },
+          ],
+        },
+      });
+    });
+
+    let resolveReply!: (value: unknown) => void;
+    ctx.invoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveReply = resolve;
+        }),
+    );
+    const permReq = session.getSnapshot()!.waitingRequest!;
+    expect(permReq.kind).toBe("permission");
+    const allowPromise = permReq.kind === "permission" ? permReq.allowOnce?.() : undefined;
+
+    // Terminal settles offer while RPC is in flight -> stream updates removing live offer.
+    act(() => {
+      ctx.emitHook({
+        kind: "frame",
+        gatewayUrl: GATEWAY,
+        agentId: "a_bob",
+        sessionId: "s_bob",
+        watchId: watchArgs.watchId,
+        frame: {
+          t: "acp.request.settled",
+          agentId: "a_bob",
+          sessionId: "s_bob",
+          streamIncarnation: "inc-1",
+          runtimeId: "s_bob",
+          seq: 1,
+          requestId: "req-tui-1",
+          state: "dismissed",
+          resolvedBy: "tui",
+          settledAtMs: 1500,
+        },
+      });
+    });
+    resolveReply({
+      requestId: "req-tui-1",
+      state: "dismissed",
+      resolvedBy: "tui",
+      settledAtMs: 1500,
+    });
+    await act(async () => {
+      await allowPromise;
+    });
+    expect(session.getSnapshot()?.settledNotice).toBeNull();
+
+    // 2. Question answered via TUI receipt (resolvedBy: "tui") -> must NOT claim "answered in Lens"
+    act(() => {
+      ctx.emitHook({
+        kind: "frame",
+        gatewayUrl: GATEWAY,
+        agentId: "a_bob",
+        sessionId: "s_bob",
+        watchId: watchArgs.watchId,
+        frame: {
+          t: "acp.request",
+          agentId: "a_bob",
+          sessionId: "s_bob",
+          streamIncarnation: "inc-1",
+          runtimeId: "s_bob",
+          seq: 2,
+          requestId: "req-q-tui",
+          harness: "codex",
+          createdAtMs: 2000,
+          method: "elicitation/create",
+          params: {
+            sessionId: "s_bob",
+            mode: "form",
+            message: "Proceed?",
+            requestedSchema: {
+              type: "object",
+              properties: { choice: { type: "string", enum: ["yes", "no"] } },
+            },
+          },
+        },
+      });
+    });
+    ctx.invoke.mockResolvedValueOnce({
+      requestId: "req-q-tui",
+      state: "dismissed",
+      resolvedBy: "tui",
+      settledAtMs: 2500,
+    });
+    const qReq = session.getSnapshot()!.waitingRequest!;
+    expect(qReq.kind).toBe("question");
+    if (qReq.kind === "question") {
+      await act(async () => {
+        await qReq.answer?.("yes", false);
+      });
+    }
+    expect(session.getSnapshot()?.settledNotice).toBeNull();
+
+    // 3. Genuinely Lens-settled question -> displays "answered in Lens"
+    act(() => {
+      ctx.emitHook({
+        kind: "frame",
+        gatewayUrl: GATEWAY,
+        agentId: "a_bob",
+        sessionId: "s_bob",
+        watchId: watchArgs.watchId,
+        frame: {
+          t: "acp.request",
+          agentId: "a_bob",
+          sessionId: "s_bob",
+          streamIncarnation: "inc-1",
+          runtimeId: "s_bob",
+          seq: 3,
+          requestId: "req-q-lens",
+          harness: "codex",
+          createdAtMs: 3000,
+          method: "elicitation/create",
+          params: {
+            sessionId: "s_bob",
+            mode: "form",
+            message: "Proceed?",
+            requestedSchema: {
+              type: "object",
+              properties: { choice: { type: "string", enum: ["yes", "no"] } },
+            },
+          },
+        },
+      });
+    });
+    ctx.invoke.mockResolvedValueOnce({
+      requestId: "req-q-lens",
+      state: "settled",
+      resolvedBy: "lens",
+      settledAtMs: 3500,
+    });
+    const qLens = session.getSnapshot()!.waitingRequest!;
+    if (qLens.kind === "question") {
+      await act(async () => {
+        await qLens.answer?.("yes", false);
+      });
+    }
+    expect(session.getSnapshot()?.settledNotice?.text).toBe("yes · answered in Lens");
 
     unsub();
   });

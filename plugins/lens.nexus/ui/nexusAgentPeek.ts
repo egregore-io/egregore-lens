@@ -9,7 +9,13 @@ import type {
   AgentPeekSettledNotice,
   AgentPeekWaitingRequest,
 } from "@/ui/features/references/references";
-import type { HookRequestAnswer, HookRequestStore, LaneHookRequest, RuleDispatchOutcome } from "./hookRequests";
+import type {
+  HookRequestAnswer,
+  HookRequestStore,
+  HookSettlement,
+  LaneHookRequest,
+  RuleDispatchOutcome,
+} from "./hookRequests";
 import type { NexusMember, NexusStatus } from "./model";
 import { parseRequestedSchema } from "./requestFormSchema";
 import type { NexusSessionStreamStore, NexusStreamRow } from "./sessionStreamStore";
@@ -113,6 +119,30 @@ function projectState(
   return member.presence || "idle";
 }
 
+function isExactRuntimeStopped(
+  snapshot: NexusSnapshot,
+  authority: NexusAgentAuthority,
+): boolean {
+  const exactRuntime = snapshot.runtimes.find(
+    (row) => row.agentId === authority.agentId && row.runtimeId === authority.sessionId,
+  );
+  if (!exactRuntime) return false;
+  return (
+    exactRuntime.active === false ||
+    (exactRuntime as { stoppedAt?: number | null }).stoppedAt != null ||
+    (exactRuntime.presence != null &&
+      exactRuntime.presence.trim().toLowerCase() === "offline")
+  );
+}
+
+function isLensConfirmedSettlement(receipt: HookSettlement | null | undefined): boolean {
+  return Boolean(
+    receipt &&
+      receipt.state === "settled" &&
+      receipt.resolvedBy === "lens",
+  );
+}
+
 function buildWaitingRequest(
   row: LaneHookRequest | undefined,
   hookRequests: NexusAgentPeekRuntime["hookRequests"],
@@ -138,8 +168,12 @@ function buildWaitingRequest(
         ? {
             allowOnce: async () => {
               assertLiveBinding();
-              await hookRequests.reply(row, { outcome: { outcome: "selected", optionId: once.optionId } });
-              setSettled("Allowed once · answered in Lens");
+              const receipt = await hookRequests.reply(row, {
+                outcome: { outcome: "selected", optionId: once.optionId },
+              });
+              if (isLensConfirmedSettlement(receipt)) {
+                setSettled("Allowed once · answered in Lens");
+              }
             },
           }
         : {}),
@@ -148,14 +182,14 @@ function buildWaitingRequest(
             alwaysAllow: async () => {
               assertLiveBinding();
               const outcome: RuleDispatchOutcome = await hookRequests.alwaysAllow(row);
-              if (outcome.status === "answered" || outcome.status === "already_settled") {
+              if (outcome.status === "answered") {
                 const label = row.ruleOffer?.commandLabel;
                 setSettled(
                   outcome.ruleSaved && label
                     ? `Always allowed for ${label} · answered in Lens`
                     : "Allowed once · answered in Lens",
                 );
-              } else {
+              } else if (outcome.status !== "already_settled") {
                 throw new Error(`Approval rule status: ${outcome.status}`);
               }
             },
@@ -166,8 +200,10 @@ function buildWaitingRequest(
         const answer: HookRequestAnswer = denyOption
           ? { outcome: { outcome: "selected", optionId: denyOption.optionId } }
           : { outcome: { outcome: "cancelled" } };
-        await hookRequests.reply(row, answer);
-        setSettled("Denied · answered in Lens");
+        const receipt = await hookRequests.reply(row, answer);
+        if (isLensConfirmedSettlement(receipt)) {
+          setSettled("Denied · answered in Lens");
+        }
       },
     };
   }
@@ -207,14 +243,18 @@ function buildWaitingRequest(
         } else {
           content = { answer: choiceOrText };
         }
-        await hookRequests.reply(row, { action: "accept", content });
-        const matchedLabel = !isCustom ? options.find((opt) => opt.key === choiceOrText)?.label : null;
-        setSettled(`${matchedLabel ?? choiceOrText} · answered in Lens`);
+        const receipt = await hookRequests.reply(row, { action: "accept", content });
+        if (isLensConfirmedSettlement(receipt)) {
+          const matchedLabel = !isCustom ? options.find((opt) => opt.key === choiceOrText)?.label : null;
+          setSettled(`${matchedLabel ?? choiceOrText} · answered in Lens`);
+        }
       },
       decline: async () => {
         assertLiveBinding();
-        await hookRequests.reply(row, { action: "decline" });
-        setSettled("Declined · answered in Lens");
+        const receipt = await hookRequests.reply(row, { action: "decline" });
+        if (isLensConfirmedSettlement(receipt)) {
+          setSettled("Declined · answered in Lens");
+        }
       },
     };
   }
@@ -283,8 +323,8 @@ export function createNexusAgentPeekSession(
     ) {
       throw new Error("Agent session is no longer active on this Gateway.");
     }
-    if (currentMember.presence.trim().toLowerCase() === "offline") {
-      throw new Error("Agent is offline.");
+    if (currentMember.presence.trim().toLowerCase() === "offline" || isExactRuntimeStopped(latest, authority)) {
+      throw new Error("Agent runtime is offline or stopped.");
     }
     return currentMember;
   };
@@ -295,14 +335,7 @@ export function createNexusAgentPeekSession(
     if (!member) return null;
     const laneKey = runtime.sessionLaneKey(member.name, authority);
     const stream = runtime.sessionStream.getSnapshot(laneKey);
-    const exactRuntime = storeSnapshot.runtimes.find(
-      (row) => row.agentId === authority.agentId && row.runtimeId === authority.sessionId,
-    );
-    const runtimeStopped = Boolean(
-      exactRuntime &&
-        (exactRuntime.active === false ||
-          exactRuntime.presence?.trim().toLowerCase() === "offline"),
-    );
+    const runtimeStopped = isExactRuntimeStopped(storeSnapshot, authority);
     const gatewayCurrent =
       storeSnapshot.status?.connected === true &&
       storeSnapshot.gatewayOffline !== true &&

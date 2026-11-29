@@ -20,6 +20,7 @@ import {
 export type {
   LaneHookRequest,
   HookRequestAnswer,
+  HookSettlement,
   PermissionOption,
   RuleDispatchOutcome,
 } from "./hookRequestTypes";
@@ -503,7 +504,7 @@ export class HookRequestStore {
     return { status, ruleSaved, ruleId: ruleSaved || !create ? ruleId : undefined };
   }
 
-  async reply(row: LaneHookRequest, answer: HookRequestAnswer): Promise<void> {
+  async reply(row: LaneHookRequest, answer: HookRequestAnswer): Promise<HookSettlement | null> {
     const watch = this.watches.get(keyOf(row));
     // Gateway receipts and stream events determine expiry even when the Lens clock differs.
     if (
@@ -568,7 +569,7 @@ export class HookRequestStore {
         method: row.method,
         ...body,
       });
-      if (!isSameLiveOffer()) return;
+      if (!isSameLiveOffer()) return null;
       const receipt = readSettlement(response);
       if (!receipt || receipt.requestId !== row.requestId) throw new Error("Unconfirmed reply.");
       this.settle(watch, receipt, {
@@ -576,8 +577,9 @@ export class HookRequestStore {
         streamIncarnation: row.streamIncarnation,
         offerInstance: row.offerInstance,
       });
+      return receipt;
     } catch {
-      if (!isSameLiveOffer()) return;
+      if (!isSameLiveOffer()) return null;
       this.reset(watch);
       throw new Error("Could not confirm this response. Check the terminal or refreshed request.");
     }

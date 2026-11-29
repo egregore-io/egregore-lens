@@ -857,7 +857,7 @@ code .lens-refchip .lens-refchip-avatar {
   max-height: min(70vh, var(--radix-hover-card-content-available-height));
   overflow: auto;
 }
-.lens-peek[data-expanded="true"] :is(.lens-peek-text, .lens-peek-title, .lens-peek-snip, .lens-peek-path) {
+.lens-peek[data-expanded="true"]:not([data-peek="agent"]) :is(.lens-peek-text, .lens-peek-title, .lens-peek-snip, .lens-peek-path) {
   display: block;
   white-space: pre-wrap;
   -webkit-line-clamp: unset;
@@ -1089,6 +1089,7 @@ code .lens-refchip .lens-refchip-avatar {
 .lens-hovercard-content.lens-peek[data-peek="agent"] > div {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   min-height: 0;
   max-height: 100%;
 }
@@ -1100,8 +1101,13 @@ code .lens-refchip .lens-refchip-avatar {
 .lens-agent-peek {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--lens-border-strong) transparent;
 }
 
 .lens-agent-peek-head {
@@ -1109,8 +1115,22 @@ code .lens-refchip .lens-refchip-avatar {
   padding-right: 4px;
 }
 
+.lens-agent-peek-head .lens-peek-who.lens-agent-lane-trigger {
+  display: block;
+  color: var(--lens-text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+}
+
 .lens-agent-peek-head .lens-agent-lane-trigger:hover {
   text-decoration: underline;
+}
+
+.lens-agent-peek-head .lens-agent-lane-trigger:focus-visible {
+  outline: 1px solid var(--lens-border-focus);
+  outline-offset: 1px;
+  border-radius: var(--lens-radius-xs);
 }
 
 .lens-agent-peek-ctl {
@@ -1470,6 +1490,13 @@ code .lens-refchip .lens-refchip-avatar {
   flex: none;
 }
 
+.lens-agent-peek-cwd > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .lens-agent-peek-acts {
   display: flex;
   flex-wrap: wrap;
@@ -1483,6 +1510,7 @@ code .lens-refchip .lens-refchip-avatar {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
   height: 28px;
   padding: 0 10px;
   border: 1px solid var(--lens-border-default);
@@ -1499,6 +1527,11 @@ code .lens-refchip .lens-refchip-avatar {
 .lens-agent-peek-btn:hover:not(:disabled) {
   background: var(--lens-bg-hover);
   color: var(--lens-text-primary);
+}
+
+.lens-agent-peek-btn:focus-visible {
+  outline: 1px solid var(--lens-border-focus);
+  outline-offset: 1px;
 }
 
 .lens-agent-peek-btn.is-primary {
@@ -1521,7 +1554,12 @@ code .lens-refchip .lens-refchip-avatar {
   cursor: default;
 }
 
+.lens-agent-peek-btn > span {
+  flex: none;
+}
+
 .lens-agent-peek-btn code {
+  min-width: 0;
   overflow: hidden;
   font-family: var(--lens-font-mono);
   font-size: 11.5px;
@@ -1530,7 +1568,7 @@ code .lens-refchip .lens-refchip-avatar {
 
 .lens-agent-peek-opts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
   gap: 6px;
   margin: 9px 0 8px;
 }
@@ -1555,6 +1593,18 @@ code .lens-refchip .lens-refchip-avatar {
 .lens-agent-peek-opt:hover:not(:disabled) {
   border-color: var(--lens-border-default);
   background: var(--lens-bg-hover);
+}
+
+.lens-agent-peek-opt:focus-visible {
+  border-color: var(--lens-border-default);
+  background: var(--lens-bg-hover);
+  outline: 1px solid var(--lens-border-focus);
+  outline-offset: 1px;
+}
+
+.lens-agent-peek-opt > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .lens-agent-peek-opt i {
@@ -1618,6 +1668,13 @@ code .lens-refchip .lens-refchip-avatar {
   color: var(--lens-text-primary);
 }
 
+.lens-agent-peek-rp button:focus-visible {
+  color: var(--lens-text-primary);
+  outline: 1px solid var(--lens-border-focus);
+  outline-offset: -1px;
+  border-radius: var(--lens-radius-sm);
+}
+
 .lens-agent-peek-rp button svg {
   width: 14px;
   height: 14px;
@@ -1679,7 +1736,8 @@ code .lens-refchip .lens-refchip-avatar {
 .lens-agent-peek-comp textarea {
   flex: 1;
   min-width: 0;
-  height: 28px;
+  min-height: 28px;
+  height: auto;
   max-height: 84px;
   padding: 4px 0;
   border: 0;
@@ -1687,6 +1745,7 @@ code .lens-refchip .lens-refchip-avatar {
   color: var(--lens-text-primary);
   font: inherit;
   line-height: 20px;
+  field-sizing: content;
   resize: none;
   outline: none;
 }
@@ -1715,6 +1774,11 @@ code .lens-refchip .lens-refchip-avatar {
 
 .lens-agent-peek-send:hover:not(:disabled) {
   background: color-mix(in srgb, var(--lens-text-primary) 88%, transparent);
+}
+
+.lens-agent-peek-send:focus-visible {
+  outline: 1px solid var(--lens-border-focus);
+  outline-offset: 1px;
 }
 
 .lens-agent-peek-send:disabled {

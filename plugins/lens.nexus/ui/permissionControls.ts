@@ -409,7 +409,7 @@ export function usePermissionControls(
     if (!lane) return undefined;
     const reply: HookRequestStore["reply"] = async (request, answer) => {
       if (!binding.active) throw new Error("This lane is no longer active.");
-      await store.reply(request, answer);
+      return store.reply(request, answer);
     };
     const pending = rows.filter(
       (request): request is Permission | FormElicitation =>

@@ -211,13 +211,14 @@ class TerminalConnectionSession {
     void this.connection.resize(cols, rows);
   }
 
-  registerView(view: TerminalView): void {
+  registerView(view: TerminalView): Promise<void> | null {
     this.views.add(view);
     this.mountingViews.delete(view);
     this.notifyMountsSettled();
     if (!this.initPromise && !this.connection && !this.errorMessage) {
       this.initPromise = this.initialize();
     }
+    return this.initPromise;
   }
 
   unregisterView(view: TerminalView): void {
@@ -373,6 +374,7 @@ class TerminalView {
   private engine: TerminalEngineAdapter | null = null;
   private disposed = false;
   private faultQueued = false;
+  private recovering = false;
   private lastRecoveryAt = -Infinity;
   private replaying = false;
   private errorMessage: string | null = null;
@@ -402,7 +404,7 @@ class TerminalView {
     };
   }
 
-  async mount(recovering = false): Promise<void> {
+  async mount(): Promise<void> {
     const { cols, rows } = this.session.replayGridSize();
     try {
       const engine = await createWtermGhosttyAdapter(this.host, {
@@ -411,7 +413,10 @@ class TerminalView {
         autoResize: false,
         writable: this.session.writable,
         onData: (data) => {
-          if (!this.disposed && !this.faultQueued && !this.replaying) this.session.writeInput(data);
+          // WTerm sends both user input and parser replies through this callback.
+          if (!this.disposed && !this.faultQueued && !this.replaying && !this.recovering) {
+            this.session.writeInput(data);
+          }
         },
         onTitle: () => undefined,
         onError: (error) => this.handleEngineError(error),
@@ -421,13 +426,17 @@ class TerminalView {
         return;
       }
       this.engine = engine;
-      if (!recovering) this.session.settleSizeFrom(engine, this.container);
+      if (!this.recovering) this.session.settleSizeFrom(engine, this.container);
       // Replay and subscribe in the same turn so live output cannot be missed or doubled.
       this.replaying = true;
       this.session.replayTo(this);
       this.replaying = false;
       if (this.faultQueued) return;
-      this.session.registerView(this);
+      const readiness = this.session.registerView(this);
+      // Fresh attachments can deliver output during start(), before readiness is confirmed.
+      if (this.recovering && readiness) await readiness;
+      if (this.disposed || this.faultQueued) return;
+      this.recovering = false;
     } catch (error) {
       this.replaying = false;
       this.handleEngineError(error);
@@ -451,7 +460,7 @@ class TerminalView {
       if (this.disposed) return;
       this.disposeEngine();
       const now = performance.now();
-      const recovery = now - this.lastRecoveryAt >= RENDER_RECOVERY_COOLDOWN_MS
+      const recovery = !this.recovering && now - this.lastRecoveryAt >= RENDER_RECOVERY_COOLDOWN_MS
         ? this.session.recoverySessionFor(this)
         : null;
       if (!recovery) {
@@ -461,12 +470,14 @@ class TerminalView {
       }
       this.lastRecoveryAt = now;
       this.session = recovery;
+      this.recovering = true;
       this.faultQueued = false;
-      void this.mount(true);
+      void this.mount();
     });
   }
 
   private scheduleDriveResize(): void {
+    if (this.disposed || this.faultQueued || this.recovering) return;
     if (this.resizeDebounce) clearTimeout(this.resizeDebounce);
     this.resizeDebounce = setTimeout(() => {
       this.resizeDebounce = null;

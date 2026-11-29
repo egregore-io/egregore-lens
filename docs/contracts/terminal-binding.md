@@ -307,6 +307,9 @@ retained stream, with PTY geometry applied in stream order. This replay is bound
 Legacy name-only endpoints stay on their original attachment. When no complete replay
 is available, the source fails, or the replacement fails during restoration, the pane
 uses its terminal error display. Recovery sends no input or PTY resize commands.
+This includes renderer-generated replies. The replacement remains in recovery
+through retained replay or until the fresh source confirms readiness under §9.
+A renderer failure during that phase ends recovery regardless of elapsed time.
 
 Full-screen clears and alternate-screen changes repaint the affected grid from Ghostty's
 current cells, including when a control sequence crosses output chunks. Ghostty owns

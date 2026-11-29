@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { GhosttyCore } from "@wterm/ghostty";
 import type { LayoutPort } from "@/ports";
 import { createDefaultLayout, createIdFactory, openSurface, type WorkbenchPane } from "@/ui/workbench/protocol";
@@ -176,6 +176,8 @@ it.each(["deferred WASM trap", "integrity violation", "write WASM trap"])("repai
   const close = vi.fn();
   const write = vi.fn();
   const resize = vi.fn();
+  let confirmRecoveryReady!: () => void;
+  const recoveryReady = new Promise<void>((resolve) => { confirmRecoveryReady = resolve; });
   let liveOutput: ((data: Uint8Array) => void) | undefined;
   const connect = vi.fn(async (): Promise<TerminalConnection> => {
     const recovering = connect.mock.calls.length > 1;
@@ -194,7 +196,10 @@ it.each(["deferred WASM trap", "integrity violation", "write WASM trap"])("repai
       async start() {
         size!(recovering ? { cols: 18, rows: 4 } : { cols: 24, rows: 5 });
         output!(bytes.encode(recovering ? "\x1b[2J\x1b[HRecovered dialog\r\n" : "Old dialog\r\nStale line"));
-        if (recovering) output!(bytes.encode("Current status"));
+        if (recovering) {
+          output!(bytes.encode("Current status" + (fault === "write WASM trap" ? "\x1b[6n" : "")));
+          await recoveryReady;
+        }
       },
       write,
       resize,
@@ -229,10 +234,18 @@ it.each(["deferred WASM trap", "integrity violation", "write WASM trap"])("repai
         .join("").trimEnd(),
     ).join("\n").replace(/\n+$/u, "");
     expect(parsed).toBe(expected);
+    const input = view.container.querySelector("textarea")!;
+    fireEvent.keyDown(input, { key: "k", ctrlKey: true });
     expect(write).not.toHaveBeenCalled();
     expect(resize).not.toHaveBeenCalled();
+
+    await act(async () => confirmRecoveryReady());
+    fireEvent.keyDown(input, { key: "k", ctrlKey: true });
+    liveOutput!(bytes.encode("\x1b[6n"));
+    expect(write.mock.calls).toEqual([["\x0b"], ["\x1b[2;15R"]]);
   } finally {
     view.unmount();
+    confirmRecoveryReady();
     clearTerminalSessionsForTest();
     clearTerminalProvidersForTest();
     getCell.mockRestore();

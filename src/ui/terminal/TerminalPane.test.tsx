@@ -666,6 +666,31 @@ describe("TerminalPane", () => {
     expect(connect).toHaveBeenCalledOnce();
   });
 
+  it("Bob: a replacement still restoring must stop on its first failure, even after the cooldown", async () => {
+    let now = 100;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const factory = vi.mocked(createWtermGhosttyAdapter);
+    let failReplacement!: (error: Error) => void;
+    const connect = vi.fn(async () => ({
+      onOutput(listener: (data: string) => void) { listener("initial"); return vi.fn(); },
+      write: vi.fn(), resize: vi.fn(), close: vi.fn(),
+    }));
+    registerTerminalProvider(pane.terminalBinding.endpoint.providerId, { connect });
+    const view = render(<TerminalPane pane={pane} />);
+    try {
+      await waitFor(() => expect(view.getByTestId("terminal-pane").textContent).toBe("initial"));
+      factory.mockImplementationOnce(() => new Promise((_resolve, reject) => { failReplacement = reject; }));
+      await act(async () => factory.mock.calls[0]![1].onError?.(new Error("first fault")));
+      expect(factory).toHaveBeenCalledTimes(2);
+      now += 6_000;
+      await act(async () => failReplacement(new Error("replacement init failed")));
+      expect(factory).toHaveBeenCalledTimes(2);
+      expect(view.getByRole("alert").textContent).toContain("replacement init failed");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("removes a failed view when a complete replay is unavailable", async () => {
     let output!: (data: string | Uint8Array) => void;
     const connect = vi.fn(async () => ({

@@ -104,6 +104,34 @@ describe("wtermGhosttyAdapter", () => {
     host.remove();
   });
 
+  it("measureFit computes cols and rows without mutating VT dimensions", async () => {
+    const host = document.createElement("div");
+    host.style.width = "640px";
+    host.style.height = "320px";
+    document.body.appendChild(host);
+
+    const onResize = vi.fn();
+    const adapter = await createWtermGhosttyAdapter(host, {
+      cols: 80,
+      rows: 24,
+      autoResize: false,
+      writable: true,
+      onData: vi.fn(),
+      onResize,
+      onTitle: vi.fn(),
+    });
+
+    const fit = adapter.measureFit?.({ width: 1280, height: 640 });
+    expect(fit).toEqual({ cols: 2, rows: 2 });
+    expect(onResize).not.toHaveBeenCalled();
+
+    adapter.resizeToFit({ width: 1280, height: 640 });
+    expect(onResize).toHaveBeenCalledWith(2, 2);
+
+    adapter.dispose();
+    host.remove();
+  });
+
   it("paints alternate-screen switches and a split full-screen clear without stale cells", async () => {
     const host = document.createElement("div");
     document.body.appendChild(host);

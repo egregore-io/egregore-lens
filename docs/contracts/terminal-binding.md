@@ -199,10 +199,14 @@ Selecting the action opens a terminal main pane titled for the selected agent.
 The terminal pane owns its endpoint binding; moving, tabbing, floating, or
 detaching it later must not change the endpoint.
 
-Nexus terminals open as interactive viewports: `writable: true`,
-`resizePty: false`. They can send input and render output, but pane resize and
-font/viewport changes must not mutate the shared PTY winsize or other attached
-terminal viewports.
+Nexus terminals are writable and declare `resizePty: true`. The latest active
+viewer owns the PTY geometry. A focused Lens pane claims it on activation or
+human input, and an active pane fits the PTY when its viewport changes. An
+unmatched size broadcast, including one at equal dimensions, retires the
+previous claim. Passive panes follow the PTY grid and clip or pad their viewport
+without resizing it. Automatic terminal query replies are forwarded without
+claiming geometry. Renderer recovery remains silent until the source is ready
+(§10).
 
 ## 8. Gateway-independent Nexus terminals (T-463)
 

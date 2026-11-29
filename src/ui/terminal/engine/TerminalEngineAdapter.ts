@@ -29,6 +29,8 @@ export type TerminalFitResult = {
 export type TerminalEngineAdapter = {
   write(data: string | Uint8Array): void;
   resize(cols: number, rows: number): void;
+  /** Measure the fitted grid dimensions for `size` without mutating the engine's grid. */
+  measureFit?(size: TerminalViewportSize): TerminalFitResult | null;
   resizeToFit(size: TerminalViewportSize): TerminalFitResult | null;
   focus(): void;
   dispose(): void;

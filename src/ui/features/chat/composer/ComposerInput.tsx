@@ -1809,6 +1809,7 @@ function ModelOptionsPanel({
 }) {
   const reasoning = options.controls.find((control) => control.role === "reasoning");
   const others = options.controls.filter((control) => control !== reasoning);
+  const planControl = planModeOf(options, confirmedPriorModeId)?.control;
   return (
     <div ref={panelRef} className="lens-composer-model-options" data-testid="composer-model-options">
       <div className="lens-composer-model-opt">
@@ -1840,6 +1841,7 @@ function ModelOptionsPanel({
           control={control}
           confirmedPriorModeId={confirmedPriorModeId}
           gestureGuard={gestureGuard}
+          isPlanOwner={control === planControl}
         />
       ))}
     </div>
@@ -1916,15 +1918,22 @@ function ModelOptionRows({
   control,
   confirmedPriorModeId,
   gestureGuard,
+  isPlanOwner,
 }: {
   control: ChatModelOptionControl;
   confirmedPriorModeId?: string;
   gestureGuard: HeldOptionGestureGuard;
+  isPlanOwner?: boolean;
 }) {
   const plan = planChoiceOf(control);
   const planActive = plan !== undefined && control.current === plan.id;
   const exit = exitPlanChoiceOf(control, confirmedPriorModeId);
   const menuChoices = plan ? control.choices.filter((choice) => choice !== plan) : control.choices;
+  const hasMenuChoices = menuChoices.some((choice) => !choice.disabledReason);
+  const menuUnavailableReason = !hasMenuChoices
+    ? (plan ? "No other permission modes are available." : "No choices are available.")
+    : undefined;
+  const triggerDisabledReason = control.disabledReason ?? menuUnavailableReason;
   // In plan mode the permissions chip names where leaving plan mode returns.
   const shownChoice = planActive ? exit : control.choices.find((choice) => choice.id === control.current);
   const shown = shownChoice
@@ -1938,9 +1947,10 @@ function ModelOptionRows({
         <span className="lens-composer-model-opt-label">{label}</span>
         <DropdownMenuSub>
           <DropdownMenuSubTrigger
-            disabled={Boolean(control.disabledReason)}
+            disabled={Boolean(triggerDisabledReason)}
+            title={triggerDisabledReason}
             aria-label={`${label}: ${shown.label}`}
-            data-plan-exit-target={isModeControl(control) ? "true" : undefined}
+            data-plan-exit-target={isPlanOwner ? "true" : undefined}
             onKeyDown={(event) => {
               if (event.repeat && (event.key === "Enter" || event.key === " ")) {
                 event.preventDefault();
@@ -2019,8 +2029,8 @@ function ModelOptionRows({
           </DropdownMenuCheckboxItem>
         </div>
       ) : null}
-      {control.disabledReason ? (
-        <div className="lens-composer-model-options-reason" role="note">{control.disabledReason}</div>
+      {triggerDisabledReason ? (
+        <div className="lens-composer-model-options-reason" role="note">{triggerDisabledReason}</div>
       ) : null}
     </>
   );

@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import type { ChatModelOptions, ChatProfileAddOnCapability } from "@/ui/workbench/contracts";
+import { createNexusSessionModelProfile } from "../../../../../plugins/lens.nexus/ui/chatContract";
+import { NexusSessionModelState } from "../../../../../plugins/lens.nexus/ui/sessionModelState";
 import { ChatContractProvider } from "../chatContractContext";
 import { ComposerInput } from "./ComposerInput";
 
@@ -213,6 +215,86 @@ describe("composer model options column", () => {
     await screen.findByTestId("composer-model-options");
   });
 
+  it("enforces nativeBindingId incarnation proof across the real Nexus wire parser and option projector", async () => {
+    const wireTarget = { gateway: "http://gateway", agentId: "a_agy", sessionId: "s_shared" };
+    const makePayload = (revision: number, modeValue: string, bindingId?: string) => ({
+      version: 1,
+      binding: { agentId: "a_agy", runtimeId: "s_shared", sessionId: "s_shared" },
+      backend: "acp",
+      revision,
+      availability: "available",
+      reason: null,
+      selectors: [{ id: "model", name: "Model", category: "model", type: "select", currentValue: "m1", options: [{ value: "m1", name: "M1" }] }],
+      configured: [{ configId: "model", value: "m1" }],
+      configOptions: [
+        { id: "model", name: "Model", category: "model", type: "select", currentValue: "m1", options: [{ value: "m1", name: "M1" }] },
+        {
+          id: "mode",
+          name: "Mode",
+          category: "mode",
+          type: "select",
+          currentValue: modeValue,
+          options: [
+            { value: "auto", name: "Auto" },
+            { value: "plan", name: "Plan" },
+            { value: "manual", name: "Manual" },
+          ],
+        },
+      ],
+      reportedActive: null,
+      methods: ["session/set_config_option"],
+      ...(bindingId ? { modelSwitch: { bindingId } } : {}),
+    });
+    const projectWire = (
+      store: NexusSessionModelState,
+      payload: ReturnType<typeof makePayload>,
+      configureOption: NonNullable<Parameters<typeof createNexusSessionModelProfile>[0]["configureOption"]>,
+    ) => {
+      store.replaceCatalog(wireTarget, payload);
+      const snapshot = store.getSnapshot(wireTarget);
+      const projected = createNexusSessionModelProfile({
+        snapshot,
+        refreshCatalog: async () => snapshot,
+        readSnapshot: () => snapshot,
+        setDesired: vi.fn(),
+        configureNative: vi.fn(),
+        configureOption,
+      });
+      return { presentation: projected.presentation, modelOptions: projected.modelOptions };
+    };
+    const identity = { chatId: "wire-chat", agentId: "a_agy", sessionId: "s_shared", sourceKey: "gw|a_agy|s_shared" };
+
+    // 1. Same incarnation witness across reread preserves confirmed prior mode.
+    const store1 = new NexusSessionModelState();
+    const configure1 = vi.fn(async () => {});
+    const view1 = composer(projectWire(store1, makePayload(1, "auto", "inc-a"), configure1), identity);
+    view1.rerenderProfile(projectWire(store1, makePayload(2, "plan", "inc-a"), configure1), identity);
+    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    await waitFor(() => expect(configure1).toHaveBeenCalledWith(expect.objectContaining({ configId: "mode" }), "auto"));
+    cleanup();
+
+    // 2. Same (gateway, agentId, sessionId, runtimeId) but distinct incarnation rejects A's prior Auto.
+    const store2 = new NexusSessionModelState();
+    const configureA = vi.fn(async () => {});
+    const configureB = vi.fn(async () => {});
+    const view2 = composer(projectWire(store2, makePayload(1, "auto", "inc-a"), configureA), identity);
+    view2.rerenderProfile(projectWire(store2, makePayload(2, "plan", "inc-b"), configureB), identity);
+    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    expect(configureA).not.toHaveBeenCalled();
+    expect(configureB).not.toHaveBeenCalled();
+    await screen.findByTestId("composer-model-options");
+    cleanup();
+
+    // 3. Same tuple with no nativeBindingId witness rejects prior Auto.
+    const store3 = new NexusSessionModelState();
+    const configureNoWitness = vi.fn(async () => {});
+    const view3 = composer(projectWire(store3, makePayload(1, "auto"), configureNoWitness), identity);
+    view3.rerenderProfile(projectWire(store3, makePayload(2, "plan"), configureNoWitness), identity);
+    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    expect(configureNoWitness).not.toHaveBeenCalled();
+    await screen.findByTestId("composer-model-options");
+  });
+
   it("does not select a model when Enter is held/repeated across fallback Plan Exit, while fresh search Enter still works", async () => {
     const setModel = vi.fn();
     const select = vi.fn();
@@ -290,6 +372,79 @@ describe("composer model options column", () => {
     fireEvent.click(manualItem);
     await waitFor(() => expect(select).toHaveBeenCalledWith("manual"));
     expect(setModel).not.toHaveBeenCalled();
+  });
+
+  it("focuses the exact Plan-owning Permissions control even when a preceding non-Plan Mode control exists", async () => {
+    const selectSpeed = vi.fn();
+    const selectPlan = vi.fn();
+    composer({
+      listModelGroups: async () => [],
+      modelOptions: {
+        controls: [
+          {
+            id: "speed_mode",
+            label: "Mode",
+            bindingKey: "rt-a",
+            current: "fast",
+            select: selectSpeed,
+            choices: [
+              { id: "fast", label: "Fast" },
+              { id: "careful", label: "Careful" },
+            ],
+          },
+          {
+            id: "mode",
+            label: "Mode",
+            bindingKey: "rt-a",
+            current: "plan",
+            select: selectPlan,
+            choices: [
+              { id: "auto", label: "Auto" },
+              { id: "plan", label: "Plan" },
+              { id: "manual", label: "Manual" },
+            ],
+          },
+        ],
+      },
+    });
+    const exitBtn = screen.getByRole("button", { name: "Exit" });
+    exitBtn.focus();
+    fireEvent.keyDown(exitBtn, { key: "Enter", repeat: false });
+    fireEvent.click(exitBtn);
+
+    await screen.findByTestId("composer-model-options");
+    const planOwnerTrigger = await screen.findByRole("menuitem", { name: "Permissions: Choose…" });
+    const speedTrigger = screen.getByRole("menuitem", { name: "Permissions: Fast" });
+    await waitFor(() => expect(document.activeElement).toBe(planOwnerTrigger));
+    expect(document.activeElement).not.toBe(speedTrigger);
+  });
+
+  it("disables the Permissions trigger with a reason when the Plan owner offers no eligible non-plan alternatives", async () => {
+    const select = vi.fn();
+    composer({
+      modelOptions: {
+        controls: [
+          {
+            id: "mode",
+            label: "Mode",
+            bindingKey: "rt-a",
+            current: "plan",
+            select,
+            choices: [
+              { id: "plan", label: "Plan" },
+              { id: "auto", label: "Auto", disabledReason: "Locked by policy" },
+            ],
+          },
+        ],
+      },
+    });
+    openMenu();
+    await screen.findByTestId("composer-model-options");
+    const permTrigger = await screen.findByRole("menuitem", { name: "Permissions: Choose…" });
+    expect(permTrigger.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText("No other permission modes are available.")).toBeTruthy();
+    fireEvent.click(permTrigger);
+    expect(screen.queryByRole("menuitemradio", { name: "Auto" })).toBeNull();
   });
 
   it("rejects a held gesture on an effort segment when the offer is replaced before release, while a fresh press succeeds", async () => {

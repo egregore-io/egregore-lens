@@ -225,7 +225,9 @@ export function parseAcpModelCatalog(
   }).sort((left, right) => Number(right.role === "reasoning") - Number(left.role === "reasoning"));
   return {
     runtimeId: source.runtimeId,
-    bindingKey: JSON.stringify([binding.gateway, binding.agentId, binding.sessionId, source.runtimeId]),
+    ...(nativeBindingId
+      ? { bindingKey: JSON.stringify([binding.gateway, binding.agentId, binding.sessionId, source.runtimeId, nativeBindingId]) }
+      : {}),
     backend: payload.backend, revision: Number(payload.revision),
     reported: payload.reportedActive as NativeModelObservation | null,
     switchFacts: switchFacts(payload.modelSwitch), ...(nativeBindingId ? { nativeBindingId } : {}), globalDefaultRisk: headed?.globalDefaultRisk === true,

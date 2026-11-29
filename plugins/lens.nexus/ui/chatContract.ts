@@ -862,7 +862,7 @@ export function sessionModelOptions(input: {
   programLabel?: string;
 }): ChatModelOptions {
   const { catalog, modelId, busyReason } = input;
-  const bindingKey = catalog.bindingKey ?? (catalog.runtimeId ? JSON.stringify([catalog.runtimeId]) : undefined);
+  const bindingKey = catalog.bindingKey;
   const modelLabel = modelId
     ? catalog.displayModels.find(model => model.id === modelId)?.label ?? modelId : undefined;
   const controls: ChatModelOptionControl[] = [];

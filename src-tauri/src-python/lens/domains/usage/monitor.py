@@ -37,9 +37,9 @@ def _gate_root():
 
 
 @contextmanager
-def _provider_lock(provider):
-    """A process-owned SQLite lock independent of the home, settings and deadlines."""
-    db = sqlite3.connect(_gate_root() / f"{provider}.lock.sqlite3", timeout=0)
+def _provider_lock(provider, *, root=None):
+    """A process-owned lock; reset spending keeps the machine-wide default."""
+    db = sqlite3.connect((root if root is not None else _gate_root()) / f"{provider}.lock.sqlite3", timeout=0)
     try:
         try:
             db.execute("BEGIN IMMEDIATE")
@@ -84,9 +84,10 @@ def weekly_window(reading, now):
 
 class UsageMonitor:
     def __init__(self, path: Path):
-        self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with self.transaction() as db:
+        # Alias paths must not create a second admission budget for one store.
+        self.path = path.resolve()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.transaction(outbound=True) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS profiles (
                 provider TEXT, slot INTEGER, enabled INTEGER DEFAULT 1, retired INTEGER DEFAULT 0,
                 next_at INTEGER DEFAULT 0, revision INTEGER DEFAULT 0, stale INTEGER DEFAULT 0,
@@ -197,6 +198,32 @@ class UsageMonitor:
                         if not level:
                             db.execute("UPDATE marks SET event_id=NULL WHERE provider=? AND slot=?", profile)
                 db.execute("PRAGMA main.user_version=3")
+            self._migrate_poll_deadlines(db)
+
+    @staticmethod
+    def _migrate_poll_deadlines(db):
+        if db.execute("PRAGMA shared.user_version").fetchone()[0] >= 1:
+            return
+        # Before owner sync can reset next_at, carry a locally witnessed
+        # dispatch's deadline across this store's slots. A blocked global read
+        # had next_at but no last_attempt; it must not consume a new budget.
+        # Older rows cannot distinguish a later conservative deadline after
+        # their own dispatch, so retain that ambiguity rather than bypass it.
+        rows = db.execute("""SELECT provider,max(next_at) FROM profiles
+            WHERE last_attempt>0 AND next_at>last_attempt GROUP BY provider""").fetchall()
+        for provider, deadline in rows:
+            if provider in PROVIDERS:
+                db.execute("""INSERT INTO shared.poll_deadlines VALUES (?,?,0)
+                    ON CONFLICT(provider) DO UPDATE SET next_at=max(next_at,excluded.next_at)""",
+                           (provider, deadline))
+        db.execute("PRAGMA shared.user_version=1")
+
+    def _poll_gate_root(self):
+        # Observations and credentials are Lens-home-local. A different store
+        # must not consume this one's refresh budget while leaving it stale.
+        root = self.path.with_name(f".{self.path.name}.poll-admission")
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return root
 
     @contextmanager
     def transaction(self, *, outbound=False, removing=False):
@@ -206,19 +233,14 @@ class UsageMonitor:
             if removing:
                 credential_store.attach_for_removal(db)
             if outbound:
-                db.execute("ATTACH DATABASE ? AS shared", (str(_gate_root() / "admission.sqlite3"),))
+                db.execute("ATTACH DATABASE ? AS shared", (str(self._poll_gate_root() / "admission.sqlite3"),))
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 if outbound:
                     db.execute("""CREATE TABLE IF NOT EXISTS shared.poll_deadlines (
                         provider TEXT PRIMARY KEY, next_at INTEGER NOT NULL, in_flight INTEGER NOT NULL)""")
-                    if db.execute("SELECT 1 FROM shared.sqlite_master WHERE name='admission'").fetchone():
-                        # Keep existing Retry-After deadlines without reading legacy quota payloads.
-                        db.execute("""INSERT INTO shared.poll_deadlines(provider,next_at,in_flight)
-                            SELECT provider,next_at,0 FROM shared.admission WHERE true
-                            ON CONFLICT(provider) DO UPDATE SET next_at=max(next_at,excluded.next_at)""")
-                        db.execute("PRAGMA shared.secure_delete=ON")
-                        db.execute("DROP TABLE shared.admission")
+                    # Do not import the old machine-global embargo. Existing
+                    # local profile deadlines remain conservatively intact.
                 yield db
         finally:
             db.close()
@@ -252,7 +274,7 @@ class UsageMonitor:
 
     def poll(self, provider, slot, reader=read_profile, now=None):
         outbound = provider in PROVIDERS
-        with (_provider_lock(provider) if outbound else nullcontext(True)) as acquired:
+        with (_provider_lock(provider, root=self._poll_gate_root()) if outbound else nullcontext(True)) as acquired:
             if not acquired:
                 return False
             return self._poll_locked(provider, slot, reader, now, outbound)

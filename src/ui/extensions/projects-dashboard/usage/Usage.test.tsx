@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageAccount } from "@/ports/usage/UsagePort";
 import { UsageStrip } from "./UsageStrip";
+import { UsageWidget } from "./UsageWidget";
 import { CliProxyPage } from "./CliProxyPage";
 
 const { usage, navigate } = vi.hoisted(() => ({
@@ -46,6 +47,26 @@ beforeEach(() => {
   usage.setEnabled.mockResolvedValue(undefined);
 });
 afterEach(cleanup);
+
+it("uses the same agy bars in the widget and details regardless of producer or percentage order", () => {
+  usage.accounts = [account("agy", { windows: [
+    { key: "bucket_1", label: "Gemini Weekly", weekly: true, percent_left: 85, remaining_amount: null, resets_at: now + 5000 },
+    { key: "bucket_2", label: "Gemini Daily", weekly: false, percent_left: 74, remaining_amount: null, resets_at: now + 2400 },
+    { key: "bucket_3", label: "Claude and GPT Weekly", weekly: true, percent_left: 21, remaining_amount: null, resets_at: now + 5000 },
+    { key: "bucket_4", label: "Claude and GPT Daily", weekly: false, percent_left: 14, remaining_amount: null, resets_at: now + 2400 },
+  ] })];
+  const dashboard = render(<UsageWidget />);
+  const meters = (el: HTMLElement) => within(el).getAllByRole("meter").map(m => m.getAttribute("aria-label"));
+  const selected = meters(dashboard.container);
+  expect(selected).toEqual(["agy Claude and GPT Weekly left", "agy Claude and GPT Daily left"]);
+  for (const label of ["Gemini Weekly", "Gemini Daily"]) expect(within(dashboard.container).getByText(label)).toBeTruthy();
+  dashboard.unmount();
+  const details = render(<CliProxyPage section="usage" onSection={vi.fn()} />);
+  expect(meters(details.container)).toEqual(selected);
+  usage.accounts[0].windows.reverse();
+  details.rerender(<CliProxyPage section="usage" onSection={vi.fn()} />);
+  expect(meters(details.container)).toEqual(selected);
+});
 
 describe("Projects usage", () => {
   it("shows enabled profiles, percent remaining and count-only buckets, and opens the shared quick view", async () => {
@@ -112,7 +133,7 @@ describe("Projects usage", () => {
     })];
     render(<CliProxyPage section="usage" onSection={vi.fn()} />);
     expect(screen.queryByText(/% weekly left,/)).toBeNull();
-    expect(screen.getByText("Awaiting an update")).toBeTruthy();
+    expect(screen.getByText("Awaiting update")).toBeTruthy();
     expect((screen.getByRole("button", { name: "Reset" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
@@ -125,7 +146,7 @@ it("uses compact strip labels and keeps full names on meter descriptions", () =>
   ] })];
   render(<UsageStrip />);
   for (const label of ["7d Fable", "5h", "7d"]) expect(screen.getByText(label)).toBeTruthy();
-  expect(screen.getByRole("meter", { name: "7-day Fable 5 left" })).toBeTruthy();
+  expect(screen.getByRole("meter", { name: "7-day limit left" })).toBeTruthy();
 });
 
 it("starts vendor login in the newly allocated slot and cancels the active attempt", async () => {
@@ -202,7 +223,7 @@ it.each(["strip", "quick view", "Accounts"] as const)(
     expect(withinSurface.getByText(/last known/i)).toBeTruthy();
     expect(withinSurface.queryByText(/weekly left,/)).toBeNull();
     if (surface !== "Accounts") {
-      expect(withinSurface.getByRole("meter", { name: "Weekly left" }).getAttribute("aria-valuenow")).toBe("38");
+      expect(withinSurface.getByRole("meter", { name: /Weekly left$/ }).getAttribute("aria-valuenow")).toBe("38");
     }
   },
 );

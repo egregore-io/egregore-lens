@@ -2168,7 +2168,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.getByRole("heading", { name: /Needs you/ })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Projects" })).toBeTruthy();
     expect(mockUpdateParams).toHaveBeenCalledWith({}, { title: "Projects Center" });
-    expect(screen.getByRole("region", { name: "Usage" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Harness usage" })).toBeTruthy();
     const header = screen.getByRole("heading", { name: "Projects Center" }).closest("header")!;
     expect(within(header).getByTitle("Active projects")).toBeTruthy();
     expect(within(header).queryByTitle("Projects with agents working")).toBeNull();

@@ -29,7 +29,7 @@ function VendorAccounts({ provider, usage, now }: {provider: UsageProvider; usag
     {accounts.map(a => <div key={a.slot} className="usage-account">
       <div className="usage-account-row">
         <div className="usage-who"><strong>{localLabel(a, usage)}</strong><p>{a.plan && <b>{a.plan} · </b>}{source}</p></div>
-        <span className="usage-auth" data-state={a.auth_state}><KeyRound />{readingStatus(a)}</span>
+        <span className="usage-auth" data-state={a.auth_state}><KeyRound />{readingStatus(a, usage.readFailed)}</span>
         <Seen a={a} now={now} /><AccountSwitch account={a} usage={usage} />
         {(a.connected || a.slot > 1) && <button type="button" className="usage-icon" aria-label={`Remove ${name} account ${a.slot}`}
           disabled={login.busy || busy} onClick={() => { setError(""); setRemove({slot:a.slot, version:a.account_version}); }}><Trash2 /></button>}

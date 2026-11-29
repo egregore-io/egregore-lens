@@ -160,16 +160,22 @@ export function SubagentListPopover({
                 {showParentAgent && item.parentAgent ? (
                   <span className="lens-subagents-parent">{item.parentAgent}</span>
                 ) : null}
-                {item.model ? (
-                  <code className="lens-subagents-model">{item.model}</code>
-                ) : null}
                 <span className="lens-subagents-elapsed">
                   {formatSubagentElapsed(item.startedAt, nowMs)}
                 </span>
               </div>
-              {item.task ? (
-                <div className="lens-subagents-task" title={item.task}>
-                  {item.task}
+              {item.task || item.model ? (
+                <div className="lens-subagents-row-bottom">
+                  {item.task ? (
+                    <div className="lens-subagents-task" title={item.task}>
+                      {item.task}
+                    </div>
+                  ) : null}
+                  {item.model ? (
+                    <code className="lens-subagents-model" title={item.model}>
+                      {item.model}
+                    </code>
+                  ) : null}
                 </div>
               ) : null}
             </div>

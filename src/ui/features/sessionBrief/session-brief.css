@@ -639,6 +639,7 @@
     color: var(--lens-text-muted);
   }
   .lens-brief-krow-main {
+    flex: 1;
     border: 0;
     background: none;
     padding: 0;
@@ -823,7 +824,7 @@
     flex: 0 0 auto;
   }
 
-  .lens-brief-krow-model {
+  .lens-brief-krow .lens-brief-krow-model {
     font-family: var(--lens-font-code);
     font-size: var(--lens-text-micro);
     color: var(--lens-text-muted);

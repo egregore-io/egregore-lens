@@ -28,14 +28,23 @@ from lens.domains.workspace import file_edit
 from lens.domains.workspace.tree import workspace_tree_payload
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
+    BeginWorkspaceBinaryFileEditArgs,
     BeginWorkspaceFileEditArgs,
     ExportConversationArgs,
     ExportConversationResult,
     OpenExternalEditorArgs,
     OpenExternalEditorResult,
+    ReadWorkspaceBinaryChunkArgs,
     ReadWorkspaceFileArgs,
     ReadWorkspaceTreeArgs,
+    SaveWorkspaceBinaryFileCopyArgs,
+    SaveWorkspaceBinaryFileEditArgs,
     SaveWorkspaceFileEditArgs,
+    StageWorkspaceBinaryChunkArgs,
+    WorkspaceBinaryChunkResult,
+    WorkspaceBinaryFileCopyResult,
+    WorkspaceBinaryFileEditBeginResult,
+    WorkspaceBinaryStageResult,
     WorkspaceFileEditBeginResult,
     WorkspaceFileEditSaveResult,
     WorkspaceFileReadResult,
@@ -158,6 +167,126 @@ class WorkspaceService(CommandService):
             confirmed=body.confirmed,
             visit_id=body.visit_id,
             default_cwd=DEFAULT_STARTING_CWD,
+        )
+
+    @register_command
+    async def begin_binary_file_edit(
+        self,
+        body: BeginWorkspaceBinaryFileEditArgs,
+        app_handle: "AppHandle",
+    ) -> WorkspaceBinaryFileEditBeginResult:
+        """Open an existing regular binary file (<= 50 MiB) under C30 admission.
+        wire: workspace.begin_binary_file_edit
+        """
+        declined = file_edit.admit_file_edit(
+            body.path,
+            body.visit_id,
+            cwd=body.cwd,
+            default_cwd=DEFAULT_STARTING_CWD,
+        )
+        if declined:
+            return WorkspaceBinaryFileEditBeginResult(
+                path=body.path, editable=False, reason=declined, max_bytes=file_edit.MAX_BINARY_EDIT_BYTES
+            )
+        return await asyncio.to_thread(
+            file_edit.begin_binary_file_edit,
+            body.path,
+            cwd=body.cwd,
+            default_cwd=DEFAULT_STARTING_CWD,
+            visit_id=body.visit_id,
+            admitted=True,
+        )
+
+    @register_command
+    async def read_binary_file_chunk(
+        self,
+        body: ReadWorkspaceBinaryChunkArgs,
+        app_handle: "AppHandle",
+    ) -> WorkspaceBinaryChunkResult:
+        """Read one bounded chunk (<= 1 MiB) of a workspace binary file.
+        wire: workspace.read_binary_file_chunk
+        """
+        return await asyncio.to_thread(
+            file_edit.read_binary_file_chunk,
+            body.path,
+            offset=body.offset,
+            length=body.length,
+            cwd=body.cwd,
+            default_cwd=DEFAULT_STARTING_CWD,
+        )
+
+    @register_command
+    async def stage_binary_edit_chunk(
+        self,
+        body: StageWorkspaceBinaryChunkArgs,
+        app_handle: "AppHandle",
+    ) -> WorkspaceBinaryStageResult:
+        """Upload one bounded chunk of edited binary bytes for a grant.
+        wire: workspace.stage_binary_edit_chunk
+        """
+        return await asyncio.to_thread(
+            file_edit.stage_binary_edit_chunk,
+            grant_id=body.grant_id,
+            upload_id=body.upload_id,
+            offset=body.offset,
+            data_base64=body.data_base64,
+            total_bytes=body.total_bytes,
+            visit_id=body.visit_id,
+        )
+
+    @register_command
+    async def save_binary_file_edit(
+        self,
+        body: SaveWorkspaceBinaryFileEditArgs,
+        app_handle: "AppHandle",
+    ) -> WorkspaceFileEditSaveResult:
+        """Atomically save a confirmed binary file edit under its C30 grant.
+        wire: workspace.save_binary_file_edit
+        """
+        return await asyncio.to_thread(
+            file_edit.save_binary_file_edit,
+            grant_id=body.grant_id,
+            raw_path=body.path,
+            action_id=body.action_id,
+            confirmed=body.confirmed,
+            visit_id=body.visit_id,
+            content_base64=body.content_base64,
+            upload_id=body.upload_id,
+            expected_sha256=body.expected_sha256,
+            default_cwd=DEFAULT_STARTING_CWD,
+        )
+
+    @register_command
+    async def save_binary_file_copy(
+        self,
+        body: SaveWorkspaceBinaryFileCopyArgs,
+        app_handle: "AppHandle",
+    ) -> WorkspaceBinaryFileCopyResult:
+        """Create a new sibling copy without modifying the original (e.g. signed PDFs).
+        wire: workspace.save_binary_file_copy
+        """
+        declined = file_edit.admit_file_edit(
+            body.source_path,
+            body.visit_id,
+            cwd=body.cwd,
+            default_cwd=DEFAULT_STARTING_CWD,
+        )
+        if declined:
+            return WorkspaceBinaryFileCopyResult(
+                path=body.source_path, status="refused", refusal="not_admitted", message=declined
+            )
+        return await asyncio.to_thread(
+            file_edit.save_binary_file_copy,
+            source_path=body.source_path,
+            copy_path=body.copy_path,
+            action_id=body.action_id,
+            confirmed=body.confirmed,
+            visit_id=body.visit_id,
+            cwd=body.cwd,
+            default_cwd=DEFAULT_STARTING_CWD,
+            content_base64=body.content_base64,
+            upload_id=body.upload_id,
+            expected_sha256=body.expected_sha256,
         )
 
     @register_command

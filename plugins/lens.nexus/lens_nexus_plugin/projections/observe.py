@@ -546,18 +546,23 @@ class ObserveReader:
         ] = {}
         self._stream_id_cleared = False
         self._ws_sent_after_id = False
-        self._pending_item_stream_id: str | None = None
-        self._completed_prev_stream_id: str | None = None
-        self._open_item_stream_ids: dict[tuple[str, str | None], str] = {}
-        self._last_closed_item_stream_id: str | None = None
-        if isinstance(initial_last_stream_id, str) and initial_last_stream_id.strip():
-            self._last_stream_id: str | None = initial_last_stream_id.strip()
-            self._projected_stream_id: str | None = self._last_stream_id
-            self._initial_stream_id_unconfirmed = True
-        else:
-            self._last_stream_id = None
-            self._projected_stream_id = None
-            self._initial_stream_id_unconfirmed = False
+        self._last_stream_id: str | None = None
+        self._last_cursor: str | None = None
+        self._pending_item_cursor: str | None = None
+        self._completed_prev_cursor: str | None = None
+        self._open_item_cursors: dict[tuple[str, str | None], str] = {}
+        self._last_closed_item_cursor: str | None = None
+        self._committed_resume_cursor: str | None = None
+        seeded_cursor = (
+            initial_last_stream_id.strip()
+            if isinstance(initial_last_stream_id, str)
+            and _recording_cursor_identity(initial_last_stream_id.strip()) is not None
+            else None
+        )
+        # Tentative seed hint for the initial WS handshake only; never exported
+        # to SQLite until this reader observes a complete live boundary.
+        self._seed_resume_cursor: str | None = seeded_cursor
+        self._initial_stream_id_unconfirmed = seeded_cursor is not None
         self._thread = threading.Thread(
             target=self._run, daemon=True, name=f"nexus-observe:{name}",
         )
@@ -577,18 +582,22 @@ class ObserveReader:
             )
         )
 
-    def _resume_stream_id_locked(self) -> str | None:
-        if hasattr(self, "_projected_stream_id"):
-            return self._projected_stream_id
-        return getattr(self, "_last_stream_id", None)
+    def _handshake_resume_cursor_locked(self) -> str | None:
+        committed = getattr(self, "_committed_resume_cursor", None)
+        if committed:
+            return committed
+        return getattr(self, "_seed_resume_cursor", None)
+
+    def _committed_resume_cursor_locked(self) -> str | None:
+        return getattr(self, "_committed_resume_cursor", None)
 
     @property
     def last_stream_id(self) -> str | None:
         lock = getattr(self, "_lock", None)
         if lock is None:
-            return self._resume_stream_id_locked()
+            return self._committed_resume_cursor_locked()
         with lock:
-            return self._resume_stream_id_locked()
+            return self._committed_resume_cursor_locked()
 
     def _confirm_initial_stream_id(self) -> None:
         if not getattr(self, "_initial_stream_id_unconfirmed", False):
@@ -601,37 +610,48 @@ class ObserveReader:
                 self._initial_stream_id_unconfirmed = False
 
     def _note_incoming_stream_id_locked(self, stream_id: Any) -> None:
-        raw = str(stream_id)
-        prev = getattr(self, "_last_stream_id", None)
-        if prev is not None and prev != raw:
-            self._completed_prev_stream_id = prev
-            if not self._has_open_items_locked():
-                self._projected_stream_id = prev
-                self._stream_id_cleared = False
-                self._completed_prev_stream_id = None
-        self._last_stream_id = raw
-        self._pending_item_stream_id = raw
+        self._last_stream_id = str(stream_id)
         self._initial_stream_id_unconfirmed = False
+
+    def _note_incoming_cursor_locked(self, cursor: Any) -> str | None:
+        if _recording_cursor_identity(cursor) is None:
+            return None
+        prev = getattr(self, "_last_cursor", None)
+        if prev is not None and prev != cursor:
+            self._completed_prev_cursor = prev
+            if not self._has_open_items_locked():
+                self._committed_resume_cursor = prev
+                self._seed_resume_cursor = None
+                self._stream_id_cleared = False
+                self._completed_prev_cursor = None
+        self._last_cursor = cursor
+        self._pending_item_cursor = cursor
+        self._initial_stream_id_unconfirmed = False
+        return cursor
 
     def _retire_stream_id(self) -> None:
         lock = getattr(self, "_lock", None)
         if lock is None:
             self._last_stream_id = None
-            self._projected_stream_id = None
-            self._pending_item_stream_id = None
-            self._completed_prev_stream_id = None
-            self._last_closed_item_stream_id = None
-            getattr(self, "_open_item_stream_ids", {}).clear()
+            self._seed_resume_cursor = None
+            self._committed_resume_cursor = None
+            self._last_cursor = None
+            self._pending_item_cursor = None
+            self._completed_prev_cursor = None
+            self._last_closed_item_cursor = None
+            getattr(self, "_open_item_cursors", {}).clear()
             self._initial_stream_id_unconfirmed = False
             self._stream_id_cleared = True
             return
         with lock:
             self._last_stream_id = None
-            self._projected_stream_id = None
-            self._pending_item_stream_id = None
-            self._completed_prev_stream_id = None
-            self._last_closed_item_stream_id = None
-            getattr(self, "_open_item_stream_ids", {}).clear()
+            self._seed_resume_cursor = None
+            self._committed_resume_cursor = None
+            self._last_cursor = None
+            self._pending_item_cursor = None
+            self._completed_prev_cursor = None
+            self._last_closed_item_cursor = None
+            getattr(self, "_open_item_cursors", {}).clear()
             self._initial_stream_id_unconfirmed = False
             self._stream_id_cleared = True
 
@@ -642,22 +662,26 @@ class ObserveReader:
         if lock is None:
             if getattr(self, "_initial_stream_id_unconfirmed", False):
                 self._last_stream_id = None
-                self._projected_stream_id = None
-                self._pending_item_stream_id = None
-                self._completed_prev_stream_id = None
-                self._last_closed_item_stream_id = None
-                getattr(self, "_open_item_stream_ids", {}).clear()
+                self._seed_resume_cursor = None
+                self._committed_resume_cursor = None
+                self._last_cursor = None
+                self._pending_item_cursor = None
+                self._completed_prev_cursor = None
+                self._last_closed_item_cursor = None
+                getattr(self, "_open_item_cursors", {}).clear()
                 self._initial_stream_id_unconfirmed = False
                 self._stream_id_cleared = True
             return
         with lock:
             if getattr(self, "_initial_stream_id_unconfirmed", False):
                 self._last_stream_id = None
-                self._projected_stream_id = None
-                self._pending_item_stream_id = None
-                self._completed_prev_stream_id = None
-                self._last_closed_item_stream_id = None
-                getattr(self, "_open_item_stream_ids", {}).clear()
+                self._seed_resume_cursor = None
+                self._committed_resume_cursor = None
+                self._last_cursor = None
+                self._pending_item_cursor = None
+                self._completed_prev_cursor = None
+                self._last_closed_item_cursor = None
+                getattr(self, "_open_item_cursors", {}).clear()
                 self._initial_stream_id_unconfirmed = False
                 self._stream_id_cleared = True
 
@@ -742,7 +766,7 @@ class ObserveReader:
         with self._lock:
             return (
                 self._tail_locked(limit),
-                self._resume_stream_id_locked(),
+                self._committed_resume_cursor_locked(),
                 bool(getattr(self, "_stream_id_cleared", False)),
             )
 
@@ -1064,7 +1088,8 @@ class ObserveReader:
     async def _run_ws_once(self) -> None:
         self._live_source_bound = None
         url = self._display_ws_url()
-        self._ws_sent_after_id = "afterId" in parse_qs(urlsplit(url).query)
+        query = parse_qs(urlsplit(url).query)
+        self._ws_sent_after_id = "after" in query or "afterId" in query
         try:
             async with aiohttp.ClientSession(headers=self._headers) as session:
                 async with session.ws_connect(
@@ -1721,9 +1746,11 @@ class ObserveReader:
             params["agentId"] = self.expected_agent_id
         if self.expected_session_id:
             params["expectedSessionId"] = self.expected_session_id
-        stream_id = self._resume_stream_id_locked()
-        if stream_id:
-            params["afterId"] = str(stream_id)
+        resume_cursor = self._handshake_resume_cursor_locked()
+        if resume_cursor:
+            params["after"] = resume_cursor
+        elif getattr(self, "_last_stream_id", None):
+            params["afterId"] = str(self._last_stream_id)
         else:
             params["historyTurns"] = str(_INITIAL_HISTORY_TURNS)
         return str(base.copy_with(
@@ -1798,9 +1825,12 @@ class ObserveReader:
                     else:
                         params["after"] = checkpoint
                         self._recording_epoch = identity[0]
-        last_stream_id = self._resume_stream_id_locked()
+        resume_cursor = self._handshake_resume_cursor_locked()
+        last_stream_id = getattr(self, "_last_stream_id", None)
         if "after" in params:
             pass  # Preserve the server-owned opaque value exactly.
+        elif resume_cursor and (recorder is None or self._recording_stalled):
+            params["after"] = resume_cursor
         elif last_stream_id and (recorder is None or self._recording_stalled):
             params["afterId"] = str(last_stream_id)
         else:
@@ -1954,10 +1984,6 @@ class ObserveReader:
                 return
             event = receipt
         if isinstance(event, dict):
-            if not hasattr(self, "_projected_stream_id"):
-                self._projected_stream_id = getattr(self, "_last_stream_id", None)
-            if not hasattr(self, "_pending_item_stream_id"):
-                self._pending_item_stream_id = None
             self._record_provenance(event)
         if (
             isinstance(event, dict)
@@ -2013,6 +2039,10 @@ class ObserveReader:
             if self._compaction_has_foreign_binding(event, value):
                 return
             stream_id = event.get("streamEventId")
+            raw_cursor = event.get("cursor")
+            valid_cursor = (
+                raw_cursor if _recording_cursor_identity(raw_cursor) is not None else None
+            )
             event_key = _event_dedupe_key(event)
             if event_key is not None:
                 with self._lock:
@@ -2024,24 +2054,30 @@ class ObserveReader:
                     )
                     if stream_id is not None:
                         self._note_incoming_stream_id_locked(stream_id)
-            elif stream_id is not None:
+                    if valid_cursor is not None:
+                        self._note_incoming_cursor_locked(valid_cursor)
+            elif stream_id is not None or valid_cursor is not None:
                 with self._lock:
-                    self._note_incoming_stream_id_locked(stream_id)
+                    if stream_id is not None:
+                        self._note_incoming_stream_id_locked(stream_id)
+                    if valid_cursor is not None:
+                        self._note_incoming_cursor_locked(valid_cursor)
             parsed = _parse_compaction_value(value, event_ts=event.get("timestamp"))
             if parsed is not None:
                 self._apply_compaction_parsed(parsed, event, event_key=event_key)
             with self._lock:
                 if not self._has_open_items_locked():
                     committed = (
-                        str(stream_id)
-                        if stream_id is not None
-                        else getattr(self, "_pending_item_stream_id", None)
+                        valid_cursor
+                        if valid_cursor is not None
+                        else getattr(self, "_pending_item_cursor", None)
                     )
                     if committed is not None:
-                        self._projected_stream_id = committed
+                        self._committed_resume_cursor = committed
+                        self._seed_resume_cursor = None
                         self._stream_id_cleared = False
-                        self._completed_prev_stream_id = None
-                    self._pending_item_stream_id = None
+                        self._completed_prev_cursor = None
+                    self._pending_item_cursor = None
                 self._initial_stream_id_unconfirmed = False
             return
         if isinstance(event, dict) and not getattr(self, "_separate_recording", False):
@@ -2673,8 +2709,13 @@ class ObserveReader:
         if isinstance(event, dict) and not getattr(self, "_separate_recording", False):
             self._consume_recording_event(event)
         event_key: str | None = None
+        valid_cursor: str | None = None
         if isinstance(event, dict):
             stream_id = event.get("streamEventId")
+            raw_cursor = event.get("cursor")
+            valid_cursor = (
+                raw_cursor if _recording_cursor_identity(raw_cursor) is not None else None
+            )
             event_key = _event_dedupe_key(event)
             if event_key is None and event.get("type") in {"RUN_STARTED", "RUN_FINISHED", "RUN_ERROR"}:
                 identity = _recording_cursor_identity(event.get("cursor"))
@@ -2692,11 +2733,16 @@ class ObserveReader:
                     )
                     if stream_id is not None:
                         self._note_incoming_stream_id_locked(stream_id)
-            elif stream_id is not None:
+                    if valid_cursor is not None:
+                        self._note_incoming_cursor_locked(valid_cursor)
+            elif stream_id is not None or valid_cursor is not None:
                 with self._lock:
-                    self._note_incoming_stream_id_locked(stream_id)
+                    if stream_id is not None:
+                        self._note_incoming_stream_id_locked(stream_id)
+                    if valid_cursor is not None:
+                        self._note_incoming_cursor_locked(valid_cursor)
             event_type = event.get("type")
-            is_stream_event = stream_id is not None or (
+            is_stream_event = stream_id is not None or valid_cursor is not None or (
                 isinstance(event_type, str)
                 and event_type.startswith(
                     ("TEXT_MESSAGE", "REASONING_MESSAGE", "TOOL_CALL", "RUN_")
@@ -2705,74 +2751,75 @@ class ObserveReader:
             if is_stream_event:
                 self._confirm_initial_stream_id()
             # Control/bracket frames such as RUN_FINISHED and
-            # TEXT_MESSAGE_END legitimately omit streamEventId. They do not
+            # TEXT_MESSAGE_END legitimately omit streamEventId/cursor. They do not
             # invalidate the last durable cursor; clearing it here made every
             # reconnect request a full-history replay.
             # The cursor above still advances past a replay, so a reconnect
             # asks for what follows it instead of the same replay again.
             if self._replay_guard(event, event_key):
-                if stream_id is not None and event_type == "TEXT_MESSAGE_END":
+                if valid_cursor is not None and event_type == "TEXT_MESSAGE_END":
                     with self._lock:
                         if not self._has_open_items_locked():
-                            self._projected_stream_id = str(stream_id)
-                            self._pending_item_stream_id = None
-                            self._completed_prev_stream_id = None
+                            self._committed_resume_cursor = valid_cursor
+                            self._seed_resume_cursor = None
+                            self._pending_item_cursor = None
+                            self._completed_prev_cursor = None
                             self._stream_id_cleared = False
                 return
         with self._lock:
-            self._last_closed_item_stream_id = None
+            self._last_closed_item_cursor = None
         self._project_event(event, event_key)
         if isinstance(event, dict):
             projected_type = str(event.get("type", ""))
-            projected_stream_id = event.get("streamEventId")
             with self._lock:
                 if not self._has_open_items_locked():
                     committed: str | None = None
                     if projected_type in ("RUN_FINISHED", "RUN_ERROR", "TOOL_CALL_RESULT"):
                         committed = (
-                            str(projected_stream_id)
-                            if projected_stream_id is not None
-                            else getattr(self, "_pending_item_stream_id", None)
-                            or getattr(self, "_last_stream_id", None)
+                            valid_cursor
+                            if valid_cursor is not None
+                            else getattr(self, "_pending_item_cursor", None)
+                            or getattr(self, "_last_cursor", None)
                         )
                     elif projected_type in ("TEXT_MESSAGE_END", "REASONING_MESSAGE_END"):
-                        if projected_stream_id is None:
-                            committed = getattr(self, "_pending_item_stream_id", None) or getattr(
-                                self, "_last_stream_id", None
+                        if valid_cursor is None:
+                            committed = getattr(self, "_pending_item_cursor", None) or getattr(
+                                self, "_last_cursor", None
                             )
                         else:
-                            closed_open_id = getattr(
-                                self, "_last_closed_item_stream_id", None
+                            closed_open_cursor = getattr(
+                                self, "_last_closed_item_cursor", None
                             )
-                            if closed_open_id == str(projected_stream_id):
+                            if closed_open_cursor == valid_cursor:
                                 # Single-update complete block (e.g. user_input START->CONTENT->END):
-                                # END is the final sibling for this streamEventId.
-                                committed = str(projected_stream_id)
-                            elif getattr(self, "_completed_prev_stream_id", None) is not None:
+                                # END is the final sibling for this source cursor.
+                                committed = valid_cursor
+                            elif getattr(self, "_completed_prev_cursor", None) is not None:
                                 # endOpenChannel on a channel switch stamps the NEXT event's
-                                # streamEventId on the prior block's END; only the prior ID is complete.
-                                committed = self._completed_prev_stream_id
+                                # cursor on the prior block's END; only the prior cursor is complete.
+                                committed = self._completed_prev_cursor
                     elif projected_type == "TOOL_CALL_END":
-                        if getattr(self, "_completed_prev_stream_id", None) is not None:
-                            committed = self._completed_prev_stream_id
+                        if getattr(self, "_completed_prev_cursor", None) is not None:
+                            committed = self._completed_prev_cursor
                     elif (
-                        projected_stream_id is not None
+                        valid_cursor is not None
                         and projected_type != "RUN_STARTED"
                         and not projected_type.startswith(
                             ("TEXT_MESSAGE", "REASONING_MESSAGE", "TOOL_CALL")
                         )
                     ):
-                        committed = str(projected_stream_id)
+                        committed = valid_cursor
                     if committed is not None:
-                        self._projected_stream_id = committed
+                        self._committed_resume_cursor = committed
+                        self._seed_resume_cursor = None
                         self._stream_id_cleared = False
-                        if committed == getattr(self, "_completed_prev_stream_id", None):
-                            self._completed_prev_stream_id = None
-                        if committed == getattr(self, "_pending_item_stream_id", None):
-                            self._pending_item_stream_id = None
+                        if committed == getattr(self, "_completed_prev_cursor", None):
+                            self._completed_prev_cursor = None
+                        if committed == getattr(self, "_pending_item_cursor", None):
+                            self._pending_item_cursor = None
                         elif projected_type in ("RUN_FINISHED", "RUN_ERROR"):
-                            self._pending_item_stream_id = None
-                            self._completed_prev_stream_id = None
+                            self._pending_item_cursor = None
+                            self._completed_prev_cursor = None
 
     def _replay_guard(self, event: dict[str, Any], event_key: str | None) -> bool:
         """True when ``event`` belongs to a re-emitted old user input: drop it.
@@ -2903,7 +2950,7 @@ class ObserveReader:
             for row in self._open_messages.values():
                 self._close_text_occurrence(row, event or {})
             self._open_messages.clear()
-            getattr(self, "_open_item_stream_ids", {}).clear()
+            getattr(self, "_open_item_cursors", {}).clear()
             self._open_message_chunks.clear()
             self._open_message_chars.clear()
             getattr(self, "_open_markdown_proof", {}).clear()
@@ -3339,9 +3386,9 @@ class ObserveReader:
             row = self._open_messages.get(message_id)
             if kind == "TEXT_MESSAGE_END":
                 settled = self._open_messages.pop(message_id, None)
-                open_item_ids = getattr(self, "_open_item_stream_ids", None)
-                if isinstance(open_item_ids, dict):
-                    self._last_closed_item_stream_id = open_item_ids.pop(
+                open_item_cursors = getattr(self, "_open_item_cursors", None)
+                if isinstance(open_item_cursors, dict):
+                    self._last_closed_item_cursor = open_item_cursors.pop(
                         bracket_key, None
                     )
                 chunks = self._open_message_chunks.pop(message_id, [])
@@ -3497,14 +3544,12 @@ class ObserveReader:
                                 identity[1],
                             )
                     self._open_messages[message_id] = row
-                    open_item_ids = getattr(self, "_open_item_stream_ids", None)
-                    if open_item_ids is None:
-                        open_item_ids = self._open_item_stream_ids = {}
-                    opened_sid = event.get("streamEventId")
-                    if opened_sid is not None:
-                        open_item_ids[bracket_key] = str(opened_sid)
-                    elif stream_event_id is not None:
-                        open_item_ids[bracket_key] = str(stream_event_id)
+                    open_item_cursors = getattr(self, "_open_item_cursors", None)
+                    if open_item_cursors is None:
+                        open_item_cursors = self._open_item_cursors = {}
+                    opened_cursor = event.get("cursor")
+                    if _recording_cursor_identity(opened_cursor) is not None:
+                        open_item_cursors[bracket_key] = opened_cursor
                     self._open_message_chunks[message_id] = []
                     self._open_message_chars[message_id] = 0
                     self._append_event_locked(row)

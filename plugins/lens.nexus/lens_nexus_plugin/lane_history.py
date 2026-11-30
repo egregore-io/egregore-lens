@@ -1,6 +1,7 @@
 """Disposable, exact-viewer copies of validated Gateway lane pages and observed rows."""
 from __future__ import annotations
 
+import base64
 from contextlib import closing
 import hashlib
 import heapq
@@ -25,11 +26,29 @@ def encoded(value):
 
 
 def _valid_stream_id(value) -> str | None:
-    if type(value) is not str:
+    """Only opaque, boot-scoped Gateway `after` cursors may persist across cold opens."""
+    if type(value) is not str or not value or value != value.strip() or len(value) > 4096:
         return None
-    if not value.strip() or value != value.strip() or len(value) > 256:
+    try:
+        raw = base64.b64decode(
+            value + "=" * (-len(value) % 4), altchars=b"-_", validate=True
+        )
+        decoded = json.loads(raw)
+    except (ValueError, UnicodeError, RecursionError):
         return None
-    if any(ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in value):
+    if not isinstance(decoded, dict):
+        return None
+    version = decoded.get("v")
+    epoch = decoded.get("daemonBootId")
+    sequence = decoded.get("id")
+    if (
+        type(version) is not int
+        or version != 1
+        or not isinstance(epoch, str)
+        or not epoch
+        or type(sequence) is not int
+        or not 0 <= sequence <= 2**53 - 1
+    ):
         return None
     return value
 
@@ -372,42 +391,95 @@ class LaneHistoryStore:
                     if isinstance(old_value, dict)
                     else None
                 )
-                if expected_cursor_epoch is not None and stored_cursor_epoch != expected_cursor_epoch:
-                    return False
-                if self._is_stale_writer(
+                stale_cursor_epoch = (
+                    expected_cursor_epoch is not None
+                    and stored_cursor_epoch != expected_cursor_epoch
+                )
+                stale_writer = self._is_stale_writer(
                     writer_id, write_epoch, stored_writer_id, stored_write_epoch
-                ):
-                    return False
+                )
                 incoming_id = _valid_stream_id(value.get("lastStreamId"))
                 newer_writer = self._is_newer_writer(
                     writer_id, write_epoch, stored_writer_id, stored_write_epoch
                 )
-                if incoming_id is not None and incoming_id in stored_retired and not newer_writer:
-                    return False
                 written_value = {
                     k: v
                     for k, v in value.items()
-                    if k not in ("cursorEpoch", "writerId", "writeEpoch", "retiredStreamIds")
+                    if k
+                    not in (
+                        "lastStreamId",
+                        "cursorEpoch",
+                        "writerId",
+                        "writeEpoch",
+                        "retiredStreamIds",
+                    )
                 }
-                if retire_stream_id:
+                cursor_fenced = stale_writer or stale_cursor_epoch
+                if cursor_fenced:
+                    # Preserve bounded unique rows from a delayed/stale flush without
+                    # ever mutating cursor ownership, retirement history, or epochs.
+                    if stored_stream_id is not None:
+                        written_value["lastStreamId"] = stored_stream_id
+                    if stored_retired:
+                        written_value["retiredStreamIds"] = stored_retired[-16:]
+                    if stored_cursor_epoch:
+                        written_value["cursorEpoch"] = stored_cursor_epoch
+                    if stored_write_epoch is not None:
+                        written_value["writeEpoch"] = stored_write_epoch
+                        if stored_writer_id is not None:
+                            written_value["writerId"] = stored_writer_id
+                elif retire_stream_id:
                     retired = list(stored_retired)
                     if stored_stream_id is not None and stored_stream_id not in retired:
                         retired.append(stored_stream_id)
                     if retired:
                         written_value["retiredStreamIds"] = retired[-16:]
+                    written_value["cursorEpoch"] = stored_cursor_epoch + 1
+                    if write_epoch is not None:
+                        written_value["writeEpoch"] = write_epoch
+                        if writer_id is not None:
+                            written_value["writerId"] = writer_id
+                    elif stored_write_epoch is not None:
+                        written_value["writeEpoch"] = stored_write_epoch
+                        if stored_writer_id is not None:
+                            written_value["writerId"] = stored_writer_id
                 elif incoming_id is not None:
-                    pass
-                elif stored_retired:
-                    written_value["retiredStreamIds"] = stored_retired[-16:]
-                written_value["cursorEpoch"] = stored_cursor_epoch + 1
-                if write_epoch is not None:
-                    written_value["writeEpoch"] = write_epoch
-                    if writer_id is not None:
-                        written_value["writerId"] = writer_id
-                elif stored_write_epoch is not None:
-                    written_value["writeEpoch"] = stored_write_epoch
-                    if stored_writer_id is not None:
-                        written_value["writerId"] = stored_writer_id
+                    if incoming_id in stored_retired and not newer_writer:
+                        # Keep any merged rows while refusing to resurrect a retired cursor.
+                        if stored_stream_id is not None:
+                            written_value["lastStreamId"] = stored_stream_id
+                        if stored_retired:
+                            written_value["retiredStreamIds"] = stored_retired[-16:]
+                        if stored_cursor_epoch:
+                            written_value["cursorEpoch"] = stored_cursor_epoch
+                        if stored_write_epoch is not None:
+                            written_value["writeEpoch"] = stored_write_epoch
+                            if stored_writer_id is not None:
+                                written_value["writerId"] = stored_writer_id
+                    else:
+                        written_value["lastStreamId"] = incoming_id
+                        written_value["cursorEpoch"] = stored_cursor_epoch + 1
+                        if write_epoch is not None:
+                            written_value["writeEpoch"] = write_epoch
+                            if writer_id is not None:
+                                written_value["writerId"] = writer_id
+                        elif stored_write_epoch is not None:
+                            written_value["writeEpoch"] = stored_write_epoch
+                            if stored_writer_id is not None:
+                                written_value["writerId"] = stored_writer_id
+                else:
+                    # Cursor-less write (e.g. unconfirmed reopen): preserve stored cursor
+                    # metadata untouched so a tentative reader never claims cursor ownership.
+                    if stored_stream_id is not None:
+                        written_value["lastStreamId"] = stored_stream_id
+                    if stored_retired:
+                        written_value["retiredStreamIds"] = stored_retired[-16:]
+                    if stored_cursor_epoch:
+                        written_value["cursorEpoch"] = stored_cursor_epoch
+                    if stored_write_epoch is not None:
+                        written_value["writeEpoch"] = stored_write_epoch
+                        if stored_writer_id is not None:
+                            written_value["writerId"] = stored_writer_id
             payload = encoded(written_value)
             if len(payload) > MAX_COPY_BYTES:
                 db.execute("DELETE FROM lane_copy WHERE viewer=? AND agent=? AND session=? AND kind=?", key)
@@ -620,136 +692,144 @@ def keep_live(
         stored_write_epoch,
         stored_retired,
     ) = store._live_fence_state(lane)
-    if store._is_stale_writer(
+    stale_writer = store._is_stale_writer(
         writer_id, write_epoch, stored_writer_id, stored_write_epoch
-    ):
-        return list(events), {}
+    )
     newer_writer = store._is_newer_writer(
         writer_id, write_epoch, stored_writer_id, stored_write_epoch
     )
     prefix = "v3:" + hashlib.sha256(encoded([lane, events])).hexdigest() + ":"
     header = store.read(lane, "live", header=True)
     if held and held == header and held.startswith(prefix):
-        if strip_stream_id:
-            if store.live_stream_id(lane) is not None or write_epoch is not None:
+        if not stale_writer:
+            if strip_stream_id:
+                if store.live_stream_id(lane) is not None or write_epoch is not None:
+                    store._update_live_stream_id_for_header(
+                        lane,
+                        held,
+                        None,
+                        current,
+                        expected_cursor_epoch=stored_cursor_epoch,
+                        writer_id=writer_id,
+                        write_epoch=write_epoch,
+                    )
+            elif incoming_stream_id is not None and (
+                incoming_stream_id not in stored_retired or newer_writer
+            ) and store.live_stream_id(lane) != incoming_stream_id:
                 store._update_live_stream_id_for_header(
                     lane,
                     held,
-                    None,
+                    incoming_stream_id,
                     current,
                     expected_cursor_epoch=stored_cursor_epoch,
                     writer_id=writer_id,
                     write_epoch=write_epoch,
                 )
-        elif incoming_stream_id is not None and (
-            incoming_stream_id not in stored_retired or newer_writer
-        ) and store.live_stream_id(lane) != incoming_stream_id:
-            store._update_live_stream_id_for_header(
-                lane,
-                held,
-                incoming_stream_id,
-                current,
-                expected_cursor_epoch=stored_cursor_epoch,
-                writer_id=writer_id,
-                write_epoch=write_epoch,
-            )
         return [], {"tailRevision": held, "tailUnchanged": True}
 
-    previous, old, witnessed = store.live_copy(lane) or (None, [], [])
-    (
-        stored_cursor_epoch,
-        stored_writer_id,
-        stored_write_epoch,
-        stored_retired,
-    ) = store._live_fence_state(lane)
-    if store._is_stale_writer(
-        writer_id, write_epoch, stored_writer_id, stored_write_epoch
-    ):
-        return list(events), {}
-    newer_writer = store._is_newer_writer(
-        writer_id, write_epoch, stored_writer_id, stored_write_epoch
-    )
-    stored_stream_id = store.live_stream_id(lane)
-    if strip_stream_id:
-        effective_stream_id = None
-    elif incoming_stream_id is not None and (incoming_stream_id not in stored_retired or newer_writer):
-        effective_stream_id = incoming_stream_id
-    else:
-        effective_stream_id = stored_stream_id
-    prior = {live_key(row): row for row in old}
     observed = {}
-    for row in events:
-        key = live_key(row)
-        observed[key] = observed_row(observed.get(key, prior.get(key)), row)
-    if previous and previous.startswith(prefix):
-        # A concurrent reader may already have corrected the copy. Without a
-        # matching token, this client still needs its retained relative order.
-        if strip_stream_id:
-            if stored_stream_id is not None or write_epoch is not None:
-                store._update_live_stream_id_for_header(
-                    lane,
-                    previous,
-                    None,
-                    current,
-                    expected_cursor_epoch=stored_cursor_epoch,
-                    writer_id=writer_id,
-                    write_epoch=write_epoch,
-                )
+    for _attempt in range(2):
+        previous, old, witnessed = store.live_copy(lane) or (None, [], [])
+        (
+            stored_cursor_epoch,
+            stored_writer_id,
+            stored_write_epoch,
+            stored_retired,
+        ) = store._live_fence_state(lane)
+        stale_writer = store._is_stale_writer(
+            writer_id, write_epoch, stored_writer_id, stored_write_epoch
+        )
+        newer_writer = store._is_newer_writer(
+            writer_id, write_epoch, stored_writer_id, stored_write_epoch
+        )
+        stored_stream_id = store.live_stream_id(lane)
+        if stale_writer:
+            effective_stream_id = stored_stream_id
+        elif strip_stream_id:
+            effective_stream_id = None
         elif incoming_stream_id is not None and (
             incoming_stream_id not in stored_retired or newer_writer
-        ) and stored_stream_id != incoming_stream_id:
-            store._update_live_stream_id_for_header(
-                lane,
-                previous,
-                incoming_stream_id,
-                current,
-                expected_cursor_epoch=stored_cursor_epoch,
-                writer_id=writer_id,
-                write_epoch=write_epoch,
-            )
-        return list(observed.values()), {"tailRevision": previous, "tailOrder": list(prior)}
+        ):
+            effective_stream_id = incoming_stream_id
+        else:
+            effective_stream_id = stored_stream_id
+        prior = {live_key(row): row for row in old}
+        observed = {}
+        for row in events:
+            key = live_key(row)
+            observed[key] = observed_row(observed.get(key, prior.get(key)), row)
+        if previous and previous.startswith(prefix):
+            # A concurrent reader may already have corrected the copy. Without a
+            # matching token, this client still needs its retained relative order.
+            if not stale_writer:
+                if strip_stream_id:
+                    if stored_stream_id is not None or write_epoch is not None:
+                        store._update_live_stream_id_for_header(
+                            lane,
+                            previous,
+                            None,
+                            current,
+                            expected_cursor_epoch=stored_cursor_epoch,
+                            writer_id=writer_id,
+                            write_epoch=write_epoch,
+                        )
+                elif incoming_stream_id is not None and (
+                    incoming_stream_id not in stored_retired or newer_writer
+                ) and stored_stream_id != incoming_stream_id:
+                    store._update_live_stream_id_for_header(
+                        lane,
+                        previous,
+                        incoming_stream_id,
+                        current,
+                        expected_cursor_epoch=stored_cursor_epoch,
+                        writer_id=writer_id,
+                        write_epoch=write_epoch,
+                    )
+            return list(observed.values()), {"tailRevision": previous, "tailOrder": list(prior)}
 
-    ids = list(dict.fromkeys([*prior, *observed]))
-    order, edges = merge_live_order(ids, witnessed, list(observed))
-    kept_keys = order[-MAX_LIVE:]
-    kept = [observed[key] if key in observed else prior[key] for key in kept_keys]
-    if previous is None and not kept and strip_stream_id:
-        return [], {}
-    indexes = {key: i for i, key in enumerate(kept_keys)}
-    # Store witnessed edges as indexes into the bounded copy; names and bodies
-    # need not be duplicated. Trimming a topological prefix keeps all links
-    # between remaining occurrences.
-    core_copy = {"events": kept, "edges": sorted((indexes[a], indexes[b]) for a, b in edges if a in indexes and b in indexes)}
-    revision = prefix + hashlib.sha256(encoded(core_copy)).hexdigest()
-    copy = {**core_copy, "lastStreamId": effective_stream_id} if effective_stream_id is not None else core_copy
-    if not store.write(
-        lane,
-        "live",
-        previous,
-        revision,
-        copy,
-        current,
-        expected_cursor_epoch=stored_cursor_epoch,
-        writer_id=writer_id,
-        write_epoch=write_epoch,
-        retire_stream_id=strip_stream_id,
-    ):
-        return list(observed.values()), {}
-    metadata = {"tailRevision": revision}
-    corrected = [key for key in order if key in prior] != list(prior)
-    if corrected:
-        # Moving a held occurrence can move unseen neighbours with it.
-        metadata["tailOrder"] = order
-    if held and held == previous:
-        changed = {key for key, row in observed.items() if prior.get(key) != row}
-        if not corrected:
-            anchors = {right for left, right in zip(order, order[1:]) if left not in prior and right in prior}
-            if anchors:
-                metadata["tailOrder"] = [key for key in order if key in changed or key in anchors]
-        return [row for key, row in observed.items() if key in changed], {**metadata, "tailDelta": True}
-    if prior:
-        metadata["tailOrder"] = order
-    return list(observed.values()), metadata
+        ids = list(dict.fromkeys([*prior, *observed]))
+        order, edges = merge_live_order(ids, witnessed, list(observed))
+        kept_keys = order[-MAX_LIVE:]
+        kept = [observed[key] if key in observed else prior[key] for key in kept_keys]
+        if previous is None and not kept and strip_stream_id:
+            return [], {}
+        indexes = {key: i for i, key in enumerate(kept_keys)}
+        # Store witnessed edges as indexes into the bounded copy; names and bodies
+        # need not be duplicated. Trimming a topological prefix keeps all links
+        # between remaining occurrences.
+        core_copy = {"events": kept, "edges": sorted((indexes[a], indexes[b]) for a, b in edges if a in indexes and b in indexes)}
+        revision = prefix + hashlib.sha256(encoded(core_copy)).hexdigest()
+        copy = {**core_copy, "lastStreamId": effective_stream_id} if effective_stream_id is not None else core_copy
+        if store.write(
+            lane,
+            "live",
+            previous,
+            revision,
+            copy,
+            current,
+            expected_cursor_epoch=stored_cursor_epoch,
+            writer_id=writer_id,
+            write_epoch=write_epoch,
+            retire_stream_id=(strip_stream_id and not stale_writer),
+        ):
+            metadata = {"tailRevision": revision}
+            corrected = [key for key in order if key in prior] != list(prior)
+            if corrected:
+                # Moving a held occurrence can move unseen neighbours with it.
+                metadata["tailOrder"] = order
+            if held and held == previous:
+                changed = {key for key, row in observed.items() if prior.get(key) != row}
+                if not corrected:
+                    anchors = {right for left, right in zip(order, order[1:]) if left not in prior and right in prior}
+                    if anchors:
+                        metadata["tailOrder"] = [key for key in order if key in changed or key in anchors]
+                return [row for key, row in observed.items() if key in changed], {**metadata, "tailDelta": True}
+            if prior:
+                metadata["tailOrder"] = order
+            return list(observed.values()), metadata
+        if not current():
+            return list(observed.values()), {}
+    return list(observed.values()), {}
 
 
 async def latest_window(read, old, limit):

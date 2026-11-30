@@ -3,7 +3,7 @@
  * buttons and menus use (SURFACE_FRAME_SHORTCUTS), for the focused pane:
  *
  *   Ctrl+K Ctrl+M expand · Ctrl+\ split right · Ctrl+Shift+\ split down
- *   Ctrl+K Ctrl+T move to main · Ctrl+K Ctrl+F pop out · Ctrl+K Ctrl+O own window
+ *   Ctrl+K Ctrl+T move to center · Ctrl+K Ctrl+F pop out · Ctrl+K Ctrl+O own window
  *   Ctrl+K Ctrl+L copy link · Ctrl+W close
  *
  * Ctrl+K alone still toggles the command palette; a chord key pressed within

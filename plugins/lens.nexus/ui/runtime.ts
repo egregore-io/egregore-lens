@@ -9,7 +9,7 @@ import { nexusPaneContextFromParams } from "./nexusPaneContext";
 import { RailUnreadTracker } from "./railUnread";
 import { LaneInboxReads } from "./laneInboxReads";
 import { HookRequestStore } from "./hookRequests";
-import type { ExactAgentIdentity } from "./exactAgentSideChat";
+import { exactAgentSideChatBinding, type ExactAgentIdentity } from "./exactAgentSideChat";
 import {
   compactLane, requestCompact,
   type CompactCommand, type CompactRequestOutcome, type CompactSupport, type ComposerCompactRequest,
@@ -3670,10 +3670,15 @@ export class NexusUi {
   ): void {
     if (!target) return;
     const member = mode === "thread" ? null : this.memberForAgent(target);
+    const gatewayUrl = this.store.getSnapshot().status?.gatewayUrl ?? "";
+    const exactAgentIdentity: ExactAgentIdentity | null =
+      mode === "session" && !me && member?.agentId && member.sessionId && gatewayUrl
+        ? { gatewayUrl, agentId: member.agentId, sessionId: member.sessionId }
+        : null;
     const briefBinding = mode === "thread" ? {} : {
       ...(member?.agentId && member.sessionId
         ? { agentId: member.agentId, sessionId: member.sessionId } : {}),
-      gatewayUrl: this.store.getSnapshot().status?.gatewayUrl ?? "",
+      gatewayUrl,
     };
     const params = {
       mode,
@@ -3682,28 +3687,36 @@ export class NexusUi {
       ...(me ? { me } : {}),
       ...(view ? { view } : {}),
     };
-    const chatBinding: ChatPaneBinding = {
-      resolverId: "lens.nexus.conversation",
-      target: {
-        mode,
-        target,
-        ...briefBinding,
-        ...(me ? { me } : {}),
-      },
-      bindingRef: {
-        subject: {
-          kind: nexusBindingKind(mode),
-          id: target,
-          label: nexusBindingLabel(mode, target),
-        },
-        title: conversationTitle(mode, target),
-      },
-      metadata: {
-        mode,
-        ...(me ? { me } : {}),
-        source: "nexus",
-      },
-    };
+    const chatBinding: ChatPaneBinding = exactAgentIdentity
+      ? {
+          ...exactAgentSideChatBinding(exactAgentIdentity, target),
+          metadata: {
+            mode,
+            source: "nexus",
+          },
+        }
+      : {
+          resolverId: "lens.nexus.conversation",
+          target: {
+            mode,
+            target,
+            ...briefBinding,
+            ...(me ? { me } : {}),
+          },
+          bindingRef: {
+            subject: {
+              kind: nexusBindingKind(mode),
+              id: target,
+              label: nexusBindingLabel(mode, target),
+            },
+            title: conversationTitle(mode, target),
+          },
+          metadata: {
+            mode,
+            ...(me ? { me } : {}),
+            source: "nexus",
+          },
+        };
     this.ctx.nav.openSurface("nexus-side-chat", params, {
       title: conversationTitle(mode, target),
       chatBinding,

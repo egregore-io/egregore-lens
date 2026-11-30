@@ -1,0 +1,216 @@
+// @vitest-environment jsdom
+// T-598: Right-rail tab context menu targeting, pointer-hit / clipped-tab
+// guards, "Move to center" label, and single-surface move behavior.
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ComponentType, ReactNode } from "react";
+import type { RegisteredExtension } from "@/ports";
+import { registerBundledExtension } from "@/stores/extensions/extensionHost";
+import "@/stores/extensions/extensionPaneContributions";
+import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
+import { LayoutMaxProvider, LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { NavigationProvider } from "@/stores/workbench/navigation/NavigationProvider";
+import { SessionStoreProvider } from "@/stores/session/sessions";
+import { SettingsProvider } from "@/stores/workbench/appChrome";
+import { WindowStoreProvider } from "@/stores/workbench/windows";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
+import { surfaceIdsInTree } from "@/ui/workbench/protocol";
+import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
+import { AppHeader } from "./AppHeader";
+
+const EXTENSION = "lens.t598.tab-menu";
+const runtime = createTestRuntime();
+const registered: RegisteredExtension[] = [];
+
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+});
+
+afterEach(async () => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  while (registered.length > 0) await registered.pop()?.dispose();
+});
+
+type Layout = ReturnType<typeof useLayoutPort>;
+
+function Shell({ children, onLayout }: { children: ReactNode; onLayout: (layout: Layout) => void }) {
+  function LayoutReader() {
+    const layout = useLayoutPort();
+    useSurfaceFrameHotkeys(layout);
+    onLayout(layout);
+    return null;
+  }
+  return (
+    <LensRuntimeProvider runtime={runtime}>
+      <WorkbenchEngineProvider>
+        <WindowStoreProvider>
+          <SessionStoreProvider>
+            <LayoutStoreProvider ephemeral>
+              <LayoutMaxProvider>
+                <SettingsProvider>
+                  <NavigationProvider>
+                    <LayoutReader />
+                    {children}
+                  </NavigationProvider>
+                </SettingsProvider>
+              </LayoutMaxProvider>
+            </LayoutStoreProvider>
+          </SessionStoreProvider>
+        </WindowStoreProvider>
+      </WorkbenchEngineProvider>
+    </LensRuntimeProvider>
+  );
+}
+
+const Icon: ComponentType<{ className?: string }> = ({ className }) => (
+  <svg data-icon="ext-logo" className={className} />
+);
+
+function mountRightRailTabs(names: readonly string[]) {
+  registered.push(
+    registerBundledExtension(
+      { id: EXTENSION, name: "T598", description: "d", status: "installed", Icon },
+      (host) => {
+        host.surfaces.register({
+          id: "side-chat",
+          label: "Side Chat",
+          description: "d",
+          preferredChrome: "inspector",
+          preferredSlot: "right",
+          Render: () => <div>side chat body</div>,
+        });
+      },
+      { source: "manifest" },
+    ),
+  );
+  let layout: Layout | null = null;
+  const view = render(
+    <Shell onLayout={(next) => { layout = next; }}>
+      <AppHeader />
+    </Shell>,
+  );
+  const current = () => {
+    if (!layout) throw new Error("layout not mounted");
+    return layout;
+  };
+  const idsByName: Record<string, string> = {};
+  act(() => {
+    for (const name of names) {
+      const [input] = buildExtensionSurfaceOpenInputs({
+        extensionId: EXTENSION,
+        surfaceId: "side-chat",
+        title: name,
+        params: { target: name },
+        chatBinding: { resolverId: `${EXTENSION}.conv`, target: { target: name } },
+      });
+      idsByName[name] = current().openSurface(input!);
+    }
+  });
+  return { view, current, idsByName };
+}
+
+function mockRect(el: HTMLElement, rect: { left: number; top: number; width: number; height: number }) {
+  const full = {
+    x: rect.left,
+    y: rect.top,
+    left: rect.left,
+    top: rect.top,
+    width: rect.width,
+    height: rect.height,
+    right: rect.left + rect.width,
+    bottom: rect.top + rect.height,
+    toJSON: () => ({}),
+  };
+  vi.spyOn(el, "getBoundingClientRect").mockReturnValue(full as DOMRect);
+}
+
+describe("right-rail tab context menu targeting (T-598)", () => {
+  it("right-clicking nel opens nel's menu with Move to center and moves only nel to main", async () => {
+    const names = ["Von", "Orin", "nel", "ivy", "rook"] as const;
+    const { current, idsByName } = mountRightRailTabs(names);
+
+    const nelTab = screen.getByRole("tab", { name: /nel/i });
+    fireEvent.contextMenu(nelTab);
+
+    const menu = await screen.findByRole("menu");
+    expect(menu.textContent).toMatch(/nel\s*·\s*in the right rail/i);
+    expect(menu.textContent).not.toMatch(/Von\s*·\s*in the right rail/i);
+
+    const moveItem = within(menu).getByText("Move to center").closest<HTMLElement>('[role="menuitem"]')!;
+    expect(moveItem.textContent).toContain("Ctrl+K Ctrl+T");
+    moveItem.focus();
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+
+    const state = current().state;
+    expect(state.regions.main.tree?.type).toBe("leaf");
+    expect(state.regions.main.activeSurfaceId).toBe(idsByName.nel);
+    expect(surfaceIdsInTree(state.regions.main.tree)).toContain(idsByName.nel);
+    expect(surfaceIdsInTree(state.regions.right.tree)).not.toContain(idsByName.nel);
+    for (const survivor of ["Von", "Orin", "ivy", "rook"] as const) {
+      expect(surfaceIdsInTree(state.regions.right.tree)).toContain(idsByName[survivor]);
+    }
+    expect(surfaceIdsInTree(state.regions.main.tree)).not.toContain(idsByName.Von);
+  });
+
+  it("never opens a menu for a clipped/scrolled-off tab, mismatched elementFromPoint, Session, +, or empty strip", () => {
+    const names = ["Von", "Orin", "nel", "ivy", "rook"] as const;
+    mountRightRailTabs(names);
+
+    const strip = document.querySelector<HTMLElement>(".lens-header-side-tabs")!;
+    const vonTab = screen.getByRole("tab", { name: /Von/i });
+    const orinTab = screen.getByRole("tab", { name: /Orin/i });
+    const nelTab = screen.getByRole("tab", { name: /nel/i });
+    const sessionTab = screen.getByRole("tab", { name: "Session" });
+    const addButton = screen.getByRole("button", { name: "New pane" });
+
+    mockRect(strip, { left: 200, top: 0, width: 220, height: 36 });
+    mockRect(vonTab, { left: 100, top: 4, width: 70, height: 28 }); // clipped completely left of strip
+    mockRect(orinTab, { left: 175, top: 4, width: 70, height: 28 }); // partially clipped: visible [200..245]
+    mockRect(nelTab, { left: 250, top: 4, width: 70, height: 28 }); // fully visible [250..320]
+
+    // 1. Clipped Von coordinates -> must NOT open Von's menu.
+    fireEvent.contextMenu(vonTab, { clientX: 140, clientY: 16 });
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    // 2. Clipped left portion of partially scrolled Orin (x=190 < strip.left=200) -> must NOT open.
+    fireEvent.contextMenu(orinTab, { clientX: 190, clientY: 16 });
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    // 3. Ghost trigger: event dispatched on Von with coordinates inside nel -> must NOT open Von or nel.
+    fireEvent.contextMenu(vonTab, { clientX: 280, clientY: 16 });
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    // 4. Overlapping hit area: elementFromPoint at nel's coords returns Von instead -> must NOT open.
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: () => vonTab,
+    });
+    fireEvent.contextMenu(nelTab, { clientX: 280, clientY: 16 });
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    // 5. Non-pane strip controls and empty strip space -> must NOT open.
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: () => strip,
+    });
+    fireEvent.contextMenu(sessionTab, { clientX: 210, clientY: 16 });
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.contextMenu(addButton, { clientX: 405, clientY: 16 });
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.contextMenu(strip, { clientX: 380, clientY: 16 });
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    // 6. Valid hit on visible nel -> opens nel's menu (never Von's).
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: () => nelTab,
+    });
+    fireEvent.contextMenu(nelTab, { clientX: 280, clientY: 16 });
+    const menu = screen.getByRole("menu");
+    expect(menu.textContent).toMatch(/nel\s*·\s*in the right rail/i);
+    expect(menu.textContent).not.toMatch(/Von/i);
+  });
+});

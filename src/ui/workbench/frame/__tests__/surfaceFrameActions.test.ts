@@ -68,6 +68,12 @@ describe("one action list, placements differ only by policy", () => {
     expect(menuIds("rail")).toContain("move-to-main");
     expect(menuIds("rail")).toContain("keep-open");
     expect(menuIds("main")).not.toContain("move-to-main");
+    expect(
+      surfaceFrameMenuActions(input("rail")).find((action) => action.id === "move-to-main"),
+    ).toMatchObject({
+      label: "Move to center",
+      shortcut: "Ctrl+K Ctrl+T",
+    });
   });
 
   it("withholds native detach until closing the window can return the original pane", () => {

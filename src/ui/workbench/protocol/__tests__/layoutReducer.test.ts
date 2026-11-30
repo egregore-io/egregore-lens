@@ -1256,3 +1256,93 @@ test("reopening an existing extension surface refreshes paneContextBinding", () 
     ctx,
   );
 });
+
+test("T-598: moving a background right-rail tab to center tabs into main without splitting and preserves surviving right-rail selection", () => {
+  const ids = createIdFactory();
+  let state = createDefaultLayout(ids);
+  const mainChatId = state.regions.main.activeSurfaceId!;
+  const von = openSurface(state, { kind: "logs", title: "Von", placement: "tab", regionAffinity: "right" }, ids);
+  const orin = openSurface(von.state, { kind: "terminal", title: "Orin", placement: "tab", regionAffinity: "right" }, ids);
+  const nel = openSurface(orin.state, { kind: "browser", title: "nel", placement: "tab", regionAffinity: "right" }, ids);
+  state = focusSurface(nel.state, orin.surfaceId);
+
+  const moved = moveSurface(state, nel.surfaceId, "main", ids);
+  assert.equal(findSurfaceRegion(moved, nel.surfaceId), "main");
+  assert.equal(moved.regions.main.tree?.type, "leaf");
+  assert.equal(moved.regions.main.tree?.surfaceId, nel.surfaceId);
+  assert.deepEqual(surfaceIdsInTree(moved.regions.main.tree), [mainChatId, nel.surfaceId]);
+  assert.equal(moved.regions.main.activeSurfaceId, nel.surfaceId);
+  assert.equal(findSurfaceRegion(moved, orin.surfaceId), "right");
+  assert.ok(!surfaceIdsInTree(moved.regions.right.tree).includes(nel.surfaceId));
+  assert.equal(moved.regions.right.activeSurfaceId, orin.surfaceId);
+
+  // Moving back to right tabs into the right rail instead of splitting it.
+  const movedBack = moveSurface(moved, nel.surfaceId, "right", ids);
+  assert.equal(findSurfaceRegion(movedBack, nel.surfaceId), "right");
+  assert.equal(movedBack.regions.right.tree?.type, "leaf");
+  assert.equal(movedBack.regions.right.activeSurfaceId, nel.surfaceId);
+  assert.equal(movedBack.regions.main.activeSurfaceId, mainChatId);
+});
+
+test("T-598: reopening a moved chatBinding surface with regionAffinity:right refocuses it in main without duplicating", () => {
+  const ids = createIdFactory();
+  const binding = {
+    resolverId: "lens.nexus.conversation",
+    target: { mode: "session", gatewayUrl: "http://g", agentId: "a_nel", sessionId: "s_nel" },
+  };
+  const nelInput = {
+    kind: "extension" as const,
+    extensionId: "lens.nexus",
+    extensionSurfaceId: "nexus-side-chat",
+    surfaceId: "extension:lens.nexus:nexus-side-chat:right:chat-nel",
+    title: "nel",
+    placement: "tab" as const,
+    regionAffinity: "right" as const,
+    chatBinding: binding,
+  };
+  let state = createDefaultLayout(ids);
+  state = openSurface(state, { kind: "logs", title: "Von", placement: "tab", regionAffinity: "right" }, ids).state;
+  const opened = openSurface(state, nelInput, ids);
+  const moved = moveSurface(opened.state, opened.surfaceId, "main", ids);
+  assert.equal(findSurfaceRegion(moved, opened.surfaceId), "main");
+
+  const reopenedBySameInput = openSurface(moved, nelInput, ids);
+  assert.equal(reopenedBySameInput.surfaceId, opened.surfaceId);
+  assert.equal(findSurfaceRegion(reopenedBySameInput.state, opened.surfaceId), "main");
+  assert.ok(!surfaceIdsInTree(reopenedBySameInput.state.regions.right.tree).includes(opened.surfaceId));
+  assert.equal(reopenedBySameInput.state.surfaces[opened.surfaceId].regionAffinity, "main");
+  assert.equal(reopenedBySameInput.state.activeRegionId, "main");
+  assert.equal(reopenedBySameInput.state.activeSurfaceId, opened.surfaceId);
+
+  const reopenedByBindingOnly = openSurface(
+    reopenedBySameInput.state,
+    { ...nelInput, surfaceId: "extension:lens.nexus:nexus-side-chat:right:chat-alias" },
+    ids,
+  );
+  assert.equal(reopenedByBindingOnly.surfaceId, opened.surfaceId);
+  assert.equal(findSurfaceRegion(reopenedByBindingOnly.state, opened.surfaceId), "main");
+  assert.ok(!surfaceIdsInTree(reopenedByBindingOnly.state.regions.right.tree).includes(opened.surfaceId));
+});
+
+test("T-598: moveSurface defensively scrubs stale duplicates from other regions and previousTree", () => {
+  const ids = createIdFactory();
+  let state = createDefaultLayout(ids);
+  const von = openSurface(state, { kind: "logs", title: "Von", placement: "tab", regionAffinity: "right" }, ids);
+  const nel = openSurface(von.state, { kind: "browser", title: "nel", placement: "tab", regionAffinity: "right" }, ids);
+  // Inject a stale duplicate of nel into bottom.previousTree (closed bottom).
+  const poisoned: WorkbenchLayoutState = {
+    ...nel.state,
+    regions: {
+      ...nel.state.regions,
+      bottom: {
+        ...nel.state.regions.bottom,
+        previousTree: { id: "stale-leaf", type: "leaf", surfaceId: nel.surfaceId },
+      },
+    },
+  };
+
+  const moved = moveSurface(poisoned, nel.surfaceId, "main", ids);
+  assert.equal(findSurfaceRegion(moved, nel.surfaceId), "main");
+  assert.ok(!surfaceIdsInTree(moved.regions.right.tree).includes(nel.surfaceId));
+  assert.ok(!surfaceIdsInTree(moved.regions.bottom.previousTree ?? null).includes(nel.surfaceId));
+});

@@ -870,6 +870,11 @@ export function openSurface(
     return focusExistingSurface(next, regionId, cardinal, input, ids);
   }
 
+  const crossRegion = findCrossRegionMatch(next, input);
+  if (crossRegion) {
+    return focusExistingSurface(next, crossRegion.regionId, crossRegion.surface, input, ids);
+  }
+
   // Reopen a closed optional region (restoring its preserved tree if any).
   // A region opened BECAUSE a surface is arriving must not seed the default
   // stack (Explorer) — the arriving surface is the region's content; the
@@ -1087,6 +1092,63 @@ function refreshOpenedSurface(
   };
 }
 
+function matchesCrossRegionSurface(
+  surface: SurfaceInstance,
+  input: SurfaceOpenInput,
+): boolean {
+  if (input.surfaceId && surface.id === input.surfaceId) {
+    return (
+      !input.chatBinding ||
+      !surface.chatBinding ||
+      chatPaneBindingEquals(surface.chatBinding, input.chatBinding)
+    );
+  }
+  return Boolean(
+    input.chatBinding &&
+      surface.chatBinding &&
+      chatPaneBindingEquals(surface.chatBinding, input.chatBinding),
+  );
+}
+
+function findCrossRegionMatch(
+  state: WorkbenchLayoutState,
+  input: SurfaceOpenInput,
+): { regionId: RegionId; surface: SurfaceInstance } | null {
+  if (!input.surfaceId && !input.chatBinding) return null;
+
+  for (const overlay of state.floating) {
+    const surface = state.surfaces[overlay.ref.surfaceId];
+    if (surface && matchesCrossRegionSurface(surface, input)) {
+      return { regionId: surface.regionAffinity, surface };
+    }
+  }
+
+  for (const region of Object.values(state.regions)) {
+    for (const surfaceId of surfaceIdsInTree(region.tree)) {
+      const surface = state.surfaces[surfaceId];
+      if (surface && matchesCrossRegionSurface(surface, input)) {
+        return { regionId: region.id, surface };
+      }
+    }
+  }
+
+  for (const region of Object.values(state.regions)) {
+    if (region.id === "main" || region.mode === "open" || !region.previousTree) continue;
+    for (const surfaceId of surfaceIdsInTree(region.previousTree)) {
+      const surface = state.surfaces[surfaceId];
+      if (
+        surface &&
+        surface.regionAffinity === region.id &&
+        matchesCrossRegionSurface(surface, input)
+      ) {
+        return { regionId: region.id, surface };
+      }
+    }
+  }
+
+  return null;
+}
+
 function focusExistingSurface(
   state: WorkbenchLayoutState,
   regionId: RegionId,
@@ -1095,10 +1157,7 @@ function focusExistingSurface(
   ids: IdFactory,
 ): OpenResult {
   let next = state;
-  if (
-    next.maximized?.regionId === regionId &&
-    next.maximized.surfaceId !== surface.id
-  ) {
+  if (next.maximized && next.maximized.surfaceId !== surface.id) {
     next = restoreMaximizedSurface(next);
   }
   const overlay = next.floating.find(
@@ -1117,8 +1176,9 @@ function focusExistingSurface(
   const region = next.regions[regionId];
   if (
     regionId !== "main" &&
-    !findLeaf(region.tree, surface.id) &&
-    findLeaf(region.previousTree ?? null, surface.id)
+    region.mode !== "open" &&
+    (findLeaf(region.tree, surface.id) ||
+      findLeaf(region.previousTree ?? null, surface.id))
   ) {
     next = restoreRegion(next, regionId as OptionalRegionId, ids);
   }
@@ -1508,8 +1568,40 @@ export function moveSurface(
     next = withRegion(state, sourceRegionId, {
       ...source,
       tree: sourceTree,
-      activeSurfaceId: firstSurfaceId(sourceTree),
+      activeSurfaceId: survivingSelection(sourceTree, source.activeSurfaceId),
     });
+  }
+
+  // Defensively scrub any stale persisted duplicate from all other regions' trees
+  // and preserved trees before attaching the surface to targetRegion.
+  for (const region of Object.values(next.regions)) {
+    if (region.id === targetRegion) continue;
+    const cleanedTree =
+      region.id === sourceRegionId || !region.tree
+        ? region.tree
+        : closeLeaf(region.tree, surfaceId);
+    const cleanedPrevious = region.previousTree
+      ? closeLeaf(region.previousTree, surfaceId)
+      : null;
+    if (cleanedTree === region.tree && cleanedPrevious === (region.previousTree ?? null)) {
+      continue;
+    }
+    if (cleanedTree === null && isOptionalRegion(region.id)) {
+      next = withRegion(next, region.id, {
+        ...cloneRegion(region),
+        mode: "closed",
+        tree: null,
+        previousTree: cleanedPrevious,
+        activeSurfaceId: null,
+      });
+    } else {
+      next = withRegion(next, region.id, {
+        ...cloneRegion(region),
+        tree: cleanedTree,
+        previousTree: cleanedPrevious,
+        activeSurfaceId: survivingSelection(cleanedTree, region.activeSurfaceId),
+      });
+    }
   }
 
   // Re-home the surface affinity and attach to target.
@@ -1521,18 +1613,26 @@ export function moveSurface(
     next = restoreRegion(next, targetRegion as OptionalRegionId, ids);
     target = cloneRegion(next.regions[targetRegion]);
   }
+  const existingTargetTree = target.tree ? closeLeaf(target.tree, surfaceId) : null;
   const movedLeaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId };
   let targetTree: TileNode;
-  if (!target.tree) {
+  if (!existingTargetTree) {
     targetTree = movedLeaf;
   } else {
     const anchor =
-      (targetSurfaceId && findLeaf(target.tree, targetSurfaceId)
+      (targetSurfaceId && findLeaf(existingTargetTree, targetSurfaceId)
         ? targetSurfaceId
-        : target.activeSurfaceId) ?? firstSurfaceId(target.tree);
-    targetTree = anchor
-      ? splitLeaf(target.tree, anchor, "row", movedLeaf, ids("split"))
-      : movedLeaf;
+        : target.activeSurfaceId !== surfaceId && findLeaf(existingTargetTree, target.activeSurfaceId ?? "")
+          ? target.activeSurfaceId
+          : null) ?? firstSurfaceId(existingTargetTree);
+    // Moving to center ("main") or to the right rail ("right") tabs into the
+    // target leaf and makes the moved surface active (matching Open session /
+    // Open to the side), rather than creating a 50/50 split.
+    targetTree = !anchor
+      ? movedLeaf
+      : targetRegion === "main" || targetRegion === "right"
+        ? activateSurfaceInTree(addTabToLeaf(existingTargetTree, anchor, surfaceId), surfaceId)
+        : splitLeaf(existingTargetTree, anchor, "row", movedLeaf, ids("split"));
   }
   next = withRegion(next, targetRegion, {
     ...target,

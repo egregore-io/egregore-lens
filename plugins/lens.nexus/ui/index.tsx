@@ -122,14 +122,6 @@ const plugin: LensPlugin = {
       id: "lens.nexus.conversation",
       resolve(binding) {
         const mode = binding.target.mode;
-        const target = binding.target.target;
-        if (
-          (mode !== "thread" && mode !== "session" && mode !== "dm") ||
-          typeof target !== "string" ||
-          !target
-        ) {
-          return null;
-        }
         const explicitAgentId =
           typeof binding.target.agentId === "string"
             ? binding.target.agentId.trim()
@@ -138,9 +130,29 @@ const plugin: LensPlugin = {
           typeof binding.target.sessionId === "string"
             ? binding.target.sessionId.trim()
             : "";
+        const explicitGatewayUrl =
+          typeof binding.target.gatewayUrl === "string"
+            ? binding.target.gatewayUrl.trim()
+            : "";
+        const rawTarget =
+          typeof binding.target.target === "string" ? binding.target.target : "";
+        const target =
+          rawTarget ||
+          (mode === "session" && explicitAgentId && explicitSessionId
+            ? binding.bindingRef?.title?.trim() ||
+              binding.bindingRef?.subject?.label?.trim() ||
+              explicitAgentId
+            : "");
+        if (
+          (mode !== "thread" && mode !== "session" && mode !== "dm") ||
+          !target
+        ) {
+          return null;
+        }
         const explicitAuthority =
           mode === "session" && explicitAgentId && explicitSessionId
             ? {
+                ...(explicitGatewayUrl ? { gatewayUrl: explicitGatewayUrl } : {}),
                 agentId: explicitAgentId,
                 sessionId: explicitSessionId,
               }

@@ -325,11 +325,13 @@ export function LayoutStoreProvider({
       targetSurfaceId?: string,
     ) => {
       uiDebug("layout", `moveSurface ${surfaceId} -> ${targetRegion}`);
-      commit((prev) =>
-        moveSurfaceOp(prev, surfaceId, targetRegion, layoutIds, targetSurfaceId),
+      const before = stateRef.current;
+      const next = commitSync(
+        moveSurfaceOp(before, surfaceId, targetRegion, layoutIds, targetSurfaceId),
       );
+      dispatchMainSurfaceFocused(before, next, surfaceId);
     },
-    [commit],
+    [commitSync],
   );
 
   const resizeSplit = useCallback(

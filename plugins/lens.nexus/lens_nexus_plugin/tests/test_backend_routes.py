@@ -2857,8 +2857,13 @@ def test_session_transcript_returns_gateway_page_with_independent_recording_warn
         name="Bob", direction="after", anchor_row_id="previous", anchor_seq=6, limit=2,
         agentId="a_bob", sessionId="s_bob", expectedGatewayUrl="http://localhost:19999",
     ), object()))
-    assert result == {**page, "recording_warning": failure}
+    assert result == {
+        **page,
+        "cursors": {**page["cursors"], "after": None},
+        "recording_warning": failure,
+    }
     assert "recording_warning" not in page
+    assert "after" not in page["cursors"]
     assert reads == [({"gateway": "http://localhost:19999", "agentId": "a_bob", "sessionId": "s_bob"}, "isolated-read-token", {
         "direction": "after", "cursor": "previous", "limit": 2,
     })]

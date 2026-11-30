@@ -146,6 +146,9 @@ export function ingestAgentLaneFact(
     kind === SESSION_AGENT_LANE_UPSERTED_FACT ||
     kind === SESSION_AGENT_LANE_STATUS_CHANGED_FACT
   ) {
+    // Confirmed session deletion is already pending unmount; ignore late
+    // unversioned bus facts so they cannot cancel the deferred cleanup.
+    if (pendingLaneSessionDeletes.has(sessionId)) return;
     next = upsertLane(current, payload, Date.now());
   } else {
     return;
@@ -161,7 +164,6 @@ export function ingestAgentLaneFact(
     notify();
     return;
   }
-  pendingLaneSessionDeletes.delete(sessionId);
   touchLaneSession(sessionId);
   lanesBySession = pruneLaneSessions(
     { ...lanesBySession, [sessionId]: next },

@@ -163,7 +163,9 @@ describe("T-610 mounted-subscriber & generation-fence controls", () => {
     expect(screen.getByTestId("card").textContent).toBe("card-del");
 
     // Confirmed deletion while mounted is deferred until last release, then removed unconditionally.
+    // Late unversioned replays arriving before unmount must NOT cancel the pending delete.
     clearAguiComponentsForSession("sess-del");
+    addAguiComponent({ pact_id: "card-del", type: "demo" } as never, "sess-del");
     cardView.unmount();
     expect(getAguiComponent("card-del")).toBeUndefined();
 
@@ -177,6 +179,12 @@ describe("T-610 mounted-subscriber & generation-fence controls", () => {
     expect(screen.getByTestId("lane").textContent).toBe("reviewer");
 
     removeAgentLanesForSession("lane-del");
+    ingestAgentLaneFact(SESSION_AGENT_LANE_UPSERTED_FACT, {
+      session_id: "lane-del",
+      agent_id: "aux-1",
+      role: "reviewer",
+      status: "running",
+    });
     laneView.unmount();
 
     // Fresh mount must NOT see the deleted session's lane.

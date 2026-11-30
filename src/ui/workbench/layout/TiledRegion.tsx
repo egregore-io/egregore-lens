@@ -46,14 +46,35 @@ function treeContainsSurface(node: TileNode, targetSurfaceId: string): boolean {
   );
 }
 
-/** True when `surfaceId` exists in `region`'s tile tree (even if the region is
- * temporarily hidden or another tab is selected while `surfaceId` is maximized). */
+/** Returns the tile tree that currently owns `maximizedSurfaceId` in `region`.
+ * When an optional region (right/bottom) is closed via `closeRegion`, its live
+ * `tree` moves to `previousTree` and `tree` becomes `null`; falling back to
+ * `previousTree` while `maximizedSurfaceId` lives inside it keeps the expanded
+ * React fiber mounted in place instead of remounting in MaximizedSurfaceLayer. */
+export function regionTreeForMaximized(
+  region: RegionLayout,
+  maximizedSurfaceId: string | undefined,
+): TileNode | null {
+  if (region.tree) return region.tree;
+  if (
+    typeof maximizedSurfaceId === "string" &&
+    region.previousTree &&
+    treeContainsSurface(region.previousTree, maximizedSurfaceId)
+  ) {
+    return region.previousTree;
+  }
+  return null;
+}
+
+/** True when `surfaceId` exists in `region`'s live or preserved tile tree
+ * (even if the region is temporarily closed/collapsed or another tab is active
+ * while `surfaceId` is maximized). */
 export function regionContainsSurface(
   region: RegionLayout,
   surfaceId: string,
 ): boolean {
-  if (!region.tree) return false;
-  return treeContainsSurface(region.tree, surfaceId);
+  const tree = regionTreeForMaximized(region, surfaceId);
+  return tree !== null && treeContainsSurface(tree, surfaceId);
 }
 
 /** The frame placement of a leaf: main alone, a pane of a split, or a rail tab. */

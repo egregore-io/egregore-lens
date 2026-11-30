@@ -95,8 +95,10 @@ export function TiledLayout({
     regionContainsSurface(bottom, maximizedSurfaceId);
   const maximizedMountedInRegion =
     mainHasMaximized || rightHasMaximized || bottomHasMaximized;
-  const showRight = (right.mode === "open" || rightHasMaximized) && right.tree != null;
-  const showBottom = (bottom.mode === "open" || bottomHasMaximized) && bottom.tree != null;
+  const rightVisible = right.mode === "open" && right.tree != null;
+  const bottomVisible = bottom.mode === "open" && bottom.tree != null;
+  const showRight = rightVisible || rightHasMaximized;
+  const showBottom = bottomVisible || bottomHasMaximized;
 
   const rootRef = useRef<HTMLDivElement>(null);
   const { activeSurfaceId, floating } = port.state;
@@ -142,7 +144,7 @@ export function TiledLayout({
 
   const railRef = useRef<HTMLDivElement>(null);
   const sideRef = useRef<HTMLDivElement>(null);
-  usePublishRegionWidths(railRef, sideRef, showLeft, showRight);
+  usePublishRegionWidths(railRef, sideRef, showLeft, rightVisible);
   // Memoized so chrome.header keeps a stable identity across non-layout
   // re-renders — it flows by reference through regionChromeForWorkbenchChrome
   // into every tiled surface's render context, where surfaceContractFor keys on

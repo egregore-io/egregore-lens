@@ -68,7 +68,9 @@ export function addAguiComponent(
 ): void {
   if (!dto || typeof dto.pact_id !== "string" || !dto.pact_id) return;
   const pactId = dto.pact_id;
-  pendingDeletes.delete(pactId);
+  // A confirmed deletion is already pending unmount for this card; ignore late
+  // unversioned replays so they cannot cancel the deferred cleanup.
+  if (pendingDeletes.has(pactId)) return;
   // Refresh LRU insertion order.
   components.delete(pactId);
   components.set(pactId, dto);

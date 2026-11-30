@@ -454,29 +454,25 @@ export function AppHeader() {
 
   if (headerContract.branch === "rail-only") {
     return (
-      <>
-        {railOpen ? (
-          <div
-            className="lens-app-header lens-app-header-rail-only"
-            data-tauri-drag-region
-            data-hide-header-divider="true"
-            data-rail-open="true"
-            data-side-open={sideOpen ? "true" : "false"}
-            style={headerStyle}
-          >
-            <div className="lens-header-edge-slot lens-header-edge-slot-start">
-              <HeaderNavigationControls
-                canGoBack={canGoBack}
-                canGoForward={canGoForward}
-                onBack={back}
-                onForward={forward}
-                onToggleRail={onToggleRail}
-                railOpen={railOpen}
-              />
-            </div>
-          </div>
-        ) : null}
-      </>
+      <div
+        className="lens-app-header lens-app-header-rail-only"
+        data-tauri-drag-region
+        data-hide-header-divider="true"
+        data-rail-open={railOpen ? "true" : "false"}
+        data-side-open={sideOpen ? "true" : "false"}
+        style={headerStyle}
+      >
+        <div className="lens-header-edge-slot lens-header-edge-slot-start">
+          <HeaderNavigationControls
+            canGoBack={canGoBack}
+            canGoForward={canGoForward}
+            onBack={back}
+            onForward={forward}
+            onToggleRail={onToggleRail}
+            railOpen={railOpen}
+          />
+        </div>
+      </div>
     );
   }
 

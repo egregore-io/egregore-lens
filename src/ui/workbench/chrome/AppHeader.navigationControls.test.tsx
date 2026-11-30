@@ -1,0 +1,166 @@
+// @vitest-environment jsdom
+// T-599: Top-left navigation pill (sidebar toggle + Back + Forward) stays
+// visible and unclipped across expanded left rail, collapsed 46px icon spine,
+// and closed left rail.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import postcss, { type Rule } from "postcss";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
+import { SettingsProvider } from "@/stores/workbench/appChrome";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { LayoutMaxProvider, LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+import { SessionStoreProvider } from "@/stores/session/sessions";
+import { WindowStoreProvider } from "@/stores/workbench/windows";
+import { AppHeader } from "./AppHeader";
+
+const runtime = createTestRuntime();
+
+afterEach(() => {
+  cleanup();
+  document.documentElement.style.removeProperty("--rail-panel-width-px");
+  vi.restoreAllMocks();
+});
+
+type Probe = {
+  layout: ReturnType<typeof useLayoutPort>;
+  navigation: ReturnType<typeof useNavigation>;
+};
+
+function Shell({ children, onProbe }: { children: ReactNode; onProbe: (probe: Probe) => void }) {
+  function ProbeReader() {
+    onProbe({ layout: useLayoutPort(), navigation: useNavigation() });
+    return null;
+  }
+  return (
+    <LensRuntimeProvider runtime={runtime}>
+      <WorkbenchEngineProvider>
+        <WindowStoreProvider>
+          <SessionStoreProvider>
+            <LayoutStoreProvider ephemeral>
+              <LayoutMaxProvider>
+                <SettingsProvider>
+                  <NavigationProvider>
+                    <ProbeReader />
+                    {children}
+                  </NavigationProvider>
+                </SettingsProvider>
+              </LayoutMaxProvider>
+            </LayoutStoreProvider>
+          </SessionStoreProvider>
+        </WindowStoreProvider>
+      </WorkbenchEngineProvider>
+    </LensRuntimeProvider>
+  );
+}
+
+function mountHeader() {
+  let probe: Probe | null = null;
+  const view = render(
+    <Shell onProbe={(next) => { probe = next; }}>
+      <AppHeader />
+    </Shell>,
+  );
+  const current = () => {
+    if (!probe) throw new Error("header probe not mounted");
+    return probe;
+  };
+  return { view, current };
+}
+
+describe("AppHeader top-left navigation controls across rail modes (T-599)", () => {
+  it("keeps sidebar toggle, Back, and Forward mounted, clickable, and floored to closed pill width across expanded, spine, and closed rail states", () => {
+    const { view, current } = mountHeader();
+    const rootEl = view.container;
+
+    // Seed three history entries and step back once so both Back and Forward are enabled.
+    act(() => {
+      current().navigation.to({ kind: "app-page", page: "extensions" });
+    });
+    act(() => {
+      current().navigation.to({ kind: "app-page", page: "agents" });
+    });
+    act(() => {
+      current().navigation.to({ kind: "app-page", page: "profiles" });
+    });
+    act(() => {
+      current().navigation.back();
+    });
+
+    const assertAllThreeControlsUsable = (expectedRailOpen: "true" | "false") => {
+      const header = rootEl.querySelector<HTMLElement>(".lens-app-header")!;
+      expect(header.dataset.railOpen).toBe(expectedRailOpen);
+      const railWidthVar = header.style.getPropertyValue("--lens-header-rail-width");
+      expect(railWidthVar).toContain("--lens-header-rail-closed-width");
+
+      const edgeSlot = rootEl.querySelector<HTMLElement>(".lens-header-edge-slot-start")!;
+      const pill = edgeSlot.querySelector<HTMLElement>(".lens-header-pill-group")!;
+      expect(pill).toBeTruthy();
+
+      const toggle = screen.getByTestId("rail-toggle");
+      const backBtn = screen.getByRole("button", { name: "Back" });
+      const forwardBtn = screen.getByRole("button", { name: "Forward" });
+      expect(pill.contains(toggle)).toBe(true);
+      expect(pill.contains(backBtn)).toBe(true);
+      expect(pill.contains(forwardBtn)).toBe(true);
+      expect((backBtn as HTMLButtonElement).disabled).toBe(false);
+      expect((forwardBtn as HTMLButtonElement).disabled).toBe(false);
+    };
+
+    // 1. Expanded left rail (e.g. 260px)
+    document.documentElement.style.setProperty("--rail-panel-width-px", "260px");
+    assertAllThreeControlsUsable("true");
+
+    // 2. Collapsed icon spine (46px --rail-panel-width-px while left.mode === "open")
+    document.documentElement.style.setProperty("--rail-panel-width-px", "46px");
+    assertAllThreeControlsUsable("true");
+    // Verify Back and Forward actually navigate while in 46px spine mode.
+    fireEvent.click(screen.getByRole("button", { name: "Forward" }));
+    expect(current().navigation.canGoForward).toBe(false);
+    expect(current().navigation.canGoBack).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(current().navigation.canGoForward).toBe(true);
+
+    // 3. Closed left rail
+    act(() => {
+      current().layout.closeRegion("left");
+    });
+    document.documentElement.style.setProperty("--rail-panel-width-px", "0px");
+    assertAllThreeControlsUsable("false");
+  });
+
+  it("pins shell-base.css edge slot and pill group against shrinking below the 3-button pill width", () => {
+    const css = readFileSync(
+      resolve(__dirname, "../../../app/styles/shell-base.css"),
+      "utf8",
+    );
+    const root = postcss.parse(css);
+    const declsFor = (selector: string) => {
+      const map = new Map<string, string>();
+      root.walkRules((rule: Rule) => {
+        if (rule.selectors.includes(selector)) {
+          rule.walkDecls((decl) => {
+            map.set(decl.prop, decl.value);
+          });
+        }
+      });
+      return map;
+    };
+
+    const appHeader = declsFor(".lens-app-header");
+    expect(appHeader.get("--lens-header-rail-width")).toMatch(
+      /max\(\s*var\(--lens-header-rail-closed-width\)/,
+    );
+
+    const edgeSlot = declsFor(".lens-header-edge-slot");
+    expect(edgeSlot.get("flex")).toBe("0 0 var(--lens-header-rail-width)");
+    expect(edgeSlot.get("inline-size")).toBe("var(--lens-header-rail-width)");
+    expect(edgeSlot.get("min-inline-size")).toBe("min(100%, max-content)");
+
+    const pillGroup = declsFor(".lens-header-pill-group");
+    expect(pillGroup.get("flex-shrink")).toBe("0");
+  });
+});

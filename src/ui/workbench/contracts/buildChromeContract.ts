@@ -110,10 +110,13 @@ export function regionHeaderOffsetClassName(
 export function appHeaderStyleVars(
   chrome: WorkbenchChromeContract,
 ): Record<string, string> {
+  const leftInlineSize = chrome.regions.left?.inlineSize;
+  const headerRailWidth =
+    leftInlineSize && leftInlineSize !== "var(--lens-header-rail-closed-width)"
+      ? `max(var(--lens-header-rail-closed-width), ${leftInlineSize})`
+      : "var(--lens-header-rail-closed-width)";
   return {
-    "--lens-header-rail-width":
-      chrome.regions.left?.inlineSize ??
-      "var(--lens-header-rail-closed-width)",
+    "--lens-header-rail-width": headerRailWidth,
     "--lens-header-side-width":
       chrome.regions.right?.inlineSize ??
       "var(--lens-header-side-closed-width)",

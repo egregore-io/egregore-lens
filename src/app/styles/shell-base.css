@@ -197,15 +197,19 @@
   }
 
   .lens-app-header {
-    --lens-header-rail-closed-width: calc(
-      var(--lens-header-control-size) * 3 + 1.75rem
+    --lens-header-rail-closed-width: max(
+      7.25rem,
+      calc(var(--lens-header-control-size) * 3 + 1.75rem)
     );
     --lens-header-side-closed-width: calc(
       var(--lens-header-control-size) + 0.5rem
     );
-    --lens-header-rail-width: var(
-      --rail-panel-width-px,
-      var(--lens-workbench-left-width, 18vw)
+    --lens-header-rail-width: max(
+      var(--lens-header-rail-closed-width),
+      var(
+        --rail-panel-width-px,
+        var(--lens-workbench-left-width, 18vw)
+      )
     );
     --lens-header-side-width: var(--side-panel-width-px, 0px);
     position: absolute;
@@ -243,7 +247,7 @@
   .lens-app-header-rail-only {
     inset-inline-end: auto;
     inline-size: var(--lens-header-rail-width);
-    max-inline-size: var(--lens-header-rail-width);
+    max-inline-size: min(100%, var(--lens-header-rail-width));
   }
 
   .lens-header-edge-slot,
@@ -260,8 +264,9 @@
 
   .lens-header-edge-slot {
     position: relative;
-    flex: 0 1 var(--lens-header-rail-width);
+    flex: 0 0 var(--lens-header-rail-width);
     inline-size: var(--lens-header-rail-width);
+    min-inline-size: min(100%, max-content);
     max-inline-size: 100%;
     padding-inline: 0.5rem;
     gap: 0.25rem;
@@ -332,6 +337,7 @@
 
   .lens-header-pill-group {
     display: inline-flex;
+    flex-shrink: 0;
     align-items: center;
     gap: 2px;
     min-block-size: 30px;

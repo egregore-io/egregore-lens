@@ -33,11 +33,32 @@ describe("chrome contract builder", () => {
       "var(--lens-header-side-closed-width)",
     );
     expect(styleVars["--lens-header-rail-width"]).toBe(
-      chrome.regions.left?.inlineSize,
+      `max(var(--lens-header-rail-closed-width), ${chrome.regions.left?.inlineSize})`,
     );
     expect(styleVars["--lens-header-side-width"]).toBe(
       chrome.regions.right?.inlineSize,
     );
+  });
+
+  it("preserves closed-rail floor width for header controls when left rail is closed or collapsed", () => {
+    const base = createDefaultLayout(createIdFactory());
+    for (const mode of ["closed", "collapsed"] as const) {
+      const layout = {
+        ...base,
+        regions: {
+          ...base.regions,
+          left: { ...base.regions.left, mode },
+        },
+      };
+      const chrome = buildChromeContract({ layout });
+      const styleVars = appHeaderStyleVars(chrome);
+      expect(chrome.regions.left?.inlineSize).toBe(
+        "var(--lens-header-rail-closed-width)",
+      );
+      expect(styleVars["--lens-header-rail-width"]).toBe(
+        "var(--lens-header-rail-closed-width)",
+      );
+    }
   });
 
   it("marks open right region as header-offset by contract", () => {

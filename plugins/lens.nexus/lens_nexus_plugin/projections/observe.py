@@ -540,11 +540,14 @@ class ObserveReader:
         self._deferred_reasoning: dict[
             tuple[str, str | None], list[tuple[dict[str, Any], str | None]]
         ] = {}
+        self._stream_id_cleared = False
         if isinstance(initial_last_stream_id, str) and initial_last_stream_id.strip():
             self._last_stream_id: str | None = initial_last_stream_id.strip()
+            self._projected_stream_id: str | None = self._last_stream_id
             self._initial_stream_id_unconfirmed = True
         else:
             self._last_stream_id = None
+            self._projected_stream_id = None
             self._initial_stream_id_unconfirmed = False
         self._thread = threading.Thread(
             target=self._run, daemon=True, name=f"nexus-observe:{name}",
@@ -573,6 +576,20 @@ class ObserveReader:
             with lock:
                 self._initial_stream_id_unconfirmed = False
 
+    def _retire_stream_id(self) -> None:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            self._last_stream_id = None
+            self._projected_stream_id = None
+            self._initial_stream_id_unconfirmed = False
+            self._stream_id_cleared = True
+            return
+        with lock:
+            self._last_stream_id = None
+            self._projected_stream_id = None
+            self._initial_stream_id_unconfirmed = False
+            self._stream_id_cleared = True
+
     def _clear_unconfirmed_stream_id(self) -> None:
         if not getattr(self, "_initial_stream_id_unconfirmed", False):
             return
@@ -580,12 +597,16 @@ class ObserveReader:
         if lock is None:
             if getattr(self, "_initial_stream_id_unconfirmed", False):
                 self._last_stream_id = None
+                self._projected_stream_id = None
                 self._initial_stream_id_unconfirmed = False
+                self._stream_id_cleared = True
             return
         with lock:
             if getattr(self, "_initial_stream_id_unconfirmed", False):
                 self._last_stream_id = None
+                self._projected_stream_id = None
                 self._initial_stream_id_unconfirmed = False
+                self._stream_id_cleared = True
 
     def set_on_mutation(self, callback) -> None:
         self._on_mutation = callback
@@ -622,42 +643,59 @@ class ObserveReader:
         self._stop.set()
         self._input_queue.put(None)
 
+    def _tail_locked(self, limit: int = 200) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for event in self._events:
+            snapshot = _snapshot_row(event)
+            row_id = str(event.get("id") or "")
+            if row_id in self._open_message_chunks:
+                snapshot["text"] = "".join(
+                    self._open_message_chunks[row_id]
+                )
+            tool = snapshot.get("tool")
+            tool_id = tool.get("id") if isinstance(tool, dict) else None
+            if isinstance(tool_id, str) and tool_id in self._open_tool_arg_chunks:
+                tool["args"] = "".join(self._open_tool_arg_chunks[tool_id])
+            bound = getattr(self, "_live_source_bound", None)
+            proof = getattr(self, "_markdown_settled_rows", {}).get(id(event))
+            source_seq = snapshot.get("sourceSeq")
+            if (
+                proof is not None
+                and bound is not None
+                and row_id not in getattr(self, "_open_messages", ())
+                and row_id not in self._open_message_chunks
+                and source_seq is not None
+                and proof[0] == bound
+                and proof[2] == snapshot.get("occurrenceId")
+                and proof[3] == str(source_seq)
+                and proof[4] == _markdown_text_digest(snapshot.get("text", ""))
+            ):
+                snapshot["settled"] = True
+            if (
+                snapshot.get("tool")
+                or snapshot.get("text")
+                or snapshot.get("channel") == "compaction"
+            ):
+                rows.append(snapshot)
+        return rows[-limit:]
+
     def tail(self, limit: int = 200) -> list[dict[str, Any]]:
         with self._lock:
-            rows: list[dict[str, Any]] = []
-            for event in self._events:
-                snapshot = _snapshot_row(event)
-                row_id = str(event.get("id") or "")
-                if row_id in self._open_message_chunks:
-                    snapshot["text"] = "".join(
-                        self._open_message_chunks[row_id]
-                    )
-                tool = snapshot.get("tool")
-                tool_id = tool.get("id") if isinstance(tool, dict) else None
-                if isinstance(tool_id, str) and tool_id in self._open_tool_arg_chunks:
-                    tool["args"] = "".join(self._open_tool_arg_chunks[tool_id])
-                bound = getattr(self, "_live_source_bound", None)
-                proof = getattr(self, "_markdown_settled_rows", {}).get(id(event))
-                source_seq = snapshot.get("sourceSeq")
-                if (
-                    proof is not None
-                    and bound is not None
-                    and row_id not in getattr(self, "_open_messages", ())
-                    and row_id not in self._open_message_chunks
-                    and source_seq is not None
-                    and proof[0] == bound
-                    and proof[2] == snapshot.get("occurrenceId")
-                    and proof[3] == str(source_seq)
-                    and proof[4] == _markdown_text_digest(snapshot.get("text", ""))
-                ):
-                    snapshot["settled"] = True
-                if (
-                    snapshot.get("tool")
-                    or snapshot.get("text")
-                    or snapshot.get("channel") == "compaction"
-                ):
-                    rows.append(snapshot)
-            return rows[-limit:]
+            return self._tail_locked(limit)
+
+    def tail_with_stream_id(
+        self, limit: int = 200
+    ) -> tuple[list[dict[str, Any]], str | None, bool]:
+        with self._lock:
+            return (
+                self._tail_locked(limit),
+                getattr(
+                    self,
+                    "_projected_stream_id",
+                    getattr(self, "_last_stream_id", None),
+                ),
+                bool(getattr(self, "_stream_id_cleared", False)),
+            )
 
     def _command_identity(self, agent_id: str | None = None) -> dict[str, str]:
         agent = self.expected_agent_id
@@ -1893,7 +1931,7 @@ class ObserveReader:
                     self._clear_live_compaction("resync")
             else:
                 self._clear_live_compaction("resync")
-            self._clear_unconfirmed_stream_id()
+            self._retire_stream_id()
             return  # A suggested resync cursor is never a durable checkpoint.
         if (
             isinstance(event, dict)
@@ -1912,16 +1950,23 @@ class ObserveReader:
             if event_key is not None:
                 with self._lock:
                     if event_key in self._seen_event_keys:
+                        self._initial_stream_id_unconfirmed = False
                         return
                     _bounded_add(
                         self._seen_event_keys, event_key, _SEEN_EVENT_LIMIT
                     )
-                if stream_id is not None:
-                    self._last_stream_id = str(stream_id)
+                    if stream_id is not None:
+                        self._last_stream_id = str(stream_id)
+                        self._stream_id_cleared = False
+                        self._initial_stream_id_unconfirmed = False
             parsed = _parse_compaction_value(value, event_ts=event.get("timestamp"))
             if parsed is not None:
                 self._apply_compaction_parsed(parsed, event, event_key=event_key)
-            self._confirm_initial_stream_id()
+            if stream_id is not None:
+                with self._lock:
+                    self._projected_stream_id = str(stream_id)
+                    self._stream_id_cleared = False
+                    self._initial_stream_id_unconfirmed = False
             return
         if isinstance(event, dict) and not getattr(self, "_separate_recording", False):
             self._capture_recording_cursor(event)
@@ -1955,7 +2000,6 @@ class ObserveReader:
                 )
                 self.observed_agent_id = agent_id
                 self.observed_session_id = session_id
-                self._confirm_initial_stream_id()
                 bound_compaction = event.get("compaction") or event.get("activeCompaction")
                 if isinstance(bound_compaction, dict):
                     if self._compaction_has_foreign_binding(
@@ -2076,7 +2120,6 @@ class ObserveReader:
                 # hydrated on this socket; later queue.err frames are
                 # recoverable. Restore queue authority if it was degraded.
                 self._queue_hydrated = True
-                self._confirm_initial_stream_id()
                 # Bob's correction: in typed mode a snapshot hydrates queue
                 # contents but must NOT clear queue-authority degradation —
                 # only explicit queue.restored does. Snapshot-restore is
@@ -2571,9 +2614,19 @@ class ObserveReader:
                     _bounded_add(
                         self._seen_event_keys, event_key, _SEEN_EVENT_LIMIT
                     )
-                if stream_id is not None:
-                    self._last_stream_id = str(stream_id)
-            self._confirm_initial_stream_id()
+                    if stream_id is not None:
+                        self._last_stream_id = str(stream_id)
+                        self._stream_id_cleared = False
+                        self._initial_stream_id_unconfirmed = False
+            event_type = event.get("type")
+            is_stream_event = stream_id is not None or (
+                isinstance(event_type, str)
+                and event_type.startswith(
+                    ("TEXT_MESSAGE", "REASONING_MESSAGE", "TOOL_CALL", "RUN_")
+                )
+            )
+            if is_stream_event:
+                self._confirm_initial_stream_id()
             # Control/bracket frames such as RUN_FINISHED and
             # TEXT_MESSAGE_END legitimately omit streamEventId. They do not
             # invalidate the last durable cursor; clearing it here made every
@@ -2581,8 +2634,14 @@ class ObserveReader:
             # The cursor above still advances past a replay, so a reconnect
             # asks for what follows it instead of the same replay again.
             if self._replay_guard(event, event_key):
+                if stream_id is not None:
+                    with self._lock:
+                        self._projected_stream_id = str(stream_id)
                 return
         self._project_event(event, event_key)
+        if isinstance(event, dict) and event.get("streamEventId") is not None:
+            with self._lock:
+                self._projected_stream_id = str(event["streamEventId"])
 
     def _replay_guard(self, event: dict[str, Any], event_key: str | None) -> bool:
         """True when ``event`` belongs to a re-emitted old user input: drop it.
@@ -4472,6 +4531,23 @@ class ObserveRegistry:
             self._readers.pop(key, None)
         if reader is not None:
             self._invalidate_reader(reader)
+
+    def stop_reader(self, target_reader: ObserveReader) -> bool:
+        removed = False
+        with self._lock:
+            key = self._key_for_reader(target_reader)
+            if self._readers.get(key) is target_reader:
+                self._readers.pop(key, None)
+                removed = True
+            else:
+                for candidate_key, candidate in list(self._readers.items()):
+                    if candidate is target_reader:
+                        self._readers.pop(candidate_key, None)
+                        removed = True
+                        break
+        if removed:
+            self._invalidate_reader(target_reader)
+        return removed
 
     def rename(
         self,

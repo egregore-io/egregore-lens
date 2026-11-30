@@ -105,9 +105,13 @@ class LaneHistoryStore:
             return None
         return _valid_stream_id(value.get("lastStreamId"))
 
-    def save_live_stream_id(self, lane, stream_id, current) -> bool:
-        clean_id = _valid_stream_id(stream_id)
-        if clean_id is None or not current():
+    def _update_live_stream_id_for_header(
+        self, lane, expected_header, stream_id, current
+    ) -> bool:
+        clean_id = _valid_stream_id(stream_id) if stream_id is not None else None
+        if stream_id is not None and clean_id is None:
+            return False
+        if not self.path.exists() or not current():
             return False
         with closing(self._open()) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -120,45 +124,39 @@ class LaneHistoryStore:
                 key,
             ).fetchone()
             if row is None:
-                header = (
-                    "v3:"
-                    + hashlib.sha256(encoded([lane, []])).hexdigest()
-                    + ":"
-                    + hashlib.sha256(encoded({"events": [], "edges": []})).hexdigest()
-                )
-                payload = encoded({"events": [], "edges": [], "lastStreamId": clean_id})
-            else:
-                try:
-                    header = json.loads(row[0])
-                    value = json.loads(row[1])
-                except (ValueError, TypeError):
-                    return False
-                if isinstance(value, dict):
+                return False
+            try:
+                header = json.loads(row[0])
+                value = json.loads(row[1])
+            except (ValueError, TypeError):
+                return False
+            if header != expected_header:
+                return False
+            if isinstance(value, dict):
+                if clean_id is None:
+                    if "lastStreamId" not in value:
+                        return True
+                    updated = {k: v for k, v in value.items() if k != "lastStreamId"}
+                else:
                     if value.get("lastStreamId") == clean_id:
                         return True
                     updated = {**value, "lastStreamId": clean_id}
-                elif isinstance(value, list):
-                    updated = {
-                        "events": value,
-                        "edges": [[i, i + 1] for i in range(max(0, len(value) - 1))],
-                        "lastStreamId": clean_id,
-                    }
-                else:
-                    return False
-                payload = encoded(updated)
-                if len(payload) > MAX_COPY_BYTES:
-                    return False
+            elif isinstance(value, list):
+                if clean_id is None:
+                    return True
+                updated = {
+                    "events": value,
+                    "edges": [[i, i + 1] for i in range(max(0, len(value) - 1))],
+                    "lastStreamId": clean_id,
+                }
+            else:
+                return False
+            payload = encoded(updated)
+            if len(payload) > MAX_COPY_BYTES:
+                return False
             db.execute(
                 "INSERT OR REPLACE INTO lane_copy VALUES (?,?,?,?,?,?,?)",
                 (*key, time.time_ns(), encoded(header), payload),
-            )
-            db.execute(
-                """DELETE FROM lane_copy WHERE rowid IN (
-                    SELECT id FROM (SELECT rowid id,
-                        row_number() OVER (ORDER BY stamp DESC,rowid DESC) rank,
-                        sum(length(value)) OVER (ORDER BY stamp DESC,rowid DESC) bytes
-                        FROM lane_copy) WHERE rank>? OR bytes>?)""",
-                (MAX_COPIES, MAX_TOTAL_BYTES),
             )
             return True
 
@@ -385,21 +383,34 @@ def merge_live_order(ids, witnessed, incoming):
     return order, edges
 
 
-def keep_live(store, lane, events, held, current, *, last_stream_id=None):
+def keep_live(
+    store,
+    lane,
+    events,
+    held,
+    current,
+    *,
+    last_stream_id=None,
+    clear_stream_id=False,
+):
     """Merge bounded observations by occurrence order, carrying anchors only as IDs."""
     # The token identifies BOTH the observed input and the retained copy. A
     # reader returning to the same narrow input can have a different history.
     incoming_stream_id = _valid_stream_id(last_stream_id)
+    strip_stream_id = bool(clear_stream_id and incoming_stream_id is None)
     prefix = "v3:" + hashlib.sha256(encoded([lane, events])).hexdigest() + ":"
     header = store.read(lane, "live", header=True)
     if held and held == header and held.startswith(prefix):
-        if incoming_stream_id is not None and store.live_stream_id(lane) != incoming_stream_id:
-            store.save_live_stream_id(lane, incoming_stream_id, current)
+        if strip_stream_id:
+            if store.live_stream_id(lane) is not None:
+                store._update_live_stream_id_for_header(lane, held, None, current)
+        elif incoming_stream_id is not None and store.live_stream_id(lane) != incoming_stream_id:
+            store._update_live_stream_id_for_header(lane, held, incoming_stream_id, current)
         return [], {"tailRevision": held, "tailUnchanged": True}
 
     previous, old, witnessed = store.live_copy(lane) or (None, [], [])
     stored_stream_id = store.live_stream_id(lane)
-    effective_stream_id = incoming_stream_id or stored_stream_id
+    effective_stream_id = None if strip_stream_id else (incoming_stream_id or stored_stream_id)
     prior = {live_key(row): row for row in old}
     observed = {}
     for row in events:
@@ -408,14 +419,19 @@ def keep_live(store, lane, events, held, current, *, last_stream_id=None):
     if previous and previous.startswith(prefix):
         # A concurrent reader may already have corrected the copy. Without a
         # matching token, this client still needs its retained relative order.
-        if incoming_stream_id is not None and stored_stream_id != incoming_stream_id:
-            store.save_live_stream_id(lane, incoming_stream_id, current)
+        if strip_stream_id:
+            if stored_stream_id is not None:
+                store._update_live_stream_id_for_header(lane, previous, None, current)
+        elif incoming_stream_id is not None and stored_stream_id != incoming_stream_id:
+            store._update_live_stream_id_for_header(lane, previous, incoming_stream_id, current)
         return list(observed.values()), {"tailRevision": previous, "tailOrder": list(prior)}
 
     ids = list(dict.fromkeys([*prior, *observed]))
     order, edges = merge_live_order(ids, witnessed, list(observed))
     kept_keys = order[-MAX_LIVE:]
     kept = [observed[key] if key in observed else prior[key] for key in kept_keys]
+    if previous is None and not kept and strip_stream_id:
+        return [], {}
     indexes = {key: i for i, key in enumerate(kept_keys)}
     # Store witnessed edges as indexes into the bounded copy; names and bodies
     # need not be duplicated. Trimming a topological prefix keeps all links

@@ -71,7 +71,14 @@ async function workbench(options: { post?: Promise<unknown>; images?: boolean } 
       if (server.rosterGate) await server.rosterGate.promise;
       return { members: [{ name: "Ada", ...lane, kind: "local.agent", agent: "codex", presence: "online" }] };
     }
-    if (verb === "threads") return { threads: [{ name: "ops", members: ["Ada"] }] };
+    if (verb === "threads") {
+      return {
+        threads: [
+          { name: "ops", members: ["Ada"] },
+          { name: "other", members: ["Ada"] },
+        ],
+      };
+    }
     if (verb === "queue_snapshot") return { target: "Ada", sessionId: lane.sessionId, commands: [] };
     const messages = server.extraRow ? ["original", "joined"] : ["original"];
     if (verb === "thread_history") {

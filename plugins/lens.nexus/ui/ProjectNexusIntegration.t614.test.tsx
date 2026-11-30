@@ -11,6 +11,7 @@ import type {
 import type { NexusThread } from "./model";
 import type { NexusSnapshot } from "./store";
 import { NexusUi } from "./runtime";
+import { makeConversation } from "./components/Conversation";
 import {
   NEXUS_THREAD_LINK_KIND,
   ProjectNexusIntegrationView,
@@ -20,6 +21,8 @@ import {
 afterEach(cleanup);
 
 const GATEWAY = "http://127.0.0.1:4100";
+const GATEWAY_B = "http://127.0.0.1:4200";
+const THREAD_ID = "th_sprint_1";
 
 function makeThreadLink(
   name: string,
@@ -42,12 +45,13 @@ function makeThreadLink(
 }
 
 function makeHarness({
-  threads = [{ name: "sprint-sync", members: ["ada"], lastAt: null }],
+  threads = [{ name: "sprint-sync", threadId: THREAD_ID, members: ["ada"], lastAt: null }],
   connected = true,
   gatewayOffline = false,
   gatewayUrl = GATEWAY,
   sourceEpoch = 1,
   rosterEpoch = sourceEpoch,
+  errors = {},
 }: {
   threads?: NexusThread[];
   connected?: boolean;
@@ -55,6 +59,7 @@ function makeHarness({
   gatewayUrl?: string;
   sourceEpoch?: number;
   rosterEpoch?: number | null;
+  errors?: NexusSnapshot["errors"];
 } = {}) {
   let snapshot: NexusSnapshot = {
     status: { configured: true, connected, gatewayUrl },
@@ -65,7 +70,7 @@ function makeHarness({
     runtimes: [],
     avatars: new Map(),
     conversationRevisions: {},
-    errors: {},
+    errors,
     sourceEpoch,
     rosterEpoch,
   };
@@ -78,7 +83,11 @@ function makeHarness({
   const deleteThread = vi.fn(
     async (
       name: string,
-      _options?: { expectedGatewayUrl?: string | null; navigate?: boolean },
+      _options?: {
+        expectedGatewayUrl?: string | null;
+        expectedThreadId?: string | null;
+        navigate?: boolean;
+      },
     ) => {
       snapshot = {
         ...snapshot,
@@ -161,6 +170,7 @@ describe("T-614 project rail channel deletion with confirmation", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "Delete #sprint-sync?" });
     expect(dialog.textContent).toContain("deletes #sprint-sync on Nexus and removes it from this project");
+    expect(dialog.textContent).toContain("Channel history on the Gateway becomes inaccessible.");
 
     // Cancel aborts without mutating Gateway or project links.
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -168,7 +178,7 @@ describe("T-614 project rail channel deletion with confirmation", () => {
     expect(harness.deleteThread).not.toHaveBeenCalled();
     expect(actions.remove).not.toHaveBeenCalled();
 
-    // Confirm deletes on Gateway with expectedGatewayUrl, then unlinks the project row.
+    // Confirm deletes on Gateway with expectedGatewayUrl and expectedThreadId, then unlinks the project row.
     fireEvent.contextMenu(screen.getByRole("button", { name: /^#sprint-sync/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete channel…" }));
     const confirmDialog = await screen.findByRole("dialog", { name: "Delete #sprint-sync?" });
@@ -177,6 +187,7 @@ describe("T-614 project rail channel deletion with confirmation", () => {
     await waitFor(() => {
       expect(harness.deleteThread).toHaveBeenCalledWith("sprint-sync", {
         expectedGatewayUrl: GATEWAY,
+        expectedThreadId: THREAD_ID,
         navigate: false,
       });
     });
@@ -222,6 +233,7 @@ describe("T-614 project rail channel deletion with confirmation", () => {
     await waitFor(() => {
       expect(harness.deleteThread).toHaveBeenCalledWith("sprint-sync", {
         expectedGatewayUrl: GATEWAY,
+        expectedThreadId: THREAD_ID,
         navigate: false,
       });
     });
@@ -262,28 +274,41 @@ describe("T-614 project rail channel deletion with confirmation", () => {
     expect(actions.remove).not.toHaveBeenCalled();
   });
 
-  it("surfaces an honest alert without retrying deleteThread when unlink fails after Gateway deletion", async () => {
+  it("surfaces an honest alert with link-only recovery without retrying deleteThread when unlink fails after Gateway deletion", async () => {
     const harness = makeHarness();
+    let links: ProjectIntegrationRuntimeLink[] = [makeThreadLink("sprint-sync")];
+    let rerenderView: () => void = () => {};
+    let attempt = 0;
     const actions: ProjectRuntimeLinkActions = {
       add: vi.fn(),
-      remove: vi.fn(async () => ({
-        status: "refused" as const,
-        code: "unavailable" as const,
-        message: "store offline",
-      })),
+      remove: vi.fn(async ({ id }) => {
+        attempt += 1;
+        if (attempt === 1) {
+          return {
+            status: "refused" as const,
+            code: "unavailable" as const,
+            message: "store offline",
+          };
+        }
+        links = links.filter((row) => row.id !== id);
+        rerenderView();
+        return committedReceipt(id);
+      }),
     };
 
-    render(
+    const renderView = () => (
       <ProjectNexusIntegrationView
         mode="summary"
         projectId="proj-1"
-        runtimeLinks={[makeThreadLink("sprint-sync")]}
+        runtimeLinks={links}
         selectedId={null}
         onSelect={vi.fn()}
         runtimeLinkActions={actions}
         ui={harness.ui}
-      />,
+      />
     );
+    const view = render(renderView());
+    rerenderView = () => view.rerender(renderView());
 
     fireEvent.contextMenu(screen.getByRole("button", { name: /^#sprint-sync/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete channel…" }));
@@ -297,6 +322,13 @@ describe("T-614 project rail channel deletion with confirmation", () => {
     });
     expect(harness.deleteThread).toHaveBeenCalledTimes(1);
     expect(actions.remove).toHaveBeenCalledTimes(1);
+
+    // Clicking the recovery button finishes unlinking WITHOUT issuing another DELETE.
+    const retryBtn = screen.getByRole("button", { name: "Unlink #sprint-sync" });
+    fireEvent.click(retryBtn);
+    await waitFor(() => expect(actions.remove).toHaveBeenCalledTimes(2));
+    expect(harness.deleteThread).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Unlink #sprint-sync" })).toBeNull());
   });
 
   it("retires the confirmation dialog without deleting if Gateway or sourceEpoch changes while open, and hides menu when offline", async () => {
@@ -377,13 +409,94 @@ describe("T-614 project rail channel deletion with confirmation", () => {
     await waitFor(() => {
       expect(harness.deleteThread).toHaveBeenCalledWith("sprint-sync", {
         expectedGatewayUrl: GATEWAY,
+        expectedThreadId: THREAD_ID,
         navigate: false,
       });
     });
     expect(actions.remove).not.toHaveBeenCalled();
   });
 
-  it("NexusUi.deleteThread forwards expectedGatewayUrl, skips Nexus surface navigation when navigate=false, and refuses when Gateway changed", async () => {
+  it("requires durable threadId and refuses deletion if the channel is replaced by a different threadId", async () => {
+    // Missing threadId fails closed on menu admission.
+    const missingIdHarness = makeHarness({
+      threads: [{ name: "sprint-sync", members: ["ada"], lastAt: null }],
+    });
+    const actions: ProjectRuntimeLinkActions = { add: vi.fn(), remove: vi.fn() };
+    const { unmount } = render(
+      <ProjectNexusIntegrationView
+        mode="summary"
+        projectId="proj-1"
+        runtimeLinks={[makeThreadLink("sprint-sync")]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        runtimeLinkActions={actions}
+        ui={missingIdHarness.ui}
+      />,
+    );
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^#sprint-sync/i }));
+    expect(screen.queryByRole("menuitem", { name: "Delete channel…" })).toBeNull();
+    unmount();
+
+    // Open confirm for th_sprint_1, then another operator deletes + recreates #sprint-sync as th_sprint_2.
+    const harness = makeHarness();
+    render(
+      <ProjectNexusIntegrationView
+        mode="summary"
+        projectId="proj-1"
+        runtimeLinks={[makeThreadLink("sprint-sync")]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        runtimeLinkActions={actions}
+        ui={harness.ui}
+      />,
+    );
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^#sprint-sync/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete channel…" }));
+    await screen.findByRole("dialog", { name: "Delete #sprint-sync?" });
+
+    act(() => {
+      harness.setSnapshot({
+        threads: [{ name: "sprint-sync", threadId: "th_sprint_2", members: ["ada"], lastAt: null }],
+      });
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(harness.deleteThread).not.toHaveBeenCalled();
+    expect(actions.remove).not.toHaveBeenCalled();
+  });
+
+  it("fails closed on menu admission and on confirm when the threads roster refresh failed", async () => {
+    const harness = makeHarness();
+    const actions: ProjectRuntimeLinkActions = { add: vi.fn(), remove: vi.fn() };
+    render(
+      <ProjectNexusIntegrationView
+        mode="summary"
+        projectId="proj-1"
+        runtimeLinks={[makeThreadLink("sprint-sync")]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        runtimeLinkActions={actions}
+        ui={harness.ui}
+      />,
+    );
+
+    // Open dialog while threads roster is fresh.
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^#sprint-sync/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete channel…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete #sprint-sync?" });
+
+    // Threads read fails while members/status stay healthy; confirm must NOT delete.
+    harness.setSnapshot({ errors: { threads: "threads timeout" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete channel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(harness.deleteThread).not.toHaveBeenCalled();
+    expect(actions.remove).not.toHaveBeenCalled();
+
+    // Menu admission also fails closed while errors.threads is set.
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^#sprint-sync/i }));
+    expect(screen.queryByRole("menuitem", { name: "Delete channel…" })).toBeNull();
+  });
+
+  it("NexusUi.deleteThread forwards expectedGatewayUrl and expectedThreadId, skips navigation when navigate=false, and refuses when Gateway changed", async () => {
     let gatewayUrl = GATEWAY;
     const openSurface = vi.fn();
     const invoke = vi.fn(async (verb: string) => {
@@ -391,7 +504,7 @@ describe("T-614 project rail channel deletion with confirmation", () => {
         return { configured: true, connected: true, gatewayUrl, writeAuthenticated: true };
       }
       if (verb === "members") return { members: [] };
-      if (verb === "threads") return { threads: [{ name: "sprint-sync", members: [], lastAt: null }] };
+      if (verb === "threads") return { threads: [{ name: "sprint-sync", threadId: THREAD_ID, members: [], lastAt: null }] };
       if (verb === "delete_thread") return { ok: true };
       return {};
     });
@@ -408,21 +521,154 @@ describe("T-614 project rail channel deletion with confirmation", () => {
       await ui.store.refresh();
       ui.claimLane("thread", "sprint-sync");
       openSurface.mockClear();
-      await ui.deleteThread("sprint-sync", { expectedGatewayUrl: GATEWAY, navigate: false });
+      await ui.deleteThread("sprint-sync", {
+        expectedGatewayUrl: GATEWAY,
+        expectedThreadId: THREAD_ID,
+        navigate: false,
+      });
       expect(invoke).toHaveBeenCalledWith("delete_thread", {
         name: "sprint-sync",
         expectedGatewayUrl: GATEWAY,
+        expectedThreadId: THREAD_ID,
       });
       expect(ui.activeLane()).toBeNull();
       expect(openSurface).not.toHaveBeenCalled();
 
       invoke.mockClear();
-      gatewayUrl = "http://127.0.0.1:4200";
+      gatewayUrl = GATEWAY_B;
       await ui.store.refresh();
       await expect(
-        ui.deleteThread("sprint-sync", { expectedGatewayUrl: GATEWAY }),
+        ui.deleteThread("sprint-sync", {
+          expectedGatewayUrl: GATEWAY,
+          expectedThreadId: THREAD_ID,
+        }),
       ).rejects.toThrow(/Gateway changed/i);
       expect(invoke).not.toHaveBeenCalledWith("delete_thread", expect.anything());
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("fences late NexusUi.deleteThread completion from Gateway A so it never clears Gateway B's same-name thread lane", async () => {
+    let gatewayUrl = GATEWAY;
+    let releaseDeleteA: (() => void) | null = null;
+    const openSurface = vi.fn();
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "status") {
+        return { configured: true, connected: true, gatewayUrl, writeAuthenticated: true };
+      }
+      if (verb === "members") return { members: [] };
+      if (verb === "threads") {
+        return {
+          threads: [
+            {
+              name: "sprint-sync",
+              threadId: gatewayUrl === GATEWAY ? "th_a_1" : "th_b_1",
+              members: [],
+              lastAt: null,
+            },
+          ],
+        };
+      }
+      if (verb === "delete_thread") {
+        return await new Promise<{ ok: boolean }>((resolve) => {
+          releaseDeleteA = () => resolve({ ok: true });
+        });
+      }
+      return {};
+    });
+    const ctx = {
+      backend: { invoke },
+      events: { on: () => () => undefined },
+      storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => undefined },
+      nav: { openSurface },
+      fail: vi.fn(),
+      chatPlane: createChatPlaneContract(),
+    } as unknown as PluginContext;
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const pendingDeleteA = ui.deleteThread("sprint-sync", {
+        expectedGatewayUrl: GATEWAY,
+        expectedThreadId: "th_a_1",
+        navigate: false,
+      });
+      await waitFor(() => expect(releaseDeleteA).not.toBeNull());
+
+      // Switch to Gateway B and open Gateway B's same-name #sprint-sync lane.
+      gatewayUrl = GATEWAY_B;
+      await ui.store.refresh();
+      ui.claimLane("thread", "sprint-sync");
+      expect(ui.activeLane()).toEqual({ mode: "thread", target: "sprint-sync" });
+
+      // Release Gateway A's committed delete reply; it must resolve cleanly
+      // without clearing Gateway B's active lane or navigating.
+      releaseDeleteA!();
+      await expect(pendingDeleteA).resolves.toBeUndefined();
+      expect(ui.activeLane()).toEqual({ mode: "thread", target: "sprint-sync" });
+      expect(openSurface).not.toHaveBeenCalled();
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("turns an already-mounted deleted channel read-only without a writable composer", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    let threads: NexusThread[] = [
+      { name: "sprint-sync", threadId: THREAD_ID, members: ["ada"], lastAt: 1000 },
+    ];
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "status") {
+        return { configured: true, connected: true, gatewayUrl: GATEWAY, writeAuthenticated: true };
+      }
+      if (verb === "members") return { members: [{ name: "ada", agentId: "a_1", sessionId: "s_1", presence: "online" }] };
+      if (verb === "threads") return { threads };
+      if (verb === "thread_history") {
+        return { entries: [{ from: "ada", when: 1000, summary: null, body: "Before deletion" }] };
+      }
+      if (verb === "thread_metadata") return { metadata: {} };
+      if (verb === "delete_thread") {
+        threads = [];
+        return { ok: true };
+      }
+      return {};
+    });
+    const ctx = {
+      backend: { invoke },
+      events: { on: () => () => undefined },
+      storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => undefined },
+      nav: { openSurface: vi.fn() },
+      fail: vi.fn(),
+      chatPlane: createChatPlaneContract(),
+    } as unknown as PluginContext;
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const Conversation = makeConversation(ui);
+      render(
+        <Conversation
+          params={{ mode: "thread", target: "sprint-sync", gatewayUrl: GATEWAY }}
+          active
+          updateParams={() => {}}
+        />,
+      );
+      await screen.findByText("Before deletion");
+      expect(screen.getByPlaceholderText("Message # sprint-sync…")).toBeTruthy();
+
+      await act(async () => {
+        await ui.deleteThread("sprint-sync", {
+          expectedGatewayUrl: GATEWAY,
+          expectedThreadId: THREAD_ID,
+          navigate: false,
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("nexus-thread-deleted").textContent).toContain(
+          "#sprint-sync is no longer on this Gateway.",
+        );
+      });
+      expect(screen.queryByPlaceholderText("Message # sprint-sync…")).toBeNull();
     } finally {
       ui.dispose();
     }

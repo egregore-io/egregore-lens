@@ -4326,34 +4326,63 @@ export class NexusUi {
 
   async deleteThread(
     name: string,
-    options?: { expectedGatewayUrl?: string | null; navigate?: boolean },
+    options?: {
+      expectedGatewayUrl?: string | null;
+      expectedThreadId?: string | null;
+      navigate?: boolean;
+    },
   ): Promise<void> {
     this.assertGatewayOnline();
     const clean = name.trim().replace(/^#+\s*/, "");
     if (!clean) return;
+    const before = this.store.getSnapshot();
+    const capturedSourceEpoch = before.sourceEpoch ?? 0;
     const expectedGatewayUrl = options?.expectedGatewayUrl?.trim() || null;
-    if (expectedGatewayUrl) {
-      const currentGateway = this.store.getSnapshot().status?.gatewayUrl ?? null;
-      if (currentGateway !== expectedGatewayUrl) {
-        throw new Error("Connected Gateway changed; channel delete cancelled.");
-      }
+    const expectedThreadId = options?.expectedThreadId?.trim() || null;
+    const currentGateway = before.status?.gatewayUrl ?? null;
+    if (expectedGatewayUrl && currentGateway !== expectedGatewayUrl) {
+      throw new Error("Connected Gateway changed; channel delete cancelled.");
     }
+    const capturedGateway = expectedGatewayUrl ?? currentGateway;
+    const isSameAuthority = (): boolean => {
+      const snap = this.store.getSnapshot();
+      return (
+        !this.disposed &&
+        snap.status?.connected === true &&
+        snap.status.gatewayUrl === capturedGateway &&
+        (snap.sourceEpoch ?? 0) === capturedSourceEpoch
+      );
+    };
     try {
       await this.ctx.backend.invoke("delete_thread", {
         name: clean,
         ...(expectedGatewayUrl ? { expectedGatewayUrl } : {}),
+        ...(expectedThreadId ? { expectedThreadId } : {}),
       });
-      await this.store.refresh();
-      if (this.lane?.mode === "thread" && this.lane.target === clean) {
-        this.lane = null;
-        for (const listener of this.laneListeners) listener();
-        if (options?.navigate !== false) {
-          this.ctx.nav.openSurface("nexus", {}, { title: "Nexus" });
-        }
-      }
     } catch (error) {
       this.ctx.fail(`nexus.delete_thread(${clean})`, error);
       throw error;
+    }
+    // Gateway deletion already committed on `capturedGateway`. Never treat a
+    // subsequent authority switch or refresh hiccup as a failed delete, and
+    // never clear a different Gateway/epoch's active lane.
+    if (!isSameAuthority()) return;
+    try {
+      await this.store.refresh();
+    } catch {
+      // Refresh failure does not undo the committed Gateway deletion.
+    }
+    if (!isSameAuthority()) return;
+    if (
+      this.lane?.mode === "thread" &&
+      this.lane.target === clean &&
+      (!this.lane.gatewayUrl || this.lane.gatewayUrl === capturedGateway)
+    ) {
+      this.lane = null;
+      for (const listener of this.laneListeners) listener();
+      if (options?.navigate !== false) {
+        this.ctx.nav.openSurface("nexus", {}, { title: "Nexus" });
+      }
     }
   }
 

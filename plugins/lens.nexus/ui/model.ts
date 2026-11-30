@@ -26,6 +26,10 @@ export type HarnessKind =
 
 export type NexusThread = {
   name: string;
+  /** Durable Gateway/daemon thread identity (threads.thread_id). Required for
+   * conditional destructive actions so a deleted+recreated #name replacement
+   * can never be deleted by mistake (T-614). */
+  threadId?: string | null;
   members: readonly string[];
   lastAt: number | null;
 };

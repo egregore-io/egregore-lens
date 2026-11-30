@@ -7,6 +7,7 @@ from .common import WireModel
 
 class Thread(WireModel):
     name: str
+    thread_id: str | None = Field(default=None, alias="threadId")
     members: list[str]
     last_at: int | None = Field(default=None, alias="lastAt")
 

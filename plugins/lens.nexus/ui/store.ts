@@ -77,6 +77,23 @@ export function isRosterCurrentForAuthority(snapshot: NexusSnapshot): boolean {
   return true;
 }
 
+/**
+ * True when the snapshot's connected authority has a current threads list for
+ * its `sourceEpoch` (with no threads read error). Separate from members so a
+ * failed threads read never authorizes channel mutations from retained rows.
+ */
+export function isThreadsCurrentForAuthority(snapshot: NexusSnapshot): boolean {
+  if (snapshot.gatewayOffline || snapshot.status?.connected !== true) return false;
+  if (snapshot.errors.threads !== undefined) return false;
+  if (
+    (snapshot.sourceEpoch !== undefined || snapshot.rosterEpoch !== undefined) &&
+    snapshot.rosterEpoch !== (snapshot.sourceEpoch ?? 0)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function membershipThread(snapshot: NexusSnapshot, name: string, source: ChannelMembershipSource) {
   if (!snapshot.status?.connected || snapshot.status.gatewayUrl !== source.gatewayUrl ||
       (snapshot.sourceEpoch ?? 0) !== source.sourceEpoch || snapshot.rosterEpoch !== snapshot.sourceEpoch ||

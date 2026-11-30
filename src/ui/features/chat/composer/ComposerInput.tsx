@@ -1,5 +1,6 @@
 import type { ComposerDraft } from "./ComposerDraft";
 import { AuxNoticeStrip } from "./AuxNoticeStrip";
+import { useSharedComposerStop } from "./composerStopContext";
 import {
   Fragment,
   useCallback,
@@ -272,8 +273,8 @@ export function ComposerInput({
   const submitInFlightRef = useRef(false);
   const [localSubmitting, setSubmitting] = useState(false);
   const submitting = held?.submitting ?? localSubmitting;
-  const stopInFlightRef = useRef(false);
-  const [stopping, setStopping] = useState(false);
+  const stopCoordinator = useSharedComposerStop(contract);
+  const stopping = stopCoordinator.stopping;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const {
@@ -556,7 +557,7 @@ export function ComposerInput({
       submissionUnavailable ||
       draftStore?.getSnapshot().submitting ||
       submitInFlightRef.current ||
-      stopInFlightRef.current
+      stopCoordinator.isStopping()
     ) {
       return;
     }
@@ -644,29 +645,10 @@ export function ComposerInput({
   };
 
   const stop = async () => {
-    if (
-      disabled ||
-      contract.core.composer.readonly ||
-      submitInFlightRef.current ||
-      stopInFlightRef.current ||
-      !contract.core.composer.stop
-    ) {
+    if (disabled || submitInFlightRef.current) {
       return;
     }
-    stopInFlightRef.current = true;
-    setStopping(true);
-    try {
-      await contract.core.composer.stop();
-    } catch (error) {
-      surfaceUserActionError(error, {
-        action: "message.stop",
-        area: "composer",
-        message: "Could not stop the running turn.",
-      });
-    } finally {
-      stopInFlightRef.current = false;
-      setStopping(false);
-    }
+    await stopCoordinator.requestStop({ disabled });
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {

@@ -9,6 +9,10 @@ import {
 } from "@/runtime";
 import { useEgregoreSessionChatPane } from "./useEgregoreSessionChatPane";
 import { RUNTIME_AGENT_TURN_REFRESH_EVENT } from "@/stores/session/sessions/runtime/turnStatusEvents";
+import {
+  ingestControlRequest,
+  ingestControlResolved,
+} from "@/stores/controlRequests/controlRequests";
 
 type ListenSessionAguiChannelMock = (
   sessionId: string,
@@ -587,6 +591,180 @@ describe("useEgregoreSessionChatPane", () => {
     expect(result.current.core.transcript.messages).toEqual([]);
     expect(getPactStream).not.toHaveBeenCalled();
     expect(loadSessionEventChatMessages).not.toHaveBeenCalled();
+  });
+
+  it("projects exact-session control requests and settled notices while keeping queue and profile unavailable", async () => {
+    const respondControl = vi.fn(async () => ({ success: true }));
+    const runtime = createTestRuntime({
+      chat: {
+        sendMessage: vi.fn(),
+        stopSend: vi.fn(),
+        respondControl,
+      } as unknown as LensRuntimeContract["chat"],
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+
+    act(() => {
+      ingestControlRequest({
+        request_id: "req-foreign",
+        session_id: "s_other",
+        purpose: "task_wait",
+        target_id: "t-foreign",
+        allowed_actions: ["wait"],
+        metadata: { command: "foreign cmd" },
+      });
+      ingestControlRequest({
+        request_id: "req-own",
+        session_id: "s_exact",
+        purpose: "task_wait",
+        target_id: "t-own",
+        allowed_actions: ["wait", "cancel"],
+        metadata: { command: "own cmd" },
+      });
+    });
+
+    const { result } = renderHook(
+      () =>
+        useEgregoreSessionChatPane({
+          binding: {
+            resolverId: "egregore.session",
+            target: { sessionId: "s_exact" },
+          },
+          paneId: "pane-exact",
+          title: "Exact",
+        }),
+      { wrapper },
+    );
+
+    expect(result.current.addOns.queue.available).toBe(false);
+    expect(result.current.addOns.profile.available).toBe(false);
+    expect(result.current.addOns.controlRequests.available).toBe(true);
+    if (!result.current.addOns.controlRequests.available) return;
+
+    expect(result.current.addOns.controlRequests.requests).toHaveLength(1);
+    const ownRequest = result.current.addOns.controlRequests.requests[0]!;
+    expect(ownRequest.id).toBe("req-own");
+
+    await act(async () => {
+      await ownRequest.respond("wait");
+    });
+
+    expect(respondControl).toHaveBeenCalledWith("req-own", "wait", {
+      session_id: "s_exact",
+    });
+    expect(result.current.addOns.controlRequests.available).toBe(true);
+    if (result.current.addOns.controlRequests.available) {
+      expect(result.current.addOns.controlRequests.requests).toEqual([]);
+      expect(result.current.addOns.controlRequests.settledNotice?.state).toBe(
+        "lens",
+      );
+    }
+
+    act(() => {
+      ingestControlResolved({
+        request_id: "req-foreign",
+        action: "wait",
+        source: "user",
+        success: true,
+      });
+    });
+  });
+
+  it("hydrates already-running turn state from initialRunning, sessions.list, and sessions_changed", async () => {
+    let sessionsChangedHandler:
+      | ((payload: { id?: string | null; running?: boolean }) => void)
+      | null = null;
+    const listSessions = vi.fn(async () => ({
+      sessions: [
+        {
+          id: "s_running",
+          title: "Running",
+          created_at: 1,
+          updated_at: 2,
+          message_count: 1,
+          is_current: false,
+          is_running: true,
+        },
+      ],
+      current_session_id: "s_other",
+    }));
+    const runtime = createTestRuntime({
+      chat: {
+        sendMessage: vi.fn(),
+        stopSend: vi.fn(),
+      } as unknown as LensRuntimeContract["chat"],
+      sessions: {
+        list: listSessions,
+        getPactStream: vi.fn(async () =>
+          pactMessagePage("s_running", "main", [], false),
+        ),
+      } as unknown as LensRuntimeContract["sessions"],
+      events: {
+        ...createTestRuntime().events,
+        subscribe: vi.fn(async (event: string, handler: unknown) => {
+          if (event === "sessions_changed") {
+            sessionsChangedHandler = handler as (payload: {
+              id?: string | null;
+              running?: boolean;
+            }) => void;
+          }
+          return () => {};
+        }),
+      },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+
+    const { result } = renderHook(
+      () =>
+        useEgregoreSessionChatPane({
+          binding: {
+            resolverId: "egregore.session",
+            target: { sessionId: "s_running" },
+          },
+          paneId: "pane-running",
+          title: "Running",
+          initialRunning: false,
+        }),
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.core.lifecycle.inFlight).toBe(true);
+    });
+    expect(result.current.core.lifecycle.status).toBe("running");
+    expect(result.current.core.lifecycle.activeSessionMeta?.id).toBe(
+      "s_running",
+    );
+
+    act(() => {
+      sessionsChangedHandler?.({ id: "s_other", running: false });
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(true);
+
+    listSessions.mockResolvedValueOnce({
+      sessions: [
+        {
+          id: "s_running",
+          title: "Running",
+          created_at: 1,
+          updated_at: 3,
+          message_count: 2,
+          is_current: false,
+          is_running: false,
+        },
+      ],
+      current_session_id: "s_other",
+    });
+    act(() => {
+      sessionsChangedHandler?.({ id: "s_running", running: false });
+    });
+    await waitFor(() => {
+      expect(result.current.core.lifecycle.inFlight).toBe(false);
+    });
   });
 });
 

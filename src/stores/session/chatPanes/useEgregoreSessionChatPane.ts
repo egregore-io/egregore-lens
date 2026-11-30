@@ -2,18 +2,25 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
-import type { ChatInput } from "@/ports";
+import type { ChatInput, SessionMeta } from "@/ports";
 import type { ChatMessage, ToolCallChip } from "@/lib/types";
 import {
   buildChatContract,
   createUnavailableChatAddOns,
   type ChatContract,
+  type ControlRequestContract,
 } from "@/ui/workbench/contracts";
 import type { ChatPaneBinding } from "@/ui/workbench/protocol";
+import {
+  respondToControlRequest,
+  useControlRequests,
+} from "@/stores/controlRequests/controlRequests";
+import { buildSessionSettledNotice } from "@/ui/features/chat/controlRequestFormat";
 import {
   buildLiveResponseSegmentMessage,
   loadSessionEventChatMessages,
@@ -57,11 +64,15 @@ export function useEgregoreSessionChatPane(options: {
   binding: ChatPaneBinding | null | undefined;
   paneId: string;
   title: string;
+  initialRunning?: boolean;
 }): ChatContract {
   const runtime = useLensRuntimeOptional();
   const sessionId = sessionIdFromEgregoreBinding(options.binding);
   const agentId = agentIdFromEgregoreBinding(options.binding);
   const transcriptDurability = transcriptDurabilityFromBinding(options.binding);
+  const initialRunning = Boolean(sessionId && !agentId && options.initialRunning);
+  const initialRunningRef = useRef(initialRunning);
+  initialRunningRef.current = initialRunning;
   const hydrateFromPact = Boolean(
     sessionId && (!agentId || transcriptDurability === "durable"),
   );
@@ -103,8 +114,14 @@ export function useEgregoreSessionChatPane(options: {
   const [toolCalls, setToolCalls] = useState<ToolCallChip[]>(
     () => initialHydration.toolCalls,
   );
-  const [inFlight, setInFlight] = useState(false);
+  const [inFlight, setInFlight] = useState(() => initialRunning);
+  const [activeSessionMeta, setActiveSessionMeta] = useState<SessionMeta | null>(
+    null,
+  );
   const [bootError, setBootError] = useState<string | null>(null);
+  const runningEpochRef = useRef(0);
+  const hasAuthoritativeRunningRef = useRef(false);
+  const allControlRequests = useControlRequests();
 
   const refresh = useCallback(async () => {
     if (!sessionId || !runtime) return null;
@@ -152,14 +169,87 @@ export function useEgregoreSessionChatPane(options: {
   }, [viewportIdentity, viewportStore]);
 
   useEffect(() => {
+    runningEpochRef.current += 1;
+    hasAuthoritativeRunningRef.current = false;
+    setActiveSessionMeta(null);
+    setInFlight(initialRunningRef.current);
+  }, [agentId, sessionId]);
+
+  useEffect(() => {
+    if (hasAuthoritativeRunningRef.current) return;
+    setInFlight(initialRunning);
+  }, [initialRunning]);
+
+  useEffect(() => {
     const cached = readViewport();
     const hydrated = chatRowsToState(cached.rows);
     setMessages(hydrated.messages);
     setToolCalls(hydrated.toolCalls);
     setBootError(null);
-    setInFlight(false);
     void refresh();
   }, [readViewport, refresh]);
+
+  useEffect(() => {
+    if (!sessionId || agentId || !runtime) return;
+    let disposed = false;
+    let unsubscribe: (() => void) | null = null;
+
+    const syncFromSessionList = () => {
+      const listSessions = runtime.sessions?.list;
+      if (typeof listSessions !== "function") return;
+      const requestEpoch = runningEpochRef.current;
+      void Promise.resolve(listSessions({ fallback: false }))
+        .then((result) => {
+          if (disposed) return;
+          const matched =
+            result?.sessions?.find((session) => session.id === sessionId) ??
+            null;
+          if (!matched) return;
+          setActiveSessionMeta(matched);
+          if (
+            runningEpochRef.current === requestEpoch &&
+            typeof matched.is_running === "boolean"
+          ) {
+            hasAuthoritativeRunningRef.current = true;
+            setInFlight(matched.is_running);
+          }
+        })
+        .catch(() => {});
+    };
+
+    syncFromSessionList();
+
+    const subscribe = runtime.events?.subscribe;
+    if (typeof subscribe === "function") {
+      void Promise.resolve(
+        subscribe<{
+          id?: string | null;
+          running?: boolean;
+          task_id?: string | null;
+          deleted?: boolean;
+        }>("sessions_changed", (payload) => {
+          if (disposed) return;
+          if (payload?.id && payload.id !== sessionId) return;
+          if (payload?.id === sessionId && typeof payload.running === "boolean") {
+            runningEpochRef.current += 1;
+            hasAuthoritativeRunningRef.current = true;
+            setInFlight(payload.running);
+          }
+          syncFromSessionList();
+        }),
+      )
+        .then((dispose) => {
+          if (disposed) dispose();
+          else unsubscribe = dispose;
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+    };
+  }, [agentId, runtime, sessionId]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -210,12 +300,16 @@ export function useEgregoreSessionChatPane(options: {
         ]);
       },
       finalizeTurn() {
+        runningEpochRef.current += 1;
+        hasAuthoritativeRunningRef.current = true;
         setInFlight(false);
       },
     });
     const sink = {
       ...baseSink,
       onRunStart(runId: string) {
+        runningEpochRef.current += 1;
+        hasAuthoritativeRunningRef.current = true;
         setInFlight(true);
         baseSink.onRunStart(runId);
       },
@@ -261,15 +355,23 @@ export function useEgregoreSessionChatPane(options: {
       const text = input.text.trim();
       const attachments = input.attachments ?? [];
       if (!text && attachments.length === 0) return;
+      runningEpochRef.current += 1;
+      hasAuthoritativeRunningRef.current = true;
       setInFlight(true);
-      await runtime.chat.sendMessage(
-        text,
-        input.mode ?? "stream",
-        sessionId,
-        undefined,
-        undefined,
-        attachments,
-      );
+      try {
+        await runtime.chat.sendMessage(
+          text,
+          input.mode ?? "stream",
+          sessionId,
+          undefined,
+          undefined,
+          attachments,
+        );
+      } catch (error) {
+        runningEpochRef.current += 1;
+        setInFlight(false);
+        throw error;
+      }
     },
     [runtime, sessionId],
   );
@@ -278,6 +380,36 @@ export function useEgregoreSessionChatPane(options: {
     if (!sessionId || !runtime) return;
     await runtime.chat.stopSend(sessionId);
   }, [runtime, sessionId]);
+
+  const exactSessionControlRequests = useMemo(() => {
+    if (!sessionId || agentId || !runtime) return null;
+    const requests: ControlRequestContract[] = allControlRequests
+      .filter((entry) => entry.sessionId === sessionId && !entry.resolution)
+      .map((entry) => ({
+        id: entry.requestId,
+        key: entry.key,
+        purpose: entry.purpose,
+        targetId: entry.targetId,
+        sessionId: entry.sessionId,
+        audience: entry.audience,
+        instructions: entry.instructions,
+        allowedActions: entry.allowedActions,
+        metadata: entry.metadata,
+        placement: "dock" as const,
+        resolution: entry.resolution,
+        answering: entry.answering,
+        respond: (action) => respondToControlRequest(runtime, entry, action),
+      }));
+    const settledNotice = buildSessionSettledNotice(
+      allControlRequests,
+      sessionId,
+    );
+    return {
+      available: true as const,
+      requests,
+      settledNotice,
+    };
+  }, [agentId, allControlRequests, runtime, sessionId]);
 
   return useMemo(
     () =>
@@ -342,7 +474,7 @@ export function useEgregoreSessionChatPane(options: {
             inFlight,
             bootError:
               bootError ?? (sessionId && !runtime ? "Lens runtime unavailable" : null),
-            activeSessionMeta: null,
+            activeSessionMeta,
             refresh,
           },
         },
@@ -350,6 +482,9 @@ export function useEgregoreSessionChatPane(options: {
           ...createUnavailableChatAddOns(
             "secondary session pane has no singleton chat add-ons",
           ),
+          ...(exactSessionControlRequests
+            ? { controlRequests: exactSessionControlRequests }
+            : {}),
           attachments: {
             available: true,
             kinds: ["image"],
@@ -357,7 +492,9 @@ export function useEgregoreSessionChatPane(options: {
         },
       }),
     [
+      activeSessionMeta,
       bootError,
+      exactSessionControlRequests,
       inFlight,
       agentId,
       messages,

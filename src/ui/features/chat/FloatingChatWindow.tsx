@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type PointerEvent,
@@ -501,6 +502,10 @@ function FloatingSessionChatWindow({
     onClose,
   });
   const sessions = useProjectChatSessions(target.projectId ?? null);
+  const activeSidebarSession = useMemo(
+    () => sessions.find((session) => session.id === active.id) ?? null,
+    [active.id, sessions],
+  );
   const conciergeWikiMarkdown = useConciergeWikiMarkdown(
     active.kind === "concierge" ? active.projectId : null,
   );
@@ -511,6 +516,8 @@ function FloatingSessionChatWindow({
     },
     paneId: `floating-chat:${active.id}`,
     title: active.title,
+    initialRunning:
+      activeSidebarSession?.is_running ?? Boolean(active.running),
   });
 
   useEffect(() => {

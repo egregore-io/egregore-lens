@@ -1,18 +1,68 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  buildChatContract,
-  createUnavailableChatAddOns,
-  type ChatContract,
-  type ControlRequestContract,
-} from "@/ui/workbench/contracts";
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ControlRequestEntry } from "@/stores/controlRequests/controlRequests";
+import type { SessionMeta } from "@/ports";
+
+type SessionsChangedHandler = (payload: {
+  id?: string | null;
+  running?: boolean;
+  task_id?: string | null;
+}) => void;
 
 const mockState = vi.hoisted(() => ({
-  contract: null as ChatContract | null,
+  controlRequests: [] as ControlRequestEntry[],
+  respondToControlRequest: vi.fn(
+    async (_runtime: unknown, _entry: unknown, _action: unknown) => ({
+      success: true,
+    }),
+  ),
+  surfaceUserActionError: vi.fn(),
+  sessionsChangedHandlers: new Set<SessionsChangedHandler>(),
   runtime: {
     projects: { get: vi.fn(async () => ({ sessions: [] })) },
-    events: { subscribe: vi.fn(async () => () => {}) },
+    events: {
+      subscribe: vi.fn(
+        async (event: string, handler: SessionsChangedHandler) => {
+          if (event === "sessions_changed") {
+            mockState.sessionsChangedHandlers.add(handler);
+          }
+          return () => {
+            mockState.sessionsChangedHandlers.delete(handler);
+          };
+        },
+      ),
+    },
+    chat: {
+      sendMessage: vi.fn(async () => ({ task_id: "task-1" })),
+      stopSend: vi.fn(async () => ({ stopped: true })),
+      respondControl: vi.fn(async () => ({ success: true })),
+    },
+    sessions: {
+      list: vi.fn(async () => ({
+        sessions: [] as SessionMeta[],
+        current_session_id: null as string | null,
+      })),
+      getPactStream: vi.fn(async () => ({
+        schema: "pact.stream.v1",
+        session_id: "sess-float",
+        branch_id: null,
+        surface: "chat",
+        direction: "before",
+        anchor: {},
+        cursors: {},
+        rows: [],
+        has_before: false,
+        has_after: false,
+      })),
+    },
     providers: { list: vi.fn(async () => ({ groups: [] })) },
   },
 }));
@@ -33,11 +83,13 @@ vi.mock("@/stores/ai/providers", () => ({
 
 vi.mock("@/stores/session/sessions", () => ({
   useChatPort: () => ({
-    sessionId: null,
+    sessionId: "sess-main",
     activeSessionMeta: null,
     inFlight: false,
     overseerStatus: null,
-    pendingMessages: [],
+    pendingMessages: [
+      { id: "main-q1", content: "Main chat queued message", timestamp: 1 },
+    ],
     removeQueuedMessage: vi.fn(),
     sendQueuedMessages: vi.fn(),
     snapshot: null,
@@ -46,17 +98,31 @@ vi.mock("@/stores/session/sessions", () => ({
   }),
 }));
 
-vi.mock("@/stores/controlRequests/controlRequests", () => ({
-  useControlRequests: () => [],
-  respondToControlRequest: vi.fn(),
+vi.mock("@/stores/session/sessions/runtime/aguiChannelReader", () => ({
+  subscribeAguiChannelReader: vi.fn(async () => () => {}),
 }));
+
+vi.mock("@/stores/controlRequests/controlRequests", () => ({
+  useControlRequests: () => mockState.controlRequests,
+  respondToControlRequest: (
+    runtime: unknown,
+    entry: unknown,
+    action: unknown,
+  ) => mockState.respondToControlRequest(runtime, entry, action),
+}));
+
+vi.mock("@/stores/userActions", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/stores/userActions")>();
+  return {
+    ...actual,
+    surfaceUserActionError: (...args: unknown[]) =>
+      mockState.surfaceUserActionError(...args),
+  };
+});
 
 vi.mock("@/stores/workbench/windows", () => ({
   useWindowPort: () => ({ openSurface: vi.fn() }),
-}));
-
-vi.mock("@/stores/session/chatPanes/useEgregoreSessionChatPane", () => ({
-  useEgregoreSessionChatPane: () => mockState.contract!,
 }));
 
 vi.mock("./conciergeWikiLinks", () => ({
@@ -72,107 +138,6 @@ vi.mock("./lens-copilot", () => ({
 
 import { FloatingChatWindow } from "./FloatingChatWindow";
 
-function makeFloatingContract(options: {
-  inFlight?: boolean;
-  stop?: () => Promise<void> | void;
-  requests?: ControlRequestContract[];
-  pendingContent?: string[];
-  cancelQueuedMessage?: (id: string) => Promise<void> | void;
-  planMode?: boolean;
-} = {}): ChatContract {
-  const unavailable = createUnavailableChatAddOns("not available");
-  return buildChatContract({
-    core: {
-      identity: {
-        chatId: "egregore.session:sess-float",
-        scope: "secondary",
-        sessionId: "sess-float",
-        surfaceId: "floating-chat:sess-float",
-      },
-      transcript: {
-        hydrationStatus: "idle",
-        messages: [],
-        projectionMode: "activity_surface",
-        rows: [],
-        snapshot: null,
-        toolCalls: [],
-        viewport: null,
-      },
-      composer: {
-        mode: "stream",
-        readonly: false,
-        submit: vi.fn(),
-        stop: options.stop,
-      },
-      lifecycle: {
-        activeSessionMeta: null,
-        bootError: null,
-        inFlight: Boolean(options.inFlight),
-        ready: true,
-        status: options.inFlight ? "running" : "ready",
-      },
-    },
-    addOns: {
-      ...unavailable,
-      ...(options.requests
-        ? {
-            controlRequests: {
-              available: true,
-              requests: options.requests,
-            },
-          }
-        : {}),
-      ...(options.pendingContent
-        ? {
-            queue: {
-              available: true,
-              authority: "runtime",
-              redirectMode: "native_steer",
-              pendingMessages: options.pendingContent.map((content, index) => ({
-                id: `q-${index + 1}`,
-                content,
-                timestamp: Date.now() + index,
-                state: "queued",
-              })),
-              cancelQueuedMessage: options.cancelQueuedMessage,
-            },
-          }
-        : {}),
-      ...(options.planMode
-        ? {
-            profile: {
-              available: true,
-              activeModel: {
-                provider: "openai",
-                reasoningEffort: "medium",
-              },
-              activeProfile: null,
-              apiMode: "stream",
-              refreshProfiles: vi.fn(),
-              setApiMode: vi.fn(),
-              setModel: vi.fn(),
-              switchProfile: vi.fn(),
-              modelOptions: {
-                controls: [
-                  {
-                    id: "mode",
-                    label: "Mode",
-                    current: "plan",
-                    select: vi.fn(),
-                    choices: [
-                      { id: "default", label: "Default" },
-                      { id: "plan", label: "Plan" },
-                    ],
-                  },
-                ],
-              },
-            },
-          }
-        : {}),
-    },
-  });
-}
-
 const TARGET = {
   id: "sess-float",
   kind: "last-chat" as const,
@@ -184,7 +149,40 @@ const TARGET = {
   title: "Floating session",
 };
 
+function makeControlEntry(
+  id: string,
+  sessionId: string,
+  command: string,
+): ControlRequestEntry {
+  return {
+    key: `task_wait:${id}`,
+    requestId: id,
+    purpose: "task_wait",
+    targetId: id,
+    audience: "user",
+    instructions: "",
+    allowedActions: ["wait", "cancel"],
+    metadata: { command },
+    sessionId,
+    receivedAt: Date.now(),
+    answering: false,
+    resolution: null,
+  };
+}
+
 beforeEach(() => {
+  mockState.controlRequests = [];
+  mockState.sessionsChangedHandlers.clear();
+  mockState.respondToControlRequest.mockClear();
+  mockState.respondToControlRequest.mockResolvedValue({ success: true });
+  mockState.surfaceUserActionError.mockClear();
+  mockState.runtime.chat.stopSend.mockReset();
+  mockState.runtime.chat.stopSend.mockResolvedValue({ stopped: true });
+  mockState.runtime.sessions.list.mockReset();
+  mockState.runtime.sessions.list.mockResolvedValue({
+    sessions: [],
+    current_session_id: null,
+  });
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -197,47 +195,15 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  mockState.contract = null;
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
 
-describe("FloatingChatWindow wrapped in AuxiliaryChatBar", () => {
-  it("renders ComposerInput slim inside AuxiliaryChatBar with control requests and pending queues", () => {
-    const respond = vi.fn(async () => {});
-    const cancelQueuedMessage = vi.fn(async () => {});
-    mockState.contract = makeFloatingContract({
-      requests: [
-        {
-          id: "req-1",
-          key: "perm:req-1",
-          purpose: "permission",
-          targetId: null,
-          sessionId: "sess-float",
-          audience: "user",
-          instructions: "Approve command",
-          allowedActions: ["allow", "deny"],
-          metadata: {},
-          placement: "dock",
-          resolution: null,
-          presentation: {
-            kind: "permission",
-            kicker: "Permission",
-            title: "Run git status",
-            actionLabels: { allow: "Allow once", deny: "Deny" },
-            actionTones: { allow: "primary", deny: "danger" },
-          },
-          respond,
-        },
-      ],
-      pendingContent: ["Follow up after tests"],
-      cancelQueuedMessage,
-      planMode: true,
-    });
-
+describe("FloatingChatWindow with real useEgregoreSessionChatPane", () => {
+  it("immediately renders Working row and Stop when opened for an already-running target without borrowing main queue/profile", () => {
     const { container } = render(
       <FloatingChatWindow
-        target={TARGET}
+        target={{ ...TARGET, running: true }}
         onClose={vi.fn()}
         onDockRight={vi.fn()}
         onPromote={vi.fn()}
@@ -249,24 +215,66 @@ describe("FloatingChatWindow wrapped in AuxiliaryChatBar", () => {
     );
     expect(auxbar).not.toBeNull();
     expect(auxbar?.querySelector("textarea")).not.toBeNull();
-    expect(screen.getByText("Run git status")).toBeTruthy();
-    expect(screen.getByTestId("durable-command-queue").textContent).toContain(
-      "Follow up after tests",
-    );
-    expect(screen.getByTestId("composer-plan-bar")).toBeTruthy();
+    expect(screen.getByText(/Working for /)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Stop" }).length).toBe(2);
 
-    const allowButton = screen.getByRole("button", { name: "Allow once" });
-    fireEvent.pointerDown(allowButton);
-    fireEvent.click(allowButton);
-    expect(respond).toHaveBeenCalledWith("allow");
-
-    fireEvent.click(screen.getByRole("button", { name: "Cancel queued message" }));
-    expect(cancelQueuedMessage).toHaveBeenCalledWith("q-1", undefined);
+    // Secondary session pane must not fake or borrow main chat's queue or profile add-ons.
+    expect(screen.queryByTestId("durable-command-queue")).toBeNull();
+    expect(screen.queryByText("Main chat queued message")).toBeNull();
+    expect(screen.queryByTestId("composer-plan-bar")).toBeNull();
   });
 
-  it("surfaces working state and Stop control inside AuxiliaryChatBar when inFlight", () => {
-    const stop = vi.fn(async () => {});
-    mockState.contract = makeFloatingContract({ inFlight: true, stop });
+  it("hydrates already-running turn state from runtime.sessions.list on open and reconciles exact-session sessions_changed", async () => {
+    mockState.runtime.sessions.list.mockResolvedValueOnce({
+      sessions: [
+        {
+          id: TARGET.id,
+          title: TARGET.title,
+          provider: "openai",
+          scaffolds: [],
+          created_at: 1,
+          updated_at: 2,
+          is_current: false,
+          is_running: true,
+        },
+      ],
+      current_session_id: "sess-main",
+    });
+
+    render(
+      <FloatingChatWindow
+        target={{ ...TARGET, running: false }}
+        onClose={vi.fn()}
+        onDockRight={vi.fn()}
+        onPromote={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText(/Working for /)).toBeTruthy();
+
+    // Unrelated session becoming idle must not affect the floating session.
+    act(() => {
+      mockState.sessionsChangedHandlers.forEach((handler) =>
+        handler({ id: "sess-main", running: false }),
+      );
+    });
+    expect(screen.getByText(/Working for /)).toBeTruthy();
+
+    // Exact bound session finishing clears the Working row.
+    act(() => {
+      mockState.sessionsChangedHandlers.forEach((handler) =>
+        handler({ id: TARGET.id, running: false }),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.queryByText(/Working for /)).toBeNull();
+    });
+  });
+
+  it("shows and resolves only exact-session control requests without leaking foreign session requests", async () => {
+    const foreignReq = makeControlEntry("req-main", "sess-main", "rm -rf /tmp/main");
+    const ownReq = makeControlEntry("req-float", TARGET.id, "git status");
+    mockState.controlRequests = [foreignReq, ownReq];
 
     render(
       <FloatingChatWindow
@@ -277,9 +285,84 @@ describe("FloatingChatWindow wrapped in AuxiliaryChatBar", () => {
       />,
     );
 
-    expect(screen.getByText(/Working for /)).toBeTruthy();
-    const stopButtons = screen.getAllByRole("button", { name: "Stop" });
+    expect(screen.getByText("Still running: git status")).toBeTruthy();
+    expect(screen.queryByText(/rm -rf \/tmp\/main/)).toBeNull();
+
+    const waitButton = screen.getByRole("button", { name: "Keep waiting" });
+    fireEvent.pointerDown(waitButton);
+    fireEvent.click(waitButton);
+
+    expect(mockState.respondToControlRequest).toHaveBeenCalledTimes(1);
+    expect(mockState.respondToControlRequest).toHaveBeenCalledWith(
+      mockState.runtime,
+      ownReq,
+      "wait",
+    );
+  });
+
+  it("guards Stop across AuxiliaryChatBar and ComposerInput so concurrent clicks dispatch once, stays usable with a draft, and reports rejection", async () => {
+    let resolveStop: (() => void) | null = null;
+    mockState.runtime.chat.stopSend.mockImplementationOnce(
+      () =>
+        new Promise<{ stopped: boolean }>((resolve) => {
+          resolveStop = () => resolve({ stopped: true });
+        }),
+    );
+
+    render(
+      <FloatingChatWindow
+        target={{ ...TARGET, running: true }}
+        onClose={vi.fn()}
+        onDockRight={vi.fn()}
+        onPromote={vi.fn()}
+      />,
+    );
+
+    const stopButtons = screen.getAllByRole("button", {
+      name: "Stop",
+    }) as HTMLButtonElement[];
+    expect(stopButtons).toHaveLength(2);
+
+    // Click both Stop buttons synchronously while the first stop is still pending.
     fireEvent.click(stopButtons[0]!);
-    expect(stop).toHaveBeenCalledTimes(1);
+    fireEvent.click(stopButtons[1]!);
+
+    expect(mockState.runtime.chat.stopSend).toHaveBeenCalledTimes(1);
+    expect(mockState.runtime.chat.stopSend).toHaveBeenCalledWith(TARGET.id);
+    for (const button of stopButtons) {
+      expect(button.disabled).toBe(true);
+    }
+
+    await act(async () => {
+      resolveStop?.();
+    });
+    await waitFor(() => {
+      for (const button of screen.getAllByRole("button", {
+        name: "Stop",
+      }) as HTMLButtonElement[]) {
+        expect(button.disabled).toBe(false);
+      }
+    });
+
+    // Typing a draft switches ComposerInput's button to Queue/Steer, while AuxiliaryChatBar keeps Stop usable.
+    const textarea = screen.getByPlaceholderText("Send to this session");
+    fireEvent.change(textarea, { target: { value: "follow up note" } });
+    const remainingStopButtons = screen.getAllByRole("button", { name: "Stop" });
+    expect(remainingStopButtons).toHaveLength(1);
+
+    // A rejected stop from AuxiliaryChatBar must report the error rather than failing silently.
+    const stopError = new Error("stop transport down");
+    mockState.runtime.chat.stopSend.mockRejectedValueOnce(stopError);
+    fireEvent.click(remainingStopButtons[0]!);
+
+    await waitFor(() => {
+      expect(mockState.surfaceUserActionError).toHaveBeenCalledWith(
+        stopError,
+        expect.objectContaining({
+          action: "message.stop",
+          area: "composer",
+        }),
+      );
+    });
   });
 });

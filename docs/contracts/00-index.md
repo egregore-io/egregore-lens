@@ -2466,3 +2466,4 @@ record-free transcript policy.
 - 2026-11-30 — T-602/C35: [project side opens](./project-runtime-link-port.md#side-targets-the-side-chat-unit)
   select and briefly highlight an exact existing chat in its current tab or
   floating pane instead of opening a duplicate. Actual failures still report once.
+  If the target is expanded, focus and highlight go to its visible expanded frame.

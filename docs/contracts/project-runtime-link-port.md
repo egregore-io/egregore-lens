@@ -357,7 +357,8 @@ it in the right panel itself and acknowledges; nothing else is admitted.
   If the same declared surface and exact binding already exist in the
   workbench, the host selects that tab in its current region or raises its
   floating pane, restores a hidden region if needed, and briefly highlights
-  the frame. It never opens a duplicate or moves the user's pane. A right
+  the visible frame (the expanded copy when the target itself is expanded).
+  It never opens a duplicate or moves the user's pane. A right
   tab still takes the new title, params and `bindingRef`; other placements
   retain their existing state. A fresh side open leaves main navigation
   untouched; selecting an existing main tab uses the normal main focus path.

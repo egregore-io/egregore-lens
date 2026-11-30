@@ -88,6 +88,7 @@ export function TiledLayout({
 
   const rootRef = useRef<HTMLDivElement>(null);
   const { activeSurfaceId, floating } = port.state;
+  const maximizedSurfaceId = port.state.maximized?.surfaceId;
   const [revealed, setRevealed] = useState<{ surfaceId: string } | null>(null);
   useLayoutEffect(() => {
     const reveal = (event: Event) => {
@@ -104,13 +105,17 @@ export function TiledLayout({
   }, [revealed]);
   useLayoutEffect(() => {
     if (!revealed || revealed.surfaceId !== activeSurfaceId) return;
-    const frames = rootRef.current?.querySelectorAll<HTMLElement>("[data-surface-frame][data-surface-id]");
+    // Expand leaves the region frame mounted under a second, visible copy.
+    const root = revealed.surfaceId === maximizedSurfaceId
+      ? rootRef.current?.querySelector(".lens-tile-maximized-layer")
+      : rootRef.current;
+    const frames = root?.querySelectorAll<HTMLElement>("[data-surface-frame][data-surface-id]");
     const frame = Array.from(frames ?? []).find((item) => item.dataset.surfaceId === revealed.surfaceId);
     if (!frame) return;
     frame.focus({ preventScroll: true });
     frame.setAttribute("data-surface-revealed", "");
     return () => frame.removeAttribute("data-surface-revealed");
-  }, [activeSurfaceId, revealed]);
+  }, [activeSurfaceId, maximizedSurfaceId, revealed]);
   const previousFloating = useRef(floating);
   useLayoutEffect(() => {
     const wasFloating = previousFloating.current.some(item => item.ref.surfaceId === activeSurfaceId);

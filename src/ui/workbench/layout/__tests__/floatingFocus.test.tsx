@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { notifySurfaceRevealed } from "@/stores/workbench/layout/surfaceReveal";
 import { createDefaultLayout, createIdFactory, floatSurface, openSurface, surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import { SurfaceTabMenu } from "@/ui/workbench/frame/SurfaceTabMenu";
@@ -136,6 +137,30 @@ it("expands the pane whose More button received keyboard focus when starting a c
   act(() => more.focus());
   fireEvent.keyDown(document.activeElement!, { key: "k", ctrlKey: true });
   fireEvent.keyDown(document.activeElement!, { key: "m", ctrlKey: true });
+  expect(panes.state.maximized?.surfaceId).toBe(panes.terminal);
+});
+
+it("focuses and highlights only the visible copy when revealing the maximized pane", () => {
+  const panes = mountPanes("split");
+  const input = screen.getByRole("textbox", { name: "Terminal B" });
+  act(() => input.focus());
+  fireEvent.keyDown(input, { key: "k", ctrlKey: true });
+  fireEvent.keyDown(input, { key: "m", ctrlKey: true });
+  expect(panes.state.maximized?.surfaceId).toBe(panes.terminal);
+
+  const frames = Array.from(document.querySelectorAll(
+    `[data-surface-frame][data-surface-id="${panes.terminal}"]`,
+  ));
+  expect(frames).toHaveLength(2);
+  const expanded = frames.find(frame => frame.closest(".lens-tile-maximized-layer"));
+  const covered = frames.find(frame => frame !== expanded);
+  expect(expanded).toBeDefined();
+
+  act(() => notifySurfaceRevealed(panes.terminal));
+
+  expect(document.activeElement).toBe(expanded);
+  expect(expanded?.hasAttribute("data-surface-revealed")).toBe(true);
+  expect(covered?.hasAttribute("data-surface-revealed")).toBe(false);
   expect(panes.state.maximized?.surfaceId).toBe(panes.terminal);
 });
 

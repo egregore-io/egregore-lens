@@ -90,6 +90,7 @@ export function surfaceFramePolicyFor({
     "split-right": () => port.splitSurface(surface.id, "row", surfaceOpenInputFromInstance(surface)),
     "split-down": () => port.splitSurface(surface.id, "column", surfaceOpenInputFromInstance(surface)),
     "move-to-main": () => port.moveSurface(surface.id, "main"),
+    "move-to-right": () => port.moveSurface(surface.id, "right"),
     "pop-out": decl?.popOut
       ? decl.popOut
       : () => {
@@ -122,6 +123,8 @@ export function surfaceFramePolicyFor({
     singleton: surface.cardinality === 1,
     moveToMainReason: regionId === "main" ? "already in main"
       : cardinalOccupant(port.state, "main", surface, surface.id) ? "main already has this surface" : undefined,
+    moveToRightReason: regionId === "right" ? "already in right rail"
+      : cardinalOccupant(port.state, "right", surface, surface.id) ? "right rail already has this surface" : undefined,
     exclusive: surface.regionClaim === "exclusive",
     detachable: surface.detachable ?? false,
     inspector,

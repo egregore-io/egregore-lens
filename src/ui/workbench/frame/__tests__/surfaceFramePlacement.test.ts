@@ -28,3 +28,42 @@ it("refuses a singleton split and an occupied move destination before dispatch",
   expect(port.moveSurface).not.toHaveBeenCalled();
   expect(port.splitSurface).not.toHaveBeenCalled();
 });
+
+it("dispatches Move to right rail from main when unlocked and refuses when right already holds a singleton", () => {
+  registerPaneContribution({ id: "frame-movable", kind: "native", title: "Movable", Render: () => null });
+  registerPaneContribution({ id: "frame-singleton-right", kind: "native", title: "Singleton", cardinality: 1, Render: () => null });
+  const ids = createIdFactory();
+  const portBase = {
+    closeSurface: vi.fn(), splitSurface: vi.fn(), moveSurface: vi.fn(),
+    restoreMaximizedSurface: vi.fn(), maximizeSurface: vi.fn(), floatSurface: vi.fn(),
+    closeFloatingSurface: vi.fn(), dockFloatingSurface: vi.fn(),
+  };
+
+  const movableMain = openSurface(
+    createDefaultLayout(ids),
+    { kind: "page", params: { contributionId: "frame-movable" }, regionAffinity: "main", navProvenance: markNavDriven("to") },
+    ids,
+  );
+  const moveAction = surfaceFrameActions(surfaceFramePolicyFor({
+    port: { ...portBase, state: movableMain.state },
+    surface: movableMain.state.surfaces[movableMain.surfaceId]!,
+    placement: "main",
+    decl: null,
+  })).find((candidate) => candidate.id === "move-to-right")!;
+  expect(moveAction.enabled).toBe(true);
+  moveAction.run();
+  expect(portBase.moveSurface).toHaveBeenCalledWith(movableMain.surfaceId, "right");
+
+  const dupIds = createIdFactory();
+  const singletonPage = { kind: "page" as const, params: { contributionId: "frame-singleton-right" } };
+  const inMain = openSurface(createDefaultLayout(dupIds), { ...singletonPage, regionAffinity: "main", navProvenance: markNavDriven("to") }, dupIds);
+  const inBoth = openSurface(inMain.state, { ...singletonPage, regionAffinity: "right" }, dupIds);
+  const refused = surfaceFrameActions(surfaceFramePolicyFor({
+    port: { ...portBase, state: inBoth.state },
+    surface: inBoth.state.surfaces[inMain.surfaceId]!,
+    placement: "main",
+    decl: null,
+  })).find((candidate) => candidate.id === "move-to-right")!;
+  expect(refused.enabled).toBe(false);
+  expect(refused.reason).toBe("right rail already has this surface");
+});

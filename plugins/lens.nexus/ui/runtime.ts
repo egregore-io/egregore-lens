@@ -1058,7 +1058,12 @@ export class NexusUi {
   // -- navigation (canonical only) ----------------------------------------
   // -- active lane (feeds the thread inspector's TI-2 thread scoping) -------
   private lane: NexusActiveLane | null = null;
+  private laneToken = 0;
+  private laneThreadId: string | null = null;
   private laneListeners = new Set<() => void>();
+  private deletedThreads = new Set<string>();
+  private deletedThreadVersion = 0;
+  private deletedThreadListeners = new Set<() => void>();
 
   activeLane(): NexusActiveLane | null {
     return this.lane;
@@ -1069,6 +1074,37 @@ export class NexusUi {
     return () => this.laneListeners.delete(listener);
   }
 
+  onDeletedThreadChange = (listener: () => void): (() => void) => {
+    this.deletedThreadListeners.add(listener);
+    return () => this.deletedThreadListeners.delete(listener);
+  };
+
+  deletedThreadVersionSnapshot = (): number => this.deletedThreadVersion;
+
+  isThreadIncarnationDeleted(
+    gatewayUrl: string | null | undefined,
+    threadId: string | null | undefined,
+  ): boolean {
+    const gw = (gatewayUrl ?? "").trim();
+    const id = (threadId ?? "").trim();
+    if (!gw || !id) return false;
+    return this.deletedThreads.has(`${gw}\0id:${id}`);
+  }
+
+  private recordDeletedThread(
+    gatewayUrl: string | null | undefined,
+    threadId: string | null | undefined,
+  ): void {
+    const gw = (gatewayUrl ?? "").trim();
+    const id = (threadId ?? "").trim();
+    if (!gw || !id) return;
+    const key = `${gw}\0id:${id}`;
+    if (this.deletedThreads.has(key)) return;
+    this.deletedThreads.add(key);
+    this.deletedThreadVersion += 1;
+    for (const listener of this.deletedThreadListeners) listener();
+  }
+
   private setLane(
     mode: ConversationMode,
     target: string,
@@ -1076,6 +1112,11 @@ export class NexusUi {
   ): void {
     const exact =
       mode === "session" ? normalizeSessionLaneAuthority(authority) : null;
+    this.laneToken += 1;
+    this.laneThreadId =
+      mode === "thread"
+        ? (this.store.getSnapshot().threads.find((t) => t.name === target)?.threadId?.trim() ?? null)
+        : null;
     this.lane = {
       mode,
       target,
@@ -1098,7 +1139,16 @@ export class NexusUi {
       mode === "session" ? normalizeSessionLaneAuthority(authority) : null;
     // A captured lane on another Gateway claims nothing.
     if (exact && !this.laneSourceCurrent(exact)) return;
-    if (!sameActiveLane(this.lane, mode, target, exact)) {
+    const currentThreadId =
+      mode === "thread"
+        ? (this.store.getSnapshot().threads.find((t) => t.name === target)?.threadId?.trim() ?? null)
+        : null;
+    const threadIncarnationChanged =
+      mode === "thread" &&
+      Boolean(currentThreadId) &&
+      Boolean(this.laneThreadId) &&
+      currentThreadId !== this.laneThreadId;
+    if (!sameActiveLane(this.lane, mode, target, exact) || threadIncarnationChanged) {
       this.setLane(mode, target, exact ?? undefined);
     }
     // Session bind is the catalog moment (spec §13.6): once the exact lane is
@@ -1116,6 +1166,7 @@ export class NexusUi {
       mode === "session" ? normalizeSessionLaneAuthority(authority) : null;
     if (!sameActiveLane(this.lane, mode, target, exact)) return;
     this.lane = null;
+    this.laneThreadId = null;
     for (const listener of this.laneListeners) listener();
   }
 
@@ -4344,6 +4395,13 @@ export class NexusUi {
       throw new Error("Connected Gateway changed; channel delete cancelled.");
     }
     const capturedGateway = expectedGatewayUrl ?? currentGateway;
+    const deletedThreadId =
+      expectedThreadId ??
+      before.threads.find((t) => t.name === clean)?.threadId?.trim() ??
+      null;
+    const capturedLane =
+      this.lane?.mode === "thread" && this.lane.target === clean ? this.lane : null;
+    const capturedLaneToken = capturedLane ? this.laneToken : null;
     const isSameAuthority = (): boolean => {
       const snap = this.store.getSnapshot();
       return (
@@ -4363,9 +4421,14 @@ export class NexusUi {
       this.ctx.fail(`nexus.delete_thread(${clean})`, error);
       throw error;
     }
+    // Retire this exact deleted thread incarnation immediately, even before or
+    // regardless of store.refresh(), so any mounted pane for the old incarnation
+    // becomes read-only even if the same name is recreated or refresh fails.
+    this.recordDeletedThread(capturedGateway, deletedThreadId);
     // Gateway deletion already committed on `capturedGateway`. Never treat a
     // subsequent authority switch or refresh hiccup as a failed delete, and
-    // never clear a different Gateway/epoch's active lane.
+    // never clear a different Gateway/epoch's lane or a newly opened same-name
+    // replacement lane occurrence.
     if (!isSameAuthority()) return;
     try {
       await this.store.refresh();
@@ -4374,11 +4437,16 @@ export class NexusUi {
     }
     if (!isSameAuthority()) return;
     if (
-      this.lane?.mode === "thread" &&
+      capturedLane !== null &&
+      this.lane === capturedLane &&
+      this.laneToken === capturedLaneToken &&
+      (!deletedThreadId || !this.laneThreadId || this.laneThreadId === deletedThreadId) &&
+      this.lane.mode === "thread" &&
       this.lane.target === clean &&
       (!this.lane.gatewayUrl || this.lane.gatewayUrl === capturedGateway)
     ) {
       this.lane = null;
+      this.laneThreadId = null;
       for (const listener of this.laneListeners) listener();
       if (options?.navigate !== false) {
         this.ctx.nav.openSurface("nexus", {}, { title: "Nexus" });

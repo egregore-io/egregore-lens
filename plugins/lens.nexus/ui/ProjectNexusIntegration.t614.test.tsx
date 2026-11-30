@@ -671,6 +671,167 @@ describe("T-614 project rail channel deletion with confirmation", () => {
       expect(screen.queryByPlaceholderText("Message # sprint-sync…")).toBeNull();
     } finally {
       ui.dispose();
+      vi.unstubAllGlobals();
     }
+  });
+
+  it("retires an already-mounted old composer immediately when a same-Gateway replacement takes the channel name", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    let threads: NexusThread[] = [
+      { name: "sprint-sync", threadId: "t_original", members: ["ada"], lastAt: 1000 },
+    ];
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "status") {
+        return { configured: true, connected: true, gatewayUrl: GATEWAY, writeAuthenticated: true };
+      }
+      if (verb === "members") return { members: [{ name: "ada", agentId: "a_1", sessionId: "s_1", presence: "online" }] };
+      if (verb === "threads") return { threads };
+      if (verb === "thread_history") {
+        return { entries: [{ from: "ada", when: 1000, summary: null, body: "Original channel message" }] };
+      }
+      if (verb === "thread_metadata") return { metadata: {} };
+      if (verb === "delete_thread") {
+        // Replacement channel recreated under the same name before roster settles.
+        threads = [{ name: "sprint-sync", threadId: "t_replacement", members: ["bob"], lastAt: 2000 }];
+        return { ok: true };
+      }
+      return {};
+    });
+    const ctx = {
+      backend: { invoke },
+      events: { on: () => () => undefined },
+      storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => undefined },
+      nav: { openSurface: vi.fn() },
+      fail: vi.fn(),
+      chatPlane: createChatPlaneContract(),
+    } as unknown as PluginContext;
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const Conversation = makeConversation(ui);
+      const { unmount } = render(
+        <Conversation
+          params={{ mode: "thread", target: "sprint-sync", gatewayUrl: GATEWAY }}
+          active
+          updateParams={() => {}}
+        />,
+      );
+      await screen.findByText("Original channel message");
+      expect(screen.getByPlaceholderText("Message # sprint-sync…")).toBeTruthy();
+
+      await act(async () => {
+        await ui.deleteThread("sprint-sync", {
+          expectedGatewayUrl: GATEWAY,
+          expectedThreadId: "t_original",
+          navigate: false,
+        });
+      });
+
+      // Old mounted pane must remain read-only with no writable composer even though B now owns #sprint-sync.
+      expect(ui.store.getSnapshot().threads[0]?.threadId).toBe("t_replacement");
+      expect(screen.queryByPlaceholderText("Message # sprint-sync…")).toBeNull();
+      unmount();
+
+      // A freshly mounted pane explicitly binds the replacement incarnation B and is writable.
+      render(
+        <Conversation
+          params={{ mode: "thread", target: "sprint-sync", gatewayUrl: GATEWAY }}
+          active
+          updateParams={() => {}}
+        />,
+      );
+      await screen.findByText("Original channel message");
+      expect(screen.getByPlaceholderText("Message # sprint-sync…")).toBeTruthy();
+    } finally {
+      ui.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps a newly opened same-Gateway replacement lane when the delayed previous delete commits", async () => {
+    let threadId = "t_original";
+    let ack!: () => void;
+    const pending = new Promise<void>((resolve) => { ack = resolve; });
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "status") {
+        return { configured: true, connected: true, gatewayUrl: GATEWAY, writeAuthenticated: true };
+      }
+      if (verb === "members") return { members: [] };
+      if (verb === "threads") return { threads: [{ name: "sprint-sync", threadId, members: [], lastAt: null }] };
+      if (verb === "delete_thread") {
+        await pending;
+        return { ok: true };
+      }
+      return {};
+    });
+    const ctx = {
+      backend: { invoke },
+      events: { on: () => () => undefined },
+      storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => undefined },
+      nav: { openSurface: vi.fn() },
+      fail: vi.fn(),
+      chatPlane: createChatPlaneContract(),
+    } as unknown as PluginContext;
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      ui.claimLane("thread", "sprint-sync");
+      const deletion = ui.deleteThread("sprint-sync", {
+        expectedGatewayUrl: GATEWAY,
+        expectedThreadId: "t_original",
+        navigate: false,
+      });
+      ui.releaseLane("thread", "sprint-sync");
+      threadId = "t_replacement";
+      await ui.store.refresh();
+      ui.claimLane("thread", "sprint-sync");
+      const replacement = ui.activeLane();
+      expect(replacement).not.toBeNull();
+
+      ack();
+      await deletion;
+      expect(ui.activeLane()).toBe(replacement);
+    } finally {
+      ack();
+      ui.dispose();
+    }
+  });
+
+  it("never unlinks a project row when a replacement channel with a different threadId takes its name before unlink", async () => {
+    const harness = makeHarness();
+    harness.deleteThread.mockImplementationOnce(async () => {
+      harness.setSnapshot({
+        threads: [{ name: "sprint-sync", threadId: "th_replacement_2", members: ["bob"], lastAt: null }],
+      });
+    });
+    const actions: ProjectRuntimeLinkActions = {
+      add: vi.fn(),
+      remove: vi.fn(async ({ id }) => committedReceipt(id)),
+    };
+
+    render(
+      <ProjectNexusIntegrationView
+        mode="summary"
+        projectId="proj-1"
+        runtimeLinks={[makeThreadLink("sprint-sync")]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        runtimeLinkActions={actions}
+        ui={harness.ui}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^#sprint-sync/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete channel…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete #sprint-sync?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete channel" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain(
+        "replacement #sprint-sync now exists; project link was left intact",
+      );
+    });
+    expect(harness.deleteThread).toHaveBeenCalledTimes(1);
+    expect(actions.remove).not.toHaveBeenCalled();
   });
 });

@@ -642,6 +642,10 @@ type DeletingChannelState = Readonly<{
 type PendingChannelUnlink = Readonly<{
   projectId: string;
   linkId: string;
+  linkCreatedAt: number;
+  linkUpdatedAt: number;
+  source: string;
+  threadId: string;
   name: string;
 }>;
 
@@ -729,10 +733,14 @@ function ProjectNexusLinksView({
     }
   }, [channelActionsDisabled, deletingChannel, peekGateway, projectId, rosterEpoch, runtimeLinks, snapshot, sourceEpoch]);
   useEffect(() => {
+    if (!pendingChannelUnlink) return;
+    const currentRow = runtimeLinks.find((row) => row.id === pendingChannelUnlink.linkId);
     if (
-      pendingChannelUnlink &&
-      (pendingChannelUnlink.projectId !== projectId ||
-        !runtimeLinks.some((row) => row.id === pendingChannelUnlink.linkId))
+      pendingChannelUnlink.projectId !== projectId ||
+      !currentRow ||
+      currentRow.created_at !== pendingChannelUnlink.linkCreatedAt ||
+      currentRow.updated_at !== pendingChannelUnlink.linkUpdatedAt ||
+      currentRow.source !== pendingChannelUnlink.source
     ) {
       setPendingChannelUnlink(null);
     }
@@ -1168,14 +1176,57 @@ function ProjectNexusLinksView({
     setDeletingChannel(null);
   };
 
+  const isSameLinkAndNoReplacement = (saved: {
+    projectId: string;
+    linkId: string;
+    linkCreatedAt: number;
+    linkUpdatedAt: number;
+    source: string;
+    threadId: string;
+    name: string;
+  }): "ok" | "relinked" | "replaced" => {
+    const currentRow = latestVisitRef.current.runtimeLinks.find(
+      (row) => row.id === saved.linkId,
+    );
+    if (
+      latestVisitRef.current.projectId !== saved.projectId ||
+      !currentRow ||
+      currentRow.created_at !== saved.linkCreatedAt ||
+      currentRow.updated_at !== saved.linkUpdatedAt ||
+      currentRow.source !== saved.source
+    ) {
+      return "relinked";
+    }
+    const fresh = ui.store.getSnapshot();
+    const freshGateway = fresh.status?.connected ? fresh.status.gatewayUrl : null;
+    if (
+      isThreadsCurrentForAuthority(fresh) &&
+      freshGateway === saved.source &&
+      fresh.threads.some(
+        (t) =>
+          t.name === saved.name &&
+          Boolean(t.threadId?.trim()) &&
+          t.threadId!.trim() !== saved.threadId,
+      )
+    ) {
+      return "replaced";
+    }
+    return "ok";
+  };
+
   const retryPendingChannelUnlink = async () => {
     if (!runtimeLinkActions || !pendingChannelUnlink || pending) return;
     const saved = pendingChannelUnlink;
-    if (
-      latestVisitRef.current.projectId !== saved.projectId ||
-      !latestVisitRef.current.runtimeLinks.some((row) => row.id === saved.linkId)
-    ) {
+    const guard = isSameLinkAndNoReplacement(saved);
+    if (guard !== "ok") {
       setPendingChannelUnlink(null);
+      setNotice({
+        tone: "alert",
+        text:
+          guard === "replaced"
+            ? `A replacement #${saved.name} now exists on Nexus; project link was left intact.`
+            : `#${saved.name} was relinked to this project; nothing was unlinked.`,
+      });
       return;
     }
     setPending(true);
@@ -1268,10 +1319,31 @@ function ProjectNexusLinksView({
       removableHere(captured.link) &&
       latestVisitRef.current.runtimeLinks.some((row) => row.id === captured.link.id)
     ) {
+      const unlinkTarget: PendingChannelUnlink = {
+        projectId: captured.projectId,
+        linkId: captured.link.id,
+        linkCreatedAt: captured.link.created_at,
+        linkUpdatedAt: captured.link.updated_at,
+        source: captured.source,
+        threadId: captured.threadId,
+        name: captured.name,
+      };
       if (latestVisitRef.current.projectId !== captured.projectId) {
         setNotice({
           tone: "alert",
           text: `Deleted #${captured.name} on Nexus, but the project changed before it could be unlinked.`,
+        });
+        deletingChannelBusyRef.current = false;
+        return;
+      }
+      const guard = isSameLinkAndNoReplacement(unlinkTarget);
+      if (guard !== "ok") {
+        setNotice({
+          tone: "alert",
+          text:
+            guard === "replaced"
+              ? `Deleted #${captured.name} on Nexus, but a replacement #${captured.name} now exists; project link was left intact.`
+              : `Deleted #${captured.name} on Nexus, but #${captured.name} was relinked to this project; project link was left intact.`,
         });
         deletingChannelBusyRef.current = false;
         return;
@@ -1284,11 +1356,7 @@ function ProjectNexusLinksView({
             (result.code === "not_found" || (result.code === "retired" && result.committed)));
         if (mountedRef.current && !unlinked) {
           const detail = refusalNotice(result, "remove", `#${captured.name}`, "channel").text;
-          setPendingChannelUnlink({
-            projectId: captured.projectId,
-            linkId: captured.link.id,
-            name: captured.name,
-          });
+          setPendingChannelUnlink(unlinkTarget);
           setNotice({
             tone: "alert",
             text: `Deleted #${captured.name} on Nexus, but could not unlink it from this project (${detail})`,
@@ -1296,11 +1364,7 @@ function ProjectNexusLinksView({
         }
       } catch {
         if (mountedRef.current) {
-          setPendingChannelUnlink({
-            projectId: captured.projectId,
-            linkId: captured.link.id,
-            name: captured.name,
-          });
+          setPendingChannelUnlink(unlinkTarget);
           setNotice({
             tone: "alert",
             text: `Deleted #${captured.name} on Nexus, but the project unlink outcome is unknown.`,

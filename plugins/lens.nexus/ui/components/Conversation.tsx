@@ -624,17 +624,60 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     const rows = laneRows ?? fetchedRows;
     // The stamp the shown rows carry, for an incremental read to keep.
     const stampRef = useRef<{ gateway: string; visit: number } | null>(null);
+    useSyncExternalStore(
+      ui.onDeletedThreadChange,
+      ui.deletedThreadVersionSnapshot,
+      ui.deletedThreadVersionSnapshot,
+    );
     const thread =
       mode === "thread"
         ? (snapshot.threads.find((candidate) => candidate.name === target) ??
           null)
         : null;
+    const capturedThreadIncarnationRef = useRef<{
+      key: string;
+      threadId: string | null;
+    } | null>(null);
+    const threadMountKey =
+      mode === "thread"
+        ? `${capturedRuntimeGateway}\0${target}\0${snapshot.sourceEpoch ?? 0}`
+        : "";
+    if (mode === "thread") {
+      const observedThreadId = thread?.threadId?.trim() || null;
+      const prev = capturedThreadIncarnationRef.current;
+      if (!prev || prev.key !== threadMountKey) {
+        capturedThreadIncarnationRef.current = {
+          key: threadMountKey,
+          threadId: observedThreadId,
+        };
+      } else if (!prev.threadId && observedThreadId) {
+        prev.threadId = observedThreadId;
+      }
+    } else {
+      capturedThreadIncarnationRef.current = null;
+    }
+    const capturedThreadId =
+      mode === "thread" && capturedThreadIncarnationRef.current?.key === threadMountKey
+        ? capturedThreadIncarnationRef.current.threadId
+        : null;
+    const threadReplaced =
+      mode === "thread" &&
+      !linkedSourceBlocked &&
+      Boolean(capturedThreadId) &&
+      Boolean(thread?.threadId?.trim()) &&
+      thread!.threadId!.trim() !== capturedThreadId;
+    const threadCommittedDeleted =
+      mode === "thread" &&
+      !linkedSourceBlocked &&
+      Boolean(capturedThreadId) &&
+      ui.isThreadIncarnationDeleted(capturedRuntimeGateway, capturedThreadId);
     const threadDeleted =
       mode === "thread" &&
       !linkedSourceBlocked &&
       !ui.store.replacingPublishedAuthority &&
-      isThreadsCurrentForAuthority(snapshot) &&
-      thread === null;
+      (threadCommittedDeleted ||
+        threadReplaced ||
+        (isThreadsCurrentForAuthority(snapshot) && thread === null));
     const runtimeSessionId =
       mode === "session" && !linkedSourceBlocked
         ? ui.sessionForAgent(target, sessionAuthority)
@@ -1711,9 +1754,14 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
             requireSendReady();
             if (mode === "thread") {
               const live = ui.store.getSnapshot();
+              const liveGateway = linkedGatewayUrl ?? live.status?.gatewayUrl ?? "";
+              const liveThread = live.threads.find((candidate) => candidate.name === target);
+              const liveThreadId = liveThread?.threadId?.trim() || null;
               if (
-                isThreadsCurrentForAuthority(live) &&
-                !live.threads.some((candidate) => candidate.name === target)
+                (capturedThreadId &&
+                  (ui.isThreadIncarnationDeleted(liveGateway, capturedThreadId) ||
+                    (liveThreadId !== null && liveThreadId !== capturedThreadId))) ||
+                (isThreadsCurrentForAuthority(live) && !liveThread)
               ) {
                 throw new Error(`#${target} is no longer on this Gateway.`);
               }

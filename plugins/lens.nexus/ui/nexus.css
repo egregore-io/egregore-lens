@@ -2725,11 +2725,22 @@
   gap: var(--lens-space-1);
 }
 
+.nx-project-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-1);
+}
+
 .nx-project-section-title {
   margin: 0;
   color: var(--lens-text-muted);
   font-size: var(--lens-text-xs);
   font-weight: 600;
+}
+
+.nx-project-section-add {
+  flex: 0 0 auto;
 }
 
 .nx-project-sr {
@@ -2996,7 +3007,14 @@ button.nx-project-link-main:focus-visible {
    bar's next label. */
 .lens-rail-agents-channels .nx-project { gap: 0; }
 .lens-rail-agents-channels .nx-project-section { max-width: none; gap: 0; }
+.lens-rail-agents-channels .nx-project-section[aria-label="Linked channels"] > .nx-project-section-head,
 .lens-rail-agents-channels .nx-project-section[aria-label="Linked channels"] > .nx-project-section-title { padding-top: var(--lens-space-1); }
+.lens-rail-agents-channels .nx-project-section-head {
+  padding: var(--lens-space-4) var(--lens-space-1) var(--lens-space-1);
+}
+.lens-rail-agents-channels .nx-project-section-head > .nx-project-section-title {
+  padding: 0;
+}
 .lens-rail-agents-channels .nx-project-section-title {
   padding: var(--lens-space-4) var(--lens-space-1) var(--lens-space-1);
   color: var(--lens-text-muted);

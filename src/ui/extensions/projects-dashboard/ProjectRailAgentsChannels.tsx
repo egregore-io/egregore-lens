@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowUpRight } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
 import { ProjectWidgetHeaderContext, ProjectWidgetManagerContext } from "@/ui/design/primitives/projectWidgetSlots";
@@ -50,11 +50,21 @@ export function useProjectRailAgentsChannels({
   const integrations = useMemo(() => listRegisteredProjectIntegrations(), [registryRevision]);
   const state = useProjectDependency(integrations, "nexus");
   const navigation = useNavigation();
-  // A write fence like the dashboard's: a write started for one project is
-  // never applied after the bar moved to another.
+  // A write fence like the dashboard's: visit lifetime tracks whether this
+  // rail row is still mounted on the same project (retired on project switch
+  // or collapse/unmount), separate from `isCurrent` data freshness so the
+  // writer's own read-back refresh never marks an open view as closed.
   const visit = useMemo(() => ({ projectId }), [projectId]);
   const currentVisit = useRef<object | null>(visit);
   currentVisit.current = visit;
+  useEffect(() => {
+    currentVisit.current = visit;
+    return () => {
+      if (currentVisit.current === visit) {
+        currentVisit.current = null;
+      }
+    };
+  }, [visit]);
   const writer = useProjectRuntimeLinkActions({
     owned: officialProjectIntegration(integrations, "nexus"),
     projectId,
@@ -107,7 +117,7 @@ export function useProjectRailAgentsChannels({
           runtimeLinks={visibleLinks}
           selectedId={selectedId}
           onSelect={open}
-          {...(!home && contract.runtimeLinkWrite && writer ? { runtimeLinkActions: writer } : {})}
+          {...(contract.runtimeLinkWrite && writer ? { runtimeLinkActions: writer } : {})}
         />
       </ProjectWidgetHeaderContext.Provider>
     </RegionErrorBoundary>
@@ -115,7 +125,7 @@ export function useProjectRailAgentsChannels({
   const body = (
     <div className="lens-rail-agents-channels" data-testid="project-rail-agents-channels">
       {home ? (
-        <ProjectWidgetManagerContext.Provider value={{ linkId: home.managerLinkId, menuItems: new Map(), status: null }}>
+        <ProjectWidgetManagerContext.Provider value={{ linkId: home.managerLinkId, menuItems: new Map(), status: null, compactRows: true }}>
           {view}
         </ProjectWidgetManagerContext.Provider>
       ) : (

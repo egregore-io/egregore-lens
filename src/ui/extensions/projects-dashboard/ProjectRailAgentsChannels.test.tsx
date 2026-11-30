@@ -10,7 +10,7 @@ import { ProjectWidgetManagerContext, useProjectWidgetSlots } from "@/ui/design/
 import type { ProjectIntegrationRenderProps } from "@/ports";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 
-const { contract, navigation, writer, seenProps } = vi.hoisted(() => ({
+const { contract, navigation, writer, seenProps, writerInputs } = vi.hoisted(() => ({
   contract: {
     id: "nexus",
     title: "Agents and channels",
@@ -21,6 +21,11 @@ const { contract, navigation, writer, seenProps } = vi.hoisted(() => ({
   navigation: { to: vi.fn() },
   writer: { add: vi.fn(), remove: vi.fn() },
   seenProps: [] as ProjectIntegrationRenderProps[],
+  writerInputs: [] as Array<{
+    visit: object;
+    currentVisit: { readonly current: object | null };
+    isCurrent?: () => boolean;
+  }>,
 }));
 
 vi.mock("@/ui/extensions/host", () => ({
@@ -33,7 +38,16 @@ vi.mock("./useProjectDependency", () => ({
   useProjectDependency: () => ({ status: "ready", pluginId: "lens.nexus", contract }),
 }));
 vi.mock("./projectDependencyState", () => ({ officialProjectIntegration: () => ({}) }));
-vi.mock("./projectRuntimeLinkActions", () => ({ useProjectRuntimeLinkActions: () => writer }));
+vi.mock("./projectRuntimeLinkActions", () => ({
+  useProjectRuntimeLinkActions: (input: {
+    visit: object;
+    currentVisit: { readonly current: object | null };
+    isCurrent?: () => boolean;
+  }) => {
+    writerInputs.push(input);
+    return writer;
+  },
+}));
 vi.mock("./projectIntegrationNavigation", () => ({ projectIntegrationViewRef: (target: unknown) => ({ ref: target }) }));
 // The host's PM control, reduced to what it hands the provider: the PM row
 // and a menu item per eligible row.
@@ -129,7 +143,13 @@ it("opens a row's conversation through the integration, as the widget did, and O
   expect(navigation.to).toHaveBeenCalledWith({ ref: home });
 });
 
-it("renders a read-only home Fleet with visible links only, opening against the full project identity", () => {
+it("renders a home Fleet with visible links, writer for section adds, and full project identity", () => {
+  let seenCompactRows: boolean | undefined;
+  contract.Render = (props: ProjectIntegrationRenderProps) => {
+    const { projectManager } = useProjectWidgetSlots();
+    seenCompactRows = projectManager?.compactRows;
+    return FakeProviderView(props);
+  };
   function HomeFleet() {
     const fleet = useProjectRailAgentsChannels({
       projectId: "p1", links, refreshLinks: () => undefined, isCurrent: () => true,
@@ -140,7 +160,8 @@ it("renders a read-only home Fleet with visible links only, opening against the 
   contract.open.mockReturnValueOnce({ status: "opened" });
   render(<HomeFleet />);
   expect(seenProps.at(-1)!.runtimeLinks.map(link => link.id)).toEqual(["l-agent"]);
-  expect(seenProps.at(-1)!.runtimeLinkActions).toBeUndefined();
+  expect(seenProps.at(-1)!.runtimeLinkActions).toBe(writer);
+  expect(seenCompactRows).toBe(true);
   expect(screen.getByText("PM")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Remove as PM" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "row a1" }));
@@ -162,4 +183,26 @@ it("withdraws a published home channel action synchronously when its project lin
   current = false;
   fireEvent.click(row);
   expect(contract.open).not.toHaveBeenCalled();
+});
+
+it("retires the captured runtime link writer on unmount so deferred link writes cannot fire after collapse", () => {
+  writerInputs.length = 0;
+  let current = true;
+  function HomeFleet() {
+    const fleet = useProjectRailAgentsChannels({
+      projectId: "p1", links, refreshLinks: () => undefined, isCurrent: () => current,
+      home: { visibleLinkIds: ["l-chan"], managerLinkId: null },
+    });
+    return fleet.body;
+  }
+  const { unmount } = render(<HomeFleet />);
+  const captured = writerInputs.at(-1)!;
+  expect(captured.currentVisit.current).toBe(captured.visit);
+
+  // Flipping data freshness while mounted does NOT retire the visit token.
+  current = false;
+  expect(captured.currentVisit.current).toBe(captured.visit);
+
+  unmount();
+  expect(captured.currentVisit.current).toBeNull();
 });

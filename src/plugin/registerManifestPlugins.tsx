@@ -341,7 +341,8 @@ function bindReferenceKinds(
             const target = request.sideChat;
             if (target.extensionId !== manifest.id || target.surfaceId !== kind.surface) return false;
             const surface = manifest.contributes.surfaces?.find(item => item.id === kind.surface && item.slot === "right");
-            return admitSideChat(target, surface && (surface.restorableParams ?? [])).status !== "refused";
+            const outcome = admitSideChat(target, surface && (surface.restorableParams ?? []));
+            return outcome.status === "opened" || outcome.status === "refocused";
           }
           const title = typeof entry.label === "string" ? entry.label.trim().slice(0, 120) : "";
           return dispatchPluginNavOpenSurface({
@@ -585,8 +586,8 @@ export function PluginNavBridge() {
   useLayoutEffect(() => {
     reviewTarget.current = { navigation, openPluginAccessReview };
   }, [navigation, openPluginAccessReview]);
-  // C35 side-chat unit: the adapter's admitted side targets open here, in
-  // the right panel, and never reach navigation.
+  // C35: new side targets open in the right panel; an exact existing tab
+  // is revealed through the layout wherever the user placed it.
   const sideLayout = useRef(layout);
   useLayoutEffect(() => {
     sideLayout.current = layout;

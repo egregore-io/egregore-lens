@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { LayoutPort } from "@/ports";
 import {
   appHeaderStyleVars,
@@ -7,6 +7,7 @@ import {
   type RailContract,
 } from "@/ui/workbench/contracts";
 import { useRailShell } from "@/stores/workbench/railShell";
+import { WORKBENCH_SURFACE_REVEALED } from "@/stores/workbench/layout/surfaceReveal";
 import { RegionFrame } from "./RegionFrame";
 import { RailRegion, type RenderRailPane } from "./RailRegion";
 import { SplitHandle } from "./SplitHandle";
@@ -87,6 +88,29 @@ export function TiledLayout({
 
   const rootRef = useRef<HTMLDivElement>(null);
   const { activeSurfaceId, floating } = port.state;
+  const [revealed, setRevealed] = useState<{ surfaceId: string } | null>(null);
+  useLayoutEffect(() => {
+    const reveal = (event: Event) => {
+      const surfaceId: unknown = (event as CustomEvent<unknown>).detail;
+      if (typeof surfaceId === "string" && surfaceId) setRevealed({ surfaceId });
+    };
+    window.addEventListener(WORKBENCH_SURFACE_REVEALED, reveal);
+    return () => window.removeEventListener(WORKBENCH_SURFACE_REVEALED, reveal);
+  }, []);
+  useEffect(() => {
+    if (!revealed) return;
+    const expiry = window.setTimeout(() => setRevealed(null), 650);
+    return () => window.clearTimeout(expiry);
+  }, [revealed]);
+  useLayoutEffect(() => {
+    if (!revealed || revealed.surfaceId !== activeSurfaceId) return;
+    const frames = rootRef.current?.querySelectorAll<HTMLElement>("[data-surface-frame][data-surface-id]");
+    const frame = Array.from(frames ?? []).find((item) => item.dataset.surfaceId === revealed.surfaceId);
+    if (!frame) return;
+    frame.focus({ preventScroll: true });
+    frame.setAttribute("data-surface-revealed", "");
+    return () => frame.removeAttribute("data-surface-revealed");
+  }, [activeSurfaceId, revealed]);
   const previousFloating = useRef(floating);
   useLayoutEffect(() => {
     const wasFloating = previousFloating.current.some(item => item.ref.surfaceId === activeSurfaceId);

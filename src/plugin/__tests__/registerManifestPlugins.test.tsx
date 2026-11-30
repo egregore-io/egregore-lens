@@ -3805,7 +3805,7 @@ describe("project integration open admission (C35)", () => {
     expectOneLoudRefusal();
   });
 
-  it("refuses rather than duplicates a tab the user moved out of the right panel", async () => {
+  it("raises the existing floating chat without docking it or adding a tab", async () => {
     const side = await mountedSide();
     providerOpen = () => sideTarget();
     const first = side.open() as { surfaceId: string };
@@ -3813,10 +3813,49 @@ describe("project integration open admission (C35)", () => {
     act(() => side.mounted.current().layout.floatSurface(first.surfaceId));
     await waitFor(() => expect(side.rightIds()).toEqual([]));
 
-    expect(side.open()).toBeNull();
-    expectOneLoudRefusal();
+    const before = side.layout().floating[0]!;
+    expect(side.open()).toEqual({ status: "refocused", surfaceId: first.surfaceId });
+    expect(openReports()).toHaveLength(0);
     expect(side.rightIds()).toEqual([]);
     expect(side.layout().floating.map((overlay) => overlay.ref.surfaceId)).toEqual([first.surfaceId]);
+    expect(side.layout().floating[0]!.zIndex).toBeGreaterThan(before.zIndex);
+    expect(side.layout().activeSurfaceId).toBe(first.surfaceId);
+  });
+
+  it("restores a closed bottom region and focuses the exact existing chat", async () => {
+    const side = await mountedSide();
+    providerOpen = () => sideTarget();
+    const { surfaceId } = side.open() as { surfaceId: string };
+    act(() => side.mounted.current().layout.moveSurface(surfaceId, "bottom"));
+    act(() => side.mounted.current().layout.closeRegion("bottom"));
+    expect(side.layout().regions.bottom.mode).toBe("closed");
+
+    expect(side.open()).toEqual({ status: "refocused", surfaceId });
+    expect(side.layout().regions.bottom.mode).toBe("open");
+    expect(side.layout().regions.bottom.activeSurfaceId).toBe(surfaceId);
+    expect(side.rightIds()).toEqual([]);
+    expect(openReports()).toHaveLength(0);
+  });
+
+  it("still reports a foreign binding occupying the derived side-tab ID", async () => {
+    const side = await mountedSide();
+    providerOpen = () => sideTarget();
+    const { surfaceId } = side.open() as { surfaceId: string };
+    await waitFor(() => expect(side.rightIds()).toEqual([surfaceId]));
+    act(() => side.mounted.current().layout.moveSurface(surfaceId, "main"));
+    const moved = side.layout();
+    act(() => side.mounted.current().layout.restoreLayout({
+      ...moved,
+      surfaces: {
+        ...moved.surfaces,
+        [surfaceId]: { ...moved.surfaces[surfaceId]!, chatBinding: sideBinding("a_other") },
+      },
+    }));
+    const before = side.layout();
+
+    expect(side.open()).toBeNull();
+    expectOneLoudRefusal();
+    expect(side.layout()).toBe(before);
   });
 
   it("Bento: Open on a side target opens the tab and navigates nowhere", async () => {

@@ -353,19 +353,22 @@ it in the right panel itself and acknowledges; nothing else is admitted.
 - **Open.** After admission the adapter calls the host door
   (`openProjectIntegrationSide`, `src/plugin/projectIntegrationSideOpen.ts`),
   bound by the mounted `PluginNavBridge` to the layout. The door opens the
-  surface with its binding in the right panel as its own tab (identity and
-  dedupe are the binding's, C13 I5), or refocuses the existing right-panel
-  tab of the same binding, which takes the new title, params and
-  `bindingRef`. Side opens are never recorded in navigation and leave the
-  main region as it was.
+  surface with its binding in the right panel as its own tab (C13 I5).
+  If the same declared surface and exact binding already exist in the
+  workbench, the host selects that tab in its current region or raises its
+  floating pane, restores a hidden region if needed, and briefly highlights
+  the frame. It never opens a duplicate or moves the user's pane. A right
+  tab still takes the new title, params and `bindingRef`; other placements
+  retain their existing state. A fresh side open leaves main navigation
+  untouched; selecting an existing main tab uses the normal main focus path.
 - **Acknowledgement.** The seat returns `{status: "opened" | "refocused",
   surfaceId}` (`ProjectIntegrationSideOpenAck`), created only by the host.
   Opened versus refocused is read from the last rendered layout. Refusal
   stays `null` with the one host-owned report, for a fixed reason: no
   workbench mounted, a surface the workbench cannot place in the right
-  panel, a tab of the same binding that the user moved out of the right
-  panel (floated or elsewhere: refused rather than duplicated, since
-  cross-region reopen is not designed), or a layout that did not open it.
+  panel, or a layout that did not open or cannot reveal it. A different
+  surface or binding occupying the derived ID is refused and reported,
+  not retargeted.
 - **Callers.** The dashboard Bento's Go-to button and the Fleet click treat
   an acknowledgement as done and navigate nothing; a main target still
   navigates exactly as before; `null` still opens and reports nothing more.

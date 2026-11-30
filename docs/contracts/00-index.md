@@ -2462,3 +2462,7 @@ record-free transcript policy.
 - 2026-11-28 — T-395/C13: Enter submits an exact composer command name with
   optional trailing spaces. Enter still completes partial names in the picker,
   and Tab still inserts the highlighted enabled command.
+
+- 2026-11-30 — T-602/C35: [project side opens](./project-runtime-link-port.md#side-targets-the-side-chat-unit)
+  select and briefly highlight an exact existing chat in its current tab or
+  floating pane instead of opening a duplicate. Actual failures still report once.

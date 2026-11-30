@@ -17,6 +17,7 @@ import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown"
 import { ReferenceScope, ReferenceText } from "../ReferenceLink";
 import {
   registerScopedReferenceKind,
+  resolveScopedName,
   scanReferences,
   type ReferencePeekData,
   type ScopedReferenceEntry,
@@ -154,11 +155,26 @@ describe("every prefix form parses; nothing else does", () => {
     ]);
   });
 
-  it("channels with & and the old #, agents with @ (a plugin's kinds, only what its owner knows here)", async () => {
+  it("channels with # and legacy &, agents with @ (a plugin's kinds, only what its owner knows here)", async () => {
     nexusKinds();
     render(<Scoped><ReferenceText text="plan in &Nexus (was #Nexus), ask @neon; not &Other or @nobody" /></Scoped>);
     const drawn = chips().map((element) => [element.dataset.chip, element.querySelector(".lens-refchip-written")?.textContent, shown(element)]);
     expect(drawn).toEqual([["channel", "&Nexus", "Nexus"], ["channel", "#Nexus", "Nexus"], ["agent", "@neon", "neon"]]);
+    // Both legacy &Nexus and #Nexus render the Lucide Hash SVG mark (zero & glyphs) while keeping written text.
+    const channelChips = chips().filter((element) => element.dataset.chip === "channel");
+    expect(channelChips).toHaveLength(2);
+    for (const channelChip of channelChips) {
+      expect(channelChip.querySelector(".lens-refchip-mark svg.lens-refchip-icon")).not.toBeNull();
+      expect(channelChip.querySelector(".lens-refchip-amp")).toBeNull();
+    }
+    expect(channelChips[0].querySelector(".lens-refchip-written")?.textContent).toBe("&Nexus");
+    expect(channelChips[1].querySelector(".lens-refchip-written")?.textContent).toBe("#Nexus");
+  });
+
+  it("formats newly created channel references with # (not &)", () => {
+    nexusKinds();
+    const resolved = resolveScopedName("channel", "Nexus", GATEWAY);
+    expect(resolved?.reference).toEqual({ kind: "test.nexus/channel", text: "#Nexus", value: "Nexus" });
   });
 
   it("no false positives: words, paths, versions, hex ids, entities and ampersands", async () => {
@@ -351,6 +367,11 @@ describe("the peek: lazy, cached, cancelled", () => {
       hover(chip(kind));
       const peek = await screen.findByRole(kind === "agent" ? "dialog" : "tooltip", {}, { timeout: 2000 });
       await waitFor(() => expect(peek.querySelector(".lens-peek-loading")).toBeNull());
+      if (kind === "channel") {
+        expect(peek.getAttribute("aria-label")).toBe("#Nexus preview");
+        expect(peek.querySelector('.lens-peek-lead[data-lead="channel"] svg.lens-refchip-icon')).not.toBeNull();
+        expect(peek.querySelector(".lens-refchip-amp")).toBeNull();
+      }
       texts.push(peek.textContent ?? "");
       leave(chip(kind));
       await waitFor(() => expect(screen.queryByRole(kind === "agent" ? "dialog" : "tooltip")).toBeNull());

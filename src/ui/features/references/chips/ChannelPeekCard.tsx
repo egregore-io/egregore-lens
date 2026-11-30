@@ -143,7 +143,7 @@ export function ChannelPeekCard({
   const card = (
     <>
       <div className="lens-peek-row">
-        <span className="lens-peek-lead"><ChannelMark /></span>
+        <span className="lens-peek-lead" data-lead="channel"><ChannelMark /></span>
         <div className="lens-peek-main">
           <div className="lens-peek-l1">
             <span className="lens-peek-who">{data.name}</span>

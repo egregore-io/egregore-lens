@@ -510,7 +510,7 @@ export function createNexusReferenceOwners(deps: {
       const row = messages.forGateway(built.gateway).get(entry.id);
       const read = row ? null : readMessageOf(built.gateway, entry.id);
       const thread = row ? (row.mode === "thread" ? row.target : null) : read?.thread || null;
-      const where = thread ? `&${thread}` : `DM with ${row?.target ?? read?.from ?? "someone"}`;
+      const where = thread ? `#${thread}` : `DM with ${row?.target ?? read?.from ?? "someone"}`;
       const alone = row?.from && row.text
         ? [{ from: row.from, when: row.when ?? null, text: row.text, focus: true }]
         : read?.body ? [{ from: read.from || "someone", when: read.createdAt ?? null, text: read.body.slice(0, PEEK_TEXT), focus: true }] : [];
@@ -545,7 +545,7 @@ export function createNexusReferenceOwners(deps: {
         return {
           type: "message",
           from: read.from || "someone",
-          where: read.thread ? `&${read.thread}` : "DM",
+          where: read.thread ? `#${read.thread}` : "DM",
           when: read.createdAt ?? null,
           text: read.body.slice(0, PEEK_TEXT),
         };
@@ -554,7 +554,7 @@ export function createNexusReferenceOwners(deps: {
       return {
         type: "message",
         from: row.from,
-        where: row.mode === "thread" ? `&${row.target}` : `DM → ${row.target}`,
+        where: row.mode === "thread" ? `#${row.target}` : `DM → ${row.target}`,
         when: row.when ?? null,
         text: row.text,
       };

@@ -85,7 +85,9 @@ describe("existing chips peek on hover, keeping their own click", () => {
     }));
     render(<PeekFor channel="Nexus" scope={{ gateway: "http://g" }}><button type="button"># Nexus</button></PeekFor>);
     hover(screen.getByRole("button", { name: "# Nexus" }));
-    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    const peek = await screen.findByRole("tooltip", { name: "#Nexus preview" }, { timeout: 2000 });
     await waitFor(() => expect(peek.textContent).toMatch(/6 members.*trisha.*Right\. Ticket hover/));
+    expect(peek.querySelector('.lens-peek-lead[data-lead="channel"] svg.lens-refchip-icon')).not.toBeNull();
+    expect(peek.querySelector(".lens-refchip-amp")).toBeNull();
   });
 });

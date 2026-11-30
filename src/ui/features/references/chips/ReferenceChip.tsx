@@ -2,7 +2,7 @@
 // reference-styles mock-ups): one tint per kind (decision pink, channel
 // Nexus violet, file gold), ticket and agent neutral because the status ring
 // and the avatar carry their colour, and the quietest chip for other Nexus
-// links. The prefix becomes the mark: `!` the ring or the diamond, `&` the
+// links. The prefix becomes the mark: `!` the ring or the diamond, `#` the
 // channel mark, `@` the avatar.
 //
 // What was written stays the chip's text (visually hidden): copying a chip
@@ -15,7 +15,7 @@ import {
   type ButtonHTMLAttributes,
   type ReactNode,
 } from "react";
-import { FileCode2, FileImage, FileText, FileX2, Folder, MessageSquare } from "lucide-react";
+import { FileCode2, FileImage, FileText, FileX2, Folder, Hash, MessageSquare } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Identicon, StatusRingGlyph } from "@/ui/design/primitives";
 import { ticketStage } from "./ticketStatus";
@@ -145,9 +145,9 @@ export function DecisionMark({ state }: { state: string | null }) {
   );
 }
 
-/** The channel mark: the `&` (drawn by CSS, never part of the text). */
+/** The channel mark: crisp Lucide `#` (Hash). */
 export function ChannelMark() {
-  return <span className="lens-refchip-amp" />;
+  return <Hash className="lens-refchip-icon" aria-hidden="true" strokeWidth={2.1} />;
 }
 
 /** A person or agent: the identicon the rail and board draw for the same name. */

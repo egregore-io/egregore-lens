@@ -399,7 +399,7 @@ export function ScopedChip({
         open,
         conversation: overlay ? () => void goToSource(source, context) : undefined,
       }}
-      label={`${reference.text} preview`}
+      label={style === "channel" ? `#${name} preview` : `${reference.text} preview`}
       anchor="text"
       expandOnClick={style === "agent"}
     >
@@ -590,7 +590,7 @@ export function PeekFor({
           anchor={anchor}
         target={{ kind: "scoped", style: "channel", reference: known.reference, entry: known.entry, scope: effectiveScope }}
         actions={{ label: "Open channel", open: () => void openScopedReference(known.reference, known.entry, effectiveScope) }}
-        label={`&${channel} preview`}
+        label={`#${channel} preview`}
       >
         {children}
       </ReferencePeek>

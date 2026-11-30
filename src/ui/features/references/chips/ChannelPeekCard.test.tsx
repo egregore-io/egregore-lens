@@ -92,7 +92,9 @@ describe("ChannelPeekCard (T-481 reply in place)", () => {
     const chip = screen.getByRole("button", { name: "#Nexus" });
     hover(chip);
 
-    const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
+    const dialog = await screen.findByRole("dialog", { name: "#Nexus preview" }, { timeout: 2000 });
+    expect(dialog.querySelector('.lens-peek-lead[data-lead="channel"] svg.lens-refchip-icon')).not.toBeNull();
+    expect(dialog.querySelector(".lens-refchip-amp")).toBeNull();
     expect(dialog.textContent).toContain("Nexus");
     expect(dialog.textContent).toContain("2 members");
     expect(dialog.textContent).toContain("Noted: no detach key.");

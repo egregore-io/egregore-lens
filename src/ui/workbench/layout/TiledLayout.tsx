@@ -13,7 +13,7 @@ import { RailRegion, type RenderRailPane } from "./RailRegion";
 import { SplitHandle } from "./SplitHandle";
 import { MaximizedSurfaceLayer } from "./MaximizedSurfaceLayer";
 import { FloatingSurfaceLayer } from "./FloatingSurfaceLayer";
-import { regionHasVisibleSurface, type RenderSurface } from "./TiledRegion";
+import { regionContainsSurface, type RenderSurface } from "./TiledRegion";
 import "./tiling.css";
 
 // Publish only DOM-derived live measurements. Contract builders consume these
@@ -83,12 +83,23 @@ export function TiledLayout({
     showLeft &&
     railShell.mode === "spine" &&
     railShowsProjectsRail(railContract);
-  const showRight = right.mode === "open" && right.tree != null;
-  const showBottom = bottom.mode === "open" && bottom.tree != null;
+  const maximizedSurfaceId = port.state.maximized?.surfaceId;
+  const mainHasMaximized =
+    typeof maximizedSurfaceId === "string" &&
+    regionContainsSurface(main, maximizedSurfaceId);
+  const rightHasMaximized =
+    typeof maximizedSurfaceId === "string" &&
+    regionContainsSurface(right, maximizedSurfaceId);
+  const bottomHasMaximized =
+    typeof maximizedSurfaceId === "string" &&
+    regionContainsSurface(bottom, maximizedSurfaceId);
+  const maximizedMountedInRegion =
+    mainHasMaximized || rightHasMaximized || bottomHasMaximized;
+  const showRight = (right.mode === "open" || rightHasMaximized) && right.tree != null;
+  const showBottom = (bottom.mode === "open" || bottomHasMaximized) && bottom.tree != null;
 
   const rootRef = useRef<HTMLDivElement>(null);
   const { activeSurfaceId, floating } = port.state;
-  const maximizedSurfaceId = port.state.maximized?.surfaceId;
   const [revealed, setRevealed] = useState<{ surfaceId: string } | null>(null);
   useLayoutEffect(() => {
     const reveal = (event: Event) => {
@@ -143,11 +154,6 @@ export function TiledLayout({
   const mainChrome = regionChromeForWorkbenchChrome(chrome, "main", "tile-frame");
   const rightChrome = regionChromeForWorkbenchChrome(chrome, "right", "tile-frame");
   const bottomChrome = regionChromeForWorkbenchChrome(chrome, "bottom", "tile-frame");
-  const maximizedMountedInRegion =
-    typeof maximizedSurfaceId === "string" &&
-    (regionHasVisibleSurface(main, maximizedSurfaceId) ||
-      (showRight && regionHasVisibleSurface(right, maximizedSurfaceId)) ||
-      (showBottom && regionHasVisibleSurface(bottom, maximizedSurfaceId)));
 
   return (
     <div

@@ -6,14 +6,17 @@ import type { LensProjectionWindow } from "@/lib/types";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import {
   addAguiComponent,
+  clearAguiComponentsForSession,
   getAguiComponent,
   MAX_AGUI_COMPONENTS,
+  pinAguiSession,
   resetAguiComponentsForTests,
   useAguiComponent,
 } from "./aguiComponentStore";
 import {
   ingestAgentLaneFact,
   MAX_AGENT_LANE_SESSIONS,
+  removeAgentLanesForSession,
   resetAgentLanesForTests,
   useSessionAgentLanes,
 } from "../../agentLanes";
@@ -152,5 +155,49 @@ describe("T-610 mounted-subscriber & generation-fence controls", () => {
     await staleLoad;
 
     expect(store.getSnapshot(identity).rows.map((r) => r.row_id)).toEqual(["fresh-1"]);
+  });
+
+  it("completes confirmed session deletion for mounted AG-UI cards and agent lanes on last release even in a 1-entry store", () => {
+    addAguiComponent({ pact_id: "card-del", type: "demo" } as never, "sess-del");
+    const cardView = render(<AguiCardProbe messageId="card-del" />);
+    expect(screen.getByTestId("card").textContent).toBe("card-del");
+
+    // Confirmed deletion while mounted is deferred until last release, then removed unconditionally.
+    clearAguiComponentsForSession("sess-del");
+    cardView.unmount();
+    expect(getAguiComponent("card-del")).toBeUndefined();
+
+    ingestAgentLaneFact(SESSION_AGENT_LANE_UPSERTED_FACT, {
+      session_id: "lane-del",
+      agent_id: "aux-1",
+      role: "reviewer",
+      status: "idle",
+    });
+    const laneView = render(<AgentLaneProbe sessionId="lane-del" />);
+    expect(screen.getByTestId("lane").textContent).toBe("reviewer");
+
+    removeAgentLanesForSession("lane-del");
+    laneView.unmount();
+
+    // Fresh mount must NOT see the deleted session's lane.
+    const afterView = render(<AgentLaneProbe sessionId="lane-del" />);
+    expect(screen.getByTestId("lane").textContent).toBe("missing");
+    afterView.unmount();
+  });
+
+  it("protects offscreen virtualized AG-UI cards while their conversation is pinned open", () => {
+    const unpin = pinAguiSession("sess-open");
+    addAguiComponent({ pact_id: "card-offscreen", type: "demo" } as never, "sess-open");
+
+    for (let i = 0; i < MAX_AGUI_COMPONENTS + 50; i += 1) {
+      addAguiComponent({ pact_id: `bg-virt-${i}`, type: "demo" } as never, "sess-bg");
+    }
+
+    expect(getAguiComponent("card-offscreen")).toBeDefined();
+    expect(getAguiComponent("bg-virt-0")).toBeUndefined();
+
+    unpin();
+    addAguiComponent({ pact_id: "bg-virt-after", type: "demo" } as never, "sess-bg");
+    expect(getAguiComponent("card-offscreen")).toBeUndefined();
   });
 });

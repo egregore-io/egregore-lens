@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
+import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { LayoutPort } from "@/ports";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
@@ -187,6 +189,98 @@ it("preserves local pane draft state without remounting across Expand and Restor
   const restoredInput = screen.getByRole("textbox", { name: "Terminal B" }) as HTMLInputElement;
   expect(restoredInput).toBe(input);
   expect(restoredInput.value).toBe("unsaved draft + more");
+});
+
+it("keeps an expanded right-rail draft mounted when switching rail tabs or hiding the rail", () => {
+  const ids = createIdFactory();
+  let state = createDefaultLayout(ids);
+  const first = openSurface(state, { kind: "logs", title: "Editor Draft", regionAffinity: "right" }, ids);
+  const second = openSurface(first.state, { kind: "terminal", title: "Right Logs", regionAffinity: "right" }, ids);
+  state = {
+    ...second.state,
+    activeSurfaceId: first.surfaceId,
+    regions: {
+      ...second.state.regions,
+      right: { ...second.state.regions.right, activeSurfaceId: first.surfaceId },
+    },
+  };
+  const maximizedEntry = {
+    surfaceId: first.surfaceId,
+    regionId: "right" as const,
+    restore: { tree: state.regions.right.tree, activeSurfaceId: first.surfaceId },
+  };
+  let setState!: (next: typeof state) => void;
+  function Host() {
+    const [current, update] = useState(state);
+    setState = update;
+    const port = {
+      state: current,
+      focusSurface: (id: string) => update((prev) => ({ ...prev, activeSurfaceId: id })),
+      toggleMaximizeSurface: (id: string) =>
+        update((prev) => ({
+          ...prev,
+          maximized: prev.maximized?.surfaceId === id ? null : maximizedEntry,
+        })),
+      closeSurface: vi.fn(),
+      dockFloatingSurface: vi.fn(),
+      floatSurface: vi.fn(),
+      moveFloatingSurface: vi.fn(),
+      resizeFloatingSurface: vi.fn(),
+      resizeRegion: vi.fn(),
+      resizeSplit: vi.fn(),
+    } as unknown as LayoutPort;
+    return (
+      <TiledLayout
+        port={port}
+        renderSurface={(surface) => (
+          <input aria-label={surface.title} defaultValue="" />
+        )}
+      />
+    );
+  }
+  render(<Host />);
+
+  const editorInput = screen.getByRole("textbox", { name: "Editor Draft" }) as HTMLInputElement;
+  fireEvent.change(editorInput, { target: { value: "rail draft" } });
+  expect(editorInput.value).toBe("rail draft");
+
+  // Expand the right-rail editor.
+  act(() => {
+    setState({
+      ...state,
+      maximized: maximizedEntry,
+    });
+  });
+  expect(screen.getByRole("textbox", { name: "Editor Draft" })).toBe(editorInput);
+  expect(editorInput.value).toBe("rail draft");
+
+  // Switch the right-rail active tab to the sibling while expanded: draft must survive.
+  act(() => {
+    setState({
+      ...state,
+      maximized: maximizedEntry,
+      regions: {
+        ...state.regions,
+        right: { ...state.regions.right, activeSurfaceId: second.surfaceId },
+      },
+    });
+  });
+  expect(screen.getByRole("textbox", { name: "Editor Draft" })).toBe(editorInput);
+  expect(editorInput.value).toBe("rail draft");
+
+  // Hide/close the right rail while expanded: draft must still survive on the same host.
+  act(() => {
+    setState({
+      ...state,
+      maximized: maximizedEntry,
+      regions: {
+        ...state.regions,
+        right: { ...state.regions.right, mode: "closed", activeSurfaceId: second.surfaceId },
+      },
+    });
+  });
+  expect(screen.getByRole("textbox", { name: "Editor Draft" })).toBe(editorInput);
+  expect(editorInput.value).toBe("rail draft");
 });
 
 it.each([

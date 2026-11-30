@@ -52,6 +52,7 @@ import {
   rememberActiveSessionId,
   sessionTerminalIsAssistant,
 } from "./session";
+import { pinAguiSession } from "./aguiComponentStore";
 import { useSessionToolCalls } from "./useSessionToolCalls";
 import { useSessionChatStream } from "./useSessionChatStream";
 import {
@@ -219,6 +220,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     () => pactViewportStoreFor(runtime),
     [runtime],
   );
+  useEffect(() => pinAguiSession(sessionId), [sessionId]);
   useEffect(
     () =>
       registerSessionCacheEvictor((evictedSessionId) => {

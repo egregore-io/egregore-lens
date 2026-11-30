@@ -110,4 +110,57 @@ describe("BrowserSurface T-610 explicit tab suspension", () => {
       "browser-web-tab-suspended",
     );
   });
+
+  it("retires the suspension flag when closing an active neighbor automatically activates a suspended tab", async () => {
+    const urls = [
+      "https://alpha.example.test/",
+      "https://beta.example.test/",
+      "https://gamma.example.test/",
+    ];
+    const tabs = urls.map((url) => browserTabFromSource(url));
+    const contract = createBrowserContract("browser-auto-resume", {
+      tabs,
+      activeTabId: tabs[2]!.id,
+    });
+
+    const view = render(<BrowserSurface contract={contract} />);
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("webview")).toHaveLength(3),
+    );
+
+    // Explicitly suspend inactive tabs (alpha and beta).
+    fireEvent.click(screen.getByRole("button", { name: "Suspend inactive tabs" }));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("webview")).toHaveLength(1),
+    );
+    (window.lensElectron!.browserDisposeGuest as ReturnType<typeof vi.fn>).mockClear();
+
+    // Close active tab (gamma): beta is automatically activated and must resume permanently.
+    const gammaTab = screen.getByRole("tab", { name: tabs[2]!.title });
+    gammaTab.focus();
+    fireEvent.keyDown(gammaTab, { key: "w", ctrlKey: true });
+    view.rerender(<BrowserSurface contract={contract} />);
+
+    await waitFor(() => {
+      const srcs = Array.from(view.container.querySelectorAll("webview")).map(
+        (node) => node.getAttribute("src"),
+      );
+      expect(srcs).toEqual(["https://beta.example.test/"]);
+    });
+
+    // Switch away from beta to alpha: beta must stay live (never silently re-suspend!).
+    fireEvent.click(screen.getByRole("tab", { name: tabs[0]!.title }));
+    view.rerender(<BrowserSurface contract={contract} />);
+
+    await waitFor(() => {
+      const srcs = Array.from(view.container.querySelectorAll("webview")).map(
+        (node) => node.getAttribute("src"),
+      );
+      expect(srcs).toContain("https://alpha.example.test/");
+      expect(srcs).toContain("https://beta.example.test/");
+    });
+    expect(screen.getByRole("tab", { name: tabs[1]!.title }).className).not.toContain(
+      "browser-web-tab-suspended",
+    );
+  });
 });

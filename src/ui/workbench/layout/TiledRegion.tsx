@@ -36,32 +36,24 @@ function leafSurfaceIds(node: Extract<TileNode, { type: "leaf" }>): string[] {
   return [...new Set([...node.tabSurfaceIds, node.surfaceId])];
 }
 
-function treeHasVisibleSurface(
-  node: TileNode,
-  activeSurfaceId: string | null,
-  targetSurfaceId: string,
-): boolean {
+function treeContainsSurface(node: TileNode, targetSurfaceId: string): boolean {
   if (isTileLeaf(node)) {
-    const tabSurfaceIds = leafSurfaceIds(node);
-    const visibleSurfaceId =
-      activeSurfaceId && tabSurfaceIds.includes(activeSurfaceId)
-        ? activeSurfaceId
-        : node.surfaceId;
-    return visibleSurfaceId === targetSurfaceId;
+    return leafSurfaceIds(node).includes(targetSurfaceId);
   }
   return (
-    treeHasVisibleSurface(node.children[0], activeSurfaceId, targetSurfaceId) ||
-    treeHasVisibleSurface(node.children[1], activeSurfaceId, targetSurfaceId)
+    treeContainsSurface(node.children[0], targetSurfaceId) ||
+    treeContainsSurface(node.children[1], targetSurfaceId)
   );
 }
 
-/** True when `surfaceId` is currently mounted inside an open tiled region. */
-export function regionHasVisibleSurface(
+/** True when `surfaceId` exists in `region`'s tile tree (even if the region is
+ * temporarily hidden or another tab is selected while `surfaceId` is maximized). */
+export function regionContainsSurface(
   region: RegionLayout,
   surfaceId: string,
 ): boolean {
-  if (region.mode !== "open" || !region.tree) return false;
-  return treeHasVisibleSurface(region.tree, region.activeSurfaceId, surfaceId);
+  if (!region.tree) return false;
+  return treeContainsSurface(region.tree, surfaceId);
 }
 
 /** The frame placement of a leaf: main alone, a pane of a split, or a rail tab. */
@@ -97,10 +89,16 @@ export function TiledRegion({
 }) {
   if (isTileLeaf(node)) {
     const tabSurfaceIds = leafSurfaceIds(node);
+    const maximizedSurfaceId = port.state.maximized?.surfaceId;
+    // Keep the maximized surface pinned as the leaf's mounted child even if
+    // another background tab in this leaf becomes active while expanded, so
+    // switching rail tabs never unmounts the expanded pane or drops its draft.
     const visibleSurfaceId =
-      activeSurfaceId && tabSurfaceIds.includes(activeSurfaceId)
-        ? activeSurfaceId
-        : node.surfaceId;
+      maximizedSurfaceId && tabSurfaceIds.includes(maximizedSurfaceId)
+        ? maximizedSurfaceId
+        : activeSurfaceId && tabSurfaceIds.includes(activeSurfaceId)
+          ? activeSurfaceId
+          : node.surfaceId;
     const surface = port.state.surfaces[visibleSurfaceId];
     if (!surface) return null;
     const isMaximized = port.state.maximized?.surfaceId === surface.id;

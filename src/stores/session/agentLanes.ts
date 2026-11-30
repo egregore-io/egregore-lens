@@ -81,6 +81,7 @@ type LanesBySession = Record<string, SessionLaneMap>;
 let lanesBySession: LanesBySession = {};
 const laneSessionOrder: string[] = [];
 const mountedLaneSessions = new Map<string, number>();
+const pendingLaneSessionDeletes = new Set<string>();
 const listeners = new Set<() => void>();
 
 function isLaneSessionMounted(sessionId: string): boolean {
@@ -155,10 +156,12 @@ export function ingestAgentLaneFact(
     const updated = { ...lanesBySession };
     delete updated[sessionId];
     dropLaneSessionFromOrder(sessionId);
+    pendingLaneSessionDeletes.delete(sessionId);
     lanesBySession = updated;
     notify();
     return;
   }
+  pendingLaneSessionDeletes.delete(sessionId);
   touchLaneSession(sessionId);
   lanesBySession = pruneLaneSessions(
     { ...lanesBySession, [sessionId]: next },
@@ -168,7 +171,14 @@ export function ingestAgentLaneFact(
 }
 
 export function removeAgentLanesForSession(sessionId: string): void {
-  if (!sessionId || !(sessionId in lanesBySession) || isLaneSessionMounted(sessionId)) return;
+  if (!sessionId || !(sessionId in lanesBySession)) return;
+  if (isLaneSessionMounted(sessionId)) {
+    // Confirmed deletion while mounted: complete removal on last release
+    // regardless of cache size.
+    pendingLaneSessionDeletes.add(sessionId);
+    return;
+  }
+  pendingLaneSessionDeletes.delete(sessionId);
   const next = { ...lanesBySession };
   delete next[sessionId];
   dropLaneSessionFromOrder(sessionId);
@@ -195,10 +205,20 @@ export function useSessionAgentLanes(sessionId: string): SessionLaneMap {
           const next = (mountedLaneSessions.get(sessionId) ?? 0) - 1;
           if (next <= 0) {
             mountedLaneSessions.delete(sessionId);
-            const pruned = pruneLaneSessions(lanesBySession, "");
-            if (pruned !== lanesBySession) {
-              lanesBySession = pruned;
-              notify();
+            if (pendingLaneSessionDeletes.delete(sessionId)) {
+              if (sessionId in lanesBySession) {
+                const updated = { ...lanesBySession };
+                delete updated[sessionId];
+                dropLaneSessionFromOrder(sessionId);
+                lanesBySession = updated;
+                notify();
+              }
+            } else {
+              const pruned = pruneLaneSessions(lanesBySession, "");
+              if (pruned !== lanesBySession) {
+                lanesBySession = pruned;
+                notify();
+              }
             }
           } else {
             mountedLaneSessions.set(sessionId, next);
@@ -216,5 +236,6 @@ export function resetAgentLanesForTests(): void {
   lanesBySession = {};
   laneSessionOrder.length = 0;
   mountedLaneSessions.clear();
+  pendingLaneSessionDeletes.clear();
   notify();
 }

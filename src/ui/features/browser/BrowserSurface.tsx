@@ -79,18 +79,28 @@ export function BrowserSurface({
     setSuspendedTabIds(next);
   }
 
+  function clearSuspendedTab(id: string | null | undefined) {
+    if (!id) return;
+    setSuspendedTabIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }
+
+  // Retire the suspension flag on EVERY activation path (explicit click, closing
+  // an active neighbor, URL open request, or external state patch) so a resumed
+  // tab never silently re-suspends when switching away later.
+  useEffect(() => {
+    clearSuspendedTab(activeTab?.id);
+  }, [activeTab?.id]);
+
   function setActiveBrowserTab(
     id: string,
     nextTabs: readonly BrowserTab[] = tabs,
   ) {
-    if (suspendedTabIds.has(id)) {
-      setSuspendedTabIds((prev) => {
-        if (!prev.has(id)) return prev;
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-    }
+    clearSuspendedTab(id);
     surfaceContract.instanceState.patch({
       tabs: nextTabs,
       activeTabId: id,
@@ -108,10 +118,12 @@ export function BrowserSurface({
     const nextTabs = current.tabs
       .filter((tab) => tab.id === previousId || tab.id !== nextTab.id)
       .map((tab) => tab.id === previousId ? nextTab : tab);
+    const nextActiveId =
+      activate || current.activeTabId === previousId ? nextTab.id : current.activeTabId;
+    clearSuspendedTab(nextActiveId);
     surfaceContract.instanceState.patch({
       tabs: nextTabs,
-      activeTabId: activate || current.activeTabId === previousId
-        ? nextTab.id : current.activeTabId,
+      activeTabId: nextActiveId,
       draftOpen: activate ? false : current.draftOpen,
     });
   }
@@ -125,10 +137,12 @@ export function BrowserSurface({
     const index = current.tabs.findIndex(tab => tab.id === id);
     if (index < 0) return;
     const remaining = current.tabs.filter(tab => tab.id !== id);
-    const activeTabId = current.activeTabId === id
+    const nextActiveTabId = current.activeTabId === id
       ? remaining[Math.min(index, remaining.length - 1)]?.id ?? null
       : current.activeTabId;
-    surfaceContract.instanceState.patch({ tabs: remaining, activeTabId });
+    clearSuspendedTab(id);
+    clearSuspendedTab(nextActiveTabId);
+    surfaceContract.instanceState.patch({ tabs: remaining, activeTabId: nextActiveTabId });
   }
 
   function openNewTab() {

@@ -216,6 +216,16 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 - 2026-11-30 — T-481: [Agent peek card with chat in place](./agent-peek-chat.md) adds the single-width (`374px`) in-place expandable `@agent` peek card with live transcript, running-tool line, inline permission/question handling, per-agent drafts with chip dot, header Main/Right-rail open buttons, and captured-Gateway authority fencing.
 
+- 2026-11-30 — T-594 updates [L7 I2](./overlay-host.md#3-invariants-testable-statements--each-becomes-a-conformance-test):
+  the single `escapeCoordinator` now seats floating workbench windows
+  (`registerFloatingEscapeDismissal`, e.g. `FloatingChatWindow`) between modal
+  overlays/dialogs and takeover/exclusive exits, and seats portaled modal
+  dialogs (`bindModalEscapeDismissal`: reference overlays, Action Board ticket
+  pop-up, Overview decision pop-up, Nexus sign-in dialog) directly after host-managed `OverlayHost`
+  modals and ahead of floating windows in LIFO order. Host-managed and
+  non-dismissible modal precedence, DOM/editor/IME `defaultPrevented` fallback
+  handling, and one Escape per surface are preserved.
+
 - 2026-11-29 — T-467: [Nexus compacting state](./compacting-state.md) projects canonical `nexus.compaction` across strip, composer cue, left rail, Agents Grid, Session Brief, and Projects Center Fleet, with `isRuntimeCompactionLive` fail-closed runtime veto when current runtime evidence is stopped, absent, or unavailable.
 
 - 2026-11-29 — T-572 updates [C40](./comment-threads-ui.md#sending-to-an-agent):

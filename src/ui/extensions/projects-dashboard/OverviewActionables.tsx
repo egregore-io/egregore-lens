@@ -7,6 +7,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { DialogFrame } from "@/ui/design/patterns";
+import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import type { ProjectTaskCommentThread } from "@/ports/comments/CommentsPort";
 import {
   InlineSubjectDiscussion,
@@ -109,15 +110,9 @@ function DecisionPopup({ decision, decisions, opener, onClose }: {
 }) {
   const baseId = useId();
   const sender = useDecisionCardSender(decision);
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      event.preventDefault();
-      onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => bindModalEscapeDismissal(() => onCloseRef.current()), []);
   const answer = decisions.answer;
   return (
     <DialogFrame placement="center" ariaLabel={`${decision.ref} ${decision.title}`} onClose={onClose}

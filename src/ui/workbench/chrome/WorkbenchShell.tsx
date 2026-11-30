@@ -21,17 +21,29 @@ import {
 import { WireDevHook } from "@/testing/wire/WireDevHook";
 import { TiledWorkbench } from "@/ui/workbench";
 import {
+  activeWorkbenchViewIdFromSnapshot,
+  requestWorkbenchViewDeactivation,
   usePaneActivationEvents,
   useWorkbenchViewActivationEvents,
 } from "@/ui/workbench/routing";
 import { FloatingChatOverlay } from "@/ui/features/chat/FloatingChatOverlay";
 import { FloatingChatWindow } from "@/ui/features/chat/FloatingChatWindow";
+import { LastChatCornerButton } from "@/ui/features/chat/LastChatCornerButton";
+import {
+  captureLastChatTarget,
+  fallbackLastChatTarget,
+  isChatSurface,
+  sameLastChatTarget,
+  type FloatingChatSurfaceTarget,
+  type LastChatTarget,
+} from "@/ui/features/chat/lastChatTarget";
 import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { useAgentLaneWakeAutoOpen } from "@/ui/features/chat/useAgentLaneWakeAutoOpen";
 import {
   useFleetChatWindowRequests,
   type FleetChatSessionTarget,
 } from "@/ui/features/chat/fleetChatEvents";
+import { useChatPort } from "@/stores/session/sessions";
 import { useWindowPort } from "@/stores/workbench/windows";
 import {
   defaultPaneIdForContribution,
@@ -40,6 +52,7 @@ import {
   resolvePaneContribution,
   type SurfaceInstance,
 } from "@/ui/workbench/protocol";
+import { resolveEphemeralSurface } from "@/ui/workbench/surfaces/SurfaceResolver";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 import { ReferenceOverlayRoot } from "@/ui/features/references/chips/referenceOverlay";
 
@@ -122,6 +135,10 @@ function WorkbenchShellContent({
   );
 }
 
+type ActiveFloatingChat =
+  | { scope: "fleet"; target: FleetChatSessionTarget }
+  | { scope: "global"; target: LastChatTarget };
+
 function WorkbenchShellFrame({
   activeProfileName,
   episode,
@@ -133,8 +150,9 @@ function WorkbenchShellFrame({
 }) {
   const layout = useLayoutPort();
   const navigation = useNavigation();
-  const [floatingChatTarget, setFloatingChatTarget] =
-    useState<FleetChatSessionTarget | null>(null);
+  const chat = useChatPort();
+  const [floatingChat, setFloatingChat] = useState<ActiveFloatingChat | null>(null);
+  const [lastChat, setLastChat] = useState<LastChatTarget | null>(null);
   const activeSurface = layout.state.surfaces[layout.state.activeSurfaceId];
   const activeContribution = activeSurface
     ? resolvePaneContribution(surfaceToPane(activeSurface, true))
@@ -157,6 +175,40 @@ function WorkbenchShellFrame({
   );
   const chatIsActive = !activeSurface || activeSurface.kind === "chat";
   const activeProjectId = activeSurfaceProjectId(activeSurface ?? null);
+  const capturedChat = useMemo(
+    () =>
+      captureLastChatTarget({
+        activeSurface: activeSurface ?? null,
+        activeContribution: activeContribution ?? null,
+        activeChatSessionId: chat.sessionId ?? null,
+        activeSessionTitle: sessionTitle,
+        activeProfileName,
+      }),
+    [activeContribution, activeProfileName, activeSurface, chat.sessionId, sessionTitle],
+  );
+  const resolvedLastChat = useMemo(
+    () =>
+      lastChat ??
+      capturedChat ??
+      fallbackLastChatTarget({
+        activeChatSessionId: chat.sessionId ?? null,
+        activeSessionTitle: sessionTitle,
+        activeProfileName,
+      }),
+    [activeProfileName, capturedChat, chat.sessionId, lastChat, sessionTitle],
+  );
+
+  useEffect(() => {
+    if (!capturedChat) return;
+    setLastChat((current) =>
+      sameLastChatTarget(current, capturedChat) ? current : capturedChat,
+    );
+  }, [capturedChat]);
+
+  const handleFleetChatRequest = useCallback((target: FleetChatSessionTarget) => {
+    setFloatingChat({ scope: "fleet", target });
+  }, []);
+
   // Bring the workbench-view contract to life: activation/deactivation
   // events (settings and future full-workspace views) are handled here,
   // inside both the layout and window providers.
@@ -166,51 +218,179 @@ function WorkbenchShellFrame({
   useSurfaceFrameHotkeys(layout);
   useWorkbenchViewActivationEvents();
   usePaneActivationEvents();
-  useFleetChatWindowRequests(setFloatingChatTarget);
+  useFleetChatWindowRequests(handleFleetChatRequest);
   // A non-main agent waking on the active session opens its lane surface.
   useAgentLaneWakeAutoOpen();
 
   useEffect(() => {
-    if (!floatingChatTarget?.projectId) return;
-    if (activeProjectId === floatingChatTarget.projectId) return;
-    setFloatingChatTarget(null);
-  }, [activeProjectId, floatingChatTarget?.projectId]);
+    if (floatingChat?.scope !== "fleet" || !floatingChat.target.projectId) return;
+    if (activeProjectId === floatingChat.target.projectId) return;
+    setFloatingChat(null);
+  }, [activeProjectId, floatingChat]);
+
+  const openLastChatFloating = useCallback(() => {
+    if (!resolvedLastChat) return;
+    setFloatingChat({ scope: "global", target: resolvedLastChat });
+  }, [resolvedLastChat]);
+
+  const closeFloatingChat = useCallback(() => {
+    setFloatingChat(null);
+  }, []);
+
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const navigationRef = useRef(navigation);
+  navigationRef.current = navigation;
+
+  const runAfterTakeoverExit = useCallback((action: () => void) => {
+    const activeTakeover = activeWorkbenchViewIdFromSnapshot();
+    if (!activeTakeover) {
+      action();
+      return;
+    }
+    requestWorkbenchViewDeactivation(activeTakeover);
+    // Defer opening until after the restored post-takeover layout and
+    // layoutMax effects settle so they do not re-close the right region.
+    window.requestAnimationFrame(() => action());
+  }, []);
 
   const promoteFloatingChat = useCallback(
     (target: FleetChatSessionTarget) => {
-      navigation.to({ kind: "session", sessionId: target.id });
-      setFloatingChatTarget(null);
+      setFloatingChat(null);
+      runAfterTakeoverExit(() => {
+        navigationRef.current.to({ kind: "session", sessionId: target.id });
+      });
     },
-    [navigation],
+    [runAfterTakeoverExit],
   );
 
   const dockFloatingChatRight = useCallback(
     (target: FleetChatSessionTarget) => {
-      layout.openSurface({
-        kind: "chat",
-        placement: "tab",
-        regionAffinity: "right",
-        chatBinding: {
-          resolverId: "egregore.session",
-          target: { sessionId: target.id },
-          bindingRef: {
-            subject: {
-              kind: "egregore.session",
-              id: target.id,
-              label: target.title || target.id,
+      setFloatingChat(null);
+      runAfterTakeoverExit(() => {
+        layoutRef.current.openSurface({
+          kind: "chat",
+          placement: "tab",
+          regionAffinity: "right",
+          chatBinding: {
+            resolverId: "egregore.session",
+            target: { sessionId: target.id },
+            bindingRef: {
+              subject: {
+                kind: "egregore.session",
+                id: target.id,
+                label: target.title || target.id,
+              },
+              title: target.title || "Chat",
             },
-            title: target.title || "Chat",
+            metadata: {
+              source: "floating-chat",
+            },
           },
-          metadata: {
-            source: "floating-chat",
-          },
-        },
-        title: target.title || "Chat",
+          title: target.title || "Chat",
+        });
       });
-      setFloatingChatTarget(null);
     },
-    [layout],
+    [runAfterTakeoverExit],
   );
+
+  const openFloatingSurfaceInRegion = useCallback(
+    (target: FloatingChatSurfaceTarget, regionAffinity: "main" | "right") => {
+      const s = target.surface;
+      setFloatingChat(null);
+      runAfterTakeoverExit(() => {
+        layoutRef.current.openSurface({
+          kind: "extension",
+          extensionId: s.extensionId,
+          extensionSurfaceId: s.extensionSurfaceId,
+          ...(s.params ? { params: s.params } : {}),
+          ...(s.chatBinding ? { chatBinding: s.chatBinding } : {}),
+          ...(s.paneContextBinding ? { paneContextBinding: s.paneContextBinding } : {}),
+          ...(s.contextScopeBinding ? { contextScopeBinding: s.contextScopeBinding } : {}),
+          title: target.title,
+          placement: "tab",
+          regionAffinity,
+        });
+      });
+    },
+    [runAfterTakeoverExit],
+  );
+
+  const dockFloatingSurfaceRight = useCallback(
+    (target: FloatingChatSurfaceTarget) =>
+      openFloatingSurfaceInRegion(target, "right"),
+    [openFloatingSurfaceInRegion],
+  );
+
+  const promoteFloatingSurface = useCallback(
+    (target: FloatingChatSurfaceTarget) =>
+      openFloatingSurfaceInRegion(target, "main"),
+    [openFloatingSurfaceInRegion],
+  );
+
+  const renderFloatingSurface = useCallback(
+    (surface: SurfaceInstance) => resolveEphemeralSurface(surface, { active: false }),
+    [],
+  );
+
+  const floatingSessionTarget: FleetChatSessionTarget | null = useMemo(() => {
+    if (!floatingChat) return null;
+    if (floatingChat.scope === "fleet") return floatingChat.target;
+    if (floatingChat.target.kind === "egregore") {
+      return {
+        id: floatingChat.target.id,
+        title: floatingChat.target.title,
+        profileName: floatingChat.target.profileName ?? null,
+        projectId: null,
+        kind: "last-chat",
+      };
+    }
+    return null;
+  }, [floatingChat]);
+
+  const floatingSurfaceTarget: FloatingChatSurfaceTarget | null =
+    floatingChat?.scope === "global" && floatingChat.target.kind === "surface"
+      ? floatingChat.target.surfaceTarget
+      : null;
+
+  const cornerTitle =
+    resolvedLastChat?.kind === "surface"
+      ? resolvedLastChat.surfaceTarget.title
+      : resolvedLastChat?.title ?? "";
+
+  const activeTakeover =
+    Boolean(activeWorkbenchViewIdFromSnapshot()) ||
+    activeSurface?.kind === "settings";
+  const rightActiveSurface =
+    layout.state.regions.right.mode === "open" &&
+    layout.state.regions.right.activeSurfaceId
+      ? layout.state.surfaces[layout.state.regions.right.activeSurfaceId] ?? null
+      : null;
+  const mainActiveSurface = layout.state.regions.main.activeSurfaceId
+    ? layout.state.surfaces[layout.state.regions.main.activeSurfaceId] ?? null
+    : null;
+  const mainContribution = mainActiveSurface
+    ? resolvePaneContribution(surfaceToPane(mainActiveSurface, true))
+    : null;
+  const mainChatTarget = useMemo(
+    () =>
+      captureLastChatTarget({
+        activeSurface: mainActiveSurface,
+        activeContribution: mainContribution ?? null,
+        activeChatSessionId: chat.sessionId ?? null,
+        activeSessionTitle: sessionTitle,
+        activeProfileName,
+      }),
+    [activeProfileName, chat.sessionId, mainActiveSurface, mainContribution, sessionTitle],
+  );
+  // Hide the corner trigger when the docked right region already shows a chat
+  // (preventing overlap with its Send button) or main already displays the
+  // same chat (outside a full-workspace takeover like Settings).
+  const cornerHidden =
+    floatingChat !== null ||
+    (!activeTakeover &&
+      (isChatSurface(rightActiveSurface) ||
+        sameLastChatTarget(mainChatTarget, resolvedLastChat)));
 
   return (
     <div className="lens-app-shell">
@@ -222,10 +402,31 @@ function WorkbenchShellFrame({
             stacks on top via DOM order even at the same z-index. */}
         <AppHeader />
         {chatIsActive && <FloatingChatOverlay />}
-        {floatingChatTarget ? (
+        {resolvedLastChat ? (
+          <LastChatCornerButton
+            chatTitle={cornerTitle}
+            hidden={cornerHidden}
+            onOpen={openLastChatFloating}
+          />
+        ) : null}
+        {floatingSurfaceTarget ? (
           <FloatingChatWindow
-            target={floatingChatTarget}
-            onClose={() => setFloatingChatTarget(null)}
+            surfaceTarget={floatingSurfaceTarget}
+            renderSurface={renderFloatingSurface}
+            compact
+            initialPlacement="corner"
+            onClose={closeFloatingChat}
+            onDockRight={dockFloatingSurfaceRight}
+            onPromote={promoteFloatingSurface}
+          />
+        ) : floatingSessionTarget ? (
+          <FloatingChatWindow
+            target={floatingSessionTarget}
+            compact={floatingChat?.scope === "global"}
+            initialPlacement={
+              floatingChat?.scope === "global" ? "corner" : "default"
+            }
+            onClose={closeFloatingChat}
             onDockRight={dockFloatingChatRight}
             onPromote={promoteFloatingChat}
           />

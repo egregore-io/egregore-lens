@@ -19,6 +19,7 @@ import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { useLensRuntimeOptional } from "@/runtime";
+import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import { toast } from "@/stores/toasts";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { ReferenceText } from "../ReferenceLink";
@@ -167,14 +168,9 @@ export function ReferenceOverlayShell({ label, mark, title, source, copy, childr
   useEffect(() => {
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialog.current?.focus({ preventScroll: true });
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      event.preventDefault();
-      closeReferenceOverlay();
-    };
-    window.addEventListener("keydown", onKey);
+    const unbindEscape = bindModalEscapeDismissal(closeReferenceOverlay);
     return () => {
-      window.removeEventListener("keydown", onKey);
+      unbindEscape();
       before?.focus({ preventScroll: true });
     };
   }, []);

@@ -1,10 +1,20 @@
 /**
  * Escape coordinator — single window-level Escape handler with fixed precedence:
  *
- *   1. Overlays first: call closeTopModalOverlay(). If it returns true, stop.
- *   2. Active takeover exit: if no overlay consumed Escape AND a takeover view
- *      is active, deactivate it via requestWorkbenchViewDeactivation.
- *   3. Non-takeover exclusive exit: if no takeover is active but a region holds
+ *   1. Modal overlays & dialogs first:
+ *      a) Host-managed modal overlays (`OverlayHost`): if a top modal exists,
+ *         consume Escape and close it if `dismissal.escape !== false` (a
+ *         non-dismissible modal blocks fall-through).
+ *      b) Registered portaled modal dialogs (`bindModalEscapeDismissal` /
+ *         `registerModalEscapeDismissal`, LIFO — e.g. ReferenceOverlayShell,
+ *         ActionBoardTicketPopup, Overview DecisionPopup): close the topmost
+ *         registered dialog and stop.
+ *   2. Floating workbench windows (`registerFloatingEscapeDismissal`, LIFO —
+ *      e.g. FloatingChatWindow): close the topmost floating window and stop.
+ *   3. Active takeover exit: if no overlay, modal dialog, or floating window
+ *      consumed Escape AND a takeover view is active, deactivate it via
+ *      requestWorkbenchViewDeactivation.
+ *   4. Non-takeover exclusive exit: if no takeover is active but a region holds
  *      a non-takeover exclusive surface with a RegionExit, invoke that exit.
  *      The caller supplies a `getExclusiveRegionExit` getter that reads live
  *      layout state (React context) and returns the thunk, or null when none.
@@ -13,8 +23,9 @@
  * whether overlays are currently open. This lets Escape fall through to the
  * takeover exit even when the overlay stack is empty.
  *
- * It is the fallback: an Escape already consumed (`defaultPrevented`) before
- * it reaches the window is left alone (no step runs, no propagation change).
+ * It is the fallback: an Escape already consumed (`defaultPrevented`) or part
+ * of IME composition (`isComposing` / `keyCode === 229`) before it reaches the
+ * window is left alone (no step runs, no propagation change).
  *
  * Call buildEscapeCoordinator() once at mount; call the returned cleanup fn at
  * unmount. OverlayHost calls this instead of registering its own conditional
@@ -58,6 +69,89 @@ export interface EscapeCoordinatorOptions {
   target?: EscapeCoordinatorTarget;
 }
 
+type EscapeDismissalCallback = () => void;
+type EscapeDismissalEntry = { onClose: EscapeDismissalCallback };
+
+// LIFO stack of mounted portaled modal dialogs that are not yet OverlayHost
+// entries (e.g. ReferenceOverlayShell, ActionBoardTicketPopup, Overview
+// DecisionPopup). Evaluated immediately after OverlayHost modal overlays
+// (preserving managed and non-dismissible overlay precedence) and ahead of
+// floating workbench windows, takeover views, and exclusive region exits.
+const modalEscapeStack: EscapeDismissalEntry[] = [];
+
+// LIFO stack of mounted floating workbench windows (e.g. FloatingChatWindow).
+// Evaluated after modal overlays & portaled dialogs and before takeover /
+// exclusive region exits, so a newer dialog/menu/overlay always dismisses
+// ahead of a background floating window.
+const floatingEscapeStack: EscapeDismissalEntry[] = [];
+const activeCoordinatorCounts = new WeakMap<EscapeCoordinatorTarget, number>();
+
+export function registerModalEscapeDismissal(
+  onClose: EscapeDismissalCallback,
+): () => void {
+  const entry: EscapeDismissalEntry = { onClose };
+  modalEscapeStack.push(entry);
+  return () => {
+    const idx = modalEscapeStack.lastIndexOf(entry);
+    if (idx !== -1) modalEscapeStack.splice(idx, 1);
+  };
+}
+
+/**
+ * Seat a portaled modal dialog in the shared Escape coordinator (ahead of
+ * floating windows, takeover exits, and exclusive exits, and below OverlayHost
+ * managed/non-dismissible modals). When mounted standalone without an active
+ * window coordinator (e.g. isolated component tests), a LIFO bubble-phase
+ * fallback preserves the same defaultPrevented, IME, and overlay guards.
+ */
+export function bindModalEscapeDismissal(
+  onClose: EscapeDismissalCallback,
+  target: EscapeCoordinatorTarget = window,
+): () => void {
+  const entry: EscapeDismissalEntry = { onClose };
+  modalEscapeStack.push(entry);
+  function handleFallbackKeyDown(event: KeyboardEvent): void {
+    if (hasActiveEscapeCoordinator(target)) return;
+    if (event.key !== "Escape") return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (peekTopModalOverlay()) return;
+    if (modalEscapeStack[modalEscapeStack.length - 1] !== entry) return;
+    event.stopPropagation();
+    event.preventDefault();
+    entry.onClose();
+  }
+  target.addEventListener("keydown", handleFallbackKeyDown);
+  return () => {
+    const idx = modalEscapeStack.lastIndexOf(entry);
+    if (idx !== -1) modalEscapeStack.splice(idx, 1);
+    target.removeEventListener("keydown", handleFallbackKeyDown);
+  };
+}
+
+export function hasRegisteredModalEscapeDismissal(): boolean {
+  return modalEscapeStack.length > 0;
+}
+
+export function registerFloatingEscapeDismissal(
+  onClose: EscapeDismissalCallback,
+): () => void {
+  const entry: EscapeDismissalEntry = { onClose };
+  floatingEscapeStack.push(entry);
+  return () => {
+    const idx = floatingEscapeStack.lastIndexOf(entry);
+    if (idx !== -1) floatingEscapeStack.splice(idx, 1);
+  };
+}
+
+export function hasActiveEscapeCoordinator(
+  target: EscapeCoordinatorTarget | undefined = typeof window !== "undefined"
+    ? window
+    : undefined,
+): boolean {
+  if (!target) return false;
+  return (activeCoordinatorCounts.get(target) ?? 0) > 0;
+}
+
 /** Mount the single Escape coordinator. Returns a cleanup function. */
 export function buildEscapeCoordinator(
   targetOrOptions: EscapeCoordinatorTarget | EscapeCoordinatorOptions = window,
@@ -82,15 +176,14 @@ export function buildEscapeCoordinator(
     if (event.key !== "Escape") return;
 
     // This window bubble listener is the FALLBACK (L7 I2). An Escape a
-    // component already handled before it reached the window (a popover or
-    // menu dismissing itself calls preventDefault) is not the host's to act
-    // on again: no overlay lookup, takeover or region exit, and propagation
-    // is left as it is.
-    if (event.defaultPrevented) return;
+    // component already handled before it reached the window (a popover,
+    // menu, dialog, editor, or IME composition) is not the host's to act
+    // on again: no overlay lookup, floating close, takeover or region exit.
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
 
     // Step 1: overlays have priority — but only if the top modal allows Escape.
     // If dismissal.escape is false the overlay blocks Escape without being
-    // closed (the Escape event is still consumed so steps 2/3 do not fire).
+    // closed (the Escape event is still consumed so later steps do not fire).
     const topModal = peekTopModalOverlay();
     if (topModal) {
       const dismissal = getDismissal(topModal.ref.kind);
@@ -102,7 +195,28 @@ export function buildEscapeCoordinator(
       return;
     }
 
-    // Step 2: no overlay consumed it — try the active takeover exit.
+    // Step 1b: registered portaled modal dialogs (reference overlays, ticket
+    // pop-up, decision pop-up) dismiss ahead of background floating windows,
+    // while still yielding to host-managed / non-dismissible overlays above.
+    const topRegisteredModal = modalEscapeStack[modalEscapeStack.length - 1];
+    if (topRegisteredModal) {
+      event.stopPropagation();
+      event.preventDefault();
+      topRegisteredModal.onClose();
+      return;
+    }
+
+    // Step 2: floating workbench windows sit below modal overlays / dialogs
+    // and above takeover views & exclusive region exits.
+    const topFloating = floatingEscapeStack[floatingEscapeStack.length - 1];
+    if (topFloating) {
+      event.stopPropagation();
+      event.preventDefault();
+      topFloating.onClose();
+      return;
+    }
+
+    // Step 2: no overlay or floating window consumed it — try the active takeover exit.
     const activeTakeoverId = activeWorkbenchViewIdFromSnapshot();
     if (activeTakeoverId) {
       event.stopPropagation();
@@ -122,6 +236,15 @@ export function buildEscapeCoordinator(
     }
   }
 
+  activeCoordinatorCounts.set(target, (activeCoordinatorCounts.get(target) ?? 0) + 1);
   target.addEventListener("keydown", handleKeyDown);
-  return () => target.removeEventListener("keydown", handleKeyDown);
+  return () => {
+    target.removeEventListener("keydown", handleKeyDown);
+    const next = (activeCoordinatorCounts.get(target) ?? 1) - 1;
+    if (next <= 0) {
+      activeCoordinatorCounts.delete(target);
+    } else {
+      activeCoordinatorCounts.set(target, next);
+    }
+  };
 }

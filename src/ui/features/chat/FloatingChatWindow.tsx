@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type PointerEvent,
+  type ReactNode,
 } from "react";
 import {
   ArrowUpRight,
@@ -20,19 +21,41 @@ import {
 import { IconButton, Spinner } from "@/ui/design/primitives";
 import { useLensRuntime } from "@/runtime";
 import type { SessionMeta } from "@/ports";
+import type { SurfaceInstance } from "@/ui/workbench/protocol";
 import { useEgregoreSessionChatPane } from "@/stores/session/chatPanes/useEgregoreSessionChatPane";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
 import { ChatPanel } from "./ChatPanel";
 import { ComposerInput } from "./composer/ComposerInput";
 import type { FleetChatSessionTarget } from "./fleetChatEvents";
-import { afterEditorKeyHandled } from "@/ui/workbench/overlays/afterEditorKeyHandled";
+import type { FloatingChatSurfaceTarget } from "./lastChatTarget";
+import { peekTopModalOverlay } from "@/stores/workbench/overlays/overlayStore";
+import {
+  hasActiveEscapeCoordinator,
+  hasRegisteredModalEscapeDismissal,
+  registerFloatingEscapeDismissal,
+} from "@/ui/workbench/overlays/escapeCoordinator";
 
-type FloatingChatWindowProps = {
-  target: FleetChatSessionTarget;
-  onClose: () => void;
-  onDockRight: (target: FleetChatSessionTarget) => void;
-  onPromote: (target: FleetChatSessionTarget) => void;
-};
+type FloatingChatWindowProps =
+  | {
+      target: FleetChatSessionTarget;
+      surfaceTarget?: undefined;
+      renderSurface?: undefined;
+      compact?: boolean;
+      initialPlacement?: "default" | "corner";
+      onClose: () => void;
+      onDockRight: (target: FleetChatSessionTarget) => void;
+      onPromote: (target: FleetChatSessionTarget) => void;
+    }
+  | {
+      target?: undefined;
+      surfaceTarget: FloatingChatSurfaceTarget;
+      renderSurface: (surface: SurfaceInstance) => ReactNode;
+      compact?: boolean;
+      initialPlacement?: "default" | "corner";
+      onClose: () => void;
+      onDockRight: (target: FloatingChatSurfaceTarget) => void;
+      onPromote: (target: FloatingChatSurfaceTarget) => void;
+    };
 
 type WindowPosition = {
   x: number;
@@ -40,20 +63,442 @@ type WindowPosition = {
 };
 
 const DEFAULT_POSITION: WindowPosition = { x: 28, y: 82 };
+const TITLEBAR_OFFSET_PX = 32;
+const VIEWPORT_MARGIN_PX = 8;
+const CORNER_MARGIN_PX = 16;
+const MIN_TOP_PX = 48;
+const MINIMIZED_HEIGHT_FALLBACK_PX = 52;
 
-export function FloatingChatWindow({
-  target,
+function rootFontSizePx(): number {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return 16;
+  }
+  const parsed = Number.parseFloat(
+    window.getComputedStyle(document.documentElement).fontSize,
+  );
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 16;
+}
+
+function estimatedCardDimensions(compact: boolean, minimized: boolean): {
+  width: number;
+  height: number;
+} {
+  const rem = rootFontSizePx();
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  const maxWidth = Math.max(240, vw - 1.5 * rem);
+  if (minimized) {
+    return {
+      width: Math.min(23 * rem, maxWidth),
+      height: MINIMIZED_HEIGHT_FALLBACK_PX,
+    };
+  }
+  const maxHeight = Math.max(160, vh - 7 * rem);
+  return {
+    width: Math.min((compact ? 26 : 31) * rem, maxWidth),
+    height: Math.min((compact ? 32 : 40) * rem, maxHeight),
+  };
+}
+
+function measuredCardDimensions(
+  node: HTMLDivElement | null,
+  compact: boolean,
+  minimized: boolean,
+): { width: number; height: number } {
+  const estimated = estimatedCardDimensions(compact, minimized);
+  if (!node) return estimated;
+  const rect = node.getBoundingClientRect();
+  return {
+    width: rect.width > 0 ? rect.width : estimated.width,
+    height: rect.height > 0 ? rect.height : estimated.height,
+  };
+}
+
+function clampPositionToViewport(
+  pos: WindowPosition,
+  dims: { width: number; height: number },
+): WindowPosition {
+  if (typeof window === "undefined") return pos;
+  const vw = window.innerWidth;
+  const workbenchHeight = Math.max(240, window.innerHeight - TITLEBAR_OFFSET_PX);
+  const maxX = Math.max(VIEWPORT_MARGIN_PX, vw - dims.width - VIEWPORT_MARGIN_PX);
+  const maxY = Math.max(
+    MIN_TOP_PX,
+    workbenchHeight - dims.height - VIEWPORT_MARGIN_PX,
+  );
+  return {
+    x: clamp(pos.x, VIEWPORT_MARGIN_PX, maxX),
+    y: clamp(pos.y, MIN_TOP_PX, maxY),
+  };
+}
+
+function cornerPositionFor(dims: { width: number; height: number }): WindowPosition {
+  if (typeof window === "undefined") return DEFAULT_POSITION;
+  const vw = window.innerWidth;
+  const workbenchHeight = Math.max(240, window.innerHeight - TITLEBAR_OFFSET_PX);
+  return clampPositionToViewport(
+    {
+      x: vw - dims.width - CORNER_MARGIN_PX,
+      y: workbenchHeight - dims.height - CORNER_MARGIN_PX,
+    },
+    dims,
+  );
+}
+
+function initialPositionFor(
+  placement: "default" | "corner",
+  compact: boolean,
+): WindowPosition {
+  if (placement !== "corner" || typeof window === "undefined") {
+    return DEFAULT_POSITION;
+  }
+  return cornerPositionFor(estimatedCardDimensions(compact, false));
+}
+
+export function FloatingChatWindow(props: FloatingChatWindowProps) {
+  if (props.surfaceTarget) {
+    return (
+      <FloatingSurfaceChatWindow
+        surfaceTarget={props.surfaceTarget}
+        renderSurface={props.renderSurface}
+        compact={props.compact ?? true}
+        initialPlacement={props.initialPlacement ?? "corner"}
+        onClose={props.onClose}
+        onDockRight={props.onDockRight}
+        onPromote={props.onPromote}
+      />
+    );
+  }
+  return (
+    <FloatingSessionChatWindow
+      target={props.target}
+      compact={props.compact ?? props.target.kind === "last-chat"}
+      initialPlacement={
+        props.initialPlacement ??
+        (props.target.kind === "last-chat" ? "corner" : "default")
+      }
+      onClose={props.onClose}
+      onDockRight={props.onDockRight}
+      onPromote={props.onPromote}
+    />
+  );
+}
+
+function useFloatingWindowShellState(args: {
+  resetKey: string;
+  compact: boolean;
+  initialPlacement: "default" | "corner";
+  onClose: () => void;
+}) {
+  const { resetKey, compact, initialPlacement, onClose } = args;
+  const [minimized, setMinimized] = useState(false);
+  const [maximized, setMaximized] = useState(false);
+  const [position, setPosition] = useState<WindowPosition>(() =>
+    initialPositionFor(initialPlacement, compact),
+  );
+  const windowRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{
+    origin: WindowPosition;
+    pointer: WindowPosition;
+  } | null>(null);
+  const preMinimizePosRef = useRef<WindowPosition | null>(null);
+  const minimizedRef = useRef(minimized);
+  minimizedRef.current = minimized;
+
+  useEffect(() => {
+    setMinimized(false);
+    setMaximized(false);
+    preMinimizePosRef.current = null;
+  }, [resetKey]);
+
+  const toggleMinimized = useCallback(() => {
+    const nextMinimized = !minimizedRef.current;
+    setMinimized(nextMinimized);
+    if (nextMinimized) {
+      setMaximized(false);
+    }
+    if (initialPlacement === "corner" && typeof window !== "undefined") {
+      if (nextMinimized) {
+        const minDims = estimatedCardDimensions(compact, true);
+        setPosition((current) => {
+          preMinimizePosRef.current = current;
+          return cornerPositionFor(minDims);
+        });
+      } else {
+        const expandedDims = estimatedCardDimensions(compact, false);
+        const restored =
+          preMinimizePosRef.current ?? cornerPositionFor(expandedDims);
+        preMinimizePosRef.current = null;
+        setPosition(clampPositionToViewport(restored, expandedDims));
+      }
+    }
+  }, [compact, initialPlacement]);
+
+  // Keep the full floating card reachable when the window resizes while open.
+  useEffect(() => {
+    const handleResize = () => {
+      const dims = measuredCardDimensions(
+        windowRef.current,
+        compact,
+        minimizedRef.current,
+      );
+      setPosition((current) => clampPositionToViewport(current, dims));
+    };
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, [compact]);
+
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // Escape closes the floating window through the shared Escape coordinator
+  // (after DOM/Radix/editor defaultPrevented handlers, OverlayHost modal
+  // overlays, and registered portaled modal dialogs, and before
+  // takeover/exclusive exits). When mounted standalone without
+  // OverlayHost/buildEscapeCoordinator (e.g. isolated tests), a bubble-phase
+  // fallback preserves the same defaultPrevented/overlay guards.
+  useEffect(() => {
+    const unregister = registerFloatingEscapeDismissal(() => onCloseRef.current());
+    function handleFallbackKeyDown(event: KeyboardEvent): void {
+      if (hasActiveEscapeCoordinator()) return;
+      if (event.key !== "Escape") return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (peekTopModalOverlay() || hasRegisteredModalEscapeDismissal()) return;
+      event.stopPropagation();
+      event.preventDefault();
+      onCloseRef.current();
+    }
+    window.addEventListener("keydown", handleFallbackKeyDown);
+    return () => {
+      unregister();
+      window.removeEventListener("keydown", handleFallbackKeyDown);
+    };
+  }, []);
+
+  const beginDrag = useCallback(
+    (event: PointerEvent<HTMLButtonElement>) => {
+      if (maximized) return;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      dragRef.current = {
+        origin: position,
+        pointer: { x: event.clientX, y: event.clientY },
+      };
+    },
+    [maximized, position],
+  );
+
+  const drag = useCallback(
+    (event: PointerEvent<HTMLButtonElement>) => {
+      const active = dragRef.current;
+      if (!active) return;
+      preMinimizePosRef.current = null;
+      const dims = measuredCardDimensions(
+        windowRef.current,
+        compact,
+        minimizedRef.current,
+      );
+      setPosition(
+        clampPositionToViewport(
+          {
+            x: active.origin.x + event.clientX - active.pointer.x,
+            y: active.origin.y + event.clientY - active.pointer.y,
+          },
+          dims,
+        ),
+      );
+    },
+    [compact],
+  );
+
+  const endDrag = useCallback((event: PointerEvent<HTMLButtonElement>) => {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    dragRef.current = null;
+  }, []);
+
+  return {
+    windowRef,
+    minimized,
+    setMinimized,
+    toggleMinimized,
+    maximized,
+    setMaximized,
+    position,
+    beginDrag,
+    drag,
+    endDrag,
+  };
+}
+
+function FloatingSurfaceChatWindow({
+  surfaceTarget,
+  renderSurface,
+  compact,
+  initialPlacement,
   onClose,
   onDockRight,
   onPromote,
-}: FloatingChatWindowProps) {
-  const [minimized, setMinimized] = useState(false);
-  const [maximized, setMaximized] = useState(false);
+}: {
+  surfaceTarget: FloatingChatSurfaceTarget;
+  renderSurface: (surface: SurfaceInstance) => ReactNode;
+  compact: boolean;
+  initialPlacement: "default" | "corner";
+  onClose: () => void;
+  onDockRight: (target: FloatingChatSurfaceTarget) => void;
+  onPromote: (target: FloatingChatSurfaceTarget) => void;
+}) {
+  const shell = useFloatingWindowShellState({
+    resetKey: surfaceTarget.key,
+    compact,
+    initialPlacement,
+    onClose,
+  });
+
+  return (
+    <div
+      ref={shell.windowRef}
+      className="lens-floating-chat-window"
+      data-testid="floating-chat-window"
+      data-compact={compact ? "true" : "false"}
+      data-maximized={shell.maximized ? "true" : "false"}
+      data-minimized={shell.minimized ? "true" : "false"}
+      style={
+        shell.maximized
+          ? undefined
+          : {
+              transform: `translate3d(${shell.position.x}px, ${shell.position.y}px, 0)`,
+            }
+      }
+    >
+      <div className="lens-floating-chat-header">
+        <button
+          type="button"
+          className="lens-floating-chat-drag u-center"
+          aria-label="Move floating chat"
+          onPointerDown={shell.beginDrag}
+          onPointerMove={shell.drag}
+          onPointerUp={shell.endDrag}
+          onPointerCancel={shell.endDrag}
+        >
+          <GripHorizontal className="lens-chat-shell-icon-sm" />
+        </button>
+        <div className="lens-floating-chat-title u-min-w-0">
+          <div className="lens-floating-chat-title-line u-row u-gap-2">
+            <span className="u-truncate">{surfaceTarget.title}</span>
+          </div>
+          {surfaceTarget.subtitle ? (
+            <div className="lens-floating-chat-subtitle u-truncate">
+              {surfaceTarget.subtitle}
+            </div>
+          ) : null}
+        </div>
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          title={shell.minimized ? "Restore" : "Minimize"}
+          aria-label={
+            shell.minimized ? "Restore floating chat" : "Minimize floating chat"
+          }
+          onClick={shell.toggleMinimized}
+        >
+          {shell.minimized ? (
+            <Square className="lens-chat-shell-icon-sm" />
+          ) : (
+            <Minus className="lens-chat-shell-icon-sm" />
+          )}
+        </IconButton>
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          title={shell.maximized ? "Restore floating size" : "Maximize"}
+          aria-label={
+            shell.maximized
+              ? "Restore floating chat size"
+              : "Maximize floating chat"
+          }
+          onClick={() => {
+            shell.setMaximized((value) => !value);
+            shell.setMinimized(false);
+          }}
+        >
+          {shell.maximized ? (
+            <Minimize2 className="lens-chat-shell-icon-sm" />
+          ) : (
+            <Maximize2 className="lens-chat-shell-icon-sm" />
+          )}
+        </IconButton>
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          title="Dock to right panel"
+          aria-label="Dock floating chat to the right panel"
+          onClick={() => onDockRight(surfaceTarget)}
+        >
+          <PanelRight className="lens-chat-shell-icon-sm" />
+        </IconButton>
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          title="Promote to main chat"
+          aria-label="Promote floating chat to main chat"
+          onClick={() => onPromote(surfaceTarget)}
+        >
+          <ArrowUpRight className="lens-chat-shell-icon-sm" />
+        </IconButton>
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          title="Close"
+          aria-label="Close floating chat"
+          onClick={onClose}
+        >
+          <X className="lens-chat-shell-icon-sm" />
+        </IconButton>
+      </div>
+      {!shell.minimized ? (
+        <div className="lens-floating-chat-body-row">
+          <div className="lens-floating-chat-main">
+            <div className="lens-floating-chat-body lens-floating-chat-surface-body">
+              {renderSurface(surfaceTarget.surface)}
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function FloatingSessionChatWindow({
+  target,
+  compact,
+  initialPlacement,
+  onClose,
+  onDockRight,
+  onPromote,
+}: {
+  target: FleetChatSessionTarget;
+  compact: boolean;
+  initialPlacement: "default" | "corner";
+  onClose: () => void;
+  onDockRight: (target: FleetChatSessionTarget) => void;
+  onPromote: (target: FleetChatSessionTarget) => void;
+}) {
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [position, setPosition] = useState<WindowPosition>(DEFAULT_POSITION);
   // Multiplex: the window can swap between the project's sessions without
   // closing. `active` starts at the requested target and follows row clicks.
   const [active, setActive] = useState<FleetChatSessionTarget>(target);
+  const shell = useFloatingWindowShellState({
+    resetKey: target.id,
+    compact,
+    initialPlacement,
+    onClose,
+  });
   const sessions = useProjectChatSessions(target.projectId ?? null);
   const conciergeWikiMarkdown = useConciergeWikiMarkdown(
     active.kind === "concierge" ? active.projectId : null,
@@ -66,39 +511,10 @@ export function FloatingChatWindow({
     paneId: `floating-chat:${active.id}`,
     title: active.title,
   });
-  const dragRef = useRef<{
-    origin: WindowPosition;
-    pointer: WindowPosition;
-  } | null>(null);
 
   useEffect(() => {
     setActive(target);
-    setMinimized(false);
   }, [target]);
-
-  // Escape closes the floating window. This is a floating overlay (not routed
-  // through OverlayHost), so it owns its own listener. Register in the CAPTURE
-  // phase so this listener always runs before the coordinator's bubble-phase
-  // listener, regardless of registration order. stopImmediatePropagation then
-  // prevents any remaining capture AND the subsequent bubble listeners from
-  // firing, making the ordering unconditionally safe.
-  //
-  // Except for an Escape aimed at a Lens editor with the editor preview on
-  // (§6c R4): the editor has it first (vim leaving Insert mode, Find closing,
-  // a selection collapsing), and the window closes only on an Escape the
-  // editor left unconsumed, which is then consumed so the takeover exit does
-  // not also act on it.
-  useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent): void {
-      if (event.key !== "Escape") return;
-      if (afterEditorKeyHandled(event, onClose)) return;
-      event.stopImmediatePropagation();
-      event.preventDefault();
-      onClose();
-    }
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [onClose]);
 
   const switchToSession = useCallback(
     (session: SessionMeta) => {
@@ -116,50 +532,35 @@ export function FloatingChatWindow({
     [target.projectId, target.projectName],
   );
 
-  const beginDrag = useCallback(
-    (event: PointerEvent<HTMLButtonElement>) => {
-      if (maximized) return;
-      event.currentTarget.setPointerCapture(event.pointerId);
-      dragRef.current = {
-        origin: position,
-        pointer: { x: event.clientX, y: event.clientY },
-      };
-    },
-    [maximized, position],
-  );
-
-  const drag = useCallback((event: PointerEvent<HTMLButtonElement>) => {
-    const active = dragRef.current;
-    if (!active) return;
-    const width = window.innerWidth;
-    const height = window.innerHeight;
-    setPosition({
-      x: clamp(active.origin.x + event.clientX - active.pointer.x, 8, width - 320),
-      y: clamp(active.origin.y + event.clientY - active.pointer.y, 48, height - 96),
-    });
-  }, []);
-
-  const endDrag = useCallback((event: PointerEvent<HTMLButtonElement>) => {
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    dragRef.current = null;
-  }, []);
-
   const status = contract.core.lifecycle.inFlight ? "running" : "ready";
+  const isLastChat = active.kind === "last-chat";
   const chip = active.projectName ?? active.profileName ?? active.provider ?? "session";
+  const subtitle = isLastChat
+    ? active.profileName ?? active.provider ?? null
+    : active.kind === "concierge"
+      ? `Concierge · ${chip} · sees fleet + nerve center`
+      : `Fleet · ${chip}`;
   const showSidebar =
-    !minimized && sidebarOpen && Boolean(target.projectId) && sessions.length > 0;
+    !shell.minimized &&
+    !isLastChat &&
+    sidebarOpen &&
+    Boolean(target.projectId) &&
+    sessions.length > 0;
 
   return (
     <div
+      ref={shell.windowRef}
       className="lens-floating-chat-window"
-      data-maximized={maximized ? "true" : "false"}
-      data-minimized={minimized ? "true" : "false"}
+      data-testid="floating-chat-window"
+      data-compact={compact ? "true" : "false"}
+      data-maximized={shell.maximized ? "true" : "false"}
+      data-minimized={shell.minimized ? "true" : "false"}
       style={
-        maximized
+        shell.maximized
           ? undefined
-          : { transform: `translate3d(${position.x}px, ${position.y}px, 0)` }
+          : {
+              transform: `translate3d(${shell.position.x}px, ${shell.position.y}px, 0)`,
+            }
       }
     >
       <div className="lens-floating-chat-header">
@@ -167,14 +568,14 @@ export function FloatingChatWindow({
           type="button"
           className="lens-floating-chat-drag u-center"
           aria-label="Move floating chat"
-          onPointerDown={beginDrag}
-          onPointerMove={drag}
-          onPointerUp={endDrag}
-          onPointerCancel={endDrag}
+          onPointerDown={shell.beginDrag}
+          onPointerMove={shell.drag}
+          onPointerUp={shell.endDrag}
+          onPointerCancel={shell.endDrag}
         >
           <GripHorizontal className="lens-chat-shell-icon-sm" />
         </button>
-        {target.projectId ? (
+        {!isLastChat && target.projectId ? (
           <IconButton
             type="button"
             variant="ghost"
@@ -187,7 +588,7 @@ export function FloatingChatWindow({
           </IconButton>
         ) : null}
         <span
-          className="lens-chat-shell-status-dot"
+          className="lens-chat-shell-status-dot u-shrink-0"
           data-tone={status === "running" ? "busy" : "ready"}
         />
         <div className="lens-floating-chat-title u-min-w-0">
@@ -197,11 +598,11 @@ export function FloatingChatWindow({
             ) : null}
             <span className="u-truncate">{active.title}</span>
           </div>
-          <div className="lens-floating-chat-subtitle u-truncate">
-            {active.kind === "concierge"
-              ? `Concierge · ${chip} · sees fleet + nerve center`
-              : `Fleet · ${chip}`}
-          </div>
+          {subtitle ? (
+            <div className="lens-floating-chat-subtitle u-truncate">
+              {subtitle}
+            </div>
+          ) : null}
         </div>
         {contract.core.lifecycle.inFlight ? (
           <Spinner className="lens-running-indicator lens-chat-shell-icon-sm" />
@@ -210,11 +611,13 @@ export function FloatingChatWindow({
           type="button"
           variant="ghost"
           size="icon-xs"
-          title={minimized ? "Restore" : "Minimize"}
-          aria-label={minimized ? "Restore floating chat" : "Minimize floating chat"}
-          onClick={() => setMinimized((value) => !value)}
+          title={shell.minimized ? "Restore" : "Minimize"}
+          aria-label={
+            shell.minimized ? "Restore floating chat" : "Minimize floating chat"
+          }
+          onClick={shell.toggleMinimized}
         >
-          {minimized ? (
+          {shell.minimized ? (
             <Square className="lens-chat-shell-icon-sm" />
           ) : (
             <Minus className="lens-chat-shell-icon-sm" />
@@ -224,16 +627,18 @@ export function FloatingChatWindow({
           type="button"
           variant="ghost"
           size="icon-xs"
-          title={maximized ? "Restore floating size" : "Maximize"}
+          title={shell.maximized ? "Restore floating size" : "Maximize"}
           aria-label={
-            maximized ? "Restore floating chat size" : "Maximize floating chat"
+            shell.maximized
+              ? "Restore floating chat size"
+              : "Maximize floating chat"
           }
           onClick={() => {
-            setMaximized((value) => !value);
-            setMinimized(false);
+            shell.setMaximized((value) => !value);
+            shell.setMinimized(false);
           }}
         >
-          {maximized ? (
+          {shell.maximized ? (
             <Minimize2 className="lens-chat-shell-icon-sm" />
           ) : (
             <Maximize2 className="lens-chat-shell-icon-sm" />
@@ -270,7 +675,7 @@ export function FloatingChatWindow({
           <X className="lens-chat-shell-icon-sm" />
         </IconButton>
       </div>
-      {!minimized ? (
+      {!shell.minimized ? (
         <div className="lens-floating-chat-body-row">
           {showSidebar ? (
             <aside className="lens-floating-chat-sessions">

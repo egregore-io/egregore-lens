@@ -842,6 +842,8 @@ class NexusBackend:
         # Rail unread answers by (viewer, conversation): reused while the
         # channel's latest time and the stored anchor are unchanged. Bounded.
         self._rail_cache: OrderedDict[tuple[str, str], tuple[str, dict]] = OrderedDict()
+        self._live_writer_id = uuid.uuid4().hex
+        self._live_write_epoch = 0
 
     def _invalidate_session_sources(self, *, retire_control: bool = True) -> None:
         # Invalidate before replacement: callbacks and reads from a previous
@@ -2886,6 +2888,15 @@ class NexusBackend:
             return NexusConfigureModelResult(status="unknown", method=result.method)
         return NexusConfigureModelResult.model_validate(result.model_dump(by_alias=True, exclude_unset=True))
 
+    def _next_live_write_token(self) -> tuple[str, int]:
+        writer_id = getattr(self, "_live_writer_id", None)
+        if not isinstance(writer_id, str) or not writer_id:
+            writer_id = uuid.uuid4().hex
+            self._live_writer_id = writer_id
+        next_epoch = getattr(self, "_live_write_epoch", 0) + 1
+        self._live_write_epoch = next_epoch
+        return writer_id, next_epoch
+
     @staticmethod
     def _snapshot_reader_tail(reader: Any) -> tuple[list[dict[str, Any]], str | None, bool]:
         atomic = getattr(reader, "tail_with_stream_id", None)
@@ -4215,6 +4226,7 @@ class NexusBackend:
         raw_events, snapshot_stream_id, stream_id_cleared = self._snapshot_reader_tail(
             reader
         )
+        writer_id, write_epoch = self._next_live_write_token()
         events = [NexusObserveEvent.model_validate(e) for e in raw_events]
         # Liveness refers to this reader's actual rows, including on an empty
         # delta reply. A restored historical tool cannot prove the reader caught up.
@@ -4236,7 +4248,9 @@ class NexusBackend:
                     body.if_tail_unchanged,
                     current,
                     last_stream_id=snapshot_stream_id,
-                    clear_stream_id=(snapshot_stream_id is None and stream_id_cleared))
+                    clear_stream_id=(snapshot_stream_id is None and stream_id_cleared),
+                    writer_id=writer_id,
+                    write_epoch=write_epoch)
                 events = [NexusObserveEvent.model_validate(row) for row in rows]
             except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
                 logger.exception("observed lane copy unavailable")
@@ -4398,6 +4412,8 @@ class NexusBackend:
         snapshot_stream_id: str | None = None
         stream_id_cleared = False
         stopped_target = False
+        writer_id: str | None = None
+        write_epoch: int | None = None
         if body.session_id and body.agent_id and stop_gateway:
             lookup = getattr(self._observers, "lookup", None)
             target_reader = (
@@ -4409,6 +4425,7 @@ class NexusBackend:
                 raw_events, snapshot_stream_id, stream_id_cleared = (
                     self._snapshot_reader_tail(target_reader)
                 )
+                writer_id, write_epoch = self._next_live_write_token()
                 stop_reader = getattr(self._observers, "stop_reader", None)
                 if callable(stop_reader):
                     stop_reader(target_reader)
@@ -4464,6 +4481,8 @@ class NexusBackend:
                         clear_stream_id=(
                             snapshot_stream_id is None and stream_id_cleared
                         ),
+                        writer_id=writer_id,
+                        write_epoch=write_epoch,
                     )
                 except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
                     logger.exception("observed lane flush on stop unavailable")

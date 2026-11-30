@@ -14,7 +14,7 @@ import uuid
 from copy import deepcopy
 from collections import deque
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import aiohttp
 import httpx
@@ -43,6 +43,10 @@ _HEARTBEAT_S = 15.0
 # 100-turn default; later reconnects resume strictly after the durable cursor.
 _INITIAL_HISTORY_TURNS = 20
 _SEEN_EVENT_LIMIT = 8192
+
+
+class _ResumeCursorRejectedError(RuntimeError):
+    """Gateway rejected the persisted resume cursor on this socket."""
 # Slack for frames of one boot that arrive slightly out of order; a re-emitted
 # old input sits hundreds or thousands below what the reader already showed.
 _REPLAY_WINDOW = 64
@@ -541,6 +545,11 @@ class ObserveReader:
             tuple[str, str | None], list[tuple[dict[str, Any], str | None]]
         ] = {}
         self._stream_id_cleared = False
+        self._ws_sent_after_id = False
+        self._pending_item_stream_id: str | None = None
+        self._completed_prev_stream_id: str | None = None
+        self._open_item_stream_ids: dict[tuple[str, str | None], str] = {}
+        self._last_closed_item_stream_id: str | None = None
         if isinstance(initial_last_stream_id, str) and initial_last_stream_id.strip():
             self._last_stream_id: str | None = initial_last_stream_id.strip()
             self._projected_stream_id: str | None = self._last_stream_id
@@ -558,13 +567,28 @@ class ObserveReader:
     def gateway(self) -> str:
         return self._base_url
 
+    def _has_open_items_locked(self) -> bool:
+        return bool(
+            getattr(self, "_open_messages", None)
+            or getattr(self, "_deferred_reasoning", None)
+            or any(
+                (entry.get("tool") or {}).get("status") == "running"
+                for entry in getattr(self, "_open_tools", {}).values()
+            )
+        )
+
+    def _resume_stream_id_locked(self) -> str | None:
+        if hasattr(self, "_projected_stream_id"):
+            return self._projected_stream_id
+        return getattr(self, "_last_stream_id", None)
+
     @property
     def last_stream_id(self) -> str | None:
         lock = getattr(self, "_lock", None)
         if lock is None:
-            return getattr(self, "_last_stream_id", None)
+            return self._resume_stream_id_locked()
         with lock:
-            return getattr(self, "_last_stream_id", None)
+            return self._resume_stream_id_locked()
 
     def _confirm_initial_stream_id(self) -> None:
         if not getattr(self, "_initial_stream_id_unconfirmed", False):
@@ -576,17 +600,38 @@ class ObserveReader:
             with lock:
                 self._initial_stream_id_unconfirmed = False
 
+    def _note_incoming_stream_id_locked(self, stream_id: Any) -> None:
+        raw = str(stream_id)
+        prev = getattr(self, "_last_stream_id", None)
+        if prev is not None and prev != raw:
+            self._completed_prev_stream_id = prev
+            if not self._has_open_items_locked():
+                self._projected_stream_id = prev
+                self._stream_id_cleared = False
+                self._completed_prev_stream_id = None
+        self._last_stream_id = raw
+        self._pending_item_stream_id = raw
+        self._initial_stream_id_unconfirmed = False
+
     def _retire_stream_id(self) -> None:
         lock = getattr(self, "_lock", None)
         if lock is None:
             self._last_stream_id = None
             self._projected_stream_id = None
+            self._pending_item_stream_id = None
+            self._completed_prev_stream_id = None
+            self._last_closed_item_stream_id = None
+            getattr(self, "_open_item_stream_ids", {}).clear()
             self._initial_stream_id_unconfirmed = False
             self._stream_id_cleared = True
             return
         with lock:
             self._last_stream_id = None
             self._projected_stream_id = None
+            self._pending_item_stream_id = None
+            self._completed_prev_stream_id = None
+            self._last_closed_item_stream_id = None
+            getattr(self, "_open_item_stream_ids", {}).clear()
             self._initial_stream_id_unconfirmed = False
             self._stream_id_cleared = True
 
@@ -598,6 +643,10 @@ class ObserveReader:
             if getattr(self, "_initial_stream_id_unconfirmed", False):
                 self._last_stream_id = None
                 self._projected_stream_id = None
+                self._pending_item_stream_id = None
+                self._completed_prev_stream_id = None
+                self._last_closed_item_stream_id = None
+                getattr(self, "_open_item_stream_ids", {}).clear()
                 self._initial_stream_id_unconfirmed = False
                 self._stream_id_cleared = True
             return
@@ -605,6 +654,10 @@ class ObserveReader:
             if getattr(self, "_initial_stream_id_unconfirmed", False):
                 self._last_stream_id = None
                 self._projected_stream_id = None
+                self._pending_item_stream_id = None
+                self._completed_prev_stream_id = None
+                self._last_closed_item_stream_id = None
+                getattr(self, "_open_item_stream_ids", {}).clear()
                 self._initial_stream_id_unconfirmed = False
                 self._stream_id_cleared = True
 
@@ -689,11 +742,7 @@ class ObserveReader:
         with self._lock:
             return (
                 self._tail_locked(limit),
-                getattr(
-                    self,
-                    "_projected_stream_id",
-                    getattr(self, "_last_stream_id", None),
-                ),
+                self._resume_stream_id_locked(),
                 bool(getattr(self, "_stream_id_cleared", False)),
             )
 
@@ -970,6 +1019,14 @@ class ObserveReader:
             try:
                 await self._run_ws_once()
                 backoff = _BACKOFF_BASE_S
+            except _ResumeCursorRejectedError as err:
+                self.live = False
+                backoff = _BACKOFF_BASE_S
+                logger.info(
+                    "observe websocket for %s reattaching without cursor: %s",
+                    self.name, err,
+                )
+                continue
             except (aiohttp.ClientError, OSError, RuntimeError) as err:
                 self.live = False
                 logger.warning(
@@ -1007,6 +1064,7 @@ class ObserveReader:
     async def _run_ws_once(self) -> None:
         self._live_source_bound = None
         url = self._display_ws_url()
+        self._ws_sent_after_id = "afterId" in parse_qs(urlsplit(url).query)
         try:
             async with aiohttp.ClientSession(headers=self._headers) as session:
                 async with session.ws_connect(
@@ -1049,6 +1107,7 @@ class ObserveReader:
                         self._requeue_pending_inputs()
                         self._requeue_pending_mutations()
         finally:
+            self._ws_sent_after_id = False
             self._clear_unconfirmed_stream_id()
 
     async def _receive_messages(
@@ -1662,7 +1721,7 @@ class ObserveReader:
             params["agentId"] = self.expected_agent_id
         if self.expected_session_id:
             params["expectedSessionId"] = self.expected_session_id
-        stream_id = getattr(self, "_last_stream_id", None)
+        stream_id = self._resume_stream_id_locked()
         if stream_id:
             params["afterId"] = str(stream_id)
         else:
@@ -1739,7 +1798,7 @@ class ObserveReader:
                     else:
                         params["after"] = checkpoint
                         self._recording_epoch = identity[0]
-        last_stream_id = getattr(self, "_last_stream_id", None)
+        last_stream_id = self._resume_stream_id_locked()
         if "after" in params:
             pass  # Preserve the server-owned opaque value exactly.
         elif last_stream_id and (recorder is None or self._recording_stalled):
@@ -1895,6 +1954,10 @@ class ObserveReader:
                 return
             event = receipt
         if isinstance(event, dict):
+            if not hasattr(self, "_projected_stream_id"):
+                self._projected_stream_id = getattr(self, "_last_stream_id", None)
+            if not hasattr(self, "_pending_item_stream_id"):
+                self._pending_item_stream_id = None
             self._record_provenance(event)
         if (
             isinstance(event, dict)
@@ -1932,6 +1995,10 @@ class ObserveReader:
             else:
                 self._clear_live_compaction("resync")
             self._retire_stream_id()
+            if getattr(self, "_ws_sent_after_id", False):
+                raise _ResumeCursorRejectedError(
+                    "resume cursor rejected by gateway; reattaching without afterId"
+                )
             return  # A suggested resync cursor is never a durable checkpoint.
         if (
             isinstance(event, dict)
@@ -1956,17 +2023,26 @@ class ObserveReader:
                         self._seen_event_keys, event_key, _SEEN_EVENT_LIMIT
                     )
                     if stream_id is not None:
-                        self._last_stream_id = str(stream_id)
-                        self._stream_id_cleared = False
-                        self._initial_stream_id_unconfirmed = False
+                        self._note_incoming_stream_id_locked(stream_id)
+            elif stream_id is not None:
+                with self._lock:
+                    self._note_incoming_stream_id_locked(stream_id)
             parsed = _parse_compaction_value(value, event_ts=event.get("timestamp"))
             if parsed is not None:
                 self._apply_compaction_parsed(parsed, event, event_key=event_key)
-            if stream_id is not None:
-                with self._lock:
-                    self._projected_stream_id = str(stream_id)
-                    self._stream_id_cleared = False
-                    self._initial_stream_id_unconfirmed = False
+            with self._lock:
+                if not self._has_open_items_locked():
+                    committed = (
+                        str(stream_id)
+                        if stream_id is not None
+                        else getattr(self, "_pending_item_stream_id", None)
+                    )
+                    if committed is not None:
+                        self._projected_stream_id = committed
+                        self._stream_id_cleared = False
+                        self._completed_prev_stream_id = None
+                    self._pending_item_stream_id = None
+                self._initial_stream_id_unconfirmed = False
             return
         if isinstance(event, dict) and not getattr(self, "_separate_recording", False):
             self._capture_recording_cursor(event)
@@ -2615,9 +2691,10 @@ class ObserveReader:
                         self._seen_event_keys, event_key, _SEEN_EVENT_LIMIT
                     )
                     if stream_id is not None:
-                        self._last_stream_id = str(stream_id)
-                        self._stream_id_cleared = False
-                        self._initial_stream_id_unconfirmed = False
+                        self._note_incoming_stream_id_locked(stream_id)
+            elif stream_id is not None:
+                with self._lock:
+                    self._note_incoming_stream_id_locked(stream_id)
             event_type = event.get("type")
             is_stream_event = stream_id is not None or (
                 isinstance(event_type, str)
@@ -2634,14 +2711,68 @@ class ObserveReader:
             # The cursor above still advances past a replay, so a reconnect
             # asks for what follows it instead of the same replay again.
             if self._replay_guard(event, event_key):
-                if stream_id is not None:
+                if stream_id is not None and event_type == "TEXT_MESSAGE_END":
                     with self._lock:
-                        self._projected_stream_id = str(stream_id)
+                        if not self._has_open_items_locked():
+                            self._projected_stream_id = str(stream_id)
+                            self._pending_item_stream_id = None
+                            self._completed_prev_stream_id = None
+                            self._stream_id_cleared = False
                 return
+        with self._lock:
+            self._last_closed_item_stream_id = None
         self._project_event(event, event_key)
-        if isinstance(event, dict) and event.get("streamEventId") is not None:
+        if isinstance(event, dict):
+            projected_type = str(event.get("type", ""))
+            projected_stream_id = event.get("streamEventId")
             with self._lock:
-                self._projected_stream_id = str(event["streamEventId"])
+                if not self._has_open_items_locked():
+                    committed: str | None = None
+                    if projected_type in ("RUN_FINISHED", "RUN_ERROR", "TOOL_CALL_RESULT"):
+                        committed = (
+                            str(projected_stream_id)
+                            if projected_stream_id is not None
+                            else getattr(self, "_pending_item_stream_id", None)
+                            or getattr(self, "_last_stream_id", None)
+                        )
+                    elif projected_type in ("TEXT_MESSAGE_END", "REASONING_MESSAGE_END"):
+                        if projected_stream_id is None:
+                            committed = getattr(self, "_pending_item_stream_id", None) or getattr(
+                                self, "_last_stream_id", None
+                            )
+                        else:
+                            closed_open_id = getattr(
+                                self, "_last_closed_item_stream_id", None
+                            )
+                            if closed_open_id == str(projected_stream_id):
+                                # Single-update complete block (e.g. user_input START->CONTENT->END):
+                                # END is the final sibling for this streamEventId.
+                                committed = str(projected_stream_id)
+                            elif getattr(self, "_completed_prev_stream_id", None) is not None:
+                                # endOpenChannel on a channel switch stamps the NEXT event's
+                                # streamEventId on the prior block's END; only the prior ID is complete.
+                                committed = self._completed_prev_stream_id
+                    elif projected_type == "TOOL_CALL_END":
+                        if getattr(self, "_completed_prev_stream_id", None) is not None:
+                            committed = self._completed_prev_stream_id
+                    elif (
+                        projected_stream_id is not None
+                        and projected_type != "RUN_STARTED"
+                        and not projected_type.startswith(
+                            ("TEXT_MESSAGE", "REASONING_MESSAGE", "TOOL_CALL")
+                        )
+                    ):
+                        committed = str(projected_stream_id)
+                    if committed is not None:
+                        self._projected_stream_id = committed
+                        self._stream_id_cleared = False
+                        if committed == getattr(self, "_completed_prev_stream_id", None):
+                            self._completed_prev_stream_id = None
+                        if committed == getattr(self, "_pending_item_stream_id", None):
+                            self._pending_item_stream_id = None
+                        elif projected_type in ("RUN_FINISHED", "RUN_ERROR"):
+                            self._pending_item_stream_id = None
+                            self._completed_prev_stream_id = None
 
     def _replay_guard(self, event: dict[str, Any], event_key: str | None) -> bool:
         """True when ``event`` belongs to a re-emitted old user input: drop it.
@@ -2772,6 +2903,7 @@ class ObserveReader:
             for row in self._open_messages.values():
                 self._close_text_occurrence(row, event or {})
             self._open_messages.clear()
+            getattr(self, "_open_item_stream_ids", {}).clear()
             self._open_message_chunks.clear()
             self._open_message_chars.clear()
             getattr(self, "_open_markdown_proof", {}).clear()
@@ -3207,6 +3339,11 @@ class ObserveReader:
             row = self._open_messages.get(message_id)
             if kind == "TEXT_MESSAGE_END":
                 settled = self._open_messages.pop(message_id, None)
+                open_item_ids = getattr(self, "_open_item_stream_ids", None)
+                if isinstance(open_item_ids, dict):
+                    self._last_closed_item_stream_id = open_item_ids.pop(
+                        bracket_key, None
+                    )
                 chunks = self._open_message_chunks.pop(message_id, [])
                 self._open_message_chars.pop(message_id, None)
                 open_proof = getattr(self, "_open_markdown_proof", {}).pop(
@@ -3360,6 +3497,14 @@ class ObserveReader:
                                 identity[1],
                             )
                     self._open_messages[message_id] = row
+                    open_item_ids = getattr(self, "_open_item_stream_ids", None)
+                    if open_item_ids is None:
+                        open_item_ids = self._open_item_stream_ids = {}
+                    opened_sid = event.get("streamEventId")
+                    if opened_sid is not None:
+                        open_item_ids[bracket_key] = str(opened_sid)
+                    elif stream_event_id is not None:
+                        open_item_ids[bracket_key] = str(stream_event_id)
                     self._open_message_chunks[message_id] = []
                     self._open_message_chars[message_id] = 0
                     self._append_event_locked(row)

@@ -434,7 +434,7 @@ async def test_observe_reader_bound_resync_sequence_retires_rejected_cursor_acro
     fallback_query = parse_qs(urlparse(reader._display_ws_url()).query)
     assert "afterId" not in fallback_query and "historyTurns" in fallback_query
 
-    # 2. Only an actual stream event confirms initial_last_stream_id across disconnect.
+    # 2. Only a completed stream item confirms and advances initial_last_stream_id across disconnect.
     confirmed = ObserveReader(
         "http://127.0.0.1:4100",
         {},
@@ -454,6 +454,21 @@ async def test_observe_reader_bound_resync_sequence_retires_rejected_cursor_acro
             "timestamp": 10,
             "streamEventId": 78,
         })
+    )
+    # Mid-item START must NOT advance resume cursor past 77 yet.
+    assert confirmed.last_stream_id == "77"
+    confirmed._consume_message(
+        json.dumps({
+            "type": "TEXT_MESSAGE_CONTENT",
+            "messageId": "m-78",
+            "delta": "complete text",
+            "timestamp": 11,
+            "streamEventId": 78,
+        })
+    )
+    assert confirmed.last_stream_id == "77"
+    confirmed._consume_message(
+        json.dumps({"type": "TEXT_MESSAGE_END", "messageId": "m-78", "timestamp": 12})
     )
     assert confirmed._initial_stream_id_unconfirmed is False
     assert confirmed.last_stream_id == "78"
@@ -626,7 +641,10 @@ async def test_concurrent_frame_after_atomic_snapshot_is_not_skipped_on_reopen(t
         "type": "TEXT_MESSAGE_START", "messageId": "m-1", "role": "assistant", "timestamp": 100, "streamEventId": 1,
     }))
     reader._consume_message(json.dumps({
-        "type": "TEXT_MESSAGE_CONTENT", "messageId": "m-1", "delta": "first", "timestamp": 101,
+        "type": "TEXT_MESSAGE_CONTENT", "messageId": "m-1", "delta": "first", "timestamp": 101, "streamEventId": 1,
+    }))
+    reader._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_END", "messageId": "m-1", "timestamp": 101,
     }))
 
     entered = asyncio.Event()
@@ -648,7 +666,10 @@ async def test_concurrent_frame_after_atomic_snapshot_is_not_skipped_on_reopen(t
         "type": "TEXT_MESSAGE_START", "messageId": "m-2", "role": "assistant", "timestamp": 102, "streamEventId": 2,
     }))
     reader._consume_message(json.dumps({
-        "type": "TEXT_MESSAGE_CONTENT", "messageId": "m-2", "delta": "second", "timestamp": 103,
+        "type": "TEXT_MESSAGE_CONTENT", "messageId": "m-2", "delta": "second", "timestamp": 103, "streamEventId": 2,
+    }))
+    reader._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_END", "messageId": "m-2", "timestamp": 103,
     }))
     assert reader.last_stream_id == "2"
 
@@ -801,3 +822,342 @@ async def test_deferred_observe_stop_does_not_close_reopened_reader(tmp_path, mo
     assert instance._observers.lookup(gateway, LANE[1], LANE[2]) is reader2
     assert not reader2._stop.is_set()
     instance._observers.stop_all()
+
+
+@pytest.mark.asyncio
+async def test_same_id_siblings_and_mid_item_checkpoint_never_skip_unread_text(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from urllib.parse import parse_qs, urlparse
+    from lens_nexus_plugin.backend import NexusBackend
+    from lens_nexus_plugin.bridge_models import NexusObserveArgs
+    from lens_nexus_plugin.channel_history import channel_viewer
+    from lens_nexus_plugin.projections.observe import ObserveReader, ObserveRegistry
+
+    gateway = "http://127.0.0.1:4100"
+    viewer = channel_viewer(gateway, "earl", "default")
+    lane = (viewer, LANE[1], LANE[2])
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+
+    # Seed an earlier completed turn in SQLite at streamEventId=40.
+    store = lanes.LaneHistoryStore(tmp_path, gateway)
+    lanes.keep_live(
+        store,
+        lane,
+        [{"id": "prior-msg", "occurrenceId": "prior-msg", "role": "agent", "when": 1, "text": "prior"}],
+        None,
+        lambda: True,
+        last_stream_id="40",
+    )
+
+    instance = NexusBackend.__new__(NexusBackend)
+    instance._host = SimpleNamespace(storage_dir=tmp_path)
+    instance._session_source_generation = "epoch"
+    instance._observers = ObserveRegistry()
+    session = SimpleNamespace(configured_gateway=gateway, sessions=SimpleNamespace(source_generation="epoch"))
+    monkeypatch.setattr(instance, "_nexus", lambda: asyncio.sleep(0, result=session))
+    monkeypatch.setattr(instance, "_channel_history_viewer", lambda _url: viewer)
+    monkeypatch.setattr(instance, "_scoped_bearer", lambda _url: None)
+    monkeypatch.setattr(instance, "_scoped_pair", lambda _url: (None, None))
+    monkeypatch.setattr(instance, "_check_captured_source", lambda *_: asyncio.sleep(0))
+    monkeypatch.setattr(instance, "_bind_session_stream_emitter", lambda _handle: None)
+
+    args = NexusObserveArgs(name="Paul", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, gateway=gateway)
+    await instance.observe_tail(args, None)
+    reader = instance._observers.lookup(gateway, LANE[1], LANE[2])
+
+    # Gateway sends START #42 first (same streamEventId=42 will also be on CONTENT #42).
+    reader._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_START", "messageId": "m-42", "role": "assistant", "timestamp": 100, "streamEventId": 42,
+    }))
+    rows_mid_start, cursor_mid_start, _ = reader.tail_with_stream_id()
+    assert rows_mid_start == []
+    assert cursor_mid_start == "40"
+
+    # Stopping or polling between START #42 and CONTENT #42 must keep afterId=40 (never 42).
+    await instance.observe_tail(args, None)
+    assert store.live_stream_id(lane) == "40"
+
+    # CONTENT #42 arrives (still open, no END yet): checkpoint STILL stays at 40.
+    reader._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_CONTENT", "messageId": "m-42", "delta": "hello ", "timestamp": 101, "streamEventId": 42,
+    }))
+    rows_mid_content, cursor_mid_content, _ = reader.tail_with_stream_id()
+    assert [r["text"] for r in rows_mid_content] == ["hello "]
+    assert cursor_mid_content == "40"
+
+    # Stop & reopen mid-item: reconnect MUST ask afterId=40 so START #42 + CONTENT #42 replay cleanly.
+    await instance.observe_stop(args, None)
+    assert store.live_stream_id(lane) == "40"
+
+    instance._observers = ObserveRegistry()
+    await instance.observe_tail(args, None)
+    reopened = instance._observers.lookup(gateway, LANE[1], LANE[2])
+    assert parse_qs(urlparse(reopened._ws_url()).query)["afterId"] == ["40"]
+
+    # Replay delivers START #42 + CONTENT #42 + END (without streamEventId): NOW checkpoint commits 42.
+    reopened._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_START", "messageId": "m-42", "role": "assistant", "timestamp": 100, "streamEventId": 42,
+    }))
+    reopened._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_CONTENT", "messageId": "m-42", "delta": "hello world", "timestamp": 101, "streamEventId": 42,
+    }))
+    assert reopened.tail_with_stream_id()[1] == "40"
+    reopened._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_END", "messageId": "m-42", "timestamp": 102,
+    }))
+    rows_done, cursor_done, _ = reopened.tail_with_stream_id()
+    assert [r["text"] for r in rows_done] == ["hello world"]
+    assert cursor_done == "42"
+    await instance.observe_tail(args, None)
+    assert store.live_stream_id(lane) == "42"
+
+    # Channel-switch endOpenChannel stamps the NEXT update's streamEventId (#44) on
+    # the prior message's END before sibling START/CONTENT #44 arrive: commit #43, NOT #44.
+    reopened._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_START", "messageId": "m-43", "role": "assistant", "timestamp": 110, "streamEventId": 43,
+    }))
+    reopened._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_CONTENT", "messageId": "m-43", "delta": "part1", "timestamp": 111, "streamEventId": 43,
+    }))
+    assert reopened.tail_with_stream_id()[1] == "42"
+    reopened._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_END", "messageId": "m-43", "timestamp": 112, "streamEventId": 44,
+    }))
+    assert reopened.tail_with_stream_id()[1] == "43"
+    reopened._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_START", "messageId": "m-44", "role": "assistant", "timestamp": 112, "streamEventId": 44,
+    }))
+    reopened._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_CONTENT", "messageId": "m-44", "delta": "part2", "timestamp": 113, "streamEventId": 44,
+    }))
+    assert reopened.tail_with_stream_id()[1] == "43"
+    reopened._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_END", "messageId": "m-44", "timestamp": 114,
+    }))
+    assert reopened.tail_with_stream_id()[1] == "44"
+    instance._observers.stop_all()
+
+
+@pytest.mark.asyncio
+async def test_stale_sqlite_write_cannot_undo_cursor_retirement(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from lens_nexus_plugin.backend import NexusBackend
+    from lens_nexus_plugin.bridge_models import NexusObserveArgs
+    from lens_nexus_plugin.channel_history import channel_viewer
+    from lens_nexus_plugin.projections.observe import ObserveReader, ObserveRegistry
+
+    # 1. Direct SQLite repro: persist rows at "88", clear "88", then complete older snapshot with "88".
+    store = lanes.LaneHistoryStore(tmp_path)
+    current = lambda: True
+    rows = [{"id": "msg-88", "occurrenceId": "msg-88", "role": "agent", "when": 1, "text": "reply"}]
+    _, meta = lanes.keep_live(store, LANE, rows, None, current, last_stream_id="88")
+    assert store.live_stream_id(LANE) == "88"
+
+    lanes.keep_live(store, LANE, rows, meta["tailRevision"], current, last_stream_id=None, clear_stream_id=True)
+    assert store.live_stream_id(LANE) is None
+
+    # Older delayed keep_live without write_epoch (or with stale header=None) cannot resurrect "88".
+    lanes.keep_live(store, LANE, rows, None, current, last_stream_id="88")
+    assert store.live_stream_id(LANE) is None
+
+    # Stale write_epoch from the same writer_id must fence SQLite AND return observed rows (not []).
+    lanes.keep_live(store, LANE, rows, None, current, last_stream_id="95", writer_id="proc-a", write_epoch=50)
+    assert store.live_stream_id(LANE) == "95"
+    stale_rows, stale_meta = lanes.keep_live(
+        store, LANE, rows, None, current, last_stream_id="91", writer_id="proc-a", write_epoch=12
+    )
+    assert [r["id"] for r in stale_rows] == ["msg-88"]
+    assert stale_meta == {}
+    assert store.live_stream_id(LANE) == "95"
+
+    # A restarted backend (new writer_id starting at write_epoch=1) is never blocked by old writeEpoch=50.
+    lanes.keep_live(store, LANE, rows, None, current, last_stream_id="96", writer_id="proc-b", write_epoch=1)
+    assert store.live_stream_id(LANE) == "96"
+
+    # 2. Delayed observe_stop flush from stopped reader R1 after successor R2 writes newer state.
+    gateway = "http://127.0.0.1:4100"
+    viewer = channel_viewer(gateway, "earl", "default")
+    lane = (viewer, LANE[1], LANE[2])
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+
+    instance = NexusBackend.__new__(NexusBackend)
+    instance._host = SimpleNamespace(storage_dir=tmp_path)
+    instance._session_source_generation = "epoch"
+    instance._observers = ObserveRegistry()
+    session = SimpleNamespace(configured_gateway=gateway, sessions=SimpleNamespace(source_generation="epoch"))
+    monkeypatch.setattr(instance, "_nexus", lambda: asyncio.sleep(0, result=session))
+    monkeypatch.setattr(instance, "_channel_history_viewer", lambda _url: viewer)
+    monkeypatch.setattr(instance, "_scoped_bearer", lambda _url: None)
+    monkeypatch.setattr(instance, "_scoped_pair", lambda _url: (None, None))
+    monkeypatch.setattr(instance, "_check_captured_source", lambda *_: asyncio.sleep(0))
+    monkeypatch.setattr(instance, "_bind_session_stream_emitter", lambda _handle: None)
+
+    args = NexusObserveArgs(name="Paul", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, gateway=gateway)
+    await instance.observe_tail(args, None)
+    reader1 = instance._observers.lookup(gateway, LANE[1], LANE[2])
+    reader1._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_START", "messageId": "m-1", "role": "assistant", "timestamp": 100, "streamEventId": 88,
+    }))
+    reader1._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_CONTENT", "messageId": "m-1", "delta": "from r1", "timestamp": 101, "streamEventId": 88,
+    }))
+    reader1._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_END", "messageId": "m-1", "timestamp": 102,
+    }))
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    real_to_thread = asyncio.to_thread
+
+    async def pause_r1_stop(fn, *fargs, **fkwargs):
+        if fn is lanes.keep_live and fkwargs.get("last_stream_id") == "88" and not entered.is_set():
+            entered.set()
+            await release.wait()
+        return await real_to_thread(fn, *fargs, **fkwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", pause_r1_stop)
+    stop_r1_task = asyncio.create_task(instance.observe_stop(args, None))
+    await asyncio.wait_for(entered.wait(), 1)
+
+    # Successor R2 opens, advances to "90", and persists while R1's stop flush is paused.
+    await instance.observe_tail(args, None)
+    reader2 = instance._observers.lookup(gateway, LANE[1], LANE[2])
+    assert reader2 is not reader1
+    reader2._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_START", "messageId": "m-2", "role": "assistant", "timestamp": 200, "streamEventId": 90,
+    }))
+    reader2._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_CONTENT", "messageId": "m-2", "delta": "from r2", "timestamp": 201, "streamEventId": 90,
+    }))
+    reader2._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_END", "messageId": "m-2", "timestamp": 202,
+    }))
+    await instance.observe_tail(args, None)
+    r2_store = lanes.LaneHistoryStore(tmp_path, gateway)
+    assert r2_store.live_stream_id(lane) == "90"
+
+    release.set()
+    await stop_r1_task
+    assert r2_store.live_stream_id(lane) == "90"
+    assert [r["text"] for r in r2_store.live_snapshot(lane)[1]] == ["from r2"]
+    instance._observers.stop_all()
+
+
+@pytest.mark.asyncio
+async def test_open_socket_resync_reattaches_cursorless_without_looping(monkeypatch):
+    import json
+    from urllib.parse import parse_qs, urlsplit
+    import aiohttp
+    from lens_nexus_plugin.projections.observe import ObserveReader
+
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader(
+        "http://127.0.0.1:4100",
+        {},
+        "otto",
+        recorder=object(),
+        expected_session_id="s_otto",
+        expected_agent_id="a_otto",
+        initial_last_stream_id="500",
+    )
+
+    connect_urls: list[str] = []
+    closed_sockets: list[int] = []
+    socket_index = 0
+
+    class _ScriptedWs:
+        def __init__(self, idx: int, frames: list[dict], stay_open: bool = False):
+            self.idx = idx
+            self._frames = list(frames)
+            self._stay_open = stay_open
+            self.close_code = None
+
+        async def send_json(self, _payload):
+            pass
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if self._frames:
+                return SimpleMsg(json.dumps(self._frames.pop(0)))
+            if self._stay_open:
+                await asyncio.sleep(5)
+            raise StopAsyncIteration
+
+    from types import SimpleNamespace
+
+    def SimpleMsg(data: str):
+        return SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=data)
+
+    class _FakeConnectCtx:
+        def __init__(self, url: str):
+            nonlocal socket_index
+            socket_index += 1
+            self.idx = socket_index
+            connect_urls.append(url)
+            query = parse_qs(urlsplit(url).query)
+            if self.idx == 1:
+                assert query["afterId"] == ["500"]
+                # Socket 1 receives bound + resync and stays open (simulating gateway fanout filter).
+                self.ws = _ScriptedWs(
+                    self.idx,
+                    [
+                        {"t": "session.bound", "agentId": "a_otto", "sessionId": "s_otto"},
+                        {"type": "CUSTOM", "name": "nexus.session.resync", "value": {"reason": "empty_ring"}},
+                    ],
+                    stay_open=True,
+                )
+            else:
+                # Cursorless reattach (no afterId) gets lower catch-up IDs, an unsolicited resync
+                # (must NOT close/loop!), and subsequent frame #13 before closing via reader.stop().
+                assert "afterId" not in query and "historyTurns" in query
+                self.ws = _ScriptedWs(
+                    self.idx,
+                    [
+                        {"t": "session.bound", "agentId": "a_otto", "sessionId": "s_otto"},
+                        {"type": "TEXT_MESSAGE_START", "messageId": "m-10", "role": "assistant", "timestamp": 10, "streamEventId": 10},
+                        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m-10", "delta": "catchup", "timestamp": 11, "streamEventId": 11},
+                        {"type": "TEXT_MESSAGE_END", "messageId": "m-10", "timestamp": 12, "streamEventId": 12},
+                        {"type": "CUSTOM", "name": "nexus.session.resync", "value": {"reason": "empty_ring"}},
+                        {"type": "TEXT_MESSAGE_START", "messageId": "m-13", "role": "assistant", "timestamp": 13, "streamEventId": 13},
+                        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m-13", "delta": "post-resync", "timestamp": 14, "streamEventId": 13},
+                        {"type": "TEXT_MESSAGE_END", "messageId": "m-13", "timestamp": 15},
+                    ],
+                    stay_open=False,
+                )
+
+        async def __aenter__(self):
+            return self.ws
+
+        async def __aexit__(self, *_exc):
+            closed_sockets.append(self.idx)
+            if self.idx == 2:
+                reader.stop()
+            return False
+
+    class _FakeClientSession:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        def ws_connect(self, url, **_kwargs):
+            return _FakeConnectCtx(url)
+
+    monkeypatch.setattr(aiohttp, "ClientSession", _FakeClientSession)
+    await asyncio.wait_for(reader._run_live_connections(), timeout=2.0)
+
+    assert len(connect_urls) == 2
+    assert closed_sockets == [1, 2]
+    assert "afterId" in parse_qs(urlsplit(connect_urls[0]).query)
+    assert "afterId" not in parse_qs(urlsplit(connect_urls[1]).query)
+    rows, stream_id, _ = reader.tail_with_stream_id()
+    assert [r["text"] for r in rows] == ["catchup", "post-resync"]
+    assert stream_id == "13"

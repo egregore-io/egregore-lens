@@ -1071,9 +1071,34 @@ class NexusObserveToolCall(_Camel):
     result: str = ""
 
 
+class NexusCompactionEpisode(_Camel):
+    operation_id: str = Field(alias="operationId")
+    phase: Literal["started", "ended"]
+    source: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    trigger: Literal["auto", "manual"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    vendor_version: str | None = Field(
+        default=None, alias="vendorVersion", exclude_if=lambda value: value is None
+    )
+    started_at: int | None = Field(
+        default=None, alias="startedAt", exclude_if=lambda value: value is None
+    )
+    ended_at: int | None = Field(
+        default=None, alias="endedAt", exclude_if=lambda value: value is None
+    )
+    duration_ms: int | None = Field(
+        default=None, alias="durationMs", exclude_if=lambda value: value is None
+    )
+    detail: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class NexusObserveEvent(_Camel):
     id: str | None = None
-    channel: Literal["reasoning"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    channel: Literal["reasoning", "compaction"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    compaction: NexusCompactionEpisode | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     occurrence_id: str | None = Field(default=None, alias="occurrenceId",
                                      exclude_if=lambda value: value is None)
     message_id: str | None = Field(default=None, alias="messageId")

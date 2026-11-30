@@ -198,3 +198,499 @@ it("a tool call start with no input keeps an empty argument, never the text null
   expect(row?.tool?.args).not.toBe("null");
   release();
 });
+
+type SavedDoc = { kind: string; data: Record<string, unknown> };
+
+function savedHookEvent(revision: number, document: SavedDoc, when = 0) {
+  const id = `nexus-hook:v1:${revision}`;
+  return {
+    id,
+    occurrenceId: id,
+    messageId: null,
+    role: "evidence",
+    when,
+    text: `Saved evidence · ${document.kind}`,
+    tool: null,
+    evidence: {
+      binding: { gateway, ...authority },
+      recordingId: "rec-codex",
+      nativeVersion: { fileIdentity: "file-codex", branchId: "main", revision: 1000 },
+      kind: document.kind,
+      label: "agent hook observation; Core storage and outcome not inferred",
+      entry: {
+        revision,
+        ordinal: 0,
+        branch_id: "main",
+        record: {
+          schema: "nexus.recording.hook.v1",
+          kind: "nexus.recording.hook.v1",
+          record_id: `hook_${revision}`,
+          payload: { version: 1, binding: { gateway, ...authority }, event: { document } },
+        },
+      },
+    },
+  };
+}
+
+function setupCustom(options?: {
+  memberAgent?: string;
+  initialTail?: unknown;
+  initialTranscript?: unknown;
+}) {
+  let tail: unknown = options?.initialTail ?? fixture.stuckTail;
+  let transcript: unknown = options?.initialTranscript ?? {
+    ...fixture.transcript,
+    events: [],
+    has_before: false,
+    has_after: false,
+  };
+  const invoke = vi.fn(async (verb: string): Promise<unknown> => {
+    if (verb === "status") return { configured: true, connected: true, gatewayUrl: gateway, recordingMode: "gateway" };
+    if (verb === "members") return { members: [{ name: "trisha", ...authority, agent: options?.memberAgent ?? "codex", presence: "online" }] };
+    if (verb === "threads") return { threads: [] };
+    if (verb === "queue_snapshot") return { sessionId: authority.sessionId, commands: [] };
+    if (verb === "observe_tail") return tail;
+    if (verb === "session_transcript") {
+      if (transcript instanceof Error) throw transcript;
+      return transcript;
+    }
+    if (verb === "submission_recovery") return { sessionId: authority.sessionId, sourceGeneration: "g", entries: [], dismissed: [] };
+    return {};
+  });
+  const ctx = {
+    backend: { invoke },
+    events: { on: () => () => {} },
+    storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
+    fail: vi.fn(),
+  } as unknown as PluginContext;
+  const ui = new NexusUi(ctx);
+  instances.push(ui);
+  return {
+    ui,
+    setTail: (value: unknown) => { tail = value; },
+    setTranscript: (value: unknown) => { transcript = value; },
+  };
+}
+
+it("coalesces Codex split itemId text chunks (including whitespace and tool_call-interleaved chunks) into one row", async () => {
+  vi.useFakeTimers();
+  const chunks = [
+    "[",
+    "blocked] ",
+    "Handoff](",
+    "/home/earld",
+    "ennison/Downloads/temp/task-audit",
+    "/bob-wind",
+    "-down-202",
+    "61130.md",
+    ") sent to Trisha",
+    "",
+    " ",
+    "\n",
+    ". No locks held…",
+  ];
+  const itemId = "msg_codex_handoff_1";
+  const savedEvents = [
+    savedHookEvent(1, { kind: "user_input", data: { text: "Check Bob" } }, 10),
+    ...chunks.slice(0, 8).map((text, idx) =>
+      savedHookEvent(2 + idx, { kind: "text", data: { itemId, text } }, idx === 0 ? 20 : 0),
+    ),
+    savedHookEvent(10, { kind: "tool_call", data: { id: "exec-1", tool: "shell", status: "completed", input: { command: "ls" } } }, 30),
+    ...chunks.slice(8).map((text, idx) =>
+      savedHookEvent(11 + idx, { kind: "text", data: { itemId, text } }, 40 + idx),
+    ),
+    savedHookEvent(20, { kind: "turn_end", data: { reason: "completed" } }, 50),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: { live: false, turnActive: false, events: [] },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-codex", revision: 20 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+  await vi.advanceTimersByTimeAsync(14_000);
+  expect(following(ui, key)).toBe(true);
+
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  const agentTexts = rows.filter((row) => !row.mine && !row.tool && !row.channel);
+  expect(agentTexts).toHaveLength(1);
+  expect(agentTexts[0]?.body).toBe(chunks.join(""));
+  expect(agentTexts[0]?.when).toBe(20);
+  expect(agentTexts[0]?.messageId).toBeNull();
+  expect(rows.filter((row) => row.tool).map((row) => row.tool!.id)).toEqual(["exec-1"]);
+  release();
+});
+
+it("mixed saved/live tool anchor never drops the saved suffix of a split item", async () => {
+  const tool = { id: "shared-tool", name: "read", status: "success", args: "", result: "" };
+  const saved = [
+    savedHookEvent(1, { kind: "text", data: { itemId: "reply", text: "First chunk." } }, 10),
+    savedHookEvent(2, { kind: "tool_call", data: tool }, 11),
+    savedHookEvent(3, { kind: "text", data: { itemId: "reply", text: "Last " } }, 12),
+    savedHookEvent(4, { kind: "text", data: { itemId: "reply", text: "chunk." } }, 13),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      events: [
+        { id: "observed-other", role: "agent", when: 9, text: "Observed overlap" },
+        { id: "observed-tool", role: "tool", when: 11, text: "", tool },
+      ],
+    },
+    initialTranscript: {
+      events: saved,
+      head: { root_id: "file-codex", revision: 4 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    expect(following(ui, key)).toBe(false);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    expect(rows.some((row) => row.tool?.id === tool.id)).toBe(true);
+    const projectedSuffix = rows.filter((row) => !row.evidence && !row.tool && row.body !== "Observed overlap");
+    expect(projectedSuffix.map((row) => row.body)).toEqual(["Last chunk."]);
+  } finally {
+    release();
+  }
+});
+
+it("mixed saved/live tool anchor never absorbs an overlap-interval suffix into an earlier projected prefix or jumps across overlap", async () => {
+  const tool1 = { id: "shared-tool-1", name: "read", status: "success", args: "", result: "" };
+  const tool2 = { id: "shared-tool-2", name: "bash", status: "success", args: "", result: "" };
+  const saved = [
+    savedHookEvent(1, { kind: "text", data: { itemId: "reply", text: "Prefix " } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "reply", text: "part." } }, 11),
+    savedHookEvent(3, { kind: "tool_call", data: tool1 }, 12),
+    savedHookEvent(4, { kind: "text", data: { itemId: "reply", text: "Middle overlap." } }, 13),
+    savedHookEvent(5, { kind: "tool_call", data: tool2 }, 14),
+    savedHookEvent(6, { kind: "text", data: { itemId: "reply", text: "Trailing " } }, 15),
+    savedHookEvent(7, { kind: "text", data: { itemId: "reply", text: "suffix." } }, 16),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      events: [
+        { id: "observed-tool-1", role: "tool", when: 12, text: "", tool: tool1 },
+        { id: "observed-mid", role: "agent", when: 13, text: "Observed middle" },
+        { id: "observed-tool-2", role: "tool", when: 14, text: "", tool: tool2 },
+      ],
+    },
+    initialTranscript: {
+      events: saved,
+      head: { root_id: "file-codex", revision: 7 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    expect(following(ui, key)).toBe(false);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const visibleTexts = rows.filter((row) => !row.evidence && !row.tool).map((row) => row.body);
+    expect(visibleTexts).toEqual(["Prefix part.", "Observed middle", "Trailing suffix."]);
+  } finally {
+    release();
+  }
+});
+
+it("still coalesces split itemId chunks across a shared tool anchor when neither side overlaps live rows", async () => {
+  const tool = { id: "shared-tool-clean", name: "read", status: "success", args: "", result: "" };
+  const saved = [
+    savedHookEvent(1, { kind: "text", data: { itemId: "reply", text: "First " } }, 10),
+    savedHookEvent(2, { kind: "tool_call", data: tool }, 11),
+    savedHookEvent(3, { kind: "text", data: { itemId: "reply", text: "second." } }, 12),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      events: [{ id: "observed-tool", role: "tool", when: 11, text: "", tool }],
+    },
+    initialTranscript: {
+      events: saved,
+      head: { root_id: "file-codex", revision: 3 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const visibleTexts = rows.filter((row) => !row.evidence && !row.tool).map((row) => row.body);
+    expect(visibleTexts).toEqual(["First second."]);
+  } finally {
+    release();
+  }
+});
+
+it("coalesces OpenCode split itemId text chunks both when followingHistory is true and false", async () => {
+  vi.useFakeTimers();
+  const itemId = "prt_opencode_1";
+  const savedEvents = [
+    savedHookEvent(1, { kind: "text", data: { itemId, text: "First " } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId, text: "OpenCode " } }, 11),
+    savedHookEvent(3, { kind: "text", data: { itemId, text: "reply." } }, 12),
+  ];
+  const { ui, setTail } = setupCustom({
+    memberAgent: "opencode",
+    initialTail: { live: true, turnActive: false, events: [{ id: "live-later", role: "agent", when: 20, text: "Live tail" }] },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-codex", revision: 3 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+
+  // followingHistory === false (e.g. reload/restart non-overlapping saved slice + live tail)
+  expect(following(ui, key)).toBe(false);
+  let rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  expect(rows.filter((row) => !row.evidence && row.body !== "Live tail").map((row) => row.body)).toEqual([
+    "First OpenCode reply.",
+  ]);
+  expect(rows.map((row) => row.body)).toEqual(["First OpenCode reply.", "Live tail"]);
+
+  // followingHistory === true (live stream goes down)
+  setTail({ live: false, turnActive: false, events: [] });
+  await vi.advanceTimersByTimeAsync(14_000);
+  expect(following(ui, key)).toBe(true);
+  rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  expect(rows.map((row) => row.body)).toEqual(["First OpenCode reply."]);
+  release();
+});
+
+it("does not coalesce same-itemId chunks across an unread breaks gap or user_input boundary", async () => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const firstWindow = [
+    savedHookEvent(1, { kind: "text", data: { itemId: "msg_shared", text: "Before gap." } }, 10),
+  ];
+  ui.sessionStream.seed(key, firstWindow as never, false, 0, {
+    canonicalRowIds: firstWindow.map((e) => e.id),
+    canonicalContent: firstWindow as never,
+    hasBefore: true,
+    hasAfter: false,
+    beforeCursor: { rowId: "c1" },
+    headRootId: "file-codex",
+    headRevision: 1,
+  });
+  const secondWindow = [
+    savedHookEvent(10, { kind: "text", data: { itemId: "msg_shared", text: "After gap." } }, 20),
+    savedHookEvent(11, { kind: "user_input", data: { text: "Prompt in between" } }, 30),
+    savedHookEvent(12, { kind: "text", data: { itemId: "msg_shared", text: "After prompt." } }, 40),
+  ];
+  ui.sessionStream.seed(key, secondWindow as never, false, ui.sessionStream.getSnapshot(key).revision, {
+    canonicalRowIds: secondWindow.map((e) => e.id),
+    canonicalContent: secondWindow as never,
+    hasBefore: true,
+    hasAfter: false,
+    beforeCursor: { rowId: "c10" },
+    headRootId: "file-codex",
+    headRevision: 12,
+  });
+  ui.sessionStream.setFollowingHistory(key, true);
+
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  expect(rows.map((row) => ({ body: row.body, mine: row.mine, gapBefore: Boolean(row.gapBefore) }))).toEqual([
+    { body: "Before gap.", mine: false, gapBefore: false },
+    { body: "After gap.", mine: false, gapBefore: true },
+    { body: "Prompt in between", mine: true, gapBefore: false },
+    { body: "After prompt.", mine: false, gapBefore: false },
+  ]);
+});
+
+it("a raw mixed interval resets unkeyed compaction across an unread gap without duplicating the divider", async () => {
+  const { ui } = setupCustom();
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const tool = (id: string) => ({ id, name: "read", args: "", result: "" });
+  const compact = (phase: string) => ({
+    kind: "thinking",
+    data: { phase, status: "compaction", source: "legacy", trigger: "auto", text: "" },
+  });
+  const first = [
+    savedHookEvent(1, compact("pre"), 10),
+    savedHookEvent(2, { kind: "tool_call", data: tool("anchor-a") }, 20),
+  ];
+  const second = [
+    savedHookEvent(20, { kind: "text", data: { text: "Raw gap boundary" } }, 30),
+    savedHookEvent(21, { kind: "tool_call", data: tool("anchor-b") }, 40),
+    savedHookEvent(22, compact("post"), 50),
+    savedHookEvent(23, { kind: "text", data: { itemId: "after-gap", text: "Projected after anchor." } }, 60),
+  ];
+  ui.sessionStream.seed(key, first as never, false, 0, {
+    canonicalRowIds: first.map((e) => e.id),
+    canonicalContent: first as never,
+    hasBefore: true,
+    beforeCursor: { rowId: "first" },
+    headRootId: "file-codex",
+    headRevision: 2,
+  });
+  const live = [
+    { id: "tool-a", role: "agent", when: 20, text: "", tool: tool("anchor-a") },
+    { id: "live-overlap", role: "agent", when: 31, text: "Live overlap" },
+    { id: "tool-b", role: "agent", when: 40, text: "", tool: tool("anchor-b") },
+  ];
+  ui.sessionStream.seed(key, [...second, ...live] as never, false, ui.sessionStream.getSnapshot(key).revision, {
+    canonicalRowIds: second.map((e) => e.id),
+    canonicalContent: second as never,
+    liveRowIds: ["tool:anchor-a", "live-overlap", "tool:anchor-b"],
+    hasBefore: true,
+    beforeCursor: { rowId: "second" },
+    headRootId: "file-codex",
+    headRevision: 23,
+  });
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  expect(rows.filter((r) => r.gapBefore)).toHaveLength(1);
+  expect(rows.find((r) => r.evidence && r.gapBefore)).toBeDefined();
+  expect(rows.filter((r) => r.channel === "compaction").map((r) => r.compaction?.phase)).toEqual(["started"]);
+  const projected = rows.find((r) => r.body === "Projected after anchor.");
+  expect(projected).toBeDefined();
+  expect(Boolean(projected?.gapBefore)).toBe(false);
+});
+
+it("coalesces thinking chunks by itemId separately from text chunks sharing the same itemId", async () => {
+  const { ui } = setupCustom({ memberAgent: "opencode" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const sharedId = "item_shared_42";
+  const events = [
+    savedHookEvent(1, { kind: "thinking", data: { itemId: sharedId, text: "Think " } }, 10),
+    savedHookEvent(2, { kind: "thinking", data: { itemId: sharedId, text: "harder." } }, 11),
+    savedHookEvent(3, { kind: "text", data: { itemId: sharedId, text: "Final " } }, 12),
+    savedHookEvent(4, { kind: "text", data: { itemId: sharedId, text: "answer." } }, 13),
+  ];
+  ui.sessionStream.seed(key, events as never, false);
+  // followingHistory === false with unresolved=raw projects both thinking (reasoning) and text
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  expect(rows.map((row) => ({ channel: row.channel ?? null, body: row.body }))).toEqual([
+    { channel: "reasoning", body: "Think harder." },
+    { channel: null, body: "Final answer." },
+  ]);
+});
+
+it("waitingRequestContext returns the full coalesced reply instead of only the final fragment", async () => {
+  const itemId = "msg_codex_ctx";
+  const savedEvents = [
+    savedHookEvent(1, { kind: "user_input", data: { text: "Summarize status" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId, text: "All checks " } }, 20),
+    savedHookEvent(3, { kind: "text", data: { itemId, text: "passed cleanly." } }, 21),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-codex", revision: 3 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+
+  const context = await ui.waitingRequestContext("trisha", { ...authority, gatewayUrl: gateway }, Date.now());
+  expect(context.lastMessage).toBe("All checks passed cleanly.");
+  expect(context.steps).toEqual([
+    { kind: "user", text: "Summarize status" },
+    { kind: "agent", text: "All checks passed cleanly." },
+  ]);
+});
+
+it("keeps a compacting Claude session live when observe_tail returns channel=compaction rows", async () => {
+  vi.useFakeTimers();
+  const savedEvents = [
+    savedHookEvent(1, { kind: "tool_call", data: { id: "tool-pre", tool: "Bash", status: "completed" } }, 10),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "claude",
+    initialTail: {
+      live: true,
+      turnActive: true,
+      events: [
+        {
+          id: "tool:tool-pre",
+          role: "tool",
+          when: 10,
+          text: "",
+          tool: { id: "tool-pre", name: "Bash", status: "done", args: "{}", result: "ok" },
+        },
+        {
+          id: "compaction:claude-hook:cmp-live-1",
+          occurrenceId: "compaction:claude-hook:cmp-live-1",
+          messageId: null,
+          role: "system",
+          channel: "compaction",
+          from: null,
+          when: 20,
+          text: "",
+          compaction: {
+            operationId: "cmp-live-1",
+            phase: "started",
+            source: "claude-hook",
+            trigger: "auto",
+            startedAt: 20,
+          },
+        },
+      ],
+    },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-claude", revision: 1 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+  await vi.advanceTimersByTimeAsync(14_000);
+
+  expect(following(ui, key)).toBe(false);
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  const compactionRow = rows.find((row) => row.channel === "compaction");
+  expect(compactionRow).toMatchObject({
+    channel: "compaction",
+    compaction: {
+      operationId: "cmp-live-1",
+      phase: "started",
+      source: "claude-hook",
+      trigger: "auto",
+      startedAt: 20,
+    },
+  });
+  release();
+});

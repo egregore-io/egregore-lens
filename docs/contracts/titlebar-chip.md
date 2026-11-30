@@ -49,7 +49,12 @@ export type TitlebarFileMenuItem =
   | { kind: "context-explorer"; enabled: boolean; reason?: string }
   | { kind: "context-explorer-window"; enabled: boolean; reason?: string }
   | { kind: "logs"; enabled: true }
-  | { kind: "rail-toggle"; targetOpen: boolean; label: "Show sidebar" | "Hide sidebar" };
+  | {
+      kind: "rail-toggle";
+      targetOpen: boolean;
+      label: "Show sidebar" | "Hide sidebar";
+      disabled?: boolean;
+    };
 
 export type TitlebarBreadcrumb =
   | { kind: "profile"; label: string }
@@ -96,8 +101,7 @@ name, cwd, right/left region open state, and the current app-pane status.
   (`src/ui/workbench/chrome/TitleBar.tsx:72-84`).
 - `logs` always opens the bottom dock logs surface with the exact open input
   used today (`src/ui/workbench/chrome/TitleBar.tsx:98-105`).
-- `rail-toggle.targetOpen`: true when the left region is currently closed;
-  false when it is open (`src/ui/workbench/chrome/TitleBar.tsx:61-71`).
+- `rail-toggle.targetOpen`: true when the left rail is currently collapsed to the 46px icon spine or closed; false when expanded (`src/ui/workbench/chrome/TitleBar.tsx:58-75`). Collapsing via File menu, header toggle, or `Cmd/Ctrl+B` transitions the Projects rail to the visible `46px` spine (never hiding it completely), and restoring returns to `expanded`. When an active view locks or exclusively claims the left rail (Settings / Coding Mode takeover), `leftLocked` sets `rail-toggle.disabled = true` and `TitleBar`, `AppHeader`, and `useRailShellHotkey` refuse the toggle without mutating the shared Projects rail shell preference.
 - `breadcrumbs.profile`: present only when `activeProfileName` is non-empty.
 - `breadcrumbs.cwd`: present only when cwd is non-empty; label is shortened with
   the existing home-dir shortening rule (`src/ui/workbench/chrome/TitleBar.tsx:175-181`,

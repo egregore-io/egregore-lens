@@ -43,7 +43,7 @@ import {
   TicketMark,
   type ChipState,
 } from "./ReferenceChip";
-import { ReferencePeek, useInsidePeek, usePeekExpandTrigger } from "./ReferencePeek";
+import { ReferencePeek, useInsidePeek, usePeekPopout } from "./ReferencePeek";
 
 function useOpenContext() {
   const layout = useLayoutPortOptional();
@@ -131,7 +131,7 @@ const TicketChipTrigger = forwardRef<HTMLElement, {
   fallbackOpen,
   ...rest
 }, ref) {
-  const expandPeek = usePeekExpandTrigger();
+  const popout = usePeekPopout();
   return (
     <ReferenceChip
       ref={ref}
@@ -144,6 +144,7 @@ const TicketChipTrigger = forwardRef<HTMLElement, {
       description={description}
       referenceKind={referenceKind}
       className="lens-ref-link"
+      data-state={popout?.open ? "open" : undefined}
       {...linkActivation((alternate, from) => {
         if (alternate) {
           if (openTicketAnywhere(alias, "popup", from) === "fallback") fallbackOpen();
@@ -151,8 +152,8 @@ const TicketChipTrigger = forwardRef<HTMLElement, {
         }
         if (onBoard) {
           openRail(from);
-        } else if (expandPeek) {
-          expandPeek(from ?? null);
+        } else if (popout) {
+          popout.toggle(from ?? null);
         } else {
           fallbackOpen();
         }
@@ -186,7 +187,7 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
       actions={{ label: "Go to Action Board", open: () => void goToSource(source, context) }}
       label={`${alias} preview`}
       anchor="text"
-      expandOnClick={!onBoard}
+      popoutOnClick={!onBoard}
     >
       <ReferenceMenu source={source} overlay={{ kind: "ticket", alias }} rail={alias} link={written} id={alias}>
         <TicketChipTrigger
@@ -326,7 +327,7 @@ const AgentMentionChip = forwardRef<HTMLElement, {
   name: string;
   referenceKind: string;
   hasDraft: boolean;
-  fallbackOpen: () => void;
+  onOpen: () => void;
   onClick?: (event: MouseEvent<HTMLElement>) => void;
 }>(function AgentMentionChip({
   written,
@@ -334,11 +335,10 @@ const AgentMentionChip = forwardRef<HTMLElement, {
   name,
   referenceKind,
   hasDraft,
-  fallbackOpen,
+  onOpen,
   onClick,
   ...rest
 }, ref) {
-  const expandPeek = usePeekExpandTrigger();
   return (
     <ReferenceChip
       ref={ref}
@@ -354,8 +354,7 @@ const AgentMentionChip = forwardRef<HTMLElement, {
         onClick?.(event);
         event.preventDefault();
         event.stopPropagation();
-        if (expandPeek) expandPeek(event.currentTarget);
-        else fallbackOpen();
+        onOpen();
       }}
     />
   );
@@ -401,7 +400,6 @@ export function ScopedChip({
       }}
       label={`${reference.text} preview`}
       anchor="text"
-      expandOnClick={style === "agent"}
     >
       <ReferenceMenu source={source} {...(overlay ? { overlay } : {})} link={reference.text} id={style === "link" ? reference.text : reference.value}>
         {style === "agent" ? (
@@ -411,7 +409,7 @@ export function ScopedChip({
             name={name}
             referenceKind={reference.kind}
             hasDraft={hasDraft}
-            fallbackOpen={open}
+            onOpen={open}
           />
         ) : (
           <ReferenceChip

@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUpRight, Hash, Maximize2, MessageSquare, Minimize2, SquareArrowOutUpRight } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Hash, Maximize2, MessageSquare, Minimize2, SquareArrowOutUpRight, X } from "lucide-react";
 import type { ReactNode } from "react";
 import type { PeekActions } from "./ReferencePeek";
 
@@ -7,8 +7,22 @@ const icons = {
   "Open discussion": MessageSquare, "Go to conversation": ArrowUpRight, Open: SquareArrowOutUpRight,
 };
 
-export function PeekFoot({ actions, expanded, onExpand, controls }: {
-  actions: PeekActions; expanded: boolean; onExpand: () => void; controls?: ReactNode;
+export function PeekFoot({
+  actions,
+  expanded,
+  onExpand,
+  onClose,
+  controls,
+  hideExpand = false,
+  showClose = false,
+}: {
+  actions: PeekActions;
+  expanded: boolean;
+  onExpand: () => void;
+  onClose?: () => void;
+  controls?: ReactNode;
+  hideExpand?: boolean;
+  showClose?: boolean;
 }) {
   const label = actions.label ?? "Open";
   const Source = icons[label];
@@ -20,17 +34,32 @@ export function PeekFoot({ actions, expanded, onExpand, controls }: {
       <button
         type="button"
         className={labelled ? "lens-peek-btn" : "lens-peek-action"}
+        data-peek-initial={labelled ? "true" : undefined}
         aria-label={labelled ? undefined : label}
         title={label}
-        onClick={actions.open}
+        onClick={() => {
+          if (labelled) onClose?.();
+          actions.open?.();
+        }}
       >
-        <Source aria-hidden="true" />
-        {labelled ? <span>{label}</span> : null}
+        {labelled ? (
+          <>
+            <span>{label}</span>
+            <Source aria-hidden="true" />
+          </>
+        ) : (
+          <Source aria-hidden="true" />
+        )}
       </button>
     )}
     {actions.conversation && <button type="button" className="lens-peek-action" aria-label="Go to conversation" title="Go to conversation" onClick={actions.conversation}><ArrowUpRight aria-hidden="true" /></button>}
     <span className="lens-peek-foot-space" aria-hidden="true" />
     {controls}
-    <button type="button" className="lens-peek-action" aria-label={expandLabel} title={expandLabel} aria-expanded={expanded} onClick={onExpand}><Expand aria-hidden="true" /></button>
+    {!hideExpand && (
+      <button type="button" className="lens-peek-action" aria-label={expandLabel} title={expandLabel} aria-expanded={expanded} onClick={onExpand}><Expand aria-hidden="true" /></button>
+    )}
+    {showClose && onClose && (
+      <button type="button" className="lens-peek-action" aria-label="Close" title="Close (Esc)" onClick={onClose}><X aria-hidden="true" /></button>
+    )}
   </div>;
 }

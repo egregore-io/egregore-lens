@@ -9,6 +9,7 @@ export {
 export {
   enforceViewSlotLocks,
   getActiveViewSlotLocks,
+  isLeftRailToggleLocked,
   isSlotStateAllowed,
   setActiveViewSlotLocks,
   useWorkbenchViewSlotLocks,

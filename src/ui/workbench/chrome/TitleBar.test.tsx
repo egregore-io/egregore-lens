@@ -97,6 +97,8 @@ vi.mock("@/ui/design/primitives", () => ({
 
 import { TitleBar } from "./TitleBar";
 import { buildTitlebarContract } from "@/ui/workbench/contracts/buildTitlebarContract";
+import { setActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
+import { getRailShellState, resetRailShellForTests } from "@/stores/workbench/railShell";
 
 describe("TitleBar File menu", () => {
   beforeEach(() => {
@@ -104,6 +106,8 @@ describe("TitleBar File menu", () => {
   });
 
   afterEach(() => {
+    setActiveViewSlotLocks({});
+    resetRailShellForTests();
     cleanup();
   });
 
@@ -207,6 +211,50 @@ describe("TitleBar File menu", () => {
         error: "Error: bridge closed",
       }),
     );
+  });
+
+  it("disables and refuses rail-toggle during a locked takeover without mutating Projects rail shell mode (T-613)", () => {
+    setActiveViewSlotLocks({ left: { mode: "locked-open" } });
+    const lockedContract = buildTitlebarContract({
+      activeContribution: null,
+      activeProfileName: null,
+      activeSurface: null,
+      cwd: null,
+      leftOpen: true,
+      leftLocked: true,
+      rightOpen: true,
+      session: { cycle: null, title: "New conversation" },
+    });
+
+    const { rerender } = render(<TitleBar contract={lockedContract} />);
+    const lockedBtn = screen.getByRole("button", { name: /hide sidebar/i }) as HTMLButtonElement;
+    expect(lockedBtn.disabled).toBe(true);
+    fireEvent.click(lockedBtn);
+    expect(getRailShellState().mode).toBe("expanded");
+
+    // Even if an unlocked contract item is clicked while lock is active, TitleBar refuses mutation.
+    rerender(<TitleBar contract={defaultTitlebarContract()} />);
+    fireEvent.click(screen.getByRole("button", { name: /hide sidebar/i }));
+    expect(getRailShellState().mode).toBe("expanded");
+
+    // Once locks clear, collapsing transitions Projects rail to spine and showing restores expanded.
+    setActiveViewSlotLocks({});
+    fireEvent.click(screen.getByRole("button", { name: /hide sidebar/i }));
+    expect(getRailShellState().mode).toBe("spine");
+
+    const showContract = buildTitlebarContract({
+      activeContribution: null,
+      activeProfileName: null,
+      activeSurface: null,
+      cwd: null,
+      leftOpen: false,
+      rightOpen: true,
+      session: { cycle: null, title: "New conversation" },
+    });
+    rerender(<TitleBar contract={showContract} />);
+    fireEvent.click(screen.getByRole("button", { name: /show sidebar/i }));
+    expect(getRailShellState().mode).toBe("expanded");
+    expect(mockRestoreRegion).toHaveBeenCalledWith("left");
   });
 });
 

@@ -347,15 +347,21 @@ describe("the peek: lazy, cached, cancelled", () => {
     });
     render(<Scoped><ReferenceText text={`@neon &Nexus m_${"ab".repeat(8)}`} /></Scoped>);
     const texts: string[] = [];
+    let agentHarnessLabel: string | null = null;
     for (const kind of ["agent", "channel", "link"]) {
       hover(chip(kind));
       const peek = await screen.findByRole(kind === "agent" ? "dialog" : "tooltip", {}, { timeout: 2000 });
       await waitFor(() => expect(peek.querySelector(".lens-peek-loading")).toBeNull());
+      if (kind === "agent") {
+        agentHarnessLabel = peek.querySelector(".lens-peek-harness")?.getAttribute("aria-label") ?? null;
+      }
       texts.push(peek.textContent ?? "");
       leave(chip(kind));
       await waitFor(() => expect(screen.queryByRole(kind === "agent" ? "dialog" : "tooltip")).toBeNull());
     }
-    expect(texts[0]).toMatch(/neon.*Antigravity.*Working.*building T-242 round 4/);
+    expect(agentHarnessLabel).toBe("Antigravity");
+    expect(texts[0]).not.toContain("Antigravity");
+    expect(texts[0]).toMatch(/neon.*Working.*building T-242 round 4/);
     expect(texts[1]).toMatch(/Nexus.*channel.*6 members.*Earl Tan.*when I hover.*trisha.*Right\. Ticket hover/);
     expect(texts[2]).toMatch(/paul.*DM → trisha.*Official c41b7476 HELD/);
   });

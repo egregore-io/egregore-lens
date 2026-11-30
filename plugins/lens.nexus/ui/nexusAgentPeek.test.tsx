@@ -203,9 +203,10 @@ describe("Nexus agent peek session wiring", () => {
     );
 
     const chip = screen.getByRole("button", { name: /@Bob/ });
-    fireEvent.click(chip);
+    fireEvent.pointerEnter(chip, { pointerType: "mouse" });
+    fireEvent.pointerMove(chip, { pointerType: "mouse" });
 
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
     await waitFor(() => expect(dialog.textContent).toContain("Working"));
     expect(dialog.textContent).toContain("bash vitest run");
     expect(within(dialog).getByRole("log").textContent).toContain("Reading peekCards.tsx now.");
@@ -242,11 +243,10 @@ describe("Nexus agent peek session wiring", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Open in main area" }));
     expect(ctx.openAgentSession).toHaveBeenCalledWith("Bob", { agentId: "a_bob", sessionId: "s_bob" });
 
-    // Reopen and click "Open in right rail" -> calls openSideChat via scoped confirm/open.
+    // Clicking the chip directly navigates to the agent lane (side chat) without opening a peek.
     fireEvent.click(chip);
-    const dialog2 = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog2).getByRole("button", { name: "Open in right rail" }));
     expect(ctx.openSideChat).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("wires real HookRequestStore pending permission request allowOnce/deny from the peek card", async () => {
@@ -1416,6 +1416,169 @@ describe("Nexus agent peek session wiring", () => {
       await winPromise;
     });
     expect(session.getSnapshot()?.settledNotice?.text).toBe("Allowed once · answered in Lens");
+    unsub();
+  });
+
+  it("retains agent replies and does not let completed queueCommands, raw evidence, or bus deliveries drop them (T-481)", () => {
+    const ctx = setupNexusScope(makeSnapshot());
+    cleanupScope = ctx.dispose;
+    const laneKey = ctx.runtime.sessionLaneKey("Bob", { agentId: "a_bob", sessionId: "s_bob" });
+    ctx.sessionStream.bindRuntimeSession(laneKey, "s_bob");
+
+    // Seed real conversation with both Earl's prompt and Bob's reply, plus a bus delivery envelope.
+    ctx.sessionStream.seed(
+      laneKey,
+      [
+        { id: "r1", role: "operator", when: 1000, text: "Check the patch" },
+        { id: "r2", role: "assistant", when: 2000, text: "Patch looks clean; PASS.", settled: true },
+        {
+          id: "r3",
+          role: "operator",
+          when: 2500,
+          text: '<nexus-batch><nexus id="m_1" from="paul" kind="agent" scope="dm" target="dm:s_bob">Ping</nexus></nexus-batch>',
+        },
+      ],
+      false,
+    );
+
+    // Populate 35 historical completed queueCommands + 1 active queued command.
+    ctx.sessionStream.apply({
+      session: "Bob",
+      laneKey,
+      runtimeSessionId: "s_bob",
+      op: "queue_snapshot",
+      queueRevision: 40,
+      queueSequence: 40,
+      commands: [
+        ...Array.from({ length: 35 }, (_, idx) => ({
+          commandId: `cmd-done-${idx}`,
+          clientMessageId: `cid-done-${idx}`,
+          sessionId: "s_bob",
+          text: `Old completed prompt ${idx}`,
+          state: "completed" as const,
+          createdAt: 100 + idx,
+        })),
+        {
+          commandId: "cmd-queued-1",
+          clientMessageId: "cid-queued-1",
+          sessionId: "s_bob",
+          text: "Follow up question",
+          state: "queued" as const,
+          createdAt: 3000,
+        },
+      ],
+    });
+
+    const session = createNexusAgentPeekSession(
+      ctx.runtime,
+      "Bob",
+      { gatewayUrl: GATEWAY, agentId: "a_bob", sessionId: "s_bob" },
+      (snapshot) => snapshot.members.find((m) => m.name === "Bob") ?? null,
+    );
+    const unsub = session.subscribe(() => undefined);
+    const snap = session.getSnapshot()!;
+    expect(snap.messages.map((m) => ({ mine: m.mine, body: m.body }))).toEqual([
+      { mine: true, body: "Check the patch" },
+      { mine: false, body: "Patch looks clean; PASS." },
+      { mine: true, body: "Follow up question" },
+    ]);
+    unsub();
+  });
+
+  it("keeps distinct repeat-text started sends and unconfirmed nativeQueued sends until exact submission proof (T-481)", () => {
+    const ctx = setupNexusScope(makeSnapshot());
+    cleanupScope = ctx.dispose;
+    const laneKey = ctx.runtime.sessionLaneKey("Bob", { agentId: "a_bob", sessionId: "s_bob" });
+    ctx.sessionStream.bindRuntimeSession(laneKey, "s_bob");
+
+    // Earlier prompt "continue" + Bob's reply already echoed in transcript rows.
+    ctx.sessionStream.seed(
+      laneKey,
+      [
+        { id: "r1", messageId: "cid-1", role: "operator", when: 1000, text: "continue" },
+        { id: "r2", role: "assistant", when: 2000, text: "Finished step 1.", settled: true },
+      ],
+      false,
+    );
+
+    // 1) New started send with the SAME text ("continue") under a new clientMessageId.
+    // 2) Completed + nativeQueued:true send still awaiting exact native submission proof.
+    // 3) Terminal historical completed command (no nativeQueued) -> must stay excluded.
+    ctx.sessionStream.apply({
+      session: "Bob",
+      laneKey,
+      runtimeSessionId: "s_bob",
+      op: "queue_snapshot",
+      queueRevision: 5,
+      queueSequence: 5,
+      correlationCurrent: true,
+      commands: [
+        {
+          commandId: "cmd-hist-1",
+          clientMessageId: "cid-hist-1",
+          sessionId: "s_bob",
+          text: "Old completed command",
+          state: "completed",
+          sequence: 1,
+          revision: 1,
+          createdAt: 500,
+        },
+        {
+          commandId: "cmd-repeat-2",
+          clientMessageId: "cid-2",
+          sessionId: "s_bob",
+          text: "continue",
+          state: "started",
+          sequence: 4,
+          revision: 4,
+          correlationOwned: true,
+          createdAt: 3000,
+        },
+        {
+          commandId: "cmd-native-3",
+          clientMessageId: "cid-3",
+          sessionId: "s_bob",
+          text: "Held in native harness queue",
+          state: "completed",
+          nativeQueued: true,
+          sequence: 5,
+          revision: 5,
+          correlationOwned: true,
+          createdAt: 3500,
+        },
+      ],
+    });
+
+    const session = createNexusAgentPeekSession(
+      ctx.runtime,
+      "Bob",
+      { gatewayUrl: GATEWAY, agentId: "a_bob", sessionId: "s_bob" },
+      (snapshot) => snapshot.members.find((m) => m.name === "Bob") ?? null,
+    );
+    const unsub = session.subscribe(() => undefined);
+
+    expect(session.getSnapshot()!.messages.map((m) => ({ mine: m.mine, body: m.body }))).toEqual([
+      { mine: true, body: "continue" },
+      { mine: false, body: "Finished step 1." },
+      { mine: true, body: "continue" },
+      { mine: true, body: "Held in native harness queue" },
+    ]);
+
+    // Once exact native submission proof arrives for cmd-native-3,
+    // the queue copy retires cleanly without duplicating the message.
+    ctx.sessionStream.recordNativeSubmissions(laneKey, "s_bob", [
+      {
+        commandId: "cmd-native-3",
+        clientMessageId: "cid-3",
+        text: "Held in native harness queue",
+      },
+    ]);
+    expect(session.getSnapshot()!.messages.map((m) => ({ mine: m.mine, body: m.body }))).toEqual([
+      { mine: true, body: "continue" },
+      { mine: false, body: "Finished step 1." },
+      { mine: true, body: "continue" },
+    ]);
+
     unsub();
   });
 });

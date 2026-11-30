@@ -27,7 +27,8 @@ import {
 } from "@/ui/design/primitives";
 import { useProfilePort } from "@/stores/ai/profiles";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
-import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import { isLeftRailToggleLocked, useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import { setRailShellMode, useRailShell } from "@/stores/workbench/railShell";
 import {
   appHeaderStyleVars,
   buildChromeContract,
@@ -204,7 +205,21 @@ export function AppHeader() {
     }
     setSlotOpen("right", false);
   };
-  const onToggleRail = () => setSlotOpen("left", !railOpen);
+  const slotLocks = useWorkbenchViewSlotLocks();
+  const railShell = useRailShell();
+  const leftRailLocked = isLeftRailToggleLocked(slotLocks, layout.state);
+  const railPanelExpanded = leftRailLocked
+    ? railOpen
+    : railOpen && railShell.mode === "expanded";
+  const onToggleRail = () => {
+    if (leftRailLocked) return;
+    if (!railOpen) {
+      setRailShellMode("expanded");
+      setSlotOpen("left", true);
+      return;
+    }
+    setRailShellMode(railShell.mode === "expanded" ? "spine" : "expanded");
+  };
   const activeSessionIdentity = activeSessionId ?? activeSessionMeta?.id ?? null;
   const sessionInspectTarget = resolveSessionInspectTarget({
     activeSessionId: activeSessionIdentity,
@@ -220,7 +235,6 @@ export function AppHeader() {
     sessionInspectTarget === "extension-session-brief";
   const MainHeaderControls = mainContribution?.HeaderControls;
   const MainHeaderRightControls = mainContribution?.HeaderRightControls;
-  const slotLocks = useWorkbenchViewSlotLocks();
   const cycleNumber = preferredNumber(
     activeSessionMeta?.current_cycle,
     sessionEpisode,
@@ -424,7 +438,8 @@ export function AppHeader() {
               onBack={back}
               onForward={forward}
               onToggleRail={onToggleRail}
-              railOpen={railOpen}
+              railOpen={railPanelExpanded}
+              railToggleDisabled={leftRailLocked}
             />
           </div>
 
@@ -469,7 +484,8 @@ export function AppHeader() {
             onBack={back}
             onForward={forward}
             onToggleRail={onToggleRail}
-            railOpen={railOpen}
+            railOpen={railPanelExpanded}
+            railToggleDisabled={leftRailLocked}
           />
         </div>
       </div>
@@ -588,7 +604,8 @@ export function AppHeader() {
             onBack={back}
             onForward={forward}
             onToggleRail={onToggleRail}
-            railOpen={railOpen}
+            railOpen={railPanelExpanded}
+            railToggleDisabled={leftRailLocked}
           />
         </div>
 

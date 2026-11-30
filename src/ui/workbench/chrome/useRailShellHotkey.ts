@@ -1,14 +1,16 @@
 import { useEffect } from "react";
 import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import { getActiveViewSlotLocks, isLeftRailToggleLocked } from "@/stores/workbench/layout/viewSlotLocks";
 import {
   getRailShellState,
   setRailShellMode,
 } from "@/stores/workbench/railShell";
 import { editorScopeOf } from "@/ui/workbench/overlays/afterEditorKeyHandled";
 
-/** Cmd/Ctrl+B steps the left rail through its collapse ladder:
- * expanded → spine → hidden → expanded (restoring always lands on the full
- * panel — if you're asking for the rail back, you want the panel). */
+/** Cmd/Ctrl+B toggles the left rail between expanded and the 46px icon spine,
+ * keeping the collapsed spine visible (restoring left if it was ever closed).
+ * Refuses to mutate the shared Projects rail preference during a locked
+ * takeover (e.g. Settings or Coding Mode). */
 export function useRailShellHotkey() {
   const layout = useLayoutPort();
   const { setSlotOpen } = useLayoutMax();
@@ -20,6 +22,9 @@ export function useRailShellHotkey() {
       // The editor owns this chord even if its current keymap leaves it
       // unhandled. Do not turn that into a global rail action.
       if (editorScopeOf(event.target)) return;
+      if (isLeftRailToggleLocked(getActiveViewSlotLocks(), layout.state)) {
+        return;
+      }
       event.preventDefault();
       if (layout.state.regions.left.mode !== "open") {
         setRailShellMode("expanded");
@@ -27,12 +32,7 @@ export function useRailShellHotkey() {
         setSlotOpen("left", true);
         return;
       }
-      if (getRailShellState().mode === "expanded") {
-        setRailShellMode("spine");
-        return;
-      }
-      layout.closeRegion("left");
-      setSlotOpen("left", false);
+      setRailShellMode(getRailShellState().mode === "expanded" ? "spine" : "expanded");
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);

@@ -36,6 +36,7 @@ export type TitlebarFileMenuItem =
       kind: "rail-toggle";
       targetOpen: boolean;
       label: "Show sidebar" | "Hide sidebar";
+      disabled?: boolean;
     };
 
 export type TitlebarContract = {
@@ -60,6 +61,7 @@ export type BuildTitlebarContractInput = {
   activeSurface?: SurfaceInstance | null;
   cwd?: string | null;
   leftOpen: boolean;
+  leftLocked?: boolean;
   rightOpen: boolean;
   session: {
     cycle: number | null;
@@ -73,6 +75,7 @@ export function buildTitlebarContract({
   activeSurface = null,
   cwd = null,
   leftOpen,
+  leftLocked = false,
   rightOpen,
   session,
 }: BuildTitlebarContractInput): TitlebarContract {
@@ -107,6 +110,7 @@ export function buildTitlebarContract({
           kind: "rail-toggle",
           targetOpen: !leftOpen,
           label: leftOpen ? "Hide sidebar" : "Show sidebar",
+          ...(leftLocked ? { disabled: true } : {}),
         },
       ],
     },

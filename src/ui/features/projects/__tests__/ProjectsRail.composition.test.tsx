@@ -211,6 +211,20 @@ describe("ProjectsRail collapsible-spine contract", () => {
     expect(container.querySelector('[data-rail-domain="sessions"]')).not.toBeNull();
   });
 
+  it("collapse rail button toggles expanded and spine while keeping the spine visible (T-613)", () => {
+    const { container, getByLabelText, getByTestId } = render(<ProjectsRail />);
+
+    fireEvent.click(getByLabelText("Collapse rail"));
+    expect(container.querySelector(".lens-rail-panel")).toBeNull();
+    expect(getByTestId("rail-spine")).toBeTruthy();
+    expect(layoutPort.current.closeRegion).not.toHaveBeenCalled();
+
+    // Clicking the button again in spine mode expands back instead of hiding the spine.
+    fireEvent.click(getByLabelText("Expand rail"));
+    expect(container.querySelector('[data-rail-domain="sessions"]')).not.toBeNull();
+    expect(layoutPort.current.closeRegion).not.toHaveBeenCalled();
+  });
+
   it("agents panel rows open the app panes (setting, not inspecting)", () => {
     const { getByLabelText, getByText } = render(<ProjectsRail />);
     fireEvent.click(getByLabelText("Agents"));

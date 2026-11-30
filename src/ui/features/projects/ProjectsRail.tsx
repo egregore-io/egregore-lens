@@ -5,7 +5,7 @@ import { listInlineRailSections } from "./projectRailSlots";
 import { Button, Separator } from "@/ui/design/primitives";
 import { Settings } from "lucide-react";
 import { PromptDialog } from "@/ui/design/patterns";
-import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import { useLayoutPort } from "@/stores/workbench/layout";
 import {
   resolveRegionExit,
   type RegionExitPorts,
@@ -109,7 +109,6 @@ export function ProjectsRail({
 }: Pick<PaneContributionRenderProps, "railContract"> = {}) {
   const rail = useProjectsRailModel();
   const layout = useLayoutPort();
-  const { setSlotOpen } = useLayoutMax();
   const shell = useRailShell();
   const ActiveRailRender = rail.activeRailRender;
   const inlineRailSections = listInlineRailSections();
@@ -141,14 +140,7 @@ export function ProjectsRail({
   }, [activeOwnerId, projectsConsoleActive]);
 
   const collapseStep = () => {
-    if (shell.mode === "expanded") {
-      setRailShellMode("spine");
-      return;
-    }
-    // Spine-only → fully hidden: the plain left-region close the File menu
-    // (and Cmd/Ctrl+B) already restores from.
-    layout.closeRegion("left");
-    setSlotOpen("left", false);
+    setRailShellMode(shell.mode === "expanded" ? "spine" : "expanded");
   };
 
   const renderProjectsSections = () => (

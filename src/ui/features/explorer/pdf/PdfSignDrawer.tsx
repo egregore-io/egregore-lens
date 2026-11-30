@@ -49,12 +49,14 @@ function renderTypedSignaturePng(text: string): string {
 export function PdfSignDrawer({
   activePageNumber,
   hasSignatureOnActivePage,
+  disabled = false,
   onPlaceSignature,
   onClearPageSignatures,
   onClose,
 }: {
   activePageNumber: number;
   hasSignatureOnActivePage: boolean;
+  disabled?: boolean;
   onPlaceSignature: (sig: SavedVisualSignature) => void;
   onClearPageSignatures: () => void;
   onClose: () => void;
@@ -88,6 +90,7 @@ export function PdfSignDrawer({
   };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (disabled) return;
     const canvas = padRef.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
@@ -133,6 +136,7 @@ export function PdfSignDrawer({
   };
 
   const handlePlace = () => {
+    if (disabled) return;
     const sig = buildCurrentSignature();
     if (!sig) return;
     persistSavedSignature(sig);
@@ -165,19 +169,19 @@ export function PdfSignDrawer({
         </div>
         <div className="pdf-subbar-actions">
           {hasSignatureOnActivePage ? (
-            <Button size="xs" variant="ghost" onClick={onClearPageSignatures}>
+            <Button size="xs" variant="ghost" disabled={disabled} onClick={onClearPageSignatures}>
               Clear Page {activePageNumber} stamp
             </Button>
           ) : null}
           <Button
             size="xs"
             variant="primary"
-            disabled={tab === "type" ? !typedName.trim() : !hasStroke && !saved}
+            disabled={disabled || (tab === "type" ? !typedName.trim() : !hasStroke && !saved)}
             onClick={handlePlace}
           >
             Place on Page {activePageNumber}
           </Button>
-          <Button size="xs" variant="ghost" onClick={onClose}>
+          <Button size="xs" variant="ghost" disabled={disabled} onClick={onClose}>
             Done
           </Button>
         </div>
@@ -197,7 +201,7 @@ export function PdfSignDrawer({
               onPointerUp={handlePointerUp}
               onPointerLeave={handlePointerUp}
             />
-            <Button size="xs" variant="ghost" onClick={clearPad}>
+            <Button size="xs" variant="ghost" disabled={disabled} onClick={clearPad}>
               Clear pad
             </Button>
             {saved && !hasStroke ? (
@@ -208,6 +212,7 @@ export function PdfSignDrawer({
           <input
             type="text"
             className="pdf-sign-type-input"
+            disabled={disabled}
             value={typedName}
             onChange={(e) => setTypedName(e.target.value)}
             placeholder="Type your signature…"

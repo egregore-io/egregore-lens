@@ -34,11 +34,13 @@ import {
   type PdfAnnotation,
   type PdfEditSnapshot,
   type PdfFormFieldMeta,
+  type PdfPageViewportGeometry,
   type PdfTool,
 } from "./pdf/pdfDocumentModel";
 import { PdfPageSheet, PdfPageThumb, type PdfSearchHit } from "./pdf/PdfPageSheet";
 import { PdfSignDrawer, type SavedVisualSignature } from "./pdf/PdfSignDrawer";
-import type { PdfEditorBridge } from "./pdf/useBinaryPdfEditing";
+import { sha256Hex } from "./pdf/pdfSha256";
+import type { PdfCommitBaselineOptions, PdfEditorBridge } from "./pdf/useBinaryPdfEditing";
 import "./pdf/PdfEditor.css";
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -55,13 +57,16 @@ const ZOOM_PX: Record<ZoomMode, number> = {
 export interface PdfFileViewerProps {
   file: WorkspaceFileReadResult;
   editable?: boolean;
+  saving?: boolean;
   hasDigitalSignature?: boolean;
+  needsSignedWriteConsent?: boolean;
   sigWarningDismissed?: boolean;
   suppressSigWarning?: boolean;
   onDismissSigWarning?: () => void;
+  onDiscardEdits?: () => void;
   onSaveCopy?: () => void;
   onRegisterBridge?: (bridge: PdfEditorBridge | null) => void;
-  onDirtyChange?: (dirty: boolean, structural: boolean) => void;
+  onDirtyChange?: (dirty: boolean, structural: boolean, revision?: number) => void;
   onDigitalSignatureDetected?: (signed: boolean) => void;
   onFindReady?: (openFind: (() => void) | null) => void;
   onOpenDefault?: (path: string) => void;
@@ -70,10 +75,13 @@ export interface PdfFileViewerProps {
 export function PdfFileViewer({
   file,
   editable = false,
+  saving = false,
   hasDigitalSignature = false,
+  needsSignedWriteConsent,
   sigWarningDismissed = false,
   suppressSigWarning = false,
   onDismissSigWarning,
+  onDiscardEdits,
   onSaveCopy,
   onRegisterBridge,
   onDirtyChange,
@@ -83,26 +91,29 @@ export function PdfFileViewer({
 }: PdfFileViewerProps) {
   const runtime = useLensRuntimeOptional();
   const title = useMemo(() => fileName(file.path), [file.path]);
+  const canMutate = Boolean(editable && !saving);
 
   const [loadState, setLoadState] = useState<"loading" | "ready" | "encrypted" | "error">("loading");
   const [statusMsg, setStatusMsg] = useState("Preparing PDF");
   const [passwordInput, setPasswordInput] = useState("");
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [unlockedPassword, setUnlockedPassword] = useState<string | undefined>(undefined);
-  const [reloadNonce, setReloadNonce] = useState(0);
 
   const [pdfDoc, setPdfDoc] = useState<pdfjs.PDFDocumentProxy | null>(null);
   const [extraPdfDocs, setExtraPdfDocs] = useState<Map<string, pdfjs.PDFDocumentProxy>>(() => new Map());
   const baseBytesRef = useRef<Uint8Array | null>(null);
+  const baseSha256Ref = useRef<string | null>(null);
   const extraSourcesRef = useRef<Map<string, Uint8Array>>(new Map());
   const initialFormValuesRef = useRef<Record<string, string | boolean>>({});
   const originalNumPagesRef = useRef(0);
+  const pageViewportsRef = useRef<Map<string, PdfPageViewportGeometry>>(new Map());
 
   const [formFields, setFormFields] = useState<PdfFormFieldMeta[]>([]);
   const [savedBaseline, setSavedBaseline] = useState<PdfEditSnapshot>(() => createInitialSnapshot(0));
   const [snapshot, setSnapshot] = useState<PdfEditSnapshot>(() => createInitialSnapshot(0));
   const [undoStack, setUndoStack] = useState<PdfEditSnapshot[]>([]);
   const [redoStack, setRedoStack] = useState<PdfEditSnapshot[]>([]);
+  const [editRevision, setEditRevision] = useState(0);
 
   const [railOpen, setRailOpen] = useState(true);
   const [activePageIdx, setActivePageIdx] = useState(0);
@@ -115,16 +126,27 @@ export function PdfFileViewer({
   const [searchHits, setSearchHits] = useState<PdfSearchHit[]>([]);
   const [currentHitIdx, setCurrentHitIdx] = useState(0);
 
+  const containerRef = useRef<HTMLElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const insertFileRef = useRef<HTMLInputElement | null>(null);
   const pageElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const loadGenRef = useRef(0);
+  const activeLoadingTaskRef = useRef<pdfjs.PDFDocumentLoadingTask | null>(null);
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const savedBaselineRef = useRef(savedBaseline);
   savedBaselineRef.current = savedBaseline;
   const unlockedPasswordRef = useRef(unlockedPassword);
   unlockedPasswordRef.current = unlockedPassword;
+  const loadStateRef = useRef(loadState);
+  loadStateRef.current = loadState;
+  const canMutateRef = useRef(canMutate);
+  canMutateRef.current = canMutate;
+  const editRevisionRef = useRef(editRevision);
+  editRevisionRef.current = editRevision;
+  const onDigitalSignatureDetectedRef = useRef(onDigitalSignatureDetected);
+  onDigitalSignatureDetectedRef.current = onDigitalSignatureDetected;
 
   const formFieldsByName = useMemo(() => {
     const map = new Map<string, PdfFormFieldMeta>();
@@ -132,10 +154,103 @@ export function PdfFileViewer({
     return map;
   }, [formFields]);
 
+  const openBytesIntoViewer = useCallback(
+    async (
+      bytes: Uint8Array,
+      sha256: string,
+      options: { resetSnapshot: boolean; password?: string },
+    ): Promise<{ loaded: boolean; hasDigitalSignature?: boolean; reason?: string }> => {
+      const myGen = ++loadGenRef.current;
+      if (activeLoadingTaskRef.current) {
+        void activeLoadingTaskRef.current.destroy();
+        activeLoadingTaskRef.current = null;
+      }
+      baseBytesRef.current = bytes;
+      baseSha256Ref.current = sha256;
+      const passwordToUse = options.password ?? unlockedPasswordRef.current;
+
+      try {
+        const loadingTask = pdfjs.getDocument({
+          data: bytes.slice(),
+          ...(passwordToUse ? { password: passwordToUse } : {}),
+        });
+        activeLoadingTaskRef.current = loadingTask;
+        const doc = await loadingTask.promise;
+        if (loadGenRef.current !== myGen) {
+          void loadingTask.destroy();
+          return { loaded: false, reason: "Superseded by a newer PDF load." };
+        }
+        setPdfDoc(doc);
+        originalNumPagesRef.current = doc.numPages;
+
+        let fields: PdfFormFieldMeta[] = [];
+        let signed = false;
+        try {
+          const meta = await inspectPdfMetadata(bytes, passwordToUse);
+          fields = meta.formFields;
+          signed = meta.hasDigitalSignature;
+        } catch {
+          // Keep viewer functional even if pdf-lib metadata inspection declines exotic encryption.
+        }
+        if (loadGenRef.current !== myGen) {
+          return { loaded: false, reason: "Superseded by a newer PDF load." };
+        }
+
+        const initialForms = Object.fromEntries(fields.map((f) => [f.name, f.value]));
+        initialFormValuesRef.current = initialForms;
+        setFormFields(fields);
+        onDigitalSignatureDetectedRef.current?.(signed);
+
+        if (options.resetSnapshot) {
+          pageViewportsRef.current.clear();
+          const initSnap = createInitialSnapshot(doc.numPages, initialForms);
+          setSavedBaseline(cloneSnapshot(initSnap));
+          setSnapshot(initSnap);
+          setUndoStack([]);
+          setRedoStack([]);
+          setActivePageIdx((cur) => Math.max(0, Math.min(cur, Math.max(0, doc.numPages - 1))));
+        }
+        setLoadState("ready");
+        setPasswordError(null);
+        setStatusMsg(`Page 1 of ${doc.numPages}`);
+        return { loaded: true, hasDigitalSignature: signed };
+      } catch (err) {
+        if (loadGenRef.current !== myGen) {
+          return { loaded: false, reason: "Superseded by a newer PDF load." };
+        }
+        const name = (err as { name?: string })?.name;
+        if (name === "PasswordException") {
+          setLoadState("encrypted");
+          setStatusMsg("Password-protected PDF");
+          if (passwordToUse) setPasswordError("Incorrect password — try again.");
+          return {
+            loaded: false,
+            reason: "Unlock this password-protected PDF before editing.",
+          };
+        }
+        const msg = err instanceof Error ? err.message : "PDF render failed";
+        setLoadState("error");
+        setStatusMsg(msg);
+        return { loaded: false, reason: msg };
+      }
+    },
+    [],
+  );
+
+  const openBytesIntoViewerRef = useRef(openBytesIntoViewer);
+  openBytesIntoViewerRef.current = openBytesIntoViewer;
+
   // Load PDF bytes (artifact server first, workspace chunked read fallback).
   useEffect(() => {
     let cancelled = false;
-    let activeTask: pdfjs.PDFDocumentLoadingTask | null = null;
+    const myGen = ++loadGenRef.current;
+    if (activeLoadingTaskRef.current) {
+      void activeLoadingTaskRef.current.destroy();
+      activeLoadingTaskRef.current = null;
+    }
+    baseBytesRef.current = null;
+    baseSha256Ref.current = null;
+    pageViewportsRef.current.clear();
     setLoadState("loading");
     setStatusMsg("Loading PDF");
     setPasswordError(null);
@@ -164,7 +279,7 @@ export function PdfFileViewer({
 
     void loadBytes()
       .then(async (bytes) => {
-        if (cancelled) return;
+        if (cancelled || loadGenRef.current !== myGen) return;
         if (!bytes || bytes.byteLength === 0) {
           setPdfDoc(null);
           setLoadState("error");
@@ -175,71 +290,38 @@ export function PdfFileViewer({
           );
           return;
         }
-        baseBytesRef.current = bytes;
-        const loadingTask = pdfjs.getDocument({
-          data: bytes.slice(),
-          ...(unlockedPassword ? { password: unlockedPassword } : {}),
+        const sha256 = await sha256Hex(bytes);
+        if (cancelled || loadGenRef.current !== myGen) return;
+        await openBytesIntoViewerRef.current(bytes, sha256, {
+          resetSnapshot: true,
+          password: unlockedPassword,
         });
-        activeTask = loadingTask;
-        const doc = await loadingTask.promise;
-        if (cancelled) {
-          void loadingTask.destroy();
-          return;
-        }
-        setPdfDoc(doc);
-        originalNumPagesRef.current = doc.numPages;
-
-        let fields: PdfFormFieldMeta[] = [];
-        let signed = false;
-        try {
-          const meta = await inspectPdfMetadata(bytes, unlockedPassword);
-          fields = meta.formFields;
-          signed = meta.hasDigitalSignature;
-        } catch {
-          // Keep viewer functional even if pdf-lib metadata inspection declines exotic encryption.
-        }
-        if (cancelled) return;
-
-        const initialForms = Object.fromEntries(fields.map((f) => [f.name, f.value]));
-        initialFormValuesRef.current = initialForms;
-        setFormFields(fields);
-        onDigitalSignatureDetected?.(signed);
-
-        const initSnap = createInitialSnapshot(doc.numPages, initialForms);
-        setSavedBaseline(cloneSnapshot(initSnap));
-        setSnapshot(initSnap);
-        setUndoStack([]);
-        setRedoStack([]);
-        setActivePageIdx(0);
-        setLoadState("ready");
-        setStatusMsg(`Page 1 of ${doc.numPages}`);
       })
       .catch((err) => {
-        if (cancelled) return;
-        const name = (err as { name?: string })?.name;
-        if (name === "PasswordException") {
-          setLoadState("encrypted");
-          setStatusMsg("Password-protected PDF");
-          if (unlockedPassword) setPasswordError("Incorrect password — try again.");
-          return;
-        }
+        if (cancelled || loadGenRef.current !== myGen) return;
         setLoadState("error");
         setStatusMsg(err instanceof Error ? err.message : "PDF render failed");
       });
 
     return () => {
       cancelled = true;
-      if (activeTask) void activeTask.destroy();
+      loadGenRef.current += 1;
+      if (activeLoadingTaskRef.current) {
+        void activeLoadingTaskRef.current.destroy();
+        activeLoadingTaskRef.current = null;
+      }
     };
-  }, [file.path, runtime, unlockedPassword, reloadNonce, onDigitalSignatureDetected]);
+  }, [file.path, runtime, unlockedPassword]);
 
-  // Reset tool to select when leaving Edit mode.
+  // Reset tool to select when leaving Edit mode or while a Save is pending.
   useEffect(() => {
     if (!editable) {
       setTool("select");
       setMoreOpen(false);
+    } else if (saving) {
+      setMoreOpen(false);
     }
-  }, [editable]);
+  }, [editable, saving]);
 
   // Report dirty state & structural state upward to FileViewer / FileEditBar.
   const isDirty = useMemo(() => !snapshotsEqual(snapshot, savedBaseline), [snapshot, savedBaseline]);
@@ -248,29 +330,66 @@ export function PdfFileViewer({
     [snapshot],
   );
   useEffect(() => {
-    onDirtyChange?.(isDirty, isStructural);
-  }, [isDirty, isStructural, onDirtyChange]);
+    onDirtyChange?.(isDirty, isStructural, editRevision);
+  }, [isDirty, isStructural, editRevision, onDirtyChange]);
 
-  // Register C30 save/discard bridge for useBinaryPdfEditing.
+  // Register C30 save/discard/baseline bridge for useBinaryPdfEditing.
   useEffect(() => {
     if (!onRegisterBridge) return;
     onRegisterBridge({
+      getBaseline: () => {
+        const base = baseBytesRef.current;
+        if (!base) return null;
+        return {
+          sha256: baseSha256Ref.current,
+          sizeBytes: base.byteLength,
+          ready: loadStateRef.current === "ready",
+        };
+      },
+      reloadBaseline: async (bytes: Uint8Array, sha256: string) =>
+        openBytesIntoViewerRef.current(bytes, sha256, { resetSnapshot: true }),
       serializeForSave: async () => {
         const base = baseBytesRef.current;
         if (!base) return null;
-        return applyPdfEditsToBytes(base, snapshotRef.current, {
+        if (loadStateRef.current === "encrypted") {
+          throw new Error("Unlock this password-protected PDF before saving.");
+        }
+        if (loadStateRef.current !== "ready") {
+          throw new Error("PDF preview is not ready to save yet.");
+        }
+        const capturedRevision = editRevisionRef.current;
+        const built = await applyPdfEditsToBytes(base, snapshotRef.current, {
           extraPdfSources: extraSourcesRef.current,
           password: unlockedPasswordRef.current,
           initialFormValues: initialFormValuesRef.current,
+          pageViewports: pageViewportsRef.current,
         });
+        return {
+          ...built,
+          baselineSha256: baseSha256Ref.current,
+          baselineSizeBytes: base.byteLength,
+          snapshotRevision: capturedRevision,
+        };
       },
-      commitSavedBaseline: (savedBytes: Uint8Array) => {
-        baseBytesRef.current = savedBytes;
-        const nextBase = cloneSnapshot(snapshotRef.current);
-        setSavedBaseline(nextBase);
-        setUndoStack([]);
-        setRedoStack([]);
-        setReloadNonce((n) => n + 1);
+      commitSavedBaseline: (savedBytes: Uint8Array, options?: PdfCommitBaselineOptions) => {
+        const newerEditsExist = Boolean(
+          options?.preserveNewerEdits ||
+            (options?.snapshotRevision !== undefined &&
+              editRevisionRef.current !== options.snapshotRevision),
+        );
+        const applyCommitted = (sha256: string) => {
+          baseBytesRef.current = savedBytes;
+          baseSha256Ref.current = sha256;
+          if (newerEditsExist) {
+            return;
+          }
+          void openBytesIntoViewerRef.current(savedBytes, sha256, { resetSnapshot: true });
+        };
+        if (options?.sha256) {
+          applyCommitted(options.sha256);
+        } else {
+          void sha256Hex(savedBytes).then(applyCommitted);
+        }
       },
       discardToBaseline: () => {
         setSnapshot(cloneSnapshot(savedBaselineRef.current));
@@ -350,40 +469,69 @@ export function PdfFileViewer({
     };
   }, [findQuery, pdfDoc, extraPdfDocs, snapshot.pages, loadState]);
 
-  // Mutate snapshot with full Undo/Redo history.
-  const pushSnapshot = useCallback((mutator: (draft: PdfEditSnapshot) => void) => {
-    setSnapshot((prev) => {
-      const next = cloneSnapshot(prev);
-      mutator(next);
-      setUndoStack((u) => [...u.slice(-29), cloneSnapshot(prev)]);
-      setRedoStack([]);
-      return next;
-    });
+  const bumpRevision = useCallback(() => {
+    editRevisionRef.current += 1;
+    setEditRevision(editRevisionRef.current);
   }, []);
 
+  // Mutate snapshot with full Undo/Redo history (strictly locked while Save is pending).
+  const pushSnapshot = useCallback(
+    (mutator: (draft: PdfEditSnapshot) => void) => {
+      if (!canMutateRef.current) return;
+      bumpRevision();
+      setSnapshot((prev) => {
+        const next = cloneSnapshot(prev);
+        mutator(next);
+        setUndoStack((u) => [...u.slice(-29), cloneSnapshot(prev)]);
+        setRedoStack([]);
+        return next;
+      });
+    },
+    [bumpRevision],
+  );
+
   const doUndo = useCallback(() => {
+    if (!canMutateRef.current) return;
     setUndoStack((prev) => {
       if (prev.length === 0) return prev;
+      bumpRevision();
       const target = prev[prev.length - 1];
       setRedoStack((r) => [...r, cloneSnapshot(snapshotRef.current)]);
       setSnapshot(target);
       return prev.slice(0, -1);
     });
-  }, []);
+  }, [bumpRevision]);
 
   const doRedo = useCallback(() => {
+    if (!canMutateRef.current) return;
     setRedoStack((prev) => {
       if (prev.length === 0) return prev;
+      bumpRevision();
       const target = prev[prev.length - 1];
       setUndoStack((u) => [...u, cloneSnapshot(snapshotRef.current)]);
       setSnapshot(target);
       return prev.slice(0, -1);
     });
-  }, []);
+  }, [bumpRevision]);
 
-  // Global keyboard shortcuts (Ctrl/Cmd+Z, Ctrl/Cmd+Y, Cmd+Shift+Z, Ctrl/Cmd+F, Escape).
+  // Pane-focus-scoped keyboard shortcuts (Ctrl/Cmd+Z, Ctrl/Cmd+Y, Cmd+Shift+Z, Ctrl/Cmd+F, Escape).
+  // Never intercepts shortcuts directed at another mounted PDF pane or unrelated focus target.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      const root = containerRef.current;
+      if (!root) return;
+      const target = event.target instanceof Node ? event.target : null;
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      const isSpecificTarget =
+        target !== null &&
+        target !== document &&
+        target !== document.documentElement &&
+        target !== document.body;
+      const inThisPane = isSpecificTarget
+        ? root.contains(target)
+        : Boolean(active && root.contains(active));
+      if (!inThisPane) return;
+
       const mod = event.ctrlKey || event.metaKey;
       if (mod && event.key.toLowerCase() === "f") {
         event.preventDefault();
@@ -391,7 +539,14 @@ export function PdfFileViewer({
         findInputRef.current?.select();
         return;
       }
-      if (editable && mod) {
+      if (canMutate && mod) {
+        const targetEl = target instanceof HTMLElement ? target : null;
+        if (
+          targetEl &&
+          (targetEl === findInputRef.current || targetEl.classList.contains("pdf-unlock-input"))
+        ) {
+          return;
+        }
         const k = event.key.toLowerCase();
         if (k === "z" && !event.shiftKey && undoStack.length > 0) {
           event.preventDefault();
@@ -416,7 +571,13 @@ export function PdfFileViewer({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [editable, undoStack.length, redoStack.length, doUndo, doRedo, moreOpen, tool]);
+  }, [canMutate, undoStack.length, redoStack.length, doUndo, doRedo, moreOpen, tool]);
+
+  const focusPaneOnPointerDown = (event: React.PointerEvent<HTMLElement>) => {
+    const el = event.target instanceof HTMLElement ? event.target : null;
+    if (el?.closest("input, textarea, select, button, a, [tabindex]")) return;
+    containerRef.current?.focus({ preventScroll: true });
+  };
 
   const scrollToPage = useCallback((idx: number) => {
     const pages = snapshotRef.current.pages;
@@ -438,6 +599,7 @@ export function PdfFileViewer({
 
   // Structural page operations (@cantoo/pdf-lib)
   const movePage = (idx: number, delta: -1 | 1) => {
+    if (!canMutateRef.current) return;
     const target = idx + delta;
     if (target < 0 || target >= snapshot.pages.length) return;
     pushSnapshot((draft) => {
@@ -448,6 +610,7 @@ export function PdfFileViewer({
   };
 
   const rotatePage = (idx: number) => {
+    if (!canMutateRef.current) return;
     pushSnapshot((draft) => {
       const p = draft.pages[idx];
       if (!p) return;
@@ -456,7 +619,7 @@ export function PdfFileViewer({
   };
 
   const deletePage = (idx: number) => {
-    if (snapshot.pages.length <= 1) return;
+    if (!canMutateRef.current || snapshot.pages.length <= 1) return;
     const removedId = snapshot.pages[idx]?.id;
     pushSnapshot((draft) => {
       draft.pages.splice(idx, 1);
@@ -468,6 +631,7 @@ export function PdfFileViewer({
   };
 
   const insertBlankPage = () => {
+    if (!canMutateRef.current) return;
     pushSnapshot((draft) => {
       draft.pages.splice(activePageIdx + 1, 0, {
         id: `blank-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -482,10 +646,15 @@ export function PdfFileViewer({
   const handleInsertPdfFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const picked = event.target.files?.[0];
     event.target.value = "";
-    if (!picked) return;
+    if (!picked || !canMutateRef.current) return;
     try {
       const bytes = new Uint8Array(await picked.arrayBuffer());
-      const extDoc = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+      const extTask = pdfjs.getDocument({ data: bytes.slice() });
+      const extDoc = await extTask.promise;
+      if (!canMutateRef.current) {
+        void extTask.destroy();
+        return;
+      }
       const sourceId = `ext-${Date.now()}`;
       extraSourcesRef.current.set(sourceId, bytes);
       setExtraPdfDocs((prev) => new Map(prev).set(sourceId, extDoc));
@@ -506,6 +675,7 @@ export function PdfFileViewer({
 
   // Annotations & Signatures
   const handleAddAnnotation = (ann: PdfAnnotation) => {
+    if (!canMutateRef.current) return;
     pushSnapshot((draft) => {
       draft.annotations.push(ann);
     });
@@ -513,6 +683,7 @@ export function PdfFileViewer({
 
   const textEditUndoIdRef = useRef<string | null>(null);
   const handleUpdateAnnotationText = (id: string, text: string) => {
+    if (!canMutateRef.current) return;
     if (textEditUndoIdRef.current !== id) {
       textEditUndoIdRef.current = id;
       pushSnapshot((draft) => {
@@ -522,6 +693,7 @@ export function PdfFileViewer({
       });
       return;
     }
+    bumpRevision();
     setSnapshot((prev) => ({
       ...prev,
       annotations: prev.annotations.map((a) =>
@@ -531,12 +703,14 @@ export function PdfFileViewer({
   };
 
   const handleDeleteAnnotation = (id: string) => {
+    if (!canMutateRef.current) return;
     pushSnapshot((draft) => {
       draft.annotations = draft.annotations.filter((a) => a.id !== id);
     });
   };
 
   const handleFormChange = (name: string, value: string | boolean) => {
+    if (!canMutateRef.current) return;
     pushSnapshot((draft) => {
       draft.formValues[name] = value;
     });
@@ -549,7 +723,7 @@ export function PdfFileViewer({
   );
 
   const handlePlaceSignature = (sig: SavedVisualSignature) => {
-    if (!activePage) return;
+    if (!activePage || !canMutateRef.current) return;
     pushSnapshot((draft) => {
       draft.annotations.push({
         id: `sig-${Date.now()}`,
@@ -566,7 +740,7 @@ export function PdfFileViewer({
   };
 
   const handleClearPageSignatures = () => {
-    if (!activePage) return;
+    if (!activePage || !canMutateRef.current) return;
     pushSnapshot((draft) => {
       draft.annotations = draft.annotations.filter(
         (a) => !(a.pageId === activePage.id && a.kind === "signature"),
@@ -579,8 +753,16 @@ export function PdfFileViewer({
     else pageElsRef.current.delete(pageId);
   }, []);
 
+  const handleViewportGeometry = useCallback((pageId: string, geom: PdfPageViewportGeometry) => {
+    pageViewportsRef.current.set(pageId, geom);
+  }, []);
+
+  const signedConsentPending =
+    needsSignedWriteConsent !== undefined
+      ? needsSignedWriteConsent
+      : Boolean(hasDigitalSignature && !sigWarningDismissed);
   const showSigWarningBanner = Boolean(
-    editable && hasDigitalSignature && !sigWarningDismissed && !suppressSigWarning,
+    editable && hasDigitalSignature && signedConsentPending && !suppressSigWarning,
   );
 
   const zoomWidthPx = ZOOM_PX[zoom];
@@ -599,7 +781,13 @@ export function PdfFileViewer({
   }, [searchHits, snapshot.pages]);
 
   return (
-    <section className="file-pdf-viewer pdf-editor-root" aria-label={`${title} PDF viewer`}>
+    <section
+      ref={containerRef}
+      tabIndex={-1}
+      className="file-pdf-viewer pdf-editor-root"
+      aria-label={`${title} PDF viewer`}
+      onPointerDown={focusPaneOnPointerDown}
+    >
       {/* Primary Toolbar (Read mode OR Edit mode) */}
       <div className="pdf-toolbar" role="toolbar" aria-label={editable ? "PDF editing tools" : "PDF reader controls"}>
         {editable ? (
@@ -619,7 +807,7 @@ export function PdfFileViewer({
               <button
                 type="button"
                 className="pdf-tb-btn"
-                disabled={undoStack.length === 0}
+                disabled={!canMutate || undoStack.length === 0}
                 title="Undo (Ctrl+Z)"
                 aria-label="Undo"
                 onClick={doUndo}
@@ -629,7 +817,7 @@ export function PdfFileViewer({
               <button
                 type="button"
                 className="pdf-tb-btn"
-                disabled={redoStack.length === 0}
+                disabled={!canMutate || redoStack.length === 0}
                 title="Redo (Ctrl+Y)"
                 aria-label="Redo"
                 onClick={doRedo}
@@ -640,6 +828,7 @@ export function PdfFileViewer({
               <button
                 type="button"
                 className="pdf-tb-btn"
+                disabled={!canMutate}
                 aria-pressed={tool === "highlight"}
                 title="Highlight region"
                 onClick={() => setTool((t) => (t === "highlight" ? "select" : "highlight"))}
@@ -652,6 +841,7 @@ export function PdfFileViewer({
                   <button
                     key={sw}
                     type="button"
+                    disabled={!canMutate}
                     className={`pdf-swatch is-${sw}${swatch === sw ? " is-active" : ""}`}
                     aria-label={`${sw} highlight`}
                     onClick={() => {
@@ -664,6 +854,7 @@ export function PdfFileViewer({
               <button
                 type="button"
                 className="pdf-tb-btn"
+                disabled={!canMutate}
                 aria-pressed={tool === "note"}
                 title="Add sticky note"
                 onClick={() => setTool((t) => (t === "note" ? "select" : "note"))}
@@ -674,6 +865,7 @@ export function PdfFileViewer({
               <button
                 type="button"
                 className="pdf-tb-btn"
+                disabled={!canMutate}
                 aria-pressed={tool === "text"}
                 title="Add overlay text box"
                 onClick={() => setTool((t) => (t === "text" ? "select" : "text"))}
@@ -684,6 +876,7 @@ export function PdfFileViewer({
               <button
                 type="button"
                 className="pdf-tb-btn"
+                disabled={!canMutate}
                 aria-pressed={tool === "draw"}
                 title="Freehand draw"
                 onClick={() => setTool((t) => (t === "draw" ? "select" : "draw"))}
@@ -694,6 +887,7 @@ export function PdfFileViewer({
               <button
                 type="button"
                 className="pdf-tb-btn pdf-hide-narrow"
+                disabled={!canMutate}
                 aria-pressed={tool === "sign"}
                 title="Visual signature stamp (non-X.509)"
                 onClick={() => setTool((t) => (t === "sign" ? "select" : "sign"))}
@@ -704,6 +898,7 @@ export function PdfFileViewer({
               <button
                 type="button"
                 className="pdf-tb-btn pdf-hide-narrow"
+                disabled={!canMutate}
                 aria-pressed={tool === "whiteout"}
                 title="Whiteout visual cover (does not strip underlying text)"
                 onClick={() => setTool((t) => (t === "whiteout" ? "select" : "whiteout"))}
@@ -739,6 +934,7 @@ export function PdfFileViewer({
                   <div className="pdf-pop" role="menu">
                     <button
                       type="button"
+                      disabled={!canMutate}
                       className={`pdf-pop-item${tool === "sign" ? " is-active" : ""}`}
                       onClick={() => { setTool("sign"); setMoreOpen(false); }}
                     >
@@ -746,6 +942,7 @@ export function PdfFileViewer({
                     </button>
                     <button
                       type="button"
+                      disabled={!canMutate}
                       className={`pdf-pop-item${tool === "whiteout" ? " is-active" : ""}`}
                       onClick={() => { setTool("whiteout"); setMoreOpen(false); }}
                     >
@@ -866,7 +1063,7 @@ export function PdfFileViewer({
         )}
       </div>
 
-      {/* Cryptographically signed PDF warning (strictly below FileEditBar Confirm/Leave priority!) */}
+      {/* Cryptographically signed PDF decision banner */}
       {showSigWarningBanner ? (
         <div className="pdf-subbar is-warn" role="status">
           <div className="pdf-subbar-left">
@@ -878,13 +1075,18 @@ export function PdfFileViewer({
           </div>
           <div className="pdf-subbar-actions">
             {onSaveCopy ? (
-              <Button size="xs" variant="primary" onClick={onSaveCopy}>
+              <Button size="xs" variant="primary" disabled={saving} onClick={onSaveCopy}>
                 Save a copy
               </Button>
             ) : null}
             {onDismissSigWarning ? (
-              <Button size="xs" variant="ghost" onClick={onDismissSigWarning}>
+              <Button size="xs" variant="ghost" disabled={saving} onClick={onDismissSigWarning}>
                 Edit original anyway
+              </Button>
+            ) : null}
+            {onDiscardEdits ? (
+              <Button size="xs" variant="ghost" disabled={saving} onClick={onDiscardEdits}>
+                Discard
               </Button>
             ) : null}
           </div>
@@ -909,6 +1111,7 @@ export function PdfFileViewer({
         <PdfSignDrawer
           activePageNumber={activePageIdx + 1}
           hasSignatureOnActivePage={hasSignatureOnActivePage}
+          disabled={!canMutate}
           onPlaceSignature={handlePlaceSignature}
           onClearPageSignatures={handleClearPageSignatures}
           onClose={() => setTool("select")}
@@ -928,6 +1131,7 @@ export function PdfFileViewer({
                 <button
                   type="button"
                   className="pdf-tb-btn"
+                  disabled={!canMutate}
                   title="Insert blank page"
                   aria-label="Insert blank page"
                   onClick={insertBlankPage}
@@ -937,6 +1141,7 @@ export function PdfFileViewer({
                 <button
                   type="button"
                   className="pdf-tb-btn"
+                  disabled={!canMutate}
                   title="Insert pages from another PDF"
                   onClick={() => insertFileRef.current?.click()}
                 >
@@ -946,6 +1151,7 @@ export function PdfFileViewer({
                   ref={insertFileRef}
                   type="file"
                   accept="application/pdf,.pdf"
+                  disabled={!canMutate}
                   hidden
                   onChange={(e) => void handleInsertPdfFile(e)}
                 />
@@ -966,6 +1172,7 @@ export function PdfFileViewer({
                   displayNumber={idx + 1}
                   active={idx === activePageIdx}
                   editable={editable}
+                  saving={saving}
                   canMoveUp={idx > 0}
                   canMoveDown={idx < snapshot.pages.length - 1}
                   canDelete={snapshot.pages.length > 1}
@@ -1024,6 +1231,7 @@ export function PdfFileViewer({
                   displayNumber={idx + 1}
                   zoomWidthPx={zoomWidthPx}
                   editable={editable}
+                  saving={saving}
                   activeTool={tool}
                   highlightSwatch={swatch}
                   annotations={snapshot.annotations.filter((a) => a.pageId === item.id)}
@@ -1038,6 +1246,7 @@ export function PdfFileViewer({
                   onDeleteAnnotation={handleDeleteAnnotation}
                   onSelectPage={() => setActivePageIdx(idx)}
                   registerPageEl={registerPageEl}
+                  onViewportGeometry={handleViewportGeometry}
                 />
               );
             })
@@ -1065,11 +1274,13 @@ export function PdfFileViewer({
         </span>
         <span>
           {editable
-            ? isDirty
-              ? isStructural
-                ? "Edit mode · structural save"
-                : "Edit mode · unsaved changes"
-              : "Edit mode"
+            ? saving
+              ? "Edit mode · saving…"
+              : isDirty
+                ? isStructural
+                  ? "Edit mode · structural save"
+                  : "Edit mode · unsaved changes"
+                : "Edit mode"
             : "Read mode"}
         </span>
       </footer>

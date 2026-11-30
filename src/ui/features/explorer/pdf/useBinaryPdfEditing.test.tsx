@@ -1,0 +1,554 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { type ReactNode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { PDFDocument } from "@cantoo/pdf-lib";
+import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
+import { subscribeUserActions, type UserActionFact } from "@/stores/userActions";
+import * as toastsModule from "@/stores/toasts";
+import { sha256Hex } from "./pdfSha256";
+import { useBinaryPdfEditing, type PdfEditorBridge } from "./useBinaryPdfEditing";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const FIXED_DATE = new Date("2026-01-01T00:00:00.000Z");
+
+async function makePdf(pages: number, tag = ""): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  doc.setCreationDate(FIXED_DATE);
+  doc.setModificationDate(FIXED_DATE);
+  if (tag) doc.setTitle(tag);
+  for (let i = 0; i < pages; i += 1) {
+    doc.addPage([420, 600]);
+  }
+  return new Uint8Array(await doc.save());
+}
+
+describe("useBinaryPdfEditing (T-584 C30 hardening)", () => {
+  it("reloads a stale preview when disk bytes match Begin receipt and uses honest non-incremental toast wording", async () => {
+    const oldBytes = await makePdf(1, "v1");
+    const newBytes = await makePdf(2, "v2");
+    const oldSha = await sha256Hex(oldBytes);
+    const newSha = await sha256Hex(newBytes);
+    const toastSpy = vi.spyOn(toastsModule, "toast");
+
+    const beginBinaryFileEdit = vi.fn(async () => ({
+      path: "/repo/doc.pdf",
+      editable: true,
+      reason: null,
+      grant_id: "grant-v2",
+      size_bytes: newBytes.byteLength,
+      sha256: newSha,
+      max_bytes: 50 * 1024 * 1024,
+    }));
+    const readBinaryFile = vi.fn(async () => newBytes);
+    const saveBinaryFileEdit = vi.fn(async () => ({
+      path: "/repo/doc.pdf",
+      status: "saved" as const,
+      refusal: null,
+      message: null,
+      replayed: false,
+      written: true,
+      size_bytes: newBytes.byteLength,
+    }));
+    const runtime = createTestRuntime({
+      workspace: {
+        ...createTestRuntime().workspace,
+        beginBinaryFileEdit,
+        readBinaryFile,
+        saveBinaryFileEdit,
+      },
+    });
+
+    let loadedBytes = oldBytes;
+    let loadedSha = oldSha;
+    const reloadBaseline = vi.fn(async (bytes: Uint8Array, sha256: string) => {
+      loadedBytes = bytes;
+      loadedSha = sha256;
+      return { loaded: true, hasDigitalSignature: false };
+    });
+    const commitSavedBaseline = vi.fn();
+
+    const { result } = renderHook(
+      () =>
+        useBinaryPdfEditing({
+          enabled: true,
+          visit: 1,
+          owner: "pane-owner-1",
+          file: {
+            path: "/repo/doc.pdf",
+            contents: "",
+            lines: 0,
+            tokens: 0,
+            binary: true,
+            truncated: false,
+            size_bytes: oldBytes.byteLength,
+          },
+        }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+        ),
+      },
+    );
+
+    const bridge: PdfEditorBridge = {
+      getBaseline: () => ({ sha256: loadedSha, sizeBytes: loadedBytes.byteLength, ready: true }),
+      reloadBaseline,
+      serializeForSave: async () => ({
+        bytes: loadedBytes,
+        usedStructuralPass: false,
+        baselineSha256: loadedSha,
+        baselineSizeBytes: loadedBytes.byteLength,
+      }),
+      commitSavedBaseline,
+      discardToBaseline: vi.fn(),
+    };
+    act(() => result.current.registerBridge(bridge));
+
+    await act(async () => {
+      await result.current.begin();
+    });
+
+    expect(reloadBaseline).toHaveBeenCalledWith(newBytes, newSha);
+    expect(result.current.editing).toBe(true);
+
+    act(() => result.current.reportDirty(true, false));
+    const outcome = await act(async () => result.current.confirmSave());
+    expect(outcome).toBe("saved");
+    expect(saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+    expect(saveBinaryFileEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        grantId: "grant-v2",
+        visitId: "pane-owner-1",
+        path: "/repo/doc.pdf",
+      }),
+    );
+
+    // Honest save toast wording (never falsely claims "incremental")
+    const messages = toastSpy.mock.calls.map(([arg]) => arg.message);
+    expect(messages.some((m) => /incremental/i.test(m))).toBe(false);
+    expect(messages.some((m) => /PDF rewrite/i.test(m))).toBe(true);
+  });
+
+  it("fails closed when same-size preview SHA-256 differs from Begin grant and cannot reload", async () => {
+    const bytesA = await makePdf(1, "AAA");
+    const bytesB = await makePdf(1, "BBB");
+    expect(bytesA.byteLength).toBe(bytesB.byteLength);
+    const shaA = await sha256Hex(bytesA);
+    const shaB = await sha256Hex(bytesB);
+    expect(shaA).not.toBe(shaB);
+
+    const beginBinaryFileEdit = vi.fn(async () => ({
+      path: "/repo/same-size.pdf",
+      editable: true,
+      reason: null,
+      grant_id: "grant-b",
+      size_bytes: bytesB.byteLength,
+      sha256: shaB,
+      max_bytes: 50 * 1024 * 1024,
+    }));
+    const saveBinaryFileEdit = vi.fn();
+    const runtime = createTestRuntime({
+      workspace: {
+        ...createTestRuntime().workspace,
+        beginBinaryFileEdit,
+        saveBinaryFileEdit,
+      },
+    });
+
+    const { result } = renderHook(
+      () =>
+        useBinaryPdfEditing({
+          enabled: true,
+          visit: 1,
+          owner: "pane-owner-2",
+          file: {
+            path: "/repo/same-size.pdf",
+            contents: "",
+            lines: 0,
+            tokens: 0,
+            binary: true,
+            truncated: false,
+            size_bytes: bytesA.byteLength,
+          },
+        }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+        ),
+      },
+    );
+
+    act(() =>
+      result.current.registerBridge({
+        serializeForSave: async () => ({
+          bytes: bytesA,
+          usedStructuralPass: false,
+          baselineSha256: shaA,
+          baselineSizeBytes: bytesA.byteLength,
+        }),
+        commitSavedBaseline: vi.fn(),
+        discardToBaseline: vi.fn(),
+      }),
+    );
+
+    await act(async () => {
+      await result.current.begin();
+    });
+    act(() => result.current.reportDirty(true, false));
+    const outcome = await act(async () => result.current.confirmSave());
+    expect(outcome).toBe("failed");
+    expect(saveBinaryFileEdit).not.toHaveBeenCalled();
+    expect(result.current.error).toMatch(/out of date/i);
+  });
+
+  it("blocks Save and Save & Leave on signed PDFs until explicit consent on verified baseline, while keeping Discard and Save a copy working", async () => {
+    const bytes = await makePdf(1, "signed");
+    const digest = await sha256Hex(bytes);
+
+    const beginBinaryFileEdit = vi.fn(async () => ({
+      path: "/repo/signed.pdf",
+      editable: true,
+      reason: null,
+      grant_id: "grant-signed-1",
+      size_bytes: bytes.byteLength,
+      sha256: digest,
+      max_bytes: 50 * 1024 * 1024,
+    }));
+    const saveBinaryFileEdit = vi.fn(async () => ({
+      path: "/repo/signed.pdf",
+      status: "saved" as const,
+      refusal: null,
+      message: null,
+      replayed: false,
+      written: true,
+      size_bytes: bytes.byteLength,
+    }));
+    const saveBinaryFileCopy = vi.fn(async () => ({
+      path: "/repo/signed (edited copy).pdf",
+      status: "saved" as const,
+      refusal: null,
+      message: null,
+      replayed: false,
+      written: true,
+      size_bytes: bytes.byteLength,
+    }));
+
+    const runtime = createTestRuntime({
+      workspace: {
+        ...createTestRuntime().workspace,
+        beginBinaryFileEdit,
+        saveBinaryFileEdit,
+        saveBinaryFileCopy,
+      },
+    });
+    const onOpenPath = vi.fn();
+
+    const { result } = renderHook(
+      () =>
+        useBinaryPdfEditing({
+          enabled: true,
+          visit: 1,
+          owner: "pane-signed",
+          onOpenPath,
+          file: {
+            path: "/repo/signed.pdf",
+            contents: "",
+            lines: 0,
+            tokens: 0,
+            binary: true,
+            truncated: false,
+            size_bytes: bytes.byteLength,
+          },
+        }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+        ),
+      },
+    );
+
+    act(() =>
+      result.current.registerBridge({
+        getBaseline: () => ({ sha256: digest, sizeBytes: bytes.byteLength, ready: true }),
+        serializeForSave: async () => ({
+          bytes,
+          usedStructuralPass: false,
+          baselineSha256: digest,
+          baselineSizeBytes: bytes.byteLength,
+        }),
+        commitSavedBaseline: vi.fn(),
+        discardToBaseline: vi.fn(),
+      }),
+    );
+
+    act(() => result.current.reportDigitalSignature(true));
+    await act(async () => {
+      await result.current.begin();
+    });
+    act(() => result.current.reportDirty(true, false));
+
+    expect(result.current.needsSignedWriteConsent).toBe(true);
+
+    // requestSave, confirmSave, and saveAndConfirm must ALL refuse without consent!
+    act(() => result.current.requestSave());
+    expect(result.current.confirmingSave).toBe(false);
+    expect(result.current.signedDecisionRequired).toBe(true);
+
+    const saveOutcome = await act(async () => result.current.confirmSave());
+    expect(saveOutcome).toBe("failed");
+
+    const leaveOutcome = await act(async () => result.current.saveAndConfirm());
+    expect(leaveOutcome).toBe("failed");
+    expect(saveBinaryFileEdit).not.toHaveBeenCalled();
+
+    // Save a copy works WITHOUT signature-loss consent!
+    await act(async () => {
+      await result.current.saveCopy();
+    });
+    expect(saveBinaryFileCopy).toHaveBeenCalledTimes(1);
+    expect(onOpenPath).toHaveBeenCalledWith("/repo/signed (edited copy).pdf");
+
+    // Re-enter edit -> explicit consent allows Save & Leave
+    await act(async () => {
+      await result.current.begin();
+    });
+    act(() => result.current.reportDirty(true, false));
+    act(() => result.current.grantSignedWriteConsent());
+    expect(result.current.needsSignedWriteConsent).toBe(false);
+
+    const consentedOutcome = await act(async () => result.current.saveAndConfirm());
+    expect(consentedOutcome).toBe("saved");
+    expect(saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it("acknowledges only the dispatched revision and preserves newer post-dispatch edits", async () => {
+    const bytes = await makePdf(1, "rev");
+    const digest = await sha256Hex(bytes);
+
+    let resolveSave!: (value: {
+      path: string;
+      status: "saved";
+      refusal: null;
+      message: null;
+      replayed: boolean;
+      written: boolean;
+      size_bytes: number;
+    }) => void;
+    const saveBinaryFileEdit = vi.fn(
+      () =>
+        new Promise<{
+          path: string;
+          status: "saved";
+          refusal: null;
+          message: null;
+          replayed: boolean;
+          written: boolean;
+          size_bytes: number;
+        }>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    const beginBinaryFileEdit = vi.fn(async () => ({
+      path: "/repo/rev.pdf",
+      editable: true,
+      reason: null,
+      grant_id: "grant-rev",
+      size_bytes: bytes.byteLength,
+      sha256: digest,
+      max_bytes: 50 * 1024 * 1024,
+    }));
+
+    const runtime = createTestRuntime({
+      workspace: {
+        ...createTestRuntime().workspace,
+        beginBinaryFileEdit,
+        saveBinaryFileEdit,
+      },
+    });
+    const commitSavedBaseline = vi.fn();
+
+    const { result } = renderHook(
+      () =>
+        useBinaryPdfEditing({
+          enabled: true,
+          visit: 1,
+          owner: "pane-rev",
+          file: {
+            path: "/repo/rev.pdf",
+            contents: "",
+            lines: 0,
+            tokens: 0,
+            binary: true,
+            truncated: false,
+            size_bytes: bytes.byteLength,
+          },
+        }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+        ),
+      },
+    );
+
+    act(() =>
+      result.current.registerBridge({
+        getBaseline: () => ({ sha256: digest, sizeBytes: bytes.byteLength, ready: true }),
+        serializeForSave: async () => ({
+          bytes,
+          usedStructuralPass: false,
+          baselineSha256: digest,
+          baselineSizeBytes: bytes.byteLength,
+          snapshotRevision: 1,
+        }),
+        commitSavedBaseline,
+        discardToBaseline: vi.fn(),
+      }),
+    );
+
+    await act(async () => {
+      await result.current.begin();
+    });
+    act(() => result.current.reportDirty(true, false, 1));
+
+    let savePromise!: Promise<string>;
+    act(() => {
+      savePromise = result.current.confirmSave();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Simulate a newer edit landing while Save is in flight (revision 2 > dispatched 1)
+    act(() => result.current.reportDirty(true, false, 2));
+
+    await act(async () => {
+      resolveSave({
+        path: "/repo/rev.pdf",
+        status: "saved",
+        refusal: null,
+        message: null,
+        replayed: false,
+        written: true,
+        size_bytes: bytes.byteLength,
+      });
+      await savePromise;
+    });
+
+    expect(commitSavedBaseline).toHaveBeenCalledWith(
+      bytes,
+      expect.objectContaining({ preserveNewerEdits: true, snapshotRevision: 1 }),
+    );
+    // Newer post-dispatch edit must stay dirty (never falsely marked clean!)
+    expect(result.current.dirty).toBe(true);
+  });
+
+  it("uses prepareEdit selected spelling and emits owner-fenced C30 action facts", async () => {
+    const bytes = await makePdf(1, "symlink-check");
+    const digest = await sha256Hex(bytes);
+    const prepareEdit = vi.fn(async () => ({
+      selectedPath: "/repo/link-to-doc.pdf",
+      visitId: "exact-pane-token",
+    }));
+    const beginBinaryFileEdit = vi.fn(async () => ({
+      path: "/repo/real-doc.pdf",
+      editable: true,
+      reason: null,
+      grant_id: "grant-real",
+      size_bytes: bytes.byteLength,
+      sha256: digest,
+      max_bytes: 50 * 1024 * 1024,
+    }));
+    const saveBinaryFileEdit = vi.fn(async () => ({
+      path: "/repo/real-doc.pdf",
+      status: "saved" as const,
+      refusal: null,
+      message: null,
+      replayed: false,
+      written: true,
+      size_bytes: bytes.byteLength,
+    }));
+    const runtime = createTestRuntime({
+      workspace: {
+        ...createTestRuntime().workspace,
+        beginBinaryFileEdit,
+        saveBinaryFileEdit,
+      },
+    });
+
+    const facts: UserActionFact[] = [];
+    const unsubscribe = subscribeUserActions((fact) => facts.push(fact));
+
+    try {
+      const { result } = renderHook(
+        () =>
+          useBinaryPdfEditing({
+            enabled: true,
+            visit: 9,
+            owner: "exact-pane-token",
+            prepareEdit,
+            file: {
+              path: "/repo/real-doc.pdf",
+              contents: "",
+              lines: 0,
+              tokens: 0,
+              binary: true,
+              truncated: false,
+              size_bytes: bytes.byteLength,
+            },
+          }),
+        {
+          wrapper: ({ children }: { children: ReactNode }) => (
+            <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+          ),
+        },
+      );
+
+      act(() =>
+        result.current.registerBridge({
+          getBaseline: () => ({ sha256: digest, sizeBytes: bytes.byteLength, ready: true }),
+          serializeForSave: async () => ({
+            bytes,
+            usedStructuralPass: false,
+            baselineSha256: digest,
+            baselineSizeBytes: bytes.byteLength,
+          }),
+          commitSavedBaseline: vi.fn(),
+          discardToBaseline: vi.fn(),
+        }),
+      );
+
+      await act(async () => {
+        await result.current.begin();
+      });
+      expect(prepareEdit).toHaveBeenCalledTimes(1);
+      expect(beginBinaryFileEdit).toHaveBeenCalledWith(
+        "/repo/link-to-doc.pdf",
+        "exact-pane-token",
+      );
+
+      act(() => result.current.reportDirty(true, false));
+      await act(async () => {
+        await result.current.saveAndConfirm();
+      });
+
+      expect(saveBinaryFileEdit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: "/repo/link-to-doc.pdf",
+          visitId: "exact-pane-token",
+          grantId: "grant-real",
+        }),
+      );
+
+      const phases = facts.filter((f) => f.action === "file.edit").map((f) => f.phase);
+      expect(phases).toEqual(["intent", "started", "succeeded"]);
+      expect(facts.every((f) => f.session_id === undefined)).toBe(true);
+    } finally {
+      unsubscribe();
+    }
+  });
+});

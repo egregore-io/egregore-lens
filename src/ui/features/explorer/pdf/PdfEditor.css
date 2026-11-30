@@ -32,6 +32,10 @@
   container-name: pdf-editor;
 }
 
+.pdf-editor-root:focus {
+  outline: none;
+}
+
 /* Primary Read / Edit Contextual Toolbar */
 .pdf-toolbar {
   position: relative;

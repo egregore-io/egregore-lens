@@ -33,6 +33,7 @@ export function PdfPageThumb({
   displayNumber,
   active,
   editable,
+  saving = false,
   canMoveUp,
   canMoveDown,
   canDelete,
@@ -47,6 +48,7 @@ export function PdfPageThumb({
   displayNumber: number;
   active: boolean;
   editable: boolean;
+  saving?: boolean;
   canMoveUp: boolean;
   canMoveDown: boolean;
   canDelete: boolean;
@@ -120,7 +122,7 @@ export function PdfPageThumb({
             <button
               type="button"
               className="pdf-thumb-op"
-              disabled={!canMoveUp}
+              disabled={saving || !canMoveUp}
               title="Move page up"
               aria-label={`Move page ${displayNumber} up`}
               onClick={onMoveUp}
@@ -130,7 +132,7 @@ export function PdfPageThumb({
             <button
               type="button"
               className="pdf-thumb-op"
-              disabled={!canMoveDown}
+              disabled={saving || !canMoveDown}
               title="Move page down"
               aria-label={`Move page ${displayNumber} down`}
               onClick={onMoveDown}
@@ -140,6 +142,7 @@ export function PdfPageThumb({
             <button
               type="button"
               className="pdf-thumb-op"
+              disabled={saving}
               title="Rotate 90° clockwise"
               aria-label={`Rotate page ${displayNumber} 90 degrees`}
               onClick={onRotate}
@@ -149,7 +152,7 @@ export function PdfPageThumb({
             <button
               type="button"
               className="pdf-thumb-op"
-              disabled={!canDelete}
+              disabled={saving || !canDelete}
               title="Delete page"
               aria-label={`Delete page ${displayNumber}`}
               onClick={onDelete}
@@ -170,6 +173,7 @@ export function PdfPageSheet({
   displayNumber,
   zoomWidthPx,
   editable,
+  saving = false,
   activeTool,
   highlightSwatch,
   annotations,
@@ -192,6 +196,7 @@ export function PdfPageSheet({
   displayNumber: number;
   zoomWidthPx: number;
   editable: boolean;
+  saving?: boolean;
   activeTool: PdfTool;
   highlightSwatch: HighlightSwatch;
   annotations: PdfAnnotation[];
@@ -326,7 +331,9 @@ export function PdfPageSheet({
   };
 
   const drawingToolActive =
-    editable && (activeTool === "highlight" || activeTool === "whiteout" || activeTool === "draw" || activeTool === "note" || activeTool === "text");
+    editable &&
+    !saving &&
+    (activeTool === "highlight" || activeTool === "whiteout" || activeTool === "draw" || activeTool === "note" || activeTool === "text");
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!drawingToolActive || event.button !== 0) return;
@@ -379,6 +386,11 @@ export function PdfPageSheet({
   };
 
   const handlePointerUp = () => {
+    if (saving) {
+      setLiveStroke(null);
+      setDragBox(null);
+      return;
+    }
     if (liveStroke) {
       if (liveStroke.length >= 2) {
         onAddAnnotation({
@@ -516,7 +528,7 @@ export function PdfPageSheet({
           const meta = formFieldsByName.get(w.name);
           if (!meta) return null;
           const val = formValues[w.name] ?? meta.value;
-          const disabled = !editable || meta.readOnly;
+          const disabled = !editable || saving || meta.readOnly;
           const style = {
             left: `${w.leftPct}%`,
             top: `${w.topPct}%`,
@@ -588,6 +600,7 @@ export function PdfPageSheet({
                   <button
                     type="button"
                     className="pdf-ann-del"
+                    disabled={saving}
                     aria-label="Remove highlight"
                     onClick={() => onDeleteAnnotation(ann.id)}
                   >
@@ -614,6 +627,7 @@ export function PdfPageSheet({
                   <button
                     type="button"
                     className="pdf-ann-del"
+                    disabled={saving}
                     aria-label="Remove whiteout"
                     onClick={() => onDeleteAnnotation(ann.id)}
                   >
@@ -635,6 +649,7 @@ export function PdfPageSheet({
                     <button
                       type="button"
                       className="pdf-ann-del"
+                      disabled={saving}
                       aria-label="Remove note"
                       onClick={() => onDeleteAnnotation(ann.id)}
                     >
@@ -642,6 +657,7 @@ export function PdfPageSheet({
                     </button>
                     <textarea
                       rows={2}
+                      disabled={saving}
                       value={ann.text}
                       aria-label="Sticky note text"
                       onChange={(e) => onUpdateAnnotationText(ann.id, e.target.value)}
@@ -669,6 +685,7 @@ export function PdfPageSheet({
                     <button
                       type="button"
                       className="pdf-ann-del"
+                      disabled={saving}
                       aria-label="Remove text box"
                       onClick={() => onDeleteAnnotation(ann.id)}
                     >
@@ -676,6 +693,7 @@ export function PdfPageSheet({
                     </button>
                     <textarea
                       rows={2}
+                      disabled={saving}
                       value={ann.text}
                       aria-label="Overlay text"
                       onChange={(e) => onUpdateAnnotationText(ann.id, e.target.value)}
@@ -704,6 +722,7 @@ export function PdfPageSheet({
                   <button
                     type="button"
                     className="pdf-ann-del"
+                    disabled={saving}
                     aria-label="Remove signature"
                     onClick={() => onDeleteAnnotation(ann.id)}
                   >

@@ -27,7 +27,7 @@ import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/
 import { useCleanFilePreviewRefresh, type RefreshCleanPreview } from "./useCleanFilePreviewRefresh";
 import { fileFrameDeclaration } from "./fileFrameHeader";
 import { PdfFileViewer } from "./PdfFileViewer";
-import { useBinaryPdfEditing } from "./pdf/useBinaryPdfEditing";
+import { useBinaryPdfEditing, type PrepareBinaryFileEdit } from "./pdf/useBinaryPdfEditing";
 import { ImageFileViewer } from "./ImageFileViewer";
 import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
 import { FileEditBar, type PendingLeavePrompt } from "./FileEditBar";
@@ -116,6 +116,7 @@ export function FileViewer({
   fileVisit,
   onOpenFileEdit,
   onOpenWorkspaceFileEdit,
+  onPrepareBinaryFileEdit,
   onSaveFile,
   onRefreshCleanPreview,
   leaveGuardRef,
@@ -171,6 +172,8 @@ export function FileViewer({
   onOpenFileEdit?: OpenFileEdit;
   /** The workspace route only, for the explicit "save on disk instead" choice. */
   onOpenWorkspaceFileEdit?: OpenFileEdit;
+  /** Fresh visit-tagged read and exact selected spelling for binary workspace edits. */
+  onPrepareBinaryFileEdit?: PrepareBinaryFileEdit;
   onSaveFile?: SaveFileEdit;
   onRefreshCleanPreview?: RefreshCleanPreview;
   /** Optional ref allowing host surfaces (e.g. file tree) to honor the unsaved-changes guard. */
@@ -212,7 +215,10 @@ export function FileViewer({
   const pdfEditing = useBinaryPdfEditing({
     enabled: Boolean(isPdfFile && canEditFile && !versionPreview && !pdfOversize),
     file: isPdfFile ? file : null,
+    selectedPath: isPdfFile ? activePath : null,
     visit: fileVisit,
+    owner: fileEditOwner,
+    prepareEdit: onPrepareBinaryFileEdit,
     onOpenPath,
     onAfterSave: () => {
       if (file && onRefreshCleanPreview) {
@@ -853,10 +859,16 @@ export function FileViewer({
         <PdfFileViewer
           file={displayedFile}
           editable={pdfEditing.editing}
+          saving={pdfEditing.savePending}
           hasDigitalSignature={pdfEditing.hasDigitalSignature}
-          sigWarningDismissed={pdfEditing.sigWarningDismissed}
-          suppressSigWarning={pdfEditing.confirmingSave || Boolean(pendingLeave)}
-          onDismissSigWarning={pdfEditing.dismissSigWarning}
+          needsSignedWriteConsent={pdfEditing.needsSignedWriteConsent}
+          sigWarningDismissed={!pdfEditing.needsSignedWriteConsent}
+          suppressSigWarning={
+            !pdfEditing.signedDecisionRequired &&
+            (pdfEditing.confirmingSave || Boolean(pendingLeave))
+          }
+          onDismissSigWarning={pdfEditing.grantSignedWriteConsent}
+          onDiscardEdits={() => pdfEditing.cancel("discarded")}
           onSaveCopy={() => void pdfEditing.saveCopy()}
           onRegisterBridge={pdfEditing.registerBridge}
           onDirtyChange={pdfEditing.reportDirty}

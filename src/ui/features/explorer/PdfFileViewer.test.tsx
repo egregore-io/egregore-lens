@@ -1,19 +1,89 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { PDFDocument, StandardFonts } from "@cantoo/pdf-lib";
 import { LensRuntimeProvider, createTestRuntime } from "@/runtime";
 import { FileViewer } from "./FileViewer";
+import { PdfFileViewer } from "./PdfFileViewer";
+import { buildPageViewportGeometry } from "./pdf/pdfDocumentModel";
+import { sha256Hex } from "./pdf/pdfSha256";
+import type { PdfEditorBridge } from "./pdf/useBinaryPdfEditing";
+
+// jsdom cannot spawn pdf.js's ESM web worker; back pdfjs.getDocument with real @cantoo/pdf-lib parsing.
+vi.mock("pdfjs-dist/legacy/build/pdf.mjs", async () => {
+  const { PDFDocument: PdfLibDoc } = await import("@cantoo/pdf-lib");
+  const { buildPageViewportGeometry: buildGeom } = await import("./pdf/pdfDocumentModel");
+  return {
+    GlobalWorkerOptions: { workerSrc: "" },
+    Util: {
+      transform: (m1: number[], m2: number[]) => [
+        m1[0] * m2[0] + m1[2] * m2[1],
+        m1[1] * m2[0] + m1[3] * m2[1],
+        m1[0] * m2[2] + m1[2] * m2[3],
+        m1[1] * m2[2] + m1[3] * m2[3],
+        m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+        m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+      ],
+    },
+    getDocument: ({ data, password }: { data: Uint8Array; password?: string }) => {
+      const promise = (async () => {
+        const doc = await PdfLibDoc.load(data, {
+          ...(password ? { password } : {}),
+        });
+        const pages = doc.getPages();
+        return {
+          numPages: pages.length,
+          getPage: async (pageNum: number) => {
+            const page = pages[pageNum - 1];
+            const media = page.getMediaBox();
+            const crop = page.getCropBox();
+            const viewBox: [number, number, number, number] = [
+              Math.max(media.x, crop.x),
+              Math.max(media.y, crop.y),
+              Math.min(media.x + media.width, crop.x + crop.width),
+              Math.min(media.y + media.height, crop.y + crop.height),
+            ];
+            const pageRotate = page.getRotation().angle;
+            return {
+              rotate: pageRotate,
+              getViewport: ({ scale = 1, rotation = pageRotate }: { scale?: number; rotation?: number }) => {
+                const geom = buildGeom(viewBox, rotation);
+                const t = geom.transform.map((v) => v * scale);
+                return {
+                  scale,
+                  rotation: geom.rotation,
+                  viewBox: geom.viewBox,
+                  width: geom.width * scale,
+                  height: geom.height * scale,
+                  transform: t,
+                  convertToViewportPoint: (x: number, y: number) => [
+                    t[0] * x + t[2] * y + t[4],
+                    t[1] * x + t[3] * y + t[5],
+                  ],
+                };
+              },
+              render: () => ({ promise: Promise.resolve(), cancel: () => {} }),
+              getAnnotations: async () => [],
+              getTextContent: async () => ({ items: [] }),
+            };
+          },
+          destroy: async () => {},
+        };
+      })();
+      return { promise, destroy: async () => {} };
+    },
+  };
+});
 
 afterEach(cleanup);
 
-async function makeTestPdfBytes(): Promise<Uint8Array> {
+async function makeTestPdfBytes(pageCount = 2): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
-  const p1 = doc.addPage([612, 792]);
-  p1.drawText("Lens PDF Test Page 1", { x: 40, y: 700, size: 16, font });
-  const p2 = doc.addPage([612, 792]);
-  p2.drawText("Lens PDF Test Page 2", { x: 40, y: 700, size: 16, font });
+  for (let i = 1; i <= pageCount; i += 1) {
+    const p = doc.addPage([612, 792]);
+    p.drawText(`Lens PDF Test Page ${i}`, { x: 40, y: 700, size: 16, font });
+  }
   return new Uint8Array(await doc.save());
 }
 
@@ -75,15 +145,16 @@ describe("PdfFileViewer + FileViewer binary edit integration (T-584)", () => {
     expect(screen.getByText(/50 MiB binary edit limit/i)).toBeTruthy();
   });
 
-  it("opens PDF Edit mode via beginBinaryFileEdit, shows native tools, honest Whiteout notice, and visual Sign drawer", async () => {
+  it("opens PDF Edit mode using fileEditOwner (never fileVisit counter), verifies baseline, and shows honest tools", async () => {
     const bytes = await makeTestPdfBytes();
+    const digest = await sha256Hex(bytes);
     const beginBinaryFileEdit = vi.fn().mockResolvedValue({
       path: "/repo/contract.pdf",
       editable: true,
       reason: null,
       grant_id: "grant-pdf-1",
       size_bytes: bytes.byteLength,
-      sha256: "abc",
+      sha256: digest,
       max_bytes: 50 * 1024 * 1024,
     });
     const readBinaryFile = vi.fn().mockResolvedValue(bytes);
@@ -110,6 +181,7 @@ describe("PdfFileViewer + FileViewer binary edit integration (T-584)", () => {
             binary: true,
           }}
           fileVisit={7}
+          fileEditOwner="pane-visit-token"
         />
       </LensRuntimeProvider>,
     );
@@ -117,7 +189,7 @@ describe("PdfFileViewer + FileViewer binary edit integration (T-584)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
 
     await waitFor(() => {
-      expect(beginBinaryFileEdit).toHaveBeenCalledWith("/repo/contract.pdf", "7");
+      expect(beginBinaryFileEdit).toHaveBeenCalledWith("/repo/contract.pdf", "pane-visit-token");
       expect(screen.getByRole("toolbar", { name: "PDF editing tools" })).toBeTruthy();
     });
 
@@ -155,5 +227,236 @@ describe("PdfFileViewer + FileViewer binary edit integration (T-584)", () => {
     const reviewBtn = screen.getByRole("button", { name: "Review file" });
     fireEvent.click(reviewBtn);
     expect(screen.getByTestId("review-host")).toBeTruthy();
+  });
+
+  it("locks all PDF mutators while a Save is pending", async () => {
+    const bytes = await makeTestPdfBytes(2);
+    const digest = await sha256Hex(bytes);
+    let resolveSave!: (value: {
+      path: string;
+      status: "saved";
+      refusal: null;
+      message: null;
+      replayed: boolean;
+      written: boolean;
+      size_bytes: number;
+    }) => void;
+    const savePromise = new Promise<{
+      path: string;
+      status: "saved";
+      refusal: null;
+      message: null;
+      replayed: boolean;
+      written: boolean;
+      size_bytes: number;
+    }>((resolve) => {
+      resolveSave = resolve;
+    });
+
+    const beginBinaryFileEdit = vi.fn().mockResolvedValue({
+      path: "/repo/contract.pdf",
+      editable: true,
+      reason: null,
+      grant_id: "grant-lock",
+      size_bytes: bytes.byteLength,
+      sha256: digest,
+      max_bytes: 50 * 1024 * 1024,
+    });
+    const saveBinaryFileEdit = vi.fn().mockReturnValue(savePromise);
+    const readBinaryFile = vi.fn().mockResolvedValue(bytes);
+
+    const runtime = createTestRuntime({
+      workspace: {
+        ...createTestRuntime().workspace,
+        beginBinaryFileEdit,
+        readBinaryFile,
+        saveBinaryFileEdit,
+      },
+    });
+
+    render(
+      <LensRuntimeProvider runtime={runtime}>
+        <FileViewer
+          {...baseProps}
+          file={{
+            path: "/repo/contract.pdf",
+            contents: "",
+            lines: 0,
+            tokens: 0,
+            size_bytes: bytes.byteLength,
+            truncated: false,
+            binary: true,
+          }}
+          fileVisit={3}
+          fileEditOwner="pane-lock-owner"
+        />
+      </LensRuntimeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Pages · 2/i)).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Insert blank page" })).toBeTruthy();
+    });
+
+    // Insert a blank page so the PDF becomes dirty (3 pages)
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    expect(screen.getByText(/Pages · 3/i)).toBeTruthy();
+
+    // Start Save -> Confirm Save
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+
+    await waitFor(() => {
+      expect(saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+      expect((screen.getByRole("button", { name: "Insert blank page" }) as HTMLButtonElement).disabled).toBe(true);
+      expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(true);
+      expect((screen.getByRole("button", { name: "Highlight" }) as HTMLButtonElement).disabled).toBe(true);
+      expect((screen.getByRole("button", { name: "Rotate page 1 90 degrees" }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    // Attempting to click locked mutators or press Ctrl+Z does not change page count
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    fireEvent.keyDown(screen.getByRole("region", { name: "contract.pdf PDF viewer" }), {
+      key: "z",
+      ctrlKey: true,
+    });
+    expect(screen.getByText(/Pages · 3/i)).toBeTruthy();
+
+    await act(async () => {
+      resolveSave({
+        path: "/repo/contract.pdf",
+        status: "saved",
+        refusal: null,
+        message: null,
+        replayed: false,
+        written: true,
+        size_bytes: bytes.byteLength,
+      });
+    });
+
+    await waitFor(() => {
+      expect((screen.getByRole("button", { name: "Insert blank page" }) as HTMLButtonElement).disabled).toBe(false);
+    });
+  });
+
+  it("scopes Ctrl+Z keyboard shortcuts strictly to the focused PDF pane when two PDF panes are mounted", async () => {
+    const bytesA = await makeTestPdfBytes(2);
+    const bytesB = await makeTestPdfBytes(2);
+    const readBinaryFile = vi.fn(async (path: string) => (path.includes("alpha") ? bytesA : bytesB));
+    const runtime = createTestRuntime({
+      workspace: {
+        ...createTestRuntime().workspace,
+        readBinaryFile,
+      },
+    });
+
+    render(
+      <LensRuntimeProvider runtime={runtime}>
+        <div>
+          <PdfFileViewer
+            editable
+            file={{
+              path: "/repo/alpha.pdf",
+              contents: "",
+              lines: 0,
+              tokens: 0,
+              size_bytes: bytesA.byteLength,
+              truncated: false,
+              binary: true,
+            }}
+          />
+          <PdfFileViewer
+            editable
+            file={{
+              path: "/repo/beta.pdf",
+              contents: "",
+              lines: 0,
+              tokens: 0,
+              size_bytes: bytesB.byteLength,
+              truncated: false,
+              binary: true,
+            }}
+          />
+        </div>
+      </LensRuntimeProvider>,
+    );
+
+    const paneA = screen.getByRole("region", { name: "alpha.pdf PDF viewer" });
+    const paneB = screen.getByRole("region", { name: "beta.pdf PDF viewer" });
+
+    await waitFor(() => {
+      expect(within(paneA).getByText("Pages · 2")).toBeTruthy();
+      expect(within(paneB).getByText("Pages · 2")).toBeTruthy();
+    });
+
+    // Mutate BOTH panes to 3 pages
+    fireEvent.click(within(paneA).getByRole("button", { name: "Insert blank page" }));
+    fireEvent.click(within(paneB).getByRole("button", { name: "Insert blank page" }));
+    expect(within(paneA).getByText("Pages · 3")).toBeTruthy();
+    expect(within(paneB).getByText("Pages · 3")).toBeTruthy();
+
+    // Focus Pane A and press Ctrl+Z -> ONLY Pane A undoes back to 2 pages; Pane B stays at 3!
+    paneA.focus();
+    fireEvent.keyDown(paneA, { key: "z", ctrlKey: true });
+
+    expect(within(paneA).getByText("Pages · 2")).toBeTruthy();
+    expect(within(paneB).getByText("Pages · 3")).toBeTruthy();
+
+    // Even a window-level synthetic Ctrl+Z while Pane B is focused only affects Pane B!
+    paneB.focus();
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+
+    expect(within(paneA).getByText("Pages · 2")).toBeTruthy();
+    expect(within(paneB).getByText("Pages · 2")).toBeTruthy();
+  });
+
+  it("exposes verified baseline SHA-256, size, and viewport geometry through the bridge serializer", async () => {
+    const bytes = await makeTestPdfBytes(1);
+    const digest = await sha256Hex(bytes);
+    const runtime = createTestRuntime({
+      workspace: {
+        ...createTestRuntime().workspace,
+        readBinaryFile: vi.fn().mockResolvedValue(bytes),
+      },
+    });
+    let registeredBridge: PdfEditorBridge | null = null;
+
+    render(
+      <LensRuntimeProvider runtime={runtime}>
+        <PdfFileViewer
+          editable
+          onRegisterBridge={(bridge) => {
+            registeredBridge = bridge;
+          }}
+          file={{
+            path: "/repo/single.pdf",
+            contents: "",
+            lines: 0,
+            tokens: 0,
+            size_bytes: bytes.byteLength,
+            truncated: false,
+            binary: true,
+          }}
+        />
+      </LensRuntimeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(registeredBridge?.getBaseline?.()).toEqual({
+        sha256: digest,
+        sizeBytes: bytes.byteLength,
+        ready: true,
+      });
+    });
+
+    const serialized = await registeredBridge!.serializeForSave();
+    expect(serialized).not.toBeNull();
+    expect(serialized?.baselineSha256).toBe(digest);
+    expect(serialized?.baselineSizeBytes).toBe(bytes.byteLength);
+    expect(buildPageViewportGeometry([0, 0, 612, 792], 0).width).toBe(612);
   });
 });

@@ -1,32 +1,102 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { useLensRuntimeOptional } from "@/runtime";
-import { createUserActionId } from "@/stores/userActions";
+import { createUserActionId, emitUserAction } from "@/stores/userActions";
 import { toast as showToast } from "@/stores/toasts";
 import type { FileSaveOutcome } from "@/stores/workbench/explorer";
+import { sha256Hex } from "./pdfSha256";
+
+export interface PdfBaselineInfo {
+  sha256: string | null;
+  sizeBytes: number;
+  ready?: boolean;
+}
+
+export interface PdfCommitBaselineOptions {
+  sha256?: string | null;
+  preserveNewerEdits?: boolean;
+  snapshotRevision?: number;
+}
+
+export interface PdfSerializedSave {
+  bytes: Uint8Array;
+  usedStructuralPass: boolean;
+  baselineSha256?: string | null;
+  baselineSizeBytes?: number | null;
+  snapshotRevision?: number;
+}
 
 export interface PdfEditorBridge {
-  serializeForSave: () => Promise<{ bytes: Uint8Array; usedStructuralPass: boolean } | null>;
-  commitSavedBaseline: (savedBytes: Uint8Array) => void;
+  serializeForSave: () => Promise<PdfSerializedSave | null>;
+  commitSavedBaseline: (savedBytes: Uint8Array, options?: PdfCommitBaselineOptions) => void;
   discardToBaseline: () => void;
+  getBaseline?: () => PdfBaselineInfo | null;
+  reloadBaseline?: (
+    bytes: Uint8Array,
+    sha256: string,
+  ) => Promise<{ loaded: boolean; hasDigitalSignature?: boolean; reason?: string }>;
+}
+
+export type PrepareBinaryFileEdit = (
+  file: WorkspaceFileReadResult,
+) => Promise<{ selectedPath: string; visitId: string }>;
+
+interface BinaryGrantBinding {
+  grantId: string;
+  filePath: string;
+  selectedPath: string;
+  visitId: string | null;
+  owner: string | null;
+  baselineSha256: string | null;
+  baselineSizeBytes: number | null;
+}
+
+function consentKeyOf(grant: BinaryGrantBinding): string {
+  return `${grant.grantId}\0${grant.baselineSha256 ?? ""}\0${grant.baselineSizeBytes ?? ""}`;
+}
+
+function baselineMatchesGrant(
+  candidate: { sha256: string | null; sizeBytes: number | null; ready?: boolean } | null,
+  grant: { baselineSha256: string | null; baselineSizeBytes: number | null },
+): boolean {
+  if (!candidate || candidate.ready === false) return false;
+  if (grant.baselineSizeBytes != null && candidate.sizeBytes !== grant.baselineSizeBytes) {
+    return false;
+  }
+  if (grant.baselineSha256 != null) {
+    if (!candidate.sha256) return false;
+    if (candidate.sha256.toLowerCase() !== grant.baselineSha256.toLowerCase()) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function useBinaryPdfEditing({
   enabled,
   file,
+  selectedPath,
   visit,
+  owner,
+  prepareEdit,
   onOpenPath,
   onAfterSave,
 }: {
   enabled: boolean;
   file: WorkspaceFileReadResult | null;
+  /** The exact path spelled by the user in Files (distinct from resolved file.path for symlinks). */
+  selectedPath?: string | null;
+  /** Local selection-generation fence (increments on every file selection transition). */
   visit?: number | string;
+  /** Exact Files pane admission token recorded with the host (`visit_id`). */
+  owner?: string | null;
+  /** Takes a fresh visit-tagged host read of the selected spelling before binary Begin. */
+  prepareEdit?: PrepareBinaryFileEdit;
   onOpenPath?: (path: string) => void;
   onAfterSave?: () => void;
 }) {
   const runtime = useLensRuntimeOptional();
-  const [editingPath, setEditingPath] = useState<string | null>(null);
-  const [grantId, setGrantId] = useState<string | null>(null);
+  const [grant, setGrant] = useState<BinaryGrantBinding | null>(null);
   const [opening, setOpening] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [structuralDirty, setStructuralDirty] = useState(false);
@@ -35,24 +105,70 @@ export function useBinaryPdfEditing({
   const [error, setError] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const [hasDigitalSignature, setHasDigitalSignature] = useState(false);
-  const [sigWarningDismissed, setSigWarningDismissed] = useState(false);
+  const [signedWriteConsentKey, setSignedWriteConsentKey] = useState<string | null>(null);
+  const [signedDecisionRequired, setSignedDecisionRequired] = useState(false);
   const [attemptId, setAttemptId] = useState(0);
 
+  // Never send a numeric selection counter as a host admission token.
+  const resolvedOwner: string | null =
+    owner !== undefined ? owner : typeof visit === "string" ? visit : null;
+  const filePath = file?.path ?? null;
+
   const bridgeRef = useRef<PdfEditorBridge | null>(null);
+  const grantRef = useRef<BinaryGrantBinding | null>(null);
   const actionIdRef = useRef<string | null>(null);
   const savePendingRef = useRef(false);
   const openingRef = useRef(false);
   const genRef = useRef(0);
+  const mutationRevisionRef = useRef(0);
+  const hasDigitalSignatureRef = useRef(false);
+  const signedWriteConsentKeyRef = useRef<string | null>(null);
+  const filePathRef = useRef(filePath);
+  filePathRef.current = filePath;
+  const fileRef = useRef(file);
+  fileRef.current = file;
+  const selectedPathRef = useRef(selectedPath ?? null);
+  selectedPathRef.current = selectedPath ?? null;
+  const visitRef = useRef(visit);
+  visitRef.current = visit;
+  const ownerRef = useRef(resolvedOwner);
+  ownerRef.current = resolvedOwner;
 
-  const filePath = file?.path ?? null;
-  const editing = Boolean(enabled && filePath && editingPath === filePath && grantId);
+  const editing = Boolean(
+    enabled &&
+      filePath &&
+      grant &&
+      grant.filePath === filePath &&
+      grant.owner === resolvedOwner,
+  );
+  const currentConsentKey = grant ? consentKeyOf(grant) : null;
+  const hasValidSignedWriteConsent = Boolean(
+    currentConsentKey && signedWriteConsentKey === currentConsentKey,
+  );
+  const needsSignedWriteConsent = Boolean(
+    editing && hasDigitalSignature && !hasValidSignedWriteConsent,
+  );
 
-  // Reset edit session whenever the active file path changes.
+  // Retire all pending work on unmount.
+  useEffect(() => {
+    return () => {
+      genRef.current += 1;
+    };
+  }, []);
+
+  // Reset digital-signature detection whenever the displayed file path changes.
+  useEffect(() => {
+    hasDigitalSignatureRef.current = false;
+    setHasDigitalSignature(false);
+  }, [filePath]);
+
+  // Local generation fence: reset active edit session whenever the file path,
+  // selection visit, or pane admission owner changes.
   useEffect(() => {
     genRef.current += 1;
     setAttemptId(genRef.current);
-    setEditingPath(null);
-    setGrantId(null);
+    grantRef.current = null;
+    setGrant(null);
     setDirty(false);
     setStructuralDirty(false);
     setConfirmingSave(false);
@@ -60,26 +176,54 @@ export function useBinaryPdfEditing({
     savePendingRef.current = false;
     setError(null);
     setOpenError(null);
-    setHasDigitalSignature(false);
-    setSigWarningDismissed(false);
+    signedWriteConsentKeyRef.current = null;
+    setSignedWriteConsentKey(null);
+    setSignedDecisionRequired(false);
     actionIdRef.current = null;
-  }, [filePath]);
+    mutationRevisionRef.current = 0;
+  }, [filePath, visit, resolvedOwner]);
 
   const registerBridge = useCallback((bridge: PdfEditorBridge | null) => {
     bridgeRef.current = bridge;
   }, []);
 
-  const reportDirty = useCallback((nextDirty: boolean, nextStructural: boolean) => {
-    setDirty(nextDirty);
-    setStructuralDirty(nextStructural);
-  }, []);
+  const reportDirty = useCallback(
+    (nextDirty: boolean, nextStructural: boolean, revision?: number) => {
+      if (revision !== undefined) {
+        mutationRevisionRef.current = revision;
+      } else if (nextDirty) {
+        mutationRevisionRef.current += 1;
+      }
+      setDirty(nextDirty);
+      setStructuralDirty(nextStructural);
+    },
+    [],
+  );
 
   const reportDigitalSignature = useCallback((signed: boolean) => {
+    hasDigitalSignatureRef.current = signed;
     setHasDigitalSignature(signed);
+    if (!signed) {
+      setSignedDecisionRequired(false);
+    }
+  }, []);
+
+  const grantSignedWriteConsent = useCallback(() => {
+    const activeGrant = grantRef.current;
+    if (!activeGrant || activeGrant.filePath !== filePathRef.current) return;
+    const key = consentKeyOf(activeGrant);
+    signedWriteConsentKeyRef.current = key;
+    setSignedWriteConsentKey(key);
+    setSignedDecisionRequired(false);
+    setError(null);
   }, []);
 
   const begin = useCallback(async () => {
-    if (!enabled || !filePath || openingRef.current || savePendingRef.current) return;
+    const targetFile = fileRef.current;
+    const targetFilePath = targetFile?.path ?? null;
+    if (!enabled || !targetFile || !targetFilePath || openingRef.current || savePendingRef.current) {
+      return;
+    }
     if (!runtime?.workspace?.beginBinaryFileEdit) {
       setOpenError("Binary PDF editing is not available in this host.");
       return;
@@ -88,49 +232,176 @@ export function useBinaryPdfEditing({
     setOpening(true);
     setOpenError(null);
     setError(null);
+
     const myGen = genRef.current;
+    const visitAtStart = visitRef.current;
+    const ownerAtStart = ownerRef.current;
+    const ownsBegin = () =>
+      genRef.current === myGen &&
+      visitRef.current === visitAtStart &&
+      ownerRef.current === ownerAtStart &&
+      filePathRef.current === targetFilePath;
+
     try {
+      let targetSelectedPath = selectedPathRef.current || targetFilePath;
+      let targetVisitId: string | null = ownerAtStart;
+      if (prepareEdit) {
+        const prepared = await prepareEdit(targetFile);
+        if (!ownsBegin()) return;
+        targetSelectedPath = prepared.selectedPath;
+        targetVisitId = prepared.visitId;
+      }
+
       const opened = await runtime.workspace.beginBinaryFileEdit(
-        filePath,
-        visit != null ? String(visit) : null,
+        targetSelectedPath,
+        targetVisitId,
       );
-      if (genRef.current !== myGen) return;
+      if (!ownsBegin()) return;
       if (!opened.editable || !opened.grant_id) {
         setOpenError(opened.reason || "This PDF cannot be edited here.");
         return;
       }
-      setGrantId(opened.grant_id);
-      setEditingPath(filePath);
-      setSigWarningDismissed(false);
-      actionIdRef.current = createUserActionId();
+      if (opened.path && opened.path !== targetFilePath) {
+        setOpenError(
+          "This path now names a different file than the one shown. Reload it and press Edit again.",
+        );
+        return;
+      }
+
+      const nextGrant: BinaryGrantBinding = {
+        grantId: opened.grant_id,
+        filePath: targetFilePath,
+        selectedPath: targetSelectedPath,
+        visitId: targetVisitId,
+        owner: ownerAtStart,
+        baselineSha256: opened.sha256 ?? null,
+        baselineSizeBytes: typeof opened.size_bytes === "number" ? opened.size_bytes : null,
+      };
+
+      const bridge = bridgeRef.current;
+      if (bridge?.getBaseline) {
+        const current = bridge.getBaseline();
+        if (!baselineMatchesGrant(current, nextGrant)) {
+          if (bridge.reloadBaseline && runtime.workspace.readBinaryFile) {
+            const freshBytes = await runtime.workspace.readBinaryFile(targetSelectedPath);
+            if (!ownsBegin()) return;
+            const freshSha256 = await sha256Hex(freshBytes);
+            if (!ownsBegin()) return;
+            if (
+              !baselineMatchesGrant(
+                { sha256: freshSha256, sizeBytes: freshBytes.byteLength, ready: true },
+                nextGrant,
+              )
+            ) {
+              setOpenError(
+                "File changed on disk while opening for edit. Reload the file and press Edit again.",
+              );
+              return;
+            }
+            const reloaded = await bridge.reloadBaseline(freshBytes, freshSha256);
+            if (!ownsBegin()) return;
+            if (!reloaded.loaded) {
+              setOpenError(
+                reloaded.reason || "Could not load the latest PDF revision before editing.",
+              );
+              return;
+            }
+            if (typeof reloaded.hasDigitalSignature === "boolean") {
+              hasDigitalSignatureRef.current = reloaded.hasDigitalSignature;
+              setHasDigitalSignature(reloaded.hasDigitalSignature);
+            }
+            if (current !== null) {
+              showToast({
+                message: "File changed on disk — reloaded latest revision before editing.",
+                kind: "info",
+              });
+            }
+          } else {
+            setOpenError(
+              "Preview is out of date with the file on disk. Reload the file before editing.",
+            );
+            return;
+          }
+        }
+      } else if (
+        nextGrant.baselineSizeBytes != null &&
+        typeof targetFile.size_bytes === "number" &&
+        targetFile.size_bytes !== nextGrant.baselineSizeBytes
+      ) {
+        setOpenError(
+          "Preview is out of date with the file on disk. Reload the file before editing.",
+        );
+        return;
+      }
+
+      grantRef.current = nextGrant;
+      setGrant(nextGrant);
+      signedWriteConsentKeyRef.current = null;
+      setSignedWriteConsentKey(null);
+      setSignedDecisionRequired(false);
+      const nextActionId = createUserActionId();
+      actionIdRef.current = nextActionId;
+      emitUserAction({
+        actionId: nextActionId,
+        action: "file.edit",
+        area: "files",
+        phase: "intent",
+        target: { kind: "file", id: targetFilePath },
+        details: { source: "file-viewer", mode: "workspace" },
+      });
       genRef.current += 1;
       setAttemptId(genRef.current);
     } catch (err) {
-      if (genRef.current !== myGen) return;
+      if (!ownsBegin()) return;
       setOpenError(err instanceof Error ? err.message : "Could not open PDF for editing.");
     } finally {
       openingRef.current = false;
       setOpening(false);
     }
-  }, [enabled, filePath, runtime, visit]);
+  }, [enabled, prepareEdit, runtime]);
 
-  const cancel = useCallback(() => {
+  const cancel = useCallback((reason = "discarded") => {
     if (savePendingRef.current) return;
+    const activeGrant = grantRef.current;
+    if (activeGrant && actionIdRef.current) {
+      emitUserAction({
+        actionId: actionIdRef.current,
+        action: "file.edit",
+        area: "files",
+        phase: "cancelled",
+        target: { kind: "file", id: activeGrant.filePath },
+        details: { mode: "workspace", reason },
+      });
+    }
     bridgeRef.current?.discardToBaseline();
     genRef.current += 1;
     setAttemptId(genRef.current);
-    setEditingPath(null);
-    setGrantId(null);
+    grantRef.current = null;
+    setGrant(null);
     setDirty(false);
     setStructuralDirty(false);
     setConfirmingSave(false);
     setError(null);
-    setSigWarningDismissed(false);
+    signedWriteConsentKeyRef.current = null;
+    setSignedWriteConsentKey(null);
+    setSignedDecisionRequired(false);
     actionIdRef.current = null;
   }, []);
 
   const requestSave = useCallback(() => {
-    if (!editing || !dirty || savePendingRef.current) return;
+    const activeGrant = grantRef.current;
+    if (!editing || !activeGrant || !dirty || savePendingRef.current) return;
+    if (
+      hasDigitalSignatureRef.current &&
+      signedWriteConsentKeyRef.current !== consentKeyOf(activeGrant)
+    ) {
+      setSignedDecisionRequired(true);
+      setConfirmingSave(false);
+      setError(
+        "This PDF is digitally signed. Choose Save a copy or Edit original anyway before saving over the original.",
+      );
+      return;
+    }
     setError(null);
     setConfirmingSave(true);
   }, [dirty, editing]);
@@ -142,109 +413,354 @@ export function useBinaryPdfEditing({
 
   const runSave = useCallback(
     async (stayEditing: boolean): Promise<FileSaveOutcome> => {
-      if (!editing || !filePath || !grantId || savePendingRef.current) return "skipped";
+      const activeGrant = grantRef.current;
+      if (
+        !enabled ||
+        !activeGrant ||
+        activeGrant.filePath !== filePathRef.current ||
+        activeGrant.owner !== ownerRef.current ||
+        savePendingRef.current
+      ) {
+        return "skipped";
+      }
       if (!runtime?.workspace?.saveBinaryFileEdit || !bridgeRef.current) return "failed";
+
+      // Write-time signed-file decision gate (blocks both Save and Save & Leave).
+      if (
+        hasDigitalSignatureRef.current &&
+        signedWriteConsentKeyRef.current !== consentKeyOf(activeGrant)
+      ) {
+        setSignedDecisionRequired(true);
+        setConfirmingSave(false);
+        setError(
+          "This PDF is digitally signed. Choose Save a copy or Edit original anyway before saving over the original.",
+        );
+        return "failed";
+      }
+
+      const dispatchedBridge = bridgeRef.current;
+      const dispatchedRevision = mutationRevisionRef.current;
+      const genAtStart = genRef.current;
+      const visitAtStart = visitRef.current;
+      const ownerAtStart = ownerRef.current;
+      const ownsUi = () =>
+        genRef.current === genAtStart &&
+        visitRef.current === visitAtStart &&
+        ownerRef.current === ownerAtStart &&
+        filePathRef.current === activeGrant.filePath;
+
       savePendingRef.current = true;
       setSavePending(true);
       setError(null);
+
+      let dispatchedActionId: string | null = null;
       try {
-        const built = await bridgeRef.current.serializeForSave();
+        const built = await dispatchedBridge.serializeForSave();
         if (!built) {
-          setError("Could not serialize PDF edits.");
+          if (ownsUi()) {
+            setError("Could not serialize PDF edits.");
+            setConfirmingSave(false);
+          }
           return "failed";
         }
+
+        // Exact baseline verification against Begin receipt before dispatching write.
+        const bridgeBaseline = dispatchedBridge.getBaseline?.() ?? null;
+        const effectiveSha256 = built.baselineSha256 ?? bridgeBaseline?.sha256 ?? null;
+        const effectiveSizeBytes = built.baselineSizeBytes ?? bridgeBaseline?.sizeBytes ?? null;
+        const baselineVerified =
+          activeGrant.baselineSha256 != null
+            ? baselineMatchesGrant(
+                { sha256: effectiveSha256, sizeBytes: effectiveSizeBytes, ready: true },
+                activeGrant,
+              )
+            : activeGrant.baselineSizeBytes != null
+              ? effectiveSizeBytes != null
+                ? effectiveSizeBytes === activeGrant.baselineSizeBytes
+                : fileRef.current?.size_bytes === activeGrant.baselineSizeBytes
+              : true;
+
+        if (!baselineVerified) {
+          if (ownsUi()) {
+            setError(
+              "Preview is out of date with the file on disk. Reload the file before saving.",
+            );
+            setConfirmingSave(false);
+          }
+          return "failed";
+        }
+
+        if (!ownsUi()) return "skipped";
+
         const actionId = actionIdRef.current ?? createUserActionId();
         actionIdRef.current = actionId;
+        dispatchedActionId = actionId;
+        emitUserAction({
+          actionId,
+          action: "file.edit",
+          area: "files",
+          phase: "started",
+          target: { kind: "file", id: activeGrant.filePath },
+          details: { source: "file-viewer", mode: "workspace" },
+        });
+
         const result = await runtime.workspace.saveBinaryFileEdit({
-          grantId,
-          path: filePath,
+          grantId: activeGrant.grantId,
+          path: activeGrant.selectedPath,
           bytes: built.bytes,
           actionId,
-          visitId: visit != null ? String(visit) : null,
+          visitId: activeGrant.visitId,
         });
-        if (result.status !== "saved") {
-          setError(result.message || "Could not save PDF.");
-          setConfirmingSave(false);
-          return result.status === "uncertain" ? "uncertain" : "failed";
+
+        if (result.status === "uncertain") {
+          emitUserAction({
+            actionId,
+            action: "file.edit",
+            area: "files",
+            phase: "succeeded",
+            target: { kind: "file", id: activeGrant.filePath },
+            details: {
+              source: "file-viewer",
+              mode: "workspace",
+              status: "durability-unknown",
+            },
+          });
+          if (ownsUi()) {
+            const msg =
+              result.message ||
+              "The file was replaced, but the system could not confirm it reached the disk.";
+            setError(msg);
+            setConfirmingSave(false);
+            showToast({ message: msg, kind: "error" });
+            grantRef.current = null;
+            setGrant(null);
+            actionIdRef.current = null;
+          }
+          return "uncertain";
         }
-        bridgeRef.current.commitSavedBaseline(built.bytes);
-        setDirty(false);
-        setStructuralDirty(false);
+
+        if (result.status !== "saved") {
+          emitUserAction({
+            actionId,
+            action: "file.edit",
+            area: "files",
+            phase: "failed",
+            target: { kind: "file", id: activeGrant.filePath },
+            details: { source: "file-viewer", mode: "workspace" },
+          });
+          if (ownsUi()) {
+            setError(result.message || "Could not save PDF.");
+            setConfirmingSave(false);
+            actionIdRef.current = null;
+          }
+          return "failed";
+        }
+
+        emitUserAction({
+          actionId,
+          action: "file.edit",
+          area: "files",
+          phase: "succeeded",
+          target: { kind: "file", id: activeGrant.filePath },
+          details: { source: "file-viewer", mode: "workspace" },
+        });
+
+        if (!ownsUi()) return "skipped";
+
+        const savedSha256 = await sha256Hex(built.bytes);
+        if (!ownsUi()) return "skipped";
+
+        const effectiveDispatchedRevision = built.snapshotRevision ?? dispatchedRevision;
+        const hasPostDispatchEdits = mutationRevisionRef.current !== effectiveDispatchedRevision;
+
+        dispatchedBridge.commitSavedBaseline(built.bytes, {
+          sha256: savedSha256,
+          preserveNewerEdits: hasPostDispatchEdits,
+          snapshotRevision: effectiveDispatchedRevision,
+        });
+
+        if (!hasPostDispatchEdits) {
+          setDirty(false);
+          setStructuralDirty(false);
+        }
         setConfirmingSave(false);
+        hasDigitalSignatureRef.current = false;
         setHasDigitalSignature(false);
-        setSigWarningDismissed(false);
-        actionIdRef.current = createUserActionId();
+        signedWriteConsentKeyRef.current = null;
+        setSignedWriteConsentKey(null);
+        setSignedDecisionRequired(false);
         onAfterSave?.();
+
         showToast({
-          message: `Saved ${filePath.split(/[\\/]/).pop() || filePath} (${
-            built.usedStructuralPass ? "pdf.js + @cantoo/pdf-lib" : "incremental PDF"
+          message: `Saved ${activeGrant.filePath.split(/[\\/]/).pop() || activeGrant.filePath} (${
+            built.usedStructuralPass
+              ? "PDF structural rewrite · atomic rename"
+              : "PDF rewrite · atomic rename"
           })`,
           kind: "success",
         });
-        if (stayEditing && runtime.workspace.beginBinaryFileEdit) {
+
+        if ((stayEditing || hasPostDispatchEdits) && runtime.workspace.beginBinaryFileEdit) {
           const renewed = await runtime.workspace.beginBinaryFileEdit(
-            filePath,
-            visit != null ? String(visit) : null,
+            activeGrant.selectedPath,
+            activeGrant.visitId,
           );
+          if (!ownsUi()) return "skipped";
           if (renewed.editable && renewed.grant_id) {
-            setGrantId(renewed.grant_id);
+            const renewedGrant: BinaryGrantBinding = {
+              grantId: renewed.grant_id,
+              filePath: activeGrant.filePath,
+              selectedPath: activeGrant.selectedPath,
+              visitId: activeGrant.visitId,
+              owner: activeGrant.owner,
+              baselineSha256: renewed.sha256 ?? savedSha256,
+              baselineSizeBytes:
+                typeof renewed.size_bytes === "number"
+                  ? renewed.size_bytes
+                  : built.bytes.byteLength,
+            };
+            grantRef.current = renewedGrant;
+            setGrant(renewedGrant);
+            const nextActionId = createUserActionId();
+            actionIdRef.current = nextActionId;
+            emitUserAction({
+              actionId: nextActionId,
+              action: "file.edit",
+              area: "files",
+              phase: "intent",
+              target: { kind: "file", id: activeGrant.filePath },
+              details: { source: "file-viewer", mode: "workspace" },
+            });
           } else {
-            setEditingPath(null);
-            setGrantId(null);
+            grantRef.current = null;
+            setGrant(null);
+            actionIdRef.current = null;
           }
         } else {
-          setEditingPath(null);
-          setGrantId(null);
+          grantRef.current = null;
+          setGrant(null);
+          actionIdRef.current = null;
         }
         return "saved";
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Could not save PDF.");
-        setConfirmingSave(false);
+        if (dispatchedActionId) {
+          emitUserAction({
+            actionId: dispatchedActionId,
+            action: "file.edit",
+            area: "files",
+            phase: "failed",
+            target: { kind: "file", id: activeGrant.filePath },
+            details: { source: "file-viewer", mode: "workspace" },
+          });
+        }
+        if (ownsUi()) {
+          setError(err instanceof Error ? err.message : "Could not save PDF.");
+          setConfirmingSave(false);
+          actionIdRef.current = null;
+        }
         return "failed";
       } finally {
         savePendingRef.current = false;
         setSavePending(false);
       }
     },
-    [editing, filePath, grantId, onAfterSave, runtime, visit],
+    [enabled, onAfterSave, runtime],
   );
 
   const confirmSave = useCallback(() => runSave(true), [runSave]);
   const saveAndConfirm = useCallback(() => runSave(false), [runSave]);
 
   const saveCopy = useCallback(async () => {
-    if (!filePath || savePendingRef.current) return;
+    const targetFilePath = filePathRef.current;
+    if (!targetFilePath || savePendingRef.current) return;
     if (!runtime?.workspace?.saveBinaryFileCopy || !bridgeRef.current) {
       setError("Save a copy is not available in this host.");
       return;
     }
+
+    const activeGrant = grantRef.current;
+    const dispatchedBridge = bridgeRef.current;
+    const genAtStart = genRef.current;
+    const visitAtStart = visitRef.current;
+    const ownerAtStart = ownerRef.current;
+    const ownsUi = () =>
+      genRef.current === genAtStart &&
+      visitRef.current === visitAtStart &&
+      ownerRef.current === ownerAtStart &&
+      filePathRef.current === targetFilePath;
+
     savePendingRef.current = true;
     setSavePending(true);
     setError(null);
+    let dispatchedActionId: string | null = null;
     try {
-      const built = await bridgeRef.current.serializeForSave();
+      const built = await dispatchedBridge.serializeForSave();
       if (!built) {
-        setError("Could not build PDF copy.");
+        if (ownsUi()) setError("Could not build PDF copy.");
         return;
       }
+      if (!ownsUi()) return;
+
+      const copyActionId = createUserActionId();
+      dispatchedActionId = copyActionId;
+      emitUserAction({
+        actionId: copyActionId,
+        action: "file.edit",
+        area: "files",
+        phase: "intent",
+        target: { kind: "file", id: targetFilePath },
+        details: { source: "file-viewer", mode: "workspace", operation: "copy" },
+      });
+      emitUserAction({
+        actionId: copyActionId,
+        action: "file.edit",
+        area: "files",
+        phase: "started",
+        target: { kind: "file", id: targetFilePath },
+        details: { source: "file-viewer", mode: "workspace", operation: "copy" },
+      });
+
       const res = await runtime.workspace.saveBinaryFileCopy({
-        sourcePath: filePath,
+        sourcePath: activeGrant?.selectedPath ?? selectedPathRef.current ?? targetFilePath,
         bytes: built.bytes,
-        actionId: createUserActionId(),
-        visitId: visit != null ? String(visit) : null,
-        grantId,
+        actionId: copyActionId,
+        visitId: activeGrant?.visitId ?? ownerAtStart,
+        grantId: activeGrant?.grantId ?? null,
       });
       if (res.status !== "saved") {
-        setError(res.message || "Could not create editable PDF copy.");
+        emitUserAction({
+          actionId: copyActionId,
+          action: "file.edit",
+          area: "files",
+          phase: "failed",
+          target: { kind: "file", id: targetFilePath },
+          details: { source: "file-viewer", mode: "workspace", operation: "copy" },
+        });
+        if (ownsUi()) setError(res.message || "Could not create editable PDF copy.");
         return;
       }
-      bridgeRef.current.discardToBaseline();
-      setEditingPath(null);
-      setGrantId(null);
+
+      emitUserAction({
+        actionId: copyActionId,
+        action: "file.edit",
+        area: "files",
+        phase: "succeeded",
+        target: { kind: "file", id: res.path },
+        details: { source: "file-viewer", mode: "workspace", operation: "copy" },
+      });
+
+      if (!ownsUi()) return;
+
+      dispatchedBridge.discardToBaseline();
+      grantRef.current = null;
+      setGrant(null);
       setDirty(false);
       setStructuralDirty(false);
       setConfirmingSave(false);
-      setSigWarningDismissed(false);
+      signedWriteConsentKeyRef.current = null;
+      setSignedWriteConsentKey(null);
+      setSignedDecisionRequired(false);
+      actionIdRef.current = null;
       const copyName = res.path.split(/[\\/]/).pop() || res.path;
       showToast({
         message: `Created ${copyName} — signed original untouched`,
@@ -252,12 +768,24 @@ export function useBinaryPdfEditing({
       });
       onOpenPath?.(res.path);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create PDF copy.");
+      if (dispatchedActionId) {
+        emitUserAction({
+          actionId: dispatchedActionId,
+          action: "file.edit",
+          area: "files",
+          phase: "failed",
+          target: { kind: "file", id: targetFilePath },
+          details: { source: "file-viewer", mode: "workspace", operation: "copy" },
+        });
+      }
+      if (ownsUi()) {
+        setError(err instanceof Error ? err.message : "Could not create PDF copy.");
+      }
     } finally {
       savePendingRef.current = false;
       setSavePending(false);
     }
-  }, [filePath, grantId, onOpenPath, runtime, visit]);
+  }, [onOpenPath, runtime]);
 
   return {
     editing,
@@ -270,8 +798,11 @@ export function useBinaryPdfEditing({
     openError,
     attemptId,
     hasDigitalSignature,
-    sigWarningDismissed,
-    dismissSigWarning: () => setSigWarningDismissed(true),
+    needsSignedWriteConsent,
+    signedDecisionRequired,
+    sigWarningDismissed: !needsSignedWriteConsent,
+    grantSignedWriteConsent,
+    dismissSigWarning: grantSignedWriteConsent,
     dismissOpenError: () => setOpenError(null),
     registerBridge,
     reportDirty,

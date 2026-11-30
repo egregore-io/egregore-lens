@@ -26,7 +26,6 @@ import { cn } from "@/lib/utils";
 import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { formatDuration } from "@/ui/design/utils/duration";
 import { Button, IconButton, Input, Spinner } from "@/ui/design/primitives";
-import { PretextText } from "@/ui/components/PretextText";
 import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
 import { useChatPort } from "@/stores/session/sessions";
 import type {
@@ -52,6 +51,7 @@ import {
   selectVisibleControlRequestsForSession,
   userMayAnswerControlRequest,
 } from "../controlRequestFormat";
+import { AuxNoticeStrip, type AuxNoticeStripTone } from "./AuxNoticeStrip";
 import { ProjectScopeBar } from "./ProjectScopeBar";
 import { WorkingDirectoryScopeBar } from "./WorkingDirectoryScopeBar";
 import { SubagentListPopover, liveSubagentsOf } from "@/ui/features/subagents";
@@ -142,6 +142,190 @@ interface AuxiliaryChatBarProps {
 
 const SETTLED_RETIRE_MS = 2800;
 
+type ControlRequestSectionItem = {
+  key: string;
+  entry: Pick<
+    ControlRequestEntry,
+    | "key"
+    | "requestId"
+    | "purpose"
+    | "metadata"
+    | "audience"
+    | "allowedActions"
+    | "sessionId"
+  > & { answering?: boolean };
+  presentation?: ControlRequestContract["presentation"];
+  respond(action: string, payload?: Record<string, unknown>): Promise<unknown>;
+};
+
+function useControlRequestPager(
+  requests: readonly ControlRequestSectionItem[],
+  settledNotice: ControlRequestSettledNotice | null,
+) {
+  const [selectedRequestKey, setSelectedRequestKey] = useState<string | null>(
+    null,
+  );
+  const [retiredSettledKey, setRetiredSettledKey] = useState<string | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!settledNotice || requests.length > 0) return;
+    if (retiredSettledKey === settledNotice.key) return;
+    const timer = window.setTimeout(() => {
+      setRetiredSettledKey(settledNotice.key);
+    }, SETTLED_RETIRE_MS);
+    return () => window.clearTimeout(timer);
+  }, [settledNotice, requests.length, retiredSettledKey]);
+
+  const selectedIndex =
+    selectedRequestKey !== null
+      ? requests.findIndex((item) => item.key === selectedRequestKey)
+      : -1;
+  const activeIndex = selectedIndex >= 0 ? selectedIndex : 0;
+  const activeRequest = requests[activeIndex] ?? null;
+  const showSettled =
+    activeRequest === null &&
+    settledNotice !== null &&
+    retiredSettledKey !== settledNotice.key;
+
+  const onPrev =
+    activeIndex > 0
+      ? () => setSelectedRequestKey(requests[activeIndex - 1]!.key)
+      : undefined;
+  const onNext =
+    activeIndex < requests.length - 1
+      ? () => setSelectedRequestKey(requests[activeIndex + 1]!.key)
+      : undefined;
+
+  return {
+    activeIndex,
+    activeRequest,
+    queueCount: requests.length,
+    onPrev,
+    onNext,
+    settledNotice: showSettled ? settledNotice : null,
+    hasVisibleSurface: activeRequest !== null || showSettled,
+  };
+}
+
+function ControlRequestSection({
+  pager,
+  pressGuard,
+  onToggleTranscript,
+  transcriptOpen = false,
+}: {
+  pager: ReturnType<typeof useControlRequestPager>;
+  pressGuard: ControlPressGuard;
+  onToggleTranscript?: () => void;
+  transcriptOpen?: boolean;
+}) {
+  if (pager.activeRequest) {
+    return (
+      <ControlRequestRow
+        key={pager.activeRequest.key}
+        entry={pager.activeRequest.entry}
+        presentation={pager.activeRequest.presentation}
+        respond={pager.activeRequest.respond}
+        pressGuard={pressGuard}
+        queueIndex={pager.activeIndex}
+        queueCount={pager.queueCount}
+        onPrev={pager.onPrev}
+        onNext={pager.onNext}
+        onToggleTranscript={onToggleTranscript}
+        transcriptOpen={transcriptOpen}
+      />
+    );
+  }
+  if (pager.settledNotice) {
+    return (
+      <SettledControlRequestRow
+        key={pager.settledNotice.key}
+        notice={pager.settledNotice}
+      />
+    );
+  }
+  return null;
+}
+
+function buildSessionSettledNotice(
+  entries: readonly ControlRequestEntry[],
+  sessionId: string | null,
+): ControlRequestSettledNotice | null {
+  if (sessionId === null) return null;
+  let latest: ControlRequestEntry | null = null;
+  for (const entry of entries) {
+    if (entry.sessionId !== sessionId || !entry.resolution) continue;
+    if (
+      latest === null ||
+      entry.resolution.resolvedAt >= latest.resolution!.resolvedAt
+    ) {
+      latest = entry;
+    }
+  }
+  if (!latest || !latest.resolution) return null;
+  const { resolution } = latest;
+  const state: ControlRequestSettledNotice["state"] = !resolution.success
+    ? "unknown"
+    : resolution.source === "user" || resolution.source === "lens"
+      ? "lens"
+      : resolution.source === "tui" || resolution.source === "terminal"
+        ? "tui"
+        : resolution.action === "expired" ||
+            resolution.source === "expired" ||
+            resolution.source === "timeout"
+          ? "expired"
+          : "neutral";
+  const summary =
+    state === "unknown"
+      ? "Outcome unknown"
+      : state === "expired"
+        ? "Expired"
+        : state === "tui"
+          ? "Answered"
+          : state === "lens"
+            ? "Answered in Lens"
+            : "Request resolved";
+  const title = controlRequestTitle(latest);
+  const detail =
+    resolution.note ??
+    (resolution.action && state !== "expired"
+      ? `${controlActionFormat(latest, resolution.action).label} · ${title}`
+      : title);
+  return {
+    key: `${latest.key}:${latest.requestId}:${resolution.resolvedAt}:${resolution.action ?? ""}:${resolution.source ?? ""}:${resolution.success ? "ok" : "err"}`,
+    state,
+    summary,
+    detail,
+    settledAtMs: resolution.resolvedAt,
+  };
+}
+
+function LiveSubagentsRow({
+  items,
+  onOpenBriefTasks,
+}: {
+  items: ReturnType<typeof liveSubagentsOf>;
+  onOpenBriefTasks?: () => void;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <div
+      className="lens-composer-subagents-row"
+      data-testid="composer-subagents-row"
+    >
+      <SubagentListPopover
+        items={items}
+        triggerVariant="bar"
+        side="top"
+        align="start"
+        onOpenBriefTasks={onOpenBriefTasks}
+        testId="composer-subagents-trigger"
+      />
+    </div>
+  );
+}
+
 // TODO(product): rename this surface to ComposerAffordance once the queue
 // contract migration settles; it now owns composer controls, not auxiliary chat.
 export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
@@ -150,120 +334,114 @@ export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
   // session affordances and never call session hooks for plugin conversations.
   const contract = useChatContract();
   const pressGuard = useHeldControlPressGuard();
-  const [selectedRequestKey, setSelectedRequestKey] = useState<string | null>(
-    null,
-  );
-  const [retiredSettledKey, setRetiredSettledKey] = useState<string | null>(
-    null,
-  );
+  const sessionBacked =
+    contract.addOns.queue.available &&
+    contract.addOns.queue.authority !== "runtime";
+  if (!sessionBacked) {
+    return <ContractAuxiliaryChatBar {...props} pressGuard={pressGuard} />;
+  }
+  return <SessionAuxiliaryChatBar {...props} pressGuard={pressGuard} />;
+}
+
+function ContractAuxiliaryChatBar({
+  children,
+  className,
+  showWorkingState = false,
+  transcriptOpen = false,
+  onToggleTranscript,
+  pressGuard,
+}: AuxiliaryChatBarProps & { pressGuard: ControlPressGuard }) {
+  const contract = useChatContract();
   const runtimeQueue =
     contract.addOns.queue.available &&
     contract.addOns.queue.authority === "runtime"
       ? contract.addOns.queue
       : null;
-  const sessionBacked =
-    contract.addOns.queue.available &&
-    contract.addOns.queue.authority !== "runtime";
   const controls = contract.addOns.controlRequests;
-  const visibleRequests = useMemo(
+  const controlItems = useMemo<ControlRequestSectionItem[]>(
     () =>
-      !sessionBacked && controls.available
+      controls.available
         ? selectVisibleControlRequestsForSession(
             controls.requests,
             contract.core.identity.sessionId ?? null,
-          )
+          ).map((request) => ({
+            key: request.key,
+            entry: { ...request, requestId: request.id },
+            presentation: request.presentation,
+            respond: request.respond,
+          }))
         : [],
-    [sessionBacked, controls, contract.core.identity.sessionId],
+    [controls, contract.core.identity.sessionId],
   );
-  const settledNotice =
-    !sessionBacked && controls.available
-      ? (controls.settledNotice ?? null)
-      : null;
+  const settledNotice = controls.available
+    ? (controls.settledNotice ?? null)
+    : null;
+  const controlPager = useControlRequestPager(controlItems, settledNotice);
   const subagentsAddOn = contract.addOns.subagents;
   const liveSubagents = useMemo(
     () => liveSubagentsOf(subagentsAddOn?.items),
     [subagentsAddOn?.items],
   );
+  const inFlight = contract.core.lifecycle.inFlight;
+  const elapsed = useElapsed(Boolean(showWorkingState && inFlight));
+  const showWorkingRow =
+    showWorkingState &&
+    inFlight &&
+    !controlPager.hasVisibleSurface &&
+    !(runtimeQueue && runtimeQueue.pendingMessages.length > 0);
 
-  useEffect(() => {
-    if (!settledNotice || visibleRequests.length > 0) return;
-    if (retiredSettledKey === settledNotice.key) return;
-    const timer = window.setTimeout(() => {
-      setRetiredSettledKey(settledNotice.key);
-    }, SETTLED_RETIRE_MS);
-    return () => window.clearTimeout(timer);
-  }, [settledNotice, visibleRequests.length, retiredSettledKey]);
-
-  if (!sessionBacked) {
-    const selectedIndex =
-      selectedRequestKey !== null
-        ? visibleRequests.findIndex((item) => item.key === selectedRequestKey)
-        : -1;
-    const activeIndex = selectedIndex >= 0 ? selectedIndex : 0;
-    const request = visibleRequests[activeIndex] ?? null;
-    const showSettled =
-      request === null &&
-      settledNotice !== null &&
-      retiredSettledKey !== settledNotice.key;
-    return (
-      <div className={cn("lens-composer-auxbar", props.className)}>
-        {request ? (
-          <ControlRequestRow
-            key={request.key}
-            entry={{ ...request, requestId: request.id }}
-            presentation={request.presentation}
-            respond={request.respond}
-            pressGuard={pressGuard}
-            queueIndex={activeIndex}
-            queueCount={visibleRequests.length}
-            onPrev={
-              activeIndex > 0
-                ? () =>
-                    setSelectedRequestKey(
-                      visibleRequests[activeIndex - 1]!.key,
-                    )
-                : undefined
-            }
-            onNext={
-              activeIndex < visibleRequests.length - 1
-                ? () =>
-                    setSelectedRequestKey(
-                      visibleRequests[activeIndex + 1]!.key,
-                    )
-                : undefined
-            }
-            onToggleTranscript={props.onToggleTranscript}
-            transcriptOpen={props.transcriptOpen ?? false}
-          />
-        ) : showSettled ? (
-          <SettledControlRequestRow
-            key={settledNotice.key}
-            notice={settledNotice}
-          />
-        ) : null}
-        {runtimeQueue ? (
-          <DurableQueueRows key={contract.core.identity.chatId} queue={runtimeQueue} />
-        ) : null}
-        {liveSubagents.length > 0 ? (
-          <div className="lens-composer-subagents-row" data-testid="composer-subagents-row">
-            <SubagentListPopover
-              items={liveSubagents}
-              triggerVariant="bar"
-              side="top"
-              align="start"
-              onOpenBriefTasks={subagentsAddOn?.onOpenBriefTasks}
-              testId="composer-subagents-trigger"
-            />
+  return (
+    <div className={cn("lens-composer-auxbar", className)}>
+      <ControlRequestSection
+        pager={controlPager}
+        pressGuard={pressGuard}
+        onToggleTranscript={onToggleTranscript}
+        transcriptOpen={transcriptOpen}
+      />
+      {runtimeQueue ? (
+        <DurableQueueRows
+          key={contract.core.identity.chatId}
+          queue={runtimeQueue}
+        />
+      ) : null}
+      {showWorkingRow ? (
+        <div className="lens-composer-auxbar-primary u-row u-gap-2">
+          <AuxIcon state="working" />
+          <div className="lens-composer-auxbar-toggle">
+            <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
+              {`Working for ${formatDuration(elapsed)}`}
+            </span>
+            <span className="lens-composer-auxbar-meta">agent active</span>
           </div>
-        ) : null}
-        {props.children}
-        {contract.core.composer.workingDirectory ? (
-          <WorkingDirectoryScopeBar directory={contract.core.composer.workingDirectory} />
-        ) : null}
-      </div>
-    );
-  }
-  return <SessionAuxiliaryChatBar {...props} pressGuard={pressGuard} />;
+          {contract.core.composer.stop ? (
+            <div className="lens-composer-auxbar-actions u-row u-shrink-0">
+              <Button
+                type="button"
+                onClick={() => void contract.core.composer.stop?.()}
+                variant="ghost"
+                size="xs"
+                className="lens-composer-auxbar-stop"
+                title="Stop the running turn"
+              >
+                <Square className="lens-composer-icon-sm" />
+                <span>Stop</span>
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      <LiveSubagentsRow
+        items={liveSubagents}
+        onOpenBriefTasks={subagentsAddOn?.onOpenBriefTasks}
+      />
+      {children}
+      {contract.core.composer.workingDirectory ? (
+        <WorkingDirectoryScopeBar
+          directory={contract.core.composer.workingDirectory}
+        />
+      ) : null}
+    </div>
+  );
 }
 
 function SessionAuxiliaryChatBar({
@@ -311,15 +489,47 @@ function SessionAuxiliaryChatBar({
   const [detailsOpen, setDetailsOpen] = useState(false);
 
   const allControlRequests = useControlRequests();
-  const visibleControlRequests: ControlRequestEntry[] = useMemo(
-    () => selectVisibleControlRequestsForSession(allControlRequests, sessionId),
-    [allControlRequests, sessionId],
+  const controlItems = useMemo<ControlRequestSectionItem[]>(
+    () =>
+      selectVisibleControlRequestsForSession(allControlRequests, sessionId).map(
+        (entry) => ({
+          key: entry.key,
+          entry,
+          respond: (action) => respondToControlRequest(runtime, entry, action),
+        }),
+      ),
+    [allControlRequests, runtime, sessionId],
   );
-  const activeControlRequest: ControlRequestEntry | null =
-    visibleControlRequests[0] ?? null;
+  const contractSettledNotice = contract.addOns.controlRequests.available
+    ? (contract.addOns.controlRequests.settledNotice ?? null)
+    : null;
+  const settledNotice = useMemo(
+    () =>
+      buildSessionSettledNotice(allControlRequests, sessionId) ??
+      contractSettledNotice,
+    [allControlRequests, contractSettledNotice, sessionId],
+  );
+  const controlPager = useControlRequestPager(controlItems, settledNotice);
+
+  const sessionQueue = useMemo<RuntimeQueueCapability>(
+    () => ({
+      available: true,
+      authority: "client",
+      redirectMode: "native_steer",
+      pendingMessages: pending,
+      cancelQueuedMessage: (id) => chat.removeQueuedMessage(id),
+      removeQueuedMessage: (id) => chat.removeQueuedMessage(id),
+      redirectQueuedMessage: (id) => chat.sendQueuedMessages([id]),
+      sendQueuedMessages: (ids) =>
+        ids !== undefined
+          ? chat.sendQueuedMessages(ids)
+          : chat.sendQueuedMessages(),
+    }),
+    [chat, pending],
+  );
 
   const hasContent =
-    activeControlRequest !== null ||
+    controlPager.hasVisibleSurface ||
     pending.length > 0 ||
     runningTerminals.length > 0 ||
     (showWorkingState && inFlight);
@@ -344,53 +554,22 @@ function SessionAuxiliaryChatBar({
   const canShowDetails =
     runningTerminals.length > 0 || modifiedFiles.length > 0 || files.length > 0;
 
-  const sendQueued = async (message: PendingMessage) => {
-    await chat.sendQueuedMessages([message.id]);
-  };
-
-  const sendAllQueued = async () => {
-    await chat.sendQueuedMessages();
-  };
-
   return (
     <div className={cn("lens-composer-auxbar", className)}>
       {showTop && (
         <>
-          {activeControlRequest !== null ? (
-            <ControlRequestRow
-              key={activeControlRequest.key}
-              entry={activeControlRequest}
-              pressGuard={pressGuard}
-              onToggleTranscript={onToggleTranscript}
-              transcriptOpen={transcriptOpen}
-              respond={(action) => respondToControlRequest(runtime, activeControlRequest, action)}
+          <ControlRequestSection
+            pager={controlPager}
+            pressGuard={pressGuard}
+            onToggleTranscript={onToggleTranscript}
+            transcriptOpen={transcriptOpen}
+          />
+          {pending.length > 0 && !controlPager.activeRequest ? (
+            <DurableQueueRows
+              key={contract.core.identity.chatId}
+              queue={sessionQueue}
             />
-          ) : pending.length > 0 ? (
-            <div className="lens-composer-auxbar-queue u-stack">
-              {pending.map((message) => (
-                <QueuedMessageRow
-                  key={message.id}
-                  canSend
-                  message={message}
-                  onRemove={() => chat.removeQueuedMessage(message.id)}
-                  onSend={() => sendQueued(message)}
-                />
-              ))}
-              {pending.length > 1 && (
-                <Button
-                  type="button"
-                  onClick={sendAllQueued}
-                  variant="ghost"
-                  size="xs"
-                  className="lens-composer-auxbar-send-all"
-                  title="Send all queued messages"
-                >
-                  <Forward className="lens-composer-icon-sm" />
-                  <span>Send all</span>
-                </Button>
-              )}
-            </div>
-          ) : (
+          ) : !controlPager.hasVisibleSurface ? (
             <div className="lens-composer-auxbar-primary u-row u-gap-2">
               <AuxIcon state={primary!.kind} />
               <Button
@@ -463,7 +642,7 @@ function SessionAuxiliaryChatBar({
                 )}
               </div>
             </div>
-          )}
+          ) : null}
 
           <div
             className="lens-composer-auxbar-details"
@@ -480,18 +659,10 @@ function SessionAuxiliaryChatBar({
         </>
       )}
 
-      {liveSubagents.length > 0 ? (
-        <div className="lens-composer-subagents-row" data-testid="composer-subagents-row">
-          <SubagentListPopover
-            items={liveSubagents}
-            triggerVariant="bar"
-            side="top"
-            align="start"
-            onOpenBriefTasks={subagentsAddOn?.onOpenBriefTasks}
-            testId="composer-subagents-trigger"
-          />
-        </div>
-      ) : null}
+      <LiveSubagentsRow
+        items={liveSubagents}
+        onOpenBriefTasks={subagentsAddOn?.onOpenBriefTasks}
+      />
 
       {children}
 
@@ -510,6 +681,7 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
   const sendingRef = useRef(false);
   const { sendQueuedNow, sendNowDisabledReason } = queue;
   if (queue.pendingMessages.length === 0) return null;
+  const isClientQueue = queue.authority === "client";
   const hasNativeQueued = queue.pendingMessages.some(
     (message) => message.deliveryEvidence === "native_queued",
   );
@@ -557,6 +729,7 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
           <DurableQueueRow
             key={message.commandId ?? message.clientMessageId ?? message.id}
             message={message}
+            isClientQueue={isClientQueue}
             redirectMode={queue.redirectMode ?? "none"}
             onCancel={
               queue.cancelQueuedMessage
@@ -608,12 +781,41 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
           />
         );
       })}
+      {isClientQueue &&
+      queue.pendingMessages.length > 1 &&
+      queue.sendQueuedMessages ? (
+        <Button
+          type="button"
+          disabled={sending}
+          onClick={() => {
+            if (sendingRef.current) return;
+            sendingRef.current = true;
+            setSending(true);
+            void runUserAction(() => queue.sendQueuedMessages!(), {
+              area: "composer.queue",
+              action: "send_all",
+              message: "Could not send queued messages.",
+            }).finally(() => {
+              sendingRef.current = false;
+              setSending(false);
+            });
+          }}
+          variant="ghost"
+          size="xs"
+          className="lens-composer-auxbar-send-all"
+          title="Send all queued messages"
+        >
+          <Forward className="lens-composer-icon-sm" />
+          <span>{sending ? "Sending…" : "Send all"}</span>
+        </Button>
+      ) : null}
     </div>
   );
 }
 
 function DurableQueueRow({
   message,
+  isClientQueue = false,
   redirectMode,
   onCancel,
   onDismiss,
@@ -624,6 +826,7 @@ function DurableQueueRow({
   canMoveDown,
 }: {
   message: PendingMessage;
+  isClientQueue?: boolean;
   redirectMode: "native_steer" | "interrupt_and_send" | "none";
   onCancel?: () => Promise<void> | void;
   onDismiss?: () => Promise<void> | void;
@@ -686,7 +889,17 @@ function DurableQueueRow({
     }
   }, [effectiveEditing, pendingAction]);
   const redirectLabel =
-    redirectMode === "interrupt_and_send" ? "Interrupt & send" : "Steer now";
+    redirectMode === "interrupt_and_send"
+      ? "Interrupt & send"
+      : isClientQueue
+        ? "Steer"
+        : "Steer now";
+  const redirectTitle = isClientQueue
+    ? "Steer this queued message into the running turn"
+    : `${redirectLabel} using the runtime's atomic adapter`;
+  const cancelLabel = isClientQueue
+    ? "Remove queued message"
+    : "Cancel queued message";
   useEffect(() => {
     setDismissing(false);
     if (state !== "failed" || uncertain || !onDismissRef.current) return;
@@ -861,7 +1074,7 @@ function DurableQueueRow({
               onClick={() => invoke(onRedirect, "redirect")}
               variant="ghost"
               size="xs"
-              title={`${redirectLabel} using the runtime's atomic adapter`}
+              title={redirectTitle}
             >
               {redirectLabel}
             </Button>
@@ -873,7 +1086,7 @@ function DurableQueueRow({
               disabled={pendingAction !== null}
               variant="ghost"
               size="icon-xs"
-              aria-label="Cancel queued message"
+              aria-label={cancelLabel}
             >
               <Trash2 className="lens-composer-icon-sm" />
             </IconButton>
@@ -980,34 +1193,84 @@ function SettledControlRequestRow({
     ) : (
       <Clock className="lens-composer-icon-sm" aria-hidden="true" />
     );
+  const tone: AuxNoticeStripTone =
+    notice.state === "lens"
+      ? "good"
+      : notice.state === "unknown"
+        ? "warn"
+        : "neutral";
+  const detail =
+    notice.state === "tui" || notice.detail ? (
+      <>
+        {notice.state === "tui" ? (
+          <span className="lens-composer-auxbar-settled-meta u-shrink-0">
+            in the terminal
+          </span>
+        ) : null}
+        {notice.detail ? (
+          <span className="lens-composer-auxbar-settled-of u-min-w-0 u-truncate">
+            {notice.detail}
+          </span>
+        ) : null}
+      </>
+    ) : undefined;
 
   return (
-    <div
-      className="lens-composer-auxbar-settled u-row u-gap-2"
+    <AuxNoticeStrip
+      tone={tone}
+      className="lens-composer-auxbar-settled"
       data-settled-state={notice.state}
       role="status"
       aria-live="polite"
-    >
-      <span
-        className="lens-composer-auxbar-settled-icon u-shrink-0"
-        data-state={notice.state}
+      icon={icon}
+      label={notice.summary}
+      detail={detail}
+    />
+  );
+}
+
+function ControlRequestPager({
+  queueIndex,
+  queueCount,
+  onPrev,
+  onNext,
+}: {
+  queueIndex: number;
+  queueCount: number;
+  onPrev?: () => void;
+  onNext?: () => void;
+}) {
+  if (queueCount <= 1) return null;
+  return (
+    <span className="lens-composer-auxbar-pager">
+      <IconButton
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        disabled={!onPrev}
+        onClick={onPrev}
+        className="lens-composer-auxbar-icon-btn"
+        aria-label="Previous request"
+        title="Previous request"
       >
-        {icon}
+        <ChevronLeft className="lens-composer-icon-sm" />
+      </IconButton>
+      <span className="lens-composer-auxbar-pager-count">
+        {queueIndex + 1}/{queueCount}
       </span>
-      <span className="lens-composer-auxbar-settled-what u-shrink-0">
-        {notice.summary}
-      </span>
-      {notice.state === "tui" && (
-        <span className="lens-composer-auxbar-settled-meta u-shrink-0">
-          in the terminal
-        </span>
-      )}
-      {notice.detail && (
-        <span className="lens-composer-auxbar-settled-of u-min-w-0 u-truncate">
-          {notice.detail}
-        </span>
-      )}
-    </div>
+      <IconButton
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        disabled={!onNext}
+        onClick={onNext}
+        className="lens-composer-auxbar-icon-btn"
+        aria-label="Next request"
+        title="Next request"
+      >
+        <ChevronRight className="lens-composer-icon-sm" />
+      </IconButton>
+    </span>
   );
 }
 
@@ -1374,6 +1637,12 @@ function ControlRequestRow({
           {detail && <span className="lens-composer-auxbar-meta">{detail}</span>}
         </div>
         <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
+          <ControlRequestPager
+            queueIndex={queueIndex}
+            queueCount={queueCount}
+            onPrev={onPrev}
+            onNext={onNext}
+          />
           {renderActionButtons()}
           {onToggleTranscript && (
             <IconButton
@@ -1537,37 +1806,12 @@ function ControlRequestRow({
               <span>{formatCountdown(remainingSec)}</span>
             </span>
           )}
-          {queueCount > 1 && (
-            <span className="lens-composer-auxbar-pager">
-              <IconButton
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                disabled={!onPrev}
-                onClick={onPrev}
-                className="lens-composer-auxbar-icon-btn"
-                aria-label="Previous request"
-                title="Previous request"
-              >
-                <ChevronLeft className="lens-composer-icon-sm" />
-              </IconButton>
-              <span className="lens-composer-auxbar-pager-count">
-                {queueIndex + 1}/{queueCount}
-              </span>
-              <IconButton
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                disabled={!onNext}
-                onClick={onNext}
-                className="lens-composer-auxbar-icon-btn"
-                aria-label="Next request"
-                title="Next request"
-              >
-                <ChevronRight className="lens-composer-icon-sm" />
-              </IconButton>
-            </span>
-          )}
+          <ControlRequestPager
+            queueIndex={queueIndex}
+            queueCount={queueCount}
+            onPrev={onPrev}
+            onNext={onNext}
+          />
           {hasExpandableDetails && (
             <IconButton
               type="button"
@@ -2099,52 +2343,6 @@ function AuxDetails({
           <FilePillList files={files} />
         </section>
       )}
-    </div>
-  );
-}
-
-function QueuedMessageRow({
-  canSend,
-  message,
-  onRemove,
-  onSend,
-}: {
-  canSend: boolean;
-  message: PendingMessage;
-  onRemove: () => void;
-  onSend: () => Promise<void>;
-}) {
-  return (
-    <div className="lens-composer-queue-row u-row">
-      <Forward className="lens-composer-icon-sm lens-composer-muted u-shrink-0" />
-      <PretextText
-        className="lens-composer-queue-text u-min-w-0 u-flex-1"
-        title={message.content}
-      >
-        {message.content}
-      </PretextText>
-      {canSend && (
-        <Button
-          type="button"
-          onClick={onSend}
-          variant="ghost"
-          size="xs"
-          className="lens-composer-queue-send"
-          title="Steer this queued message into the running turn"
-        >
-          Steer
-        </Button>
-      )}
-      <IconButton
-        type="button"
-        onClick={onRemove}
-        variant="ghost"
-        size="icon-xs"
-        className="lens-composer-queue-remove"
-        aria-label="Remove queued message"
-      >
-        <Trash2 className="lens-composer-icon-sm" />
-      </IconButton>
     </div>
   );
 }

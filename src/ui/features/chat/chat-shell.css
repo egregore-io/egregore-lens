@@ -844,9 +844,24 @@
     }
   }
 
+  .lens-floating-chat-composer-wrap {
+    padding: var(--lens-space-2);
+  }
+
+  .lens-floating-chat-auxbar {
+    width: 100%;
+    max-width: 100%;
+    border-radius: var(--lens-radius-lg);
+  }
+
   .lens-floating-chat-composer {
-    border-block-start: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+    border-block-start: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
     padding-inline: var(--lens-space-2);
+  }
+
+  .lens-floating-chat-auxbar > .lens-floating-chat-composer:first-child {
+    border-block-start: 0;
   }
 
   .lens-chat-shell-aux-chip[data-state="active"] {

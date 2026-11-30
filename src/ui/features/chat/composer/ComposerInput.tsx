@@ -1,4 +1,5 @@
 import type { ComposerDraft } from "./ComposerDraft";
+import { AuxNoticeStrip } from "./AuxNoticeStrip";
 import {
   Fragment,
   useCallback,
@@ -2335,31 +2336,37 @@ function PlanModeBar({
     (!hasAlternative ? "No other permission modes are available." : undefined);
   const exitTarget = exit?.id ?? "__choose__";
   return (
-    <div className="lens-composer-plan-bar" role="status" data-testid="composer-plan-bar">
-      <ListChecks className="lens-composer-plan-bar-icon" aria-hidden />
-      <b>Plan mode</b>
-      <small className="u-truncate">{exitDisabledReason ?? "Plans only, changes nothing"}</small>
-      <button
-        type="button"
-        className="lens-composer-plan-bar-exit"
-        disabled={Boolean(exitDisabledReason)}
-        title={
-          exitDisabledReason ??
-          (exit
-            ? `Leave plan mode for ${permissionCopy(exit).label}`
-            : "Choose a permission mode to exit Plan mode")
-        }
-        {...optionPressHandlers(gestureGuard, control, exitTarget)}
-        onClick={() => {
-          if (exitDisabledReason) return;
-          if (!gestureGuard.consumeOptionActivation(control, exitTarget)) return;
-          if (exit) pickModelOption(control, exit.id);
-          else onRequireExplicitModeChoice();
-        }}
-      >
-        Exit
-      </button>
-    </div>
+    <AuxNoticeStrip
+      tone="neutral"
+      className="lens-composer-plan-bar"
+      role="status"
+      data-testid="composer-plan-bar"
+      icon={<ListChecks className="lens-composer-plan-bar-icon" aria-hidden />}
+      label="Plan mode"
+      detail={exitDisabledReason ?? "Plans only, changes nothing"}
+      action={
+        <button
+          type="button"
+          className="lens-composer-plan-bar-exit"
+          disabled={Boolean(exitDisabledReason)}
+          title={
+            exitDisabledReason ??
+            (exit
+              ? `Leave plan mode for ${permissionCopy(exit).label}`
+              : "Choose a permission mode to exit Plan mode")
+          }
+          {...optionPressHandlers(gestureGuard, control, exitTarget)}
+          onClick={() => {
+            if (exitDisabledReason) return;
+            if (!gestureGuard.consumeOptionActivation(control, exitTarget)) return;
+            if (exit) pickModelOption(control, exit.id);
+            else onRequireExplicitModeChoice();
+          }}
+        >
+          Exit
+        </button>
+      }
+    />
   );
 }
 

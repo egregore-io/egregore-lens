@@ -25,6 +25,7 @@ import type { SurfaceInstance } from "@/ui/workbench/protocol";
 import { useEgregoreSessionChatPane } from "@/stores/session/chatPanes/useEgregoreSessionChatPane";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
 import { ChatPanel } from "./ChatPanel";
+import { AuxiliaryChatBar } from "./composer/AuxiliaryChatBar";
 import { ComposerInput } from "./composer/ComposerInput";
 import type { FleetChatSessionTarget } from "./fleetChatEvents";
 import type { FloatingChatSurfaceTarget } from "./lastChatTarget";
@@ -716,8 +717,15 @@ function FloatingSessionChatWindow({
                   conciergeWikiMarkdown.assistantMarkdownTransform
                 }
                 composer={
-                  <div className="lens-floating-chat-composer lens-floating-composer u-relative">
-                    <ComposerInput placeholder="Send to this session" slim />
+                  <div className="lens-floating-chat-composer-wrap">
+                    <AuxiliaryChatBar
+                      showWorkingState
+                      className="lens-floating-chat-auxbar"
+                    >
+                      <div className="lens-floating-chat-composer lens-floating-composer u-relative">
+                        <ComposerInput placeholder="Send to this session" slim />
+                      </div>
+                    </AuxiliaryChatBar>
                   </div>
                 }
                 footerStatus={null}

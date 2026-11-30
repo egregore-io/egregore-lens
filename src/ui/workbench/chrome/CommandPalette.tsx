@@ -8,8 +8,15 @@ import {
 } from "react";
 import { Search } from "lucide-react";
 import type { SessionMeta } from "@/ports";
+import type { PaletteItem } from "@/ports/palette";
 import { useProfilePort } from "@/stores/ai/profiles";
 import { isBackgroundProfile } from "@/stores/ai/profiles/backgroundProfiles";
+import {
+  getPaletteSelectionTimestamp,
+  recordPaletteSelection,
+  refreshPaletteItemSources,
+  usePaletteItems,
+} from "@/stores/palette";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
 import { useChatPort } from "@/stores/session/sessions";
 import { reapplyPersistedTheme, useSettings } from "@/stores/workbench/appChrome";
@@ -23,15 +30,10 @@ import {
 import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
 import { appPageFromContributionId } from "@/ui/workbench/chrome/header/appPage";
 import { Input } from "@/ui/design/primitives";
+import { Identicon } from "@/ui/design/primitives/display/Identicon";
 import { EmptyState, ModalDialog } from "@/ui/design/patterns";
 import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry";
-
-type PaletteCommand = {
-  id: string;
-  label: string;
-  hint: string;
-  run: () => void;
-};
+import { rankPaletteItems } from "./paletteSearch";
 
 const PAGE_COMMANDS: Array<{ id: string; label: string }> = [
   { id: "extensions", label: "Open Extensions" },
@@ -62,6 +64,7 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
   const { openContributionPane } = usePaneNavigation();
   const runtime = useLensRuntime();
   const navigation = useNavigation();
+  const contributedItems = usePaletteItems();
 
   useLayoutEffect(() => {
     const opener = document.activeElement;
@@ -83,6 +86,7 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
   useEffect(() => {
     setQuery("");
     setActiveIndex(0);
+    refreshPaletteItemSources();
     archivePort
       .listSessions()
       .then((list) =>
@@ -103,16 +107,18 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
       });
   }, [archivePort]);
 
-  const commands = useMemo<PaletteCommand[]>(() => {
-    const items: PaletteCommand[] = [
+  const commands = useMemo<PaletteItem[]>(() => {
+    const builtIn: PaletteItem[] = [
       {
         id: "new-chat",
+        kind: "command",
         label: "New conversation",
         hint: "chat",
         run: () => void chat.newChat(),
       },
       {
         id: "open-settings",
+        kind: "command",
         label: "Open Settings",
         hint: "app",
         // navigation.to records AND activates exactly once; setSection resets
@@ -124,6 +130,7 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
       },
       {
         id: "reload-themes",
+        kind: "command",
         label: "Reload themes",
         hint: "appearance",
         run: () =>
@@ -133,8 +140,9 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
             message: "Could not reload themes.",
           }),
       },
-      ...PAGE_COMMANDS.map((page) => ({
+      ...PAGE_COMMANDS.map((page): PaletteItem => ({
         id: `page-${page.id}`,
+        kind: "command",
         label: page.label,
         hint: "app",
         run: () => {
@@ -152,9 +160,11 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
             profile.id !== profilePort.activeProfile?.profile_id &&
             !isBackgroundProfile(profile),
         )
-        .map((profile) => ({
+        .map((profile): PaletteItem => ({
           id: `profile-${profile.id}`,
+          kind: "profile",
           label: `Switch profile: ${profile.name}`,
+          exactNames: [profile.name],
           hint: profile.provider || "profile",
           run: () =>
             fireUserAction(() => profilePort.switchProfile(profile.id), {
@@ -167,20 +177,32 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
         })),
       ...sessions
         .filter((session) => session.id !== chat.sessionId)
-        .map((session) => ({
-          id: `session-${session.id}`,
-          label: `Open session: ${session.title || session.id.slice(0, 8)}`,
-          hint: "session",
-          run: () => navigation.to({ kind: "session", sessionId: session.id }),
-        })),
+        .map((session): PaletteItem => {
+          const rawUpdated = session.updated_at ?? 0;
+          const recentAt =
+            rawUpdated > 0
+              ? rawUpdated < 1_000_000_000_000
+                ? rawUpdated * 1000
+                : rawUpdated
+              : null;
+          return {
+            id: `session-${session.id}`,
+            kind: "session",
+            label: `Open session: ${session.title || session.id.slice(0, 8)}`,
+            hint: "session",
+            recentAt,
+            run: () => navigation.to({ kind: "session", sessionId: session.id }),
+          };
+        }),
     ];
-    const needle = query.trim().toLowerCase();
-    if (!needle) return items;
-    return items.filter((item) =>
-      `${item.label} ${item.hint}`.toLowerCase().includes(needle),
+    return rankPaletteItems(
+      [...builtIn, ...contributedItems],
+      query,
+      getPaletteSelectionTimestamp,
     );
   }, [
     chat,
+    contributedItems,
     navigation,
     openContributionPane,
     profilePort,
@@ -202,9 +224,10 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
   }, [activeIndex]);
 
   const runCommand = useCallback(
-    (command: PaletteCommand | undefined) => {
+    (command: PaletteItem | undefined) => {
       if (!command) return;
       commandChosen.current = true;
+      recordPaletteSelection(command.id);
       close();
       command.run();
     },
@@ -223,7 +246,7 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
           <Input
             ref={inputRef}
             value={query}
-            placeholder="Type a command, profile, or session name…"
+            placeholder="Type a command, person, channel, or session…"
             data-testid="palette-input"
             className="lens-shell-palette-input"
             onChange={(event) => {
@@ -254,27 +277,74 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
             <EmptyState
               data-testid="palette-empty"
               className="lens-shell-palette-empty"
-              body="No matching commands."
+              body="No matching results."
             />
           ) : (
-            commands.map((command, index) => (
-              <button
-                key={command.id}
-                type="button"
-                data-active={index === activeIndex ? "true" : "false"}
-                data-testid="palette-item"
-                className="lens-shell-palette-item"
-                onPointerMove={() => setActiveIndex(index)}
-                onClick={() => runCommand(command)}
-              >
-                <span className="u-min-w-0 u-flex-1 u-truncate">
-                  {command.label}
-                </span>
-                <span className="lens-shell-palette-hint u-shrink-0">
-                  {command.hint}
-                </span>
-              </button>
-            ))
+            commands.map((command, index) => {
+              const displayLabel =
+                command.leadingGlyph === "hash" && command.label.startsWith("#")
+                  ? command.label.slice(1)
+                  : command.label;
+              return (
+                <button
+                  key={command.id}
+                  type="button"
+                  data-active={index === activeIndex ? "true" : "false"}
+                  data-palette-kind={command.kind}
+                  data-testid="palette-item"
+                  className="lens-shell-palette-item"
+                  onPointerMove={() => setActiveIndex(index)}
+                  onClick={() => runCommand(command)}
+                >
+                  {command.avatarSeed ? (
+                    <Identicon
+                      seed={command.avatarSeed}
+                      className="lens-shell-palette-avatar u-shrink-0"
+                    />
+                  ) : command.leadingGlyph === "hash" ? (
+                    <span className="lens-shell-palette-glyph u-shrink-0">
+                      #
+                    </span>
+                  ) : null}
+                  <span className="u-min-w-0 u-flex-1 u-truncate">
+                    {displayLabel}
+                  </span>
+                  {command.harness || command.state ? (
+                    <span className="lens-shell-palette-meta u-shrink-0">
+                      {command.harness ? (
+                        <span className="lens-shell-palette-harness">
+                          {command.harness.mark ? (
+                            <span
+                              className="lens-shell-palette-harness-mark"
+                              aria-hidden="true"
+                            >
+                              {command.harness.mark}
+                            </span>
+                          ) : null}
+                          <span>{command.harness.label}</span>
+                        </span>
+                      ) : null}
+                      {command.state ? (
+                        <span
+                          className="lens-shell-palette-state"
+                          data-tone={command.state.tone}
+                        >
+                          <span
+                            className="lens-shell-palette-state-dot"
+                            aria-hidden="true"
+                          />
+                          <span>{command.state.label}</span>
+                        </span>
+                      ) : null}
+                    </span>
+                  ) : command.hint ? (
+                    <span className="lens-shell-palette-hint u-shrink-0">
+                      {command.hint}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })
           )}
         </div>
     </ModalDialog>

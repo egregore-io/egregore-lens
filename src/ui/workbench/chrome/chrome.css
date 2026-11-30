@@ -368,6 +368,101 @@
     opacity: 0.5;
   }
 
+  .lens-shell-palette-avatar {
+    width: 18px;
+    height: 18px;
+    border-radius: calc(var(--lens-radius-md) - 4px);
+    display: block;
+  }
+
+  .lens-shell-palette-glyph {
+    width: 18px;
+    height: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 4px);
+    background-color: color-mix(in srgb, var(--lens-bg-tertiary) 70%, transparent);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+    font-weight: 600;
+    line-height: 1;
+  }
+
+  .lens-shell-palette-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.2;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-shell-palette-harness {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-shell-palette-harness-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 13px;
+    height: 13px;
+  }
+
+  .lens-shell-palette-harness-mark > svg {
+    width: 12px;
+    height: 12px;
+  }
+
+  .lens-shell-palette-state {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--lens-space-1) + 1px);
+    text-transform: lowercase;
+  }
+
+  .lens-shell-palette-state-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background-color: var(--lens-text-muted);
+  }
+
+  .lens-shell-palette-state[data-tone="positive"] {
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-shell-palette-state[data-tone="positive"] .lens-shell-palette-state-dot {
+    background-color: var(--lens-good);
+  }
+
+  .lens-shell-palette-state[data-tone="warning"] {
+    color: var(--lens-warning);
+  }
+
+  .lens-shell-palette-state[data-tone="warning"] .lens-shell-palette-state-dot {
+    background-color: var(--lens-warning);
+  }
+
+  .lens-shell-palette-state[data-tone="danger"] {
+    color: var(--lens-danger);
+  }
+
+  .lens-shell-palette-state[data-tone="danger"] .lens-shell-palette-state-dot {
+    background-color: var(--lens-danger);
+  }
+
+  .lens-shell-palette-state[data-tone="info"] {
+    color: var(--lens-accent);
+  }
+
+  .lens-shell-palette-state[data-tone="info"] .lens-shell-palette-state-dot {
+    background-color: var(--lens-accent);
+  }
+
   .lens-session-search {
     max-width: 680px;
   }

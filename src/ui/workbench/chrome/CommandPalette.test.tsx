@@ -129,8 +129,15 @@ import { registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
 import { useCommandPaletteHotkey } from "./useCommandPaletteHotkey";
 import { CommandPalette } from "./CommandPalette";
 import { OverlayHost } from "../overlays/OverlayHost";
+import {
+  __resetPaletteStoreForTest,
+  registerPaletteItemSource,
+} from "@/stores/palette";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  __resetPaletteStoreForTest();
+});
 
 // jsdom stubs for missing browser APIs
 beforeEach(() => {
@@ -312,4 +319,110 @@ it("gives the palette standalone keys and dispatches an explicit frame chord", (
     view.unmount();
     __resetOverlaysForTest();
   }
+});
+
+describe("CommandPalette contributed people and channels (T-595)", () => {
+  it("finds a contributed person by exact/fuzzy name, shows avatar + harness + state, and opens on Enter", () => {
+    const openRook = vi.fn();
+    const openRobin = vi.fn();
+    const openGeneral = vi.fn();
+    const refresh = vi.fn();
+
+    registerPaletteItemSource("lens.nexus", {
+      getSnapshot: () => [
+        {
+          id: "agent:robin",
+          kind: "person",
+          label: "robin",
+          exactNames: ["robin"],
+          avatarSeed: "robin",
+          harness: { label: "Codex" },
+          state: { label: "online", tone: "positive" },
+          recentAt: 9_000,
+          run: openRobin,
+        },
+        {
+          id: "agent:rook",
+          kind: "person",
+          label: "rook",
+          exactNames: ["rook"],
+          avatarSeed: "rook",
+          harness: { label: "Claude Code" },
+          state: { label: "busy", tone: "positive" },
+          recentAt: 1_000,
+          run: openRook,
+        },
+        {
+          id: "channel:general",
+          kind: "channel",
+          label: "#general",
+          exactNames: ["general", "#general"],
+          keywords: ["nexus", "#nexus", "channel"],
+          hint: "Nexus",
+          leadingGlyph: "hash",
+          recentAt: 5_000,
+          run: openGeneral,
+        },
+      ],
+      subscribe: () => () => {},
+      refresh,
+    });
+
+    render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    const input = screen.getByTestId("palette-input");
+
+    // Prefix 'ro' orders more recent 'robin' before 'rook'.
+    fireEvent.change(input, { target: { value: "ro" } });
+    const prefixItems = screen.getAllByTestId("palette-item");
+    expect(prefixItems[0]!.textContent).toContain("robin");
+    expect(prefixItems[1]!.textContent).toContain("rook");
+
+    // Exact 'rook' puts rook first with avatar SVG, harness, and state.
+    fireEvent.change(input, { target: { value: "rook" } });
+    const exactItems = screen.getAllByTestId("palette-item");
+    expect(exactItems[0]!.textContent).toContain("rook");
+    expect(exactItems[0]!.textContent).toContain("Claude Code");
+    expect(exactItems[0]!.textContent).toContain("busy");
+    expect(exactItems[0]!.querySelector("svg.lens-shell-palette-avatar")).not.toBeNull();
+
+    // Enter closes the palette and opens rook's chat.
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(closeMock).toHaveBeenCalledTimes(1);
+    expect(openRook).toHaveBeenCalledTimes(1);
+    expect(openRobin).not.toHaveBeenCalled();
+  });
+
+  it("finds channels via # prefix and opens them on Enter", () => {
+    const openGeneral = vi.fn();
+    registerPaletteItemSource("lens.nexus", {
+      getSnapshot: () => [
+        {
+          id: "channel:general",
+          kind: "channel",
+          label: "#general",
+          exactNames: ["general", "#general"],
+          keywords: ["nexus", "#nexus", "channel"],
+          hint: "Nexus",
+          leadingGlyph: "hash",
+          recentAt: 5_000,
+          run: openGeneral,
+        },
+      ],
+      subscribe: () => () => {},
+    });
+
+    render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
+    const input = screen.getByTestId("palette-input");
+    fireEvent.change(input, { target: { value: "#gen" } });
+
+    const items = screen.getAllByTestId("palette-item");
+    expect(items).toHaveLength(1);
+    expect(items[0]!.textContent).toContain("#general");
+    expect(items[0]!.textContent).toContain("Nexus");
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(openGeneral).toHaveBeenCalledTimes(1);
+  });
 });

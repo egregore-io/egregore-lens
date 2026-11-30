@@ -71,7 +71,7 @@ async function fixture() {
 }
 
 async function flushMicrotasks() {
-  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  for (let i = 0; i < 16; i += 1) await Promise.resolve();
 }
 
 describe("nexusChannelPeek (T-481)", () => {
@@ -204,6 +204,71 @@ describe("nexusChannelPeek (T-481)", () => {
       "Noted: no detach key.",
       "Live reply in channel",
     ]);
+
+    unsub();
+  });
+
+  it("refreshes a cold channel peek automatically when conversationRevisions advances, coalescing in-flight reads and stopping on source/membership loss", async () => {
+    const { store, historyRows, send, invoke, update } = await fixture();
+    // Cold channel: NO channelLanes entry at all (no mounted conversation or brief).
+    const { channel } = createNexusReferenceOwners({
+      store,
+      messages: new NexusLoadedMessages(),
+      channelPeek: { store, send },
+    });
+    const entry = channel.index(SCOPE)!.get("Nexus")!;
+    const session = channel.openChannelPeekSession!("Nexus", entry, SCOPE)!;
+    const unsub = session.subscribe(() => undefined);
+    await flushMicrotasks();
+
+    expect(session.getSnapshot()!.messages.map((m) => m.text)).toEqual([
+      "there should be no detach key though",
+      "Noted: no detach key.",
+    ]);
+    const initialHistoryReads = invoke.mock.calls.filter(([verb]) => verb === "thread_history").length;
+
+    // Advance conversationRevisions twice while the first refresh is in flight -> coalesces cleanly.
+    let resolveFirst!: (value: unknown) => void;
+    historyRows.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveFirst = resolve; }),
+    );
+    historyRows.mockResolvedValueOnce({
+      entries: [
+        { from: "trisha", when: 2000, body: "Noted: no detach key.", summary: null },
+        { from: "paul", when: 5000, body: "Cold channel live update", summary: null },
+      ],
+    });
+
+    store.applyBusEvent({ kind: "message", thread: "Nexus" });
+    store.applyBusEvent({ kind: "message", thread: "Nexus" });
+    expect(invoke.mock.calls.filter(([verb]) => verb === "thread_history").length).toBe(
+      initialHistoryReads + 1,
+    );
+
+    resolveFirst({
+      entries: [
+        { from: "trisha", when: 2000, body: "Noted: no detach key.", summary: null },
+        { from: "paul", when: 4500, body: "Intermediate message", summary: null },
+      ],
+    });
+    await flushMicrotasks();
+
+    expect(invoke.mock.calls.filter(([verb]) => verb === "thread_history").length).toBe(
+      initialHistoryReads + 2,
+    );
+    expect(session.getSnapshot()!.messages.map((m) => m.text)).toEqual([
+      "Noted: no detach key.",
+      "Cold channel live update",
+    ]);
+
+    // After membership loss, advancing revisions must trigger zero reads and zero sends.
+    const readsBeforeLoss = invoke.mock.calls.filter(([verb]) => verb === "thread_history").length;
+    await update({}, []);
+    store.applyBusEvent({ kind: "message", thread: "Nexus" });
+    await flushMicrotasks();
+    expect(invoke.mock.calls.filter(([verb]) => verb === "thread_history").length).toBe(readsBeforeLoss);
+    expect(session.getSnapshot()!.canSend).toBe(false);
+    expect(send).not.toHaveBeenCalled();
 
     unsub();
   });

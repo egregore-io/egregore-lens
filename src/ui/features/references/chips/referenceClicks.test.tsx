@@ -12,6 +12,8 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { ProjectReferenceScope, ReferenceScope, ReferenceText } from "../ReferenceLink";
 import { registerScopedReferenceKind } from "../references";
@@ -147,12 +149,64 @@ const noSplit = () => calls.layout.every(([method, , to]) => !(method === "openS
 
 describe("a click never opens a split", () => {
   it("opens a ticket reference in a board row in the right rail, even with an overlay host mounted", async () => {
-    render(<ProjectReferenceScope projectId="p1" ticketTarget="rail"><View text="See T-242" /></ProjectReferenceScope>);
+    render(<ProjectReferenceScope inActionBoard projectId="p1" ticketTarget="rail"><View text="See T-242" /></ProjectReferenceScope>);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     fireEvent.click(chip("ticket"));
     await settle();
     expect(calls.layout).toContainEqual(["openSurface", "right"]);
     expect(calls.popup).toEqual([]);
+  });
+
+  it("pins ticket peek inside an ordinary docked ChatPanel despite its default rail preference (T-510)", async () => {
+    const prevResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      const msg = { id: "m1", role: "assistant" as const, content: "See T-242 in ordinary chat", timestamp: 1 };
+      const contract = createChatPlaneContract().buildConversation({
+        identity: { chatId: "ordinary-chat", scope: "primary", surfaceId: "ordinary-chat" },
+        transcript: {
+          messages: [msg],
+          rows: [{ ...msg, kind: "message" as const }],
+        },
+        composer: { submit: async () => undefined },
+      });
+      render(
+        <ReferenceScope value={{ gateway: "g" }}>
+          <ReferenceOverlayRoot />
+          <ChatPanel contract={contract} surfaceId="ordinary-chat" />
+        </ReferenceScope>,
+      );
+      await waitFor(() => expect(chip("ticket")?.dataset.chipState).toBe("ready"));
+
+      // Plain click inside ordinary ChatPanel pins peek (does NOT open right rail).
+      fireEvent.click(chip("ticket"));
+      const dialog = await screen.findByRole("dialog", { name: "T-242 preview" });
+      expect(dialog.getAttribute("data-pinned")).toBe("true");
+      expect(calls.layout).toEqual([]);
+      expect(calls.popup).toEqual([]);
+
+      // Click outside closes peek, then keyboard focus opens the peek and button activation re-pins it.
+      fireEvent.pointerDown(document.body);
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "T-242 preview" })).toBeNull());
+      act(() => chip("ticket").focus());
+      await screen.findByRole("dialog", { name: "T-242 preview" }, { timeout: 2000 });
+      expect(calls.layout).toEqual([]);
+      fireEvent.click(chip("ticket"));
+      const kbDialog = await screen.findByRole("dialog", { name: "T-242 preview" });
+      expect(kbDialog.getAttribute("data-pinned")).toBe("true");
+      expect(calls.layout).toEqual([]);
+
+      // Alternate click (Ctrl+click) still opens the popup directly.
+      fireEvent.click(chip("ticket"), { ctrlKey: true });
+      await settle();
+      expect(calls.popup).toEqual([{ id: "task-242", ref: "T-242" }]);
+    } finally {
+      globalThis.ResizeObserver = prevResizeObserver;
+    }
   });
 
   it("outside an Action Board, clicking a ticket pins its peek open with a visible Go to Action Board button (T-510)", async () => {
@@ -332,7 +386,7 @@ describe("the right-click menu, the same for every kind", () => {
 it("uses board navigation when a chat ticket host has neither layout nor overlay", async () => {
   noLayout.current=true;
   try {
-    render(<ProjectReferenceScope projectId="p1" ticketTarget="rail"><ReferenceText text="T-242" /></ProjectReferenceScope>);
+    render(<ProjectReferenceScope inActionBoard projectId="p1" ticketTarget="rail"><ReferenceText text="T-242" /></ProjectReferenceScope>);
     await waitFor(()=>expect(chip("ticket").dataset.chipState).toBe("ready"));
     fireEvent.click(chip("ticket"));
     await waitFor(()=>expect(calls.to).toHaveLength(1));

@@ -75,9 +75,15 @@ export function createNexusChannelPeekSession(
   let lastMemberCount: number | null = null;
   let currentSnapshot: ChannelPeekLiveState | null = null;
   let readSeq = 0;
+  let refreshInFlight = false;
+  let refreshPending = false;
+  let lastObservedRevision: number | null = null;
   let disposed = false;
   let unsubStore: (() => void) | null = null;
   let unsubLanes: (() => void) | null = null;
+
+  const channelRevision = (snapshot: NexusSnapshot): number =>
+    snapshot.conversationRevisions?.[`thread:${channelName}`] ?? 0;
 
   const isSourceCurrent = (snapshot: NexusSnapshot): boolean =>
     snapshot.status?.connected === true &&
@@ -134,7 +140,7 @@ export function createNexusChannelPeekSession(
           assertLiveChannel();
           await runtime.send("thread", channelName, trimmed, { gatewayUrl: source.gatewayUrl });
           if (!disposed && liveThread(runtime.store.getSnapshot())) {
-            void refreshHistory();
+            void scheduleRefreshHistory();
           }
         }
       : undefined;
@@ -154,7 +160,7 @@ export function createNexusChannelPeekSession(
     notify();
   };
 
-  const refreshHistory = async (): Promise<void> => {
+  const refreshHistoryOnce = async (): Promise<void> => {
     if (disposed || !runtime.store.threadHistory) return;
     const before = runtime.store.getSnapshot();
     if (!liveThread(before)) return;
@@ -178,6 +184,24 @@ export function createNexusChannelPeekSession(
     recompute();
   };
 
+  const scheduleRefreshHistory = async (): Promise<void> => {
+    if (disposed || !runtime.store.threadHistory) return;
+    if (!liveThread(runtime.store.getSnapshot())) return;
+    if (refreshInFlight) {
+      refreshPending = true;
+      return;
+    }
+    refreshInFlight = true;
+    try {
+      do {
+        refreshPending = false;
+        await refreshHistoryOnce();
+      } while (refreshPending && !disposed && liveThread(runtime.store.getSnapshot()));
+    } finally {
+      refreshInFlight = false;
+    }
+  };
+
   const syncFromLiveLane = (): void => {
     if (disposed || !hasLoadedHistory || !runtime.channelLanes) return;
     const snapshot = runtime.store.getSnapshot();
@@ -193,20 +217,33 @@ export function createNexusChannelPeekSession(
 
   const start = (): void => {
     disposed = false;
+    const initial = runtime.store.getSnapshot();
+    lastObservedRevision = channelRevision(initial);
     unsubStore = runtime.store.subscribe(() => {
       recompute();
+      if (disposed) return;
+      const snapshot = runtime.store.getSnapshot();
+      if (!liveThread(snapshot)) return;
+      const nextRev = channelRevision(snapshot);
+      if (nextRev !== lastObservedRevision) {
+        lastObservedRevision = nextRev;
+        void scheduleRefreshHistory();
+      }
     });
     if (runtime.channelLanes) {
       unsubLanes = runtime.channelLanes.subscribe(() => {
         syncFromLiveLane();
       });
     }
-    void refreshHistory();
+    void scheduleRefreshHistory();
   };
 
   const stop = (): void => {
     disposed = true;
     readSeq += 1;
+    refreshInFlight = false;
+    refreshPending = false;
+    lastObservedRevision = null;
     unsubStore?.();
     unsubStore = null;
     unsubLanes?.();
@@ -230,7 +267,7 @@ export function createNexusChannelPeekSession(
       if (expanded === nextExpanded) return;
       expanded = nextExpanded;
       if (listeners.size > 0 && !disposed) {
-        void refreshHistory();
+        void scheduleRefreshHistory();
       }
     },
   };

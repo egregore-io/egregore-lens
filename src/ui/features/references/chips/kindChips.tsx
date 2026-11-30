@@ -4,7 +4,7 @@
 // in the app that shows a ticket, decision, channel, agent or file as a chip.
 import { forwardRef, useCallback, useContext, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
-import { AgentLaneOpened, ReferenceRailAvailable, TicketReferenceTarget, useReferenceScope } from "../ReferenceScope";
+import { AgentLaneOpened, InActionBoardHost, ReferenceRailAvailable, useReferenceScope } from "../ReferenceScope";
 import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
@@ -145,8 +145,11 @@ const TicketChipTrigger = forwardRef<HTMLElement, {
       referenceKind={referenceKind}
       className="lens-ref-link"
       {...linkActivation((alternate, from) => {
-        if (alternate && openTicketAnywhere(alias, "popup", from) !== "fallback") return;
-        if (onBoard && !alternate) {
+        if (alternate) {
+          if (openTicketAnywhere(alias, "popup", from) === "fallback") fallbackOpen();
+          return;
+        }
+        if (onBoard) {
           openRail(from);
         } else if (expandPeek) {
           expandPeek(from ?? null);
@@ -173,9 +176,9 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
     if (openReferenceOverlay({ kind: "ticket", alias })) return;
     if (!openReference(reference, context)) void goToSource({ kind: "ticket", alias }, context);
   };
-  const ticketTarget = useContext(TicketReferenceTarget);
+  const inActionBoard = useContext(InActionBoardHost);
   const railAvailable = useContext(ReferenceRailAvailable);
-  const onBoard = ticketTarget === "rail" && railAvailable;
+  const onBoard = inActionBoard && railAvailable;
   const source: SourceTarget = { kind: "ticket", alias };
   return (
     <ReferencePeek

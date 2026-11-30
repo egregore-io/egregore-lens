@@ -105,7 +105,7 @@ Reference implementation of the pattern: the **header contract**
 | Desktop environment / Electron profile | [desktop-environment.md](./desktop-environment.md) | Explicit early userData/sessionData isolation without replacing inherited desktop XDG configuration; external web links remain HTTP(S)-only |
 | Nexus agent context actions | `docs/contracts/nexus-agent-context-actions.md` (I1-I13) | shared context menu/confirmation + stable-id Rename/Kill/Delete gates |
 | Nexus compacting state | [compacting-state.md](./compacting-state.md) (T-467) | `CompactingStrip.tsx`, `Conversation.tsx`, `RailSection.tsx`, `AgentsGrid.tsx`, `agentBrief.tsx`, `ProjectNexusIntegration.tsx` + `isRuntimeCompactionLive` runtime-veto & Vitest suites |
-| Agent peek card with chat in place | [agent-peek-chat.md](./agent-peek-chat.md) (T-481) | `AgentPeekCard.tsx`, `agentPeekDrafts.ts`, `ReferencePeek.tsx`, `nexusAgentPeek.ts`, `AgentPeekChat.test.tsx`, `nexusAgentPeek.test.tsx` |
+| Agent & channel peek cards with chat/reply in place | [agent-peek-chat.md](./agent-peek-chat.md) (T-481, T-510) | `AgentPeekCard.tsx`, `ChannelPeekCard.tsx`, `agentPeekDrafts.ts`, `ReferencePeek.tsx`, `registerManifestPlugins.tsx`, `nexusAgentPeek.ts`, `nexusChannelPeek.ts`, `AgentPeekChat.test.tsx`, `ChannelPeekCard.test.tsx`, `nexusAgentPeek.test.tsx`, `nexusChannelPeek.test.ts`, `referenceKindsManifest.test.tsx`, `referenceClicks.test.tsx` |
 | Tiling / slot locks / regionClaim (was L4) | tiling protocol + views | FLIPPED 🟢 by liv's enforcement audit 2026-07-05 (`/home/user/Projects/egregore-lens/internal/msg/liv/contract-enforcement-audit.md` row 7): typed source `src/ui/workbench/protocol/tiling.ts` + registry/resolver + gates `conformanceGate.ts:84`, `layoutReducer.ts:397`, `viewSlotLocks.ts:65` + tests |
 | Active-agent inventory seat (T-546) | [usage-monitoring.md](./usage-monitoring.md#active-agent-inventory-seat-t-546) | `agent_inventory.py` + `BackendHost.register_active_agent_inventory` (`events:fleet` capability gate, dispose cleanup) + typed `available`/`unavailable` contract across backend/transport/store/UI + fail-closed unknown-impact removal acknowledgement tests |
 
@@ -214,7 +214,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
-- 2026-11-30 — T-481: [Agent peek card with chat in place](./agent-peek-chat.md) adds the single-width (`374px`) in-place expandable `@agent` peek card with live transcript, running-tool line, inline permission/question handling, per-agent drafts with chip dot, header Main/Right-rail open buttons, and captured-Gateway authority fencing.
+- 2026-11-30 — T-481 / T-510: [Agent & channel peek cards](./agent-peek-chat.md) adds the single-width (`374px`) in-place expandable `@agent` peek card and live `#channel` peek card (`openChannelPeekSession` forwarded through `registerManifestPlugins.tsx`, `ChannelPeekCard`, `nexusChannelPeek.ts` with cold-channel `conversationRevisions` sync), plus T-510 positive `InActionBoardHost` gating so ticket clicks pin the peek outside Action Board and open the rail directly on Action Board.
 
 - 2026-11-30 — T-594 updates [L7 I2](./overlay-host.md#3-invariants-testable-statements--each-becomes-a-conformance-test):
   the single `escapeCoordinator` now seats floating workbench windows

@@ -58,7 +58,16 @@ export function NewChannelModal({
   const clean = name.trim().replace(/^#+\s*/, "");
 
   useEffect(() => {
-    if (open && initialSelected) setSelected(new Set([initialSelected]));
+    if (open) {
+      if (initialSelected) setSelected(new Set([initialSelected]));
+    } else {
+      setName("");
+      setQuery("");
+      setSearchOpen(false);
+      setSelected(new Set());
+      setError(null);
+      setCreating(false);
+    }
   }, [open, initialSelected]);
 
   const candidates = useMemo(() => {

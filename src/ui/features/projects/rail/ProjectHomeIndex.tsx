@@ -49,8 +49,8 @@ function ProjectHomeFleetGroup({ fleet, projectId }: { fleet: ProjectsHomeFleet;
     );
   }
   return <>
-    {body.ready && shownLinks.length > 0 ? body.body : fleet.members.filter(member => !hiddenIds.has(member.linkId)).map(memberRow)}
-    {!fleet.links.length && <EmptyState className="lens-home-rail-empty">{fleet.loaded ? "No agents or channels linked." : "Fleet unavailable."}</EmptyState>}
+    {body.ready ? body.body : fleet.members.filter(member => !hiddenIds.has(member.linkId)).map(memberRow)}
+    {!body.ready && !fleet.links.length && <EmptyState className="lens-home-rail-empty">{fleet.loaded ? "No agents or channels linked." : "Fleet unavailable."}</EmptyState>}
     {inactive.length > 0 && <>
       <StyledRow className="lens-home-rail-inactive" as="button" density="compact" aria-expanded={showInactive} onClick={() => setShowInactive(!showInactive)}>
         {showInactive ? <ChevronDown size={13} /> : <ChevronRight size={13} />} {inactive.length} inactive

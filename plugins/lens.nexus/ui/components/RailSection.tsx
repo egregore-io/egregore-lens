@@ -111,7 +111,11 @@ export function makeRailSection(ui: NexusUi) {
     const [renaming, setRenaming] = useState<RenameState>(null);
     const [deleting, setDeleting] = useState<DeleteState>(null);
     const renameDone = useRef(false);
-    const agentMenu = useAgentMenuActions(ui, offline);
+    const agentMenuSourceKey =
+      !offline && snapshot.status?.connected && snapshot.status.gatewayUrl
+        ? `${snapshot.status.gatewayUrl}\0${snapshot.sourceEpoch ?? 0}`
+        : null;
+    const agentMenu = useAgentMenuActions(ui, offline, agentMenuSourceKey);
     const [filter, setFilter] = useState<AgentRailFilter>(() => ({
       ...DEFAULT_AGENT_RAIL_FILTER,
       ...ui.ctx.storage.get<Partial<AgentRailFilter>>(FILTER_KEY, {}),

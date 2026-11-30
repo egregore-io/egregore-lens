@@ -58,14 +58,18 @@ function makeHarness({
   threads = [],
   connected = true,
   gatewayOffline = false,
+  gatewayUrl = GATEWAY,
+  sourceEpoch = 1,
 }: {
   members?: NexusMember[];
   threads?: NexusThread[];
   connected?: boolean;
   gatewayOffline?: boolean;
+  gatewayUrl?: string;
+  sourceEpoch?: number;
 }) {
   let snapshot: NexusSnapshot = {
-    status: { configured: true, connected, gatewayUrl: GATEWAY },
+    status: { configured: true, connected, gatewayUrl },
     gatewayOffline,
     loading: false,
     members,
@@ -74,8 +78,13 @@ function makeHarness({
     avatars: new Map(),
     conversationRevisions: {},
     errors: {},
+    sourceEpoch,
   };
   const listeners = new Set<() => void>();
+  const setSnapshot = (next: Partial<NexusSnapshot>) => {
+    snapshot = { ...snapshot, ...next };
+    for (const fn of listeners) fn();
+  };
   const createThread = vi.fn(
     async (
       name: string,
@@ -116,6 +125,7 @@ function makeHarness({
 
   return {
     ui,
+    setSnapshot,
     createThread,
     renameAgent,
     killAgent,
@@ -328,5 +338,228 @@ describe("T-600 project rail CHANNELS + and AGENTS context menu", () => {
     const row = screen.getByRole("button", { name: /^rook,/i });
     fireEvent.contextMenu(row);
     expect(screen.queryByRole("menuitem", { name: "Rename agent" })).toBeNull();
+  });
+
+  it("retires an open New channel draft on connected A->B Gateway replacement (zero calls on B) and resets cleanly for fresh B", async () => {
+    const GATEWAY_B = "http://127.0.0.1:4200";
+    const adaA = makeMember({ name: "ada", agentId: "a_ada", sessionId: "s_ada" });
+    const boB = makeMember({ name: "bo", agentId: "a_bo", sessionId: "s_bo" });
+    const harness = makeHarness({ members: [adaA], threads: [], gatewayUrl: GATEWAY, sourceEpoch: 1 });
+    const actions: ProjectRuntimeLinkActions = {
+      add: vi.fn(async (input) => ({
+        status: "committed" as const,
+        receipt: {
+          id: `link-${input.targetId}`,
+          kind: input.kind,
+          source: input.source,
+          targetId: input.targetId,
+          role: "member",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      })),
+      remove: vi.fn(),
+    };
+
+    const linkA = makeLink(NEXUS_AGENT_LINK_KIND, "a_ada", "ada");
+    const linkB: ProjectIntegrationRuntimeLink = {
+      ...makeLink(NEXUS_AGENT_LINK_KIND, "a_bo", "bo"),
+      source: GATEWAY_B,
+    };
+
+    const view = render(
+      <ProjectNexusIntegrationView
+        mode="summary"
+        projectId="proj-1"
+        runtimeLinks={[linkA, linkB]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        runtimeLinkActions={actions}
+        ui={harness.ui}
+      />,
+    );
+
+    // Open draft on Gateway A and fill out name + member selection.
+    fireEvent.click(screen.getByTestId("project-channels-add"));
+    const dialogA = await screen.findByRole("dialog", { name: "New channel" });
+    fireEvent.change(within(dialogA).getByLabelText("Channel name"), {
+      target: { value: "draft-on-a" },
+    });
+    fireEvent.click(within(dialogA).getByRole("option", { name: /ada/i }));
+
+    // Replace connected Gateway A -> connected Gateway B without going offline.
+    harness.setSnapshot({
+      status: { configured: true, connected: true, gatewayUrl: GATEWAY_B },
+      members: [boB],
+      threads: [],
+      sourceEpoch: 2,
+    });
+
+    // Draft opened on A retires immediately with zero create/link calls.
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "New channel" })).toBeNull();
+    });
+    expect(harness.createThread).not.toHaveBeenCalled();
+    expect(actions.add).not.toHaveBeenCalled();
+
+    // Fresh open on Gateway B starts clean (no stale name or A selection) and succeeds on B.
+    fireEvent.click(screen.getByTestId("project-channels-add"));
+    const dialogB = await screen.findByRole("dialog", { name: "New channel" });
+    expect((within(dialogB).getByLabelText("Channel name") as HTMLInputElement).value).toBe("");
+    expect(within(dialogB).queryByRole("option", { name: /ada/i })).toBeNull();
+    expect(within(dialogB).getByRole("option", { name: /bo/i })).toBeTruthy();
+
+    fireEvent.change(within(dialogB).getByLabelText("Channel name"), {
+      target: { value: "fresh-b" },
+    });
+    fireEvent.click(within(dialogB).getByRole("option", { name: /bo/i }));
+    fireEvent.click(within(dialogB).getByRole("button", { name: "Create channel" }));
+
+    await waitFor(() => {
+      expect(harness.createThread).toHaveBeenCalledWith("fresh-b", ["bo"], {
+        expectedGatewayUrl: GATEWAY_B,
+        open: false,
+      });
+    });
+    expect(actions.add).toHaveBeenCalledWith({
+      kind: NEXUS_THREAD_LINK_KIND,
+      source: GATEWAY_B,
+      targetId: "fresh-b",
+      metadata: { label: "fresh-b" },
+    });
+    view.unmount();
+  });
+
+  it("refuses submit when a selected agent was unlinked before submission", async () => {
+    const ada = makeMember({ name: "ada", agentId: "a_ada", sessionId: "s_ada" });
+    const rook = makeMember({ name: "rook", agentId: "a_rook", sessionId: "s_rook" });
+    const harness = makeHarness({ members: [ada, rook], threads: [] });
+    const actions: ProjectRuntimeLinkActions = { add: vi.fn(), remove: vi.fn() };
+
+    const view = render(
+      <ProjectNexusIntegrationView
+        mode="summary"
+        projectId="proj-1"
+        runtimeLinks={[
+          makeLink(NEXUS_AGENT_LINK_KIND, "a_ada", "ada"),
+          makeLink(NEXUS_AGENT_LINK_KIND, "a_rook", "rook"),
+        ]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        runtimeLinkActions={actions}
+        ui={harness.ui}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("project-channels-add"));
+    const dialog = await screen.findByRole("dialog", { name: "New channel" });
+    fireEvent.change(within(dialog).getByLabelText("Channel name"), {
+      target: { value: "stale-member" },
+    });
+    fireEvent.click(within(dialog).getByRole("option", { name: /rook/i }));
+
+    // Unlink rook from the project while modal is still open.
+    view.rerender(
+      <ProjectNexusIntegrationView
+        mode="summary"
+        projectId="proj-1"
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_ada", "ada")]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        runtimeLinkActions={actions}
+        ui={harness.ui}
+      />,
+    );
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
+    expect(await within(dialog).findByText(/no longer linked/i)).toBeTruthy();
+    expect(harness.createThread).not.toHaveBeenCalled();
+    expect(actions.add).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes channel-created-link-failed and offers link-only recovery without a second create", async () => {
+    const ada = makeMember({ name: "ada", agentId: "a_ada", sessionId: "s_ada" });
+    const harness = makeHarness({ members: [ada], threads: [] });
+    const add = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: "refused" as const,
+        code: "unavailable" as const,
+        message: "storage busy",
+      })
+      .mockResolvedValueOnce({
+        status: "committed" as const,
+        receipt: {
+          id: "link-ops",
+          kind: NEXUS_THREAD_LINK_KIND,
+          source: GATEWAY,
+          targetId: "ops",
+          role: "member",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      });
+    const actions: ProjectRuntimeLinkActions = { add, remove: vi.fn() };
+
+    render(
+      <ProjectNexusIntegrationView
+        mode="summary"
+        projectId="proj-1"
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_ada", "ada")]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        runtimeLinkActions={actions}
+        ui={harness.ui}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("project-channels-add"));
+    const dialog = await screen.findByRole("dialog", { name: "New channel" });
+    fireEvent.change(within(dialog).getByLabelText("Channel name"), {
+      target: { value: "ops" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
+
+    // Modal closes (channel exists on Nexus), notice distinguishes created vs link-failed and offers Link #ops.
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "New channel" })).toBeNull();
+    });
+    expect(screen.getByText(/Created #ops on Nexus, but linking it to this project failed/i)).toBeTruthy();
+    const retryBtn = screen.getByRole("button", { name: "Link #ops" });
+    fireEvent.click(retryBtn);
+
+    await waitFor(() => {
+      expect(add).toHaveBeenCalledTimes(2);
+    });
+    // Recovery ONLY retried linking — createThread was NEVER called a second time.
+    expect(harness.createThread).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Link #ops" })).toBeNull();
+  });
+
+  it("retires held agent rename and lifecycle dialogs when Gateway source epoch changes", async () => {
+    const rook = makeMember({ name: "rook", agentId: "a_rook", sessionId: "s_rook" });
+    const harness = makeHarness({ members: [rook], threads: [], sourceEpoch: 1 });
+
+    render(
+      <ProjectNexusIntegrationView
+        mode="summary"
+        projectId="proj-1"
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_rook", "rook")]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        ui={harness.ui}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^rook,/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Kill runtime" }));
+    expect(await screen.findByRole("button", { name: "Kill runtime" })).toBeTruthy();
+
+    // Gateway restarts / authority changes -> held confirmation retires immediately.
+    harness.setSnapshot({ sourceEpoch: 2 });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Kill runtime" })).toBeNull();
+    });
+    expect(harness.killAgent).not.toHaveBeenCalled();
   });
 });

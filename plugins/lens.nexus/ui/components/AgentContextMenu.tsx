@@ -20,6 +20,7 @@ export type AgentRenameState = {
   value: string;
   busy: boolean;
   error: string | null;
+  sourceKey: string | null;
 } | null;
 
 export type AgentLifecycleState = {
@@ -28,6 +29,7 @@ export type AgentLifecycleState = {
   name: string;
   busy: boolean;
   error: string | null;
+  sourceKey: string | null;
 } | null;
 
 export type AgentLifecycleUi = {
@@ -65,18 +67,25 @@ export function isRenamingMember(
   );
 }
 
-export function useAgentMenuActions(ui: AgentLifecycleUi, offline: boolean) {
+export function useAgentMenuActions(
+  ui: AgentLifecycleUi,
+  offline: boolean,
+  sourceKey: string | null = null,
+) {
   const [agentRenaming, setAgentRenaming] = useState<AgentRenameState>(null);
   const [agentLifecycle, setAgentLifecycle] =
     useState<AgentLifecycleState>(null);
   const agentRenameDone = useRef(false);
   const agentLifecycleBusy = useRef(false);
+  const latestSourceKey = useRef<string | null>(sourceKey);
+  latestSourceKey.current = sourceKey;
 
   useEffect(() => {
-    if (!offline) return;
     setAgentRenaming(null);
     setAgentLifecycle(null);
-  }, [offline]);
+    agentRenameDone.current = true;
+    agentLifecycleBusy.current = false;
+  }, [offline, sourceKey]);
 
   const startRename = useCallback((member: NexusMember) => {
     agentRenameDone.current = false;
@@ -86,6 +95,7 @@ export function useAgentMenuActions(ui: AgentLifecycleUi, offline: boolean) {
       value: member.name,
       busy: false,
       error: null,
+      sourceKey: latestSourceKey.current,
     });
   }, []);
 
@@ -97,6 +107,7 @@ export function useAgentMenuActions(ui: AgentLifecycleUi, offline: boolean) {
       name: member.name,
       busy: false,
       error: null,
+      sourceKey: latestSourceKey.current,
     });
   }, []);
 
@@ -108,6 +119,7 @@ export function useAgentMenuActions(ui: AgentLifecycleUi, offline: boolean) {
       name: member.name,
       busy: false,
       error: null,
+      sourceKey: latestSourceKey.current,
     });
   }, []);
 
@@ -130,12 +142,17 @@ export function useAgentMenuActions(ui: AgentLifecycleUi, offline: boolean) {
     ) {
       return;
     }
+    if (agentRenaming.sourceKey !== latestSourceKey.current) {
+      setAgentRenaming(null);
+      return;
+    }
     agentRenameDone.current = true;
     const next = agentRenaming.value.trim() || agentRenaming.name;
     if (next === agentRenaming.name) {
       setAgentRenaming(null);
       return;
     }
+    const capturedSourceKey = agentRenaming.sourceKey;
     setAgentRenaming({
       ...agentRenaming,
       value: next,
@@ -148,8 +165,11 @@ export function useAgentMenuActions(ui: AgentLifecycleUi, offline: boolean) {
         agentRenaming.name,
         next,
       );
-      if (renamed) setAgentRenaming(null);
+      if (renamed && latestSourceKey.current === capturedSourceKey) {
+        setAgentRenaming(null);
+      }
     } catch (error) {
+      if (latestSourceKey.current !== capturedSourceKey) return;
       agentRenameDone.current = false;
       setAgentRenaming({
         ...agentRenaming,
@@ -187,9 +207,14 @@ export function useAgentMenuActions(ui: AgentLifecycleUi, offline: boolean) {
     ) {
       return;
     }
+    if (agentLifecycle.sourceKey !== latestSourceKey.current) {
+      setAgentLifecycle(null);
+      return;
+    }
     if (agentLifecycle.action === "kill" && !ui.killAgent) return;
     if (agentLifecycle.action === "delete" && !ui.deleteAgent) return;
     agentLifecycleBusy.current = true;
+    const capturedSourceKey = agentLifecycle.sourceKey;
     const pending = { ...agentLifecycle, busy: true, error: null };
     setAgentLifecycle(pending);
     try {
@@ -198,8 +223,11 @@ export function useAgentMenuActions(ui: AgentLifecycleUi, offline: boolean) {
       } else {
         await ui.deleteAgent!(pending.source, pending.name);
       }
-      setAgentLifecycle(null);
+      if (latestSourceKey.current === capturedSourceKey) {
+        setAgentLifecycle(null);
+      }
     } catch (error) {
+      if (latestSourceKey.current !== capturedSourceKey) return;
       agentLifecycleBusy.current = false;
       setAgentLifecycle({
         ...pending,

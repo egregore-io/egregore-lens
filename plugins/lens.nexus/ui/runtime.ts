@@ -3507,8 +3507,12 @@ export class NexusUi {
     return null;
   }
 
-  /** Create a channel then refresh + open it. */
-  async createThread(name: string, members: string[] = []): Promise<void> {
+  /** Create a channel then refresh (+ optionally open it). */
+  async createThread(
+    name: string,
+    members: string[] = [],
+    options?: { expectedGatewayUrl?: string | null; open?: boolean },
+  ): Promise<void> {
     this.assertGatewayOnline();
     const clean = name.trim().replace(/^#+\s*/, "");
     if (!clean) return;
@@ -3516,11 +3520,17 @@ export class NexusUi {
       await this.ctx.backend.invoke("create_thread", {
         name: clean,
         ...(members.length ? { members } : {}),
+        ...(options?.expectedGatewayUrl
+          ? { expectedGatewayUrl: options.expectedGatewayUrl }
+          : {}),
       });
       await this.store.refresh();
-      this.openConversation("thread", clean);
+      if (options?.open !== false) {
+        this.openConversation("thread", clean);
+      }
     } catch (error) {
       this.ctx.fail("nexus.create_thread", error);
+      throw error;
     }
   }
 

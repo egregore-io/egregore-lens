@@ -107,7 +107,7 @@ export function useProjectRailAgentsChannels({
           runtimeLinks={visibleLinks}
           selectedId={selectedId}
           onSelect={open}
-          {...(!home && contract.runtimeLinkWrite && writer ? { runtimeLinkActions: writer } : {})}
+          {...(contract.runtimeLinkWrite && writer ? { runtimeLinkActions: writer } : {})}
         />
       </ProjectWidgetHeaderContext.Provider>
     </RegionErrorBoundary>
@@ -115,7 +115,7 @@ export function useProjectRailAgentsChannels({
   const body = (
     <div className="lens-rail-agents-channels" data-testid="project-rail-agents-channels">
       {home ? (
-        <ProjectWidgetManagerContext.Provider value={{ linkId: home.managerLinkId, menuItems: new Map(), status: null }}>
+        <ProjectWidgetManagerContext.Provider value={{ linkId: home.managerLinkId, menuItems: new Map(), status: null, compactRows: true }}>
           {view}
         </ProjectWidgetManagerContext.Provider>
       ) : (

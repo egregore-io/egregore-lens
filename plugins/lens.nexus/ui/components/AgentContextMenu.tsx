@@ -1,0 +1,285 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEventHandler,
+} from "react";
+import { createPortal } from "react-dom";
+import { ConfirmDialog } from "@/ui/design/patterns/frames";
+import {
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+} from "@/ui/design/primitives/overlays";
+import type { NexusMember } from "../model";
+
+export type AgentRenameState = {
+  source: string;
+  name: string;
+  value: string;
+  busy: boolean;
+  error: string | null;
+} | null;
+
+export type AgentLifecycleState = {
+  action: "kill" | "delete";
+  source: string;
+  name: string;
+  busy: boolean;
+  error: string | null;
+} | null;
+
+export type AgentLifecycleUi = {
+  renameAgent?(
+    source: string,
+    currentName: string,
+    nextName: string,
+  ): Promise<string | null>;
+  killAgent?(source: string): Promise<void>;
+  deleteAgent?(source: string, currentName: string): Promise<void>;
+};
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error && error.message.trim()) return error.message;
+  const text = String(error ?? "").trim();
+  return text || "Request failed";
+}
+
+export function agentRenameSource(member: NexusMember): string {
+  return member.agentId ?? member.sessionId;
+}
+
+export function agentLifecycleSource(member: NexusMember): string {
+  return member.agentId ?? member.name;
+}
+
+export function isRenamingMember(
+  renaming: AgentRenameState,
+  member: NexusMember,
+): boolean {
+  if (!renaming) return false;
+  return (
+    renaming.source === agentRenameSource(member) &&
+    renaming.name === member.name
+  );
+}
+
+export function useAgentMenuActions(ui: AgentLifecycleUi, offline: boolean) {
+  const [agentRenaming, setAgentRenaming] = useState<AgentRenameState>(null);
+  const [agentLifecycle, setAgentLifecycle] =
+    useState<AgentLifecycleState>(null);
+  const agentRenameDone = useRef(false);
+  const agentLifecycleBusy = useRef(false);
+
+  useEffect(() => {
+    if (!offline) return;
+    setAgentRenaming(null);
+    setAgentLifecycle(null);
+  }, [offline]);
+
+  const startRename = useCallback((member: NexusMember) => {
+    agentRenameDone.current = false;
+    setAgentRenaming({
+      source: agentRenameSource(member),
+      name: member.name,
+      value: member.name,
+      busy: false,
+      error: null,
+    });
+  }, []);
+
+  const startKill = useCallback((member: NexusMember) => {
+    agentLifecycleBusy.current = false;
+    setAgentLifecycle({
+      action: "kill",
+      source: agentLifecycleSource(member),
+      name: member.name,
+      busy: false,
+      error: null,
+    });
+  }, []);
+
+  const startDelete = useCallback((member: NexusMember) => {
+    agentLifecycleBusy.current = false;
+    setAgentLifecycle({
+      action: "delete",
+      source: agentLifecycleSource(member),
+      name: member.name,
+      busy: false,
+      error: null,
+    });
+  }, []);
+
+  const updateRenameValue = useCallback(
+    (member: NexusMember, value: string) => {
+      setAgentRenaming((current) =>
+        isRenamingMember(current, member) ? { ...current!, value } : current,
+      );
+    },
+    [],
+  );
+
+  const commitRename = useCallback(async () => {
+    if (
+      offline ||
+      !agentRenaming ||
+      agentRenaming.busy ||
+      agentRenameDone.current ||
+      !ui.renameAgent
+    ) {
+      return;
+    }
+    agentRenameDone.current = true;
+    const next = agentRenaming.value.trim() || agentRenaming.name;
+    if (next === agentRenaming.name) {
+      setAgentRenaming(null);
+      return;
+    }
+    setAgentRenaming({
+      ...agentRenaming,
+      value: next,
+      busy: true,
+      error: null,
+    });
+    try {
+      const renamed = await ui.renameAgent(
+        agentRenaming.source,
+        agentRenaming.name,
+        next,
+      );
+      if (renamed) setAgentRenaming(null);
+    } catch (error) {
+      agentRenameDone.current = false;
+      setAgentRenaming({
+        ...agentRenaming,
+        value: next,
+        busy: false,
+        error: errorMessage(error),
+      });
+    }
+  }, [agentRenaming, offline, ui]);
+
+  const cancelRename = useCallback(() => {
+    agentRenameDone.current = true;
+    setAgentRenaming(null);
+  }, []);
+
+  const handleRenameKeyDown: KeyboardEventHandler<HTMLInputElement> =
+    useCallback(
+      (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          void commitRename();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          cancelRename();
+        }
+      },
+      [cancelRename, commitRename],
+    );
+
+  const commitLifecycle = useCallback(async () => {
+    if (
+      !agentLifecycle ||
+      agentLifecycle.busy ||
+      agentLifecycleBusy.current
+    ) {
+      return;
+    }
+    if (agentLifecycle.action === "kill" && !ui.killAgent) return;
+    if (agentLifecycle.action === "delete" && !ui.deleteAgent) return;
+    agentLifecycleBusy.current = true;
+    const pending = { ...agentLifecycle, busy: true, error: null };
+    setAgentLifecycle(pending);
+    try {
+      if (pending.action === "kill") {
+        await ui.killAgent!(pending.source);
+      } else {
+        await ui.deleteAgent!(pending.source, pending.name);
+      }
+      setAgentLifecycle(null);
+    } catch (error) {
+      agentLifecycleBusy.current = false;
+      setAgentLifecycle({
+        ...pending,
+        busy: false,
+        error: errorMessage(error),
+      });
+    }
+  }, [agentLifecycle, ui]);
+
+  const cancelLifecycle = useCallback(() => {
+    if (!agentLifecycle?.busy) setAgentLifecycle(null);
+  }, [agentLifecycle]);
+
+  return {
+    agentRenaming,
+    agentLifecycle,
+    startRename,
+    startKill,
+    startDelete,
+    updateRenameValue,
+    handleRenameKeyDown,
+    commitRename,
+    commitLifecycle,
+    cancelLifecycle,
+  };
+}
+
+/** Shared agent context menu content (exact action labels and order across all Nexus rails). */
+export function AgentContextMenuContent({
+  onRename,
+  onKill,
+  onDelete,
+}: {
+  onRename: () => void;
+  onKill: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <ContextMenuContent>
+      <ContextMenuItem onSelect={onRename}>Rename agent</ContextMenuItem>
+      <ContextMenuItem onSelect={onKill}>Kill runtime</ContextMenuItem>
+      <ContextMenuSeparator />
+      <ContextMenuItem variant="destructive" onSelect={onDelete}>
+        Delete agent…
+      </ContextMenuItem>
+    </ContextMenuContent>
+  );
+}
+
+export function AgentLifecycleDialog({
+  state,
+  onCancel,
+  onConfirm,
+}: {
+  state: AgentLifecycleState;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  if (!state || typeof document === "undefined") return null;
+  const deleting = state.action === "delete";
+  const description = deleting
+    ? `This permanently removes ${state.name}'s daemon-owned identity. Durable PACT history is preserved.`
+    : `This stops ${state.name}'s live process. Its durable identity and history stay available to resume.`;
+  return createPortal(
+    <ConfirmDialog
+      open
+      title={
+        deleting ? `Delete ${state.name}?` : `Kill ${state.name}'s runtime?`
+      }
+      description={description}
+      error={state.error ? `Nexus rejected the action: ${state.error}` : null}
+      confirmLabel={deleting ? "Delete agent" : "Kill runtime"}
+      confirmContent={
+        state.busy ? (deleting ? "Deleting…" : "Killing…") : undefined
+      }
+      destructive
+      busy={state.busy}
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    />,
+    document.body,
+  );
+}

@@ -23,8 +23,9 @@ export function NewChannelModal({
   existingMembers = [],
   initialSelected = null,
   returnFocusTo,
+  onCreate,
 }: {
-  ui: NexusUi;
+  ui?: Pick<NexusUi, "createThread" | "addThreadMember" | "removeThreadMember">;
   open: boolean;
   onClose: () => void;
   members: ReturnType<typeof visibleMembers>;
@@ -36,6 +37,8 @@ export function NewChannelModal({
   /** Opened from one member's Remove: that member starts selected. */
   initialSelected?: string | null;
   returnFocusTo?: HTMLElement | null;
+  /** Optional custom create handler (e.g. create + link to a project). */
+  onCreate?: (name: string, members: string[]) => Promise<void>;
 }) {
   const addMembersMode = mode === "add-members";
   const removeMembersMode = mode === "remove-members";
@@ -102,12 +105,15 @@ export function NewChannelModal({
     setError(null);
     try {
       if (threadMemberMode) {
+        if (!ui) return;
         for (const member of selectedMembers) {
           if (!opening.active) return;
           if (addMembersMode) await ui.addThreadMember(threadName!, member, membershipSource);
           else await ui.removeThreadMember(threadName!, member, membershipSource);
         }
-      } else {
+      } else if (onCreate) {
+        await onCreate(clean, selectedMembers);
+      } else if (ui) {
         await ui.createThread(clean, selectedMembers);
       }
       close();

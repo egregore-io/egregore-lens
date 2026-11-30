@@ -129,7 +129,13 @@ it("opens a row's conversation through the integration, as the widget did, and O
   expect(navigation.to).toHaveBeenCalledWith({ ref: home });
 });
 
-it("renders a read-only home Fleet with visible links only, opening against the full project identity", () => {
+it("renders a home Fleet with visible links, writer for section adds, and full project identity", () => {
+  let seenCompactRows: boolean | undefined;
+  contract.Render = (props: ProjectIntegrationRenderProps) => {
+    const { projectManager } = useProjectWidgetSlots();
+    seenCompactRows = projectManager?.compactRows;
+    return FakeProviderView(props);
+  };
   function HomeFleet() {
     const fleet = useProjectRailAgentsChannels({
       projectId: "p1", links, refreshLinks: () => undefined, isCurrent: () => true,
@@ -140,7 +146,8 @@ it("renders a read-only home Fleet with visible links only, opening against the 
   contract.open.mockReturnValueOnce({ status: "opened" });
   render(<HomeFleet />);
   expect(seenProps.at(-1)!.runtimeLinks.map(link => link.id)).toEqual(["l-agent"]);
-  expect(seenProps.at(-1)!.runtimeLinkActions).toBeUndefined();
+  expect(seenProps.at(-1)!.runtimeLinkActions).toBe(writer);
+  expect(seenCompactRows).toBe(true);
   expect(screen.getByText("PM")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Remove as PM" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "row a1" }));

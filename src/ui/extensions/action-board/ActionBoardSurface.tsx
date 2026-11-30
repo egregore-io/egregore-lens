@@ -205,8 +205,8 @@ export function ActionBoardSurface({
   useEffect(() => {
     if (initialSidePolicyAppliedRef.current) return;
     initialSidePolicyAppliedRef.current = true;
-    if (!detailRequested && !requestedTaskRef) setSlotOpen("right", false);
-  }, [detailRequested, requestedTaskRef, setSlotOpen]);
+    if (inMain && !detailRequested && !requestedTaskRef) setSlotOpen("right", false);
+  }, [detailRequested, inMain, requestedTaskRef, setSlotOpen]);
 
   // Deep links (e.g. the dashboard Actions widget) open the board with
   // detail=1: the board mounts first, then reveals its companion — the
@@ -632,10 +632,13 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                         ? undefined
                         : (project) =>
                             updateSurfaceParams({
+                              detail: undefined,
                               filter: "all",
                               project: project.name,
                               projectId: project.id,
                               q: "",
+                              taskRef: undefined,
+                              track: undefined,
                               view: "list",
                             })
                     }

@@ -38,6 +38,7 @@ import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
 import { buildSurfaceContractFromInstance } from "@/ui/workbench/contracts";
 import { renderSurfaceViaPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 import { CliProxySurface } from "@/ui/extensions/projects-dashboard/usage/CliProxyPage";
+import { ActionBoardSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
 import { Owner } from "@/ui/extensions/action-board/ActionBoardList";
 import { normalizeActionItem } from "@/ui/extensions/action-board/actionBoardModel";
 import { ProjectActivityPanel } from "@/ui/extensions/projects-dashboard/ProjectActivityPanel";
@@ -118,8 +119,9 @@ const THREAD_LINK: ProjectRuntimeLink = {
 const LINKS = [LINK, THREAD_LINK];
 
 const getProject = vi.fn<ReturnType<typeof createTestRuntime>["projects"]["get"]>();
+const listProjects = vi.fn<ReturnType<typeof createTestRuntime>["projects"]["list"]>(async () => ({ projects: [] }));
 const runtime = createTestRuntime({
-  projects: { ...createTestRuntime().projects, get: getProject },
+  projects: { ...createTestRuntime().projects, get: getProject, list: listProjects },
   plugins: { invokeInterop: (verb, args) => invokeBackend(verb, args) },
 });
 const dashboards: RegisteredExtension[] = [];
@@ -828,6 +830,127 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       expect(current().layout.state.surfaces[cliProxyId!]?.params).toEqual({ section: "usage" });
       expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(cliProxyId);
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("T-599: moving Action Board to the right rail keeps the rail open and in-pane project selection clears prior track params", async () => {
+    registerDashboard();
+    dashboards.push(
+      registerBundledExtension(
+        { id: "lens.action-board", name: "Action Board", description: "d", status: "installed", Icon },
+        (host) => {
+          host.surfaces.register({
+            id: "action-board",
+            label: "Action Board",
+            description: "Action Board",
+            preferredChrome: "main",
+            preferredSlot: "main",
+            headerInset: "offset",
+            restorableParams: ["filter", "project", "projectId", "q", "track", "view"],
+            Render: ActionBoardSurface,
+          });
+        },
+        { source: "manifest" },
+      ),
+    );
+    listProjects.mockResolvedValue({
+      projects: [
+        {
+          id: "p-alpha",
+          name: "Alpha",
+          description: "Alpha project",
+          color: "#4f8ef7",
+          status: "active",
+          created_at: 1,
+          updated_at: 1,
+          session_count: 0,
+        },
+      ],
+    });
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    function MountedLayout() {
+      const layout = useLayoutPort();
+      return (
+        <TiledLayout
+          port={layout}
+          renderSurface={(surface, ctx) => {
+            const active = layout.state.activeSurfaceId === surface.id;
+            return renderSurfaceViaPane(
+              surface,
+              active,
+              buildSurfaceContractFromInstance({
+                surface,
+                active,
+                regionId: ctx.regionId,
+                frame: ctx.frame,
+                layoutActions: layout,
+              }),
+            );
+          }}
+        />
+      );
+    }
+
+    try {
+      const { current, dashboardId } = await mountOnDashboard(<MountedLayout />);
+
+      await act(async () => {
+        current().navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.action-board",
+          extensionSurfaceId: "action-board",
+          params: { filter: "all", project: "", projectId: "", q: "", track: "overview", view: "projects" },
+        });
+      });
+      const boardId = current().layout.state.regions.main.activeSurfaceId;
+      expect(boardId).toBeTruthy();
+      expect(boardId).not.toBe(dashboardId);
+
+      // Move global Action Board to the right rail; its mount policy must NOT close the rail on itself.
+      await act(async () => {
+        current().layout.moveSurface(boardId!, "right");
+      });
+      await act(async () => {
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+      });
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+      expect(current().layout.state.regions.right.mode).toBe("open");
+      expect(current().layout.state.regions.right.activeSurfaceId).toBe(boardId);
+      expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).toContain(boardId);
+
+      // Switching projects inside the docked right-rail Action Board stays in the rail and clears stale track params.
+      const rightRegion = document.querySelector('[data-region="right"]') as HTMLElement;
+      expect(rightRegion).toBeTruthy();
+      const openAlpha = await within(rightRegion).findByRole("button", { name: "Open project Alpha" });
+      fireEvent.click(openAlpha);
+
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+      expect(current().layout.state.regions.right.mode).toBe("open");
+      expect(current().layout.state.regions.right.activeSurfaceId).toBe(boardId);
+      expect(current().layout.state.surfaces[boardId!]?.regionAffinity).toBe("right");
+      expect(current().layout.state.surfaces[boardId!]?.params).toMatchObject({
+        filter: "all",
+        project: "Alpha",
+        projectId: "p-alpha",
+        q: "",
+        view: "list",
+      });
+      expect(current().layout.state.surfaces[boardId!]?.params?.track).toBeUndefined();
+
+      // Back restores Action Board to center with its recorded history params and zero rail duplicates.
+      await act(async () => {
+        current().navigation.back();
+      });
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(boardId);
+      expect(current().layout.state.surfaces[boardId!]?.regionAffinity).toBe("main");
+      expect(current().layout.state.surfaces[boardId!]?.params).toMatchObject({
+        track: "overview",
+        view: "projects",
+      });
+      expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(boardId);
+    } finally {
+      listProjects.mockReset().mockResolvedValue({ projects: [] });
       vi.unstubAllGlobals();
     }
   });

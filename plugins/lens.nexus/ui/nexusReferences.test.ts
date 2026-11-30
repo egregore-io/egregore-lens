@@ -195,7 +195,7 @@ describe("a full message id written anywhere (hand check 2026-11-25)", () => {
     expect(entry).toEqual({ id, label: "# lens" });
     expect(message.confirm(id.slice(2), entry, { gateway: G })).toEqual(expect.objectContaining({ mode: "thread", target: "lens", focusMessage: id }));
     const peek = await message.peek?.(id.slice(2), entry, { gateway: G }, new AbortController().signal);
-    expect(peek).toEqual(expect.objectContaining({ type: "message", from: "paul", where: "&lens", text: "Official c41b7476 HELD on three P1s" }));
+    expect(peek).toEqual(expect.objectContaining({ type: "message", from: "paul", where: "#lens", text: "Official c41b7476 HELD on three P1s" }));
   });
 
   it("a short id, another Gateway, or an id this operator cannot read stays plain", async () => {

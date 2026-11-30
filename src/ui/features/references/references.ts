@@ -452,8 +452,8 @@ function escapeRegExp(value: string): string {
 
 function grammarPatterns(grammar: ReferenceGrammar): { exact: RegExp; inText: RegExp } {
   if (grammar.type === "sigil-name") {
-    // A channel is written `&name` now and `#name` before (Earl: "for now we
-    // parse all"): the `#` grammar reads both.
+    // A channel is written `#name` now and `&name` in earlier messages (Earl:
+    // "for now we parse all"): the `#` grammar reads both.
     // An HTML entity (`&amp;`, `&lt;`) is never a channel.
     const sigil = grammar.sigil === "#" ? "(?:#|&(?![A-Za-z0-9]+;))" : escapeRegExp(grammar.sigil);
     // Not after a word, a sigil, a slash, a dot or `&` (an address, `@@x`,
@@ -622,7 +622,7 @@ export function resolveScopedName(
     if (provider && !kind.startsWith(`${provider}/`)) continue;
     if (behaviour.grammar.type !== "sigil-name") continue;
     if ((behaviour.grammar.sigil === "@") !== (style === "agent")) continue;
-    const reference: Reference = { kind, text: `${style === "agent" ? "@" : "&"}${token}`, value: token };
+    const reference: Reference = { kind, text: `${style === "agent" ? "@" : "#"}${token}`, value: token };
     const entry = resolveScopedReference(reference, scope);
     if (entry) return { reference, entry };
   }

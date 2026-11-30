@@ -2963,7 +2963,9 @@ export class NexusUi {
       (Boolean(row.tool) || Boolean(row.text.trim()));
     const findSavedTurnEnd = (from: number, to: number): number => {
       for (let i = from; i < to; i++) {
-        const kind = savedHookDocument(saved[i]!)?.kind;
+        const event = saved[i]!;
+        if (breaks.has(rowIdentity(event))) return -1;
+        const kind = savedHookDocument(event)?.kind;
         if (kind === "user_input") return -1;
         if (kind === "turn_end") return i;
       }
@@ -3086,13 +3088,14 @@ export class NexusUi {
             if (
               hasSavedTurnContent &&
               livePrefixEnd > 0 &&
-              (anchorKind === "user_input" ||
+              ((anchorKind === "user_input" && savedTurnTextCount >= livePrefixTextCount) ||
                 livePrefixExplicitlyIncomplete ||
                 savedTurnHasExtraStructure)
             ) {
-              // Completed saved turn (positive turn_end boundary) structurally
-              // repairs the overlapping live text prefix without comparing text
-              // or mistaking a single settled message bracket for turn completion.
+              // Completed saved turn (gap-free positive turn_end boundary)
+              // structurally repairs the overlapping live text prefix without
+              // comparing text, erasing witnessed settled live messages across
+              // a gap, or mistaking a single settled bracket for turn completion.
               overlapStart = scanSaved;
               overlapEnd = scanSaved;
               replaceLivePrefixEnd = livePrefixEnd;

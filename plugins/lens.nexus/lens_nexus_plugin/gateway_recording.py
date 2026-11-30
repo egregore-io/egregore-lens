@@ -17,6 +17,73 @@ class RecordingReadAuthError(RuntimeError):
     """The authoritative history endpoint rejected this captured read token."""
 
 
+class RecordingPageTooLargeError(RuntimeError):
+    """The Gateway saved-history page exceeded wire/recorder size bounds (e.g. frame_too_large / HTTP 413)."""
+
+    def __init__(self, message: str, *, status_code: int | None = None, code: str | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+
+
+_PAGE_SIZE_ERROR_CODES = frozenset({
+    "frame_too_large",
+    "page_too_large",
+    "payload_too_large",
+    "response_too_large",
+    "message_too_large",
+})
+
+_PAGE_SIZE_ERROR_TOKENS = (
+    "frame_too_large",
+    "page_too_large",
+    "payload_too_large",
+    "response_too_large",
+    "too large",
+    "exceed",
+    "8 mib",
+    "8mb",
+    "8388608",
+    "size limit",
+)
+
+
+def _extract_size_error_code(status_code: int, raw_body: bytes) -> str | None:
+    if status_code == 413:
+        return "payload_too_large"
+    snippet = raw_body[:4096].decode("utf-8", errors="ignore")
+    if snippet.strip():
+        try:
+            parsed = json.loads(snippet)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            candidates = [
+                parsed.get("code"),
+                parsed.get("error"),
+                parsed.get("reason"),
+                parsed.get("message"),
+            ]
+            nested = parsed.get("error")
+            if isinstance(nested, dict):
+                candidates.extend((nested.get("code"), nested.get("reason"), nested.get("message")))
+            for candidate in candidates:
+                if not isinstance(candidate, str):
+                    continue
+                lower = candidate.strip().lower()
+                if lower in _PAGE_SIZE_ERROR_CODES:
+                    return lower
+                if any(token in lower for token in _PAGE_SIZE_ERROR_TOKENS):
+                    return lower[:80]
+        lower_text = snippet.lower()
+        for code in _PAGE_SIZE_ERROR_CODES:
+            if code in lower_text:
+                return code
+        if any(token in lower_text for token in _PAGE_SIZE_ERROR_TOKENS):
+            return "frame_too_large"
+    return None
+
+
 def _require(condition: bool) -> None:
     if not condition:
         raise ValueError("Gateway recording evidence is invalid or has a different binding")
@@ -310,10 +377,31 @@ def _recording_warning(status: dict, binding: dict) -> str | None:
 async def read_history(binding: dict, bearer: str, *, cursor: str | None, direction: str,
                        limit: int, with_status: bool = True) -> dict:
     try:
-        from egregore_nexus import Client, GatewayError
+        from egregore_nexus import BufferLimitError, Client, GatewayError
     except ImportError as error:
         raise RuntimeError("Gateway recording unavailable: optional egregore_nexus SDK is not installed") from error
-    async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=40.0) as http:
+    captured_size_error: list[tuple[int, str]] = []
+
+    async def _capture_history_error(response: httpx.Response) -> None:
+        if response.status_code == 200:
+            return
+        req_path = str(response.request.url.path).rstrip("/")
+        if not req_path.endswith("/history"):
+            return
+        try:
+            raw_body = await response.aread()
+        except Exception:
+            raw_body = b""
+        code = _extract_size_error_code(response.status_code, raw_body)
+        if code is not None:
+            captured_size_error.append((response.status_code, code))
+
+    async with httpx.AsyncClient(
+        trust_env=False,
+        follow_redirects=False,
+        timeout=40.0,
+        event_hooks={"response": [_capture_history_error]},
+    ) as http:
         async with Client(binding["gateway"], bearer, http_client=http) as client:
             session = client.sessions.bind(binding["agentId"], binding["sessionId"])
             reads = [session.history.page(cursor=cursor, direction=direction, limit=limit)]
@@ -322,8 +410,44 @@ async def read_history(binding: dict, bearer: str, *, cursor: str | None, direct
             history, *health = await asyncio.gather(*reads, return_exceptions=True)
     # Recording health is independent of the ability to read committed data.
     if isinstance(history, BaseException):
-        if isinstance(history, GatewayError) and history.status_code == 401:
+        if isinstance(history, RecordingReadAuthError) or (
+            isinstance(history, GatewayError) and history.status_code == 401
+        ):
             raise RecordingReadAuthError("Gateway saved history authentication unavailable: HTTP 401") from history
+        if isinstance(history, RecordingPageTooLargeError):
+            raise history
+        if captured_size_error:
+            status_code, code = captured_size_error[-1]
+            raise RecordingPageTooLargeError(
+                f"Gateway saved history page too large (HTTP {status_code}: {code})",
+                status_code=status_code,
+                code=code,
+            ) from history
+        if isinstance(history, BufferLimitError):
+            raise RecordingPageTooLargeError(
+                "Gateway saved history page exceeded SDK buffer limit",
+                code="buffer_limit_exceeded",
+            ) from history
+        if isinstance(history, GatewayError) and history.status_code == 413:
+            raise RecordingPageTooLargeError(
+                "Gateway saved history page too large (HTTP 413)",
+                status_code=413,
+                code="payload_too_large",
+            ) from history
+        # Stubbed SDK errors may attach code/detail/message directly without HTTP hooks.
+        direct_code = getattr(history, "code", None)
+        if isinstance(direct_code, str) and direct_code.strip().lower() in _PAGE_SIZE_ERROR_CODES:
+            raise RecordingPageTooLargeError(
+                f"Gateway saved history page too large ({direct_code.strip().lower()})",
+                status_code=getattr(history, "status_code", None),
+                code=direct_code.strip().lower(),
+            ) from history
+        if any(token in str(history).lower() for token in _PAGE_SIZE_ERROR_TOKENS):
+            raise RecordingPageTooLargeError(
+                f"Gateway saved history page too large: {history}",
+                status_code=getattr(history, "status_code", None),
+                code="frame_too_large",
+            ) from history
         raise RuntimeError("Gateway saved history unavailable: " + type(history).__name__) from history
     result = project_history(history, binding)
     if not health:

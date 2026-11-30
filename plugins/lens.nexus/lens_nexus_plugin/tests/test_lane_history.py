@@ -1842,3 +1842,161 @@ async def test_t616_r3_adaptive_sdk_retry_when_narrow_newest_precedes_wide_rows(
     assert lanes.position(suffix["events"][-1])[0] == 30
     # Must have retried with smaller real cursor limits after the oversized read failed.
     assert any(limit < 19 for cursor, limit in requested_limits if cursor is not None)
+
+
+@pytest.mark.asyncio
+async def test_t616_r4_real_sdk_http_503_frame_too_large_retries_catchup_and_load_earlier(tmp_path, monkeypatch):
+    """Exact Bob R3 #1 repro: real gateway_recording.read_history -> real egregore_nexus.Client ->
+    real NexusBackend._gateway_session_transcript -> session_transcript.
+    Gateway returns HTTP 503 {"error": "frame_too_large"} whenever limit > 20.
+    Both cold/catch-up sync AND direct Load Earlier (sync_latest=False, direction='before')
+    must halve limit at the same opaque cursor and succeed."""
+    import json
+    from types import SimpleNamespace
+    import httpx
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin import gateway_recording
+    from lens_nexus_plugin.backend import NexusBackend
+
+    gateway = "http://127.0.0.1:4100"
+    identity = ("earl", "default")
+    auth = NexusAuth(gateway=gateway, bearer="test")
+    binding = {"gateway": gateway, "agentId": LANE[1], "sessionId": LANE[2]}
+    file_id = "a" * 64
+
+    total_rows = 40
+    history_calls: list[tuple[str | None, str, int]] = []
+
+    def make_sdk_record(rev: int) -> dict:
+        doc = {"kind": "text", "data": {"itemId": f"item-{rev}", "text": f"row {rev}"}}
+        event = {
+            "protocol": "nexus.agent-hook/v1",
+            "invocationId": f"inv-{rev}",
+            "binding": {"agentId": LANE[1], "runtimeId": LANE[2], "sessionId": LANE[2]},
+            "document": doc,
+        }
+        return {
+            "revision": rev,
+            "ordinal": 0,
+            "branch_id": "main",
+            "transaction_id": f"tx_main_{rev}",
+            "record": {
+                "record_id": f"hook_{rev:016x}",
+                "kind": "nexus.recording.hook.v1",
+                "schema": "nexus.recording.hook.v1",
+                "index_keys": [f"nexus-hook:{'0' * 64}"],
+                "content_refs": [],
+                "external_refs": [],
+                "payload": {
+                    "version": 1,
+                    "generation": "nexus-pact-hook-v1",
+                    "binding": binding,
+                    "event": event,
+                },
+            },
+        }
+
+    resp_headers = {"x-nexus-agent-id": LANE[1], "x-nexus-session-id": LANE[2]}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.rstrip("/")
+        if path.endswith("/recording"):
+            return httpx.Response(200, json={
+                "version": 1,
+                "mode": "hook",
+                "binding": binding,
+                "state": "active",
+                "error": None,
+            }, headers=resp_headers)
+        if path.endswith("/history"):
+            cursor = request.url.params.get("cursor")
+            direction = request.url.params.get("direction", "before")
+            limit = int(request.url.params.get("limit", "80"))
+            history_calls.append((cursor, direction, limit))
+            if limit > 20:
+                return httpx.Response(503, json={"error": "frame_too_large"}, headers=resp_headers)
+            end = total_rows if cursor is None else int(cursor.split(":")[1]) - 1
+            start = max(1, end - limit + 1)
+            records = [make_sdk_record(rev) for rev in range(start, end + 1)]
+            return httpx.Response(200, json={
+                "version": 1,
+                "binding": binding,
+                "recordingId": "nexus_hook_" + "1" * 64,
+                "nativeVersion": {"fileIdentity": file_id, "branchId": "main", "revision": total_rows},
+                "records": records,
+                "has_before": start > 1,
+                "has_after": end < total_rows,
+                "before": f"{total_rows}:{start}" if records else None,
+                "after": f"{total_rows}:{end}" if records else None,
+            }, headers=resp_headers)
+        return httpx.Response(404, json={"error": "not_found"})
+
+    real_async_client = httpx.AsyncClient
+
+    def patched_async_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(gateway_recording.httpx, "AsyncClient", patched_async_client)
+
+    be = NexusBackend.__new__(NexusBackend)
+    be._host = SimpleNamespace(storage_dir=tmp_path)
+    be._session_source_generation = "g"
+    be._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    be._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    be._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+    be._recording_auth = SimpleNamespace(
+        acquire=lambda _scope, _is_current=None: asyncio.sleep(0, result=SimpleNamespace(access_token="tok-1")),
+        invalidate_family=lambda *_a: None,
+    )
+    monkeypatch.setattr(be, "_has_explicit_credentials", lambda: False)
+
+    async def captured(expected):
+        assert expected == gateway
+        return None, gateway, auth
+
+    async def recording_scope():
+        return SimpleNamespace(gateway=gateway, generation="g")
+
+    async def resolve_gateway():
+        return gateway, "test"
+
+    monkeypatch.setattr(be, "_captured_source", captured)
+    monkeypatch.setattr(be, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(be, "_recording_auth_scope", recording_scope)
+    monkeypatch.setattr(be, "_resolve_gateway", resolve_gateway)
+
+    # 1) Cold sync_latest=True starts at limit=80 -> HTTP 503 frame_too_large -> 40 -> 20 -> succeeds!
+    cold_args = NexusSessionTranscriptArgs(
+        name="neon",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        limit=80,
+    )
+    cold = await be.session_transcript(cold_args, None)
+    assert len(cold["events"]) == 20
+    assert lanes.position(cold["events"][0])[0] == 21
+    assert lanes.position(cold["events"][-1])[0] == 40
+    assert [c[2] for c in history_calls] == [80, 40, 20]
+
+    # 2) Direct Load Earlier (sync_latest=False, direction='before') at the exact opaque before cursor!
+    history_calls.clear()
+    before_cursor = cold["cursors"]["before"]["row_id"]
+    earlier_args = NexusSessionTranscriptArgs(
+        name="neon",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=False,
+        direction="before",
+        anchorRowId=before_cursor,
+        limit=80,
+    )
+    earlier = await be.session_transcript(earlier_args, None)
+    assert len(earlier["events"]) == 20
+    assert lanes.position(earlier["events"][0])[0] == 1
+    assert lanes.position(earlier["events"][-1])[0] == 20
+    assert all(c[0] == before_cursor and c[1] == "before" for c in history_calls)
+    assert [c[2] for c in history_calls] == [80, 40, 20]

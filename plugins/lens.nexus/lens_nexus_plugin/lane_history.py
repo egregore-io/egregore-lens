@@ -103,30 +103,92 @@ def fits_ipc_wire(
 
 
 def _is_sdk_page_size_error(exc: Exception) -> bool:
-    status = getattr(exc, "status", None) or getattr(exc, "status_code", None)
-    if status is None:
-        response = getattr(exc, "response", None)
-        status = getattr(response, "status_code", None)
-    if status == 413:
-        return True
-    message = str(exc).lower()
-    return any(
-        token in message
-        for token in (
-            "too large",
-            "exceed",
-            "8 mib",
-            "8mb",
-            "8388608",
-            "payload",
-            "body size",
-            "page size",
-            "response size",
-            "message size",
-            "size limit",
-            "413",
-        )
-    )
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if type(cur).__name__ in ("RecordingPageTooLargeError", "BufferLimitError"):
+            return True
+        code = getattr(cur, "code", None)
+        if isinstance(code, str) and code.strip().lower() in (
+            "frame_too_large",
+            "page_too_large",
+            "payload_too_large",
+            "response_too_large",
+            "message_too_large",
+            "buffer_limit_exceeded",
+        ):
+            return True
+        status = getattr(cur, "status", None) or getattr(cur, "status_code", None)
+        if status is None:
+            response = getattr(cur, "response", None)
+            status = getattr(response, "status_code", None)
+        if status == 413:
+            return True
+        message = str(cur).lower()
+        if any(
+            token in message
+            for token in (
+                "frame_too_large",
+                "page_too_large",
+                "payload_too_large",
+                "response_too_large",
+                "too large",
+                "exceed",
+                "8 mib",
+                "8mb",
+                "8388608",
+                "payload",
+                "body size",
+                "page size",
+                "response size",
+                "message size",
+                "size limit",
+                "413",
+            )
+        ):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+async def read_page_adaptive(
+    read,
+    cursor,
+    limit,
+    *,
+    max_requests=MAX_CATCHUP_REQUESTS,
+    max_seconds=MAX_CATCHUP_SECONDS,
+):
+    """Fetch one real Gateway page at *cursor*, halving *limit* on SDK/recorder
+    page-size refusals or oversized wire payloads so direct Load Earlier and
+    cold opens progress at the same opaque cursor without silent truncation."""
+    deadline = time.monotonic() + max_seconds
+    cur_limit = max(1, limit)
+    requests = 0
+    while True:
+        try:
+            page = await read(cursor, cur_limit)
+            requests += 1
+        except Exception as exc:
+            requests += 1
+            if (
+                cur_limit > 1
+                and _is_sdk_page_size_error(exc)
+                and requests < max_requests
+                and time.monotonic() < deadline
+            ):
+                cur_limit = max(1, cur_limit // 2)
+                continue
+            raise
+        if (
+            fits_ipc_wire(page)
+            or cur_limit <= 1
+            or requests >= max_requests
+            or time.monotonic() >= deadline
+        ):
+            return page
+        cur_limit = max(1, cur_limit // 2)
 
 
 def _valid_stream_id(value) -> str | None:

@@ -2636,18 +2636,36 @@ class NexusBackend:
         self, body: NexusSessionTranscriptArgs, app_handle: "AppHandle"
     ) -> dict:
         """Read exact-bound Gateway history through the generic SDK."""
+        from lens_nexus_plugin.gateway_recording import RecordingPageTooLargeError
+
+        async def read_for(cursor, limit, direction=body.direction):
+            return await self._gateway_session_transcript(body.model_copy(update={
+                "direction": direction, "anchor_row_id": cursor, "limit": limit}))
+
         if not body.sync_latest:
             if not body.anchor_row_id or body.direction != "before":
-                page = await self._gateway_session_transcript(body)
                 try:
+                    page = await lane_history.read_page_adaptive(
+                        lambda c, lim: read_for(c, lim, body.direction),
+                        body.anchor_row_id,
+                        body.limit,
+                    )
                     return lane_history.fit_ipc_window(page, None)
+                except RecordingPageTooLargeError as exc:
+                    raise PluginCommandError(str(exc), kind="unavailable") from exc
                 except lane_history.IpcPayloadTooLargeError as exc:
                     raise PluginCommandError(str(exc), kind="user") from exc
             viewer = self._channel_history_viewer(body.expected_gateway_url)
             generation = self._session_source_generation
-            page = await self._gateway_session_transcript(body)
             try:
+                page = await lane_history.read_page_adaptive(
+                    lambda c, lim: read_for(c, lim, "before"),
+                    body.anchor_row_id,
+                    body.limit,
+                )
                 fitted = lane_history.fit_ipc_window(page, None)
+            except RecordingPageTooLargeError as exc:
+                raise PluginCommandError(str(exc), kind="unavailable") from exc
             except lane_history.IpcPayloadTooLargeError as exc:
                 raise PluginCommandError(str(exc), kind="user") from exc
             if viewer and body.agent_id and body.session_id:
@@ -2669,7 +2687,10 @@ class NexusBackend:
                 "direction": "before", "anchor_row_id": cursor, "limit": limit}))
         if source is None:
             try:
-                return lane_history.fit_ipc_window(await read(None, body.limit), "replace")
+                page = await lane_history.read_page_adaptive(read, None, body.limit)
+                return lane_history.fit_ipc_window(page, "replace")
+            except RecordingPageTooLargeError as exc:
+                raise PluginCommandError(str(exc), kind="unavailable") from exc
             except lane_history.IpcPayloadTooLargeError as exc:
                 raise PluginCommandError(str(exc), kind="user") from exc
         store, lane, current, check_source = source
@@ -2678,9 +2699,12 @@ class NexusBackend:
         except (OSError, sqlite3.Error, ValueError):
             logger.exception("lane copy unavailable")
             header = None
-        page, append = await lane_history.latest_window(
-            read, header, body.limit, max_catchup=lane_history.MAX_RECORDS
-        )
+        try:
+            page, append = await lane_history.latest_window(
+                read, header, body.limit, max_catchup=lane_history.MAX_RECORDS
+            )
+        except RecordingPageTooLargeError as exc:
+            raise PluginCommandError(str(exc), kind="unavailable") from exc
         await check_source()
         if not current():
             raise PluginCommandError("Gateway or operator changed; discard stale lane read", kind="user")
@@ -2694,7 +2718,7 @@ class NexusBackend:
             # Another read or window may have replaced the copy during I/O.
             # Never splice across snapshots or publish another viewer's rows.
             if append and (old is None or lane_history.page_header(old) != header):
-                page, append = await read(None, body.limit), False
+                page, append = await lane_history.read_page_adaptive(read, None, body.limit), False
             if append and not page["events"]:
                 kept = {**old, "head": page["head"],
                         "cursors": {**old["cursors"], "after": page["cursors"]["after"]}}
@@ -2744,12 +2768,17 @@ class NexusBackend:
             if not append or page["events"] or lane_history.page_header(kept) != header:
                 await asyncio.to_thread(store.write, lane, "saved", header,
                                         lane_history.page_header(kept), kept, current)
+        except RecordingPageTooLargeError as exc:
+            raise PluginCommandError(str(exc), kind="unavailable") from exc
         except lane_history.IpcPayloadTooLargeError as exc:
             raise PluginCommandError(str(exc), kind="user") from exc
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
             logger.exception("lane copy update failed")
             if append:
-                page = await read(None, body.limit)
+                try:
+                    page = await lane_history.read_page_adaptive(read, None, body.limit)
+                except RecordingPageTooLargeError as exc:
+                    raise PluginCommandError(str(exc), kind="unavailable") from exc
             try:
                 result = lane_history.fit_ipc_window(page, "replace")
             except lane_history.IpcPayloadTooLargeError as exc:
@@ -2834,7 +2863,11 @@ class NexusBackend:
                 for value, bound in configured))
 
     async def _gateway_session_transcript(self, body: NexusSessionTranscriptArgs) -> dict:
-        from lens_nexus_plugin.gateway_recording import RecordingReadAuthError, read_history
+        from lens_nexus_plugin.gateway_recording import (
+            RecordingPageTooLargeError,
+            RecordingReadAuthError,
+            read_history,
+        )
 
         if not body.agent_id or not body.session_id or not body.expected_gateway_url:
             raise PluginCommandError("Gateway history requires exact gateway, agentId and sessionId", kind="config")
@@ -2859,6 +2892,8 @@ class NexusBackend:
                 if isinstance(error, RecordingReadAuthError):
                     self._recording_auth.invalidate_family(scope, credential)
                 raise
+        except RecordingPageTooLargeError:
+            raise
         except Exception as error:
             raise PluginCommandError(str(error), kind="unavailable") from error
         if not await is_current():

@@ -1326,3 +1326,65 @@ it("T-616 R3 (Bob R2 #3): a settled live message bracket never hides a second sa
     release2();
   }
 });
+
+it("T-616 R4 (Bob R3 #2): a saved turn_end across an unread gap never erases a witnessed settled live response", async () => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const window1 = [
+    savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "r-1", text: "First response" } }, 11),
+  ];
+  ui.sessionStream.seed(key, window1 as never, false, 0, {
+    canonicalRowIds: window1.map((e) => e.id),
+    canonicalContent: window1 as never,
+    hasBefore: false,
+    hasAfter: false,
+    beforeCursor: null,
+    headRootId: "file-gap",
+    headRevision: 2,
+  });
+  const window2 = [
+    savedHookEvent(20, { kind: "turn_end", data: {} }, 20),
+  ];
+  const live = [
+    { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+    { id: "live-r-1", role: "agent", when: 11, text: "First response", settled: true },
+    { id: "live-r-2", role: "agent", when: 12, text: "Complete live response", settled: true },
+  ];
+  ui.sessionStream.seed(
+    key,
+    [...window2, ...live] as never,
+    false,
+    ui.sessionStream.getSnapshot(key).revision,
+    {
+      canonicalRowIds: window2.map((e) => e.id),
+      canonicalContent: window2 as never,
+      liveRowIds: live.map((e) => e.id),
+      hasBefore: true,
+      hasAfter: false,
+      beforeCursor: { rowId: "20:20" },
+      headRootId: "file-gap",
+      headRevision: 20,
+    },
+  );
+  // Confirm the store recorded the unread gap on the saved turn_end itself.
+  expect(ui.sessionStream.historyBreaks(key).has(window2[0]!.id)).toBe(true);
+
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  const contract = buildNexusChatContract({
+    chatPlane: createChatPlaneContract(),
+    mode: "session",
+    target: "trisha",
+    operatorName: "Earl",
+    inFlight: false,
+    onSubmit: async () => undefined,
+    rows,
+  });
+  const visibleTexts = contract.core.transcript.rows.flatMap((row) =>
+    row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+      ? [row.content]
+      : [],
+  );
+  expect(visibleTexts).toEqual(["Shared question", "First response", "Complete live response"]);
+});

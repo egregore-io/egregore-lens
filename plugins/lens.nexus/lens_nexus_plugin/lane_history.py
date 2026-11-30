@@ -338,6 +338,7 @@ class LaneHistoryStore:
         writer_id: str | None = None,
         write_epoch: int | None = None,
         retire_stream_id: bool = False,
+        stale_supplement: bool = False,
     ):
         with closing(self._open()) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -398,6 +399,14 @@ class LaneHistoryStore:
                 stale_writer = self._is_stale_writer(
                     writer_id, write_epoch, stored_writer_id, stored_write_epoch
                 )
+                # If a cursor-only commit advanced cursorEpoch or writeEpoch after
+                # keep_live built its payload, reject so keep_live reloads and runs
+                # the successor-preserving supplemental merge instead of committing
+                # an already-pruned row list.
+                if stale_cursor_epoch:
+                    return False
+                if stale_writer and not stale_supplement:
+                    return False
                 incoming_id = _valid_stream_id(value.get("lastStreamId"))
                 newer_writer = self._is_newer_writer(
                     writer_id, write_epoch, stored_writer_id, stored_write_epoch
@@ -414,7 +423,7 @@ class LaneHistoryStore:
                         "retiredStreamIds",
                     )
                 }
-                cursor_fenced = stale_writer or stale_cursor_epoch
+                cursor_fenced = stale_writer
                 if cursor_fenced:
                     # Preserve bounded unique rows from a delayed/stale flush without
                     # ever mutating cursor ownership, retirement history, or epochs.
@@ -730,7 +739,7 @@ def keep_live(
         return [], {"tailRevision": held, "tailUnchanged": True}
 
     observed = {}
-    for _attempt in range(2):
+    for _attempt in range(3):
         previous, old, witnessed = store.live_copy(lane) or (None, [], [])
         (
             stored_cursor_epoch,
@@ -827,6 +836,7 @@ def keep_live(
             writer_id=writer_id,
             write_epoch=write_epoch,
             retire_stream_id=(strip_stream_id and not stale_writer),
+            stale_supplement=(stale_writer and bool(prior)),
         ):
             metadata = {"tailRevision": revision}
             corrected = [key for key in order if key in prior] != list(prior)

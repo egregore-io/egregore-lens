@@ -1382,3 +1382,50 @@ def test_delayed_old_stop_preserves_successor_rows_under_cap_and_byte_budget(tmp
     lanes.keep_live(store2, LANE, huge_old, None, current, last_stream_id=c200, writer_id="proc-1", write_epoch=1)
     assert store2.live_stream_id(LANE) == c300
     assert [row["id"] for row in store2.live_snapshot(LANE)[1]] == ["m-300"]
+
+
+def test_cursor_only_commit_during_stale_stop_cannot_lose_newest_row(tmp_path, monkeypatch):
+    store = lanes.LaneHistoryStore(tmp_path)
+    current = lambda: True
+    c300 = _boot_cursor("boot-1", 300)
+    c200 = _boot_cursor("boot-1", 200)
+
+    # 1. Successor persists initial cursorless row 300 (cursorEpoch=0, writeEpoch=None).
+    row_300 = [{"id": "m-300", "occurrenceId": "m-300", "role": "agent", "when": 300, "text": "newest-300"}]
+    _, meta = lanes.keep_live(store, LANE, row_300, None, current, last_stream_id=None, writer_id="proc-1", write_epoch=2)
+    assert store.live_stream_id(LANE) is None
+
+    # 2. Delayed old stop (epoch 1) prepares disjoint rows 1..200 while store still has no cursor;
+    # right before store.write(), successor publishes cursor-only c300 via tailUnchanged (same row header!).
+    old_200 = [
+        {"id": f"m-{i}", "occurrenceId": f"m-{i}", "role": "agent", "when": i, "text": f"old-{i}"}
+        for i in range(1, 201)
+    ]
+    real_write = store.write
+    raced = {"done": False}
+
+    def racing_write(*args, **kwargs):
+        if not raced["done"]:
+            raced["done"] = True
+            unchanged_rows, unchanged_meta = lanes.keep_live(
+                store,
+                LANE,
+                row_300,
+                meta["tailRevision"],
+                current,
+                last_stream_id=c300,
+                writer_id="proc-1",
+                write_epoch=3,
+            )
+            assert unchanged_rows == [] and unchanged_meta["tailUnchanged"] is True
+        return real_write(*args, **kwargs)
+
+    monkeypatch.setattr(store, "write", racing_write)
+    lanes.keep_live(store, LANE, old_200, None, current, last_stream_id=c200, writer_id="proc-1", write_epoch=1)
+
+    assert raced["done"] is True
+    assert store.live_stream_id(LANE) == c300
+    saved_ids = [row["id"] for row in store.live_snapshot(LANE)[1]]
+    assert len(saved_ids) == lanes.MAX_LIVE
+    assert "m-300" in saved_ids
+    assert saved_ids[-1] == "m-300"

@@ -2111,6 +2111,7 @@ export class NexusUi {
     events: readonly NexusStreamRow[],
     breaks: ReadonlySet<string> = new Set(),
     unresolved?: (row: NexusStreamRow) => HistoryRow,
+    rawOverlapKeys?: ReadonlySet<string>,
   ): HistoryRow[] {
     const member = this.memberForAgent(target, authority);
     const sessionId = this.sessionForAgent(target, authority);
@@ -2130,7 +2131,11 @@ export class NexusUi {
     };
     for (const event of events) {
       if (!event.evidence) continue;
-      if (rows.length > 0 && breaks.has(rowIdentity(event))) {
+      const eventKey = observeEventKey(event);
+      const renderedRaw = rawOverlapKeys?.has(eventKey) ?? false;
+      if (renderedRaw) {
+        textItems.clear();
+      } else if (rows.length > 0 && breaks.has(rowIdentity(event))) {
         gapPending = true;
         textItems.clear();
         // Unkeyed legacy compaction markers cannot be safely correlated across an unread gap.
@@ -2138,12 +2143,12 @@ export class NexusUi {
       }
       const document = savedHookDocument(event);
       if (!document) {
-        if (unresolved) push(unresolved(event));
+        if (!renderedRaw && unresolved) push(unresolved(event));
         continue;
       }
       const { kind, data } = document;
       const base = {
-        key: observeEventKey(event),
+        key: eventKey,
         messageId: null,
         sessionId,
         when: event.when,
@@ -2339,6 +2344,9 @@ export class NexusUi {
         continue;
       }
       if ((kind === "text" || (unresolved && kind === "thinking")) && typeof data.text === "string") {
+        // Overlap intervals render raw saved evidence directly; never absorb
+        // into or from a representative that the renderer replaces with raw().
+        if (renderedRaw) continue;
         const rawItemId =
           typeof data.itemId === "string" && data.itemId.trim()
             ? data.itemId
@@ -2438,7 +2446,29 @@ export class NexusUi {
     });
     const raw = (event: NexusStreamRow) =>
       this.conversationRow(target, me, authority, state, event, breaks.has(rowIdentity(event)));
-    const projection = this.historyFollowRows(target, me, authority, saved, breaks, raw);
+    const rawOverlapKeys = new Set<string>();
+    if (anchors.length > 0) {
+      let scanSaved = 0;
+      let scanLive = 0;
+      for (const end of [...anchors, { saved: saved.length, live: live.length }]) {
+        if (scanLive < end.live && scanSaved < end.saved) {
+          for (const event of saved.slice(scanSaved, end.saved)) {
+            rawOverlapKeys.add(observeEventKey(event));
+          }
+        }
+        scanSaved = end.saved + 1;
+        scanLive = end.live + 1;
+      }
+    }
+    const projection = this.historyFollowRows(
+      target,
+      me,
+      authority,
+      saved,
+      breaks,
+      raw,
+      rawOverlapKeys.size ? rawOverlapKeys : undefined,
+    );
     const byKey = new Map(projection.map(row => [row.key, row]));
     const result: HistoryRow[] = [];
     let nextSaved = 0;

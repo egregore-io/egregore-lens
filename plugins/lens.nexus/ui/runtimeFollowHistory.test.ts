@@ -329,6 +329,126 @@ it("coalesces Codex split itemId text chunks (including whitespace and tool_call
   release();
 });
 
+it("mixed saved/live tool anchor never drops the saved suffix of a split item", async () => {
+  const tool = { id: "shared-tool", name: "read", status: "success", args: "", result: "" };
+  const saved = [
+    savedHookEvent(1, { kind: "text", data: { itemId: "reply", text: "First chunk." } }, 10),
+    savedHookEvent(2, { kind: "tool_call", data: tool }, 11),
+    savedHookEvent(3, { kind: "text", data: { itemId: "reply", text: "Last " } }, 12),
+    savedHookEvent(4, { kind: "text", data: { itemId: "reply", text: "chunk." } }, 13),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      events: [
+        { id: "observed-other", role: "agent", when: 9, text: "Observed overlap" },
+        { id: "observed-tool", role: "tool", when: 11, text: "", tool },
+      ],
+    },
+    initialTranscript: {
+      events: saved,
+      head: { root_id: "file-codex", revision: 4 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    expect(following(ui, key)).toBe(false);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    expect(rows.some((row) => row.tool?.id === tool.id)).toBe(true);
+    const projectedSuffix = rows.filter((row) => !row.evidence && !row.tool && row.body !== "Observed overlap");
+    expect(projectedSuffix.map((row) => row.body)).toEqual(["Last chunk."]);
+  } finally {
+    release();
+  }
+});
+
+it("mixed saved/live tool anchor never absorbs an overlap-interval suffix into an earlier projected prefix or jumps across overlap", async () => {
+  const tool1 = { id: "shared-tool-1", name: "read", status: "success", args: "", result: "" };
+  const tool2 = { id: "shared-tool-2", name: "bash", status: "success", args: "", result: "" };
+  const saved = [
+    savedHookEvent(1, { kind: "text", data: { itemId: "reply", text: "Prefix " } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "reply", text: "part." } }, 11),
+    savedHookEvent(3, { kind: "tool_call", data: tool1 }, 12),
+    savedHookEvent(4, { kind: "text", data: { itemId: "reply", text: "Middle overlap." } }, 13),
+    savedHookEvent(5, { kind: "tool_call", data: tool2 }, 14),
+    savedHookEvent(6, { kind: "text", data: { itemId: "reply", text: "Trailing " } }, 15),
+    savedHookEvent(7, { kind: "text", data: { itemId: "reply", text: "suffix." } }, 16),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      events: [
+        { id: "observed-tool-1", role: "tool", when: 12, text: "", tool: tool1 },
+        { id: "observed-mid", role: "agent", when: 13, text: "Observed middle" },
+        { id: "observed-tool-2", role: "tool", when: 14, text: "", tool: tool2 },
+      ],
+    },
+    initialTranscript: {
+      events: saved,
+      head: { root_id: "file-codex", revision: 7 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    expect(following(ui, key)).toBe(false);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const visibleTexts = rows.filter((row) => !row.evidence && !row.tool).map((row) => row.body);
+    expect(visibleTexts).toEqual(["Prefix part.", "Observed middle", "Trailing suffix."]);
+  } finally {
+    release();
+  }
+});
+
+it("still coalesces split itemId chunks across a shared tool anchor when neither side overlaps live rows", async () => {
+  const tool = { id: "shared-tool-clean", name: "read", status: "success", args: "", result: "" };
+  const saved = [
+    savedHookEvent(1, { kind: "text", data: { itemId: "reply", text: "First " } }, 10),
+    savedHookEvent(2, { kind: "tool_call", data: tool }, 11),
+    savedHookEvent(3, { kind: "text", data: { itemId: "reply", text: "second." } }, 12),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      events: [{ id: "observed-tool", role: "tool", when: 11, text: "", tool }],
+    },
+    initialTranscript: {
+      events: saved,
+      head: { root_id: "file-codex", revision: 3 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const visibleTexts = rows.filter((row) => !row.evidence && !row.tool).map((row) => row.body);
+    expect(visibleTexts).toEqual(["First second."]);
+  } finally {
+    release();
+  }
+});
+
 it("coalesces OpenCode split itemId text chunks both when followingHistory is true and false", async () => {
   vi.useFakeTimers();
   const itemId = "prt_opencode_1";

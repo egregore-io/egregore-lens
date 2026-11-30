@@ -8,6 +8,7 @@ import type {
 import {
   isTileLeaf,
   type RegionId,
+  type RegionLayout,
   type SurfaceInstance,
   type TileNode,
 } from "@/ui/workbench/protocol";
@@ -33,6 +34,34 @@ export type RenderSurface = (
 function leafSurfaceIds(node: Extract<TileNode, { type: "leaf" }>): string[] {
   if (!node.tabSurfaceIds?.length) return [node.surfaceId];
   return [...new Set([...node.tabSurfaceIds, node.surfaceId])];
+}
+
+function treeHasVisibleSurface(
+  node: TileNode,
+  activeSurfaceId: string | null,
+  targetSurfaceId: string,
+): boolean {
+  if (isTileLeaf(node)) {
+    const tabSurfaceIds = leafSurfaceIds(node);
+    const visibleSurfaceId =
+      activeSurfaceId && tabSurfaceIds.includes(activeSurfaceId)
+        ? activeSurfaceId
+        : node.surfaceId;
+    return visibleSurfaceId === targetSurfaceId;
+  }
+  return (
+    treeHasVisibleSurface(node.children[0], activeSurfaceId, targetSurfaceId) ||
+    treeHasVisibleSurface(node.children[1], activeSurfaceId, targetSurfaceId)
+  );
+}
+
+/** True when `surfaceId` is currently mounted inside an open tiled region. */
+export function regionHasVisibleSurface(
+  region: RegionLayout,
+  surfaceId: string,
+): boolean {
+  if (region.mode !== "open" || !region.tree) return false;
+  return treeHasVisibleSurface(region.tree, region.activeSurfaceId, surfaceId);
 }
 
 /** The frame placement of a leaf: main alone, a pane of a split, or a rail tab. */
@@ -74,32 +103,35 @@ export function TiledRegion({
         : node.surfaceId;
     const surface = port.state.surfaces[visibleSurfaceId];
     if (!surface) return null;
-    if (port.state.maximized?.surfaceId === surface.id) {
-      // MaximizedSurfaceLayer mounts the live instance above the tiled tree;
-      // keep a lightweight placeholder here to avoid double-mounting surfaces.
-      return (
-        <div
-          className="lens-tile-maximized-placeholder"
-          data-surface-id={surface.id}
-          aria-hidden="true"
-        />
-      );
-    }
+    const isMaximized = port.state.maximized?.surfaceId === surface.id;
     const placement = placementFor(renderContext.regionId, isRoot);
+    // Keep the exact same React fiber mounted across Normal <-> Expand <-> Restore
+    // so local pane state (unsaved editor drafts, browser guests, Ghostty terminals)
+    // is preserved without double-mounting in MaximizedSurfaceLayer.
     return (
-      <TileFrame
-        chrome={chrome}
-        surface={surface}
-        active={surface.id === activeSurfaceId}
-        regionId={renderContext.regionId}
-        placement={placement}
-        port={port}
-        // Alone in main, the row is seated in the app header's title slot.
-        seat={placement === "main" ? "header" : "tile"}
-        onFocus={() => port.focusSurface(surface.id)}
+      <div
+        className={
+          isMaximized
+            ? "lens-tile-slot lens-tile-maximized-layer"
+            : "lens-tile-slot"
+        }
+        data-region={isMaximized ? renderContext.regionId : undefined}
       >
-        {renderSurface(surface, renderContext)}
-      </TileFrame>
+        <TileFrame
+          chrome={chrome}
+          surface={surface}
+          active={isMaximized || surface.id === activeSurfaceId}
+          regionId={renderContext.regionId}
+          placement={placement}
+          port={port}
+          // Alone in main, the row is seated in the app header's title slot.
+          seat={placement === "main" ? "header" : "tile"}
+          expanded={isMaximized}
+          onFocus={() => port.focusSurface(surface.id)}
+        >
+          {renderSurface(surface, renderContext)}
+        </TileFrame>
+      </div>
     );
   }
 

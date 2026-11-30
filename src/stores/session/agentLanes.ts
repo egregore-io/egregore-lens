@@ -8,7 +8,7 @@
 // every session that has emitted lane facts this app run shows its lanes
 // (main + auxiliaries) with live status — no polling, no per-row queries.
 
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import {
   SESSION_AGENT_LANE_REMOVED_FACT,
   SESSION_AGENT_LANE_STATUS_CHANGED_FACT,
@@ -80,7 +80,12 @@ type LanesBySession = Record<string, SessionLaneMap>;
 
 let lanesBySession: LanesBySession = {};
 const laneSessionOrder: string[] = [];
+const mountedLaneSessions = new Map<string, number>();
 const listeners = new Set<() => void>();
+
+function isLaneSessionMounted(sessionId: string): boolean {
+  return (mountedLaneSessions.get(sessionId) ?? 0) > 0;
+}
 
 function notify(): void {
   for (const listener of listeners) listener();
@@ -107,7 +112,7 @@ function pruneLaneSessions(
   let count = keys.length;
   for (let i = 0; i < laneSessionOrder.length && count > MAX_AGENT_LANE_SESSIONS; ) {
     const candidate = laneSessionOrder[i]!;
-    if (candidate === protectedSessionId) {
+    if (candidate === protectedSessionId || isLaneSessionMounted(candidate)) {
       i += 1;
       continue;
     }
@@ -163,17 +168,12 @@ export function ingestAgentLaneFact(
 }
 
 export function removeAgentLanesForSession(sessionId: string): void {
-  if (!sessionId || !(sessionId in lanesBySession)) return;
+  if (!sessionId || !(sessionId in lanesBySession) || isLaneSessionMounted(sessionId)) return;
   const next = { ...lanesBySession };
   delete next[sessionId];
   dropLaneSessionFromOrder(sessionId);
   lanesBySession = next;
   notify();
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
 }
 
 function getSnapshot(): LanesBySession {
@@ -183,12 +183,38 @@ function getSnapshot(): LanesBySession {
 const EMPTY_LANES: SessionLaneMap = {};
 
 export function useSessionAgentLanes(sessionId: string): SessionLaneMap {
-  const all = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const subscribeForSession = useCallback(
+    (listener: () => void) => {
+      listeners.add(listener);
+      if (sessionId) {
+        mountedLaneSessions.set(sessionId, (mountedLaneSessions.get(sessionId) ?? 0) + 1);
+      }
+      return () => {
+        listeners.delete(listener);
+        if (sessionId) {
+          const next = (mountedLaneSessions.get(sessionId) ?? 0) - 1;
+          if (next <= 0) {
+            mountedLaneSessions.delete(sessionId);
+            const pruned = pruneLaneSessions(lanesBySession, "");
+            if (pruned !== lanesBySession) {
+              lanesBySession = pruned;
+              notify();
+            }
+          } else {
+            mountedLaneSessions.set(sessionId, next);
+          }
+        }
+      };
+    },
+    [sessionId],
+  );
+  const all = useSyncExternalStore(subscribeForSession, getSnapshot, getSnapshot);
   return all[sessionId] ?? EMPTY_LANES;
 }
 
 export function resetAgentLanesForTests(): void {
   lanesBySession = {};
   laneSessionOrder.length = 0;
+  mountedLaneSessions.clear();
   notify();
 }

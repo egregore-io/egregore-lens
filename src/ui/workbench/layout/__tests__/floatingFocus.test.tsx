@@ -154,11 +154,6 @@ it("focuses and highlights the single expanded copy when revealing the maximized
   expect(frames).toHaveLength(1);
   const expanded = frames[0];
   expect(expanded?.closest(".lens-tile-maximized-layer")).not.toBeNull();
-  expect(
-    document.querySelector(
-      `.lens-tile-maximized-placeholder[data-surface-id="${panes.terminal}"]`,
-    ),
-  ).not.toBeNull();
   expect(screen.getAllByRole("textbox", { name: "Terminal B" })).toHaveLength(1);
 
   act(() => notifySurfaceRevealed(panes.terminal));
@@ -166,6 +161,32 @@ it("focuses and highlights the single expanded copy when revealing the maximized
   expect(document.activeElement).toBe(expanded);
   expect(expanded?.hasAttribute("data-surface-revealed")).toBe(true);
   expect(panes.state.maximized?.surfaceId).toBe(panes.terminal);
+});
+
+it("preserves local pane draft state without remounting across Expand and Restore", () => {
+  const panes = mountPanes("split");
+  const input = screen.getByRole("textbox", { name: "Terminal B" }) as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "unsaved draft" } });
+  expect(input.value).toBe("unsaved draft");
+
+  act(() => input.focus());
+  fireEvent.keyDown(input, { key: "k", ctrlKey: true });
+  fireEvent.keyDown(input, { key: "m", ctrlKey: true });
+  expect(panes.state.maximized?.surfaceId).toBe(panes.terminal);
+
+  const expandedInput = screen.getByRole("textbox", { name: "Terminal B" }) as HTMLInputElement;
+  expect(expandedInput).toBe(input);
+  expect(expandedInput.value).toBe("unsaved draft");
+  fireEvent.change(expandedInput, { target: { value: "unsaved draft + more" } });
+
+  act(() => expandedInput.focus());
+  fireEvent.keyDown(expandedInput, { key: "k", ctrlKey: true });
+  fireEvent.keyDown(expandedInput, { key: "m", ctrlKey: true });
+  expect(panes.state.maximized).toBeNull();
+
+  const restoredInput = screen.getByRole("textbox", { name: "Terminal B" }) as HTMLInputElement;
+  expect(restoredInput).toBe(input);
+  expect(restoredInput.value).toBe("unsaved draft + more");
 });
 
 it.each([

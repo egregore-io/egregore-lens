@@ -13,7 +13,7 @@ import { RailRegion, type RenderRailPane } from "./RailRegion";
 import { SplitHandle } from "./SplitHandle";
 import { MaximizedSurfaceLayer } from "./MaximizedSurfaceLayer";
 import { FloatingSurfaceLayer } from "./FloatingSurfaceLayer";
-import type { RenderSurface } from "./TiledRegion";
+import { regionHasVisibleSurface, type RenderSurface } from "./TiledRegion";
 import "./tiling.css";
 
 // Publish only DOM-derived live measurements. Contract builders consume these
@@ -143,6 +143,11 @@ export function TiledLayout({
   const mainChrome = regionChromeForWorkbenchChrome(chrome, "main", "tile-frame");
   const rightChrome = regionChromeForWorkbenchChrome(chrome, "right", "tile-frame");
   const bottomChrome = regionChromeForWorkbenchChrome(chrome, "bottom", "tile-frame");
+  const maximizedMountedInRegion =
+    typeof maximizedSurfaceId === "string" &&
+    (regionHasVisibleSurface(main, maximizedSurfaceId) ||
+      (showRight && regionHasVisibleSurface(right, maximizedSurfaceId)) ||
+      (showBottom && regionHasVisibleSurface(bottom, maximizedSurfaceId)));
 
   return (
     <div
@@ -174,7 +179,10 @@ export function TiledLayout({
         </>
       ) : null}
 
-      <div className="lens-tiled-content">
+      <div
+        className="lens-tiled-content"
+        data-has-maximized={maximizedMountedInRegion ? "true" : undefined}
+      >
         <div className="lens-tiled-content-row">
           <div className="lens-tiled-main" style={{ flex: "1 1 0%" }}>
             <RegionFrame
@@ -232,11 +240,13 @@ export function TiledLayout({
           </>
         ) : null}
 
-        <MaximizedSurfaceLayer
-          chrome={chrome}
-          port={port}
-          renderSurface={renderSurface}
-        />
+        {maximizedMountedInRegion ? null : (
+          <MaximizedSurfaceLayer
+            chrome={chrome}
+            port={port}
+            renderSurface={renderSurface}
+          />
+        )}
       </div>
 
       <FloatingSurfaceLayer

@@ -114,6 +114,13 @@
   overflow: auto;
 }
 
+.lens-tile-slot {
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+}
+
 .lens-tile-maximized-layer {
   position: absolute;
   inset: 0;
@@ -122,10 +129,17 @@
   background: var(--color-background, var(--lens-bg-primary));
 }
 
-.lens-tile-maximized-placeholder {
-  flex: 1 1 0%;
-  min-width: 0;
-  min-height: 0;
+.lens-tiled-content[data-has-maximized="true"] .lens-tiled-main,
+.lens-tiled-content[data-has-maximized="true"] .lens-tiled-side,
+.lens-tiled-content[data-has-maximized="true"] .lens-tiled-dock,
+.lens-tiled-content[data-has-maximized="true"] .lens-tile-pane {
+  position: static;
+  overflow: visible;
+}
+
+.lens-tiled-content[data-has-maximized="true"] .lens-tile-split-handle {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* --- Region layout (left rail + content area; bottom is a real drawer row) --- */

@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, ExternalLink, FileText, Globe, Plus, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, ExternalLink, FileText, Globe, Moon, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button, IconButton } from "@/ui/design/primitives";
 import { TabStrip, type TabStripItem } from "@/ui/design/patterns/navigation/TabStrip";
@@ -55,11 +55,42 @@ export function BrowserSurface({
   const { tabs, activeTabId, draftOpen } = readBrowserSurfaceState(surfaceContract.instanceState);
   const activeTab = draftOpen ? null : tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null;
   const paneId = pane?.id ?? surfaceContract.identity.surfaceId;
+  // Explicit opt-in suspension for inactive tabs: never silently destroy a
+  // stateful background tab on tab-count changes; users can suspend inactive
+  // tabs on demand, clearly signalled in the tab strip, and reload on click.
+  const [suspendedTabIds, setSuspendedTabIds] = useState<ReadonlySet<string>>(() => new Set());
+
+  const presentTabIds = new Set(tabs.map((tab) => tab.id));
+  const effectiveSuspendedTabIds = new Set<string>();
+  for (const id of suspendedTabIds) {
+    if (presentTabIds.has(id) && id !== activeTab?.id) {
+      effectiveSuspendedTabIds.add(id);
+    }
+  }
+  const hasSuspendableInactiveTabs = tabs.some(
+    (tab) => tab.id !== activeTab?.id && !effectiveSuspendedTabIds.has(tab.id),
+  );
+
+  function suspendInactiveTabs() {
+    const next = new Set(effectiveSuspendedTabIds);
+    for (const tab of tabs) {
+      if (tab.id !== activeTab?.id) next.add(tab.id);
+    }
+    setSuspendedTabIds(next);
+  }
 
   function setActiveBrowserTab(
     id: string,
     nextTabs: readonly BrowserTab[] = tabs,
   ) {
+    if (suspendedTabIds.has(id)) {
+      setSuspendedTabIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
     surfaceContract.instanceState.patch({
       tabs: nextTabs,
       activeTabId: id,
@@ -157,9 +188,12 @@ export function BrowserSurface({
         activeId={draftOpen ? NEW_TAB_ID : activeTab?.id ?? null}
         contract={surfaceContract}
         draftOpen={draftOpen}
+        hasSuspendableInactiveTabs={hasSuspendableInactiveTabs}
         onClose={closeBrowserTab}
         onNewTab={openNewTab}
         onSelect={(id) => id === NEW_TAB_ID ? openNewTab() : setActiveBrowserTab(id)}
+        onSuspendInactive={suspendInactiveTabs}
+        suspendedTabIds={effectiveSuspendedTabIds}
         tabs={tabs}
       />
       <div className="browser-content" data-testid="browser-content">
@@ -172,6 +206,7 @@ export function BrowserSurface({
             }}
             onTabChange={updateBrowserTab}
             paneId={paneId}
+            suspendedTabIds={effectiveSuspendedTabIds}
             tabs={tabs}
           />
         ) : null}
@@ -292,42 +327,55 @@ function BrowserMainTabs({
 function BrowserWebsiteTabs({
   contract,
   draftOpen,
+  hasSuspendableInactiveTabs,
   onClose,
   onNewTab,
   onSelect,
+  onSuspendInactive,
+  suspendedTabIds,
   activeId,
   tabs,
 }: {
   contract?: Partial<PaneContributionRenderProps>["contract"];
   draftOpen: boolean;
+  hasSuspendableInactiveTabs: boolean;
   onClose: (id: string) => void;
   onNewTab: () => void;
   onSelect: (id: string) => void;
+  onSuspendInactive: () => void;
+  suspendedTabIds: ReadonlySet<string>;
   activeId: string | null;
   tabs: readonly BrowserTab[];
 }) {
-  const items: TabStripItem[] = tabs.map((tab) => ({
-    action: (
-      <IconButton
-        aria-label={`Open ${tab.title} in new pane`}
-        className="file-preview-tab-close browser-page-promote"
-        onClick={(event) => {
-          event.stopPropagation();
-          promoteTab(tab, contract);
-        }}
-        title={`Open ${tab.title} in new pane`}
-        type="button"
-        variant="ghost"
-      >
-        <ExternalLink size={12} />
-      </IconButton>
-    ),
-    className: "file-preview-web-tab lens-button",
-    id: tab.id,
-    label: <span>{tab.title}</span>,
-    shellClassName: "file-preview-tab-shell browser-web-tab-shell",
-    title: `${tab.title}\n${tab.source.url}`,
-  }));
+  const items: TabStripItem[] = tabs.map((tab) => {
+    const suspended = suspendedTabIds.has(tab.id);
+    return {
+      action: (
+        <IconButton
+          aria-label={`Open ${tab.title} in new pane`}
+          className="file-preview-tab-close browser-page-promote"
+          onClick={(event) => {
+            event.stopPropagation();
+            promoteTab(tab, contract);
+          }}
+          title={`Open ${tab.title} in new pane`}
+          type="button"
+          variant="ghost"
+        >
+          <ExternalLink size={12} />
+        </IconButton>
+      ),
+      className: suspended
+        ? "file-preview-web-tab lens-button browser-web-tab-suspended"
+        : "file-preview-web-tab lens-button",
+      id: tab.id,
+      label: <span>{tab.title}</span>,
+      shellClassName: "file-preview-tab-shell browser-web-tab-shell",
+      title: suspended
+        ? `${tab.title} (suspended — click to reload)\n${tab.source.url}`
+        : `${tab.title}\n${tab.source.url}`,
+    };
+  });
   if (draftOpen) {
     items.push({
       id: NEW_TAB_ID,
@@ -347,6 +395,18 @@ function BrowserWebsiteTabs({
         items={items}
         onSelect={onSelect}
       />
+      {hasSuspendableInactiveTabs ? (
+        <IconButton
+          aria-label="Suspend inactive tabs"
+          className="browser-suspend-tabs"
+          onClick={onSuspendInactive}
+          title="Suspend inactive tabs to free memory"
+          type="button"
+          variant="ghost"
+        >
+          <Moon size={12} />
+        </IconButton>
+      ) : null}
       <IconButton aria-label="New tab" className="browser-new-tab" onClick={onNewTab}
         title="New tab" type="button" variant="ghost">
         <Plus size={13} />
@@ -357,62 +417,25 @@ function BrowserWebsiteTabs({
 
 type OpenAddress = (previousId: string, url: string) => void;
 
-export const MAX_LIVE_BROWSER_TABS = 3;
-
-/** Select at most `maxLive` tabs to keep mounted as live `<webview>` guests,
- * always keeping the active tab and the most-recently-active background tabs. */
-export function selectLiveBrowserTabIds(
-  tabs: readonly BrowserTab[],
-  activeTabId: string | null,
-  recentTabIds: readonly string[],
-  maxLive: number = MAX_LIVE_BROWSER_TABS,
-): Set<string> {
-  if (tabs.length <= maxLive) {
-    return new Set(tabs.map((tab) => tab.id));
-  }
-  const present = new Set(tabs.map((tab) => tab.id));
-  const live = new Set<string>();
-  if (activeTabId && present.has(activeTabId)) {
-    live.add(activeTabId);
-  }
-  for (let i = recentTabIds.length - 1; i >= 0 && live.size < maxLive; i -= 1) {
-    const id = recentTabIds[i]!;
-    if (present.has(id)) live.add(id);
-  }
-  for (const tab of tabs) {
-    if (live.size >= maxLive) break;
-    live.add(tab.id);
-  }
-  return live;
-}
-
 function BrowserTabContent({
   activeTabId,
   onOpenAddress,
   onTabChange,
   paneId,
+  suspendedTabIds,
   tabs,
 }: {
   activeTabId: string | null;
   onOpenAddress: OpenAddress;
   onTabChange: (previousId: string, tab: BrowserTab) => void;
   paneId?: string;
+  suspendedTabIds: ReadonlySet<string>;
   tabs: readonly BrowserTab[];
 }) {
-  const recentOrderRef = useRef<string[]>([]);
-  const presentIds = new Set(tabs.map((tab) => tab.id));
-  recentOrderRef.current = recentOrderRef.current.filter((id) => presentIds.has(id));
-  if (activeTabId && presentIds.has(activeTabId)) {
-    const idx = recentOrderRef.current.indexOf(activeTabId);
-    if (idx !== -1) recentOrderRef.current.splice(idx, 1);
-    recentOrderRef.current.push(activeTabId);
-  }
-  const liveTabIds = selectLiveBrowserTabIds(tabs, activeTabId, recentOrderRef.current);
-
   return (
     <div className="browser-webview-stack">
       {tabs
-        .filter((tab) => liveTabIds.has(tab.id))
+        .filter((tab) => !suspendedTabIds.has(tab.id) || tab.id === activeTabId)
         .map((tab) => (
           <BrowserWebView
             active={tab.id === activeTabId}

@@ -13,11 +13,7 @@ import {
   createIdFactory,
   type SurfaceInstance,
 } from "@/ui/workbench/protocol";
-import {
-  BrowserSurface,
-  MAX_LIVE_BROWSER_TABS,
-  selectLiveBrowserTabIds,
-} from "./BrowserSurface";
+import { BrowserSurface } from "./BrowserSurface";
 import { browserSurfaceState } from "./browserSurfaceState";
 
 function createBrowserContract(
@@ -51,7 +47,7 @@ function createBrowserContract(
   });
 }
 
-describe("BrowserSurface T-610 live webview cap", () => {
+describe("BrowserSurface T-610 explicit tab suspension", () => {
   beforeEach(() => {
     window.lensElectron = {
       browserResolveGuest: vi.fn(async ({ binding }) => ({
@@ -68,24 +64,7 @@ describe("BrowserSurface T-610 live webview cap", () => {
     vi.restoreAllMocks();
   });
 
-  it("selectLiveBrowserTabIds keeps active + most recent tabs up to MAX_LIVE_BROWSER_TABS", () => {
-    const tabs = [1, 2, 3, 4, 5].map((n) =>
-      browserTabFromSource(`https://example.com/${n}`),
-    );
-    const live = selectLiveBrowserTabIds(
-      tabs,
-      tabs[4]!.id,
-      [tabs[0]!.id, tabs[2]!.id, tabs[3]!.id, tabs[4]!.id],
-    );
-    expect(live.size).toBe(MAX_LIVE_BROWSER_TABS);
-    expect(live.has(tabs[4]!.id)).toBe(true);
-    expect(live.has(tabs[3]!.id)).toBe(true);
-    expect(live.has(tabs[2]!.id)).toBe(true);
-    expect(live.has(tabs[0]!.id)).toBe(false);
-    expect(live.has(tabs[1]!.id)).toBe(false);
-  });
-
-  it("mounts at most MAX_LIVE_BROWSER_TABS webviews and disposes evicted guests", async () => {
+  it("keeps all open stateful tabs live across 4+ tabs and suspends inactive guests only on explicit action with reload signaling", async () => {
     const urls = [
       "https://one.example.test/",
       "https://two.example.test/",
@@ -94,33 +73,41 @@ describe("BrowserSurface T-610 live webview cap", () => {
       "https://five.example.test/",
     ];
     const tabs = urls.map((url) => browserTabFromSource(url));
-    const contract = createBrowserContract("browser-cap", {
+    const contract = createBrowserContract("browser-suspend", {
       tabs,
       activeTabId: tabs[4]!.id,
     });
 
     const view = render(<BrowserSurface contract={contract} />);
 
+    // Visiting 4+ tabs must NOT silently destroy other open tabs' guests.
     await waitFor(() =>
-      expect(view.container.querySelectorAll("webview")).toHaveLength(
-        MAX_LIVE_BROWSER_TABS,
-      ),
+      expect(view.container.querySelectorAll("webview")).toHaveLength(5),
     );
-    const initialSrcs = Array.from(view.container.querySelectorAll("webview")).map(
-      (node) => node.getAttribute("src"),
-    );
-    expect(initialSrcs).toContain("https://five.example.test/");
+    expect(window.lensElectron!.browserDisposeGuest).not.toHaveBeenCalled();
 
-    // Switching to an evicted tab mounts it and disposes the displaced background guest.
-    fireEvent.click(screen.getByRole("tab", { name: tabs[2]!.title }));
+    // Explicit user suspension releases inactive guests and marks suspended tabs clearly.
+    fireEvent.click(screen.getByRole("button", { name: "Suspend inactive tabs" }));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("webview")).toHaveLength(1),
+    );
+    expect(window.lensElectron!.browserDisposeGuest).toHaveBeenCalledTimes(4);
+
+    const suspendedTab = screen.getByRole("tab", { name: tabs[2]!.title });
+    expect(suspendedTab.className).toContain("browser-web-tab-suspended");
+    expect(suspendedTab.getAttribute("title")).toContain("suspended — click to reload");
+
+    // Clicking a suspended tab clears suspension and remounts its guest.
+    fireEvent.click(suspendedTab);
     view.rerender(<BrowserSurface contract={contract} />);
     await waitFor(() => {
       const srcs = Array.from(view.container.querySelectorAll("webview")).map(
         (node) => node.getAttribute("src"),
       );
-      expect(srcs).toHaveLength(MAX_LIVE_BROWSER_TABS);
       expect(srcs).toContain("https://three.example.test/");
     });
-    expect(window.lensElectron!.browserDisposeGuest).toHaveBeenCalled();
+    expect(screen.getByRole("tab", { name: tabs[2]!.title }).className).not.toContain(
+      "browser-web-tab-suspended",
+    );
   });
 });

@@ -1,0 +1,144 @@
+import { describe, expect, it } from "vitest";
+import type { PaneContribution, SurfaceInstance } from "@/ui/workbench/protocol";
+import {
+  captureLastChatTarget,
+  fallbackLastChatTarget,
+  sameLastChatTarget,
+} from "./lastChatTarget";
+
+function makeSurface(overrides: Partial<SurfaceInstance>): SurfaceInstance {
+  return {
+    id: "surf-1",
+    kind: "chat",
+    title: "Chat",
+    closePolicy: "close-leaf",
+    regionAffinity: "main",
+    ...overrides,
+  };
+}
+
+describe("lastChatTarget", () => {
+  it("captures native chat surfaces and ignores non-chat surfaces", () => {
+    const chatTarget = captureLastChatTarget({
+      activeSurface: makeSurface({ kind: "chat", title: "My session" }),
+      activeContribution: null,
+      activeChatSessionId: "sess-1",
+      activeSessionTitle: "My session",
+      activeProfileName: "Default",
+    });
+
+    expect(chatTarget).toEqual({
+      kind: "egregore",
+      id: "sess-1",
+      title: "My session",
+      profileName: "Default",
+    });
+
+    // Switching to browser/files returns null so caller keeps previous lastChat.
+    expect(
+      captureLastChatTarget({
+        activeSurface: makeSurface({ kind: "browser", title: "Browser" }),
+        activeContribution: null,
+        activeChatSessionId: "sess-1",
+        activeSessionTitle: "My session",
+        activeProfileName: "Default",
+      }),
+    ).toBeNull();
+
+    expect(
+      captureLastChatTarget({
+        activeSurface: makeSurface({ kind: "files", title: "Files" }),
+        activeContribution: null,
+        activeChatSessionId: "sess-1",
+        activeSessionTitle: "My session",
+        activeProfileName: "Default",
+      }),
+    ).toBeNull();
+  });
+
+  it("captures extension chat surfaces with presentation: 'chat'", () => {
+    const surface = makeSurface({
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      presentation: "chat",
+      title: "rook",
+      params: {
+        mode: "session",
+        target: "rook",
+        agentId: "a_rook",
+        sessionId: "s_rook",
+      },
+    });
+    const contribution = {
+      id: "ext:lens.nexus:nexus-conversation",
+      kind: "extension",
+      title: "Nexus",
+    } as unknown as PaneContribution;
+
+    const captured = captureLastChatTarget({
+      activeSurface: surface,
+      activeContribution: contribution,
+      activeChatSessionId: "sess-1",
+      activeSessionTitle: "Default",
+      activeProfileName: "Default",
+    });
+
+    expect(captured?.kind).toBe("surface");
+    if (captured?.kind === "surface") {
+      expect(captured.surfaceTarget.title).toBe("rook");
+      expect(captured.surfaceTarget.subtitle).toBe("Nexus");
+      expect(captured.surfaceTarget.surface.params).toEqual(surface.params);
+      // Shallow clone prevents aliasing.
+      expect(captured.surfaceTarget.surface.params).not.toBe(surface.params);
+    }
+  });
+
+  it("never captures concierge chats", () => {
+    expect(
+      captureLastChatTarget({
+        activeSurface: makeSurface({
+          kind: "chat",
+          title: "Project Concierge",
+          chatBinding: {
+            resolverId: "egregore.session",
+            target: { sessionId: "c-1" },
+            metadata: { kind: "concierge" },
+          },
+        }),
+        activeContribution: null,
+        activeChatSessionId: "c-1",
+        activeSessionTitle: "Project Concierge",
+        activeProfileName: "Concierge",
+      }),
+    ).toBeNull();
+
+    expect(
+      fallbackLastChatTarget({
+        activeChatSessionId: "c-1",
+        activeSessionTitle: "Project Concierge",
+        activeProfileName: "project-concierge:p1",
+      }),
+    ).toBeNull();
+  });
+
+  it("compares last-chat targets structurally", () => {
+    const a = fallbackLastChatTarget({
+      activeChatSessionId: "s-1",
+      activeSessionTitle: "Chat A",
+      activeProfileName: "Default",
+    });
+    const b = fallbackLastChatTarget({
+      activeChatSessionId: "s-1",
+      activeSessionTitle: "Chat A",
+      activeProfileName: "Default",
+    });
+    const c = fallbackLastChatTarget({
+      activeChatSessionId: "s-2",
+      activeSessionTitle: "Chat B",
+      activeProfileName: "Default",
+    });
+    expect(sameLastChatTarget(a, b)).toBe(true);
+    expect(sameLastChatTarget(a, c)).toBe(false);
+  });
+});

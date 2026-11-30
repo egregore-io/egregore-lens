@@ -11,7 +11,7 @@ export type FleetChatSessionTarget = {
   projectId?: string | null;
   projectName?: string | null;
   running?: boolean;
-  kind?: "fleet" | "concierge";
+  kind?: "fleet" | "concierge" | "last-chat";
 };
 
 export function requestFleetChatWindow(

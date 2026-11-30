@@ -616,10 +616,15 @@
     min-block-size: 18rem;
     overflow: hidden;
     border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 76%, transparent);
-    border-radius: 8px;
+    border-radius: var(--lens-radius-lg);
     background: color-mix(in srgb, var(--lens-chrome-bg) 96%, var(--lens-surface-inset));
     box-shadow: var(--lens-shadow-elevated);
     color: var(--lens-text-primary);
+  }
+
+  .lens-floating-chat-window[data-compact="true"]:not([data-minimized="true"]):not([data-maximized="true"]) {
+    inline-size: min(26rem, calc(100vw - var(--lens-space-6)));
+    block-size: min(32rem, calc(100vh - 7rem));
   }
 
   /* Multiplex sidebar visible: give the window room for list + chat. */
@@ -763,9 +768,101 @@
   }
 
   .lens-floating-chat-body {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
     min-block-size: 0;
     overflow: hidden;
     background: var(--lens-bg-primary);
+  }
+
+  .lens-floating-chat-surface-body > * {
+    min-block-size: 0;
+    min-inline-size: 0;
+    block-size: 100%;
+  }
+
+  /* Bottom-right hidden corner trigger for floating last chat (T-594). */
+  .lens-corner-chat-anchor {
+    position: absolute;
+    inset-block-end: var(--lens-space-8);
+    inset-inline-end: var(--lens-space-4);
+    z-index: var(--lens-z-floating);
+    pointer-events: none;
+  }
+
+  /* Slim edge sensor so approaching the bottom-right corner also reveals the
+     trigger over embedded browser webviews without covering the status bar. */
+  .lens-corner-chat-sensor {
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline-end: calc(-1 * var(--lens-space-4));
+    inline-size: var(--lens-space-5);
+    block-size: 3.5rem;
+    pointer-events: auto;
+  }
+
+  .lens-corner-chat-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    max-inline-size: 13.5rem;
+    block-size: 2rem;
+    padding-inline: var(--lens-space-3);
+    border: var(--lens-border-width) solid var(--lens-border-default);
+    border-radius: var(--lens-radius-full);
+    background: color-mix(in srgb, var(--lens-chrome-bg) 94%, var(--lens-bg-secondary));
+    box-shadow: var(--lens-shadow-elevated);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transform: translate3d(0, 6px, 0) scale(0.95);
+    transition:
+      opacity var(--lens-duration-fast) cubic-bezier(0.32, 0.72, 0, 1),
+      transform var(--lens-duration-fast) cubic-bezier(0.32, 0.72, 0, 1),
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      border-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-corner-chat-trigger[data-visible="true"] {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+
+  .lens-corner-chat-trigger[data-visible="true"]:hover,
+  .lens-corner-chat-trigger:focus-visible {
+    background: var(--lens-bg-hover);
+    border-color: var(--lens-border-strong);
+    color: var(--lens-text-primary);
+    outline: none;
+  }
+
+  .lens-corner-chat-trigger[data-visible="true"]:active {
+    transform: translate3d(0, 0, 0) scale(0.985);
+  }
+
+  .lens-corner-chat-icon {
+    inline-size: 0.875rem;
+    block-size: 0.875rem;
+  }
+
+  .lens-corner-chat-label {
+    min-inline-size: 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-corner-chat-trigger {
+      transition: none;
+      transform: none;
+    }
+    .lens-corner-chat-trigger[data-visible="true"]:active {
+      transform: none;
+    }
   }
 
   .lens-floating-chat-composer {

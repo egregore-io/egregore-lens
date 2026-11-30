@@ -2,8 +2,10 @@ import { useSyncExternalStore } from "react";
 import {
   closeRegion as closeRegionOp,
   restoreRegion as restoreRegionOp,
+  surfaceIdsInTree,
   type IdFactory,
   type OptionalRegionId,
+  type TileNode,
   type WorkbenchLayoutState,
   type WorkbenchSlotId,
   type WorkbenchViewSlotPolicy,
@@ -109,4 +111,22 @@ export function isSlotStateAllowed(
     return false;
   }
   return true;
+}
+
+/** True while an active view locks or exclusively claims the left rail (e.g. Settings, Coding Mode). */
+export function isLeftRailToggleLocked(
+  locks: ViewSlotLocks = activeLocks,
+  layout?: {
+    regions?: { left?: { tree?: TileNode | null } | null };
+    surfaces?: Record<string, { regionClaim?: string } | undefined>;
+  } | null,
+): boolean {
+  const mode = locks.left?.mode;
+  if (mode === "locked-open" || mode === "locked-closed") return true;
+  const leftTree = layout?.regions?.left?.tree;
+  const surfaces = layout?.surfaces;
+  if (!leftTree || !surfaces) return false;
+  return surfaceIdsInTree(leftTree).some(
+    (surfaceId) => surfaces[surfaceId]?.regionClaim === "exclusive",
+  );
 }

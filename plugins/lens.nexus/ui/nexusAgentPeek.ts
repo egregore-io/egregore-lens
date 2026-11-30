@@ -55,6 +55,19 @@ export type NexusAgentPeekRuntime = {
     evidence?: unknown;
     markdownSettled?: boolean;
   }[];
+  queueProjection?(
+    target: string,
+    authority?: { agentId: string; sessionId: string; gatewayUrl?: string },
+  ): {
+    messages: readonly {
+      id: string;
+      commandId?: string;
+      clientMessageId?: string;
+      content: string;
+      timestamp: number;
+      state?: string;
+    }[];
+  };
   retainSessionObserver?(
     target: string,
     sessionId: string | null,
@@ -432,29 +445,61 @@ export function createNexusAgentPeekSession(
         streaming: false,
       });
     }
-    // Include ONLY active/pending queued commands not yet echoed into transcript rows.
-    // Completed, cancelled, and failed commands belong to history (not appended at the tail),
-    // otherwise historical completed operator prompts flood the tail and push agent replies out.
-    const recentMineBodies = new Set(
-      messages
-        .slice(-6)
-        .filter((msg) => msg.mine)
-        .map((msg) => msg.body.trim()),
-    );
-    for (const cmd of stream.queueCommands.values()) {
-      if (cmd.state === "completed" || cmd.state === "cancelled" || cmd.state === "failed") continue;
-      if (seenIds.has(cmd.commandId) || (cmd.clientMessageId && seenIds.has(cmd.clientMessageId))) continue;
-      const trimmedCmd = cmd.text.trim();
-      if (!trimmedCmd) continue;
-      if (cmd.state === "started" && recentMineBodies.has(trimmedCmd)) continue;
-      messages.push({
-        id: cmd.commandId,
-        mine: true,
-        author: runtime.identityName(),
-        body: cmd.text,
-        when: cmd.createdAt,
-        streaming: false,
-      });
+    // Include active/pending queued commands not yet echoed into transcript rows:
+    // - Reuse runtime.queueProjection when available (retaining active sends
+    //   and completed+nativeQueued items awaiting exact native submission proof,
+    //   while excluding terminal historical completed/cancelled/dismissed rows).
+    // - Retire only by exact commandId/clientMessageId identity (never by
+    //   matching prompt text).
+    if (typeof runtime.queueProjection === "function") {
+      for (const pending of runtime.queueProjection(member.name, authority).messages) {
+        if (pending.state === "failed" || pending.state === "cancelled") continue;
+        const commandId = pending.commandId ?? pending.id;
+        if (
+          seenIds.has(commandId) ||
+          seenIds.has(pending.id) ||
+          (pending.clientMessageId && seenIds.has(pending.clientMessageId))
+        ) {
+          continue;
+        }
+        if (!pending.content.trim()) continue;
+        messages.push({
+          id: commandId,
+          mine: true,
+          author: runtime.identityName(),
+          body: pending.content,
+          when: pending.timestamp,
+          streaming: false,
+        });
+      }
+    } else {
+      for (const cmd of stream.queueCommands.values()) {
+        if (cmd.state === "cancelled" || cmd.state === "failed") continue;
+        if (seenIds.has(cmd.commandId) || (cmd.clientMessageId && seenIds.has(cmd.clientMessageId))) continue;
+        const nativeSubmission = cmd.clientMessageId
+          ? stream.nativeSubmissions?.get(cmd.clientMessageId)
+          : undefined;
+        const nativeConfirmed =
+          nativeSubmission?.commandId === cmd.commandId &&
+          nativeSubmission.text === cmd.text;
+        if (nativeConfirmed) continue;
+        if (cmd.state === "completed") {
+          const awaitingNative =
+            cmd.nativeQueued === true &&
+            Boolean(cmd.clientMessageId) &&
+            cmd.correlationOwned === true;
+          if (!awaitingNative) continue;
+        }
+        if (!cmd.text.trim()) continue;
+        messages.push({
+          id: cmd.commandId,
+          mine: true,
+          author: runtime.identityName(),
+          body: cmd.text,
+          when: cmd.createdAt,
+          streaming: false,
+        });
+      }
     }
     const bounded = messages.slice(-30);
     if (effectiveTurnActive && bounded.length > 0) {

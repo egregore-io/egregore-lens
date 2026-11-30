@@ -515,4 +515,137 @@ describe("T-510 task pop-out card mockup fidelity", () => {
     expect(screen.queryByRole("button", { name: "Expand" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Discussion/i })).toBeNull();
   });
+
+  it("focuses Go to Action Board after a cold async lookup resolves, without stealing focus if the user moved away (T-510)", async () => {
+    let resolveFirst!: (value: unknown) => void;
+    let resolveSecond!: (value: unknown) => void;
+    installLensRuntime(createTestRuntime({
+      projects: {
+        lookupRef: (ref: string) => {
+          if (ref === "T-520") {
+            return new Promise((resolve) => {
+              resolveFirst = resolve;
+            });
+          }
+          if (ref === "T-521") {
+            return new Promise((resolve) => {
+              resolveSecond = resolve;
+            });
+          }
+          return Promise.reject(new Error("reference not found"));
+        },
+        list: async () => ({ projects: [{ id: "p1", name: "Nexus" }] }),
+        get: async () => ({ resources: [] }),
+      },
+    } as never));
+
+    const { unmount } = render(
+      <>
+        <button type="button">Outside target</button>
+        <View text="Cold T-520" />
+      </>,
+    );
+
+    // Click immediately while lookupRef is still pending (cold cache).
+    await waitFor(() => expect(chip("ticket")).toBeTruthy());
+    const firstChip = chip("ticket");
+    expect(firstChip.dataset.chipState).not.toBe("ready");
+    act(() => firstChip.focus());
+    fireEvent.click(firstChip);
+    await screen.findByRole("dialog", { name: "T-520 preview" });
+
+    // Wait longer than 40ms before resolving lookupRef.
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    act(() => {
+      resolveFirst({
+        ref: "T-520",
+        kind: "task",
+        task: {
+          ...task,
+          id: "task-520",
+          ref: "T-520",
+          title: "Cold ticket lookup focuses Go to Action Board on mount",
+          status: "in_progress",
+        },
+      });
+    });
+
+    const goBtn = await screen.findByRole("button", { name: "Go to Action Board" });
+    await waitFor(() => expect(document.activeElement).toBe(goBtn));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // Now click a second cold ticket, then intentionally move focus elsewhere before it loads.
+    unmount();
+    render(
+      <>
+        <button type="button">Outside target</button>
+        <View text="Cold T-521" />
+      </>,
+    );
+    await waitFor(() => expect(chip("ticket")?.textContent).toContain("T-521"));
+    const secondChip = chip("ticket");
+    expect(secondChip.dataset.chipState).not.toBe("ready");
+    act(() => secondChip.focus());
+    fireEvent.click(secondChip);
+    await screen.findByRole("dialog", { name: "T-521 preview" });
+
+    const outside = screen.getByRole("button", { name: "Outside target" });
+    act(() => outside.focus());
+    expect(document.activeElement).toBe(outside);
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    act(() => {
+      resolveSecond({
+        ref: "T-521",
+        kind: "task",
+        task: {
+          ...task,
+          id: "task-521",
+          ref: "T-521",
+          title: "Cold ticket does not steal focus",
+          status: "in_progress",
+        },
+      });
+    });
+
+    await screen.findByRole("button", { name: "Go to Action Board" });
+    expect(document.activeElement).toBe(outside);
+  });
+
+  it("parses dated Now (YYYY-MM-DD): headings alongside Left items in the structured pop-out card (T-510)", async () => {
+    installLensRuntime(createTestRuntime({
+      projects: {
+        lookupRef: async (ref: string) => ({
+          ref,
+          kind: "task",
+          task: {
+            ...task,
+            id: "task-522",
+            ref: "T-522",
+            title: "Dated Now heading stays visible",
+            status: "in_progress",
+            description: [
+              "**Now (2026-11-30):** Reusing ticketBrief dated-heading parser",
+              "**Left:**",
+              "- Confirm dated Now renders in compact and expanded views",
+              "- Verify Bob control passes",
+            ].join("\n"),
+          },
+        }),
+        list: async () => ({ projects: [{ id: "p1", name: "Nexus" }] }),
+        get: async () => ({ resources: [] }),
+      },
+    } as never));
+
+    render(<View text="See T-522" />);
+    await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
+    fireEvent.click(chip("ticket"));
+    const dialog = await screen.findByRole("dialog", { name: "T-522 preview" });
+    expect(dialog.querySelector(".lens-peek-parts")?.textContent).toContain("Reusing ticketBrief dated-heading parser");
+    expect(dialog.querySelector(".lens-peek-parts")?.textContent).toContain("Confirm dated Now renders in compact and expanded views");
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    expect(dialog.querySelector(".lens-peek-parts")?.textContent).toContain("Reusing ticketBrief dated-heading parser");
+  });
 });

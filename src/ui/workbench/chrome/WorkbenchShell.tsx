@@ -7,7 +7,9 @@ import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotk
 import {
   LayoutMaxProvider,
   LayoutStoreProvider,
+  isLeftRailToggleLocked,
   useLayoutPort,
+  useWorkbenchViewSlotLocks,
 } from "@/stores/workbench/layout";
 import { useRailShell } from "@/stores/workbench/railShell";
 import { buildTitlebarContract } from "@/ui/workbench/contracts";
@@ -150,7 +152,9 @@ function WorkbenchShellFrame({
   sessionTitle: string | null;
 }) {
   const layout = useLayoutPort();
+  const slotLocks = useWorkbenchViewSlotLocks();
   const railShell = useRailShell();
+  const leftRailLocked = isLeftRailToggleLocked(slotLocks, layout.state);
   const navigation = useNavigation();
   const chat = useChatPort();
   const [floatingChat, setFloatingChat] = useState<ActiveFloatingChat | null>(null);
@@ -166,16 +170,18 @@ function WorkbenchShellFrame({
         activeProfileName,
         activeSurface: activeSurface ?? null,
         cwd: null,
-        leftOpen:
-          layout.state.regions.left.mode === "open" &&
-          railShell.mode === "expanded",
+        leftOpen: leftRailLocked
+          ? layout.state.regions.left.mode === "open"
+          : layout.state.regions.left.mode === "open" &&
+            railShell.mode === "expanded",
+        leftLocked: leftRailLocked,
         rightOpen: layout.state.regions.right.mode === "open",
         session: {
           cycle: episode,
           title: sessionTitle,
         },
       }),
-    [activeContribution, activeProfileName, activeSurface, episode, layout.state, railShell.mode, sessionTitle],
+    [activeContribution, activeProfileName, activeSurface, episode, layout.state, leftRailLocked, railShell.mode, sessionTitle],
   );
   const chatIsActive = !activeSurface || activeSurface.kind === "chat";
   const activeProjectId = activeSurfaceProjectId(activeSurface ?? null);

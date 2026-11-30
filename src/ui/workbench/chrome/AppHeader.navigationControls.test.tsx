@@ -11,16 +11,18 @@ import type { ReactNode } from "react";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
-import { LayoutMaxProvider, LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { LayoutMaxProvider, LayoutStoreProvider, setActiveViewSlotLocks, useLayoutPort } from "@/stores/workbench/layout";
 import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { getRailShellState, resetRailShellForTests } from "@/stores/workbench/railShell";
 import { AppHeader } from "./AppHeader";
+import { useRailShellHotkey } from "./useRailShellHotkey";
 
 const runtime = createTestRuntime();
 
 afterEach(() => {
+  setActiveViewSlotLocks({});
   cleanup();
   resetRailShellForTests();
   document.documentElement.style.removeProperty("--rail-panel-width-px");
@@ -135,12 +137,56 @@ describe("AppHeader top-left navigation controls across rail modes (T-599)", () 
     fireEvent.click(screen.getByTestId("rail-toggle"));
     expect(getRailShellState().mode).toBe("expanded");
 
-    // 4. Closed left rail fallback
+    // 4. Closed left rail fallback + restore returns to expanded
     act(() => {
       current().layout.closeRegion("left");
     });
     document.documentElement.style.setProperty("--rail-panel-width-px", "0px");
     assertAllThreeControlsUsable("false");
+    fireEvent.click(screen.getByTestId("rail-toggle"));
+    expect(getRailShellState().mode).toBe("expanded");
+    expect(current().layout.state.regions.left.mode).toBe("open");
+  });
+
+  it("refuses header toggle and Ctrl/Cmd+B while left rail is locked by Settings/Coding takeover (T-613)", () => {
+    function HotkeyHost() {
+      useRailShellHotkey();
+      return <AppHeader />;
+    }
+    let probe: Probe | null = null;
+    render(
+      <Shell onProbe={(next) => { probe = next; }}>
+        <HotkeyHost />
+      </Shell>,
+    );
+
+    expect(getRailShellState().mode).toBe("expanded");
+    act(() => {
+      setActiveViewSlotLocks({ left: { mode: "locked-open" } });
+    });
+
+    const toggle = screen.getByTestId("rail-toggle") as HTMLButtonElement;
+    expect(toggle.disabled).toBe(true);
+    fireEvent.click(toggle);
+    expect(getRailShellState().mode).toBe("expanded");
+
+    act(() => {
+      fireEvent.keyDown(window, { key: "b", code: "KeyB", ctrlKey: true });
+    });
+    expect(getRailShellState().mode).toBe("expanded");
+    expect(probe!.layout.state.regions.left.mode).toBe("open");
+
+    // Exiting takeover re-enables normal spine toggle via click and hotkey.
+    act(() => {
+      setActiveViewSlotLocks({});
+    });
+    expect((screen.getByTestId("rail-toggle") as HTMLButtonElement).disabled).toBe(false);
+    act(() => {
+      fireEvent.keyDown(window, { key: "b", code: "KeyB", ctrlKey: true });
+    });
+    expect(getRailShellState().mode).toBe("spine");
+    fireEvent.click(screen.getByTestId("rail-toggle"));
+    expect(getRailShellState().mode).toBe("expanded");
   });
 
   it("pins shell-base.css edge slot and pill group against shrinking below the 3-button pill width", () => {

@@ -181,8 +181,10 @@ export function ReferencePeek({
   const pinned = opensFullOnHover ? editing : interactive && (popout || discussionOpen || expanded || editing);
   const content = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
+  const pendingPopoutFocus = useRef(false);
   const [trigger, setTrigger] = useState<HTMLElement | null>(null);
   const close = useCallback(() => {
+    pendingPopoutFocus.current = false;
     setPopout(false);
     setExpanded(false);
     setDiscussionOpen(false);
@@ -219,30 +221,73 @@ export function ReferencePeek({
       setTrigger(triggerEl);
       returnFocus.current = triggerEl;
     }
+    pendingPopoutFocus.current = true;
     setOpen(true);
     setPopout(true);
     setExpanded(false);
     setFocusInputRequest((count) => count + 1);
   }, [close, open, popout, trigger]);
 
-  // When a click pop-out opens, move focus into its primary control (e.g. Go to Action Board).
+  // When a click pop-out opens, focus its primary action once it mounts
+  // (including after a cold async lookup resolves), without stealing focus
+  // if the user intentionally moved focus elsewhere in the meantime.
   useEffect(() => {
-    if (!open || !popout || focusInputRequest <= 0) return;
-    const focusInitial = () => {
+    if (!open || !popout || !pendingPopoutFocus.current) return;
+    let observer: MutationObserver | null = null;
+    const userMovedAway = () => {
+      const active = document.activeElement;
+      if (!active || active === document.body || active === document.documentElement) return false;
+      if (trigger?.contains(active)) return false;
+      if (content.current?.contains(active)) return false;
+      return true;
+    };
+    const tryFocusInitial = () => {
+      if (!pendingPopoutFocus.current) {
+        observer?.disconnect();
+        return;
+      }
+      if (userMovedAway()) {
+        pendingPopoutFocus.current = false;
+        observer?.disconnect();
+        return;
+      }
       const initial = content.current?.querySelector<HTMLElement>(
         "[data-peek-initial]:not(:disabled), .lens-peek-foot button:not(:disabled)",
-      ) ?? content.current?.querySelector<HTMLElement>(focusable);
-      if (initial && !content.current?.contains(document.activeElement)) {
-        initial.focus({ preventScroll: true });
+      );
+      if (initial) {
+        pendingPopoutFocus.current = false;
+        observer?.disconnect();
+        if (!content.current?.contains(document.activeElement)) {
+          initial.focus({ preventScroll: true });
+        }
       }
     };
-    const frame = requestAnimationFrame(focusInitial);
-    const timer = window.setTimeout(focusInitial, 40);
+    const attachObserver = () => {
+      if (!pendingPopoutFocus.current || observer) return;
+      if (content.current) {
+        observer = new MutationObserver(tryFocusInitial);
+        observer.observe(content.current, { childList: true, subtree: true });
+      }
+    };
+    const onFocusIn = () => {
+      if (userMovedAway()) {
+        pendingPopoutFocus.current = false;
+        observer?.disconnect();
+      }
+    };
+    document.addEventListener("focusin", onFocusIn, true);
+    tryFocusInitial();
+    attachObserver();
+    const frame = requestAnimationFrame(() => {
+      attachObserver();
+      tryFocusInitial();
+    });
     return () => {
       cancelAnimationFrame(frame);
-      window.clearTimeout(timer);
+      document.removeEventListener("focusin", onFocusIn, true);
+      observer?.disconnect();
     };
-  }, [open, popout, focusInputRequest]);
+  }, [open, popout, focusInputRequest, trigger]);
 
   // Listen only for the current hover/focus visit, including its open delay.
   useEffect(() => {

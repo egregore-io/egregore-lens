@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import { getActiveViewSlotLocks, isLeftRailToggleLocked } from "@/stores/workbench/layout/viewSlotLocks";
 import {
   getRailShellState,
   setRailShellMode,
@@ -7,7 +8,9 @@ import {
 import { editorScopeOf } from "@/ui/workbench/overlays/afterEditorKeyHandled";
 
 /** Cmd/Ctrl+B toggles the left rail between expanded and the 46px icon spine,
- * keeping the collapsed spine visible (restoring left if it was ever closed). */
+ * keeping the collapsed spine visible (restoring left if it was ever closed).
+ * Refuses to mutate the shared Projects rail preference during a locked
+ * takeover (e.g. Settings or Coding Mode). */
 export function useRailShellHotkey() {
   const layout = useLayoutPort();
   const { setSlotOpen } = useLayoutMax();
@@ -19,6 +22,9 @@ export function useRailShellHotkey() {
       // The editor owns this chord even if its current keymap leaves it
       // unhandled. Do not turn that into a global rail action.
       if (editorScopeOf(event.target)) return;
+      if (isLeftRailToggleLocked(getActiveViewSlotLocks(), layout.state)) {
+        return;
+      }
       event.preventDefault();
       if (layout.state.regions.left.mode !== "open") {
         setRailShellMode("expanded");

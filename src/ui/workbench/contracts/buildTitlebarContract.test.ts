@@ -154,6 +154,26 @@ describe("buildTitlebarContract", () => {
     });
     expect(contract.windowControls).toEqual(["minimize", "maximize", "close"]);
   });
+
+  it("marks rail-toggle disabled when left rail is locked by a takeover view (T-613)", () => {
+    const contract = buildTitlebarContract({
+      activeContribution: contribution({ id: "settings", title: "Settings" }),
+      activeProfileName: null,
+      activeSurface: surface({ kind: "extension", title: "Settings" }),
+      cwd: null,
+      leftOpen: true,
+      leftLocked: true,
+      rightOpen: false,
+      session: { cycle: null, title: "New conversation" },
+    });
+
+    expect(contract.fileMenu.items.at(-1)).toEqual({
+      kind: "rail-toggle",
+      targetOpen: false,
+      label: "Hide sidebar",
+      disabled: true,
+    });
+  });
 });
 
 function build({

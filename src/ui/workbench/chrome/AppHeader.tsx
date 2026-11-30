@@ -27,7 +27,7 @@ import {
 } from "@/ui/design/primitives";
 import { useProfilePort } from "@/stores/ai/profiles";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
-import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import { isLeftRailToggleLocked, useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
 import { setRailShellMode, useRailShell } from "@/stores/workbench/railShell";
 import {
   appHeaderStyleVars,
@@ -205,9 +205,14 @@ export function AppHeader() {
     }
     setSlotOpen("right", false);
   };
+  const slotLocks = useWorkbenchViewSlotLocks();
   const railShell = useRailShell();
-  const railPanelExpanded = railOpen && railShell.mode === "expanded";
+  const leftRailLocked = isLeftRailToggleLocked(slotLocks, layout.state);
+  const railPanelExpanded = leftRailLocked
+    ? railOpen
+    : railOpen && railShell.mode === "expanded";
   const onToggleRail = () => {
+    if (leftRailLocked) return;
     if (!railOpen) {
       setRailShellMode("expanded");
       setSlotOpen("left", true);
@@ -230,7 +235,6 @@ export function AppHeader() {
     sessionInspectTarget === "extension-session-brief";
   const MainHeaderControls = mainContribution?.HeaderControls;
   const MainHeaderRightControls = mainContribution?.HeaderRightControls;
-  const slotLocks = useWorkbenchViewSlotLocks();
   const cycleNumber = preferredNumber(
     activeSessionMeta?.current_cycle,
     sessionEpisode,
@@ -435,6 +439,7 @@ export function AppHeader() {
               onForward={forward}
               onToggleRail={onToggleRail}
               railOpen={railPanelExpanded}
+              railToggleDisabled={leftRailLocked}
             />
           </div>
 
@@ -480,6 +485,7 @@ export function AppHeader() {
             onForward={forward}
             onToggleRail={onToggleRail}
             railOpen={railPanelExpanded}
+            railToggleDisabled={leftRailLocked}
           />
         </div>
       </div>
@@ -599,6 +605,7 @@ export function AppHeader() {
             onForward={forward}
             onToggleRail={onToggleRail}
             railOpen={railPanelExpanded}
+            railToggleDisabled={leftRailLocked}
           />
         </div>
 

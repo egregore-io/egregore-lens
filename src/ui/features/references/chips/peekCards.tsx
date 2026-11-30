@@ -19,6 +19,7 @@ import { TaskDescription } from "@/ui/extensions/action-board/ActionBoardTaskOpe
 import { PriorityGlyph } from "@/ui/extensions/action-board/ActionBoardShared";
 import { PRIORITY_LABEL } from "@/ui/extensions/action-board/actionBoardModel";
 import { updateKindSpec } from "@/ui/extensions/action-board/ActionBoardLatestUpdateMark";
+import { ticketBrief } from "@/stores/actionables/actionables";
 import { useLensRuntimeOptional, type ActionDecision, type PersistedActionItem } from "@/runtime";
 import type { ActionItemLatestUpdate } from "@/runtime/types/projects";
 import { useReferenceProjectName } from "../useProjectReferenceScope";
@@ -205,8 +206,9 @@ const STAGE_CLASS: Record<string, string> = {
 };
 
 const LEFT_COMPACT_LIMIT = 4;
-const SECTION_LABEL_RE = /^(?:\*\*|__)?(now|left|done|scope|why|verified|next|refs|notes|context|criteria|acceptance|blocked)(?:\*\*|__)?\s*:(?:\*\*|__)?\s*(.*)$/i;
 const DATE_STAMP_RE = /^\d{4}-\d{2}-\d{2}(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?(?:\s*[A-Z]{2,5})?\s*(?:[—–:-]\s*)?/;
+const NOW_HEADER_RE = /^\s*(?:\*\*|__)?now(?:\s*\([^)\n]*\))?\s*:(?:\*\*|__)?\s*(.*)$/i;
+const SECTION_HEAD_RE = /^\s*(?:---|(?:\*\*|__)?[A-Z][\w ]{0,30}(?:\s*\([^)\n]*\))?\s*:(?:\*\*|__)?)/;
 
 function cleanInlineText(raw: string): string {
   return raw
@@ -219,62 +221,27 @@ function cleanInlineText(raw: string): string {
 }
 
 function parseTicketPopoutParts(description: string): { now: string | null; left: string[] } {
-  let now: string | null = null;
-  const left: string[] = [];
-  let section: "now" | "left" | "other" | null = null;
-  let hasUnstructuredBulletUnderNow = false;
-  for (const raw of description.split(/\r?\n/)) {
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      if (section === "now") section = null;
-      continue;
-    }
-    const header = SECTION_LABEL_RE.exec(trimmed);
-    if (header) {
-      const key = header[1]!.toLowerCase();
-      const rest = cleanInlineText(header[2] ?? "");
-      if (key === "now") {
-        section = "now";
-        if (rest) now = now ? `${now} ${rest}` : rest;
-      } else if (key === "left") {
-        section = "left";
-        if (rest) left.push(rest);
-      } else {
-        section = "other";
-      }
-      continue;
-    }
-    if (/^#{1,6}\s+/.test(trimmed)) {
-      const heading = cleanInlineText(trimmed).toLowerCase();
-      if (heading === "now") section = "now";
-      else if (heading === "left") section = "left";
-      else section = "other";
-      continue;
-    }
-    if (section === "now") {
-      if (/^(?:[-*+•]|\d+[.)])\s+/.test(trimmed)) {
-        hasUnstructuredBulletUnderNow = true;
-        section = null;
-        continue;
-      }
-      const text = cleanInlineText(trimmed);
-      if (text) now = now ? `${now} ${text}` : text;
-    } else if (section === "left") {
-      if (/^(?:[-*+•]|\d+[.)])\s+/.test(trimmed)) {
-        const text = cleanInlineText(trimmed);
-        if (text) left.push(text);
-      } else if (left.length === 0) {
-        const text = cleanInlineText(trimmed);
-        if (text) left.push(text);
-      } else {
-        section = null;
+  const normalized = description.replace(/\r\n/g, "\n");
+  const brief = ticketBrief(normalized);
+  if (!brief) return { now: null, left: [] };
+  // If there is no Left section and the lines immediately under Now contain a
+  // markdown bullet list (e.g. mixed freeform markdown), fall back to the
+  // full TaskDescription renderer so lists and raw text stay intact.
+  if (brief.left.length === 0) {
+    const lines = normalized.split("\n");
+    const nowAt = lines.findIndex((line) => NOW_HEADER_RE.test(line));
+    if (nowAt >= 0) {
+      for (const line of lines.slice(nowAt + 1)) {
+        if (!line.trim() || SECTION_HEAD_RE.test(line)) break;
+        if (/^\s*(?:[-*+•]|\d+[.)])\s+/.test(line)) {
+          return { now: null, left: [] };
+        }
       }
     }
   }
-  if (hasUnstructuredBulletUnderNow && left.length === 0) {
-    return { now: null, left: [] };
-  }
-  return { now, left };
+  const now = brief.now ? cleanInlineText(brief.now) : null;
+  const left = brief.left.map(cleanInlineText).filter(Boolean);
+  return { now: now || null, left };
 }
 
 function cleanUpdateBody(raw: string): string {

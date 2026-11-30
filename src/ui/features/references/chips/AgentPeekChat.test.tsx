@@ -158,7 +158,7 @@ describe("T-481 agent peek card with chat in place", () => {
 
     hover(agentChip());
     const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Collapse" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Collapse" }));
     const latest = await within(dialog).findByRole("button", {
       name: /Will do\. Running the interaction tests now\./,
     });
@@ -392,7 +392,7 @@ describe("T-481 agent peek card with chat in place", () => {
 
     hover(agentChip());
     const dialog2 = await screen.findByRole("dialog", {}, { timeout: 2000 });
-    fireEvent.click(within(dialog2).getByRole("button", { name: "Open in right rail" }));
+    fireEvent.click(await within(dialog2).findByRole("button", { name: "Open in right rail" }));
     expect(harness.openRailSpy).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
@@ -402,10 +402,10 @@ describe("T-481 agent peek card with chat in place", () => {
     });
     hover(agentChip());
     const offlineDialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
+    const offlineInput = (await within(offlineDialog).findByRole("textbox", { name: "Message Bob" })) as HTMLTextAreaElement;
     const offlineState = offlineDialog.querySelector(".lens-agent-peek-state");
     expect(offlineState?.getAttribute("data-tone")).toBe("off");
     expect(offlineState?.textContent).toContain("Offline");
-    const offlineInput = (await within(offlineDialog).findByRole("textbox", { name: "Message Bob" })) as HTMLTextAreaElement;
     expect(offlineInput.disabled).toBe(true);
     expect(offlineInput.placeholder).toBe("Offline");
   });

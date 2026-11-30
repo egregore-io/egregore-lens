@@ -157,6 +157,10 @@ export type NexusStreamCursor = {
 export type NexusTranscriptPageMeta = {
   /** A strict forward delta continues the previously held page. */
   joinsPrevious?: boolean;
+  /** Tail-first reset: replace disconnected earlier saved rows with the newest
+   * contiguous page (older pages load on scroll-up via beforeCursor, without
+   * inserting a gap divider above the newest page). */
+  tailReset?: boolean;
   /** Raw observe-tail order, before canonical/live content reconciliation. */
   liveRowIds?: readonly string[];
   /** Local canonical membership, before merging a latest page with live rows. */
@@ -925,8 +929,16 @@ export class NexusSessionStreamStore {
         continue;
       }
       // A cached recording can paint while the latest read is in flight.
-      // Its native records cannot survive replacement of that recording.
+      // Its native records cannot survive replacement of that recording, nor
+      // remain above a disjoint tail-first newest page (older pages load on
+      // scroll-up via beforeCursor instead of showing a gap divider). On a
+      // disjoint tailReset, stale cached live rows from the displaced window
+      // are also dropped unless they arrived live during this bootstrap or
+      // are still open/running.
       if (!sameLedger && row.evidence) continue;
+      if (page?.tailReset && !changedDuringBootstrap && !current.openRowIds.has(id)) {
+        continue;
+      }
       // Settled means native generation ended, not that recording committed.
       // Absence from a bounded/lagging page cannot delete a live-only fact.
       const uncommitted = !sameCanonicalContent(
@@ -970,8 +982,9 @@ export class NexusSessionStreamStore {
     const sameLedger =
       !page?.headRootId || !current.pactRootId ||
       page.headRootId === current.pactRootId;
+    const resetSavedWindow = Boolean(page && (replaceSettledRows || page.tailReset));
     const canonicalIds = new Set<string>(
-      sameLedger && !(page && replaceSettledRows)
+      sameLedger && !resetSavedWindow
         ? this.canonicalRows.get(session)
         : [],
     );
@@ -988,7 +1001,7 @@ export class NexusSessionStreamStore {
         (page.canonicalContent ?? rows).filter((row) =>
           canonicalIds.has(rowIdentity(row)),
         ),
-        !sameLedger || replaceSettledRows,
+        !sameLedger || resetSavedWindow,
       );
     }
     const retainedIds = [...current.rows.keys()].filter(id => nextRows.has(id));
@@ -1010,10 +1023,10 @@ export class NexusSessionStreamStore {
         (observedOrder ?? page?.liveRowIds ?? rows.map(rowIdentity)).filter((id) => nextRows.has(id)),
       ),
     );
-    if (!sameLedger || (page && replaceSettledRows)) this.historyGaps.delete(session);
+    if (!sameLedger || resetSavedWindow) this.historyGaps.delete(session);
     // One page is one contiguous stretch; whether it joins the saved rows the
     // lane already holds is known only by overlap or adjacent positions.
-    if (page) this.recordHistoryPage(session, orderedRows, (id) => Boolean(page.joinsPrevious) || current.rows.has(id),
+    if (page) this.recordHistoryPage(session, orderedRows, (id) => Boolean(page.joinsPrevious) || (!page.tailReset && current.rows.has(id)),
       page.canonicalRowIds ?? rows.map(rowIdentity), false);
     const nativeSubmissions = this.observeNativeSubmissions(current, orderedRows.values());
     trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) =>

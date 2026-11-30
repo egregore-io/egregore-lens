@@ -851,6 +851,8 @@ class NexusBackend:
         # Rail unread answers by (viewer, conversation): reused while the
         # channel's latest time and the stored anchor are unchanged. Bounded.
         self._rail_cache: OrderedDict[tuple[str, str], tuple[str, dict]] = OrderedDict()
+        self._live_writer_id = uuid.uuid4().hex
+        self._live_write_epoch = 0
 
     def _invalidate_session_sources(self, *, retire_control: bool = True) -> None:
         # Invalidate before replacement: callbacks and reads from a previous
@@ -2902,6 +2904,86 @@ class NexusBackend:
             return NexusConfigureModelResult(status="unknown", method=result.method)
         return NexusConfigureModelResult.model_validate(result.model_dump(by_alias=True, exclude_unset=True))
 
+    def _next_live_write_token(self) -> tuple[str, int]:
+        writer_id = getattr(self, "_live_writer_id", None)
+        if not isinstance(writer_id, str) or not writer_id:
+            writer_id = uuid.uuid4().hex
+            self._live_writer_id = writer_id
+        next_epoch = getattr(self, "_live_write_epoch", 0) + 1
+        self._live_write_epoch = next_epoch
+        return writer_id, next_epoch
+
+    @staticmethod
+    def _snapshot_reader_tail(reader: Any) -> tuple[list[dict[str, Any]], str | None, bool]:
+        atomic = getattr(reader, "tail_with_stream_id", None)
+        if callable(atomic):
+            return atomic()
+        return reader.tail(), getattr(reader, "last_stream_id", None), False
+
+    def _will_await_cached_live_stream_id(
+        self,
+        url: str,
+        agent_id: str | None,
+        session_id: str | None,
+        viewer: str | None,
+    ) -> bool:
+        if not agent_id or not session_id:
+            return False
+        if getattr(self._cached_live_stream_id, "__func__", None) is not NexusBackend._cached_live_stream_id:
+            return True
+        if not viewer:
+            return False
+        lookup = getattr(self._observers, "lookup", None)
+        if callable(lookup) and lookup(url, agent_id, session_id) is not None:
+            return False
+        return getattr(getattr(self, "_host", None), "storage_dir", None) is not None
+
+    async def _fence_observer_read(
+        self,
+        url: str,
+        generation: str,
+        viewer: str | None,
+        auth: NexusAuth,
+        *,
+        check_source: bool,
+        exact: bool,
+    ) -> None:
+        if check_source:
+            await self._check_captured_source(url, auth)
+        if generation != self._session_source_generation or (
+            exact and self._channel_history_viewer(url) != viewer
+        ):
+            raise PluginCommandError(
+                "Gateway or operator changed; discard stale session read",
+                kind="user",
+            )
+
+    async def _cached_live_stream_id(
+        self,
+        url: str,
+        agent_id: str | None,
+        session_id: str | None,
+    ) -> str | None:
+        if not agent_id or not session_id:
+            return None
+        viewer = self._channel_history_viewer(url)
+        if not viewer:
+            return None
+        lookup = getattr(self._observers, "lookup", None)
+        if callable(lookup) and lookup(url, agent_id, session_id) is not None:
+            return None
+        storage_dir = getattr(getattr(self, "_host", None), "storage_dir", None)
+        if storage_dir is None:
+            return None
+        try:
+            return await asyncio.to_thread(
+                lane_history.LaneHistoryStore(storage_dir, url).live_stream_id,
+                (viewer, agent_id, session_id),
+            )
+        except (OSError, sqlite3.Error, ValueError, TypeError):
+            logger.exception("observed stream id read unavailable")
+            return None
+
     async def _session_reader(
         self,
         name: str,
@@ -2922,6 +3004,7 @@ class NexusBackend:
             raise PluginCommandError(
                 "session gateway no longer matches the captured gateway", kind="user"
             )
+        generation = self._session_source_generation
         headers = {}
         bearer = self._scoped_bearer(url)
         if bearer:
@@ -2955,13 +3038,37 @@ class NexusBackend:
                 kind="user",
             )
         if expected_session_id or expected_agent_id:
+            captured_auth = NexusAuth(
+                gateway=url, bearer=bearer, human_cookie=cookie, csrf_token=csrf
+            )
+            exact = bool(expected_agent_id and expected_session_id)
+            viewer = self._channel_history_viewer(url) if exact else None
+            will_await_cache = self._will_await_cached_live_stream_id(
+                url, expected_agent_id, expected_session_id, viewer
+            )
+            ensure_kwargs: dict[str, Any] = {
+                "protocols": protocols,
+                "expected_agent_id": expected_agent_id,
+            }
+            initial_last_stream_id = await self._cached_live_stream_id(
+                url, expected_agent_id, expected_session_id
+            )
+            await self._fence_observer_read(
+                url,
+                generation,
+                viewer,
+                captured_auth,
+                check_source=will_await_cache,
+                exact=exact,
+            )
+            if initial_last_stream_id is not None:
+                ensure_kwargs["initial_last_stream_id"] = initial_last_stream_id
             return self._observers.ensure(
                 url,
                 headers,
                 name,
                 expected_session_id,
-                protocols=protocols,
-                expected_agent_id=expected_agent_id,
+                **ensure_kwargs,
             )
         return self._observers.ensure(url, headers, name, protocols=protocols)
 
@@ -4081,6 +4188,7 @@ class NexusBackend:
             )
         self._bind_session_stream_emitter(app_handle)
         _assert_loopback(url)
+        generation = self._session_source_generation
         headers = {}
         bearer = self._scoped_bearer(url)
         if bearer:
@@ -4095,19 +4203,47 @@ class NexusBackend:
             protocols = (f"nexus-csrf.{csrf}",)
         elif cookie and not bearer:
             headers["Cookie"] = f"nexus_human={cookie}"
+        captured_auth = NexusAuth(
+            gateway=url, bearer=bearer, human_cookie=cookie, csrf_token=csrf
+        )
+        exact = bool(body.agent_id and body.session_id)
+        viewer = self._channel_history_viewer(url) if exact else None
+        will_await_cache = self._will_await_cached_live_stream_id(
+            url, body.agent_id, body.session_id, viewer
+        )
+        initial_last_stream_id = await self._cached_live_stream_id(
+            url, body.agent_id, body.session_id
+        )
+        await self._fence_observer_read(
+            url,
+            generation,
+            viewer,
+            captured_auth,
+            check_source=will_await_cache,
+            exact=exact,
+        )
+        ensure_kwargs: dict[str, Any] = {
+            "protocols": protocols,
+            "expected_agent_id": body.agent_id,
+        }
+        if initial_last_stream_id is not None:
+            ensure_kwargs["initial_last_stream_id"] = initial_last_stream_id
         reader = (
             self._observers.ensure(
                 url,
                 headers,
                 body.name,
                 body.session_id,
-                protocols=protocols,
-                expected_agent_id=body.agent_id,
+                **ensure_kwargs,
             )
             if body.session_id or body.agent_id
             else self._observers.ensure(url, headers, body.name, protocols=protocols)
         )
-        events = [NexusObserveEvent.model_validate(e) for e in reader.tail()]
+        raw_events, snapshot_stream_id, stream_id_cleared = self._snapshot_reader_tail(
+            reader
+        )
+        writer_id, write_epoch = self._next_live_write_token()
+        events = [NexusObserveEvent.model_validate(e) for e in raw_events]
         # Liveness refers to this reader's actual rows, including on an empty
         # delta reply. A restored historical tool cannot prove the reader caught up.
         live_proof = {"tailAgentSeen": any(event.role != "operator" for event in events)}
@@ -4115,26 +4251,28 @@ class NexusBackend:
             live_proof.update(probedToolId=body.probe_tool_id,
                               tailHasProbedTool=any(event.tool and event.tool.id == body.probe_tool_id for event in events))
         meta = {}
-        if body.expected_gateway_url and body.agent_id and body.session_id:
-            viewer = self._channel_history_viewer(url)
-            if viewer:
-                generation = self._session_source_generation
-                def current():
-                    return generation == self._session_source_generation and self._channel_history_viewer(url) == viewer
-                try:
-                    # Keep observation-only rows. Queue state, command authority and
-                    # turn activity always come from the current observer.
-                    rows, meta = await asyncio.to_thread(lane_history.keep_live,
-                        lane_history.LaneHistoryStore(self._host.storage_dir, url),
-                        (viewer, body.agent_id, body.session_id),
-                        [event.model_dump(by_alias=True) for event in events], body.if_tail_unchanged, current)
-                    events = [NexusObserveEvent.model_validate(row) for row in rows]
-                except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
-                    logger.exception("observed lane copy unavailable")
-                await self._check_captured_source(url, NexusAuth(
-                    gateway=url, bearer=bearer, human_cookie=cookie, csrf_token=csrf))
-                if not current():
-                    raise PluginCommandError("Gateway or operator changed; discard stale tail", kind="user")
+        if body.expected_gateway_url and body.agent_id and body.session_id and viewer:
+            def current():
+                return generation == self._session_source_generation and self._channel_history_viewer(url) == viewer
+            try:
+                # Keep observation-only rows. Queue state, command authority and
+                # turn activity always come from the current observer.
+                rows, meta = await asyncio.to_thread(lane_history.keep_live,
+                    lane_history.LaneHistoryStore(self._host.storage_dir, url),
+                    (viewer, body.agent_id, body.session_id),
+                    [event.model_dump(by_alias=True) for event in events],
+                    body.if_tail_unchanged,
+                    current,
+                    last_stream_id=snapshot_stream_id,
+                    clear_stream_id=(snapshot_stream_id is None and stream_id_cleared),
+                    writer_id=writer_id,
+                    write_epoch=write_epoch)
+                events = [NexusObserveEvent.model_validate(row) for row in rows]
+            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                logger.exception("observed lane copy unavailable")
+            await self._check_captured_source(url, captured_auth)
+            if not current():
+                raise PluginCommandError("Gateway or operator changed; discard stale tail", kind="user")
         return NexusObserveTailResult(
             events=events, **meta, **live_proof,
             live=reader.live,
@@ -4285,19 +4423,85 @@ class NexusBackend:
         self, body: NexusObserveArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
         """Stop observing a target.  wire: nexus.observe_stop"""
-        if body.session_id:
-            self._observers.stop(
-                body.name,
-                body.session_id,
-                expected_agent_id=body.agent_id,
-                base_url=body.gateway,
+        stop_gateway = body.gateway or body.expected_gateway_url
+        raw_events: list[dict[str, Any]] = []
+        snapshot_stream_id: str | None = None
+        stream_id_cleared = False
+        stopped_target = False
+        writer_id: str | None = None
+        write_epoch: int | None = None
+        if body.session_id and body.agent_id and stop_gateway:
+            lookup = getattr(self._observers, "lookup", None)
+            target_reader = (
+                lookup(stop_gateway, body.agent_id, body.session_id)
+                if callable(lookup)
+                else None
             )
-        else:
-            self._observers.stop(
-                body.name,
-                expected_agent_id=body.agent_id,
-                base_url=body.gateway,
-            )
+            if target_reader is not None:
+                raw_events, snapshot_stream_id, stream_id_cleared = (
+                    self._snapshot_reader_tail(target_reader)
+                )
+                writer_id, write_epoch = self._next_live_write_token()
+                stop_reader = getattr(self._observers, "stop_reader", None)
+                if callable(stop_reader):
+                    stop_reader(target_reader)
+                    stopped_target = True
+        if not stopped_target:
+            if body.session_id:
+                self._observers.stop(
+                    body.name,
+                    body.session_id,
+                    expected_agent_id=body.agent_id,
+                    base_url=body.gateway,
+                )
+            else:
+                self._observers.stop(
+                    body.name,
+                    expected_agent_id=body.agent_id,
+                    base_url=body.gateway,
+                )
+        if (
+            body.session_id
+            and body.agent_id
+            and stop_gateway
+            and (raw_events or stream_id_cleared)
+        ):
+            storage_dir = getattr(getattr(self, "_host", None), "storage_dir", None)
+            viewer = self._channel_history_viewer(stop_gateway)
+            if storage_dir is not None and viewer:
+                generation = self._session_source_generation
+                agent_id = body.agent_id
+                session_id = body.session_id
+
+                def current():
+                    return (
+                        generation == self._session_source_generation
+                        and self._channel_history_viewer(stop_gateway) == viewer
+                    )
+
+                try:
+                    serialized = [
+                        NexusObserveEvent.model_validate(event).model_dump(
+                            by_alias=True
+                        )
+                        for event in raw_events
+                    ]
+                    await asyncio.to_thread(
+                        lane_history.keep_live,
+                        lane_history.LaneHistoryStore(storage_dir, stop_gateway),
+                        (viewer, agent_id, session_id),
+                        serialized,
+                        None,
+                        current,
+                        last_stream_id=snapshot_stream_id,
+                        clear_stream_id=(
+                            snapshot_stream_id is None and stream_id_cleared
+                        ),
+                        writer_id=writer_id,
+                        write_epoch=write_epoch,
+                    )
+                except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                    logger.exception("observed lane flush on stop unavailable")
         return NexusOkResult()
 
 

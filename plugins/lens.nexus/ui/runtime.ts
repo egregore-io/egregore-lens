@@ -407,6 +407,9 @@ export class NexusUi {
     requestId: number; reads: number; waitTicks: number; refs: number; inFlight: boolean;
     timer: ReturnType<typeof setInterval> | null;
   }>();
+  private static readonly WARM_OBSERVER_MAX = 6;
+  private static readonly WARM_OBSERVER_TTL_MS = 120_000;
+  private static readonly WARM_MODEL_CATALOG_TTL_MS = 15_000;
   private sessionObserverRefs = new Map<
     string,
     {
@@ -416,6 +419,24 @@ export class NexusUi {
       gateway?: string;
       count: number;
       historyFailureCurrent?: () => boolean;
+    }
+  >();
+  private warmSessionObservers = new Map<
+    string,
+    {
+      target: string;
+      sessionId: string | null;
+      authority: NexusSessionLaneAuthority;
+      gateway?: string;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  private warmModelCatalogFetches = new Map<
+    string,
+    {
+      epoch: unknown;
+      inFlight?: Promise<SessionModelSnapshot>;
+      settledAt?: number;
     }
   >();
   private sessionPageLoads = new Map<
@@ -431,6 +452,7 @@ export class NexusUi {
   private sessionMutationFlush: number | null = null;
   private compactionReceiveSequence = 0;
   private sessionSourceEpoch = {};
+  private sessionAuthFenceEpoch = {};
   /** Every channel's history as Lens holds it, per (Gateway, channel). */
   readonly channelLanes = new ChannelLanes(this.channelLaneIo());
   private readonly channelRowCache = new WeakMap<ChannelEntry, HistoryRow>();
@@ -509,6 +531,8 @@ export class NexusUi {
     if (this.sessionLoginPending)
       throw new Error("Session authentication is changing");
     const epoch = this.sessionSourceEpoch;
+    const authFence = this.sessionAuthFenceEpoch;
+    const startingGeneration = this.sessionSourceGeneration;
     const gateway = this.store.getSnapshot().status?.gatewayUrl;
     // A read that names its source (a captured lane, or a mutation lane's
     // captured Gateway) runs only while connected to exactly that source, and
@@ -520,8 +544,18 @@ export class NexusUi {
     const result = await this.readGateway<T>(verb, args, expected ?? gateway ?? undefined);
     if (this.disposed)
       throw new Error("Session runtime was disposed during read");
+    const resultSource =
+      result && typeof result === "object" && "sourceGeneration" in result
+        ? result.sourceGeneration
+        : null;
+    const sameInitialGeneration =
+      startingGeneration === null &&
+      authFence === this.sessionAuthFenceEpoch &&
+      typeof resultSource === "string" &&
+      resultSource.length > 0 &&
+      resultSource === this.sessionSourceGeneration;
     if (
-      epoch !== this.sessionSourceEpoch ||
+      (epoch !== this.sessionSourceEpoch && !sameInitialGeneration) ||
       gateway !== this.store.getSnapshot().status?.gatewayUrl
     )
       throw new Error("Session authentication source changed during read");
@@ -554,6 +588,7 @@ export class NexusUi {
           // Another source generation: nothing a lane holds belongs to it.
           // (The first generation learned is not a change.)
           this.channelLanes.clear();
+          this.sessionAuthFenceEpoch = {};
         }
         this.sessionStream.invalidateCallerCorrelations();
         this.sessionModels.invalidateCallerCorrelations();
@@ -660,7 +695,11 @@ export class NexusUi {
         this.clearComposerCompactRequests();
         this.sessionStream.clearAllCompactions();
         const outageTransition = wasOffline || gatewayOffline;
-        if (outageTransition && !this.sessionLoginPending) this.sessionSourceEpoch = {};
+        if (outageTransition && !this.sessionLoginPending) {
+          this.sessionSourceEpoch = {};
+    this.sessionAuthFenceEpoch = {};
+          this.sessionAuthFenceEpoch = {};
+        }
         if (!previewRetired && outageTransition && viewer && viewer === previousViewer) {
           // A transport change retires requests but keeps this viewer's rows and cursors.
           this.sessionBootstraps.clear();
@@ -674,6 +713,7 @@ export class NexusUi {
         this.sessionStream.clearAllCompactions();
       } else if (status?.connected === false) {
         this.sessionStream.clearAllCompactions();
+        this.flushWarmSessionObservers();
       } else {
         for (const member of snapshot.members) {
           const exactRuntime = findExactRuntimeForMember(
@@ -796,6 +836,11 @@ export class NexusUi {
     this.sessionModelCatalogRequests.clear();
     this.sessionModelCatalogRequestCounter = 0;
     this.sessionModels.clear();
+    this.warmModelCatalogFetches.clear();
+    for (const warm of this.warmSessionObservers.values()) {
+      clearTimeout(warm.timer);
+    }
+    this.warmSessionObservers.clear();
     this.sessionObserverRefs.clear();
     this.sessionPageLoads.clear();
     this.sessionDeltaLoads.clear();
@@ -1113,6 +1158,53 @@ export class NexusUi {
     }, 2000);
   }
 
+  private stopReleasedSessionObserver(entry: {
+    target: string;
+    sessionId: string | null;
+    authority?: NexusSessionLaneAuthority;
+    gateway?: string;
+  }): void {
+    const laneKey = this.sessionLaneKey(entry.target, entry.authority);
+    this.sessionStream.clearCompaction(laneKey);
+    // A released lane keeps no follow state: reopened, its grace period starts over.
+    this.stopFollowingSavedHistory(laneKey);
+    this.discardSessionModelBinding(
+      entry.target,
+      entry.sessionId,
+      entry.authority,
+      entry.gateway,
+      true,
+    );
+    void this.ctx.backend
+      .invoke("observe_stop", {
+        name: entry.target,
+        ...(entry.authority ? { agentId: entry.authority.agentId } : {}),
+        ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
+        ...(entry.gateway ? { gateway: entry.gateway } : {}),
+      })
+      .catch((error) =>
+        this.ctx.fail(`nexus.observe_stop(${entry.target})`, error),
+      );
+  }
+
+  private flushWarmSessionObservers(
+    predicate?: (entry: {
+      target: string;
+      sessionId: string | null;
+      authority: NexusSessionLaneAuthority;
+      gateway?: string;
+    }) => boolean,
+  ): void {
+    for (const [key, warm] of [...this.warmSessionObservers.entries()]) {
+      if (predicate && !predicate(warm)) continue;
+      clearTimeout(warm.timer);
+      this.warmSessionObservers.delete(key);
+      if (!this.disposed) {
+        this.stopReleasedSessionObserver(warm);
+      }
+    }
+  }
+
   retainSessionObserver(
     target: string,
     sessionId: string | null,
@@ -1128,6 +1220,11 @@ export class NexusUi {
     const key = exact
       ? this.sessionLaneKey(target, exact)
       : sessionObserverKey(target, sessionId);
+    const parked = this.warmSessionObservers.get(key);
+    if (parked) {
+      clearTimeout(parked.timer);
+      this.warmSessionObservers.delete(key);
+    }
     const current = this.sessionObserverRefs.get(key);
     if (current) current.count += 1;
     else {
@@ -1147,33 +1244,66 @@ export class NexusUi {
       const retained = this.sessionObserverRefs.get(key);
       if (!retained) return;
       retained.count = Math.max(0, retained.count - 1);
+      const releaseGateway = this.store.getSnapshot().status?.gatewayUrl?.trim();
+      const gatewayMoved =
+        retained.count === 0 &&
+        Boolean(retained.gateway) &&
+        Boolean(releaseGateway) &&
+        retained.gateway !== releaseGateway;
+      if (gatewayMoved) {
+        this.sessionObserverRefs.delete(key);
+        this.stopReleasedSessionObserver(retained);
+        return;
+      }
       queueMicrotask(() => {
         const pending = this.sessionObserverRefs.get(key);
         if (!pending || pending.count > 0) return;
         this.sessionObserverRefs.delete(key);
-        const laneKey = this.sessionLaneKey(pending.target, pending.authority);
-        this.sessionStream.clearCompaction(laneKey);
-        // A released lane keeps no follow state: reopened, its grace period starts over.
-        this.stopFollowingSavedHistory(laneKey);
-        this.discardSessionModelBinding(
-          pending.target,
-          pending.sessionId,
-          pending.authority,
-          pending.gateway,
-          true,
-        );
-        void this.ctx.backend
-          .invoke("observe_stop", {
-            name: pending.target,
-            ...(pending.authority
-              ? { agentId: pending.authority.agentId }
-              : {}),
-            ...(pending.sessionId ? { sessionId: pending.sessionId } : {}),
+        const currentGateway = this.store.getSnapshot().status?.gatewayUrl?.trim();
+        const canKeepWarm =
+          !this.disposed &&
+          Boolean(pending.authority) &&
+          this.store.getSnapshot().status?.connected === true &&
+          this.laneSourceCurrent(pending.authority) &&
+          (!pending.gateway || !currentGateway || pending.gateway === currentGateway);
+        if (canKeepWarm && pending.authority) {
+          const laneKey = this.sessionLaneKey(pending.target, pending.authority);
+          this.stopFollowingSavedHistory(laneKey);
+          const existingWarm = this.warmSessionObservers.get(key);
+          if (existingWarm) {
+            clearTimeout(existingWarm.timer);
+            this.warmSessionObservers.delete(key);
+          }
+          const timer = setTimeout(() => {
+            const expired = this.warmSessionObservers.get(key);
+            if (!expired) return;
+            this.warmSessionObservers.delete(key);
+            if (!this.disposed && !this.sessionObserverRefs.has(key)) {
+              this.stopReleasedSessionObserver(expired);
+            }
+          }, NexusUi.WARM_OBSERVER_TTL_MS);
+          this.warmSessionObservers.set(key, {
+            target: pending.target,
+            sessionId: pending.sessionId,
+            authority: pending.authority,
             ...(pending.gateway ? { gateway: pending.gateway } : {}),
-          })
-          .catch((error) =>
-            this.ctx.fail(`nexus.observe_stop(${pending.target})`, error),
-          );
+            timer,
+          });
+          while (this.warmSessionObservers.size > NexusUi.WARM_OBSERVER_MAX) {
+            const oldestKey = this.warmSessionObservers.keys().next().value;
+            if (oldestKey === undefined) break;
+            const oldest = this.warmSessionObservers.get(oldestKey);
+            this.warmSessionObservers.delete(oldestKey);
+            if (oldest) {
+              clearTimeout(oldest.timer);
+              if (!this.disposed && !this.sessionObserverRefs.has(oldestKey)) {
+                this.stopReleasedSessionObserver(oldest);
+              }
+            }
+          }
+          return;
+        }
+        this.stopReleasedSessionObserver(pending);
       });
     };
   }
@@ -1333,6 +1463,7 @@ export class NexusUi {
     if (this.store.getSnapshot().gatewayOffline) this.store.noteAuthorityChange();
     this.historySourceEpoch = {};
     this.sessionSourceEpoch = {};
+    this.sessionAuthFenceEpoch = {};
     this.clearKeptSessions();
     this.channelLanes.clear();
     const epoch = this.sessionSourceEpoch;
@@ -1577,6 +1708,84 @@ export class NexusUi {
     if (verifyRuntime) {
       const gateway = this.laneGateway(exact);
       const sourceEpoch = this.sessionSourceEpoch;
+      const currentStatus = this.store.getSnapshot().status;
+      const knownSessionId =
+        runtimeSessionId ??
+        exact?.sessionId ??
+        this.sessionBindings.get(key) ??
+        null;
+      const existingObserver = this.sessionObserverRefs.get(key);
+      const alreadyVerified =
+        !this.disposed &&
+        !this.sessionLoginPending &&
+        !existingObserver?.historyFailureCurrent &&
+        currentStatus?.connected === true &&
+        currentStatus.recordingMode === "gateway" &&
+        (!gateway || currentStatus.gatewayUrl === gateway) &&
+        (!exact || Boolean(this.memberForAgent(target, exact))) &&
+        Boolean(knownSessionId);
+      if (alreadyVerified && knownSessionId) {
+        // Fast path: gateway + exact member + sessionId are already verified.
+        // Paint local cache immediately and launch history/observe in parallel
+        // with queue_snapshot instead of blocking behind store.refresh + queue.
+        const observationReadCurrent =
+          this.sessionStream.captureActivityRead(key);
+        const historyReadCurrent = this.captureHistoryRead(target, authority);
+        const observer = this.sessionObserverRefs.get(key);
+        this.restoreKeptSession(target, authority);
+        let queueAppliedAfterHydrate = false;
+        let hydrateDone = false;
+        const queueRead = this.readSessionSource<unknown>(
+          "queue_snapshot",
+          this.sessionBackendArgs(target, authority),
+        ).then(
+          (snapshot) => {
+            if (this.disposed || this.sessionLoginPending) {
+              return;
+            }
+            const authoritativeSessionId = queueSnapshotSessionId(snapshot);
+            if (authoritativeSessionId) {
+              this.bindRuntimeSession(target, authoritativeSessionId, authority);
+            }
+            const queue = normalizeQueueSnapshot(target, snapshot);
+            if (queue) {
+              this.sessionStream.apply({
+                ...queue,
+                correlationCurrent:
+                  queue.sourceGeneration !== undefined &&
+                  queue.sourceGeneration === this.sessionSourceGeneration,
+                laneKey: key,
+                observationReadCurrent: observationReadCurrent(),
+              });
+              if (hydrateDone) queueAppliedAfterHydrate = true;
+            }
+          },
+          () => undefined,
+        );
+        const hydrated = this.bootstrapSession(
+          target,
+          knownSessionId,
+          false,
+          authority,
+        ).then(() => {
+          hydrateDone = true;
+          if (
+            !historyReadCurrent() ||
+            !observer ||
+            observer.count <= 0 ||
+            this.sessionObserverRefs.get(key) !== observer
+          ) {
+            return;
+          }
+          delete observer.historyFailureCurrent;
+          this.scheduleGatewayHistoryPoll();
+        });
+        return Promise.all([hydrated, queueRead]).then(() => {
+          if (queueAppliedAfterHydrate && !this.disposed) {
+            void this.reconcileNativeQueued(target, authority);
+          }
+        });
+      }
       // Explicit entry/retry must discover an activated backend, not keep
       // rejecting history from a cached capability. Timer refreshes do not
       // take this path and continue reading only bounded session data.
@@ -1656,6 +1865,8 @@ export class NexusUi {
 
   private clearKeptSessions(): void {
     this.clearCompactPrompts();
+    this.flushWarmSessionObservers();
+    this.warmModelCatalogFetches.clear();
     this.keptViewer = null;
     this.keptSessionLoads.clear();
     this.observedTailRevisions.clear();
@@ -1783,13 +1994,133 @@ export class NexusUi {
       });
     };
     const local = this.keptSessionLoads.get(key);
-    const pact = local ? local.promise.then(sync) : sync();
+    // When rows are already hydrated in memory, do not wait for the SQLite cache
+    // lookup before issuing the incremental tail sync.
+    const alreadySeeded = this.sessionStream.getSnapshot(key).rows.size > 0;
+    const pact = local && !alreadySeeded ? local.promise.then(sync) : sync();
+    const isDisjointSavedTail = (
+      cur: ReturnType<NexusSessionStreamStore["getSnapshot"]>,
+      pageMeta: NexusTranscriptPageMeta | undefined,
+      incoming: readonly NexusStreamRow[],
+      isAppend: boolean,
+      pageMode: string | undefined,
+    ): boolean => {
+      if (
+        !gatewayHistory ||
+        !pageMeta ||
+        isAppend ||
+        !incoming.length ||
+        (anchor !== null && pageMode !== "replace") ||
+        !cur.pactRootId ||
+        cur.pactRootId !== pageMeta.headRootId
+      ) {
+        return false;
+      }
+      if (incoming.some((row) => cur.rows.has(rowIdentity(row)))) return false;
+      let maxHeldRev: number | null = null;
+      for (const row of cur.rows.values()) {
+        const rev = row.evidence?.entry?.revision;
+        if (typeof rev === "number" && (maxHeldRev === null || rev > maxHeldRev)) {
+          maxHeldRev = rev;
+        }
+      }
+      if (maxHeldRev === null) return false;
+      let minIncomingRev: number | null = null;
+      for (const row of incoming) {
+        const rev = row.evidence?.entry?.revision;
+        if (typeof rev === "number" && (minIncomingRev === null || rev < minIncomingRev)) {
+          minIncomingRev = rev;
+        }
+      }
+      return minIncomingRev !== null && minIncomingRev > maxHeldRev + 1;
+    };
+    let bothSettled = false;
+    let pactPaintedEarly = false;
+    const isCurrentHydration = () =>
+      historyReadCurrent() &&
+      (this.sessionPactGenerations.get(key) ?? 0) === generation &&
+      this.sessionLaneKey(target, authority) === key;
+    // Progressive paint: render whichever tail source arrives first (live observe
+    // or newest durable page) so cold/warm opens land on the latest message
+    // immediately rather than blocking on the slower of the two reads.
+    void observe.then((tail) => {
+      if (bothSettled || !isCurrentHydration()) return;
+      if (tail.tailRevision) this.observedTailRevisions.set(key, tail.tailRevision);
+      if (tail.events.length > 0) {
+        this.sessionStream.seed(
+          key,
+          tail.events,
+          typeof tail.turnActive === "boolean"
+            ? tail.turnActive
+            : this.sessionStream.getSnapshot(key).turnActive,
+          startRevision,
+          undefined,
+          false,
+          tail.tailOrder,
+        );
+      }
+      if (typeof tail.turnActive === "boolean" && activityReadCurrent()) {
+        this.sessionStream.apply({
+          session: target,
+          laneKey: key,
+          op: "turn_active",
+          turnActive: tail.turnActive,
+          turnEndObserved: false,
+        });
+      }
+    }).catch(() => undefined);
+    void pact.then((page) => {
+      if (bothSettled || !isCurrentHydration() || !page.events.length) return;
+      const cur = this.sessionStream.getSnapshot(key);
+      const pageMeta = transcriptPageMeta(page);
+      const isAppend = page.mode === "append";
+      if (
+        isAppend &&
+        (!anchor ||
+          cur.pactRootId !== pageMeta.headRootId ||
+          cur.afterCursor?.rowId !== anchor.rowId)
+      ) {
+        return;
+      }
+      const overlaps =
+        cur.pactRootId === pageMeta.headRootId &&
+        (isAppend || page.events.some((row) => cur.rows.has(rowIdentity(row))));
+      const tailReset = isDisjointSavedTail(
+        cur,
+        pageMeta,
+        page.events,
+        isAppend,
+        page.mode,
+      );
+      if (
+        gatewayHistory &&
+        overlaps &&
+        new Set([...cur.rows.keys(), ...page.events.map(rowIdentity)]).size <=
+          SESSION_STREAM_ROW_LIMIT
+      ) {
+        pageMeta.beforeCursor = cur.beforeCursor;
+        pageMeta.hasBefore = cur.hasBefore;
+      }
+      if (isAppend && !pageMeta.afterCursor) pageMeta.afterCursor = anchor;
+      this.sessionStream.seed(
+        key,
+        page.events,
+        cur.turnActive,
+        startRevision,
+        {
+          ...pageMeta,
+          joinsPrevious: isAppend,
+          ...(tailReset ? { tailReset: true } : {}),
+        },
+        !gatewayHistory,
+      );
+      pactPaintedEarly = true;
+    }).catch(() => undefined);
     const pending = Promise.allSettled([pact, observe])
       .then(([pactResult, observeResult]) => {
+        bothSettled = true;
         if (
-          !historyReadCurrent() ||
-          (this.sessionPactGenerations.get(key) ?? 0) !== generation ||
-          this.sessionLaneKey(target, authority) !== key
+          !isCurrentHydration()
         ) {
           return;
         }
@@ -1815,14 +2146,26 @@ export class NexusUi {
         const current = this.sessionStream.getSnapshot(key);
         const meta = pactResult.status === "fulfilled" ? transcriptPageMeta(pactResult.value) : undefined;
         // Gateway cursors pin snapshots. Keep loaded earlier coverage when the
-        // new window overlaps; a disjoint newest window needs its own before
-        // cursor so the unseen middle remains reachable by bounded backfill.
+        // new window overlaps; a disjoint newest window resets to the newest
+        // tail page so older pages load on scroll-up without a gap divider.
         const append = pactResult.status === "fulfilled" && pactResult.value.mode === "append";
-        if (append && (!anchor || current.pactRootId !== meta?.headRootId ||
+        if (!pactPaintedEarly && append && (!anchor || current.pactRootId !== meta?.headRootId ||
             current.afterCursor?.rowId !== anchor.rowId))
           throw new Error("Gateway history delta does not continue the selected lane");
-        if (gatewayHistory && meta && current.pactRootId === meta.headRootId &&
-            (append || durableRows.some(row => current.rows.has(rowIdentity(row)))) &&
+        const overlapsCurrent =
+          Boolean(meta) &&
+          current.pactRootId === meta?.headRootId &&
+          (append || durableRows.some((row) => current.rows.has(rowIdentity(row))));
+        const tailReset =
+          pactResult.status === "fulfilled" &&
+          isDisjointSavedTail(
+            current,
+            meta,
+            durableRows,
+            append,
+            pactResult.value.mode,
+          );
+        if (gatewayHistory && meta && overlapsCurrent &&
             new Set([...current.rows.keys(), ...rows.map(rowIdentity)]).size <= SESSION_STREAM_ROW_LIMIT) {
           meta.beforeCursor = current.beforeCursor;
           meta.hasBefore = current.hasBefore;
@@ -1841,6 +2184,7 @@ export class NexusUi {
               ? {
                   ...meta,
                   joinsPrevious: append,
+                  ...(tailReset ? { tailReset: true } : {}),
                   liveRowIds: tailRows.map(rowIdentity),
                 }
               : undefined,
@@ -2525,13 +2869,11 @@ export class NexusUi {
     // available alongside the observed bubbles instead of equating their text.
     for (const end of [...anchors, { saved: saved.length, live: live.length }]) {
       const overlap = anchors.length > 0 && nextLive < end.live && nextSaved < end.saved;
-      const first = result.length;
       for (const event of saved.slice(nextSaved, end.saved)) {
         const row = overlap ? raw(event) : byKey.get(observeEventKey(event));
         if (row) result.push(row);
       }
       const observed = live.slice(nextLive, end.live).map(raw);
-      if (!anchors.length && result.length > first && observed.length) observed[0]!.gapBefore = true;
       result.push(...observed);
       if (end.live < live.length) {
         const shared = raw(live[end.live]!);
@@ -3926,6 +4268,12 @@ export class NexusUi {
     if (!stableSource || !name) return;
     try {
       await this.ctx.backend.invoke("delete_agent", { name: stableSource });
+      this.flushWarmSessionObservers(
+        (warm) =>
+          warm.target === name ||
+          warm.authority.agentId === stableSource ||
+          warm.sessionId === stableSource,
+      );
       try {
         await this.ctx.backend.invoke("observe_stop", { name });
       } catch (error) {
@@ -4574,6 +4922,7 @@ export class NexusUi {
   async refreshSessionModelCatalog(
     target: string,
     authority?: NexusSessionLaneAuthority,
+    options?: { reuseWarm?: boolean },
   ): Promise<SessionModelSnapshot> {
     // A lane captured on another Gateway reads no model list at all.
     if (!this.laneSourceCurrent(authority)) {
@@ -4590,44 +4939,78 @@ export class NexusUi {
         "session model catalog requires a connected gateway, stable agent id, and runtime session id",
       );
     }
-    const requestGeneration = this.beginSessionModelCatalogRequest(binding);
     const sourceEpoch = this.provenSourceEpoch();
-    let catalog: unknown;
-    try {
-      catalog = await this.ctx.backend.invoke("models", args);
-    } catch (error) {
+    const warmKey = `${binding.gateway}\0${binding.agentId}\0${binding.sessionId}`;
+    if (options?.reuseWarm) {
+      const warm = this.warmModelCatalogFetches.get(warmKey);
+      if (warm && warm.epoch === sourceEpoch) {
+        if (warm.inFlight) return warm.inFlight;
+        const current = this.sessionModels.getSnapshot(binding);
+        if (
+          warm.settledAt !== undefined &&
+          Date.now() - warm.settledAt < NexusUi.WARM_MODEL_CATALOG_TTL_MS &&
+          current.catalog &&
+          !current.catalogError
+        ) {
+          return current;
+        }
+      }
+    }
+    const requestGeneration = this.beginSessionModelCatalogRequest(binding);
+    let fetchPromise!: Promise<SessionModelSnapshot>;
+    fetchPromise = (async () => {
+      let catalog: unknown;
+      try {
+        catalog = await this.ctx.backend.invoke("models", args);
+      } catch (error) {
+        if (this.warmModelCatalogFetches.get(warmKey)?.inFlight === fetchPromise) {
+          this.warmModelCatalogFetches.delete(warmKey);
+        }
+        if (
+          this.isCurrentSessionModelCatalogRequest(
+            target,
+            binding,
+            requestGeneration,
+            authority,
+          )
+        ) {
+          this.publishSessionCatalog(binding, sourceEpoch, null, error instanceof Error ? error.message : String(error));
+        }
+        throw error;
+      }
       if (
-        this.isCurrentSessionModelCatalogRequest(
+        !this.isCurrentSessionModelCatalogRequest(
           target,
           binding,
           requestGeneration,
           authority,
         )
       ) {
-        this.publishSessionCatalog(binding, sourceEpoch, null, error instanceof Error ? error.message : String(error));
+        if (this.warmModelCatalogFetches.get(warmKey)?.inFlight === fetchPromise) {
+          this.warmModelCatalogFetches.delete(warmKey);
+        }
+        const current = this.reconcileSessionModelBinding(
+          target,
+          undefined,
+          authority,
+        );
+        return current
+          ? this.sessionModels.getSnapshot(current)
+          : EMPTY_SESSION_MODEL_SNAPSHOT;
       }
-      throw error;
-    }
-    if (
-      !this.isCurrentSessionModelCatalogRequest(
-        target,
-        binding,
-        requestGeneration,
-        authority,
-      )
-    ) {
-      const current = this.reconcileSessionModelBinding(
-        target,
-        undefined,
-        authority,
-      );
-      return current
-        ? this.sessionModels.getSnapshot(current)
-        : EMPTY_SESSION_MODEL_SNAPSHOT;
-    }
-    // A catalog read under one viewer is never published for another.
-    this.publishSessionCatalog(binding, sourceEpoch, catalog);
-    return this.sessionModels.getSnapshot(binding);
+      // A catalog read under one viewer is never published for another.
+      this.publishSessionCatalog(binding, sourceEpoch, catalog);
+      this.warmModelCatalogFetches.set(warmKey, {
+        epoch: sourceEpoch,
+        settledAt: Date.now(),
+      });
+      return this.sessionModels.getSnapshot(binding);
+    })();
+    this.warmModelCatalogFetches.set(warmKey, {
+      epoch: sourceEpoch,
+      inFlight: fetchPromise,
+    });
+    return fetchPromise;
   }
 
   watchNativeModelConfirmation(target: string, requestId: number, authority?: NexusSessionLaneAuthority): () => void {
@@ -5679,6 +6062,9 @@ export class NexusUi {
     if (preservePending && pending && pending.status !== "rejected"
       && snapshot.status?.connected && snapshot.status.gatewayUrl === binding.gateway
       && snapshot.members.some(member => member.agentId === binding.agentId && member.sessionId === binding.sessionId)) return;
+    this.warmModelCatalogFetches.delete(
+      `${binding.gateway}\0${binding.agentId}\0${binding.sessionId}`,
+    );
     this.removeSessionModelBindingReference(matches[0]);
   }
 

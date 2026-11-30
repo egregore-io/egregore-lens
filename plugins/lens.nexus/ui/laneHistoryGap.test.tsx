@@ -128,8 +128,8 @@ function laneUi(history: () => NexusStreamRow[]) {
   return new NexusUi(ctx);
 }
 
-describe("a lane reopened after its session moved on (Earl, 2026-11-25)", () => {
-  it("draws the kept rows, one divider, then the newest rows: in record order, each once", async () => {
+describe("a lane reopened after its session moved on (T-604 tail-first load)", () => {
+  it("lands on the newest page only with zero gap divider and loads older pages seamlessly on scroll-up", async () => {
     vi.useFakeTimers();
     let head = 30;
     const ui = laneUi(() => rowsFor(1, head));
@@ -151,17 +151,24 @@ describe("a lane reopened after its session moved on (Earl, 2026-11-25)", () => 
       const revisions = drawn.map(revisionOf);
       expect([...revisions].sort((a, b) => a - b)).toEqual(revisions);
       expect(new Set(drawn.map((row) => row.key)).size).toBe(drawn.length);
-      // Exactly one marked row: the first drawn row of the newest window.
-      const marked = drawn.filter((row) => row.gapBefore);
-      expect(marked).toHaveLength(1);
-      expect(revisionOf(marked[0]!)).toBeGreaterThan(30);
-      expect(drawn[drawn.indexOf(marked[0]!) - 1] && revisionOf(drawn[drawn.indexOf(marked[0]!) - 1]!)).toBeLessThanOrEqual(30);
+      // Tail-first load: only the newest contiguous page (> 80) is rendered,
+      // with zero "Earlier history not loaded here" dividers.
+      expect(revisions.every((rev) => rev >= 81 && rev <= 90)).toBe(true);
+      expect(drawn.filter((row) => row.gapBefore)).toHaveLength(0);
 
-      // Drawn: the kept rows, one quiet divider, then the newest rows.
       const transcript = buildNexusChatContract({ chatPlane: createChatPlaneContract(), mode: "session",
         target: "trisha", operatorName: "Earl", inFlight: false, onSubmit: async () => {}, rows: drawn }).core.transcript.rows;
       const dividers = transcript.filter((row) => "renderKind" in row && row.renderKind === NEXUS_HISTORY_GAP_KIND);
-      expect(dividers).toHaveLength(1);
+      expect(dividers).toHaveLength(0);
+
+      // Scrolling up loads the older page seamlessly before the newest page.
+      expect(ui.sessionStream.getSnapshot(key).hasBefore).toBe(true);
+      await ui.loadEarlierSessionPage("trisha", authority);
+      const afterScroll = ui.sessionConversationRows("trisha", "Earl", authority);
+      const scrollRevs = afterScroll.map(revisionOf);
+      expect(scrollRevs[0]).toBeLessThanOrEqual(80);
+      expect(scrollRevs[scrollRevs.length - 1]).toBe(90);
+      expect(afterScroll.filter((row) => row.gapBefore)).toHaveLength(0);
       release();
     } finally {
       ui.dispose();

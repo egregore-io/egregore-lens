@@ -15,6 +15,7 @@ import time
 # Keep real page boundaries so the oldest kept record always has a valid
 # Gateway cursor. Opaque cursors cannot be constructed for arbitrary rows.
 MAX_RECORDS = 2000
+MAX_PAGE_LIMIT = 200
 MAX_LIVE = 200
 MAX_COPY_BYTES = 12 * 1024 * 1024
 MAX_TOTAL_BYTES = 128 * 1024 * 1024
@@ -858,12 +859,14 @@ def keep_live(
     return list(observed.values()), {}
 
 
-async def latest_window(read, old, limit):
+async def latest_window(read, old, limit, *, max_catchup=None):
     """Return a newest page or a contiguous suffix using only opaque SDK reads.
 
     An after cursor pins the historical snapshot. The newest-one probe is
     therefore necessary even for an unchanged recording. Walk backward from
-    *its* cursor to cover only the new records, within the caller's window.
+    *its* cursor to cover only the new records, within the caller's window (or
+    up to *max_catchup* records on the same file so bursts wider than a single
+    page remain contiguous without wiping the kept copy).
     """
     if not old or not old["last"]:
         return await read(None, limit), False
@@ -876,28 +879,40 @@ async def latest_window(read, old, limit):
         if page_header(newest)["digest"] != old["digest"]:
             raise RuntimeError("Gateway evidence identity conflict; saved history was not replaced")
         return {**newest, "events": []}, True
-    # On replacement or a burst wider than the window, return a bounded new
-    # window with its own older cursor. Renderers can fetch the unread middle.
+    # On replacement or a burst wider than the catch-up budget, return a
+    # bounded new window with its own older cursor and page cuts.
     previous_rev = previous["revision"] if same_file else -1
+    target_limit = max(limit, max_catchup) if (same_file and max_catchup is not None) else limit
+    page_limit = MAX_PAGE_LIMIT if (same_file and max_catchup is not None) else limit
     first_page = newest
-    while events and len(events) < limit and first_page["has_before"]:
+    cuts = {events[0]["id"]: [newest["cursors"]["before"], newest["has_before"]]} if events else {}
+    byte_size = sum(len(encoded(row)) for row in events)
+    while events and len(events) < target_limit and first_page["has_before"]:
         first_rev, _ = position(events[0])
         if same_file and (first_rev <= previous_rev or starts_next_revision(events[0], previous_rev)):
+            break
+        if same_file and max_catchup is not None and byte_size >= MAX_COPY_BYTES - 65536:
             break
         cursor = token(first_page, "before")
         if not cursor:
             raise ValueError("Gateway latest page has no earlier cursor")
-        remaining = limit - len(events)
+        remaining = target_limit - len(events)
         # Native ordinals count hidden fragments too. Read one visible row
         # when only the current revision remains unresolved.
-        count = min(remaining, max(1, first_rev - previous_rev - 1)) if same_file else remaining
+        if same_file:
+            count = min(remaining, page_limit, max(1, first_rev - previous_rev - 1))
+        else:
+            count = min(remaining, page_limit)
         older = await read(cursor, count)
         if older["head"] != head or not older["events"] or position(older["events"][-1]) >= position(events[0]):
             raise ValueError("Gateway earlier page did not advance within its snapshot")
         events = older["events"] + events
         first_page = older
+        cuts[older["events"][0]["id"]] = [older["cursors"]["before"], older["has_before"]]
+        byte_size += sum(len(encoded(row)) for row in older["events"])
     contiguous = bool(same_file and events and (
         any(row["id"] == old["last"] for row in events)
         or starts_next_revision(events[0], previous_rev)))
     return {**newest, "events": events, "has_before": first_page["has_before"],
-            "cursors": {"before": first_page["cursors"]["before"], "after": newest["cursors"]["after"]}}, contiguous
+            "cursors": {"before": first_page["cursors"]["before"], "after": newest["cursors"]["after"]},
+            **({"_cuts": cuts} if cuts else {})}, contiguous

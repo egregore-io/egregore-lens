@@ -9,7 +9,9 @@
 // history's position. Fixture: a real capture (redacted) of her history page
 // and of the lane reader's stuck tail (tests/support/stuck_lane_fixture.py).
 import { afterEach, expect, it, vi } from "vitest";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
 import type { PluginContext } from "./plugin-api";
+import { buildNexusChatContract } from "./chatContract";
 import { NexusUi } from "./runtime";
 import fixture from "../tests/fixtures/stuck-lane.json";
 
@@ -693,4 +695,228 @@ it("keeps a compacting Claude session live when observe_tail returns channel=com
     },
   });
   release();
+});
+
+it("T-616: unanchored live[0]/live[last] reasoning rows never drop saved history prefix or newer saved replies in chatContract", async () => {
+  const anchorTool = { id: "tool-anchor", name: "Bash", status: "completed", args: "{}", result: "ok" };
+  const savedEvents = [
+    savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-old", text: "Earlier prompt" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "old-reply", text: "Earlier saved reply that must stay visible" } }, 11),
+    savedHookEvent(3, { kind: "turn_end", data: {} }, 12),
+    savedHookEvent(4, { kind: "tool_call", data: anchorTool }, 20),
+    savedHookEvent(5, { kind: "text", data: { itemId: "new-reply", text: "Newest saved reply after reasoning" } }, 22),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      events: [
+        { id: "live-reason-0", role: "agent", channel: "reasoning", when: 19, text: "Thinking before tool" },
+        { id: "tool:tool-anchor", role: "tool", when: 20, text: "", tool: anchorTool },
+        { id: "live-reason-last", role: "agent", channel: "reasoning", when: 21, text: "Thinking after tool" },
+      ],
+    },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-neon", revision: 5 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    expect(following(ui, key)).toBe(false);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const contract = buildNexusChatContract({
+      chatPlane: createChatPlaneContract(),
+      mode: "session",
+      target: "trisha",
+      operatorName: "Earl",
+      inFlight: false,
+      onSubmit: async () => undefined,
+      rows,
+    });
+    const visibleTexts = contract.core.transcript.rows.flatMap((row) =>
+      row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+        ? [row.content]
+        : [],
+    );
+    expect(visibleTexts).toEqual([
+      "Earlier prompt",
+      "Earlier saved reply that must stay visible",
+      "Newest saved reply after reasoning",
+    ]);
+  } finally {
+    release();
+  }
+});
+
+it("T-616: multi-turn prefix and suffix keep earlier and newer saved turns visible around visible live rows", async () => {
+  const anchorTool = { id: "tool-mid", name: "Read", status: "completed", args: "{}", result: "ok" };
+  const savedEvents = [
+    savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-1", text: "Turn 1 prompt" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "r-1", text: "Turn 1 reply" } }, 11),
+    savedHookEvent(3, { kind: "turn_end", data: {} }, 12),
+    savedHookEvent(4, { kind: "text", data: { itemId: "r-pre", text: "Immediate pre-anchor saved" } }, 19),
+    savedHookEvent(5, { kind: "tool_call", data: anchorTool }, 20),
+    savedHookEvent(6, { kind: "text", data: { itemId: "r-post", text: "Immediate post-anchor saved" } }, 21),
+    savedHookEvent(7, { kind: "turn_end", data: {} }, 22),
+    savedHookEvent(8, { kind: "user_input", data: { clientMessageId: "u-2", text: "Turn 3 prompt" } }, 30),
+    savedHookEvent(9, { kind: "text", data: { itemId: "r-3", text: "Turn 3 saved reply" } }, 31),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      events: [
+        { id: "live-pre", role: "agent", when: 19, text: "Observed pre-anchor" },
+        { id: "tool:tool-mid", role: "tool", when: 20, text: "", tool: anchorTool },
+        { id: "live-post", role: "agent", when: 21, text: "Observed post-anchor" },
+      ],
+    },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-neon", revision: 9 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const contract = buildNexusChatContract({
+      chatPlane: createChatPlaneContract(),
+      mode: "session",
+      target: "trisha",
+      operatorName: "Earl",
+      inFlight: false,
+      onSubmit: async () => undefined,
+      rows,
+    });
+    const visibleTexts = contract.core.transcript.rows.flatMap((row) =>
+      row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+        ? [row.content]
+        : [],
+    );
+    expect(visibleTexts).toEqual([
+      "Turn 1 prompt",
+      "Turn 1 reply",
+      "Observed pre-anchor",
+      "Observed post-anchor",
+      "Turn 3 prompt",
+      "Turn 3 saved reply",
+    ]);
+  } finally {
+    release();
+  }
+});
+
+it("T-616: followSavedHistory activates when live=true and liveAgent=true but saved has a newer tool call", async () => {
+  vi.useFakeTimers();
+  const oldTool = { id: "tool-1", name: "Read", status: "completed", args: "{}", result: "ok" };
+  const newTool = { id: "tool-2", name: "Bash", status: "completed", args: "{}", result: "done" };
+  const savedEvents = [
+    savedHookEvent(1, { kind: "tool_call", data: oldTool }, 10),
+    savedHookEvent(2, { kind: "tool_call", data: newTool }, 20),
+    savedHookEvent(3, { kind: "text", data: { itemId: "r-new", text: "Saved reply ahead of live" } }, 21),
+  ];
+  const { ui, setTail } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      tailAgentSeen: true,
+      probedToolId: "tool-2",
+      tailHasProbedTool: false,
+      events: [
+        { id: "tool:tool-1", role: "tool", when: 10, text: "", tool: oldTool },
+        { id: "live-old-msg", role: "agent", when: 11, text: "Earlier live message" },
+      ],
+    },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-neon", revision: 3 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(following(ui, key)).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(following(ui, key)).toBe(true);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    expect(rows.some((row) => row.body === "Saved reply ahead of live")).toBe(true);
+
+    // Once the connected live stream catches up to tool-2, it returns to live.
+    setTail({
+      live: true,
+      turnActive: false,
+      tailAgentSeen: true,
+      probedToolId: "tool-2",
+      tailHasProbedTool: true,
+      events: [{ id: "tool:tool-2", role: "tool", when: 20, text: "", tool: newTool }],
+    });
+    await vi.advanceTimersByTimeAsync(2_200);
+    expect(following(ui, key)).toBe(false);
+  } finally {
+    release();
+  }
+});
+
+it("T-616: followSavedHistory stays live when live already passed the newest saved tool via a later user input", async () => {
+  vi.useFakeTimers();
+  const oldTool = { id: "tool-old", name: "Read", status: "completed", args: "{}", result: "ok" };
+  const savedEvents = [
+    savedHookEvent(1, { kind: "tool_call", data: oldTool }, 10),
+    savedHookEvent(2, { kind: "user_input", data: { clientMessageId: "u-later", text: "Later prompt" } }, 20),
+    savedHookEvent(3, { kind: "text", data: { itemId: "r-later", text: "Later reply" } }, 21),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      tailRevision: "rev-later",
+      tailAgentSeen: true,
+      probedToolId: "tool-old",
+      tailHasProbedTool: false,
+      events: [
+        { id: "op-later", messageId: "u-later", role: "operator", when: 20, text: "Later prompt" },
+        { id: "ag-later", role: "agent", when: 21, text: "Later reply" },
+      ],
+    },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-neon", revision: 3 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(following(ui, key)).toBe(false);
+  } finally {
+    release();
+  }
 });

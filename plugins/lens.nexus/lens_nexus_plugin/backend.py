@@ -2667,7 +2667,9 @@ class NexusBackend:
         except (OSError, sqlite3.Error, ValueError):
             logger.exception("lane copy unavailable")
             header = None
-        page, append = await lane_history.latest_window(read, header, body.limit)
+        page, append = await lane_history.latest_window(
+            read, header, body.limit, max_catchup=lane_history.MAX_RECORDS
+        )
         await check_source()
         if not current():
             raise PluginCommandError("Gateway or operator changed; discard stale lane read", kind="user")
@@ -2675,7 +2677,7 @@ class NexusBackend:
             body.anchor_row_id == header["after"] and body.anchor_seq == (header["head"] or {}).get("revision"))
         if (append and not page["events"] and held and page["head"] == header["head"]
                 and lane_history.token(page, "after") == header["after"]):
-            return {**page, "mode": "append"}
+            return {**{k: v for k, v in page.items() if k != "_cuts"}, "mode": "append"}
         try:
             old = await asyncio.to_thread(store.read, lane, "saved") if append else None
             # Another read or window may have replaced the copy during I/O.
@@ -2691,16 +2693,18 @@ class NexusBackend:
                 await asyncio.to_thread(store.write, lane, "saved", header,
                                         lane_history.page_header(kept), kept, current)
             if append and held:
-                result = {**page, "events": [row for row in page["events"]
-                                             if lane_history.position(row)[0] > header["head"]["revision"]],
+                result = {**{k: v for k, v in page.items() if k != "_cuts"},
+                          "events": [row for row in page["events"]
+                                     if lane_history.position(row)[0] > header["head"]["revision"]],
                           "mode": "append"}
             else:
-                result = {**page, **{k: v for k, v in kept.items() if k != "_cuts"}, "mode": "replace"}
+                result = {**{k: v for k, v in page.items() if k != "_cuts"},
+                          **{k: v for k, v in kept.items() if k != "_cuts"}, "mode": "replace"}
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
             logger.exception("lane copy update failed")
             if append:
                 page = await read(None, body.limit)
-            result = {**page, "mode": "replace"}
+            result = {**{k: v for k, v in page.items() if k != "_cuts"}, "mode": "replace"}
         await check_source()
         if not current():
             raise PluginCommandError("Gateway or operator changed; discard stale lane read", kind="user")

@@ -1429,3 +1429,90 @@ def test_cursor_only_commit_during_stale_stop_cannot_lose_newest_row(tmp_path, m
     assert len(saved_ids) == lanes.MAX_LIVE
     assert "m-300" in saved_ids
     assert saved_ids[-1] == "m-300"
+
+
+@pytest.mark.asyncio
+async def test_t616_same_file_burst_over_80_revisions_appends_without_wiping_cache(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend
+
+    recording = Recording(120)
+    identity = ("earl", "default")
+    gateway = "http://127.0.0.1:4100"
+    auth = NexusAuth(gateway=gateway, bearer="test")
+
+    def make_backend():
+        instance = NexusBackend.__new__(NexusBackend)
+        instance._host = SimpleNamespace(storage_dir=tmp_path)
+        instance._session_source_generation = "g"
+        instance._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+        instance._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+        instance._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+        monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: False)
+
+        async def captured(expected):
+            assert expected == gateway
+            return None, gateway, auth
+
+        monkeypatch.setattr(instance, "_captured_source", captured)
+        monkeypatch.setattr(instance, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+        monkeypatch.setattr(
+            instance,
+            "_gateway_session_transcript",
+            lambda body: recording.read(body.anchor_row_id, body.limit),
+        )
+        return instance
+
+    be = make_backend()
+    args = NexusSessionTranscriptArgs(
+        name="neon",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        limit=80,
+    )
+    first = await be.session_transcript(args, None)
+    assert len(first["events"]) == 80
+    assert first["events"][0]["id"] == "first-file-41"
+    assert first["events"][-1]["id"] == "first-file-120"
+
+    # Advance 155 revisions (>80 limit!) on the same file.
+    recording.n = 275
+    held = args.model_copy(update={"direction": "after", "anchor_row_id": "120:120", "anchor_seq": 120})
+    delta = await be.session_transcript(held, None)
+    assert delta["mode"] == "append"
+    assert "_cuts" not in delta
+    assert [r["id"] for r in delta["events"]] == [f"first-file-{i}" for i in range(121, 276)]
+
+    # Disk SQLite cache retained all 80 original + 155 new = 235 rows without wiping!
+    cached = await be.session_transcript_cached(args, None)
+    assert [r["id"] for r in cached["events"]] == [f"first-file-{i}" for i in range(41, 276)]
+    assert cached["cursors"] == {"before": {"row_id": "120:41"}, "after": {"row_id": "275:275"}}
+
+
+@pytest.mark.asyncio
+async def test_t616_latest_window_catchup_respects_page_limit_cuts_and_root_replacement():
+    recording = Recording(10)
+    old = lanes.page_header(await recording.read(None, 10))
+    recording.reads.clear()
+
+    # 250 new revisions on the same file: fetched in <= MAX_PAGE_LIMIT (200) pages with _cuts.
+    recording.n = 260
+    suffix, contiguous = await lanes.latest_window(recording.read, old, 80, max_catchup=lanes.MAX_RECORDS)
+    assert contiguous is True
+    assert len(suffix["events"]) == 250
+    assert suffix["events"][0]["id"] == "first-file-11"
+    assert suffix["events"][-1]["id"] == "first-file-260"
+    assert all(limit <= lanes.MAX_PAGE_LIMIT for _cursor, limit, _indices in recording.reads)
+    assert len(suffix.get("_cuts", {})) >= 2
+
+    # Root replacement still stays bounded to caller's limit (80), never walks max_catchup.
+    recording.reads.clear()
+    recording.root = "replaced-file"
+    replaced, contiguous = await lanes.latest_window(recording.read, old, 80, max_catchup=lanes.MAX_RECORDS)
+    assert contiguous is False
+    assert len(replaced["events"]) == 80
+    assert replaced["events"][0]["id"] == "replaced-file-181"
+    assert replaced["events"][-1]["id"] == "replaced-file-260"

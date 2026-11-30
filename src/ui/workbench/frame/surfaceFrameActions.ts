@@ -158,13 +158,21 @@ function describe(
       return {
         label: "Move to center",
         icon: ArrowUpToLine,
-        reason: input.locked ? "locked here" : input.moveToMainReason,
+        reason: input.locked
+          ? "locked here"
+          : input.exclusive
+            ? "fills the region"
+            : input.moveToMainReason,
       };
     case "move-to-right":
       return {
         label: "Move to right rail",
         icon: PanelRight,
-        reason: input.locked ? "main lane stays open" : input.moveToRightReason,
+        reason: input.locked
+          ? "main lane stays open"
+          : input.exclusive
+            ? "fills the region"
+            : input.moveToRightReason,
       };
     case "pop-out":
       return {

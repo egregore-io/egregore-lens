@@ -55,7 +55,7 @@ import {
   serializeLayout,
   TILING_LAYOUT_STORAGE_KEY,
 } from "./persistence";
-import { enforceViewSlotLocks } from "./viewSlotLocks";
+import { enforceViewSlotLocks, getActiveViewSlotLocks } from "./viewSlotLocks";
 import { paneContributionIdForSurface } from "@/ui/workbench/surfaces/surfacePaneIds";
 import { uiDebug } from "@/lib/uiLog";
 import { validateNativeSurfaceState, type NativeSurfaceStateTransfer } from "@/ui/workbench/contracts/nativeSurfaceState";
@@ -80,9 +80,10 @@ function dispatchMainSurfaceFocused(
   before: WorkbenchLayoutState,
   after: WorkbenchLayoutState,
   surfaceId: string,
+  options?: { allowNewSurface?: boolean },
 ): void {
   if (typeof window === "undefined") return;
-  if (!before.surfaces[surfaceId]) return;
+  if (!options?.allowNewSurface && !before.surfaces[surfaceId]) return;
   if (before.regions.main.activeSurfaceId === after.regions.main.activeSurfaceId) {
     return;
   }
@@ -341,10 +342,21 @@ export function LayoutStoreProvider({
     ) => {
       uiDebug("layout", `moveSurface ${surfaceId} -> ${targetRegion}`);
       const before = stateRef.current;
+      if (
+        targetRegion !== "main" &&
+        getActiveViewSlotLocks()[targetRegion]?.mode === "locked-closed"
+      ) {
+        return;
+      }
       const next = commitSync(
         moveSurfaceOp(before, surfaceId, targetRegion, layoutIds, targetSurfaceId),
       );
-      dispatchMainSurfaceFocused(before, next, surfaceId);
+      const nextMainActive = next.regions.main.activeSurfaceId;
+      if (nextMainActive) {
+        dispatchMainSurfaceFocused(before, next, nextMainActive, {
+          allowNewSurface: true,
+        });
+      }
     },
     [commitSync],
   );

@@ -46,6 +46,7 @@ import { enforceSurfaceOpenInputPolicy } from "./surfaceOpenInputContract";
 import {
   assertRegionHasCapacity,
   cardinalOccupant,
+  regionHasExclusiveOccupant,
   singletonReturnConflict,
 } from "./surfaceCardinality";
 import { FILES_SCAFFOLD_KEY, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
@@ -1554,6 +1555,8 @@ export function moveSurface(
   const surface = state.surfaces[surfaceId];
   if (!surface) return state;
   if (surface.closePolicy === "locked") return state;
+  if (surface.regionClaim === "exclusive") return state;
+  if (regionHasExclusiveOccupant(state, targetRegion, surfaceId)) return state;
   assertRegionHasCapacity(state, targetRegion, surface, surfaceId);
 
   // Detach from source.
@@ -1646,6 +1649,9 @@ export function moveSurface(
     activeSurfaceId: surfaceId,
   });
   next = { ...next, activeRegionId: targetRegion, activeSurfaceId: surfaceId };
+  if (next.maximized?.surfaceId === surfaceId) {
+    next = { ...next, maximized: null };
+  }
   next = ensureMainInvariant(next, ids);
   return removeUnreferencedSurfaces(next);
 }

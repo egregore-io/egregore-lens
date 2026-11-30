@@ -81,6 +81,18 @@ export function singletonReturnConflict(
   return { occupant, spare };
 }
 
+export function regionHasExclusiveOccupant(
+  state: WorkbenchLayoutState,
+  regionId: RegionId,
+  excludingSurfaceId?: string,
+): boolean {
+  return ownedSurfaceIds(state, regionId).some(
+    (id) =>
+      id !== excludingSurfaceId &&
+      state.surfaces[id]?.regionClaim === "exclusive",
+  );
+}
+
 export function assertRegionHasCapacity(
   state: WorkbenchLayoutState,
   regionId: RegionId,

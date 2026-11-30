@@ -689,7 +689,9 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> dict[str, Any]:
         """Return the Lens-owned UI projection from committed PACT.  wire: sessions.get_lens_ui_projection"""
-        return session_admin.get_lens_ui_projection(body, self._current_session_id())
+        return session_admin.get_lens_ui_projection(
+            body, None if body.session_id else self._current_session_id()
+        )
 
     @register_command
     async def get_lens_ui_projection_window(
@@ -698,7 +700,9 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> dict[str, Any]:
         """Return a cursor-addressed PACT stream window.  wire: sessions.get_lens_ui_projection_window"""
-        return session_admin.get_lens_ui_projection_window(body, self._current_session_id())
+        return session_admin.get_lens_ui_projection_window(
+            body, None if body.session_id else self._current_session_id()
+        )
 
     @register_command
     async def get_pact_stream(
@@ -707,7 +711,9 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> dict[str, Any]:
         """Return a cursor-addressed PACT stream window.  wire: sessions.get_pact_stream"""
-        return session_admin.get_pact_stream(body, self._current_session_id())
+        return session_admin.get_pact_stream(
+            body, None if body.session_id else self._current_session_id()
+        )
 
     @register_command
     async def list_file_versions(

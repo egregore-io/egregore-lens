@@ -3,8 +3,9 @@
 // the returned session cookie is the human Principal that attributed posts AND
 // session prompt-inject require. Name prefills from the single registered
 // human on the bus so it matches existing identity.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
 import { HarnessBadge } from "../shared";
@@ -23,15 +24,17 @@ export function Wizard({ ui, onDismiss }: { ui: NexusUi; onDismiss?: () => void 
     if (suggested) setName((current) => current || suggested);
   }, [ui, snapshot.members]);
 
-  // Escape = the same exit as the [x].
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+  const dismissible = Boolean(onDismiss);
+
+  // Escape = the same exit as the [x], seated in the shared Escape coordinator
+  // ahead of floating workbench windows and below host-managed overlays,
+  // preserving IME composition and standalone dismissal.
   useEffect(() => {
-    if (!onDismiss) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onDismiss();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onDismiss]);
+    if (!dismissible) return;
+    return bindModalEscapeDismissal(() => onDismissRef.current?.());
+  }, [dismissible]);
 
   const complete = async () => {
     if (!trimmed || !password || saving) return;

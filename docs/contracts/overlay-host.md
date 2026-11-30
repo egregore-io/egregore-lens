@@ -87,8 +87,8 @@ the kind.
 - **I2 host-owns-escape**: Escape dismisses modal overlays first (host-managed
   `OverlayHost` modals — with a non-dismissible top modal blocking fall-through
   — followed by registered portaled modal dialogs via `bindModalEscapeDismissal`,
-  such as reference overlays, the Action Board ticket pop-up, and the Overview
-  decision pop-up, in LIFO order), then floating workbench windows
+  such as reference overlays, the Action Board ticket pop-up, the Overview
+  decision pop-up, and the Nexus sign-in dialog, in LIFO order), then floating workbench windows
   (`registerFloatingEscapeDismissal`, e.g. `FloatingChatWindow`, in LIFO order),
   then active takeover exit, then non-takeover exclusive exit
   (`OverlayHost.tsx:58-92`, `escapeCoordinator.ts`). A direct-mount modal cannot

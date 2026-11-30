@@ -65,6 +65,8 @@ export function PromptDialog({
         onMouseDown: onCancel,
         onKeyDown: (event) => {
           if (event.key === "Escape") {
+            if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+            event.preventDefault();
             event.stopPropagation();
             onCancel();
           }
@@ -199,6 +201,8 @@ export function ConfirmDialog({
         onMouseDown: onCancel,
         onKeyDown: (event) => {
           if (event.key === "Escape") {
+            if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+            event.preventDefault();
             event.stopPropagation();
             onCancel();
           }

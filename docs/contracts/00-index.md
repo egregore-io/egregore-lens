@@ -218,7 +218,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   (`registerFloatingEscapeDismissal`, e.g. `FloatingChatWindow`) between modal
   overlays/dialogs and takeover/exclusive exits, and seats portaled modal
   dialogs (`bindModalEscapeDismissal`: reference overlays, Action Board ticket
-  pop-up, Overview decision pop-up) directly after host-managed `OverlayHost`
+  pop-up, Overview decision pop-up, Nexus sign-in dialog) directly after host-managed `OverlayHost`
   modals and ahead of floating windows in LIFO order. Host-managed and
   non-dismissible modal precedence, DOM/editor/IME `defaultPrevented` fallback
   handling, and one Escape per surface are preserved.

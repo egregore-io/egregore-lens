@@ -1,10 +1,12 @@
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { PeekFor } from "@/ui/features/references/chips/kindChips";
 import type { ReferenceScope } from "@/ui/features/references/references";
 import { Check, ChevronDown, Ellipsis, MessageSquare, Plus, Users } from "lucide-react";
 import { Button, Input } from "@/ui/design/primitives/controls";
 import { IconButton } from "@/ui/design/primitives/controls/IconButton";
-import { ContextMenu, ContextMenuTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives/overlays";
+import { ConfirmDialog } from "@/ui/design/patterns/frames";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives/overlays";
 import { useProjectWidgetSlots } from "@/ui/design/primitives/projectWidgetSlots";
 import {
   AgentContextMenuContent,
@@ -125,6 +127,11 @@ export type ProjectNexusUi = {
     name: string,
     members?: string[],
     options?: { expectedGatewayUrl?: string | null; open?: boolean },
+  ): Promise<void>;
+  /** Delete a channel on the connected Gateway (T-614 project rail channel deletion). */
+  deleteThread?(
+    name: string,
+    options?: { expectedGatewayUrl?: string | null; navigate?: boolean },
   ): Promise<void>;
   /** Agent context menu actions (shared with the Nexus rail). */
   renameAgent?(
@@ -611,6 +618,17 @@ type PendingChannelLink = Readonly<{
   reason: string;
 }>;
 
+type DeletingChannelState = Readonly<{
+  projectId: string;
+  link: ProjectIntegrationRuntimeLink;
+  name: string;
+  source: string;
+  sourceEpoch: number;
+  rosterEpoch: number | null;
+  busy: boolean;
+  error: string | null;
+}>;
+
 function ProjectNexusLinksView({
   ui, projectId, runtimeLinks, mode, selectedId, onSelect, runtimeLinkActions, snapshot, agents, threads,
 }: ProjectNexusProps & { snapshot: NexusSnapshot } & ReturnType<typeof projectNexusLinks>) {
@@ -618,6 +636,8 @@ function ProjectNexusLinksView({
   const [pending, setPending] = useState(false);
   const [openedCreate, setOpenedCreate] = useState<OpenedChannelCreate | null>(null);
   const [pendingChannelLink, setPendingChannelLink] = useState<PendingChannelLink | null>(null);
+  const [deletingChannel, setDeletingChannel] = useState<DeletingChannelState | null>(null);
+  const deletingChannelBusyRef = useRef(false);
   const createChannelTriggerRef = useRef<HTMLButtonElement>(null);
   const latestVisitRef = useRef({ projectId, runtimeLinks });
   latestVisitRef.current = { projectId, runtimeLinks };
@@ -651,6 +671,8 @@ function ProjectNexusLinksView({
     );
   });
   const hasAgentActions = Boolean(ui.renameAgent && ui.killAgent && ui.deleteAgent);
+  const hasChannelDeleteAction = Boolean(ui.deleteThread);
+  const channelActionsDisabled = agentActionsDisabled;
   const createSourceProblem = gatewaySourceProblem(peekGateway);
   const createChannelDisabled =
     pending || offline || !rosterCurrent || !peekGateway || Boolean(createSourceProblem);
@@ -666,6 +688,19 @@ function ProjectNexusLinksView({
       setOpenedCreate(null);
     }
   }, [createModalOpen, openedCreate]);
+  useEffect(() => {
+    if (
+      deletingChannel &&
+      !deletingChannel.busy &&
+      (channelActionsDisabled ||
+        deletingChannel.projectId !== projectId ||
+        deletingChannel.source !== peekGateway ||
+        deletingChannel.sourceEpoch !== sourceEpoch ||
+        deletingChannel.rosterEpoch !== rosterEpoch)
+    ) {
+      setDeletingChannel(null);
+    }
+  }, [channelActionsDisabled, deletingChannel, peekGateway, projectId, rosterEpoch, sourceEpoch]);
   useEffect(() => {
     if (
       pendingChannelLink &&
@@ -1046,6 +1081,128 @@ function ProjectNexusLinksView({
     }
   };
 
+  const startDeleteChannel = (link: ProjectIntegrationRuntimeLink, threadName: string) => {
+    if (pending || channelActionsDisabled || !hasChannelDeleteAction || !peekGateway || deletingChannelBusyRef.current) {
+      return;
+    }
+    const live = ui.store.getSnapshot();
+    const liveSource = live.status?.connected ? live.status.gatewayUrl : null;
+    const liveEpoch = live.sourceEpoch ?? 0;
+    const liveRosterEpoch = live.rosterEpoch ?? null;
+    if (
+      live.gatewayOffline ||
+      !isRosterCurrentForAuthority(live) ||
+      liveSource !== peekGateway ||
+      liveEpoch !== sourceEpoch ||
+      liveRosterEpoch !== rosterEpoch ||
+      link.source !== liveSource
+    ) {
+      return;
+    }
+    setNotice(null);
+    setDeletingChannel({
+      projectId,
+      link,
+      name: threadName,
+      source: liveSource,
+      sourceEpoch: liveEpoch,
+      rosterEpoch: liveRosterEpoch,
+      busy: false,
+      error: null,
+    });
+  };
+
+  const cancelDeleteChannel = () => {
+    if (deletingChannelBusyRef.current) return;
+    setDeletingChannel(null);
+  };
+
+  const commitDeleteChannel = async () => {
+    const captured = deletingChannel;
+    if (!captured || !ui.deleteThread || deletingChannelBusyRef.current) return;
+    const current = ui.store.getSnapshot();
+    const currentSource = current.status?.connected ? current.status.gatewayUrl : null;
+    const currentEpoch = current.sourceEpoch ?? 0;
+    const currentRosterEpoch = current.rosterEpoch ?? null;
+    const stillLinked = latestVisitRef.current.runtimeLinks.some((row) => row.id === captured.link.id);
+    const stillOnGateway = current.threads.some((thread) => thread.name === captured.name);
+    if (
+      current.gatewayOffline ||
+      !isRosterCurrentForAuthority(current) ||
+      currentSource !== captured.source ||
+      currentEpoch !== captured.sourceEpoch ||
+      currentRosterEpoch !== captured.rosterEpoch ||
+      latestVisitRef.current.projectId !== captured.projectId ||
+      !stillLinked ||
+      !stillOnGateway
+    ) {
+      setDeletingChannel(null);
+      setNotice({
+        tone: "alert",
+        text: `The Gateway or project changed; #${captured.name} was not deleted.`,
+      });
+      return;
+    }
+    deletingChannelBusyRef.current = true;
+    setDeletingChannel((state) => (state ? { ...state, busy: true, error: null } : null));
+    try {
+      await ui.deleteThread(captured.name, {
+        expectedGatewayUrl: captured.source,
+        navigate: false,
+      });
+    } catch (error) {
+      if (mountedRef.current) {
+        const message = error instanceof Error ? error.message : String(error);
+        setDeletingChannel((state) => (state ? { ...state, busy: false, error: message } : null));
+      }
+      deletingChannelBusyRef.current = false;
+      return;
+    }
+    if (!mountedRef.current) {
+      deletingChannelBusyRef.current = false;
+      return;
+    }
+    setDeletingChannel(null);
+    // Remove the project's owned runtime link so the deleted channel disappears
+    // cleanly from the left rail instead of lingering as unavailable.
+    if (
+      runtimeLinkActions &&
+      removableHere(captured.link) &&
+      latestVisitRef.current.runtimeLinks.some((row) => row.id === captured.link.id)
+    ) {
+      if (latestVisitRef.current.projectId !== captured.projectId) {
+        setNotice({
+          tone: "alert",
+          text: `Deleted #${captured.name} on Nexus, but the project changed before it could be unlinked.`,
+        });
+        deletingChannelBusyRef.current = false;
+        return;
+      }
+      try {
+        const result = await runtimeLinkActions.remove({ id: captured.link.id });
+        const unlinked =
+          result.status === "committed" ||
+          (result.status === "refused" &&
+            (result.code === "not_found" || (result.code === "retired" && result.committed)));
+        if (mountedRef.current && !unlinked) {
+          const detail = refusalNotice(result, "remove", `#${captured.name}`, "channel").text;
+          setNotice({
+            tone: "alert",
+            text: `Deleted #${captured.name} on Nexus, but could not unlink it from this project (${detail})`,
+          });
+        }
+      } catch {
+        if (mountedRef.current) {
+          setNotice({
+            tone: "alert",
+            text: `Deleted #${captured.name} on Nexus, but the project unlink outcome is unknown.`,
+          });
+        }
+      }
+    }
+    deletingChannelBusyRef.current = false;
+  };
+
   const rowProps = ({ link, resolution }: ProjectNexusLinkEntry) => ({
     link,
     resolution,
@@ -1105,7 +1262,14 @@ function ProjectNexusLinksView({
         )}
         {threads.length > 0 ? (
           <ul className="nx-project-link-list">
-            {threads.map(entry => <LinkedThreadRow key={entry.link.id} {...rowProps(entry)} />)}
+            {threads.map(entry => (
+              <LinkedThreadRow
+                key={entry.link.id}
+                {...rowProps(entry)}
+                channelMenuEnabled={!channelActionsDisabled && hasChannelDeleteAction}
+                onDeleteChannel={startDeleteChannel}
+              />
+            ))}
           </ul>
         ) : <div className="nx-project-empty">No channels linked</div>}
       </section>
@@ -1164,6 +1328,25 @@ function ProjectNexusLinksView({
         onCancel={agentMenu.cancelLifecycle}
         onConfirm={() => void agentMenu.commitLifecycle()}
       />
+      {deletingChannel && typeof document !== "undefined" && createPortal(
+        <ConfirmDialog
+          open
+          title={`Delete #${deletingChannel.name}?`}
+          description={
+            runtimeLinkActions && removableHere(deletingChannel.link)
+              ? `This deletes #${deletingChannel.name} on Nexus and removes it from this project. Channel history on the Gateway is removed.`
+              : `This deletes #${deletingChannel.name} on Nexus. Channel history on the Gateway is removed.`
+          }
+          error={deletingChannel.error ? `Nexus rejected the action: ${deletingChannel.error}` : null}
+          confirmLabel="Delete channel"
+          confirmContent={deletingChannel.busy ? "Deleting…" : undefined}
+          destructive
+          busy={deletingChannel.busy}
+          onConfirm={() => void commitDeleteChannel()}
+          onCancel={cancelDeleteChannel}
+        />,
+        document.body,
+      )}
     </div>
     </RowPeekScope.Provider>
   );
@@ -1311,14 +1494,39 @@ function LinkedAgentRow({
   );
 }
 
-function LinkedThreadRow(props: LinkRowProps) {
+function LinkedThreadRow({
+  channelMenuEnabled,
+  onDeleteChannel,
+  ...props
+}: LinkRowProps & {
+  channelMenuEnabled: boolean;
+  onDeleteChannel: (link: ProjectIntegrationRuntimeLink, threadName: string) => void;
+}) {
   const { link, resolution } = props;
   const thread = resolution.state === "resolved" && resolution.kind === NEXUS_THREAD_LINK_KIND
     ? resolution.thread : null;
+  const cached = resolution.state === "resolved" && resolution.cached;
   const stored = link.metadata?.label;
   const label = `#${thread?.name ?? (typeof stored === "string" && stored.trim() ? stored : link.target_id)}`;
+  const canDelete = Boolean(channelMenuEnabled && thread && !cached);
+  const handleDelete = canDelete && thread ? () => onDeleteChannel(link, thread.name) : undefined;
+  const contextMenu = handleDelete ? (
+    <ContextMenuContent>
+      <ContextMenuItem variant="destructive" disabled={props.pending} onSelect={handleDelete}>
+        Delete channel…
+      </ContextMenuItem>
+    </ContextMenuContent>
+  ) : undefined;
+  const extraMenuItem = handleDelete ? (
+    <>
+      {props.onRemove && <DropdownMenuSeparator />}
+      <DropdownMenuItem variant="destructive" disabled={props.pending} onSelect={handleDelete}>
+        Delete channel…
+      </DropdownMenuItem>
+    </>
+  ) : undefined;
   return (
-    <LinkRow {...props} label={label}>
+    <LinkRow {...props} label={label} contextMenu={contextMenu} extraMenuItem={extraMenuItem}>
       <span className="nx-project-link-name">{label}</span>
       <UnreadMark mark={props.unread} />
       {thread && (
@@ -1354,8 +1562,8 @@ function UnreadMark({ mark }: { mark: RailUnreadMark | null }) {
   );
 }
 
-function LinkRow({ link, resolution, unread, label, selected, onSelect, children, menuItem, contextMenu, isManager, waitingRequests = 0, pending, onRemove }:
-  LinkRowProps & { label: string; children: ReactNode; menuItem?: ReactNode; contextMenu?: ReactNode; isManager?: boolean; waitingRequests?: number }
+function LinkRow({ link, resolution, unread, label, selected, onSelect, children, menuItem, extraMenuItem, contextMenu, isManager, waitingRequests = 0, pending, onRemove }:
+  LinkRowProps & { label: string; children: ReactNode; menuItem?: ReactNode; extraMenuItem?: ReactNode; contextMenu?: ReactNode; isManager?: boolean; waitingRequests?: number }
 ) {
   const stateText = resolutionText(resolution);
   const peekScope = useContext(RowPeekScope);
@@ -1421,6 +1629,7 @@ function LinkRow({ link, resolution, unread, label, selected, onSelect, children
             {onRemove && (
               <DropdownMenuItem disabled={pending} onSelect={() => onRemove(label)}>Unlink</DropdownMenuItem>
             )}
+            {extraMenuItem}
           </DropdownMenuContent>
         </DropdownMenu>
       )}

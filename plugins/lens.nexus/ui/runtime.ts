@@ -4324,17 +4324,32 @@ export class NexusUi {
     }
   }
 
-  async deleteThread(name: string): Promise<void> {
+  async deleteThread(
+    name: string,
+    options?: { expectedGatewayUrl?: string | null; navigate?: boolean },
+  ): Promise<void> {
     this.assertGatewayOnline();
     const clean = name.trim().replace(/^#+\s*/, "");
     if (!clean) return;
+    const expectedGatewayUrl = options?.expectedGatewayUrl?.trim() || null;
+    if (expectedGatewayUrl) {
+      const currentGateway = this.store.getSnapshot().status?.gatewayUrl ?? null;
+      if (currentGateway !== expectedGatewayUrl) {
+        throw new Error("Connected Gateway changed; channel delete cancelled.");
+      }
+    }
     try {
-      await this.ctx.backend.invoke("delete_thread", { name: clean });
+      await this.ctx.backend.invoke("delete_thread", {
+        name: clean,
+        ...(expectedGatewayUrl ? { expectedGatewayUrl } : {}),
+      });
       await this.store.refresh();
       if (this.lane?.mode === "thread" && this.lane.target === clean) {
         this.lane = null;
         for (const listener of this.laneListeners) listener();
-        this.ctx.nav.openSurface("nexus", {}, { title: "Nexus" });
+        if (options?.navigate !== false) {
+          this.ctx.nav.openSurface("nexus", {}, { title: "Nexus" });
+        }
       }
     } catch (error) {
       this.ctx.fail(`nexus.delete_thread(${clean})`, error);

@@ -32,6 +32,7 @@ import { LastChatCornerButton } from "@/ui/features/chat/LastChatCornerButton";
 import {
   captureLastChatTarget,
   fallbackLastChatTarget,
+  isChatSurface,
   sameLastChatTarget,
   type FloatingChatSurfaceTarget,
   type LastChatTarget,
@@ -51,10 +52,7 @@ import {
   resolvePaneContribution,
   type SurfaceInstance,
 } from "@/ui/workbench/protocol";
-import {
-  resolveEphemeralSurface,
-  resolveSurface,
-} from "@/ui/workbench/surfaces/SurfaceResolver";
+import { resolveEphemeralSurface } from "@/ui/workbench/surfaces/SurfaceResolver";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 import { ReferenceOverlayRoot } from "@/ui/features/references/chips/referenceOverlay";
 
@@ -360,6 +358,40 @@ function WorkbenchShellFrame({
       ? resolvedLastChat.surfaceTarget.title
       : resolvedLastChat?.title ?? "";
 
+  const activeTakeover =
+    Boolean(activeWorkbenchViewIdFromSnapshot()) ||
+    activeSurface?.kind === "settings";
+  const rightActiveSurface =
+    layout.state.regions.right.mode === "open" &&
+    layout.state.regions.right.activeSurfaceId
+      ? layout.state.surfaces[layout.state.regions.right.activeSurfaceId] ?? null
+      : null;
+  const mainActiveSurface = layout.state.regions.main.activeSurfaceId
+    ? layout.state.surfaces[layout.state.regions.main.activeSurfaceId] ?? null
+    : null;
+  const mainContribution = mainActiveSurface
+    ? resolvePaneContribution(surfaceToPane(mainActiveSurface, true))
+    : null;
+  const mainChatTarget = useMemo(
+    () =>
+      captureLastChatTarget({
+        activeSurface: mainActiveSurface,
+        activeContribution: mainContribution ?? null,
+        activeChatSessionId: chat.sessionId ?? null,
+        activeSessionTitle: sessionTitle,
+        activeProfileName,
+      }),
+    [activeProfileName, chat.sessionId, mainActiveSurface, mainContribution, sessionTitle],
+  );
+  // Hide the corner trigger when the docked right region already shows a chat
+  // (preventing overlap with its Send button) or main already displays the
+  // same chat (outside a full-workspace takeover like Settings).
+  const cornerHidden =
+    floatingChat !== null ||
+    (!activeTakeover &&
+      (isChatSurface(rightActiveSurface) ||
+        sameLastChatTarget(mainChatTarget, resolvedLastChat)));
+
   return (
     <div className="lens-app-shell">
       <TitleBar contract={titlebarContract} />
@@ -373,7 +405,7 @@ function WorkbenchShellFrame({
         {resolvedLastChat ? (
           <LastChatCornerButton
             chatTitle={cornerTitle}
-            hidden={floatingChat !== null}
+            hidden={cornerHidden}
             onOpen={openLastChatFloating}
           />
         ) : null}

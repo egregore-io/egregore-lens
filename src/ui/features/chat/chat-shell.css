@@ -613,9 +613,9 @@
     grid-template-rows: auto minmax(0, 1fr);
     inline-size: min(31rem, calc(100vw - var(--lens-space-6)));
     block-size: min(40rem, calc(100vh - 7rem));
-    min-block-size: 18rem;
+    min-block-size: min(18rem, calc(100vh - 7rem));
     overflow: hidden;
-    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 76%, transparent);
+    border: var(--lens-border-width) solid var(--lens-border-default);
     border-radius: var(--lens-radius-lg);
     background: color-mix(in srgb, var(--lens-chrome-bg) 96%, var(--lens-surface-inset));
     box-shadow: var(--lens-shadow-elevated);
@@ -796,7 +796,7 @@
     position: absolute;
     inset-block-end: 0;
     inset-inline-end: calc(-1 * var(--lens-space-4));
-    inline-size: var(--lens-space-5);
+    inline-size: var(--lens-space-1);
     block-size: 3.5rem;
     pointer-events: auto;
   }
@@ -810,7 +810,7 @@
     padding-inline: var(--lens-space-3);
     border: var(--lens-border-width) solid var(--lens-border-default);
     border-radius: var(--lens-radius-full);
-    background: color-mix(in srgb, var(--lens-chrome-bg) 94%, var(--lens-bg-secondary));
+    background: var(--lens-bg-secondary);
     box-shadow: var(--lens-shadow-elevated);
     color: var(--lens-text-secondary);
     font-size: var(--lens-text-xs);
@@ -821,8 +821,8 @@
     pointer-events: none;
     transform: translate3d(0, 6px, 0) scale(0.95);
     transition:
-      opacity var(--lens-duration-fast) cubic-bezier(0.32, 0.72, 0, 1),
-      transform var(--lens-duration-fast) cubic-bezier(0.32, 0.72, 0, 1),
+      opacity var(--lens-duration-fast) var(--lens-easing-emphasized),
+      transform var(--lens-duration-fast) var(--lens-easing-emphasized),
       background-color var(--lens-duration-fast) var(--lens-easing-standard),
       border-color var(--lens-duration-fast) var(--lens-easing-standard),
       color var(--lens-duration-fast) var(--lens-easing-standard);
@@ -834,10 +834,16 @@
     transform: translate3d(0, 0, 0) scale(1);
   }
 
-  .lens-corner-chat-trigger[data-visible="true"]:hover,
-  .lens-corner-chat-trigger:focus-visible {
+  .lens-corner-chat-trigger[data-visible="true"]:hover {
     background: var(--lens-bg-hover);
     border-color: var(--lens-border-strong);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-corner-chat-trigger:focus-visible {
+    background: var(--lens-bg-hover);
+    border-color: var(--lens-border-focus);
+    box-shadow: 0 0 0 1px var(--lens-border-focus), var(--lens-shadow-elevated);
     color: var(--lens-text-primary);
     outline: none;
   }

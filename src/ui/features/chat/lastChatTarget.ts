@@ -143,6 +143,16 @@ export function fallbackLastChatTarget(args: {
   };
 }
 
+export function isChatSurface(
+  surface: SurfaceInstance | null | undefined,
+): boolean {
+  if (!surface) return false;
+  return (
+    surface.kind === "chat" ||
+    (surface.kind === "extension" && surface.presentation === "chat")
+  );
+}
+
 export function sameLastChatTarget(
   a: LastChatTarget | null,
   b: LastChatTarget | null,

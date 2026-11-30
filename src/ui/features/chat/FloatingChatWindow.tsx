@@ -58,6 +58,87 @@ type WindowPosition = {
 };
 
 const DEFAULT_POSITION: WindowPosition = { x: 28, y: 82 };
+const TITLEBAR_OFFSET_PX = 32;
+const VIEWPORT_MARGIN_PX = 8;
+const CORNER_MARGIN_PX = 16;
+const MIN_TOP_PX = 48;
+const MINIMIZED_HEIGHT_FALLBACK_PX = 52;
+
+function rootFontSizePx(): number {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return 16;
+  }
+  const parsed = Number.parseFloat(
+    window.getComputedStyle(document.documentElement).fontSize,
+  );
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 16;
+}
+
+function estimatedCardDimensions(compact: boolean, minimized: boolean): {
+  width: number;
+  height: number;
+} {
+  const rem = rootFontSizePx();
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  const maxWidth = Math.max(240, vw - 1.5 * rem);
+  if (minimized) {
+    return {
+      width: Math.min(23 * rem, maxWidth),
+      height: MINIMIZED_HEIGHT_FALLBACK_PX,
+    };
+  }
+  const maxHeight = Math.max(160, vh - 7 * rem);
+  return {
+    width: Math.min((compact ? 26 : 31) * rem, maxWidth),
+    height: Math.min((compact ? 32 : 40) * rem, maxHeight),
+  };
+}
+
+function measuredCardDimensions(
+  node: HTMLDivElement | null,
+  compact: boolean,
+  minimized: boolean,
+): { width: number; height: number } {
+  const estimated = estimatedCardDimensions(compact, minimized);
+  if (!node) return estimated;
+  const rect = node.getBoundingClientRect();
+  return {
+    width: rect.width > 0 ? rect.width : estimated.width,
+    height: rect.height > 0 ? rect.height : estimated.height,
+  };
+}
+
+function clampPositionToViewport(
+  pos: WindowPosition,
+  dims: { width: number; height: number },
+): WindowPosition {
+  if (typeof window === "undefined") return pos;
+  const vw = window.innerWidth;
+  const workbenchHeight = Math.max(240, window.innerHeight - TITLEBAR_OFFSET_PX);
+  const maxX = Math.max(VIEWPORT_MARGIN_PX, vw - dims.width - VIEWPORT_MARGIN_PX);
+  const maxY = Math.max(
+    MIN_TOP_PX,
+    workbenchHeight - dims.height - VIEWPORT_MARGIN_PX,
+  );
+  return {
+    x: clamp(pos.x, VIEWPORT_MARGIN_PX, maxX),
+    y: clamp(pos.y, MIN_TOP_PX, maxY),
+  };
+}
+
+function cornerPositionFor(dims: { width: number; height: number }): WindowPosition {
+  if (typeof window === "undefined") return DEFAULT_POSITION;
+  const vw = window.innerWidth;
+  const workbenchHeight = Math.max(240, window.innerHeight - TITLEBAR_OFFSET_PX);
+  return clampPositionToViewport(
+    {
+      x: vw - dims.width - CORNER_MARGIN_PX,
+      y: workbenchHeight - dims.height - CORNER_MARGIN_PX,
+    },
+    dims,
+  );
+}
 
 function initialPositionFor(
   placement: "default" | "corner",
@@ -66,15 +147,7 @@ function initialPositionFor(
   if (placement !== "corner" || typeof window === "undefined") {
     return DEFAULT_POSITION;
   }
-  const cardWidth = compact ? 416 : 496;
-  const cardHeight = compact ? 512 : 640;
-  const width = window.innerWidth;
-  // Account for the 32px desktop titlebar above the workbench container.
-  const height = Math.max(240, window.innerHeight - 32);
-  return {
-    x: clamp(width - cardWidth - 16, 8, Math.max(8, width - 320)),
-    y: clamp(height - cardHeight - 24, 48, Math.max(48, height - 96)),
-  };
+  return cornerPositionFor(estimatedCardDimensions(compact, false));
 }
 
 export function FloatingChatWindow(props: FloatingChatWindowProps) {
@@ -118,55 +191,57 @@ function useFloatingWindowShellState(args: {
   const [position, setPosition] = useState<WindowPosition>(() =>
     initialPositionFor(initialPlacement, compact),
   );
+  const windowRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{
     origin: WindowPosition;
     pointer: WindowPosition;
   } | null>(null);
-  const preMinimizeYRef = useRef<number | null>(null);
+  const preMinimizePosRef = useRef<WindowPosition | null>(null);
+  const minimizedRef = useRef(minimized);
+  minimizedRef.current = minimized;
 
   useEffect(() => {
     setMinimized(false);
-    preMinimizeYRef.current = null;
+    setMaximized(false);
+    preMinimizePosRef.current = null;
   }, [resetKey]);
 
   const toggleMinimized = useCallback(() => {
-    setMinimized((currentlyMinimized) => {
-      const nextMinimized = !currentlyMinimized;
-      if (initialPlacement === "corner" && typeof window !== "undefined") {
-        const workbenchHeight = Math.max(240, window.innerHeight - 32);
-        if (nextMinimized) {
-          setPosition((current) => {
-            preMinimizeYRef.current = current.y;
-            return {
-              x: current.x,
-              y: clamp(workbenchHeight - 64, 48, Math.max(48, workbenchHeight - 48)),
-            };
-          });
-        } else {
-          const restoredY =
-            preMinimizeYRef.current ?? initialPositionFor(initialPlacement, compact).y;
-          preMinimizeYRef.current = null;
-          setPosition((current) => ({
-            x: current.x,
-            y: clamp(restoredY, 48, Math.max(48, workbenchHeight - 96)),
-          }));
-        }
+    const nextMinimized = !minimizedRef.current;
+    setMinimized(nextMinimized);
+    if (nextMinimized) {
+      setMaximized(false);
+    }
+    if (initialPlacement === "corner" && typeof window !== "undefined") {
+      if (nextMinimized) {
+        const minDims = estimatedCardDimensions(compact, true);
+        setPosition((current) => {
+          preMinimizePosRef.current = current;
+          return cornerPositionFor(minDims);
+        });
+      } else {
+        const expandedDims = estimatedCardDimensions(compact, false);
+        const restored =
+          preMinimizePosRef.current ?? cornerPositionFor(expandedDims);
+        preMinimizePosRef.current = null;
+        setPosition(clampPositionToViewport(restored, expandedDims));
       }
-      return nextMinimized;
-    });
+    }
   }, [compact, initialPlacement]);
 
-  // Keep the floating card reachable if the window resizes while open.
+  // Keep the full floating card reachable when the window resizes while open.
   useEffect(() => {
     const handleResize = () => {
-      setPosition((current) => ({
-        x: clamp(current.x, 8, Math.max(8, window.innerWidth - 320)),
-        y: clamp(current.y, 48, Math.max(48, window.innerHeight - 96)),
-      }));
+      const dims = measuredCardDimensions(
+        windowRef.current,
+        compact,
+        minimizedRef.current,
+      );
+      setPosition((current) => clampPositionToViewport(current, dims));
     };
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
-  }, []);
+  }, [compact]);
 
   // Escape closes the floating window. This is a floating overlay (not routed
   // through OverlayHost), so it owns its own listener. Register in the CAPTURE
@@ -204,17 +279,28 @@ function useFloatingWindowShellState(args: {
     [maximized, position],
   );
 
-  const drag = useCallback((event: PointerEvent<HTMLButtonElement>) => {
-    const active = dragRef.current;
-    if (!active) return;
-    preMinimizeYRef.current = null;
-    const width = window.innerWidth;
-    const height = window.innerHeight;
-    setPosition({
-      x: clamp(active.origin.x + event.clientX - active.pointer.x, 8, width - 320),
-      y: clamp(active.origin.y + event.clientY - active.pointer.y, 48, height - 96),
-    });
-  }, []);
+  const drag = useCallback(
+    (event: PointerEvent<HTMLButtonElement>) => {
+      const active = dragRef.current;
+      if (!active) return;
+      preMinimizePosRef.current = null;
+      const dims = measuredCardDimensions(
+        windowRef.current,
+        compact,
+        minimizedRef.current,
+      );
+      setPosition(
+        clampPositionToViewport(
+          {
+            x: active.origin.x + event.clientX - active.pointer.x,
+            y: active.origin.y + event.clientY - active.pointer.y,
+          },
+          dims,
+        ),
+      );
+    },
+    [compact],
+  );
 
   const endDrag = useCallback((event: PointerEvent<HTMLButtonElement>) => {
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -224,6 +310,7 @@ function useFloatingWindowShellState(args: {
   }, []);
 
   return {
+    windowRef,
     minimized,
     setMinimized,
     toggleMinimized,
@@ -262,6 +349,7 @@ function FloatingSurfaceChatWindow({
 
   return (
     <div
+      ref={shell.windowRef}
       className="lens-floating-chat-window"
       data-testid="floating-chat-window"
       data-compact={compact ? "true" : "false"}
@@ -287,7 +375,6 @@ function FloatingSurfaceChatWindow({
         >
           <GripHorizontal className="lens-chat-shell-icon-sm" />
         </button>
-        <span className="lens-chat-shell-status-dot" data-tone="ready" />
         <div className="lens-floating-chat-title u-min-w-0">
           <div className="lens-floating-chat-title-line u-row u-gap-2">
             <span className="u-truncate">{surfaceTarget.title}</span>
@@ -454,6 +541,7 @@ function FloatingSessionChatWindow({
 
   return (
     <div
+      ref={shell.windowRef}
       className="lens-floating-chat-window"
       data-testid="floating-chat-window"
       data-compact={compact ? "true" : "false"}
@@ -492,7 +580,7 @@ function FloatingSessionChatWindow({
           </IconButton>
         ) : null}
         <span
-          className="lens-chat-shell-status-dot"
+          className="lens-chat-shell-status-dot u-shrink-0"
           data-tone={status === "running" ? "busy" : "ready"}
         />
         <div className="lens-floating-chat-title u-min-w-0">

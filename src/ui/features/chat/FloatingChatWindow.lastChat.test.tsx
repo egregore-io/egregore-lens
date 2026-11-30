@@ -127,9 +127,26 @@ describe("FloatingChatWindow last-chat mode (T-594)", () => {
     expect(card.getAttribute("data-compact")).toBe("true");
     expect(screen.getByTestId("floating-extension-body").textContent).toBe("rook");
 
-    // Minimize hides surface body.
+    // Maximize then minimize clears maximized state and tucks flush to the bottom-right corner.
+    fireEvent.click(screen.getByLabelText("Maximize floating chat"));
+    expect(card.getAttribute("data-maximized")).toBe("true");
     fireEvent.click(screen.getByLabelText("Minimize floating chat"));
+    expect(card.getAttribute("data-minimized")).toBe("true");
+    expect(card.getAttribute("data-maximized")).toBe("false");
     expect(screen.queryByTestId("floating-extension-body")).toBeNull();
+
+    // Restore brings the surface body back.
+    fireEvent.click(screen.getByLabelText("Restore floating chat"));
+    expect(card.getAttribute("data-minimized")).toBe("false");
+    expect(screen.getByTestId("floating-extension-body")).toBeTruthy();
+
+    // Narrow viewport resize clamps card so right edge never clips off-screen.
+    Object.defineProperty(window, "innerWidth", { value: 630, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 640, configurable: true });
+    fireEvent(window, new Event("resize"));
+    const match = card.style.transform.match(/translate3d\(([^p]+)px,\s*([^p]+)px/);
+    expect(match).toBeTruthy();
+    expect(Number(match![1]) + 416).toBeLessThanOrEqual(630 - 8);
 
     // Dock right forwards surface target.
     fireEvent.click(screen.getByLabelText("Dock floating chat to the right panel"));

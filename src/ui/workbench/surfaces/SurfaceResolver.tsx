@@ -10,7 +10,8 @@ import type { SurfaceInstanceStateContract } from "@/ui/workbench/contracts";
 import { useSurfaceInstanceStateContract } from "@/stores/workbench/engine";
 import { getSurfaceContribution } from "./surfaceRegistry";
 
-const EMPTY_EPHEMERAL_STATE: Readonly<Record<string, unknown>> = Object.freeze({});
+const EMPTY_EPHEMERAL_STATE: SurfaceInstanceStateContract["snapshot"] =
+  Object.freeze({});
 
 export type ResolveSurfaceOptions =
   | boolean
@@ -93,9 +94,9 @@ function EphemeralResolvedSurface({
   surface: SurfaceInstance;
   options: ResolveSurfaceOptions;
 }) {
-  const [snapshot, setSnapshot] = useState<Readonly<Record<string, unknown>>>(
-    EMPTY_EPHEMERAL_STATE,
-  );
+  const [snapshot, setSnapshot] = useState<
+    SurfaceInstanceStateContract["snapshot"]
+  >(EMPTY_EPHEMERAL_STATE);
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const instanceState = useMemo<SurfaceInstanceStateContract>(

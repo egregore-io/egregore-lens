@@ -31,6 +31,7 @@ export function LastChatCornerButton({
     if (hidden) {
       setNearCorner(false);
       setHovered(false);
+      setFocused(false);
       return;
     }
 
@@ -93,6 +94,7 @@ export function LastChatCornerButton({
         data-testid="last-chat-corner-button"
         data-visible={visible ? "true" : "false"}
         aria-label={ariaLabel}
+        aria-hidden={hidden || undefined}
         title={`Float ${cleanTitle}`}
         tabIndex={hidden ? -1 : 0}
         onPointerEnter={() => setHovered(true)}

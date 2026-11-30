@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageAccount } from "@/ports/usage/UsagePort";
 import { UsageStrip } from "./UsageStrip";
-import { CliProxyPage } from "./CliProxyPage";
+import { CliProxyPage, CliProxySurface } from "./CliProxyPage";
 
 const { usage, navigate } = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -965,5 +965,57 @@ describe("Claude sign-out advisory and unknown-impact gate", () => {
     fireEvent.click(claude.getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(usage.removeAccount).toHaveBeenCalledWith("claude", 2, null));
     expect(claude.queryByText(/preflight check/i)).toBeNull();
+  });
+
+  it("keeps CliProxySurface section switches in-pane when docked in a non-main region or floating, while main uses navigation.to", () => {
+    const updateContractParams = vi.fn();
+    const updatePaneParams = vi.fn();
+    const Surface = CliProxySurface as React.ComponentType<any>;
+    const makeContract = (regionId: string, frame: string) => ({
+      params: { section: "usage" },
+      chrome: { regionId, frame },
+      capabilities: { layout: { available: true } },
+      actions: { updateParams: updateContractParams },
+    });
+
+    const { rerender } = render(
+      <Surface
+        contract={makeContract("right", "tile")}
+        pane={{ slot: "right", params: { section: "usage" } }}
+        updateParams={updatePaneParams}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Accounts/ }));
+    expect(updateContractParams).toHaveBeenCalledWith({ section: "accounts" });
+    expect(navigate).not.toHaveBeenCalled();
+
+    updateContractParams.mockClear();
+    rerender(
+      <Surface
+        contract={makeContract("main", "floating")}
+        pane={{ slot: "main", params: { section: "usage" } }}
+        updateParams={updatePaneParams}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Accounts/ }));
+    expect(updateContractParams).toHaveBeenCalledWith({ section: "accounts" });
+    expect(navigate).not.toHaveBeenCalled();
+
+    updateContractParams.mockClear();
+    rerender(
+      <Surface
+        contract={makeContract("main", "tile")}
+        pane={{ slot: "main", params: { section: "usage" } }}
+        updateParams={updatePaneParams}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Accounts/ }));
+    expect(updateContractParams).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledWith({
+      kind: "extension-surface",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "cli-proxy",
+      params: { section: "accounts" },
+    });
   });
 });

@@ -90,6 +90,7 @@ function resolveExtensionPaneContribution(
     id: extensionPaneContributionId(match.extension.id, match.surface.id),
     kind: "extension",
     title: label,
+    defaultSlot: match.surface.preferredSlot,
     ...(match.surface.cardinality !== undefined
       ? { cardinality: match.surface.cardinality }
       : {}),

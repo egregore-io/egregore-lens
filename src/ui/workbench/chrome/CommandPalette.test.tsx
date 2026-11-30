@@ -8,7 +8,7 @@
  *  - Selecting a session calls navigation.to({ kind:"session", sessionId }).
  */
 import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
-import { cleanup, render, screen, fireEvent } from "@testing-library/react";
+import { cleanup, render, screen, fireEvent, act } from "@testing-library/react";
 import React from "react";
 
 // ── mock port hooks ────────────────────────────────────────────────────────────
@@ -129,8 +129,15 @@ import { registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
 import { useCommandPaletteHotkey } from "./useCommandPaletteHotkey";
 import { CommandPalette } from "./CommandPalette";
 import { OverlayHost } from "../overlays/OverlayHost";
+import {
+  __resetPaletteStoreForTest,
+  registerPaletteItemSource,
+} from "@/stores/palette";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  __resetPaletteStoreForTest();
+});
 
 // jsdom stubs for missing browser APIs
 beforeEach(() => {
@@ -312,4 +319,233 @@ it("gives the palette standalone keys and dispatches an explicit frame chord", (
     view.unmount();
     __resetOverlaysForTest();
   }
+});
+
+describe("CommandPalette contributed people and channels", () => {
+  it("finds a contributed person by exact/fuzzy name, shows avatar + harness + state, and opens on Enter", () => {
+    const openReviewer = vi.fn();
+    const openRobin = vi.fn();
+    const openGeneral = vi.fn();
+    const refresh = vi.fn();
+
+    registerPaletteItemSource("lens.nexus", {
+      getSnapshot: () => [
+        {
+          id: "agent:robin",
+          kind: "person",
+          label: "robin",
+          exactNames: ["robin"],
+          avatarSeed: "robin",
+          harness: { label: "Codex" },
+          state: { label: "online", tone: "positive" },
+          recentAt: 9_000,
+          run: openRobin,
+        },
+        {
+          id: "agent:rover",
+          kind: "person",
+          label: "rover",
+          exactNames: ["rover"],
+          avatarSeed: "rover",
+          harness: { label: "Claude Code" },
+          state: { label: "busy", tone: "positive" },
+          recentAt: 1_000,
+          run: openReviewer,
+        },
+        {
+          id: "channel:general",
+          kind: "channel",
+          label: "#general",
+          exactNames: ["general", "#general"],
+          keywords: ["nexus", "#nexus", "channel"],
+          hint: "Nexus",
+          leadingGlyph: "hash",
+          recentAt: 5_000,
+          run: openGeneral,
+        },
+      ],
+      subscribe: () => () => {},
+      refresh,
+    });
+
+    render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    const input = screen.getByTestId("palette-input");
+
+    // Prefix 'ro' orders more recent 'robin' before 'rover'.
+    fireEvent.change(input, { target: { value: "ro" } });
+    const prefixItems = screen.getAllByTestId("palette-item");
+    expect(prefixItems[0]!.textContent).toContain("robin");
+    expect(prefixItems[1]!.textContent).toContain("rover");
+
+    // Exact 'rover' puts rover first with avatar SVG, harness, and state.
+    fireEvent.change(input, { target: { value: "rover" } });
+    const exactItems = screen.getAllByTestId("palette-item");
+    expect(exactItems[0]!.textContent).toContain("rover");
+    expect(exactItems[0]!.textContent).toContain("Claude Code");
+    expect(exactItems[0]!.textContent).toContain("busy");
+    expect(exactItems[0]!.querySelector("svg.lens-shell-palette-avatar")).not.toBeNull();
+
+    // Enter closes the palette and opens rover's chat.
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(closeMock).toHaveBeenCalledTimes(1);
+    expect(openReviewer).toHaveBeenCalledTimes(1);
+    expect(openRobin).not.toHaveBeenCalled();
+  });
+
+  it("finds channels via # prefix and opens them on Enter", () => {
+    const openGeneral = vi.fn();
+    registerPaletteItemSource("lens.nexus", {
+      getSnapshot: () => [
+        {
+          id: "channel:general",
+          kind: "channel",
+          label: "#general",
+          exactNames: ["general", "#general"],
+          keywords: ["nexus", "#nexus", "channel"],
+          hint: "Nexus",
+          leadingGlyph: "hash",
+          recentAt: 5_000,
+          run: openGeneral,
+        },
+      ],
+      subscribe: () => () => {},
+    });
+
+    render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
+    const input = screen.getByTestId("palette-input");
+    fireEvent.change(input, { target: { value: "#gen" } });
+
+    const items = screen.getAllByTestId("palette-item");
+    expect(items).toHaveLength(1);
+    expect(items[0]!.textContent).toContain("#general");
+    expect(items[0]!.textContent).toContain("Nexus");
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(openGeneral).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves explicit ArrowDown selection by stable item ID across live reranking", () => {
+    const openRobin = vi.fn();
+    const openReviewer = vi.fn();
+    const listeners = new Set<() => void>();
+    let rows = [
+      {
+        id: "agent:robin",
+        kind: "person" as const,
+        label: "robin",
+        exactNames: ["robin"],
+        recentAt: 9_000,
+        run: openRobin,
+      },
+      {
+        id: "agent:rover",
+        kind: "person" as const,
+        label: "rover",
+        exactNames: ["rover"],
+        recentAt: 1_000,
+        run: openReviewer,
+      },
+    ];
+
+    registerPaletteItemSource("lens.nexus", {
+      getSnapshot: () => rows,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+
+    render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
+    const input = screen.getByTestId("palette-input");
+    fireEvent.change(input, { target: { value: "ro" } });
+
+    // Initial order: robin (0, active), rover (1).
+    let items = screen.getAllByTestId("palette-item");
+    expect(items.slice(0, 2).map((el) => el.textContent?.trim())).toEqual(["robin", "rover"]);
+    expect(items[0]!.getAttribute("data-active")).toBe("true");
+
+    // ArrowDown explicitly selects rover (index 1).
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    items = screen.getAllByTestId("palette-item");
+    expect(items[1]!.textContent?.trim()).toBe("rover");
+    expect(items[1]!.getAttribute("data-active")).toBe("true");
+
+    // Live activity flips rank order: rover jumps to index 0, robin moves to index 1.
+    act(() => {
+      rows = [
+        { ...rows[0]!, recentAt: 9_000 },
+        { ...rows[1]!, recentAt: 20_000 },
+      ];
+      for (const listener of listeners) listener();
+    });
+
+    items = screen.getAllByTestId("palette-item");
+    expect(items.slice(0, 2).map((el) => el.textContent?.trim())).toEqual(["rover", "robin"]);
+    expect(items[0]!.getAttribute("data-active")).toBe("true");
+    expect(items[1]!.getAttribute("data-active")).toBe("false");
+
+    // Enter must open rover, not whatever moved into old index 1.
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(openReviewer).toHaveBeenCalledTimes(1);
+    expect(openRobin).not.toHaveBeenCalled();
+  });
+
+  it("does not silently activate a replacement when an explicitly selected item disappears", () => {
+    const openRobin = vi.fn();
+    const openReviewer = vi.fn();
+    const listeners = new Set<() => void>();
+    let rows = [
+      {
+        id: "agent:robin",
+        kind: "person" as const,
+        label: "robin",
+        exactNames: ["robin"],
+        recentAt: 9_000,
+        run: openRobin,
+      },
+      {
+        id: "agent:rover",
+        kind: "person" as const,
+        label: "rover",
+        exactNames: ["rover"],
+        recentAt: 1_000,
+        run: openReviewer,
+      },
+    ];
+
+    registerPaletteItemSource("lens.nexus", {
+      getSnapshot: () => rows,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+
+    render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
+    const input = screen.getByTestId("palette-input");
+    fireEvent.change(input, { target: { value: "ro" } });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+
+    // Remove the explicitly selected item (rover).
+    act(() => {
+      rows = [rows[0]!];
+      for (const listener of listeners) listener();
+    });
+
+    const remaining = screen.getAllByTestId("palette-item");
+    expect(remaining.some((el) => el.textContent?.trim() === "rover")).toBe(false);
+    expect(remaining.every((el) => el.getAttribute("data-active") === "false")).toBe(true);
+
+    // Pressing Enter must NOT silently open robin or close the palette.
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(openRobin).not.toHaveBeenCalled();
+    expect(openReviewer).not.toHaveBeenCalled();
+    expect(closeMock).not.toHaveBeenCalled();
+
+    // Subsequent ArrowDown recovers selection cleanly.
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(screen.getAllByTestId("palette-item")[0]!.getAttribute("data-active")).toBe("true");
+  });
 });

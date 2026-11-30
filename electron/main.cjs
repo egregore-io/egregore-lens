@@ -26,6 +26,7 @@ const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
 const { createTerminalPtyHost } = require("./terminalPtyHost.cjs");
 const { PendingInvokeRegistry } = require("./pendingInvokes.cjs");
 const { installStorageFlush } = require("./storageFlush.cjs");
+const { openExternalWebUrl } = require("./openExternal.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -287,8 +288,22 @@ async function createWindow(routeSearch = "", bounds = null, fragment = "") {
   }
 }
 
-ipcMain.handle("lens:invoke", (_event, command, args) => {
-  return bridge.invoke(command, args || {});
+ipcMain.handle("lens:invoke", async (_event, command, args) => {
+  try {
+    const value = await bridge.invoke(command, args || {});
+    return { __lensInvokeResult: true, value };
+  } catch (error) {
+    if (error && error.code === "BACKEND_TIMEOUT") {
+      return {
+        __lensInvokeResult: false,
+        code: "BACKEND_TIMEOUT",
+        label: error.label || command || "Python bridge invoke",
+        timeoutMs: typeof error.timeoutMs === "number" ? error.timeoutMs : bridge.pending.timeoutMs,
+        message: error.message || `${command || "Python bridge invoke"} timed out`,
+      };
+    }
+    throw error;
+  }
 });
 
 ipcMain.handle("lens:window-command", (event, command) => {
@@ -365,14 +380,31 @@ ipcMain.handle("lens:localhost-tracker-list", () => {
   return artifactServers.listLocalhost();
 });
 
+const browserGuestDestroyListeners = new Map();
+
+function browserGuestKey(identity, surfaceId) {
+  return `${identity ?? ""}\0${surfaceId ?? ""}`;
+}
+
+function detachBrowserGuestDestroyListener(key) {
+  const entry = browserGuestDestroyListeners.get(key);
+  if (!entry) return;
+  browserGuestDestroyListeners.delete(key);
+  if (entry.sender && !entry.sender.isDestroyed()) {
+    entry.sender.removeListener("destroyed", entry.onDestroyed);
+  }
+}
+
 ipcMain.handle("lens:terminal-attach", (event, input) => {
   terminalHost ??= createTerminalPtyHost();
   const attachId = `pty-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const sender = event.sender;
   const handle = terminalHost.attach({
     ...(input || {}),
     attachId,
     onFrame: (frame) => {
-      event.sender.send("lens:event", {
+      if (sender.isDestroyed()) return;
+      sender.send("lens:event", {
         event: "terminal:frame",
         payload: {
           attachId,
@@ -381,27 +413,33 @@ ipcMain.handle("lens:terminal-attach", (event, input) => {
       });
     },
   });
-  terminalAttachHandles.set(attachId, handle);
-  event.sender.once("destroyed", () => {
-    handle.detach();
+  const onDestroyed = () => {
+    const entry = terminalAttachHandles.get(attachId);
+    if (!entry) return;
     terminalAttachHandles.delete(attachId);
-  });
+    entry.handle.detach();
+  };
+  terminalAttachHandles.set(attachId, { handle, sender, onDestroyed });
+  sender.once("destroyed", onDestroyed);
   return { attachId };
 });
 
 ipcMain.handle("lens:terminal-input", (_event, attachId, data) => {
-  terminalAttachHandles.get(attachId)?.write(data);
+  terminalAttachHandles.get(attachId)?.handle.write(data);
 });
 
 ipcMain.handle("lens:terminal-resize", (_event, attachId, cols, rows) => {
-  terminalAttachHandles.get(attachId)?.resize(cols, rows);
+  terminalAttachHandles.get(attachId)?.handle.resize(cols, rows);
 });
 
 ipcMain.handle("lens:terminal-detach", (_event, attachId) => {
-  const handle = terminalAttachHandles.get(attachId);
-  if (!handle) return;
-  handle.detach();
+  const entry = terminalAttachHandles.get(attachId);
+  if (!entry) return;
   terminalAttachHandles.delete(attachId);
+  if (entry.sender && !entry.sender.isDestroyed()) {
+    entry.sender.removeListener("destroyed", entry.onDestroyed);
+  }
+  entry.handle.detach();
 });
 
 ipcMain.handle("lens:terminal-close", (_event, endpointId) => {
@@ -412,13 +450,20 @@ ipcMain.handle("lens:browser-resolve-guest", (event, input) => {
   const surfaceId = typeof input?.surfaceId === "string" ? input.surfaceId : "";
   const handle = browserGuestHost.resolveGuest(input?.binding);
   handle.attach(surfaceId, null);
-  event.sender.once("destroyed", () => {
+  const key = browserGuestKey(handle.identity, surfaceId);
+  detachBrowserGuestDestroyListener(key);
+  const sender = event.sender;
+  const onDestroyed = () => {
+    browserGuestDestroyListeners.delete(key);
     browserGuestHost.dispose(handle.identity, surfaceId);
-  });
+  };
+  browserGuestDestroyListeners.set(key, { sender, onDestroyed });
+  sender.once("destroyed", onDestroyed);
   return { identity: handle.identity, partition: handle.partition };
 });
 
 ipcMain.handle("lens:browser-dispose-guest", (_event, input) => {
+  detachBrowserGuestDestroyListener(browserGuestKey(input?.identity, input?.surfaceId));
   browserGuestHost.dispose(input?.identity, input?.surfaceId);
 });
 
@@ -430,13 +475,7 @@ ipcMain.handle("lens:write-image-attachment", async (_event, input) => {
 });
 
 ipcMain.handle("lens:open-external", async (_event, url) => {
-  // Markdown web links: default opens the in-app browser; this is the
-  // explicit "Open external" affordance. http(s) only — no shell schemes.
-  const parsed = new URL(String(url));
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error(`Refusing to open non-http(s) URL externally: ${parsed.protocol}`);
-  }
-  await shell.openExternal(parsed.href);
+  await openExternalWebUrl(url, shell);
   return { ok: true };
 });
 

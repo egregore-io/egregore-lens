@@ -18,7 +18,7 @@ vi.mock("@/runtime", () => ({ useLensRuntime: () => runtime }));
 vi.mock("./useProjectLinkedFleet", () => ({
   useProjectLinkedFleetAndLinks: () => ({ links, members, open, loaded, isCurrent, hasFleetProvider: true }),
 }));
-import { ProjectsHomeManagerAvatar, useProjectsHomeFleet } from "./ProjectsHomeFleet";
+import { ProjectsFleetCompactingBadge, ProjectsHomeManagerAvatar, useProjectsHomeFleet } from "./ProjectsHomeFleet";
 
 beforeEach(() => {
   links = [row];
@@ -87,4 +87,11 @@ it("retains confirmed work when another linked agent has unavailable presence", 
   members = [members[1]!];
   hook.rerender();
   expect(hook.result.current.working).toBeNull();
+});
+
+it("renders the projects fleet compacting badge with trigger and waiting count tooltip", () => {
+  render(<ProjectsFleetCompactingBadge compacting={{ trigger: "auto", waitingCount: 2 }} />);
+  const badge = screen.getByTestId("projects-fleet-compacting");
+  expect(badge.textContent).toContain("Compacting");
+  expect(badge.getAttribute("title")).toBe("Compacting context · auto · 2 waiting");
 });

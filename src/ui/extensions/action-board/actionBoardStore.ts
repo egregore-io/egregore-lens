@@ -216,19 +216,43 @@ function readStoredItems(): ActionItem[] {
   return parsed.map(normalizeActionItem).filter(Boolean) as ActionItem[];
 }
 
+/** Compact collision-resistant fingerprint (`len:h1:h2`) so cache freshness
+ * checks never retain multi-megabyte JSON strings in V8. */
+function cacheTextFingerprint(raw: string | null): string | null {
+  if (raw === null) return null;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b);
+  }
+  return `${raw.length}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
+}
+
+function parseCachedArray(raw: string | null): unknown[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 // Reads are structurally shared: the same cache text returns the same array,
 // and an item whose content did not change keeps its object identity, so a
 // refresh that only changed other items does not re-key or reset a view
 // (for example the detail editor's draft) bound to an unchanged one.
-let cachedRead: { raw: string | null; items: ActionItem[] } | null = null;
+let cachedRead: { fingerprint: string | null; items: ActionItem[] } | null = null;
 
 function readCachedItems(): ActionItem[] {
   const raw = actionBoardStorage.readText(ITEMS_CACHE_KEY);
-  if (cachedRead && cachedRead.raw === raw) return cachedRead.items;
-  const parsed = actionBoardStorage.readJson<unknown[]>(ITEMS_CACHE_KEY, []);
-  const fresh = Array.isArray(parsed)
-    ? (parsed.map(normalizeActionItem).filter(Boolean) as ActionItem[])
-    : [];
+  const fingerprint = cacheTextFingerprint(raw);
+  if (cachedRead && cachedRead.fingerprint === fingerprint) return cachedRead.items;
+  const fresh = parseCachedArray(raw)
+    .map(normalizeActionItem)
+    .filter(Boolean) as ActionItem[];
   const previous = new Map(
     (cachedRead?.items ?? []).map((item) => [item.id, item] as const),
   );
@@ -236,7 +260,7 @@ function readCachedItems(): ActionItem[] {
     const known = previous.get(item.id);
     return known && JSON.stringify(known) === JSON.stringify(item) ? known : item;
   });
-  cachedRead = { raw, items };
+  cachedRead = { fingerprint, items };
   return items;
 }
 
@@ -305,7 +329,9 @@ async function runRefreshLoop(): Promise<void> {
 async function readBackendOnce(): Promise<void> {
   const owner = currentBoardOwner();
   const startedAtRevision = localRevision;
-  const startedAtCache = actionBoardStorage.readText(ITEMS_CACHE_KEY);
+  const startedAtCache = cacheTextFingerprint(
+    actionBoardStorage.readText(ITEMS_CACHE_KEY),
+  );
   const { items: next, failure } = await loadBackendItems();
   // A list read by a runtime that was replaced meanwhile is not applied: read again from the current one.
   if (currentBoardOwner() !== owner) {
@@ -319,7 +345,8 @@ async function readBackendOnce(): Promise<void> {
   }
   if (
     localRevision !== startedAtRevision ||
-    actionBoardStorage.readText(ITEMS_CACHE_KEY) !== startedAtCache
+    cacheTextFingerprint(actionBoardStorage.readText(ITEMS_CACHE_KEY)) !==
+      startedAtCache
   ) {
     refreshRequested = true;
     return;
@@ -725,7 +752,7 @@ let tracksRefreshRequested = false;
 let tracksRefreshLoop: Promise<void> | null = null;
 let tracksReadFailure: string | null = null;
 const tracksStatusListeners = new Set<() => void>();
-let cachedTracksRead: { raw: string | null; tracks: ActionTrack[] } | null = null;
+let cachedTracksRead: { fingerprint: string | null; tracks: ActionTrack[] } | null = null;
 
 function isTrack(value: unknown): value is ActionTrack {
   if (!value || typeof value !== "object") return false;
@@ -736,15 +763,15 @@ function isTrack(value: unknown): value is ActionTrack {
 /** Every project's tracks, structurally shared like the items. */
 export function readActionBoardTracks(): ActionTrack[] {
   const raw = actionBoardStorage.readText(TRACKS_CACHE_KEY);
-  if (cachedTracksRead && cachedTracksRead.raw === raw) return cachedTracksRead.tracks;
-  const parsed = actionBoardStorage.readJson<unknown[]>(TRACKS_CACHE_KEY, []);
-  const fresh = Array.isArray(parsed) ? parsed.filter(isTrack) : [];
+  const fingerprint = cacheTextFingerprint(raw);
+  if (cachedTracksRead && cachedTracksRead.fingerprint === fingerprint) return cachedTracksRead.tracks;
+  const fresh = parseCachedArray(raw).filter(isTrack);
   const previous = new Map((cachedTracksRead?.tracks ?? []).map((track) => [track.id, track] as const));
   const tracks = fresh.map((track) => {
     const known = previous.get(track.id);
     return known && JSON.stringify(known) === JSON.stringify(track) ? known : track;
   });
-  cachedTracksRead = { raw, tracks };
+  cachedTracksRead = { fingerprint, tracks };
   return tracks;
 }
 
@@ -822,7 +849,9 @@ async function readTracksOnce(): Promise<void> {
   }
   const generation = tracksSourceGeneration;
   const startedAtRevision = tracksLocalRevision;
-  const startedAtCache = actionBoardStorage.readText(TRACKS_CACHE_KEY);
+  const startedAtCache = cacheTextFingerprint(
+    actionBoardStorage.readText(TRACKS_CACHE_KEY),
+  );
   // A replaced source's answer is not this generation's: drop it, and read
   // again through the current source if there is one.
   const replaced = () => {
@@ -848,7 +877,8 @@ async function readTracksOnce(): Promise<void> {
   }
   if (
     tracksLocalRevision !== startedAtRevision ||
-    actionBoardStorage.readText(TRACKS_CACHE_KEY) !== startedAtCache
+    cacheTextFingerprint(actionBoardStorage.readText(TRACKS_CACHE_KEY)) !==
+      startedAtCache
   ) {
     tracksRefreshRequested = true;
     return;

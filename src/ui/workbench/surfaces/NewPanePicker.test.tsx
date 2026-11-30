@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
@@ -32,6 +34,16 @@ describe("NewPanePicker", () => {
   });
 
   afterEach(cleanup);
+
+  it("does not center via justify-content (u-center) so overflowing cards keep row 1 reachable at scrollTop 0", () => {
+    registerNativePanePickerContributions();
+    const view = render(<NewPanePicker {...renderProps()} />);
+    const root = view.container.querySelector<HTMLElement>(".lens-new-pane")!;
+    expect(root.classList.contains("u-center")).toBe(false);
+    const css = readFileSync(resolve(__dirname, "./new-pane-picker.css"), "utf8");
+    expect(css).toMatch(/\.lens-new-pane\s*\{[^}]*min-height:\s*100%/);
+    expect(css).toMatch(/\.lens-new-pane-grid\s*\{[^}]*margin-block:\s*auto/);
+  });
 
   it("renders the provider's logo instead of a generic picker icon", () => {
     registerPanePickerContribution({

@@ -17,6 +17,7 @@ import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown"
 import { ReferenceScope, ReferenceText } from "../ReferenceLink";
 import {
   registerScopedReferenceKind,
+  resolveScopedName,
   scanReferences,
   type ReferencePeekData,
   type ScopedReferenceEntry,
@@ -154,11 +155,26 @@ describe("every prefix form parses; nothing else does", () => {
     ]);
   });
 
-  it("channels with & and the old #, agents with @ (a plugin's kinds, only what its owner knows here)", async () => {
+  it("channels with # and legacy &, agents with @ (a plugin's kinds, only what its owner knows here)", async () => {
     nexusKinds();
     render(<Scoped><ReferenceText text="plan in &Nexus (was #Nexus), ask @nimbus; not &Other or @nobody" /></Scoped>);
     const drawn = chips().map((element) => [element.dataset.chip, element.querySelector(".lens-refchip-written")?.textContent, shown(element)]);
     expect(drawn).toEqual([["channel", "&Nexus", "Nexus"], ["channel", "#Nexus", "Nexus"], ["agent", "@nimbus", "nimbus"]]);
+    // Both legacy &Nexus and #Nexus render the Lucide Hash SVG mark (zero & glyphs) while keeping written text.
+    const channelChips = chips().filter((element) => element.dataset.chip === "channel");
+    expect(channelChips).toHaveLength(2);
+    for (const channelChip of channelChips) {
+      expect(channelChip.querySelector(".lens-refchip-mark svg.lens-refchip-icon")).not.toBeNull();
+      expect(channelChip.querySelector(".lens-refchip-amp")).toBeNull();
+    }
+    expect(channelChips[0].querySelector(".lens-refchip-written")?.textContent).toBe("&Nexus");
+    expect(channelChips[1].querySelector(".lens-refchip-written")?.textContent).toBe("#Nexus");
+  });
+
+  it("formats newly created channel references with # (not &)", () => {
+    nexusKinds();
+    const resolved = resolveScopedName("channel", "Nexus", GATEWAY);
+    expect(resolved?.reference).toEqual({ kind: "test.nexus/channel", text: "#Nexus", value: "Nexus" });
   });
 
   it("no false positives: words, paths, versions, hex ids, entities and ampersands", async () => {
@@ -347,15 +363,26 @@ describe("the peek: lazy, cached, cancelled", () => {
     });
     render(<Scoped><ReferenceText text={`@nimbus &Nexus m_${"ab".repeat(8)}`} /></Scoped>);
     const texts: string[] = [];
+    let agentHarnessLabel: string | null = null;
     for (const kind of ["agent", "channel", "link"]) {
       hover(chip(kind));
-      const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+      const peek = await screen.findByRole(kind === "agent" ? "dialog" : "tooltip", {}, { timeout: 2000 });
       await waitFor(() => expect(peek.querySelector(".lens-peek-loading")).toBeNull());
+      if (kind === "agent") {
+        agentHarnessLabel = peek.querySelector(".lens-peek-harness")?.getAttribute("aria-label") ?? null;
+      }
+      if (kind === "channel") {
+        expect(peek.getAttribute("aria-label")).toBe("#Nexus preview");
+        expect(peek.querySelector('.lens-peek-lead[data-lead="channel"] svg.lens-refchip-icon')).not.toBeNull();
+        expect(peek.querySelector(".lens-refchip-amp")).toBeNull();
+      }
       texts.push(peek.textContent ?? "");
       leave(chip(kind));
-      await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole(kind === "agent" ? "dialog" : "tooltip")).toBeNull());
     }
-    expect(texts[0]).toMatch(/neon.*agy.*Busy.*building T-242 round 4/);
+    expect(agentHarnessLabel).toBe("Antigravity");
+    expect(texts[0]).not.toContain("Antigravity");
+    expect(texts[0]).toMatch(/neon.*Working.*building T-242 round 4/);
     expect(texts[1]).toMatch(/Nexus.*channel.*6 members.*Operator.*when I hover.*trisha.*Right\. Ticket hover/);
     expect(texts[2]).toMatch(/paul.*DM → trisha.*Official c41b7476 HELD/);
   });
@@ -368,7 +395,7 @@ describe("keyboard", () => {
     act(() => trigger.focus());
     await screen.findByRole("button", { name: "Expand" }, { timeout: 2000 });
     fireEvent.keyDown(trigger, { key: "Tab" });
-    const board = screen.getByRole("button", { name: "Go to board" });
+    const board = screen.getByRole("button", { name: "Go to Action Board" });
     expect(document.activeElement).toBe(board);
     await wait(250);
     fireEvent.keyDown(board, { key: "Tab" });
@@ -402,7 +429,7 @@ describe("keyboard", () => {
     const expand = await screen.findByRole("button", { name: "Expand" });
     const footer = expand.closest(".lens-peek-foot")!;
     const footerButtons = footer.querySelectorAll("button");
-    expect(footerButtons[0].title).toBe("Go to board");
+    expect(footerButtons[0].title).toBe("Go to Action Board");
     expect(footerButtons[1].hasAttribute("data-peek-discuss")).toBe(true);
     expect(footerButtons[2]).toBe(expand);
     fireEvent.click(expand);

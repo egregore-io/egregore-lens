@@ -523,7 +523,7 @@ export function KanbanBoard({
     .filter((entry) => foldable(entry) && fold.isFolded(entry.status) && !entry.items.some((row) => row.id === inline?.openId))
     .map((entry) => entry.status));
   return (
-    <ProjectReferenceScope ticketTarget="rail" projectId={scope}>
+    <ProjectReferenceScope inActionBoard ticketTarget="rail" projectId={scope}>
     {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
     {scope !== null && !editable ? <p className="lens-board-columns-error" role="status">This board's columns could not be read: shown as the defaults, not editable.</p> : null}
     <BoardColumnsViewport className="lens-board-kanban-scroll" columnClassName="lens-board-kanban-col"

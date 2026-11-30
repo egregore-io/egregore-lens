@@ -12,12 +12,13 @@
 // tab the second time. The project dashboard stays in the main area, and the
 // pick never reaches navigation, so history does not grow. A linked thread
 // opened through the same seat (the panel row) behaves the same way.
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ReactNode } from "react";
 import type { RegisteredExtension } from "@/ports";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
-import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
+import { createTestRuntime, installLensRuntime } from "@/runtime";
+import { invokeBackend } from "@/runtime/transports/nativeBackend";
 import {
   listRegisteredExtensions,
   registerBundledExtension,
@@ -25,18 +26,26 @@ import {
 } from "@/stores/extensions/extensionHost";
 import "@/stores/extensions/extensionPaneContributions";
 import { LayoutMaxProvider, LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { deserializeLayout, serializeLayout } from "@/stores/workbench/layout/persistence";
 import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
-import { surfaceIdsInTree } from "@/ui/workbench/protocol";
+import { dismissToast, useToasts } from "@/stores/toasts";
+import { chatPaneBindingSurfaceId, surfaceIdsInTree } from "@/ui/workbench/protocol";
+import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
+import { buildSurfaceContractFromInstance } from "@/ui/workbench/contracts";
+import { renderSurfaceViaPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
+import { CliProxySurface } from "@/ui/extensions/projects-dashboard/usage/CliProxyPage";
+import { ActionBoardSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
 import { Owner } from "@/ui/extensions/action-board/ActionBoardList";
 import { normalizeActionItem } from "@/ui/extensions/action-board/actionBoardModel";
 import { ProjectActivityPanel } from "@/ui/extensions/projects-dashboard/ProjectActivityPanel";
 import { ProjectReferenceScope } from "@/ui/features/references/ReferenceScope";
 import { PersonChip } from "@/ui/features/references/chips/kindChips";
 import { ProjectIntegrationBento } from "@/ui/extensions/projects-dashboard/ProjectIntegrationBento";
+import { useProjectRailAgentsChannels } from "@/ui/extensions/projects-dashboard/ProjectRailAgentsChannels";
 import { openScopedReference, referenceFor, resolveScopedReference } from "@/ui/features/references/references";
 import {
   useProjectLinkedFleet,
@@ -110,7 +119,11 @@ const THREAD_LINK: ProjectRuntimeLink = {
 const LINKS = [LINK, THREAD_LINK];
 
 const getProject = vi.fn<ReturnType<typeof createTestRuntime>["projects"]["get"]>();
-const runtime = createTestRuntime({ projects: { ...createTestRuntime().projects, get: getProject } });
+const listProjects = vi.fn<ReturnType<typeof createTestRuntime>["projects"]["list"]>(async () => ({ projects: [] }));
+const runtime = createTestRuntime({
+  projects: { ...createTestRuntime().projects, get: getProject, list: listProjects },
+  plugins: { invokeInterop: (verb, args) => invokeBackend(verb, args) },
+});
 const dashboards: RegisteredExtension[] = [];
 const Icon: ComponentType<{ className?: string }> = ({ className }) => <svg className={className} />;
 
@@ -130,25 +143,23 @@ function Shell({ children, links, onProbe }: { children?: ReactNode; links: Proj
     return null;
   }
   return (
-    <LensRuntimeProvider runtime={runtime}>
-      <WorkbenchEngineProvider>
-        <WindowStoreProvider>
-          <SessionStoreProvider>
-            <LayoutStoreProvider ephemeral>
-              <LayoutMaxProvider>
-                <SettingsProvider>
-                  <NavigationProvider>
-                    <PluginNavBridge />
-                    <ProbeReader />
-                    {children}
-                  </NavigationProvider>
-                </SettingsProvider>
-              </LayoutMaxProvider>
-            </LayoutStoreProvider>
-          </SessionStoreProvider>
-        </WindowStoreProvider>
-      </WorkbenchEngineProvider>
-    </LensRuntimeProvider>
+    <WorkbenchEngineProvider>
+      <WindowStoreProvider>
+        <SessionStoreProvider>
+          <LayoutStoreProvider ephemeral>
+            <LayoutMaxProvider>
+              <SettingsProvider>
+                <NavigationProvider>
+                  <PluginNavBridge />
+                  <ProbeReader />
+                  {children}
+                </NavigationProvider>
+              </SettingsProvider>
+            </LayoutMaxProvider>
+          </LayoutStoreProvider>
+        </SessionStoreProvider>
+      </WindowStoreProvider>
+    </WorkbenchEngineProvider>
   );
 }
 
@@ -249,6 +260,9 @@ function rightSideChats(current: () => Probe) {
 beforeEach(async () => {
   __resetPluginActivations();
   await unregisterExtension("lens.nexus");
+  // Activation and its interop leases precede mounting the workbench probe.
+  // Keep both on the same installed runtime visit.
+  installLensRuntime(runtime);
   fake.members = [
     { name: "alpha", agentId: "a_alpha", sessionId: "s_1", identity: "identity-alpha", agent: "claude", presence: "online" },
   ];
@@ -430,7 +444,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     const chip = await screen.findByRole("button", { name: /ada/i });
     fireEvent.pointerEnter(chip, { pointerType: "mouse" });
     fireEvent.pointerMove(chip, { pointerType: "mouse" });
-    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    const peek = await screen.findByRole("dialog", {}, { timeout: 2000 });
     expect(await within(peek).findByText("Online", {}, { timeout: 2000 })).toBeTruthy();
     fireEvent.pointerLeave(chip);
     fireEvent.contextMenu(chip);
@@ -515,6 +529,727 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       extensionSurfaceId: "projects-dashboard",
       params: { projectId: "p0" },
     });
+  });
+
+  it("Forward restores the moved center chat without opening a right copy", async () => {
+    await registerAndActivateNexus();
+    registerDashboard();
+    const { current, dashboardId } = await mountOnDashboard();
+    await waitFor(() =>
+      expect(current().fleet.members.find((member) => member.label === "alpha")).toMatchObject({ openable: true }),
+    );
+    pickFirstAgent(current);
+    await waitFor(() => expect(rightSideChats(current)).toHaveLength(1));
+    const [chatId] = rightSideChats(current);
+    const binding = current().layout.state.surfaces[chatId!]?.chatBinding;
+    expect(binding).toBeDefined();
+
+    await act(async () => {
+      current().layout.moveSurface(chatId!, "main");
+    });
+    await act(async () => {
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(chatId);
+    expect(rightSideChats(current)).toEqual([]);
+
+    act(() => current().navigation.back());
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+    expect(current().navigation.canGoForward).toBe(true);
+    act(() => current().navigation.forward());
+    expect({
+      main: current().layout.state.regions.main.activeSurfaceId,
+      right: rightSideChats(current),
+      binding: current().layout.state.surfaces[chatId!]?.chatBinding,
+    }).toEqual({ main: chatId, right: [], binding });
+  });
+
+  it("Forward after closing a moved center chat reopens it in center with exact binding", async () => {
+    await registerAndActivateNexus();
+    registerDashboard();
+    const { current, dashboardId } = await mountOnDashboard();
+    await waitFor(() =>
+      expect(current().fleet.members.find((member) => member.label === "alpha")).toMatchObject({ openable: true }),
+    );
+    pickFirstAgent(current);
+    await waitFor(() => expect(rightSideChats(current)).toHaveLength(1));
+    const [chatId] = rightSideChats(current);
+    const binding = current().layout.state.surfaces[chatId!]?.chatBinding;
+    expect(binding).toBeDefined();
+
+    await act(async () => {
+      current().layout.moveSurface(chatId!, "main");
+    });
+    await act(async () => {
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+    });
+    act(() => current().navigation.back());
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+    act(() => current().layout.closeSurface(chatId!));
+    expect(current().layout.state.surfaces[chatId!]).toBeUndefined();
+
+    act(() => current().navigation.forward());
+    const afterForward = current().layout.state;
+    const activeMain = afterForward.surfaces[afterForward.regions.main.activeSurfaceId!];
+    expect(rightSideChats(current)).toEqual([]);
+    expect(activeMain).toMatchObject({
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-side-chat",
+      regionAffinity: "main",
+      chatBinding: binding,
+    });
+  });
+
+  it("Back after moving a center chat back to the right rail restores the exact instance to center and Forward returns to dashboard", async () => {
+    await registerAndActivateNexus();
+    registerDashboard();
+    const { current, dashboardId } = await mountOnDashboard();
+    await waitFor(() =>
+      expect(current().fleet.members.find((member) => member.label === "alpha")).toMatchObject({ openable: true }),
+    );
+    pickFirstAgent(current);
+    await waitFor(() => expect(rightSideChats(current)).toHaveLength(1));
+    const [chatId] = rightSideChats(current);
+    const binding = current().layout.state.surfaces[chatId!]?.chatBinding;
+    expect(binding).toBeDefined();
+
+    // Move chat to center and let navigation record it as the main head.
+    await act(async () => {
+      current().layout.moveSurface(chatId!, "main");
+    });
+    await act(async () => {
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(chatId);
+
+    // Move chat back to the right rail; fallback dashboard becomes main head and reconciles navigation.
+    await act(async () => {
+      current().layout.moveSurface(chatId!, "right");
+    });
+    await act(async () => {
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+    expect(rightSideChats(current)).toEqual([chatId]);
+
+    // Back MUST restore the exact chat instance to center (no rail duplicate).
+    await act(async () => {
+      current().navigation.back();
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(chatId);
+    expect(current().layout.state.surfaces[chatId!]?.regionAffinity).toBe("main");
+    expect(current().layout.state.surfaces[chatId!]?.chatBinding).toEqual(binding);
+    expect(rightSideChats(current)).toEqual([]);
+
+    // Forward returns to the dashboard cleanly.
+    await act(async () => {
+      current().navigation.forward();
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+  });
+
+  it("Back restores the same unbound CLI Proxy instance from open or closed right rail with history params and no rail duplicate", async () => {
+    registerDashboard();
+    dashboards.push(
+      registerBundledExtension(
+        { id: "lens.cli-proxy-test", name: "CLI Proxy", description: "d", status: "installed", Icon },
+        (host) => {
+          host.surfaces.register({
+            id: "cli-proxy",
+            label: "CLI Proxy",
+            description: "Manage local CLI accounts, usage, quotas and agent alerts.",
+            preferredChrome: "main",
+            preferredSlot: "main",
+            headerInset: "offset",
+            restorableParams: ["section"],
+            Render: () => <div>cli-proxy</div>,
+          });
+        },
+        { source: "manifest" },
+      ),
+    );
+    const { current, dashboardId } = await mountOnDashboard();
+
+    // Open unbound main-slot CLI Proxy via ordinary navigation.to (no surfaceId / chatBinding).
+    await act(async () => {
+      current().navigation.to({
+        kind: "extension-surface",
+        extensionId: "lens.cli-proxy-test",
+        extensionSurfaceId: "cli-proxy",
+        params: { section: "usage" },
+      });
+    });
+    const cliProxyId = current().layout.state.regions.main.activeSurfaceId;
+    expect(cliProxyId).toBeTruthy();
+    expect(cliProxyId).not.toBe(dashboardId);
+    expect(current().layout.state.surfaces[cliProxyId!]?.chatBinding).toBeUndefined();
+    expect(current().layout.state.surfaces[cliProxyId!]?.params).toEqual({ section: "usage" });
+
+    // Move CLI Proxy to right rail; center falls back to Dashboard and navigation reconciles.
+    await act(async () => {
+      current().layout.moveSurface(cliProxyId!, "right");
+    });
+    await act(async () => {
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+    expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).toContain(cliProxyId);
+
+    // Mutate params while in the right rail so Back proves history params are preserved.
+    await act(async () => {
+      current().layout.updateSurfaceParams(cliProxyId!, { section: "quotas" });
+    });
+    expect(current().layout.state.surfaces[cliProxyId!]?.params).toEqual({ section: "quotas" });
+
+    // Back restores the exact CLI Proxy instance to center with history params and zero rail duplicate.
+    await act(async () => {
+      current().navigation.back();
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(cliProxyId);
+    expect(current().layout.state.surfaces[cliProxyId!]?.regionAffinity).toBe("main");
+    expect(current().layout.state.surfaces[cliProxyId!]?.params).toEqual({ section: "usage" });
+    expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(cliProxyId);
+
+    // Forward returns to Dashboard.
+    await act(async () => {
+      current().navigation.forward();
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+
+    // Also verify Back from a CLOSED right rail (preserved in previousTree).
+    await act(async () => {
+      current().navigation.back();
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(cliProxyId);
+    await act(async () => {
+      current().layout.moveSurface(cliProxyId!, "right");
+      current().layout.closeRegion("right");
+    });
+    await act(async () => {
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+    expect(current().layout.state.regions.right.mode).toBe("closed");
+
+    await act(async () => {
+      current().navigation.back();
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(cliProxyId);
+    expect(current().layout.state.surfaces[cliProxyId!]?.regionAffinity).toBe("main");
+    expect(current().layout.state.surfaces[cliProxyId!]?.params).toEqual({ section: "usage" });
+    expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(cliProxyId);
+  });
+
+  it("clicking Accounts inside a docked right-rail CLI Proxy pane stays in the rail while Back still restores it to center", async () => {
+    registerDashboard();
+    dashboards.push(
+      registerBundledExtension(
+        { id: "lens.projects", name: "Projects", description: "d", status: "installed", Icon },
+        (host) => {
+          host.surfaces.register({
+            id: "cli-proxy",
+            label: "CLI Proxy",
+            description: "Manage local CLI accounts, usage, quotas and agent alerts.",
+            preferredChrome: "main",
+            preferredSlot: "main",
+            headerInset: "offset",
+            restorableParams: ["section"],
+            Render: CliProxySurface,
+          });
+        },
+        { source: "manifest" },
+      ),
+    );
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    function MountedLayout() {
+      const layout = useLayoutPort();
+      return (
+        <TiledLayout
+          port={layout}
+          renderSurface={(surface, ctx) => {
+            const active = layout.state.activeSurfaceId === surface.id;
+            return renderSurfaceViaPane(
+              surface,
+              active,
+              buildSurfaceContractFromInstance({
+                surface,
+                active,
+                regionId: ctx.regionId,
+                frame: ctx.frame,
+                layoutActions: layout,
+              }),
+            );
+          }}
+        />
+      );
+    }
+
+    try {
+      const { current, dashboardId } = await mountOnDashboard(<MountedLayout />);
+
+      await act(async () => {
+        current().navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.projects",
+          extensionSurfaceId: "cli-proxy",
+          params: { section: "usage" },
+        });
+      });
+      const cliProxyId = current().layout.state.regions.main.activeSurfaceId;
+      expect(cliProxyId).toBeTruthy();
+      expect(cliProxyId).not.toBe(dashboardId);
+
+      // Move CLI Proxy to the right rail while Usage and quotas is selected.
+      await act(async () => {
+        current().layout.moveSurface(cliProxyId!, "right");
+      });
+      await act(async () => {
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+      });
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+      expect(current().layout.state.regions.right.activeSurfaceId).toBe(cliProxyId);
+
+      const rightRegion = document.querySelector('[data-region="right"]') as HTMLElement;
+      expect(rightRegion).toBeTruthy();
+      const accountsBtn = within(rightRegion).getByRole("button", { name: /Accounts/ });
+      fireEvent.click(accountsBtn);
+
+      // Section click stays inside the docked right-rail pane; center remains Dashboard.
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+      expect(current().layout.state.regions.right.activeSurfaceId).toBe(cliProxyId);
+      expect(current().layout.state.surfaces[cliProxyId!]?.regionAffinity).toBe("right");
+      expect(current().layout.state.surfaces[cliProxyId!]?.params).toEqual({ section: "accounts" });
+      expect(within(rightRegion).getByRole("button", { name: /Accounts/ }).getAttribute("aria-current")).toBe("page");
+
+      // Back still restores the exact CLI Proxy instance to center with its recorded history section.
+      await act(async () => {
+        current().navigation.back();
+      });
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(cliProxyId);
+      expect(current().layout.state.surfaces[cliProxyId!]?.regionAffinity).toBe("main");
+      expect(current().layout.state.surfaces[cliProxyId!]?.params).toEqual({ section: "usage" });
+      expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(cliProxyId);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("moving Action Board to the right rail keeps the rail open and in-pane project selection clears prior track params", async () => {
+    registerDashboard();
+    dashboards.push(
+      registerBundledExtension(
+        { id: "lens.action-board", name: "Action Board", description: "d", status: "installed", Icon },
+        (host) => {
+          host.surfaces.register({
+            id: "action-board",
+            label: "Action Board",
+            description: "Action Board",
+            preferredChrome: "main",
+            preferredSlot: "main",
+            headerInset: "offset",
+            restorableParams: ["filter", "project", "projectId", "q", "track", "view"],
+            Render: ActionBoardSurface,
+          });
+        },
+        { source: "manifest" },
+      ),
+    );
+    listProjects.mockResolvedValue({
+      projects: [
+        {
+          id: "p-alpha",
+          name: "Alpha",
+          description: "Alpha project",
+          color: "#4f8ef7",
+          status: "active",
+          created_at: 1,
+          updated_at: 1,
+          session_count: 0,
+        },
+      ],
+    });
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    function MountedLayout() {
+      const layout = useLayoutPort();
+      return (
+        <TiledLayout
+          port={layout}
+          renderSurface={(surface, ctx) => {
+            const active = layout.state.activeSurfaceId === surface.id;
+            return renderSurfaceViaPane(
+              surface,
+              active,
+              buildSurfaceContractFromInstance({
+                surface,
+                active,
+                regionId: ctx.regionId,
+                frame: ctx.frame,
+                layoutActions: layout,
+              }),
+            );
+          }}
+        />
+      );
+    }
+
+    try {
+      const { current, dashboardId } = await mountOnDashboard(<MountedLayout />);
+
+      await act(async () => {
+        current().navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.action-board",
+          extensionSurfaceId: "action-board",
+          params: { filter: "all", project: "", projectId: "", q: "", track: "overview", view: "projects" },
+        });
+      });
+      const boardId = current().layout.state.regions.main.activeSurfaceId;
+      expect(boardId).toBeTruthy();
+      expect(boardId).not.toBe(dashboardId);
+
+      // Move global Action Board to the right rail; its mount policy must NOT close the rail on itself.
+      await act(async () => {
+        current().layout.moveSurface(boardId!, "right");
+      });
+      await act(async () => {
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+      });
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+      expect(current().layout.state.regions.right.mode).toBe("open");
+      expect(current().layout.state.regions.right.activeSurfaceId).toBe(boardId);
+      expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).toContain(boardId);
+
+      // Switching projects inside the docked right-rail Action Board stays in the rail and clears stale track params.
+      const rightRegion = document.querySelector('[data-region="right"]') as HTMLElement;
+      expect(rightRegion).toBeTruthy();
+      const openAlpha = await within(rightRegion).findByRole("button", { name: "Open project Alpha" });
+      fireEvent.click(openAlpha);
+
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+      expect(current().layout.state.regions.right.mode).toBe("open");
+      expect(current().layout.state.regions.right.activeSurfaceId).toBe(boardId);
+      expect(current().layout.state.surfaces[boardId!]?.regionAffinity).toBe("right");
+      expect(current().layout.state.surfaces[boardId!]?.params).toMatchObject({
+        filter: "all",
+        project: "Alpha",
+        projectId: "p-alpha",
+        q: "",
+        view: "list",
+      });
+      expect(current().layout.state.surfaces[boardId!]?.params?.track).toBeUndefined();
+
+      // Back restores Action Board to center with its recorded history params and zero rail duplicates.
+      await act(async () => {
+        current().navigation.back();
+      });
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(boardId);
+      expect(current().layout.state.surfaces[boardId!]?.regionAffinity).toBe("main");
+      expect(current().layout.state.surfaces[boardId!]?.params).toMatchObject({
+        track: "overview",
+        view: "projects",
+      });
+      expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(boardId);
+    } finally {
+      listProjects.mockReset().mockResolvedValue({ projects: [] });
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("restores a pre-upgrade side-chat tab with target in chatBinding, moves it center, and reopens from Fleet or Nexus without duplicating", async () => {
+    const legacyBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: A },
+      bindingRef: {
+        subject: { kind: "lens.plugins.nexus.agent", id: "alpha", label: "alpha" },
+        title: "alpha",
+      },
+      metadata: { mode: "session", source: "nexus" },
+    } as const;
+    const baseSurfaceId = "extension:lens.nexus:nexus-side-chat:right";
+    // Compute pre-upgrade ID before the resolver's normalizeTarget is registered.
+    const legacyId = chatPaneBindingSurfaceId(baseSurfaceId, {
+      resolverId: legacyBinding.resolverId,
+      target: legacyBinding.target,
+    });
+
+    await registerAndActivateNexus();
+    registerDashboard();
+    const { current, dashboardId } = await mountOnDashboard();
+    await waitFor(() =>
+      expect(current().fleet.members.find((member) => member.label === "alpha")).toMatchObject({ openable: true }),
+    );
+
+    const currentId = chatPaneBindingSurfaceId(baseSurfaceId, {
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "session", gatewayUrl: A, agentId: "a_alpha", sessionId: "s_1" },
+    });
+    expect(legacyId).not.toBe(currentId);
+
+    const baseState = current().layout.state;
+    const restoredSnapshot = deserializeLayout(
+      serializeLayout({
+        ...baseState,
+        regions: {
+          ...baseState.regions,
+          right: {
+            ...baseState.regions.right,
+            mode: "open",
+            tree: { id: "legacy-right-leaf", type: "leaf", surfaceId: legacyId },
+            previousTree: null,
+            activeSurfaceId: legacyId,
+          },
+        },
+        surfaces: {
+          ...baseState.surfaces,
+          [legacyId]: {
+            id: legacyId,
+            kind: "extension",
+            title: "alpha",
+            closePolicy: "close-region-if-last",
+            regionAffinity: "right",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus-side-chat",
+            params: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: A },
+            chatBinding: legacyBinding,
+          },
+        },
+      }),
+    );
+    expect(restoredSnapshot).not.toBeNull();
+
+    act(() => current().layout.restoreLayout(restoredSnapshot!));
+    act(() => current().layout.restoreRegion("right"));
+    expect(rightSideChats(current)).toEqual([legacyId]);
+    expect(current().layout.state.surfaces[legacyId]?.chatBinding?.target).toEqual({
+      mode: "session",
+      gatewayUrl: A,
+      agentId: "a_alpha",
+      sessionId: "s_1",
+    });
+
+    await act(async () => {
+      current().layout.moveSurface(legacyId, "main");
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(legacyId);
+    expect(rightSideChats(current)).toEqual([]);
+
+    act(() => current().layout.focusSurface(dashboardId));
+    pickFirstAgent(current);
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(legacyId);
+    expect(rightSideChats(current)).toEqual([]);
+
+    act(() => current().layout.focusSurface(dashboardId));
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("lens:nexus-open-lane", {
+          detail: { mode: "session", target: "alpha" },
+        }),
+      );
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(legacyId);
+    expect(rightSideChats(current)).toEqual([]);
+    expect(current().layout.state.surfaces[currentId]).toBeUndefined();
+  });
+
+  it("normalizes and deduplicates a pre-upgrade saved layout on load (including after late plugin activation) without collapsing distinct or name-only chats", async () => {
+    const baseSurfaceId = "extension:lens.nexus:nexus-side-chat:right";
+    const legacyBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: A },
+    };
+    const canonicalBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "session", gatewayUrl: A, agentId: "a_alpha", sessionId: "s_1" },
+    };
+    const nameOnlyBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "session", target: "alpha" },
+    };
+    const otherGateway = "http://127.0.0.1:4200";
+    const otherGatewayBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: otherGateway },
+    };
+    const legacyId = chatPaneBindingSurfaceId(baseSurfaceId, legacyBinding);
+    const canonicalId = chatPaneBindingSurfaceId(baseSurfaceId, canonicalBinding);
+    const nameOnlyId = chatPaneBindingSurfaceId(baseSurfaceId, nameOnlyBinding);
+    const otherGatewayId = chatPaneBindingSurfaceId(baseSurfaceId, otherGatewayBinding);
+    expect(legacyId).not.toBe(canonicalId);
+
+    // Mount BEFORE Nexus activates (simulating real boot where localStorage
+    // layout hydrates before plugins finish activating).
+    registerDashboard();
+    const { current, dashboardId } = await mountOnDashboard();
+    const baseState = current().layout.state;
+    const preBootRestored = deserializeLayout(
+      serializeLayout({
+        ...baseState,
+        regions: {
+          ...baseState.regions,
+          main: {
+            ...baseState.regions.main,
+            tree: {
+              id: "main-leaf-preboot",
+              type: "leaf",
+              surfaceId: legacyId,
+              tabSurfaceIds: [dashboardId, legacyId],
+            },
+            activeSurfaceId: legacyId,
+          },
+          right: {
+            ...baseState.regions.right,
+            mode: "open",
+            tree: {
+              id: "right-leaf-preboot",
+              type: "leaf",
+              surfaceId: canonicalId,
+              tabSurfaceIds: [canonicalId, nameOnlyId, otherGatewayId],
+            },
+            previousTree: null,
+            activeSurfaceId: canonicalId,
+          },
+        },
+        surfaces: {
+          ...baseState.surfaces,
+          [legacyId]: {
+            id: legacyId,
+            kind: "extension",
+            title: "alpha",
+            closePolicy: "close-region-if-last",
+            regionAffinity: "main",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus-side-chat",
+            params: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: A },
+            chatBinding: legacyBinding,
+          },
+          [canonicalId]: {
+            id: canonicalId,
+            kind: "extension",
+            title: "alpha",
+            closePolicy: "close-region-if-last",
+            regionAffinity: "right",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus-side-chat",
+            params: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: A },
+            chatBinding: canonicalBinding,
+          },
+          [nameOnlyId]: {
+            id: nameOnlyId,
+            kind: "extension",
+            title: "alpha (legacy name-only)",
+            closePolicy: "close-region-if-last",
+            regionAffinity: "right",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus-side-chat",
+            params: { mode: "session", target: "alpha" },
+            chatBinding: nameOnlyBinding,
+          },
+          [otherGatewayId]: {
+            id: otherGatewayId,
+            kind: "extension",
+            title: "alpha (gateway B)",
+            closePolicy: "close-region-if-last",
+            regionAffinity: "right",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus-side-chat",
+            params: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: otherGateway },
+            chatBinding: otherGatewayBinding,
+          },
+        },
+      }),
+    );
+    expect(preBootRestored).not.toBeNull();
+    act(() => current().layout.restoreLayout(preBootRestored!));
+
+    // Before Nexus activates, the legacy binding is not yet normalized.
+    expect(current().layout.state.surfaces[legacyId]?.chatBinding?.target).toEqual(legacyBinding.target);
+    expect(current().layout.state.surfaces[canonicalId]).toBeDefined();
+
+    // Once Nexus activates and marks its resolver ready, the layout automatically
+    // normalizes legacy bindings and collapses the duplicate in right.previousTree,
+    // while keeping the name-only and gateway-B surfaces intact.
+    await registerAndActivateNexus();
+    await waitFor(() =>
+      expect(current().layout.state.surfaces[legacyId]?.chatBinding?.target).toEqual(canonicalBinding.target),
+    );
+    expect(current().layout.state.surfaces[canonicalId]).toBeUndefined();
+    expect(surfaceIdsInTree(current().layout.state.regions.main.tree)).toContain(legacyId);
+    act(() => current().layout.restoreRegion("right"));
+    expect(rightSideChats(current).sort()).toEqual([nameOnlyId, otherGatewayId].sort());
+    expect(current().layout.state.surfaces[otherGatewayId]?.chatBinding?.target).toEqual({
+      mode: "session",
+      gatewayUrl: otherGateway,
+      agentId: "a_alpha",
+      sessionId: "s_1",
+    });
+    expect(current().layout.state.surfaces[nameOnlyId]?.chatBinding?.target).toEqual({
+      mode: "session",
+      target: "alpha",
+    });
+  });
+
+  it("reveals and briefly highlights a moved main chat from Fleet and the Projects bar", async () => {
+    await registerAndActivateNexus();
+    registerDashboard();
+    function ProjectRail() {
+      const layout = useLayoutPort();
+      const rail = useProjectRailAgentsChannels({
+        projectId: PROJECT,
+        links: LINKS,
+        refreshLinks: () => undefined,
+        isCurrent: () => true,
+        home: { visibleLinkIds: [LINK.id], managerLinkId: null },
+      });
+      return <>
+        {rail.header}{rail.body}
+        <TiledLayout port={layout} renderSurface={(surface) => <div>{surface.title}</div>} />
+      </>;
+    }
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const { current, spies, dashboardId } = await mountOnDashboard(<ProjectRail />);
+    const toasts = renderHook(useToasts);
+    try {
+      await waitFor(() =>
+        expect(current().fleet.members.find((member) => member.label === "alpha")).toMatchObject({ openable: true }),
+      );
+      pickFirstAgent(current);
+      await waitFor(() => expect(rightSideChats(current)).toHaveLength(1));
+      const [chatId] = rightSideChats(current);
+      act(() => current().layout.moveSurface(chatId!, "main"));
+      act(() => current().layout.focusSurface(dashboardId));
+      expect(rightSideChats(current)).toEqual([]);
+      const before = current().layout.state;
+      expect(surfaceIdsInTree(before.regions.main.tree)).toContain(chatId);
+      spies.to.mockClear();
+      spies.record.mockClear();
+
+      for (const reopen of [() => pickFirstAgent(current), () => fireEvent.click(screen.getByRole("button", { name: /^ada,/ }))]) {
+        act(() => current().layout.focusSurface(dashboardId));
+        reopen();
+        expect(current().layout.state.activeSurfaceId).toBe(chatId);
+        expect(current().layout.state.regions.main.activeSurfaceId).toBe(chatId);
+        const frame = document.querySelector<HTMLElement>(`[data-surface-frame][data-surface-id="${chatId}"]`)!;
+        expect(document.activeElement).toBe(frame);
+        expect(frame.hasAttribute("data-surface-revealed")).toBe(true);
+      }
+
+      expect(toasts.result.current.filter((toast) =>
+        toast.message.includes("could not open Agents and channels"),
+      )).toEqual([]);
+      expect(rightSideChats(current)).toEqual([]);
+      expect(Object.keys(current().layout.state.surfaces)).toEqual(Object.keys(before.surfaces));
+      expect(current().layout.state.surfaces[chatId!]).toEqual(before.surfaces[chatId!]);
+      expect(spies.to).not.toHaveBeenCalled();
+      await waitFor(() => expect(document.querySelector("[data-surface-revealed]")).toBeNull(), { timeout: 1200 });
+    } finally {
+      act(() => {
+        for (const entry of toasts.result.current) {
+          if (entry.message.includes("could not open Agents and channels")) dismissToast(entry.id);
+        }
+      });
+      toasts.unmount();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("opens a linked thread from its row as its own right-panel tab, then refocuses it", async () => {

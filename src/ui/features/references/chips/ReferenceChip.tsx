@@ -2,7 +2,7 @@
 // reference-styles mock-ups): one tint per kind (decision pink, channel
 // Nexus violet, file gold), ticket and agent neutral because the status ring
 // and the avatar carry their colour, and the quietest chip for other Nexus
-// links. The prefix becomes the mark: `!` the ring or the diamond, `&` the
+// links. The prefix becomes the mark: `!` the ring or the diamond, `#` the
 // channel mark, `@` the avatar.
 //
 // What was written stays the chip's text (visually hidden): copying a chip
@@ -15,7 +15,7 @@ import {
   type ButtonHTMLAttributes,
   type ReactNode,
 } from "react";
-import { FileCode2, FileImage, FileText, FileX2, Folder, MessageSquare } from "lucide-react";
+import { FileCode2, FileImage, FileText, FileX2, Folder, Hash, MessageSquare } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Identicon, StatusRingGlyph } from "@/ui/design/primitives";
 import { ticketStage } from "./ticketStatus";
@@ -49,6 +49,8 @@ type ChipOwn = {
   description?: string;
   /** The registry kind id (`ticket`, `lens.nexus/agent`), as `data-kind`. */
   referenceKind?: string;
+  /** Unsent agent-peek chat draft kept in memory for this chip. */
+  hasDraft?: boolean;
 };
 
 type ElementProps = Omit<AnchorHTMLAttributes<HTMLElement> & ButtonHTMLAttributes<HTMLElement>, "children" | "type">;
@@ -68,7 +70,7 @@ function isLongLabel(label: string): boolean {
 }
 
 export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(function ReferenceChip(props, ref) {
-  const { kind, written, label, suffix, mark, state, description, referenceKind, className, as = "button", ...rest } = props;
+  const { kind, written, label, suffix, mark, state, description, referenceKind, hasDraft, className, as = "button", ...rest } = props;
   const fileParts = kind === "file" ? middleSplit(label) : null;
   const body = (
     <>
@@ -84,6 +86,7 @@ export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(functio
       ) : (
         <span className="lens-refchip-label" aria-hidden="true" data-label={label} />
       )}
+      {hasDraft ? <span className="lens-refchip-draft" aria-hidden="true" title="Unsent draft" /> : null}
     </>
   );
   const shared = {
@@ -93,6 +96,7 @@ export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(functio
     "data-chip": kind,
     "data-chip-state": state ?? "ready",
     "data-long-label": isLongLabel(label) || undefined,
+    ...(hasDraft ? { "data-has-draft": "true" } : {}),
     ...(referenceKind ? { "data-kind": referenceKind } : {}),
     "aria-roledescription": ROLE[kind],
     ...(description ? { "aria-description": description } : {}),
@@ -141,9 +145,9 @@ export function DecisionMark({ state }: { state: string | null }) {
   );
 }
 
-/** The channel mark: the `&` (drawn by CSS, never part of the text). */
+/** The channel mark: crisp Lucide `#` (Hash). */
 export function ChannelMark() {
-  return <span className="lens-refchip-amp" />;
+  return <Hash className="lens-refchip-icon" aria-hidden="true" strokeWidth={2.1} />;
 }
 
 /** A person or agent: the identicon the rail and board draw for the same name. */

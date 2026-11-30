@@ -14,6 +14,14 @@ export type NexusStreamTool = {
 
 export type NexusCompactionTrigger = "auto" | "manual";
 
+let compactionEpochCounter = 0;
+
+/** Strictly monotonic local counter ordering compaction starts against runtime invalidation transitions. */
+export function nextCompactionEpoch(): number {
+  compactionEpochCounter += 1;
+  return compactionEpochCounter;
+}
+
 export type NexusCompactionEpisode = Readonly<{
   operationId: string;
   phase: "started" | "ended";
@@ -25,6 +33,8 @@ export type NexusCompactionEpisode = Readonly<{
   durationMs?: number | null;
   /** Local wall-clock ms when Lens observed verified completion (gates confirmation window across remounts). */
   observedAtMs?: number | null;
+  /** Monotonic local epoch assigned when Lens accepted this live start; invalidated by later runtime/source outages. */
+  startedEpoch?: number;
 }>;
 
 export type NexusLaneCompactionState = Readonly<{
@@ -91,6 +101,46 @@ export function operatorInput(row: NexusStreamRow): { clientMessageId?: string |
       const clientMessageId = document.data.clientMessageId;
       return { text: document.data.text, clientMessageId: typeof clientMessageId === "string" ? clientMessageId : null };
     }
+    const entry = row.evidence.entry;
+    if (entry?.record.schema === "nexus.recording.evidence.v1") {
+      const payload = entry.record.payload as {
+        type?: unknown;
+        envelope?: { event?: { type?: unknown; sessionId?: unknown; kind?: unknown; data?: unknown } };
+      } | undefined;
+      const ev = payload?.type === "occurrence" ? payload.envelope?.event : undefined;
+      if (
+        ev?.type === "agent.update" &&
+        ev.sessionId === row.evidence.binding.sessionId &&
+        ev.kind === "user_input" &&
+        ev.data && typeof ev.data === "object" && !Array.isArray(ev.data)
+      ) {
+        const data = ev.data as Record<string, unknown>;
+        if (typeof data.text === "string") {
+          const clientMessageId = data.clientMessageId;
+          return { text: data.text, clientMessageId: typeof clientMessageId === "string" ? clientMessageId : null };
+        }
+      }
+    } else if (entry?.record.schema === "nexus.recording.processing.v1") {
+      const payload = entry.record.payload as { handoff?: unknown } | undefined;
+      const handoff = (payload?.handoff ?? entry.processing) as {
+        event?: unknown;
+        binding?: { sessionId?: unknown };
+        prepared?: { resolution?: { action?: unknown; document?: { kind?: unknown; data?: unknown } } };
+      } | undefined;
+      const doc =
+        handoff?.event === "agent.output" &&
+        handoff.binding?.sessionId === row.evidence.binding.sessionId &&
+        handoff.prepared?.resolution?.action === "continue"
+          ? handoff.prepared.resolution.document
+          : undefined;
+      if (doc?.kind === "user_input" && doc.data && typeof doc.data === "object" && !Array.isArray(doc.data)) {
+        const data = doc.data as Record<string, unknown>;
+        if (typeof data.text === "string") {
+          const clientMessageId = data.clientMessageId;
+          return { text: data.text, clientMessageId: typeof clientMessageId === "string" ? clientMessageId : null };
+        }
+      }
+    }
     return null;
   }
   if (row.role !== "operator") return null;
@@ -107,6 +157,10 @@ export type NexusStreamCursor = {
 export type NexusTranscriptPageMeta = {
   /** A strict forward delta continues the previously held page. */
   joinsPrevious?: boolean;
+  /** Tail-first reset: replace disconnected earlier saved rows with the newest
+   * contiguous page (older pages load on scroll-up via beforeCursor, without
+   * inserting a gap divider above the newest page). */
+  tailReset?: boolean;
   /** Raw observe-tail order, before canonical/live content reconciliation. */
   liveRowIds?: readonly string[];
   /** Local canonical membership, before merging a latest page with live rows. */
@@ -875,8 +929,16 @@ export class NexusSessionStreamStore {
         continue;
       }
       // A cached recording can paint while the latest read is in flight.
-      // Its native records cannot survive replacement of that recording.
+      // Its native records cannot survive replacement of that recording, nor
+      // remain above a disjoint tail-first newest page (older pages load on
+      // scroll-up via beforeCursor instead of showing a gap divider). On a
+      // disjoint tailReset, stale cached live rows from the displaced window
+      // are also dropped unless they arrived live during this bootstrap or
+      // are still open/running.
       if (!sameLedger && row.evidence) continue;
+      if (page?.tailReset && !changedDuringBootstrap && !current.openRowIds.has(id)) {
+        continue;
+      }
       // Settled means native generation ended, not that recording committed.
       // Absence from a bounded/lagging page cannot delete a live-only fact.
       const uncommitted = !sameCanonicalContent(
@@ -920,8 +982,9 @@ export class NexusSessionStreamStore {
     const sameLedger =
       !page?.headRootId || !current.pactRootId ||
       page.headRootId === current.pactRootId;
+    const resetSavedWindow = Boolean(page && (replaceSettledRows || page.tailReset));
     const canonicalIds = new Set<string>(
-      sameLedger && !(page && replaceSettledRows)
+      sameLedger && !resetSavedWindow
         ? this.canonicalRows.get(session)
         : [],
     );
@@ -938,7 +1001,7 @@ export class NexusSessionStreamStore {
         (page.canonicalContent ?? rows).filter((row) =>
           canonicalIds.has(rowIdentity(row)),
         ),
-        !sameLedger || replaceSettledRows,
+        !sameLedger || resetSavedWindow,
       );
     }
     const retainedIds = [...current.rows.keys()].filter(id => nextRows.has(id));
@@ -960,10 +1023,10 @@ export class NexusSessionStreamStore {
         (observedOrder ?? page?.liveRowIds ?? rows.map(rowIdentity)).filter((id) => nextRows.has(id)),
       ),
     );
-    if (!sameLedger || (page && replaceSettledRows)) this.historyGaps.delete(session);
+    if (!sameLedger || resetSavedWindow) this.historyGaps.delete(session);
     // One page is one contiguous stretch; whether it joins the saved rows the
     // lane already holds is known only by overlap or adjacent positions.
-    if (page) this.recordHistoryPage(session, orderedRows, (id) => Boolean(page.joinsPrevious) || current.rows.has(id),
+    if (page) this.recordHistoryPage(session, orderedRows, (id) => Boolean(page.joinsPrevious) || (!page.tailReset && current.rows.has(id)),
       page.canonicalRowIds ?? rows.map(rowIdentity), false);
     const nativeSubmissions = this.observeNativeSubmissions(current, orderedRows.values());
     trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) =>
@@ -1434,14 +1497,18 @@ export class NexusSessionStreamStore {
       if (mutation.state === "active" && episode.phase === "started") {
         const previous = current.compaction.active ?? current.compaction.lastCompleted;
         if (sameCompactionKey(episode, previous)) return;
+        const stamped: NexusCompactionEpisode = {
+          ...episode,
+          startedEpoch: nextCompactionEpoch(),
+        };
         this.commit(mutation.session, {
           ...current,
           seenSourceEvents: commitSeen(),
-          compaction: { active: episode, lastCompleted: null },
+          compaction: { active: stamped, lastCompleted: null },
         });
         if (mutation.compactionStartObserved !== false) {
           this.onCompactionObserved?.(mutation.session, {
-            kind: "started", episode, revision: current.revision + 1,
+            kind: "started", episode: stamped, revision: current.revision + 1,
             receiveSequence: mutation.compactionReceiveSequence,
           });
         }
@@ -1827,7 +1894,7 @@ export class NexusSessionStreamStore {
       const previous =
         queueCommands.get(mutation.command.commandId) ??
         (optimisticId ? current.queueCommands.get(optimisticId) : undefined);
-      const updated = {
+      const updated: NexusQueueCommand = {
         ...previous,
         ...mutation.command,
         ...(knownClientMessageId
@@ -1838,6 +1905,14 @@ export class NexusSessionStreamStore {
         createdAt:
           mutation.command.createdAt || previous?.createdAt || Date.now(),
       };
+      if (
+        !(
+          mutation.command.state === "completed" &&
+          mutation.command.nativeQueued === true
+        )
+      ) {
+        delete updated.nativeQueued;
+      }
       queueCommands.set(mutation.command.commandId, updated);
       trimQueueCommands(queueCommands);
       this.commit(mutation.session, {
@@ -2222,6 +2297,41 @@ export class NexusSessionStreamStore {
       }
     }
     return observed ?? prior;
+  }
+
+  recordNativeSubmissions(
+    session: string,
+    runtimeSessionId: string,
+    delivered: readonly { commandId: string; clientMessageId: string; text: string }[],
+  ): void {
+    if (!session || !runtimeSessionId || delivered.length === 0) return;
+    const current = this.currentState(session);
+    if (current.runtimeSessionId !== runtimeSessionId || !current.queueCommands.size) return;
+    let next: Map<string, NativeSubmission> | undefined;
+    for (const item of delivered) {
+      const command = current.queueCommands.get(item.commandId);
+      if (
+        !command ||
+        command.sessionId !== runtimeSessionId ||
+        command.correlationOwned !== true ||
+        !command.clientMessageId ||
+        command.clientMessageId !== item.clientMessageId ||
+        command.text !== item.text
+      ) {
+        continue;
+      }
+      const existing = (next ?? current.nativeSubmissions).get(item.clientMessageId);
+      if (existing?.commandId === command.commandId && existing.text === command.text) {
+        continue;
+      }
+      next ??= new Map(current.nativeSubmissions);
+      next.set(item.clientMessageId, { commandId: command.commandId, text: command.text });
+    }
+    if (!next) return;
+    this.commit(session, {
+      ...current,
+      nativeSubmissions: next,
+    });
   }
 
   private commit(session: string, state: NexusSessionStreamState): void {

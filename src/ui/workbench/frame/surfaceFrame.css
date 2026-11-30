@@ -331,7 +331,7 @@
 /* Menus */
 .lens-surface-frame-menu {
   min-width: 15rem;
-  max-width: min(22rem, calc(100vw - 16px));
+  max-width: min(30rem, calc(100vw - 16px));
 }
 
 .lens-surface-frame-menu-label {
@@ -365,9 +365,19 @@
   white-space: nowrap;
 }
 
+[data-frame-action] > .lens-surface-frame-menu-text {
+  flex: 1 0 auto;
+  overflow: visible;
+  text-overflow: clip;
+}
+
 .lens-surface-frame-menu-key {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
   margin-left: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--lens-font-mono, monospace);
   font-size: 11px;
   color: var(--color-muted-foreground, var(--lens-text-muted));

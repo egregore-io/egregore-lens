@@ -9,7 +9,9 @@ import { Chip, EmptyState, Row, SectionHeader, StyledRow } from "@/ui/design/pat
 import { Identicon } from "@/ui/design/primitives/display/Identicon";
 import { useProjectsHomeRail } from "@/ui/extensions/projects-dashboard/projectsHomeCounts";
 import {
-  ProjectsHomeManagerAvatar, type ProjectsHomeFleet,
+  ProjectsFleetCompactingBadge,
+  ProjectsHomeManagerAvatar,
+  type ProjectsHomeFleet,
 } from "@/ui/extensions/projects-dashboard/ProjectsHomeFleet";
 import { useProjectRailAgentsChannels } from "@/ui/extensions/projects-dashboard/ProjectRailAgentsChannels";
 import { projectAccentStyle, projectIconForValue } from "../projectRailData";
@@ -41,13 +43,14 @@ function ProjectHomeFleetGroup({ fleet, projectId }: { fleet: ProjectsHomeFleet;
         disabled={!member.openable || member.state === "unavailable"}
         onClick={() => fleet.open(member)} title={member.statusLabel}>
         <Identicon seed={member.label} /><span>{member.label}</span>
+        {member.compacting && <ProjectsFleetCompactingBadge compacting={member.compacting} />}
         {member.linkId === fleet.manager?.linkId && <Chip>PM</Chip>}
       </StyledRow>
     );
   }
   return <>
-    {body.ready && shownLinks.length > 0 ? body.body : fleet.members.filter(member => !hiddenIds.has(member.linkId)).map(memberRow)}
-    {!fleet.links.length && <EmptyState className="lens-home-rail-empty">{fleet.loaded ? "No agents or channels linked." : "Fleet unavailable."}</EmptyState>}
+    {body.ready ? body.body : fleet.members.filter(member => !hiddenIds.has(member.linkId)).map(memberRow)}
+    {!body.ready && !fleet.links.length && <EmptyState className="lens-home-rail-empty">{fleet.loaded ? "No agents or channels linked." : "Fleet unavailable."}</EmptyState>}
     {inactive.length > 0 && <>
       <StyledRow className="lens-home-rail-inactive" as="button" density="compact" aria-expanded={showInactive} onClick={() => setShowInactive(!showInactive)}>
         {showInactive ? <ChevronDown size={13} /> : <ChevronRight size={13} />} {inactive.length} inactive
@@ -102,10 +105,11 @@ function ProjectHomeRow({ project, count, fleet, onOpen }: {
   );
 }
 
-export function ProjectHomeIndex({ homePaneId, groups, error, onOpenProjectDashboard, onCreateProject }: {
+export function ProjectHomeIndex({ homePaneId, groups, error, loading = false, onOpenProjectDashboard, onCreateProject }: {
   homePaneId: string | null;
   groups: readonly { project: ProjectMeta }[];
   error: string | null;
+  loading?: boolean;
   onOpenProjectDashboard: OpenProject;
   onCreateProject(): void;
 }) {
@@ -132,7 +136,7 @@ export function ProjectHomeIndex({ homePaneId, groups, error, onOpenProjectDashb
         </SectionHeader>
         {error && <div role="alert" className="lens-rail-meta lens-rail-error">{error}</div>}
         {visible.map(({ project }) => <ProjectHomeRow key={project.id} project={project} fleet={fleets.get(project.id)} count={counts[project.id] ?? 0} onOpen={onOpenProjectDashboard} />)}
-        {!visible.length && !error && <EmptyState className="lens-home-rail-empty">{live.length ? "No projects match." : "No projects yet."}</EmptyState>}
+        {!visible.length && !error && <EmptyState className="lens-home-rail-empty">{loading ? "Loading projects…" : live.length ? "No projects match." : "No projects yet."}</EmptyState>}
       </div>
     </div>
   );

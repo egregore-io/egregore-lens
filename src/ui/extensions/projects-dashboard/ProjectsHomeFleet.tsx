@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
+import type { ProjectFleetCompaction } from "@/ports";
 import { useLensRuntime } from "@/runtime";
 import type { ProjectManagerState, ProjectRuntimeLink } from "@/runtime/types/projects";
+import {
+  dedupeMachineSubagents,
+  type RunningSubagentItem,
+  type SubagentParentSource,
+} from "@/ui/extensions/host";
 import { ProjectManagerAvatar } from "./ProjectIndicators";
 import { useProjectLinkedFleetAndLinks } from "./useProjectLinkedFleet";
 
@@ -42,6 +48,54 @@ export function useProjectsHomeFleet(projectId: string) {
 }
 
 export type ProjectsHomeFleet = ReturnType<typeof useProjectsHomeFleet>;
+
+export function machineSubagentsFromFleets(
+  fleets: Iterable<Pick<ProjectsHomeFleet, "members" | "links">>,
+): RunningSubagentItem[] {
+  const sources: SubagentParentSource[] = [];
+  for (const fleet of fleets) {
+    const linksById = new Map(fleet.links.map((link) => [link.id, link]));
+    for (const member of fleet.members) {
+      if (!member.live || member.state !== "online" || !member.subagents?.length) {
+        continue;
+      }
+      const link = linksById.get(member.linkId);
+      sources.push({
+        agentId: member.agentId ?? link?.target_id ?? null,
+        sessionId: member.sessionId ?? null,
+        parentAgent: member.label,
+        subagents: member.subagents,
+      });
+    }
+  }
+  return dedupeMachineSubagents(sources);
+}
+
+export function fleetCompactingTooltip(compacting: ProjectFleetCompaction): string {
+  const base = compacting.trigger
+    ? `Compacting context · ${compacting.trigger}`
+    : "Compacting context";
+  return compacting.waitingCount && compacting.waitingCount > 0
+    ? `${base} · ${compacting.waitingCount} waiting`
+    : base;
+}
+
+export function ProjectsFleetCompactingBadge({
+  compacting,
+}: {
+  compacting: ProjectFleetCompaction;
+}) {
+  return (
+    <span
+      className="lens-projects-compacting"
+      data-testid="projects-fleet-compacting"
+      title={fleetCompactingTooltip(compacting)}
+    >
+      <span className="lens-projects-compacting-spin" aria-hidden="true" />
+      <span>Compacting</span>
+    </span>
+  );
+}
 
 export function ProjectsHomeManagerAvatar({ fleet, projectName, compact = false }: {
   fleet: ProjectsHomeFleet;

@@ -15,6 +15,7 @@ import {
   IconButton,
 } from "@/ui/design/primitives";
 import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import { getActiveViewSlotLocks, isLeftRailToggleLocked } from "@/stores/workbench/layout/viewSlotLocks";
 import { setRailShellMode } from "@/stores/workbench/railShell";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { requestPaneActivation } from "@/ui/workbench/routing";
@@ -55,9 +56,16 @@ export function TitleBar({
   const { setSlotOpen } = useLayoutMax();
   const layout = useLayoutPort();
   const toggleRail = (targetOpen: boolean) => {
+    if (isLeftRailToggleLocked(getActiveViewSlotLocks(), layout.state)) {
+      return;
+    }
     if (!targetOpen) {
-      layout.closeRegion("left");
-      setSlotOpen("left", false);
+      // Collapse to the 46px icon spine rather than hiding the rail completely.
+      setRailShellMode("spine");
+      if (layout.state.regions.left.mode !== "open") {
+        layout.restoreRegion("left");
+        setSlotOpen("left", true);
+      }
       return;
     }
     // Restoring the rail always lands on the full panel, not a bare spine.
@@ -236,6 +244,7 @@ function renderFileMenuItem({
   return (
     <DropdownMenuItem
       key={item.kind}
+      disabled={item.disabled}
       onSelect={() => onRailToggle(item.targetOpen)}
     >
       {item.label}

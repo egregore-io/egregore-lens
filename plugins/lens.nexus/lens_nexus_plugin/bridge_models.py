@@ -29,6 +29,8 @@ from lens_nexus.models import (
     FrozenSessionModelSelection,
     SessionModelCatalog,
     NativeConfigSessionModelCatalog,
+    Subagent,
+    parse_subagents_field,
 )
 from lens_nexus.models.sessions import ConfigureSessionModelResult, QueueTurnObservation, PromptOutcome
 from lens_nexus.models.runtime_telemetry import RuntimeModelReport
@@ -123,6 +125,7 @@ class NexusSubmissionRecoveryResult(NexusQueueDismissResult):
 
 class NexusThread(_Camel):
     name: str
+    thread_id: str | None = Field(default=None, alias="threadId")
     members: list[str]
     last_at: int | None = Field(default=None, alias="lastAt")
 
@@ -158,6 +161,9 @@ class NexusHistoryResult(_Camel):
     has_before: bool | None = Field(default=None, alias="hasBefore")
 
 
+NexusSubagent = Subagent
+
+
 class NexusMember(_Camel):
     # Live gateway (re-pinned 2026-07-03) has no agentId on member rows;
     # derived from sessionId when absent. kind/tier are new live fields.
@@ -176,6 +182,14 @@ class NexusMember(_Camel):
     project: str | None = None
     presence: str
     current_work: str | None = Field(default=None, alias="currentWork")
+    subagents: list[NexusSubagent] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @field_validator("subagents", mode="before")
+    @classmethod
+    def _parse_subagents(cls, value: Any) -> list[Subagent] | None:
+        return parse_subagents_field(value)
 
 
 class NexusMembersResult(_Camel):
@@ -217,6 +231,14 @@ class NexusRuntime(_Camel):
     # render as "not reported" — nothing downstream may fabricate one.
     model: str | None = None
     model_report: RuntimeModelReport | None = Field(default=None, alias="modelReport")
+    subagents: list[NexusSubagent] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @field_validator("subagents", mode="before")
+    @classmethod
+    def _parse_subagents(cls, value: Any) -> list[Subagent] | None:
+        return parse_subagents_field(value)
 
 
 class NexusRuntimesResult(_Camel):
@@ -870,6 +892,28 @@ class NexusCommandCatalogResult(_Camel):
     commands: list[NexusCommandDescriptor] = Field(default_factory=list)
 
 
+class NexusSessionSkillsArgs(_Camel):
+    harness: StrictStr | None = Field(default=None, max_length=128)
+    cwd: StrictStr | None = Field(default=None, max_length=4096)
+    expected_gateway_url: StrictStr | None = Field(
+        default=None, alias="expectedGatewayUrl", max_length=4096
+    )
+
+
+class NexusAgentSkill(_Camel):
+    name: StrictStr
+    description: StrictStr = ""
+    source: Literal["project", "user", "plugin"]
+    argument: StrictStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class NexusSessionSkillsResult(_Camel):
+    harness: str | None = None
+    skills: list[NexusAgentSkill] = Field(default_factory=list)
+
+
 class NexusAgentLifecycleArgs(_Camel):
     name: str
 
@@ -982,6 +1026,28 @@ class NexusQueueDismissArgs(_Camel):
     evidence: Literal["unconfirmed", "other"]
 
 
+class NexusNativeQueuedItem(_Camel):
+    command_id: StrictStr = Field(alias="commandId", min_length=1, max_length=256)
+    client_message_id: StrictStr = Field(alias="clientMessageId", min_length=1, max_length=256)
+    text: StrictStr = Field(max_length=524_288)
+
+
+class NexusReconcileNativeQueuedArgs(_Camel):
+    name: StrictStr
+    agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
+    session_id: StrictStr = Field(alias="sessionId", min_length=1, max_length=256)
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", min_length=1, max_length=4096)
+    source_generation: StrictStr = Field(alias="sourceGeneration", min_length=1, max_length=256)
+    commands: list[NexusNativeQueuedItem] = Field(min_length=1, max_length=128)
+
+
+class NexusReconcileNativeQueuedResult(_Camel):
+    session_id: StrictStr = Field(alias="sessionId")
+    source_generation: StrictStr = Field(alias="sourceGeneration")
+    delivered: list[NexusNativeQueuedItem] = Field(default_factory=list)
+    complete: bool = True
+
+
 class NexusReadMessageArgs(_Camel):
     id: str
 
@@ -1006,9 +1072,34 @@ class NexusObserveToolCall(_Camel):
     result: str = ""
 
 
+class NexusCompactionEpisode(_Camel):
+    operation_id: str = Field(alias="operationId")
+    phase: Literal["started", "ended"]
+    source: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    trigger: Literal["auto", "manual"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    vendor_version: str | None = Field(
+        default=None, alias="vendorVersion", exclude_if=lambda value: value is None
+    )
+    started_at: int | None = Field(
+        default=None, alias="startedAt", exclude_if=lambda value: value is None
+    )
+    ended_at: int | None = Field(
+        default=None, alias="endedAt", exclude_if=lambda value: value is None
+    )
+    duration_ms: int | None = Field(
+        default=None, alias="durationMs", exclude_if=lambda value: value is None
+    )
+    detail: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class NexusObserveEvent(_Camel):
     id: str | None = None
-    channel: Literal["reasoning"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    channel: Literal["reasoning", "compaction"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    compaction: NexusCompactionEpisode | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     occurrence_id: str | None = Field(default=None, alias="occurrenceId",
                                      exclude_if=lambda value: value is None)
     message_id: str | None = Field(default=None, alias="messageId")
@@ -1083,6 +1174,7 @@ class NexusRenameAgentResult(_Camel):
 
 class NexusDeleteThreadArgs(_GatewaySelectorArgs):
     name: str
+    expected_thread_id: str | None = Field(default=None, alias="expectedThreadId")
 
 
 class NexusThreadMemberArgs(_GatewaySelectorArgs):

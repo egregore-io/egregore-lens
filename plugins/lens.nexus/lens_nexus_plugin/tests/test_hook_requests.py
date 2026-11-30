@@ -127,7 +127,8 @@ def test_fake_gateway_bind_gap_reconnect_reply_and_retirement():
                     await value.hook_request_reply(HookReply(**{**answer, **bad}), handle)
             assert posts == []
             result = await value.hook_request_reply(HookReply(**answer), handle)
-            assert result.model_dump(by_alias=True, exclude_none=True) == RECEIPT
+            assert result.model_dump(by_alias=True, exclude_none=True) == {**RECEIPT, "firstWinner": False}
+            assert result.first_winner is False
             assert posts[-1] == ("/api/v1/sessions/s_test/acp-requests/q1/respond", "Bearer fixture",
                                  {"runtimeId": "r_test", "method": METHOD, "outcome": answer["outcome"]})
             reply_status[0] = 403
@@ -135,7 +136,9 @@ def test_fake_gateway_bind_gap_reconnect_reply_and_retirement():
                 await value.hook_request_reply(HookReply(**answer), handle)
             assert "PRIVATE_BODY" not in str(caught.value)
             reply_status[0] = 200
-            assert (await value.hook_request_reply(HookReply(**answer), handle)).resolved_by == "lens"
+            win = await value.hook_request_reply(HookReply(**answer), handle)
+            assert win.resolved_by == "lens"
+            assert win.first_winner is True
             trigger.set()
             await next_kind("disconnected")
             assert (await next_kind("frame"))["streamIncarnation"] == "2"
@@ -144,7 +147,8 @@ def test_fake_gateway_bind_gap_reconnect_reply_and_retirement():
             with pytest.raises(Exception):
                 await value.hook_request_reply(HookReply(**answer), handle)
             settled = await value.hook_request_reply(HookReply(**{**answer, "streamIncarnation": "2"}), handle)
-            assert settled.model_dump(by_alias=True, exclude_none=True) == RECEIPT
+            assert settled.model_dump(by_alias=True, exclude_none=True) == {**RECEIPT, "firstWinner": False}
+            assert settled.first_winner is False
             await value.hook_requests_unwatch(HookUnwatch(watchId="w"), handle)
             with pytest.raises(Exception):
                 await value.hook_request_reply(HookReply(**{**answer, "streamIncarnation": "2"}), handle)
@@ -917,3 +921,89 @@ def test_native_settlement_reads_omitted_unknown_evidence_as_null():
     assert parse_frame(raw, "a_test", "s_test")["nativeEvidence"] == {
         **evidence, "keyInputAfterAsk": None, "emptyAnswers": None,
     }
+
+
+def test_hook_request_reply_preserves_first_winner_and_ignores_smuggled_flag():
+    """T-481 R2: 409 already_settled (e.g. competing Lens cancel), 503, and local cache hits emit firstWinner=False."""
+    from lens_nexus.transport.hook_requests import HookStream
+    from lens_nexus_plugin.hook_watches import _Watch
+
+    url = "http://127.0.0.1:49999"
+    auth = NexusAuth(bearer="fixture", gateway=url)
+    responses = [
+        # 1. HTTP 409 winning Lens cancellation (no selectedOptionId) with smuggled firstWinner=True
+        httpx.Response(409, json={
+            "requestId": "q1",
+            "state": "settled",
+            "resolvedBy": "lens",
+            "settledAtMs": 50,
+            "error": "already_settled",
+            "firstWinner": True,
+        }),
+        # 2. HTTP 503 delivery_unknown -> first_winner=False
+        httpx.Response(503, json={"error": "request_detached", "settledAtMs": 60}),
+        # 3. HTTP 200 winning Lens reply -> first_winner=True
+        httpx.Response(200, json={
+            "requestId": "q2",
+            "state": "settled",
+            "resolvedBy": "lens",
+            "selectedOptionId": "o1",
+            "settledAtMs": 70,
+        }),
+    ]
+
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return responses.pop(0)
+
+    async def scenario():
+        watches = HookWatchRegistry()
+        backend = NexusBackend.__new__(NexusBackend)
+        backend._host = SimpleNamespace(require_capability=Mock())
+        backend._hook_watches = watches
+        backend._captured_source = AsyncMock(return_value=(None, url, auth))
+        backend._check_captured_source = AsyncMock()
+        backend._require_portable_session_write_auth = Mock()
+        backend._client = AsyncMock(
+            side_effect=lambda: (httpx.AsyncClient(base_url=url, headers=auth.headers_for(url),
+                                                   transport=httpx.MockTransport(handler)), url)
+        )
+        watch = _Watch(
+            HookStream(SessionTarget(url, LANE["agentId"], LANE["sessionId"]), auth),
+            lambda _e: None,
+            {**LANE, "gatewayUrl": url, "watchId": "w"},
+        )
+        item2 = {**ITEM, "requestId": "q2"}
+        watch.publish({"kind": "frame", "frame": parse_frame(
+            {"t": "acp.requests.snapshot", **SCOPE, "streamIncarnation": "inc", "seq": 0, "items": [ITEM, item2]},
+            LANE["agentId"], LANE["sessionId"],
+        )})
+        watches._watches["w"] = watch
+
+        reply_q1 = HookReply(
+            watchId="w", gatewayUrl=url, **SCOPE, requestId="q1",
+            streamIncarnation="inc", offerSeq=0, method=METHOD,
+            outcome={"outcome": "selected", "optionId": "o1"},
+        )
+        res_409 = await backend.hook_request_reply(reply_q1, None)
+        assert res_409.state == "settled" and res_409.resolved_by == "lens" and res_409.selected_option_id is None
+        assert res_409.first_winner is False
+        assert res_409.model_dump(by_alias=True, exclude_none=True)["firstWinner"] is False
+
+        res_503 = await backend.hook_request_reply(reply_q1, None)
+        assert res_503.state == "delivery_unknown" and res_503.first_winner is False
+
+        # Local cached settled receipt returns first_winner=False without making another HTTP call
+        res_cached = await backend.hook_request_reply(reply_q1, None)
+        assert res_cached.state == "delivery_unknown" and res_cached.first_winner is False
+
+        reply_q2 = HookReply(
+            watchId="w", gatewayUrl=url, **SCOPE, requestId="q2",
+            streamIncarnation="inc", offerSeq=0, method=METHOD,
+            outcome={"outcome": "selected", "optionId": "o1"},
+        )
+        res_200 = await backend.hook_request_reply(reply_q2, None)
+        assert res_200.state == "settled" and res_200.resolved_by == "lens" and res_200.first_winner is True
+        assert res_200.model_dump(by_alias=True, exclude_none=True)["firstWinner"] is True
+        assert responses == []
+
+    asyncio.run(scenario())

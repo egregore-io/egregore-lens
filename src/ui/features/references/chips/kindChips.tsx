@@ -2,9 +2,9 @@
 // "hover shows, click goes to where the thing lives"; "hover should work for
 // every chip too"). References in text draw these, and so does every place
 // in the app that shows a ticket, decision, channel, agent or file as a chip.
-import { useContext, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
+import { forwardRef, useCallback, useContext, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
-import { AgentLaneOpened, ReferenceRailAvailable, TicketReferenceTarget, useReferenceScope } from "../ReferenceScope";
+import { AgentLaneOpened, InActionBoardHost, ReferenceRailAvailable, useReferenceScope } from "../ReferenceScope";
 import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
@@ -20,6 +20,7 @@ import {
   openReference,
   openScopedReference,
   resolveScopedName,
+  scopedPeekKey,
   scopedReferenceStyle,
   subscribeScopedReferences,
   scopedReferencesRevision,
@@ -27,6 +28,7 @@ import {
   type ReferenceScope,
   type ScopedReferenceEntry,
 } from "../references";
+import { hasAgentPeekDraft, subscribeAgentPeekDraft } from "./agentPeekDrafts";
 import { useReferenceData } from "./referenceData";
 import { useAliasData, fileKey, fileLoader, type FileFacts } from "./referenceLoaders";
 import {
@@ -41,7 +43,7 @@ import {
   TicketMark,
   type ChipState,
 } from "./ReferenceChip";
-import { ReferencePeek, useInsidePeek } from "./ReferencePeek";
+import { ReferencePeek, useInsidePeek, usePeekPopout } from "./ReferencePeek";
 
 function useOpenContext() {
   const layout = useLayoutPortOptional();
@@ -105,6 +107,61 @@ export function ReferenceMenu({ source, openChat, overlay, rail, link, id, idLab
 
 // ---- ticket ----------------------------------------------------------------
 
+const TicketChipTrigger = forwardRef<HTMLElement, {
+  alias: string;
+  written: string;
+  referenceKind: string;
+  status: string | null;
+  scope: string;
+  chipState: ChipState | null;
+  description?: string;
+  onBoard: boolean;
+  openRail: (from?: HTMLElement | null) => void;
+  fallbackOpen: () => void;
+}>(function TicketChipTrigger({
+  alias,
+  written,
+  referenceKind,
+  status,
+  scope,
+  chipState,
+  description,
+  onBoard,
+  openRail,
+  fallbackOpen,
+  ...rest
+}, ref) {
+  const popout = usePeekPopout();
+  return (
+    <ReferenceChip
+      ref={ref}
+      {...rest}
+      kind="ticket"
+      written={written}
+      label={alias}
+      mark={<TicketMark status={status} scope={scope} />}
+      state={chipState}
+      description={description}
+      referenceKind={referenceKind}
+      className="lens-ref-link"
+      data-state={popout?.open ? "open" : undefined}
+      {...linkActivation((alternate, from) => {
+        if (alternate) {
+          if (openTicketAnywhere(alias, "popup", from) === "fallback") fallbackOpen();
+          return;
+        }
+        if (onBoard) {
+          openRail(from);
+        } else if (popout) {
+          popout.toggle(from ?? null);
+        } else {
+          fallbackOpen();
+        }
+      })}
+    />
+  );
+});
+
 export function TicketChip({ alias, written = alias, referenceKind = "ticket" }: { alias: string; written?: string; referenceKind?: string }) {
   const context = useOpenContext();
   const state = useAliasData(alias, "task");
@@ -116,42 +173,40 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
         : stage === "cancelled" ? "cancelled"
           : state?.status === "loading" ? "loading" : null;
   const reference: Reference = { kind: "ticket", text: written, value: alias, alias };
-  // A click opens the ticket over the window (Owner: "Modal overlay"); where no
-  // overlay is mounted, the right rail. Never a split.
   const open = () => {
     if (openReferenceOverlay({ kind: "ticket", alias })) return;
     if (!openReference(reference, context)) void goToSource({ kind: "ticket", alias }, context);
   };
-  const ticketTarget = useContext(TicketReferenceTarget);
+  const inActionBoard = useContext(InActionBoardHost);
   const railAvailable = useContext(ReferenceRailAvailable);
+  const onBoard = inActionBoard && railAvailable;
   const source: SourceTarget = { kind: "ticket", alias };
   return (
     <ReferencePeek
       target={{ kind: "ticket", alias }}
-      actions={{ label: "Go to board", open: () => void goToSource(source, context) }}
+      actions={{ label: "Go to Action Board", open: () => void goToSource(source, context) }}
       label={`${alias} preview`}
       anchor="text"
+      popoutOnClick={!onBoard}
     >
       <ReferenceMenu source={source} overlay={{ kind: "ticket", alias }} rail={alias} link={written} id={alias}>
-      <ReferenceChip
-        kind="ticket"
-        written={written}
-        label={alias}
-        mark={<TicketMark status={task?.status ?? null} scope={task?.egregoreProjectId ?? ""} />}
-        state={chipState}
-        description={task ? ticketStatusLabel(task) : chipState === "missing" ? "not found" : undefined}
-        referenceKind={referenceKind}
-        className="lens-ref-link"
-        {...linkActivation((alternate, from) => {
-          if (alternate && openTicketAnywhere(alias, "popup", from) !== "fallback") return;
-          if (ticketTarget === "rail" && railAvailable && !alternate) {
+        <TicketChipTrigger
+          alias={alias}
+          written={written}
+          referenceKind={referenceKind}
+          status={task?.status ?? null}
+          scope={task?.egregoreProjectId ?? ""}
+          chipState={chipState}
+          description={task ? ticketStatusLabel(task) : chipState === "missing" ? "not found" : undefined}
+          onBoard={onBoard}
+          openRail={(from) => {
             if (openTicketAnywhere(alias, "rail", from) === "fallback") {
               if (context.layout) openTaskTab(context.layout, alias);
               else open();
             }
-          } else open();
-        })}
-      />
+          }}
+          fallbackOpen={open}
+        />
       </ReferenceMenu>
     </ReferencePeek>
   );
@@ -266,6 +321,45 @@ export function FileChip({
 
 // ---- agents, channels, Nexus links (a plugin's declared kinds) --------------
 
+const AgentMentionChip = forwardRef<HTMLElement, {
+  written: string;
+  label: string;
+  name: string;
+  referenceKind: string;
+  hasDraft: boolean;
+  onOpen: () => void;
+  onClick?: (event: MouseEvent<HTMLElement>) => void;
+}>(function AgentMentionChip({
+  written,
+  label,
+  name,
+  referenceKind,
+  hasDraft,
+  onOpen,
+  onClick,
+  ...rest
+}, ref) {
+  return (
+    <ReferenceChip
+      ref={ref}
+      {...rest}
+      kind="agent"
+      written={written}
+      label={label}
+      mark={<AgentMark name={name} />}
+      referenceKind={referenceKind}
+      hasDraft={hasDraft}
+      className="lens-ref-link"
+      onClick={(event: MouseEvent<HTMLElement>) => {
+        onClick?.(event);
+        event.preventDefault();
+        event.stopPropagation();
+        onOpen();
+      }}
+    />
+  );
+});
+
 export function ScopedChip({
   reference,
   entry,
@@ -286,20 +380,48 @@ export function ScopedChip({
     if (overlay && openReferenceOverlay(overlay)) return;
     if (openScopedReference(reference, entry, scope) && style === "agent") laneOpened?.();
   };
+  const currentPeekKey = useCallback(() => scopedPeekKey(reference.kind, entry), [entry, reference.kind]);
+  const peekKey = useSyncExternalStore(subscribeScopedReferences, currentPeekKey, currentPeekKey);
+  const subscribeDraft = useCallback(
+    (listener: () => void) => (style === "agent" ? subscribeAgentPeekDraft(peekKey, listener) : () => undefined),
+    [peekKey, style],
+  );
+  const readDraft = useCallback(() => (style === "agent" ? hasAgentPeekDraft(peekKey) : false), [peekKey, style]);
+  const hasDraft = useSyncExternalStore(subscribeDraft, readDraft, readDraft);
   const name = reference.value;
   const label = style === "link" ? `${reference.text.slice(0, reference.text.length - reference.value.length)}${name.slice(0, 8)}` : name;
   return (
-    <ReferencePeek target={{ kind: "scoped", style, reference, entry, scope }} actions={{ label: style === "agent" ? "Open chat" : style === "channel" ? "Open channel" : "Open", open, conversation: overlay ? () => void goToSource(source, context) : undefined }} label={`${reference.text} preview`} anchor="text">
+    <ReferencePeek
+      target={{ kind: "scoped", style, reference, entry, scope }}
+      actions={{
+        label: style === "agent" ? "Open chat" : style === "channel" ? "Open channel" : "Open",
+        open,
+        conversation: overlay ? () => void goToSource(source, context) : undefined,
+      }}
+      label={style === "channel" ? `#${name} preview` : `${reference.text} preview`}
+      anchor="text"
+    >
       <ReferenceMenu source={source} {...(overlay ? { overlay } : {})} link={reference.text} id={style === "link" ? reference.text : reference.value}>
-      <ReferenceChip
-        kind={style === "agent" ? "agent" : style === "channel" ? "channel" : "link"}
-        written={reference.text}
-        label={label}
-        mark={style === "agent" ? <AgentMark name={name} /> : style === "channel" ? <ChannelMark /> : <MessageMark />}
-        referenceKind={reference.kind}
-        className="lens-ref-link"
-        onClick={clickOnly(open)}
-      />
+        {style === "agent" ? (
+          <AgentMentionChip
+            written={reference.text}
+            label={label}
+            name={name}
+            referenceKind={reference.kind}
+            hasDraft={hasDraft}
+            onOpen={open}
+          />
+        ) : (
+          <ReferenceChip
+            kind={style === "channel" ? "channel" : "link"}
+            written={reference.text}
+            label={label}
+            mark={style === "channel" ? <ChannelMark /> : <MessageMark />}
+            referenceKind={reference.kind}
+            className="lens-ref-link"
+            onClick={clickOnly(open)}
+          />
+        )}
       </ReferenceMenu>
     </ReferencePeek>
   );
@@ -434,7 +556,7 @@ export function PeekFor({
   if (ticket) {
     return (
       <ReferencePeek anchor={anchor} target={{ kind: "ticket", alias: ticket }}
-        actions={{ label: "Go to board", open: () => void goToSource({ kind: "ticket", alias: ticket }, context) }}
+        actions={{ label: "Go to Action Board", open: () => void goToSource({ kind: "ticket", alias: ticket }, context) }}
         label={`${ticket} preview`}>
         {children}
       </ReferencePeek>
@@ -457,20 +579,21 @@ export function PeekFor({
       </ReferencePeek>
     );
   }
+  const effectiveScope = scope ?? ambientScope;
   if (channel) {
-    const known = resolveScopedName("channel", channel, scope);
+    const known = resolveScopedName("channel", channel, effectiveScope);
     if (!known) return children;
     return (
       <ReferencePeek
           anchor={anchor}
-        target={{ kind: "scoped", style: "channel", reference: known.reference, entry: known.entry, scope }}
-        actions={{ label: "Open channel", open: () => void openScopedReference(known.reference, known.entry, scope) }}
-        label={`&${channel} preview`}
+        target={{ kind: "scoped", style: "channel", reference: known.reference, entry: known.entry, scope: effectiveScope }}
+        actions={{ label: "Open channel", open: () => void openScopedReference(known.reference, known.entry, effectiveScope) }}
+        label={`#${channel} preview`}
       >
         {children}
       </ReferencePeek>
     );
   }
-  if (person) return <PersonReferencePeek person={person} scope={scope} anchor={anchor} openOnClick={openOnClick}>{children}</PersonReferencePeek>;
+  if (person) return <PersonReferencePeek person={person} scope={effectiveScope} anchor={anchor} openOnClick={openOnClick}>{children}</PersonReferencePeek>;
   return children;
 }

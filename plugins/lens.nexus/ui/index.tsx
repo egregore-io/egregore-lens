@@ -19,7 +19,6 @@ import {
 import type { LensPlugin } from "./plugin-api";
 import {
   ChannelMessageTurn,
-  configureChannelMessageActions,
   NEXUS_CHANNEL_MESSAGE_KIND,
 } from "./channelMessage";
 import { makeChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
@@ -46,18 +45,19 @@ import { makeNexusPane } from "./components/NexusPane";
 import { makeNexusContextPane } from "./components/NexusContextPane";
 import { makeRailSection } from "./components/RailSection";
 import { conversationTitle, NexusUi } from "./runtime";
+import { normalizeNexusChatBindingTarget } from "./exactAgentSideChat";
 import { createNexusTerminalProvider } from "./terminalProvider";
 import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
 import { bindNexusChat } from "./interop";
 import { createNexusReferenceOwners, loadedMessagesOf } from "./nexusReferences";
 import { createWaitingRequestSource } from "./waitingRequests";
 import { createAgentHealthSource } from "./agentHealth";
+import { createPaletteItemSource } from "./paletteItems";
 
 let unregisterTerminalProvider: (() => void) | null = null;
 let unregisterBriefLane: (() => void) | null = null;
 
 let unregisterChannelMessage: (() => void) | null = null;
-let unregisterChannelMessageActions: (() => void) | null = null;
 let unregisterChannelIntro: (() => void) | null = null;
 let unregisterSignalTile: (() => void) | null = null;
 let unregisterHarnessNotice: (() => void) | null = null;
@@ -67,6 +67,7 @@ let interactiveDisposers: Array<() => void> = [];
 let unlistenOpenLane: (() => void) | null = null;
 let unregisterConversationResolver: (() => void) | null = null;
 let disposeWaitingRequests: (() => void) | null = null;
+let disposePaletteItems: (() => void) | null = null;
 let activeUi: NexusUi | null = null;
 
 const plugin: LensPlugin = {
@@ -98,34 +99,17 @@ const plugin: LensPlugin = {
     );
     disposeWaitingRequests?.();
     disposeWaitingRequests = null;
+    disposePaletteItems?.();
+    disposePaletteItems = null;
     activeUi?.dispose();
     const ui = new NexusUi(ctx);
     activeUi = ui;
-    unregisterChannelMessageActions?.();
-    unregisterChannelMessageActions = configureChannelMessageActions({
-      openAuthor: (name) => ui.openConversation("session", name),
-      openAuthorToSide: (name, placement) =>
-        ui.openSideChat(
-          "session",
-          name,
-          undefined,
-          undefined,
-          placement === "separate-pane" ? { placement: "split" } : undefined,
-        ),
-    });
     unregisterConversationResolver?.();
     unregisterConversationResolver = ctx.chatPlane.registerResolver({
       id: "lens.nexus.conversation",
+      normalizeTarget: normalizeNexusChatBindingTarget,
       resolve(binding) {
         const mode = binding.target.mode;
-        const target = binding.target.target;
-        if (
-          (mode !== "thread" && mode !== "session" && mode !== "dm") ||
-          typeof target !== "string" ||
-          !target
-        ) {
-          return null;
-        }
         const explicitAgentId =
           typeof binding.target.agentId === "string"
             ? binding.target.agentId.trim()
@@ -134,9 +118,29 @@ const plugin: LensPlugin = {
           typeof binding.target.sessionId === "string"
             ? binding.target.sessionId.trim()
             : "";
+        const explicitGatewayUrl =
+          typeof binding.target.gatewayUrl === "string"
+            ? binding.target.gatewayUrl.trim()
+            : "";
+        const rawTarget =
+          typeof binding.target.target === "string" ? binding.target.target : "";
+        const target =
+          rawTarget ||
+          (mode === "session" && explicitAgentId && explicitSessionId
+            ? binding.bindingRef?.title?.trim() ||
+              binding.bindingRef?.subject?.label?.trim() ||
+              explicitAgentId
+            : "");
+        if (
+          (mode !== "thread" && mode !== "session" && mode !== "dm") ||
+          !target
+        ) {
+          return null;
+        }
         const explicitAuthority =
           mode === "session" && explicitAgentId && explicitSessionId
             ? {
+                ...(explicitGatewayUrl ? { gatewayUrl: explicitGatewayUrl } : {}),
                 agentId: explicitAgentId,
                 sessionId: explicitSessionId,
               }
@@ -313,6 +317,8 @@ const plugin: LensPlugin = {
         messages: loadedMessagesOf(ui),
         // A full message id written anywhere is read by id (the existing read_message verb).
         readMessage: (id) => ctx.backend.invoke("read_message", { id }),
+        agentPeek: ui,
+        channelPeek: ui,
       });
       ctx.references.bind("agent", owners.agent);
       ctx.references.bind("channel", owners.channel);
@@ -331,6 +337,11 @@ const plugin: LensPlugin = {
         ctx.waitingAgentRequests.bindHealth(health);
       }
     }
+    if (ctx.paletteItems) {
+      const paletteSource = createPaletteItemSource(ui);
+      disposePaletteItems = paletteSource.dispose;
+      ctx.paletteItems.bind(paletteSource);
+    }
     return bindNexusChat(ctx);
   },
   deactivate() {
@@ -339,12 +350,12 @@ const plugin: LensPlugin = {
     unregisterRecordingEvidence = null;
     disposeWaitingRequests?.();
     disposeWaitingRequests = null;
+    disposePaletteItems?.();
+    disposePaletteItems = null;
     activeUi?.dispose();
     activeUi = null;
     unregisterChannelMessage?.();
     unregisterChannelMessage = null;
-    unregisterChannelMessageActions?.();
-    unregisterChannelMessageActions = null;
     unregisterChannelIntro?.();
     unregisterChannelIntro = null;
     unregisterSignalTile?.();

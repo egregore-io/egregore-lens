@@ -77,6 +77,7 @@ type ProjectsRailSectionsProps = {
   projectNameById: Map<string, string>;
   projects: ProjectMeta[];
   projectsError: string | null;
+  projectsLoading?: boolean;
   projectsHomeActive: boolean;
   projectsOpen: boolean;
   runningOpen: boolean;
@@ -129,6 +130,7 @@ export function ProjectsRailSections({
   projectNameById,
   projects,
   projectsError,
+  projectsLoading = false,
   projectsHomeActive,
   projectsOpen,
   runningOpen,
@@ -186,7 +188,7 @@ export function ProjectsRailSections({
   }
 
   if (projectsHomeActive) {
-    return <ProjectHomeIndex homePaneId={homePaneId} groups={projectGroups} error={projectsError} onCreateProject={onCreateProject}
+    return <ProjectHomeIndex homePaneId={homePaneId} groups={projectGroups} error={projectsError} loading={projectsLoading} onCreateProject={onCreateProject}
       onOpenProjectDashboard={rowFocus.openFromRow} />;
   }
 
@@ -349,7 +351,7 @@ export function ProjectsRailSections({
                   )}
                   {projectGroups.length === 0 ? (
                     <div className="lens-rail-meta lens-rail-note lens-rail-muted">
-                      No projects yet.
+                      {projectsLoading ? "Loading projects…" : "No projects yet."}
                     </div>
                   ) : (
                     projectGroups.map(({ project, sessions }) => (

@@ -567,7 +567,7 @@ export async function listSessionToolTimelineEvents(
         `/__lens/events/tool-timeline/${encodeURIComponent(session_id)}?${params}`,
       );
     },
-    fallbackPolicy: "always",
+    fallbackPolicy: "onlyWithoutBackend",
   });
 }
 

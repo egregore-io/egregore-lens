@@ -1,4 +1,5 @@
 import {
+  normalizeLayoutChatBindings,
   surfaceIdsInTree,
   type RegionId,
   type RegionLayout,
@@ -201,7 +202,9 @@ function normalizePersistedLayout(
   const surfacesChanged = surfaces !== state.surfaces;
   const rightChanged = nextRight !== right;
   const bottomChanged = bottom !== state.regions.bottom;
-  if (!surfacesChanged && !rightChanged && !bottomChanged) return state;
+  if (!surfacesChanged && !rightChanged && !bottomChanged) {
+    return normalizeLayoutChatBindings(state);
+  }
 
   const activeAway =
     (bottomChanged && state.activeRegionId === "bottom") ||
@@ -210,7 +213,7 @@ function normalizePersistedLayout(
   const activeSurfaceId = activeAway
     ? state.regions.main.activeSurfaceId ?? state.activeSurfaceId
     : state.activeSurfaceId;
-  return {
+  return normalizeLayoutChatBindings({
     ...state,
     activeRegionId,
     activeSurfaceId,
@@ -220,7 +223,7 @@ function normalizePersistedLayout(
       right: nextRight,
       bottom,
     },
-  };
+  });
 }
 
 /**

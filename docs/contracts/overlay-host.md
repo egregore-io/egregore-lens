@@ -84,18 +84,25 @@ the kind.
 - **I1 single-mount**: at most one `OverlayHost` and one `ToastHost` exist at the
   app root; a second mount throws at registration (sibling of the surface
   single-renderer invariant #6).
-- **I2 host-owns-escape**: Escape dismisses the top overlay first, then takeover
-  exit, then non-takeover exclusive exit (`OverlayHost.tsx:42-76`). A direct-mount
-  modal cannot install its own Escape listener that pre-empts the coordinator.
+- **I2 host-owns-escape**: Escape dismisses modal overlays first (host-managed
+  `OverlayHost` modals — with a non-dismissible top modal blocking fall-through
+  — followed by registered portaled modal dialogs via `bindModalEscapeDismissal`,
+  such as reference overlays, the Action Board ticket pop-up, the Overview
+  decision pop-up, and the Nexus sign-in dialog, in LIFO order), then floating workbench windows
+  (`registerFloatingEscapeDismissal`, e.g. `FloatingChatWindow`, in LIFO order),
+  then active takeover exit, then non-takeover exclusive exit
+  (`OverlayHost.tsx:58-92`, `escapeCoordinator.ts`). A direct-mount modal cannot
+  install its own Escape listener that pre-empts the coordinator.
   The coordinator's window bubble listener is the FALLBACK: an Escape already
-  consumed (`defaultPrevented`) before it reaches the window, such as a
-  feature-local popover or menu dismissing itself (Radix calls
-  `preventDefault` in its document capture listener), is left alone. The
-  coordinator returns before the overlay lookup, the takeover exit and the
-  region exit, and does not stop propagation again. An unconsumed Escape
-  keeps the order above exactly, including a non-dismissible top modal
-  blocking fall-through. No feature-specific listener or DOM selector is
-  involved (`escapeCoordinator.ts`, `EscapeCoordinator.test.ts`).
+  consumed (`defaultPrevented`) or part of IME composition (`isComposing` /
+  `keyCode === 229`) before it reaches the window, such as a feature-local
+  popover, editor, or menu dismissing itself (Radix calls `preventDefault` in
+  its document capture listener), is left alone. The coordinator returns before
+  the overlay lookup, floating dismissal, takeover exit, and region exit, and
+  does not stop propagation again. An unconsumed Escape keeps the order above
+  exactly, closing at most one surface per key press, including a
+  non-dismissible top modal blocking fall-through. No feature-specific listener
+  or DOM selector is involved (`escapeCoordinator.ts`, `EscapeCoordinator.test.ts`).
 - **I3 host-owns-backdrop**: backdrop dismissal is owned centrally
   (`OverlayHost.tsx:104-110`); no overlay component adds its own backdrop
   handler (already a stated invariant in `OverlayHost.tsx:22-24`; this contract

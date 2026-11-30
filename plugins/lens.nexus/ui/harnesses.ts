@@ -31,3 +31,13 @@ export function supportsSteer(kind: string | null | undefined): boolean {
   const resolved = harnessKind(kind);
   return resolved === "claude" || resolved === "codex";
 }
+
+/** Harnesses known not to report live compaction start/end signals.
+ * - opencode: no live compaction start/end lifecycle signal
+ * - hermes: emits session:compress source retirement only, not live compaction start/end
+ * - pi: no compaction signal */
+export const NO_COMPACTION_SIGNAL_HARNESSES: ReadonlySet<string> = new Set([
+  "opencode",
+  "hermes",
+  "pi",
+]);

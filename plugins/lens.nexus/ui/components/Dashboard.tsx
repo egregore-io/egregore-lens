@@ -7,9 +7,12 @@ import { useIdentityVersion, useNexusSnapshot } from "../hooks";
 import {
   harnessKind,
   isLivePresence,
+  machineSubagentsFromSnapshot,
   shortSession,
   visibleMembers,
+  type RunningSubagentItem,
 } from "../model";
+import { SubagentListPopover } from "@/ui/features/subagents";
 import { HARNESS_DESCRIPTORS, type HarnessDescriptor } from "../harnesses";
 import { LoopsPage } from "../LoopsPage";
 import { loopTargetGateway, loopTime, useLoopsList } from "../loopsApi";
@@ -45,6 +48,7 @@ export function makeDashboard(ui: NexusUi) {
     const members = visibleMembers(snapshot.members);
     const online = members.filter((m) => isLivePresence(m.presence)).length;
     const sessions = new Set(members.map((m) => m.sessionId)).size;
+    const machineSubagents = machineSubagentsFromSnapshot(snapshot);
 
     async function setGateway(url: string | null) {
       await ui.ctx.backend.invoke("set_gateway_url", { url });
@@ -142,6 +146,7 @@ export function makeDashboard(ui: NexusUi) {
         )}
         <DashboardNavigation gatewayOffline={Boolean(snapshot.gatewayOffline)} ui={ui} members={members.length} online={online} sessions={sessions}
           channels={snapshot.threads.length} firstChannel={snapshot.threads[0]?.name}
+          machineSubagents={machineSubagents}
           open={view => updateParams({ view })} />
 
         <div className="nx-dash-sect">
@@ -158,7 +163,7 @@ export function makeDashboard(ui: NexusUi) {
   };
 }
 
-function DashboardNavigation({ ui, gatewayOffline, members, online, sessions, channels, firstChannel, open }: {
+function DashboardNavigation({ ui, gatewayOffline, members, online, sessions, channels, firstChannel, machineSubagents, open }: {
   ui: NexusUi;
   gatewayOffline: boolean;
   members: number;
@@ -166,6 +171,7 @@ function DashboardNavigation({ ui, gatewayOffline, members, online, sessions, ch
   sessions: number;
   channels: number;
   firstChannel?: string;
+  machineSubagents: readonly RunningSubagentItem[];
   open(view: string): void;
 }) {
   const { data, error } = useLoopsList(ui.ctx.backend);
@@ -222,6 +228,16 @@ function DashboardNavigation({ ui, gatewayOffline, members, online, sessions, ch
           <span className="nx-card-sub">{data ? summary.join(" · ") : error ? "Unavailable" : "Loading…"}</span>
         </button>
       </div>
+      {machineSubagents.length > 0 ? (
+        <div className="nx-dash-subagents-bar" data-testid="nexus-dashboard-subagents-bar">
+          <SubagentListPopover
+            items={machineSubagents}
+            showParentAgent
+            triggerVariant="pill"
+            testId="nexus-dashboard-subagents"
+          />
+        </div>
+      ) : null}
       <section className="nx-dash-sect" aria-label="Notification sources">
         <h3>Notification sources</h3>
         {error && <p role="status">{error}</p>}

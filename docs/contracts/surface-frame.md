@@ -43,7 +43,8 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    | --- | --- | --- | --- | --- | --- |
    | Expand (Restore while expanded) | row | row | row | – | OS |
    | Split right / down | menu | menu | menu | – | – |
-   | Move to main | – | menu | menu | – | – |
+   | Move to center | – | menu | menu | – | – |
+   | Move to right rail | menu | menu | – | – | – |
    | Pop out | menu | menu | row | here | – |
    | Pop out to its own window | disabled | disabled | disabled | – | here |
    | Copy link | menu | menu | menu | – | – |
@@ -58,8 +59,12 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    surface only closes, and closing (or Esc) puts it back in the region it
    came from: into the right rail as a tab of the rail again, into main or
    bottom beside the active tile. A surface reaches the rail by opening
-   there; dragging is a later step. Splitting an expanded pane reveals the
-   split. A singleton keeps its slot while popped out; the frame disables
+   there or via Move to right rail from main/split (disabled and refused for
+   exclusive surfaces, exclusive destination claims, or views that lock the
+   right rail closed); dragging is a later step. Moving an expanded pane
+   restores it into its destination region, and moving the selected center
+   pane reconciles main navigation to the surviving center selection. Splitting
+   an expanded pane reveals the split. A singleton keeps its slot while popped out; the frame disables
    splits and moves that would duplicate it. If an older layout already
    parked a second singleton in the origin, a spare region takes the
    displaced tile. At full capacity it stays open as an extra popup; its
@@ -94,7 +99,7 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    started in a frame keeps that surface when the palette takes focus. Outside
    a surface, workbench shortcuts use the active pane.
    Ctrl+K Ctrl+M expand, Ctrl+\ split right, Ctrl+Shift+\ split down,
-   Ctrl+K Ctrl+T move to main, Ctrl+K Ctrl+F pop out, Ctrl+K Ctrl+O own window, Ctrl+K Ctrl+L
+   Ctrl+K Ctrl+T move to center, Ctrl+K Ctrl+F pop out, Ctrl+K Ctrl+O own window, Ctrl+K Ctrl+L
    copy link, Ctrl+W close. Holding Ctrl+W or Cmd+W closes at most one
    tab, pane or ticket popup until W is released. Ctrl+K alone still toggles the command
    palette. Both chord strokes require Ctrl (or Cmd). Within 1.5 s the second

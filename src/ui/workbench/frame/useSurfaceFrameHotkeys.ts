@@ -3,7 +3,7 @@
  * buttons and menus use (SURFACE_FRAME_SHORTCUTS), for the focused pane:
  *
  *   Ctrl+K Ctrl+M expand · Ctrl+\ split right · Ctrl+Shift+\ split down
- *   Ctrl+K Ctrl+T move to main · Ctrl+K Ctrl+F pop out · Ctrl+K Ctrl+O own window
+ *   Ctrl+K Ctrl+T move to center · Ctrl+K Ctrl+F pop out · Ctrl+K Ctrl+O own window
  *   Ctrl+K Ctrl+L copy link · Ctrl+W close
  *
  * Ctrl+K alone still toggles the command palette; a chord key pressed within
@@ -105,7 +105,10 @@ export function useSurfaceFrameHotkeys(port: LayoutPort): void {
         armedUntil = 0;
         return;
       }
-      const focusedSurfaceId = shortcutSurfaceId(event.target, port.state.activeSurfaceId);
+      const focusedSurfaceId = shortcutSurfaceId(
+        event.target,
+        port.state.maximized?.surfaceId ?? port.state.activeSurfaceId,
+      );
       if (!focusedSurfaceId) {
         armedUntil = 0;
         return;

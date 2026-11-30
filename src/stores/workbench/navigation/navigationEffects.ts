@@ -1,5 +1,6 @@
 import type { NavigationEffects } from "./navigationStore";
 import type { AppPageId, MarketplaceSubViewRef, ViewRef } from "./viewRef";
+import type { ChatPaneBinding } from "@/ui/workbench/protocol/chatPaneBinding";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 
@@ -26,6 +27,8 @@ export type NavigationEffectDeps = {
     extensionSurfaceId: string;
     params: Record<string, string | number | boolean>;
     title?: string;
+    surfaceId?: string;
+    chatBinding?: ChatPaneBinding;
     paneContextBinding?: PaneContextBinding;
   }): void;
   openAppPage(page: AppPageId): void;
@@ -64,6 +67,8 @@ export function createNavigationEffects(deps: NavigationEffectDeps): NavigationE
             extensionSurfaceId: ref.extensionSurfaceId,
             params: ref.params,
             ...(title ? { title } : {}),
+            ...(ref.surfaceId ? { surfaceId: ref.surfaceId } : {}),
+            ...(ref.chatBinding ? { chatBinding: ref.chatBinding } : {}),
             ...(ref.paneContextBinding
               ? { paneContextBinding: ref.paneContextBinding }
               : {}),

@@ -33,6 +33,7 @@ interface PersistedInteractionEntry extends InteractionEntry {
 const ACTIVE_SESSION_STORAGE_KEY = "egregore-lens.active-session-id";
 const HISTORY_LIMIT = 300;
 const PERSIST_BATCH_LIMIT = 50;
+const MAX_PERSIST_QUEUE = 200;
 const PERSIST_FLUSH_MS = 500;
 const history: InteractionEntry[] = [];
 let persistQueue: PersistedInteractionEntry[] = [];
@@ -95,6 +96,9 @@ function schedulePersist(entry: InteractionEntry): void {
   }
   const persisted = toPersistedEntry(entry);
   persistQueue.push(persisted);
+  if (persistQueue.length > MAX_PERSIST_QUEUE) {
+    persistQueue.splice(0, persistQueue.length - MAX_PERSIST_QUEUE);
+  }
   if (persistQueue.length >= PERSIST_BATCH_LIMIT) {
     flushPersistQueue();
     return;
@@ -113,6 +117,7 @@ function flushPersistQueue(): void {
   void appendRuntimeLogInteractions(batch)
     .catch(() => {
       persistDisabledAfterFailures = true;
+      persistQueue = [];
     })
     .finally(() => {
       persistInFlight = false;

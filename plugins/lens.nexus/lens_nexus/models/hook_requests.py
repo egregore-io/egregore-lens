@@ -266,6 +266,24 @@ class HookReceipt(HookWire):
             return None
 
 
+class HookReplyReceipt(HookReceipt):
+    """Reply-command receipt carrying backend-attested first-winner provenance."""
+    first_winner: StrictBool
+
+    @classmethod
+    def from_receipt(cls, receipt: HookReceipt, *, first_winner: bool) -> "HookReplyReceipt":
+        return cls(
+            request_id=receipt.request_id,
+            state=receipt.state,
+            resolved_by=receipt.resolved_by,
+            settled_at_ms=receipt.settled_at_ms,
+            selected_option_id=receipt.selected_option_id,
+            error=receipt.error,
+            native_evidence=receipt.native_evidence,
+            first_winner=first_winner,
+        )
+
+
 class _Cursor(_Lane):
     stream_incarnation: Identity
     seq: Counter

@@ -12,6 +12,7 @@ import {
   useImperativeHandle,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type ReactElement,
   type ReactNode,
@@ -21,7 +22,13 @@ import {
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/design/primitives";
 import type { DiscussionReference } from "./discussionReference";
 import { PeekReplyProvider } from "./peekReplyDraft";
-import type { Reference, ReferenceScope, ScopedReferenceEntry } from "../references";
+import {
+  hasScopedChannelPeekSession,
+  subscribeScopedReferences,
+  type Reference,
+  type ReferenceScope,
+  type ScopedReferenceEntry,
+} from "../references";
 
 /** What a peek shows: its target, as the chip knows it. */
 export type PeekTarget =
@@ -46,6 +53,19 @@ export const PEEK_OPEN_DELAY_MS = 350;
 export const PEEK_CLOSE_DELAY_MS = 150;
 
 const InsidePeek = createContext(false);
+const PeekExpandTrigger = createContext<((triggerEl?: HTMLElement | null) => void) | null>(null);
+const PeekPopoutContext = createContext<{
+  open: boolean;
+  toggle: (triggerEl?: HTMLElement | null) => void;
+} | null>(null);
+
+export function usePeekExpandTrigger() {
+  return useContext(PeekExpandTrigger);
+}
+
+export function usePeekPopout() {
+  return useContext(PeekPopoutContext);
+}
 const PeekDiscussion = createContext<{
   discussionOpen: boolean;
   setDiscussionOpen(open: boolean): void;
@@ -93,11 +113,13 @@ function hasDraft(card: HTMLElement | null) {
 
 const PeekCard = lazy(() => import("./peekCards"));
 
-export type PeekActionLabel = "Open" | "Open discussion" | "Go to board" | "Open chat" | "Open channel" | "Go to conversation";
+export type PeekActionLabel = "Open" | "Open discussion" | "Go to board" | "Go to Action Board" | "Open chat" | "Open channel" | "Go to conversation";
 
 export type PeekActions = {
   label?: PeekActionLabel;
   open?: () => void;
+  openMain?: () => void;
+  openRail?: () => void;
   conversation?: () => void;
 };
 
@@ -121,6 +143,8 @@ export function ReferencePeek({
   children,
   label,
   anchor,
+  expandOnClick = false,
+  popoutOnClick = false,
 }: {
   target: PeekTarget;
   actions: PeekActions;
@@ -133,19 +157,35 @@ export function ReferencePeek({
    * button) or as a full-width row, so both popups place correctly.
    */
   anchor?: "inline" | "row" | "text";
+  /** Clicking the trigger opens this peek card already expanded. */
+  expandOnClick?: boolean;
+  /** Clicking the trigger toggles a pinned compact pop-out card (T-510 task chip). */
+  popoutOnClick?: boolean;
 }) {
   const inside = useContext(InsidePeek);
   const [open, setOpen] = useState(false);
+  const [popout, setPopout] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [focusInputRequest, setFocusInputRequest] = useState(0);
   const [discussionOpen, setDiscussionOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const discardReply = useRef<(() => void) | null>(null);
-  const interactive = target.kind === "ticket" || target.kind === "decision" || target.kind === "question";
-  const pinned = interactive && (discussionOpen || expanded || editing);
+  const isAgentPeek = target.kind === "scoped" && target.style === "agent";
+  const readChannelSession = useCallback(
+    () => target.kind === "scoped" && target.style === "channel" && hasScopedChannelPeekSession(target.reference),
+    [target],
+  );
+  const isChannelPeek = useSyncExternalStore(subscribeScopedReferences, readChannelSession, readChannelSession);
+  const opensFullOnHover = isAgentPeek || isChannelPeek;
+  const interactive = target.kind === "ticket" || target.kind === "decision" || target.kind === "question" || isAgentPeek || isChannelPeek;
+  const pinned = opensFullOnHover ? editing : interactive && (popout || discussionOpen || expanded || editing);
   const content = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
+  const pendingPopoutFocus = useRef(false);
   const [trigger, setTrigger] = useState<HTMLElement | null>(null);
   const close = useCallback(() => {
+    pendingPopoutFocus.current = false;
+    setPopout(false);
     setExpanded(false);
     setDiscussionOpen(false);
     setEditing(false);
@@ -153,6 +193,101 @@ export function ReferencePeek({
     setTrigger(null);
     returnFocus.current = null;
   }, []);
+  const focusAnchor = useCallback(() => {
+    const button = trigger?.matches(focusable) ? trigger : trigger?.querySelector<HTMLElement>(focusable);
+    (returnFocus.current ?? button ?? trigger)?.focus({ preventScroll: true });
+  }, [trigger]);
+  const closeAndReturnFocus = useCallback(() => {
+    focusAnchor();
+    close();
+  }, [close, focusAnchor]);
+  const openExpanded = useCallback((triggerEl?: HTMLElement | null) => {
+    if (triggerEl) {
+      setTrigger(triggerEl);
+      returnFocus.current = triggerEl;
+    }
+    setOpen(true);
+    setExpanded(true);
+    setFocusInputRequest((count) => count + 1);
+  }, []);
+  const togglePopout = useCallback((triggerEl?: HTMLElement | null) => {
+    if (popout && open) {
+      const targetEl = triggerEl ?? returnFocus.current ?? trigger;
+      close();
+      targetEl?.focus({ preventScroll: true });
+      return;
+    }
+    if (triggerEl) {
+      setTrigger(triggerEl);
+      returnFocus.current = triggerEl;
+    }
+    pendingPopoutFocus.current = true;
+    setOpen(true);
+    setPopout(true);
+    setExpanded(false);
+    setFocusInputRequest((count) => count + 1);
+  }, [close, open, popout, trigger]);
+
+  // When a click pop-out opens, focus its primary action once it mounts
+  // (including after a cold async lookup resolves), without stealing focus
+  // if the user intentionally moved focus elsewhere in the meantime.
+  useEffect(() => {
+    if (!open || !popout || !pendingPopoutFocus.current) return;
+    let observer: MutationObserver | null = null;
+    const userMovedAway = () => {
+      const active = document.activeElement;
+      if (!active || active === document.body || active === document.documentElement) return false;
+      if (trigger?.contains(active)) return false;
+      if (content.current?.contains(active)) return false;
+      return true;
+    };
+    const tryFocusInitial = () => {
+      if (!pendingPopoutFocus.current) {
+        observer?.disconnect();
+        return;
+      }
+      if (userMovedAway()) {
+        pendingPopoutFocus.current = false;
+        observer?.disconnect();
+        return;
+      }
+      const initial = content.current?.querySelector<HTMLElement>(
+        "[data-peek-initial]:not(:disabled), .lens-peek-foot button:not(:disabled)",
+      );
+      if (initial) {
+        pendingPopoutFocus.current = false;
+        observer?.disconnect();
+        if (!content.current?.contains(document.activeElement)) {
+          initial.focus({ preventScroll: true });
+        }
+      }
+    };
+    const attachObserver = () => {
+      if (!pendingPopoutFocus.current || observer) return;
+      if (content.current) {
+        observer = new MutationObserver(tryFocusInitial);
+        observer.observe(content.current, { childList: true, subtree: true });
+      }
+    };
+    const onFocusIn = () => {
+      if (userMovedAway()) {
+        pendingPopoutFocus.current = false;
+        observer?.disconnect();
+      }
+    };
+    document.addEventListener("focusin", onFocusIn, true);
+    tryFocusInitial();
+    attachObserver();
+    const frame = requestAnimationFrame(() => {
+      attachObserver();
+      tryFocusInitial();
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("focusin", onFocusIn, true);
+      observer?.disconnect();
+    };
+  }, [open, popout, focusInputRequest, trigger]);
 
   // Listen only for the current hover/focus visit, including its open delay.
   useEffect(() => {
@@ -182,10 +317,6 @@ export function ReferencePeek({
   const anchorRect = interactive && trigger ? trigger.getBoundingClientRect() : null;
   const roomBelow = trigger && anchorRect ? (trigger.ownerDocument.defaultView?.innerHeight ?? 0) - anchorRect.bottom : 0;
   const side = interactive && (!anchorRect || roomBelow >= anchorRect.top) ? "bottom" : "top";
-  const focusAnchor = () => {
-    const button = trigger?.matches(focusable) ? trigger : trigger?.querySelector<HTMLElement>(focusable);
-    (returnFocus.current ?? button ?? trigger)?.focus({ preventScroll: true });
-  };
   const anotherPinned = (node: HTMLElement) => {
     const card = node.ownerDocument.querySelector('.lens-peek[data-pinned="true"]');
     return card !== null && !card.contains(content.current);
@@ -196,6 +327,16 @@ export function ReferencePeek({
   const escape = (event: { preventDefault(): void; stopPropagation(): void }) => {
     event.preventDefault();
     event.stopPropagation();
+    if (opensFullOnHover) {
+      focusAnchor();
+      close();
+      return;
+    }
+    if (popout && !discussionOpen) {
+      focusAnchor();
+      close();
+      return;
+    }
     if (pinned) {
       if (discussionOpen) discardReply.current?.();
       setDiscussionOpen(false);
@@ -230,7 +371,19 @@ export function ReferencePeek({
     }
   };
 
-  const cardProps = { target, actions, expanded, onExpand: () => setExpanded(value => !value) };
+  const cardProps = {
+    target,
+    actions,
+    expanded,
+    popout,
+    onClose: popout ? closeAndReturnFocus : close,
+    focusInputRequest,
+    onExpand: () => setExpanded((value) => {
+      const next = !value;
+      if (next) setFocusInputRequest((count) => count + 1);
+      return next;
+    }),
+  };
   const frame = (body: ReactElement) => (
       <HoverCardContent
         className="lens-peek"
@@ -246,11 +399,20 @@ export function ReferencePeek({
           if (interactive && (event.target as Element).matches(textFields)) setEditing(true);
         }}
         onInput={event => {
-          if (interactive) setEditing(hasDraft(content.current) || (event.target as Element).matches(textFields));
+          if (interactive) {
+            if (opensFullOnHover) setEditing((event.target as Element).matches(textFields));
+            else setEditing(hasDraft(content.current) || (event.target as Element).matches(textFields));
+          }
         }}
         onBlur={event => {
           const next = event.relatedTarget instanceof Element ? event.relatedTarget : null;
           const insideCard = event.currentTarget.contains(next);
+          if (opensFullOnHover) {
+            const keepEditing = insideCard && !!next?.matches(textFields);
+            setEditing(keepEditing);
+            if (!insideCard && !trigger?.contains(next)) close();
+            return;
+          }
           const keepDraft = interactive && (hasDraft(content.current) || (insideCard && !!next?.matches(textFields)));
           setEditing(keepDraft);
           if (!insideCard && !(interactive && (discussionOpen || expanded || keepDraft))) close();
@@ -267,16 +429,25 @@ export function ReferencePeek({
           const next = buttons[position + (event.shiftKey ? -1 : 1)];
           if (next) { event.preventDefault(); next.focus(); }
           else {
-            const editingDraft = hasDraft(content.current);
+            const editingDraft = !opensFullOnHover && hasDraft(content.current);
             focusAnchor();
             if (!editingDraft) close();
           }
         }}
         aria-label={label}
         data-expanded={expanded ? "true" : "false"}
+        data-popout={popout ? "true" : undefined}
         data-peek={target.kind === "scoped" ? target.style : target.kind}
         onEscapeKeyDown={escape}
         onPointerDownOutside={event => {
+          if ((expandOnClick || popoutOnClick) && trigger && event.target instanceof Node && trigger.contains(event.target)) {
+            event.preventDefault();
+            return;
+          }
+          if (isAgentPeek || isChannelPeek) {
+            close();
+            return;
+          }
           // Clicking elsewhere may dismiss an expanded card unless a reply is in progress.
           if (pinned && hasDraft(content.current)) event.preventDefault();
           else close();
@@ -295,8 +466,11 @@ export function ReferencePeek({
     <HoverCard
       open={open}
       onOpenChange={(next) => {
-        if (next) setOpen(Boolean(trigger && !anotherPinned(trigger)));
-        else if (!pinned && !content.current?.contains(document.activeElement)) close();
+        if (next) {
+          const allow = Boolean(trigger && !anotherPinned(trigger));
+          setOpen(allow);
+          if (allow && opensFullOnHover) setExpanded(true);
+        } else if (!pinned && !content.current?.contains(document.activeElement)) close();
       }}
       openDelay={PEEK_OPEN_DELAY_MS}
       closeDelay={PEEK_CLOSE_DELAY_MS}
@@ -324,5 +498,12 @@ export function ReferencePeek({
       )}
     </HoverCard>
   );
-  return target.kind === "ticket" || target.kind === "decision" ? <PeekReplyProvider>{card}</PeekReplyProvider> : card;
+  const wrapped = target.kind === "ticket" || target.kind === "decision" ? <PeekReplyProvider>{card}</PeekReplyProvider> : card;
+  return (
+    <PeekExpandTrigger.Provider value={expandOnClick ? openExpanded : null}>
+      <PeekPopoutContext.Provider value={popoutOnClick ? { open: popout && open, toggle: togglePopout } : null}>
+        {wrapped}
+      </PeekPopoutContext.Provider>
+    </PeekExpandTrigger.Provider>
+  );
 }

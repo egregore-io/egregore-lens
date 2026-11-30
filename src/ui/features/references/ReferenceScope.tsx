@@ -12,6 +12,10 @@ export const ReferenceRailAvailable = createContext(true);
 /** Chat hosts choose their visible ticket presentation. */
 export const ChatTicketReferenceTarget = createContext<"rail" | "popup">("rail");
 
+/** Positive host signal: true only inside an Action Board surface (board, list, or detail).
+ *  Ordinary chats may still prefer the rail for ticket links without being on the board. */
+export const InActionBoardHost = createContext(false);
+
 export const TicketReferenceTarget = createContext<"rail" | "popup">("popup");
 
 const ScopeContext = createContext<ReferenceScopeValue | null>(null);
@@ -30,13 +34,26 @@ export function ReferenceScope({ value, children }: { value: ReferenceScopeValue
  * against that project and its authorized runtime links (its Nexus agents
  * and channels), read once while it is shown.
  */
-export function ProjectReferenceScope({ projectId, children, ticketTarget }: { projectId: string | null; children: ReactNode; ticketTarget?: "rail" | "popup" }) {
+export function ProjectReferenceScope({
+  projectId,
+  children,
+  ticketTarget,
+  inActionBoard,
+}: {
+  projectId: string | null;
+  children: ReactNode;
+  ticketTarget?: "rail" | "popup";
+  inActionBoard?: boolean;
+}) {
   const value = useProjectReferenceScope(projectId);
   const inheritedTarget = useContext(TicketReferenceTarget);
+  const inheritedBoard = useContext(InActionBoardHost);
   return (
-    <TicketReferenceTarget.Provider value={ticketTarget ?? inheritedTarget}>
-      <ScopeContext.Provider value={value}><ProjectFleetLanes projectId={projectId}>{children}</ProjectFleetLanes></ScopeContext.Provider>
-    </TicketReferenceTarget.Provider>
+    <InActionBoardHost.Provider value={inActionBoard ?? inheritedBoard}>
+      <TicketReferenceTarget.Provider value={ticketTarget ?? inheritedTarget}>
+        <ScopeContext.Provider value={value}><ProjectFleetLanes projectId={projectId}>{children}</ProjectFleetLanes></ScopeContext.Provider>
+      </TicketReferenceTarget.Provider>
+    </InActionBoardHost.Provider>
   );
 }
 

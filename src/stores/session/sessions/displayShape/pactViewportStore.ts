@@ -81,6 +81,7 @@ export class PactViewportStore {
   private readonly afterLoads = new Map<string, PendingViewportLoad>();
   private readonly beforeLoads = new Map<string, PendingViewportLoad>();
   private accessClock = 0;
+  private nextGeneration = 0;
 
   constructor(private readonly runtime: LensRuntimeContract) {}
 
@@ -88,6 +89,21 @@ export class PactViewportStore {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
+
+  evictSession(sessionId: string): void {
+    if (!sessionId) return;
+    let changed = false;
+    for (const [key, entry] of [...this.entries.entries()]) {
+      if (entry.identity.sessionId !== sessionId) continue;
+      entry.cursorGeneration = ++this.nextGeneration;
+      this.entries.delete(key);
+      this.initialLoads.delete(key);
+      this.afterLoads.delete(key);
+      this.beforeLoads.delete(key);
+      changed = true;
+    }
+    if (changed) this.notify();
+  }
 
   getSnapshot(identity: PactViewportIdentity): PactViewportSnapshot {
     return this.ensure(identity).snapshot;
@@ -323,7 +339,7 @@ export class PactViewportStore {
       }
       return Promise.resolve(this.currentResult(key));
     }
-    entry.cursorGeneration += 1;
+    entry.cursorGeneration = ++this.nextGeneration;
     entry.blockedBeforeCursors.clear();
     this.commit(key, {
       ...entry.snapshot,
@@ -344,7 +360,11 @@ export class PactViewportStore {
   }
 
   private currentResult(key: string): PactViewportLoadResult {
-    return { snapshot: this.requiredEntry(key).snapshot, streamWindow: null };
+    const entry = this.entries.get(key);
+    return {
+      snapshot: entry?.snapshot ?? EMPTY_PACT_VIEWPORT_SNAPSHOT,
+      streamWindow: null,
+    };
   }
 
   private replaceFromLatest(
@@ -454,7 +474,7 @@ export class PactViewportStore {
       identity: { ...identity },
       snapshot: EMPTY_PACT_VIEWPORT_SNAPSHOT,
       lastAccess: ++this.accessClock,
-      cursorGeneration: 0,
+      cursorGeneration: ++this.nextGeneration,
       blockedBeforeCursors: new Set(),
     };
     this.entries.set(key, entry);

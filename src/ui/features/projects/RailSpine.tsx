@@ -3,6 +3,7 @@ import {
   Bot,
   MessagesSquare,
   PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Puzzle,
   Settings,
@@ -130,10 +131,14 @@ export function RailSpine({
         <Settings className="lens-rail-icon" />
       </SpineButton>
       <SpineButton
-        label={shell.mode === "expanded" ? "Collapse rail" : "Hide rail"}
+        label={shell.mode === "expanded" ? "Collapse rail" : "Expand rail"}
         onClick={onCollapse}
       >
-        <PanelLeftClose className="lens-rail-icon" />
+        {shell.mode === "expanded" ? (
+          <PanelLeftClose className="lens-rail-icon" />
+        ) : (
+          <PanelLeftOpen className="lens-rail-icon" />
+        )}
       </SpineButton>
     </div>
   );

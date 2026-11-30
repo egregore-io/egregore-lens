@@ -68,6 +68,7 @@ export type ChatPlaneBuildConversationInput = {
     custom?: ChatPlaneCustomAddOn[];
     profile?: ChatProfileAddOnCapability;
     telemetry?: ChatAddOnsContract["telemetry"];
+    subagents?: ChatAddOnsContract["subagents"];
     queue?: ChatQueueAddOnCapability;
     controlRequests?: ChatControlRequestsAddOnCapability;
   };
@@ -188,6 +189,7 @@ export function createChatPlaneContract(
           custom: input.addOns?.custom ?? [],
           ...(input.addOns?.commands ? { commands: input.addOns.commands } : {}),
           ...(input.addOns?.telemetry ? { telemetry: input.addOns.telemetry } : {}),
+          ...(input.addOns?.subagents ? { subagents: input.addOns.subagents } : {}),
           ...(input.addOns?.profile
             ? { profile: { available: true, ...input.addOns.profile } }
             : {}),

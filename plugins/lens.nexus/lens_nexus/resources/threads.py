@@ -56,9 +56,10 @@ class ThreadsResource(Resource):
         )
         return Ok()
 
-    async def delete(self, name: str) -> Ok:
+    async def delete(self, name: str, *, expected_thread_id: str | None = None) -> Ok:
         transport = await self._transport()
-        await transport.delete(f"/api/v1/threads/{quote(name, safe='')}")
+        params = {"expectedThreadId": expected_thread_id} if expected_thread_id else None
+        await transport.delete(f"/api/v1/threads/{quote(name, safe='')}", params=params)
         return Ok()
 
     async def add_member(self, name: str, member: str) -> Ok:

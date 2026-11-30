@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from pydantic import Field
+from typing import Any
+
+from pydantic import Field, field_validator
 
 from .common import WireModel
+from .subagents import Subagent, parse_subagents_field
 
 
 class Identity(WireModel):
@@ -22,6 +25,14 @@ class Member(WireModel):
     agent: str | None = None
     presence: str
     current_work: str | None = Field(default=None, alias="currentWork")
+    subagents: list[Subagent] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @field_validator("subagents", mode="before")
+    @classmethod
+    def _parse_subagents(cls, value: Any) -> list[Subagent] | None:
+        return parse_subagents_field(value)
 
 
 class MembersPage(WireModel):

@@ -5,13 +5,25 @@ import type {
 import type * as React from "react";
 import type { NativeSurfaceStateTransfer } from "@/ui/workbench/contracts/nativeSurfaceState";
 
-export {};
+export type LensInvokeEnvelope<T = unknown> =
+  | { __lensInvokeResult: true; value: T }
+  | {
+      __lensInvokeResult: false;
+      code: "BACKEND_TIMEOUT";
+      label?: string;
+      timeoutMs?: number;
+      message: string;
+    };
 
 declare global {
   interface Window {
     lensElectron?: {
       nativePaneStateTransferVersion?: 1;
       invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+      invokeEnvelope?<T>(
+        command: string,
+        args?: Record<string, unknown>,
+      ): Promise<LensInvokeEnvelope<T>>;
       on<T>(event: string, handler: (payload: T) => void): () => void;
       /** Open an http(s) URL in the OS default browser (the explicit
        * "Open external" affordance; in-app browser is the default). */

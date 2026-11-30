@@ -70,4 +70,27 @@ describe("logData", () => {
       }),
     ).toBe(false);
   });
+
+  it("caps the in-memory ring at 400 entries and truncates oversized payloads", () => {
+    const debugSpy = vi.spyOn(console, "debug").mockImplementation(() => {});
+    try {
+      const huge = "x".repeat(10_000);
+      const many = Array.from({ length: 60 }, (_, idx) => idx);
+      for (let i = 0; i < 450; i += 1) {
+        logData("agui:TEST", "recv", { i, huge, many }, { corr: "ring-cap" });
+      }
+      const entries = recentData(1000);
+      expect(entries.length).toBeLessThanOrEqual(400);
+      const last = entries[entries.length - 1]!.payload as {
+        huge: string;
+        many: unknown[];
+      };
+      expect(last.huge.length).toBeLessThan(2200);
+      expect(last.huge).toContain("[10000 chars]");
+      expect(last.many.length).toBe(33);
+      expect(last.many[32]).toBe("… (+28 items)");
+    } finally {
+      debugSpy.mockRestore();
+    }
+  });
 });

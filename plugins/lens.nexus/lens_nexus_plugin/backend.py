@@ -32,8 +32,17 @@ import httpx
 
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus import Nexus, NexusAuth
-from lens_nexus.models.hook_requests import HookReceipt, HookReply, HookRuleRequest, HookScope, HookSnapshot, HookUnwatch, HookWatch
-from lens_nexus.transport.hook_requests import read_hook_response
+from lens_nexus.models.hook_requests import (
+    HookReceipt,
+    HookReply,
+    HookReplyReceipt,
+    HookRuleRequest,
+    HookScope,
+    HookSnapshot,
+    HookUnwatch,
+    HookWatch,
+)
+from lens_nexus.transport.hook_requests import read_hook_response, send_hook_reply
 from lens_nexus_plugin.hook_rule_commands import RuleGateway, RuleId, RuleList, RuleResult, RuleToggle, apply_offer, management_scope
 from lens_nexus_plugin.hook_watches import HookWatchRegistry
 from lens_nexus.errors import NexusAuthError, NexusError, NexusModelConfigureRefused, NexusProtocolError
@@ -67,6 +76,11 @@ from lens_nexus_plugin.projections.observe import (
     is_steer_acceptance_timeout,
 )
 from lens_nexus_plugin import harnesses as harness_policies
+from lens_nexus_plugin.agent_skills import (
+    discover_agent_skills,
+    is_local_gateway_url,
+    normalize_harness,
+)
 from lens_nexus_plugin.terminal.local_agent import read_local_terminal_agent
 from lens_nexus_plugin.terminal import (
     SubprocessTerminalAttach,
@@ -111,10 +125,16 @@ from lens_nexus_plugin.bridge_models import (
     NexusPostArgs,
     NexusCommandArgs,
     NexusCommandCatalogResult,
+    NexusSessionSkillsArgs,
+    NexusAgentSkill,
+    NexusSessionSkillsResult,
     NexusCompactArgs,
     NexusSendNowArgs,
     NexusPromptArgs,
     NexusQueueMutationArgs,
+    NexusNativeQueuedItem,
+    NexusReconcileNativeQueuedArgs,
+    NexusReconcileNativeQueuedResult,
     NexusQueueMutationResult,
     NexusQueueReceipt,
     NexusPromptOutcome,
@@ -831,6 +851,8 @@ class NexusBackend:
         # Rail unread answers by (viewer, conversation): reused while the
         # channel's latest time and the stored anchor are unchanged. Bounded.
         self._rail_cache: OrderedDict[tuple[str, str], tuple[str, dict]] = OrderedDict()
+        self._live_writer_id = uuid.uuid4().hex
+        self._live_write_epoch = 0
 
     def _invalidate_session_sources(self, *, retire_control: bool = True) -> None:
         # Invalidate before replacement: callbacks and reads from a previous
@@ -2145,9 +2167,16 @@ class NexusBackend:
                     self._require_portable_session_write_auth(gateway)
                     settled, claim = self._hook_watches.claim_reply(reply, gateway, auth)
                     if settled is not None:
-                        return settled
+                        return HookReplyReceipt.from_receipt(settled, first_winner=False)
                 try:
-                    result = await read_hook_response(client, body, reply)
+                    if reply is not None:
+                        evidence = await send_hook_reply(client, reply)
+                        result = HookReplyReceipt.from_receipt(
+                            evidence.receipt,
+                            first_winner=evidence.first_winner,
+                        )
+                    else:
+                        result = await read_hook_response(client, body, None)
                 except NexusProtocolError as error:
                     raise PluginCommandError(str(error), kind="upstream") from None
             await self._check_captured_source(gateway, auth)
@@ -2160,7 +2189,7 @@ class NexusBackend:
     async def hook_requests_snapshot(self, body: HookScope, app_handle: "AppHandle") -> HookSnapshot:
         return await self._hook_http(body)
 
-    async def hook_request_reply(self, body: HookReply, app_handle: "AppHandle") -> HookReceipt:
+    async def hook_request_reply(self, body: HookReply, app_handle: "AppHandle") -> HookReplyReceipt:
         return await self._hook_http(body, reply=body)
 
     async def hook_request_try_rule(self, body: HookRuleRequest, app_handle: "AppHandle") -> RuleResult:
@@ -2536,7 +2565,10 @@ class NexusBackend:
         """Delete a channel through the live gateway command route.
         wire: nexus.delete_thread -> DELETE /api/v1/threads/:name"""
         client = await self._source_client(body.expected_gateway_url)
-        await client.threads.delete(body.name)
+        await client.threads.delete(
+            body.name,
+            expected_thread_id=body.expected_thread_id,
+        )
         return NexusOkResult()
 
     async def add_thread_member(
@@ -2607,12 +2639,38 @@ class NexusBackend:
         self, body: NexusSessionTranscriptArgs, app_handle: "AppHandle"
     ) -> dict:
         """Read exact-bound Gateway history through the generic SDK."""
+        from lens_nexus_plugin.gateway_recording import RecordingPageTooLargeError
+
+        async def read_for(cursor, limit, direction=body.direction):
+            return await self._gateway_session_transcript(body.model_copy(update={
+                "direction": direction, "anchor_row_id": cursor, "limit": limit}))
+
         if not body.sync_latest:
             if not body.anchor_row_id or body.direction != "before":
-                return await self._gateway_session_transcript(body)
+                try:
+                    page = await lane_history.read_page_adaptive(
+                        lambda c, lim: read_for(c, lim, body.direction),
+                        body.anchor_row_id,
+                        body.limit,
+                    )
+                    return lane_history.fit_ipc_window(page, None)
+                except RecordingPageTooLargeError as exc:
+                    raise PluginCommandError(str(exc), kind="unavailable") from exc
+                except lane_history.IpcPayloadTooLargeError as exc:
+                    raise PluginCommandError(str(exc), kind="user") from exc
             viewer = self._channel_history_viewer(body.expected_gateway_url)
             generation = self._session_source_generation
-            page = await self._gateway_session_transcript(body)
+            try:
+                page = await lane_history.read_page_adaptive(
+                    lambda c, lim: read_for(c, lim, "before"),
+                    body.anchor_row_id,
+                    body.limit,
+                )
+                fitted = lane_history.fit_ipc_window(page, None)
+            except RecordingPageTooLargeError as exc:
+                raise PluginCommandError(str(exc), kind="unavailable") from exc
+            except lane_history.IpcPayloadTooLargeError as exc:
+                raise PluginCommandError(str(exc), kind="user") from exc
             if viewer and body.agent_id and body.session_id:
                 def current():
                     return generation == self._session_source_generation and viewer == self._channel_history_viewer(body.expected_gateway_url)
@@ -2625,20 +2683,31 @@ class NexusBackend:
                 gateway, _source = await self._resolve_gateway()
                 if gateway != body.expected_gateway_url or not current():
                     raise PluginCommandError("Gateway or operator changed; discard stale earlier page", kind="user")
-            return page
+            return fitted
         source = await self._transcript_copy_source(body)
         async def read(cursor, limit):
             return await self._gateway_session_transcript(body.model_copy(update={
                 "direction": "before", "anchor_row_id": cursor, "limit": limit}))
         if source is None:
-            return {**await read(None, body.limit), "mode": "replace"}
+            try:
+                page = await lane_history.read_page_adaptive(read, None, body.limit)
+                return lane_history.fit_ipc_window(page, "replace")
+            except RecordingPageTooLargeError as exc:
+                raise PluginCommandError(str(exc), kind="unavailable") from exc
+            except lane_history.IpcPayloadTooLargeError as exc:
+                raise PluginCommandError(str(exc), kind="user") from exc
         store, lane, current, check_source = source
         try:
             header = await asyncio.to_thread(store.read, lane, "saved", header=True)
         except (OSError, sqlite3.Error, ValueError):
             logger.exception("lane copy unavailable")
             header = None
-        page, append = await lane_history.latest_window(read, header, body.limit)
+        try:
+            page, append = await lane_history.latest_window(
+                read, header, body.limit, max_catchup=lane_history.MAX_RECORDS
+            )
+        except RecordingPageTooLargeError as exc:
+            raise PluginCommandError(str(exc), kind="unavailable") from exc
         await check_source()
         if not current():
             raise PluginCommandError("Gateway or operator changed; discard stale lane read", kind="user")
@@ -2646,32 +2715,77 @@ class NexusBackend:
             body.anchor_row_id == header["after"] and body.anchor_seq == (header["head"] or {}).get("revision"))
         if (append and not page["events"] and held and page["head"] == header["head"]
                 and lane_history.token(page, "after") == header["after"]):
-            return {**page, "mode": "append"}
+            return {**{k: v for k, v in page.items() if k != "_cuts"}, "mode": "append"}
         try:
             old = await asyncio.to_thread(store.read, lane, "saved") if append else None
             # Another read or window may have replaced the copy during I/O.
             # Never splice across snapshots or publish another viewer's rows.
             if append and (old is None or lane_history.page_header(old) != header):
-                page, append = await read(None, body.limit), False
+                page, append = await lane_history.read_page_adaptive(read, None, body.limit), False
             if append and not page["events"]:
                 kept = {**old, "head": page["head"],
                         "cursors": {**old["cursors"], "after": page["cursors"]["after"]}}
             else:
                 kept = await asyncio.to_thread(lane_history.join_pages, old, page, append)
+            # Fit and verify the actual wire reply BEFORE publishing a newer
+            # head/cursor into SQLite; if even the newest real cut cannot pass
+            # Electron stdio whole, abort before mutating kept state.
+            if append and held:
+                delta_events = [row for row in page["events"]
+                                if lane_history.position(row)[0] > header["head"]["revision"]]
+                result = lane_history.fit_ipc_window(
+                    {**page, "events": delta_events},
+                    "append",
+                )
+                if result.get("mode") != "append":
+                    kept_ids = {row["id"] for row in result["events"]}
+                    kept_cuts = {
+                        row_id: cut
+                        for row_id, cut in (page.get("_cuts") or {}).items()
+                        if row_id in kept_ids
+                    }
+                    kept = await asyncio.to_thread(
+                        lane_history.join_pages,
+                        None,
+                        {**result, **({"_cuts": kept_cuts} if kept_cuts else {})},
+                        False,
+                    )
+            else:
+                result = lane_history.fit_ipc_window(
+                    {**page, **kept},
+                    "replace",
+                )
+                if len(result["events"]) < len(kept.get("events") or ()):
+                    kept_ids = {row["id"] for row in result["events"]}
+                    kept_cuts = {
+                        row_id: cut
+                        for row_id, cut in {**(page.get("_cuts") or {}), **(kept.get("_cuts") or {})}.items()
+                        if row_id in kept_ids
+                    }
+                    kept = await asyncio.to_thread(
+                        lane_history.join_pages,
+                        None,
+                        {**result, **({"_cuts": kept_cuts} if kept_cuts else {})},
+                        False,
+                    )
             if not append or page["events"] or lane_history.page_header(kept) != header:
                 await asyncio.to_thread(store.write, lane, "saved", header,
                                         lane_history.page_header(kept), kept, current)
-            if append and held:
-                result = {**page, "events": [row for row in page["events"]
-                                             if lane_history.position(row)[0] > header["head"]["revision"]],
-                          "mode": "append"}
-            else:
-                result = {**page, **{k: v for k, v in kept.items() if k != "_cuts"}, "mode": "replace"}
+        except RecordingPageTooLargeError as exc:
+            raise PluginCommandError(str(exc), kind="unavailable") from exc
+        except lane_history.IpcPayloadTooLargeError as exc:
+            raise PluginCommandError(str(exc), kind="user") from exc
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
             logger.exception("lane copy update failed")
             if append:
-                page = await read(None, body.limit)
-            result = {**page, "mode": "replace"}
+                try:
+                    page = await lane_history.read_page_adaptive(read, None, body.limit)
+                except RecordingPageTooLargeError as exc:
+                    raise PluginCommandError(str(exc), kind="unavailable") from exc
+            try:
+                result = lane_history.fit_ipc_window(page, "replace")
+            except lane_history.IpcPayloadTooLargeError as exc:
+                raise PluginCommandError(str(exc), kind="user") from exc
         await check_source()
         if not current():
             raise PluginCommandError("Gateway or operator changed; discard stale lane read", kind="user")
@@ -2706,7 +2820,7 @@ class NexusBackend:
         await check_source()
         if not current():
             return None
-        page = {k: v for k, v in saved.items() if k != "_cuts"} if saved else {
+        page = dict(saved) if saved else {
             "events": [], "head": None, "has_before": False, "has_after": False,
             "cursors": {"before": None, "after": None}}
         if live:
@@ -2717,7 +2831,12 @@ class NexusBackend:
             return None
         page["viewer"] = {"gatewayUrl": gateway, "localOperatorName": identity[0],
                           "localOperatorProject": identity[1]}
-        return page
+        try:
+            return lane_history.fit_ipc_window(page, None)
+        except lane_history.IpcPayloadTooLargeError:
+            # Display cache is optional; defer to a fresh Gateway read rather
+            # than publishing an oversized or bridge-truncated cached window.
+            return None
 
     async def _recording_auth_scope(self) -> RecordingAuthScope:
         gateway, source = await self._resolve_gateway()
@@ -2747,7 +2866,11 @@ class NexusBackend:
                 for value, bound in configured))
 
     async def _gateway_session_transcript(self, body: NexusSessionTranscriptArgs) -> dict:
-        from lens_nexus_plugin.gateway_recording import RecordingReadAuthError, read_history
+        from lens_nexus_plugin.gateway_recording import (
+            RecordingPageTooLargeError,
+            RecordingReadAuthError,
+            read_history,
+        )
 
         if not body.agent_id or not body.session_id or not body.expected_gateway_url:
             raise PluginCommandError("Gateway history requires exact gateway, agentId and sessionId", kind="config")
@@ -2772,6 +2895,8 @@ class NexusBackend:
                 if isinstance(error, RecordingReadAuthError):
                     self._recording_auth.invalidate_family(scope, credential)
                 raise
+        except RecordingPageTooLargeError:
+            raise
         except Exception as error:
             raise PluginCommandError(str(error), kind="unavailable") from error
         if not await is_current():
@@ -2875,6 +3000,86 @@ class NexusBackend:
             return NexusConfigureModelResult(status="unknown", method=result.method)
         return NexusConfigureModelResult.model_validate(result.model_dump(by_alias=True, exclude_unset=True))
 
+    def _next_live_write_token(self) -> tuple[str, int]:
+        writer_id = getattr(self, "_live_writer_id", None)
+        if not isinstance(writer_id, str) or not writer_id:
+            writer_id = uuid.uuid4().hex
+            self._live_writer_id = writer_id
+        next_epoch = getattr(self, "_live_write_epoch", 0) + 1
+        self._live_write_epoch = next_epoch
+        return writer_id, next_epoch
+
+    @staticmethod
+    def _snapshot_reader_tail(reader: Any) -> tuple[list[dict[str, Any]], str | None, bool]:
+        atomic = getattr(reader, "tail_with_stream_id", None)
+        if callable(atomic):
+            return atomic()
+        return reader.tail(), getattr(reader, "last_stream_id", None), False
+
+    def _will_await_cached_live_stream_id(
+        self,
+        url: str,
+        agent_id: str | None,
+        session_id: str | None,
+        viewer: str | None,
+    ) -> bool:
+        if not agent_id or not session_id:
+            return False
+        if getattr(self._cached_live_stream_id, "__func__", None) is not NexusBackend._cached_live_stream_id:
+            return True
+        if not viewer:
+            return False
+        lookup = getattr(self._observers, "lookup", None)
+        if callable(lookup) and lookup(url, agent_id, session_id) is not None:
+            return False
+        return getattr(getattr(self, "_host", None), "storage_dir", None) is not None
+
+    async def _fence_observer_read(
+        self,
+        url: str,
+        generation: str,
+        viewer: str | None,
+        auth: NexusAuth,
+        *,
+        check_source: bool,
+        exact: bool,
+    ) -> None:
+        if check_source:
+            await self._check_captured_source(url, auth)
+        if generation != self._session_source_generation or (
+            exact and self._channel_history_viewer(url) != viewer
+        ):
+            raise PluginCommandError(
+                "Gateway or operator changed; discard stale session read",
+                kind="user",
+            )
+
+    async def _cached_live_stream_id(
+        self,
+        url: str,
+        agent_id: str | None,
+        session_id: str | None,
+    ) -> str | None:
+        if not agent_id or not session_id:
+            return None
+        viewer = self._channel_history_viewer(url)
+        if not viewer:
+            return None
+        lookup = getattr(self._observers, "lookup", None)
+        if callable(lookup) and lookup(url, agent_id, session_id) is not None:
+            return None
+        storage_dir = getattr(getattr(self, "_host", None), "storage_dir", None)
+        if storage_dir is None:
+            return None
+        try:
+            return await asyncio.to_thread(
+                lane_history.LaneHistoryStore(storage_dir, url).live_stream_id,
+                (viewer, agent_id, session_id),
+            )
+        except (OSError, sqlite3.Error, ValueError, TypeError):
+            logger.exception("observed stream id read unavailable")
+            return None
+
     async def _session_reader(
         self,
         name: str,
@@ -2895,6 +3100,7 @@ class NexusBackend:
             raise PluginCommandError(
                 "session gateway no longer matches the captured gateway", kind="user"
             )
+        generation = self._session_source_generation
         headers = {}
         bearer = self._scoped_bearer(url)
         if bearer:
@@ -2928,13 +3134,37 @@ class NexusBackend:
                 kind="user",
             )
         if expected_session_id or expected_agent_id:
+            captured_auth = NexusAuth(
+                gateway=url, bearer=bearer, human_cookie=cookie, csrf_token=csrf
+            )
+            exact = bool(expected_agent_id and expected_session_id)
+            viewer = self._channel_history_viewer(url) if exact else None
+            will_await_cache = self._will_await_cached_live_stream_id(
+                url, expected_agent_id, expected_session_id, viewer
+            )
+            ensure_kwargs: dict[str, Any] = {
+                "protocols": protocols,
+                "expected_agent_id": expected_agent_id,
+            }
+            initial_last_stream_id = await self._cached_live_stream_id(
+                url, expected_agent_id, expected_session_id
+            )
+            await self._fence_observer_read(
+                url,
+                generation,
+                viewer,
+                captured_auth,
+                check_source=will_await_cache,
+                exact=exact,
+            )
+            if initial_last_stream_id is not None:
+                ensure_kwargs["initial_last_stream_id"] = initial_last_stream_id
             return self._observers.ensure(
                 url,
                 headers,
                 name,
                 expected_session_id,
-                protocols=protocols,
-                expected_agent_id=expected_agent_id,
+                **ensure_kwargs,
             )
         return self._observers.ensure(url, headers, name, protocols=protocols)
 
@@ -3737,6 +3967,68 @@ class NexusBackend:
             kind="upstream",
         )
 
+    def _configured_gateway(self) -> str | None:
+        """Best-known configured or active Gateway URL without probing network."""
+        env_url = os.environ.get("LENS_NEXUS_GATEWAY_URL")
+        if isinstance(env_url, str) and env_url.strip():
+            return env_url.strip()
+        storage = getattr(self._host, "storage", None)
+        if storage is not None and hasattr(storage, "get"):
+            stored_url = storage.get("gatewayUrl")
+            if isinstance(stored_url, str) and stored_url.strip():
+                return stored_url.strip()
+        scope = getattr(self, "_portable_scope", None)
+        if isinstance(scope, tuple) and scope and isinstance(scope[0], str) and scope[0].strip():
+            return scope[0].strip()
+        prior = getattr(self, "_last_gateway_selection", None)
+        if (
+            isinstance(prior, tuple)
+            and len(prior) >= 2
+            and isinstance(prior[1], tuple)
+            and prior[1]
+            and isinstance(prior[1][0], str)
+            and prior[1][0].strip()
+        ):
+            return prior[1][0].strip()
+        discovered = _gateway_discovery().get("url")
+        if isinstance(discovered, str) and discovered.strip():
+            return discovered.strip()
+        legacy_path = _legacy_config_path()
+        if legacy_path.is_file():
+            try:
+                legacy = json.loads(legacy_path.read_text())
+            except (OSError, json.JSONDecodeError):
+                return None
+            if isinstance(legacy, dict):
+                legacy_url = legacy.get("gatewayUrl")
+                if isinstance(legacy_url, str) and legacy_url.strip():
+                    return legacy_url.strip()
+        return None
+
+    async def session_skills(
+        self, body: NexusSessionSkillsArgs, app_handle: "AppHandle | None" = None
+    ) -> NexusSessionSkillsResult:
+        """Read-only, local-gateway-scoped discovery of local skills and
+        slash commands for a specific (harness, cwd, expectedGatewayUrl)."""
+        normalized = normalize_harness(body.harness)
+        configured_gateway = self._configured_gateway()
+        if body.expected_gateway_url and not is_local_gateway_url(body.expected_gateway_url):
+            effective_gateway_url = body.expected_gateway_url
+        elif configured_gateway and not is_local_gateway_url(configured_gateway):
+            effective_gateway_url = configured_gateway
+        else:
+            effective_gateway_url = body.expected_gateway_url or configured_gateway
+        discovered = await asyncio.to_thread(
+            discover_agent_skills,
+            body.harness,
+            body.cwd,
+            effective_gateway_url,
+        )
+        return NexusSessionSkillsResult(
+            harness=normalized,
+            skills=[NexusAgentSkill.model_validate(item) for item in discovered],
+        )
+
     async def command(
         self, body: NexusCommandArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
@@ -3992,6 +4284,7 @@ class NexusBackend:
             )
         self._bind_session_stream_emitter(app_handle)
         _assert_loopback(url)
+        generation = self._session_source_generation
         headers = {}
         bearer = self._scoped_bearer(url)
         if bearer:
@@ -4006,19 +4299,47 @@ class NexusBackend:
             protocols = (f"nexus-csrf.{csrf}",)
         elif cookie and not bearer:
             headers["Cookie"] = f"nexus_human={cookie}"
+        captured_auth = NexusAuth(
+            gateway=url, bearer=bearer, human_cookie=cookie, csrf_token=csrf
+        )
+        exact = bool(body.agent_id and body.session_id)
+        viewer = self._channel_history_viewer(url) if exact else None
+        will_await_cache = self._will_await_cached_live_stream_id(
+            url, body.agent_id, body.session_id, viewer
+        )
+        initial_last_stream_id = await self._cached_live_stream_id(
+            url, body.agent_id, body.session_id
+        )
+        await self._fence_observer_read(
+            url,
+            generation,
+            viewer,
+            captured_auth,
+            check_source=will_await_cache,
+            exact=exact,
+        )
+        ensure_kwargs: dict[str, Any] = {
+            "protocols": protocols,
+            "expected_agent_id": body.agent_id,
+        }
+        if initial_last_stream_id is not None:
+            ensure_kwargs["initial_last_stream_id"] = initial_last_stream_id
         reader = (
             self._observers.ensure(
                 url,
                 headers,
                 body.name,
                 body.session_id,
-                protocols=protocols,
-                expected_agent_id=body.agent_id,
+                **ensure_kwargs,
             )
             if body.session_id or body.agent_id
             else self._observers.ensure(url, headers, body.name, protocols=protocols)
         )
-        events = [NexusObserveEvent.model_validate(e) for e in reader.tail()]
+        raw_events, snapshot_stream_id, stream_id_cleared = self._snapshot_reader_tail(
+            reader
+        )
+        writer_id, write_epoch = self._next_live_write_token()
+        events = [NexusObserveEvent.model_validate(e) for e in raw_events]
         # Liveness refers to this reader's actual rows, including on an empty
         # delta reply. A restored historical tool cannot prove the reader caught up.
         live_proof = {"tailAgentSeen": any(event.role != "operator" for event in events)}
@@ -4026,26 +4347,28 @@ class NexusBackend:
             live_proof.update(probedToolId=body.probe_tool_id,
                               tailHasProbedTool=any(event.tool and event.tool.id == body.probe_tool_id for event in events))
         meta = {}
-        if body.expected_gateway_url and body.agent_id and body.session_id:
-            viewer = self._channel_history_viewer(url)
-            if viewer:
-                generation = self._session_source_generation
-                def current():
-                    return generation == self._session_source_generation and self._channel_history_viewer(url) == viewer
-                try:
-                    # Keep observation-only rows. Queue state, command authority and
-                    # turn activity always come from the current observer.
-                    rows, meta = await asyncio.to_thread(lane_history.keep_live,
-                        lane_history.LaneHistoryStore(self._host.storage_dir, url),
-                        (viewer, body.agent_id, body.session_id),
-                        [event.model_dump(by_alias=True) for event in events], body.if_tail_unchanged, current)
-                    events = [NexusObserveEvent.model_validate(row) for row in rows]
-                except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
-                    logger.exception("observed lane copy unavailable")
-                await self._check_captured_source(url, NexusAuth(
-                    gateway=url, bearer=bearer, human_cookie=cookie, csrf_token=csrf))
-                if not current():
-                    raise PluginCommandError("Gateway or operator changed; discard stale tail", kind="user")
+        if body.expected_gateway_url and body.agent_id and body.session_id and viewer:
+            def current():
+                return generation == self._session_source_generation and self._channel_history_viewer(url) == viewer
+            try:
+                # Keep observation-only rows. Queue state, command authority and
+                # turn activity always come from the current observer.
+                rows, meta = await asyncio.to_thread(lane_history.keep_live,
+                    lane_history.LaneHistoryStore(self._host.storage_dir, url),
+                    (viewer, body.agent_id, body.session_id),
+                    [event.model_dump(by_alias=True) for event in events],
+                    body.if_tail_unchanged,
+                    current,
+                    last_stream_id=snapshot_stream_id,
+                    clear_stream_id=(snapshot_stream_id is None and stream_id_cleared),
+                    writer_id=writer_id,
+                    write_epoch=write_epoch)
+                events = [NexusObserveEvent.model_validate(row) for row in rows]
+            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                logger.exception("observed lane copy unavailable")
+            await self._check_captured_source(url, captured_auth)
+            if not current():
+                raise PluginCommandError("Gateway or operator changed; discard stale tail", kind="user")
         return NexusObserveTailResult(
             events=events, **meta, **live_proof,
             live=reader.live,
@@ -4080,23 +4403,201 @@ class NexusBackend:
                 kind="upstream",
             ) from err
 
+    async def reconcile_native_queued(
+        self, body: NexusReconcileNativeQueuedArgs, app_handle: "AppHandle"
+    ) -> NexusReconcileNativeQueuedResult:
+        """Reconcile completed nativeQueued commands against committed Gateway user_input history."""
+        from lens_nexus_plugin.gateway_recording import (
+            RecordingReadAuthError,
+            find_delivered_user_inputs,
+        )
+
+        generation = self._session_source_generation
+        if body.source_generation != generation:
+            raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
+        scope = await self._recording_auth_scope()
+        if scope.gateway != body.expected_gateway_url or scope.generation != generation:
+            raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
+
+        async def is_current() -> bool:
+            return (
+                self._session_source_generation == generation
+                and scope == await self._recording_auth_scope()
+            )
+
+        requested = [
+            {
+                "commandId": item.command_id,
+                "clientMessageId": item.client_message_id,
+                "text": item.text,
+            }
+            for item in body.commands
+        ]
+        viewer = self._dismissal_viewer(scope.gateway)
+        journal = SubmissionJournal(self._host.storage_dir)
+        cached: list[dict] = []
+        try:
+            cached = await asyncio.to_thread(
+                journal.native_delivered, viewer, body.agent_id, body.session_id, requested
+            )
+        except (OSError, sqlite3.Error, ValueError):
+            logger.exception("native delivery cache read unavailable")
+
+        cached_keys = {
+            (item["commandId"], item["clientMessageId"], item["text"])
+            for item in cached
+        }
+        unresolved = [
+            item
+            for item in requested
+            if (item["commandId"], item["clientMessageId"], item["text"]) not in cached_keys
+        ]
+        if not unresolved:
+            if not await is_current():
+                raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
+            return NexusReconcileNativeQueuedResult(
+                sessionId=body.session_id,
+                sourceGeneration=generation,
+                delivered=[NexusNativeQueuedItem.model_validate(item) for item in cached],
+                complete=True,
+            )
+
+        binding = {
+            "gateway": scope.gateway,
+            "agentId": body.agent_id,
+            "sessionId": body.session_id,
+        }
+        try:
+            credential = await self._recording_auth.acquire(scope, is_current)
+            if not await is_current():
+                raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
+            try:
+                found, complete = await find_delivered_user_inputs(
+                    binding,
+                    credential.access_token,
+                    unresolved,
+                    is_current=is_current,
+                )
+            except Exception as error:
+                if not await is_current():
+                    raise PluginCommandError(
+                        "Gateway history scope changed; discard stale read", kind="config"
+                    ) from None
+                if isinstance(error, RecordingReadAuthError):
+                    self._recording_auth.invalidate_family(scope, credential)
+                raise
+        except PluginCommandError:
+            raise
+        except Exception as error:
+            raise PluginCommandError(str(error), kind="unavailable") from error
+
+        if not await is_current():
+            raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
+
+        if found:
+            try:
+                await asyncio.to_thread(
+                    journal.record_native_delivered,
+                    viewer,
+                    body.agent_id,
+                    body.session_id,
+                    found,
+                    now=int(time.time() * 1000),
+                )
+            except (OSError, sqlite3.Error, ValueError):
+                logger.exception("native delivery cache write unavailable")
+
+        delivered = [*cached, *found]
+        return NexusReconcileNativeQueuedResult(
+            sessionId=body.session_id,
+            sourceGeneration=generation,
+            delivered=[NexusNativeQueuedItem.model_validate(item) for item in delivered],
+            complete=complete,
+        )
+
     async def observe_stop(
         self, body: NexusObserveArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
         """Stop observing a target.  wire: nexus.observe_stop"""
-        if body.session_id:
-            self._observers.stop(
-                body.name,
-                body.session_id,
-                expected_agent_id=body.agent_id,
-                base_url=body.gateway,
+        stop_gateway = body.gateway or body.expected_gateway_url
+        raw_events: list[dict[str, Any]] = []
+        snapshot_stream_id: str | None = None
+        stream_id_cleared = False
+        stopped_target = False
+        writer_id: str | None = None
+        write_epoch: int | None = None
+        if body.session_id and body.agent_id and stop_gateway:
+            lookup = getattr(self._observers, "lookup", None)
+            target_reader = (
+                lookup(stop_gateway, body.agent_id, body.session_id)
+                if callable(lookup)
+                else None
             )
-        else:
-            self._observers.stop(
-                body.name,
-                expected_agent_id=body.agent_id,
-                base_url=body.gateway,
-            )
+            if target_reader is not None:
+                raw_events, snapshot_stream_id, stream_id_cleared = (
+                    self._snapshot_reader_tail(target_reader)
+                )
+                writer_id, write_epoch = self._next_live_write_token()
+                stop_reader = getattr(self._observers, "stop_reader", None)
+                if callable(stop_reader):
+                    stop_reader(target_reader)
+                    stopped_target = True
+        if not stopped_target:
+            if body.session_id:
+                self._observers.stop(
+                    body.name,
+                    body.session_id,
+                    expected_agent_id=body.agent_id,
+                    base_url=body.gateway,
+                )
+            else:
+                self._observers.stop(
+                    body.name,
+                    expected_agent_id=body.agent_id,
+                    base_url=body.gateway,
+                )
+        if (
+            body.session_id
+            and body.agent_id
+            and stop_gateway
+            and (raw_events or stream_id_cleared)
+        ):
+            storage_dir = getattr(getattr(self, "_host", None), "storage_dir", None)
+            viewer = self._channel_history_viewer(stop_gateway)
+            if storage_dir is not None and viewer:
+                generation = self._session_source_generation
+                agent_id = body.agent_id
+                session_id = body.session_id
+
+                def current():
+                    return (
+                        generation == self._session_source_generation
+                        and self._channel_history_viewer(stop_gateway) == viewer
+                    )
+
+                try:
+                    serialized = [
+                        NexusObserveEvent.model_validate(event).model_dump(
+                            by_alias=True
+                        )
+                        for event in raw_events
+                    ]
+                    await asyncio.to_thread(
+                        lane_history.keep_live,
+                        lane_history.LaneHistoryStore(storage_dir, stop_gateway),
+                        (viewer, agent_id, session_id),
+                        serialized,
+                        None,
+                        current,
+                        last_stream_id=snapshot_stream_id,
+                        clear_stream_id=(
+                            snapshot_stream_id is None and stream_id_cleared
+                        ),
+                        writer_id=writer_id,
+                        write_epoch=write_epoch,
+                    )
+                except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                    logger.exception("observed lane flush on stop unavailable")
         return NexusOkResult()
 
 
@@ -4333,7 +4834,9 @@ def register(host: BackendHost) -> None:
     host.command(backend.interrupt)
     host.command(backend.queue_mutate)
     host.command(backend.queue_snapshot)
+    host.command(backend.reconcile_native_queued)
     host.command(backend.commands)
+    host.command(backend.session_skills)
     host.command(backend.command)
     host.command(backend.compact)
     host.command(backend.send_now)

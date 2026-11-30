@@ -1341,7 +1341,7 @@ export async function listSessions(
     fallback: options.fallback === false
       ? undefined
       : () => devJsonFallback<SessionListResult>("/__lens/sessions"),
-    fallbackPolicy: "always",
+    fallbackPolicy: "onlyWithoutBackend",
   });
 }
 
@@ -1450,7 +1450,7 @@ export async function listProjects(): Promise<ProjectListResult> {
     timeoutMs: 3000,
     label: "projects.list_projects",
     fallback: () => devJsonFallback<ProjectListResult>("/__lens/projects"),
-    fallbackPolicy: "always",
+    fallbackPolicy: "onlyWithoutBackend",
   });
 }
 

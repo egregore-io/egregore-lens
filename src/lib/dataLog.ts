@@ -56,9 +56,14 @@ interface PersistedDataLogEntry extends DataLogEntry {
   branch_id?: string;
 }
 
-const RING_LIMIT = 2000;
+const RING_LIMIT = 400;
 const PERSIST_BATCH_LIMIT = 50;
+const MAX_PERSIST_QUEUE = 200;
 const PERSIST_FLUSH_MS = 500;
+const MAX_PAYLOAD_STRING_CHARS = 2048;
+const MAX_PAYLOAD_ARRAY_ITEMS = 32;
+const MAX_PAYLOAD_OBJECT_KEYS = 32;
+const MAX_PAYLOAD_DEPTH = 4;
 const ring: DataLogEntry[] = [];
 let persistQueue: PersistedDataLogEntry[] = [];
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -83,6 +88,55 @@ function safeJson(value: unknown): string {
   }
 }
 
+function boundPayload(value: unknown, depth = 0, seen?: WeakSet<object>): unknown {
+  if (value === null || value === undefined) return value;
+  const kind = typeof value;
+  if (kind === "boolean" || kind === "number") return value;
+  if (kind === "string") {
+    const str = value as string;
+    if (str.length <= MAX_PAYLOAD_STRING_CHARS) return str;
+    return `${str.slice(0, MAX_PAYLOAD_STRING_CHARS)}… [${str.length} chars]`;
+  }
+  if (kind === "bigint") return String(value);
+  if (kind === "function" || kind === "symbol") return `[${kind}]`;
+  if (typeof value !== "object") return String(value);
+
+  const obj = value as object;
+  if (depth >= MAX_PAYLOAD_DEPTH) {
+    return Array.isArray(obj) ? `[Array(${obj.length})]` : "[Object]";
+  }
+  const visited = seen ?? new WeakSet<object>();
+  if (visited.has(obj)) return "[Circular]";
+  visited.add(obj);
+
+  if (Array.isArray(obj)) {
+    const limit = Math.min(obj.length, MAX_PAYLOAD_ARRAY_ITEMS);
+    const out: unknown[] = new Array(limit);
+    for (let i = 0; i < limit; i += 1) {
+      out[i] = boundPayload(obj[i], depth + 1, visited);
+    }
+    if (obj.length > MAX_PAYLOAD_ARRAY_ITEMS) {
+      out.push(`… (+${obj.length - MAX_PAYLOAD_ARRAY_ITEMS} items)`);
+    }
+    visited.delete(obj);
+    return out;
+  }
+
+  const record = obj as Record<string, unknown>;
+  const keys = Object.keys(record);
+  const limit = Math.min(keys.length, MAX_PAYLOAD_OBJECT_KEYS);
+  const out: Record<string, unknown> = {};
+  for (let i = 0; i < limit; i += 1) {
+    const key = keys[i]!;
+    out[key] = boundPayload(record[key], depth + 1, visited);
+  }
+  if (keys.length > MAX_PAYLOAD_OBJECT_KEYS) {
+    out.__truncatedKeys = keys.length - MAX_PAYLOAD_OBJECT_KEYS;
+  }
+  visited.delete(obj);
+  return out;
+}
+
 /**
  * Log one datum moving through the system. `payload` may be a thunk so an
  * expensive snapshot is only built in dev (the thunk is never called in prod).
@@ -95,6 +149,7 @@ export function logData(
 ): void {
   if (!dataLoggingBuildEnabled() || !loggingEnabled()) return;
   const resolved = typeof payload === "function" ? (payload as () => unknown)() : payload;
+  const bounded = boundPayload(resolved);
   const t = Date.now();
   const entry: DataLogEntry = {
     t,
@@ -104,14 +159,14 @@ export function logData(
     channel,
     ...(opts?.corr !== undefined ? { corr: opts.corr } : {}),
     ...(opts?.seq !== undefined ? { seq: opts.seq } : {}),
-    payload: resolved,
+    payload: bounded,
   };
   ring.push(entry);
   if (ring.length > RING_LIMIT) ring.shift();
   schedulePersist(entry);
   const tags = `${opts?.seq !== undefined ? ` seq=${opts.seq}` : ""}${opts?.corr !== undefined ? ` corr=${opts.corr}` : ""}`;
   // eslint-disable-next-line no-console
-  console.debug(`[lens:data] ${entry.at} ${dir}/${channel}${tags}`, resolved);
+  console.debug(`[lens:data] ${entry.at} ${dir}/${channel}${tags}`, bounded);
 }
 
 export function recentData(n = 200): DataLogEntry[] {
@@ -132,6 +187,9 @@ function schedulePersist(entry: DataLogEntry): void {
     return;
   }
   persistQueue.push(toPersistedEntry(entry));
+  if (persistQueue.length > MAX_PERSIST_QUEUE) {
+    persistQueue.splice(0, persistQueue.length - MAX_PERSIST_QUEUE);
+  }
   if (persistQueue.length >= PERSIST_BATCH_LIMIT) {
     flushPersistQueue();
     return;
@@ -150,6 +208,7 @@ function flushPersistQueue(): void {
   void appendRuntimeLogData(batch)
     .catch(() => {
       persistDisabledAfterFailures = true;
+      persistQueue = [];
     })
     .finally(() => {
       persistInFlight = false;
@@ -160,7 +219,7 @@ function flushPersistQueue(): void {
 }
 
 function toPersistedEntry(entry: DataLogEntry): PersistedDataLogEntry {
-  const payload = sanitizePayload(entry.payload);
+  const payload = entry.payload;
   return {
     ...entry,
     payload,
@@ -172,15 +231,6 @@ function toPersistedEntry(entry: DataLogEntry): PersistedDataLogEntry {
     task_id: stringFromPayload(payload, "task_id") ?? stringFromPayload(payload, "taskId"),
     branch_id: stringFromPayload(payload, "branch_id") ?? stringFromPayload(payload, "branchId"),
   };
-}
-
-function sanitizePayload(payload: unknown): unknown {
-  const json = safeJson(payload);
-  try {
-    return JSON.parse(json);
-  } catch {
-    return String(payload);
-  }
 }
 
 function stringFromPayload(payload: unknown, key: string): string | undefined {

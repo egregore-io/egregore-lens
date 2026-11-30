@@ -1,0 +1,63 @@
+# Agent Peek Card with Chat in Place (T-481)
+
+Status: DRAFT (T-481) · 2026-11-29 · Lens References & Nexus UI
+Design authority: Owner's approved v4 mock-up (`index-v4.html` / `notes.md`: *"this is perfect"*)
+
+## 0. Decision — One Card, Full Hover Peek, Direct Click Navigation
+
+Every `@agent` reference peek renders ONE card (`AgentPeekCard`) at a fixed width of `min(23.375rem, calc(100vw - 1rem))` (`374px` at `17px`/`16px` UI scale, clamped to small viewports), growing in place when collapsed/expanded rather than switching between separate peek and docked chat cards.
+
+- **Click on `@agent` or `#channel` chips** always navigates directly to the agent session / channel (never opens a peek instead of navigating).
+- **Hover or keyboard focus on `@agent` or `#channel` chips** opens the full interactive peek directly (`AgentPeekCard` expanded with transcript + composer; `ChannelPeekCard` with recent channel history + reply composer).
+- **Click on `T-<n>` ticket chips** follows T-510: outside Action Board, clicking opens the `340px` structured task pop-out card (and focuses `"Go to Action Board"` once it mounts without stealing focus if the user moved away); inside Action Board with a rail available, clicking opens the right rail directly.
+- Non-agent/channel/ticket peeks (`decision`, `file`, `message`, `question`, `discussion`, `person`) and Fleet/board-row clicks keep their existing behavior unchanged.
+
+## 1. Card States & Lifecycle
+
+### Expanded (default on hover after 350 ms or keyboard focus)
+- **Header row**:
+  - Avatar (`Identicon`) + agent name (both clickable to open the agent's session in the main area when `openMain` is available, else `openRail` / `open`).
+  - Harness icon (`<HarnessIcon />` with `role="img"`, accessible label, and tooltip for `Claude Code`, `Codex`, `Antigravity`, `OpenCode`, `Hermes`, `Gemini`, `Pi`, `Egregore` — no visible text word in the header).
+  - State badge:
+    - **Working**: green (`--lens-good`) with spinner (`Working`). Amber is never used for working.
+    - **Needs you**: amber (`--lens-warning`) when a pending permission/question request exists (`Needs you`).
+    - **Online** / **Idle**: positive/neutral dot (`Online` / `Idle`).
+    - **Offline**: muted (`--lens-text-faint`) with moon icon (`Offline`).
+  - **Header open icons** (replacing the legacy `PeekFoot` bar on agent peeks):
+    - **Open in main area** (`SquareArrowOutUpRight`, tooltip `"Open in main area"`) → invokes `openMain()`, closes card.
+    - **Open in right rail** (`PanelRight`, tooltip `"Open in right rail"`) → invokes `openRail()` / `actions.open()`, closes card.
+- **Line 2**: Currently running tool (`liveTool.title`) while working when reported by the stream, else `work`, else `"Not on anything the app knows of"`.
+- **Recent conversation transcript**: Bounded scrollable list (`role="log"`), auto-scrolled to the latest message, updating live as messages stream in while the card is open. Terminal historical queue commands (`completed` without `nativeQueued` awaiting native proof) are excluded so they cannot crowd out agent replies; active sends and `completed + nativeQueued` items awaiting exact native submission proof remain visible and retire only by exact submission identity (`commandId` / `clientMessageId`, never by matching prompt text).
+- **Full waiting request** (when pending):
+  - Permission command block, optional working directory chip, **Allow once**, **Always for `<command>`** (when a Lens rule offer exists), and **Deny**.
+  - Question prompt, description, lettered option buttons, and `"Something else"` custom write-in form.
+- **Inline message box** (rounded composer shell matching `composer.css`, borderless `<textarea>`, round primary send button with `ArrowUp`):
+  - `Enter` sends; `Shift+Enter` inserts a newline.
+  - Offline agents keep honest feedback (disabled composer with `"Offline"` indicator; never fabricates held/queued delivery).
+  - Real send failures restore the draft and surface the error inline.
+- **Bottom-edge chevron**: `ChevronUp` (tooltip `"Collapse"`) collapses to the compact small summary while preserving any unsent draft; `ChevronDown` (tooltip `"Expand chat"`, or `"Expand chat (unsent draft)"`) re-expands in place and focuses the message box.
+- **Dismissal**:
+  - Dismisses on pointer leave (150 ms close delay) or container scroll/wheel when the composer is idle/unfocused.
+  - **Stays open** while the user is focused/typing in the message box.
+  - **Closes immediately** on `Escape` (returning focus to the chip) or on a click elsewhere (`onPointerDownOutside`), **even when there is unsent draft text**.
+
+### Compact / Small (when explicitly collapsed via bottom-edge chevron)
+- Same header row (width, avatar/name, harness icon, state, main/rail open icons), Line 2, at most 1 latest message row (clicking re-expands and focuses the message box), compact waiting request summary (permission Allow/Deny inline; question clicks to re-expand), and bottom-edge `ChevronDown` to re-expand. No message box is shown while collapsed.
+
+## 2. Draft Persistence & Chip Mark
+
+- Unsent draft text is stored per resolved agent peek key (`scopedPeekKey`) in `agentPeekDrafts` (in-memory store).
+- Collapsing or closing the card preserves the unsent draft; reopening restores it into the message box.
+- While a non-empty draft is stored, the agent chip carries `data-has-draft="true"` and renders a subtle unsent-draft dot (hidden visually while the peek card itself is open).
+- Sending a message clears the stored draft for that agent key (and restores it if delivery fails).
+
+## 3. Port & Nexus Real-Data Wiring
+
+- `ScopedReferenceProvider.openPeekSession?(token, entry, scope)` returns an optional `AgentPeekSession` (`getSnapshot()`, `subscribe(listener)`).
+- `ScopedReferenceProvider.openChannelPeekSession?(token, entry, scope)` returns an optional `ChannelPeekSession` (`getSnapshot()`, `subscribe(listener)`, `setExpanded?(expanded)`).
+- `registerManifestPlugins.tsx` forwards both `openPeekSession` and `openChannelPeekSession` only while the plugin activation is current and enabled, scoping `scope` to the plugin's own links.
+- `plugins/lens.nexus/ui/nexusAgentPeek.ts` binds the real `NexusUi` session stream (`sessionStream`, `sessionConversationRows`, `retainSessionObserver`, `bootstrapSession`), live hook requests (`hookRequests.watchLane`, `forLane`, `reply`, `alwaysAllow`), exact-session `send("session", ...)` (`agentId`, `sessionId`, `gatewayUrl`), and `openAgentSession` (`openMain`).
+- `plugins/lens.nexus/ui/nexusChannelPeek.ts` binds real Gateway channel history (`threadHistory` refreshed on `conversationRevisions` updates with in-flight coalescing + live `channelLanes` updates when mounted) and exact-Gateway/sourceEpoch/membership-fenced `send("thread", ...)`.
+- `ChannelPeekCard` renders `#channel` peeks full on hover/focus with recent messages and an inline reply composer, while clicking the `#channel` chip navigates directly to the channel.
+- Ticket clicks (T-510): `InActionBoardHost` positively identifies Action Board surfaces (`ActionBoardDetail`, `ActionBoardViews`, `ActionBoardList`); inside Action Board with a rail available, clicking a ticket chip opens the right rail directly; outside Action Board (including ordinary docked `ChatPanel` chats), clicking opens the `340px` structured task pop-out card (priority glyph + label, 3-line title, structured `Now`/`Left` using `ticketBrief` dated-heading grammar, latest non-status update via `projects.ref_lookup` summary, outlined `"Go to Action Board"` focused once on mount without stealing focus if the user moved away, and Close `X`; alternate-click still opens the popup).
+- Providers that only implement `peek()` (non-Nexus or lightweight test providers) seamlessly render read-only peek cards without live streaming or send.

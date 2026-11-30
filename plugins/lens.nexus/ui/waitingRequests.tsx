@@ -64,7 +64,7 @@ export function createWaitingRequestSource(ui: NexusUi) {
   };
   const reply: HookRequestStore["reply"] = async (request, answer) => {
     assertActive();
-    await hookRequests.reply(request, answer);
+    return hookRequests.reply(request, answer);
   };
   const alwaysAllow: HookRequestStore["alwaysAllow"] = async (request) => {
     assertActive();

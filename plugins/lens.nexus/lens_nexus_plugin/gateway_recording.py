@@ -9,12 +9,77 @@ import asyncio
 import hashlib
 import json
 import math
+import re
 
 import httpx
 
 
 class RecordingReadAuthError(RuntimeError):
     """The authoritative history endpoint rejected this captured read token."""
+
+
+class RecordingPageTooLargeError(RuntimeError):
+    """The Gateway saved-history page exceeded wire/recorder size bounds (e.g. frame_too_large / HTTP 413)."""
+
+    def __init__(self, message: str, *, status_code: int | None = None, code: str | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+
+
+_MAX_ERROR_PEEK_BYTES = 4096
+
+_NON_SIZE_HTTP_STATUSES = frozenset({401, 403, 404, 429})
+
+_PAGE_SIZE_ERROR_CODES = frozenset({
+    "frame_too_large",
+    "page_too_large",
+    "payload_too_large",
+    "response_too_large",
+    "message_too_large",
+    "buffer_limit_exceeded",
+})
+
+_PAGE_SIZE_JSON_KV_RE = re.compile(
+    r'"(?:code|error|reason)"\s*:\s*"('
+    + "|".join(sorted(_PAGE_SIZE_ERROR_CODES))
+    + r')"',
+    re.IGNORECASE,
+)
+
+
+def _extract_size_error_code(status_code: int, raw_body: bytes) -> str | None:
+    if status_code == 413:
+        return "payload_too_large"
+    if status_code in _NON_SIZE_HTTP_STATUSES:
+        return None
+    snippet = raw_body[:_MAX_ERROR_PEEK_BYTES].decode("utf-8", errors="ignore").strip()
+    if not snippet:
+        return None
+    try:
+        parsed = json.loads(snippet)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict):
+        candidates = [
+            parsed.get("code"),
+            parsed.get("error"),
+            parsed.get("reason"),
+        ]
+        nested = parsed.get("error")
+        if isinstance(nested, dict):
+            candidates.extend((nested.get("code"), nested.get("reason")))
+        for candidate in candidates:
+            if not isinstance(candidate, str):
+                continue
+            lower = candidate.strip().lower()
+            if lower in _PAGE_SIZE_ERROR_CODES:
+                return lower
+        return None
+    match = _PAGE_SIZE_JSON_KV_RE.search(snippet)
+    if match:
+        return match.group(1).lower()
+    return None
 
 
 def _require(condition: bool) -> None:
@@ -310,10 +375,46 @@ def _recording_warning(status: dict, binding: dict) -> str | None:
 async def read_history(binding: dict, bearer: str, *, cursor: str | None, direction: str,
                        limit: int, with_status: bool = True) -> dict:
     try:
-        from egregore_nexus import Client, GatewayError
+        from egregore_nexus import BufferLimitError, Client, GatewayError
     except ImportError as error:
         raise RuntimeError("Gateway recording unavailable: optional egregore_nexus SDK is not installed") from error
-    async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=40.0) as http:
+    captured_size_error: list[tuple[int, str]] = []
+
+    async def _capture_history_error(response: httpx.Response) -> None:
+        status = response.status_code
+        if status == 200 or status in _NON_SIZE_HTTP_STATUSES:
+            return
+        req_path = str(response.request.url.path).rstrip("/")
+        if not req_path.endswith("/history"):
+            return
+        if status == 413:
+            captured_size_error.append((413, "payload_too_large"))
+            return
+        chunks = bytearray()
+        try:
+            async for chunk in response.aiter_bytes():
+                if not chunk:
+                    continue
+                remaining = _MAX_ERROR_PEEK_BYTES - len(chunks)
+                chunks.extend(chunk[:remaining])
+                code = _extract_size_error_code(status, bytes(chunks))
+                if code is not None:
+                    captured_size_error.append((status, code))
+                    return
+                if len(chunks) >= _MAX_ERROR_PEEK_BYTES:
+                    break
+        except Exception:
+            pass
+        code = _extract_size_error_code(status, bytes(chunks))
+        if code is not None:
+            captured_size_error.append((status, code))
+
+    async with httpx.AsyncClient(
+        trust_env=False,
+        follow_redirects=False,
+        timeout=40.0,
+        event_hooks={"response": [_capture_history_error]},
+    ) as http:
         async with Client(binding["gateway"], bearer, http_client=http) as client:
             session = client.sessions.bind(binding["agentId"], binding["sessionId"])
             reads = [session.history.page(cursor=cursor, direction=direction, limit=limit)]
@@ -322,8 +423,41 @@ async def read_history(binding: dict, bearer: str, *, cursor: str | None, direct
             history, *health = await asyncio.gather(*reads, return_exceptions=True)
     # Recording health is independent of the ability to read committed data.
     if isinstance(history, BaseException):
-        if isinstance(history, GatewayError) and history.status_code == 401:
+        if isinstance(history, RecordingReadAuthError) or (
+            isinstance(history, GatewayError) and history.status_code == 401
+        ):
             raise RecordingReadAuthError("Gateway saved history authentication unavailable: HTTP 401") from history
+        if isinstance(history, RecordingPageTooLargeError):
+            raise history
+        if captured_size_error:
+            status_code, code = captured_size_error[-1]
+            raise RecordingPageTooLargeError(
+                f"Gateway saved history page too large (HTTP {status_code}: {code})",
+                status_code=status_code,
+                code=code,
+            ) from history
+        if isinstance(history, BufferLimitError) or (
+            type(history).__name__ == "ProtocolError"
+            and "exceeds byte limit" in str(history).lower()
+        ):
+            raise RecordingPageTooLargeError(
+                "Gateway saved history page exceeded SDK buffer limit",
+                code="buffer_limit_exceeded",
+            ) from history
+        if isinstance(history, GatewayError) and history.status_code == 413:
+            raise RecordingPageTooLargeError(
+                "Gateway saved history page too large (HTTP 413)",
+                status_code=413,
+                code="payload_too_large",
+            ) from history
+        # Stubbed SDK errors may attach a typed size code directly without HTTP hooks.
+        direct_code = getattr(history, "code", None)
+        if isinstance(direct_code, str) and direct_code.strip().lower() in _PAGE_SIZE_ERROR_CODES:
+            raise RecordingPageTooLargeError(
+                f"Gateway saved history page too large ({direct_code.strip().lower()})",
+                status_code=getattr(history, "status_code", None),
+                code=direct_code.strip().lower(),
+            ) from history
         raise RuntimeError("Gateway saved history unavailable: " + type(history).__name__) from history
     result = project_history(history, binding)
     if not health:
@@ -338,3 +472,148 @@ async def read_history(binding: dict, bearer: str, *, cursor: str | None, direct
         except ValueError:
             warning, status = "Gateway recording status invalid", None
     return {**result, "recording_warning": warning, "recording_status": status}
+
+
+def extract_saved_user_input(event_row: dict) -> tuple[str | None, str] | None:
+    """Return ``(clientMessageId, text)`` from a validated saved ``user_input`` row."""
+    evidence = event_row.get("evidence")
+    if not isinstance(evidence, dict):
+        return None
+    entry = evidence.get("entry")
+    binding = evidence.get("binding")
+    if not isinstance(entry, dict) or not isinstance(binding, dict):
+        return None
+    record = entry.get("record")
+    if not isinstance(record, dict):
+        return None
+    schema = record.get("schema")
+    payload = record.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    if schema == "nexus.recording.hook.v1":
+        event = payload.get("event") if "event" in payload else entry.get("hook")
+        doc = event.get("document") if isinstance(event, dict) else None
+        if isinstance(doc, dict) and doc.get("kind") == "user_input":
+            data = doc.get("data")
+            if isinstance(data, dict) and isinstance(data.get("text"), str):
+                cid = data.get("clientMessageId")
+                return (cid if isinstance(cid, str) and cid else None, data["text"])
+        return None
+    if schema == "nexus.recording.evidence.v1":
+        if payload.get("type") == "occurrence":
+            envelope = payload.get("envelope")
+            ev = envelope.get("event") if isinstance(envelope, dict) else None
+            if (
+                isinstance(ev, dict)
+                and ev.get("type") == "agent.update"
+                and ev.get("sessionId") == binding.get("sessionId")
+                and ev.get("kind") == "user_input"
+            ):
+                data = ev.get("data")
+                if isinstance(data, dict) and isinstance(data.get("text"), str):
+                    cid = data.get("clientMessageId")
+                    return (cid if isinstance(cid, str) and cid else None, data["text"])
+        return None
+    if schema == "nexus.recording.processing.v1":
+        handoff = payload.get("handoff") if "handoff" in payload else entry.get("processing")
+        if (
+            isinstance(handoff, dict)
+            and handoff.get("event") == "agent.output"
+            and isinstance(handoff.get("binding"), dict)
+            and handoff["binding"].get("sessionId") == binding.get("sessionId")
+        ):
+            prepared = handoff.get("prepared")
+            resolution = prepared.get("resolution") if isinstance(prepared, dict) else None
+            doc = (
+                resolution.get("document")
+                if isinstance(resolution, dict) and resolution.get("action") == "continue"
+                else None
+            )
+            if isinstance(doc, dict) and doc.get("kind") == "user_input":
+                data = doc.get("data")
+                if isinstance(data, dict) and isinstance(data.get("text"), str):
+                    cid = data.get("clientMessageId")
+                    return (cid if isinstance(cid, str) and cid else None, data["text"])
+    return None
+
+
+async def find_delivered_user_inputs(
+    binding: dict,
+    bearer: str,
+    targets: list[dict],
+    *,
+    is_current,
+    max_pages: int = 50,
+    page_limit: int = 200,
+) -> tuple[list[dict], bool]:
+    """Walk committed Gateway history backward to match exact delivered ``user_input`` rows.
+
+    Returns ``(matched_targets, complete)`` where ``complete`` is True when either all
+    targets were matched or the walk reached the start of the session's saved history.
+    """
+    if not targets:
+        return [], True
+    try:
+        from egregore_nexus import Client, GatewayError
+    except ImportError as error:
+        raise RuntimeError(
+            "Gateway recording unavailable: optional egregore_nexus SDK is not installed"
+        ) from error
+
+    remaining: dict[tuple[str, str], list[dict]] = {}
+    for target in targets:
+        key = (target["clientMessageId"], target["text"])
+        remaining.setdefault(key, []).append(target)
+
+    matched: list[dict] = []
+    reached_start = False
+    cursor: str | None = None
+    seen_cursors: set[str] = set()
+
+    async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=40.0) as http:
+        async with Client(binding["gateway"], bearer, http_client=http) as client:
+            session = client.sessions.bind(binding["agentId"], binding["sessionId"])
+            for _ in range(max_pages):
+                if not remaining:
+                    break
+                if not await is_current():
+                    raise RuntimeError("Gateway history scope changed; discard stale read")
+                try:
+                    raw_page = await session.history.page(
+                        cursor=cursor, direction="before", limit=page_limit
+                    )
+                except GatewayError as error:
+                    if error.status_code == 401:
+                        raise RecordingReadAuthError(
+                            "Gateway saved history authentication unavailable: HTTP 401"
+                        ) from error
+                    raise RuntimeError(
+                        "Gateway saved history unavailable: " + type(error).__name__
+                    ) from error
+                except Exception as error:
+                    raise RuntimeError(
+                        "Gateway saved history unavailable: " + type(error).__name__
+                    ) from error
+                if not await is_current():
+                    raise RuntimeError("Gateway history scope changed; discard stale read")
+                projected = project_history(raw_page, binding)
+                for row in projected["events"]:
+                    if not remaining:
+                        break
+                    extracted = extract_saved_user_input(row)
+                    if extracted is None or not extracted[0]:
+                        continue
+                    found = remaining.pop(extracted, None)
+                    if found:
+                        matched.extend(found)
+                if not remaining:
+                    break
+                before = projected["cursors"]["before"]
+                next_cursor = before["row_id"] if isinstance(before, dict) else None
+                if not projected["has_before"] or not next_cursor or next_cursor in seen_cursors:
+                    reached_start = True
+                    break
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
+
+    return matched, (not remaining or reached_start)

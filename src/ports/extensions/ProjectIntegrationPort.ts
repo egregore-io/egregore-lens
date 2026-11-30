@@ -1,4 +1,5 @@
 import type { ComponentType, ReactNode } from "react";
+import type { NexusSubagent } from "@/runtime/nexus/contract/types";
 import type {
   ActionDecision,
   ActionTrack,
@@ -203,10 +204,18 @@ export type PresentationMark = Readonly<{
   emphasis?: "normal" | "muted";
 }>;
 
+export type ProjectFleetCompaction = Readonly<{
+  trigger?: "auto" | "manual";
+  waitingCount?: number;
+}>;
+
 export type ProjectFleetLinkRow = Readonly<{
   linkId: string;
   label: string;
   state: ProjectFleetLinkState;
+  agentId?: string;
+  sessionId?: string;
+  subagents?: readonly NexusSubagent[];
   /** Optional live work state ("working", "waiting", or "idle"). */
   activity?: ProjectFleetLinkActivity;
   /** Provider-reported work description of this exact online member. */
@@ -214,6 +223,8 @@ export type ProjectFleetLinkRow = Readonly<{
   detail?: string;
   /** Replaces `detail` with a host-drawn mark; `detail` stays the fallback text. */
   detailMark?: PresentationMark;
+  /** Live compaction state when the exact bound target is compacting. */
+  compacting?: ProjectFleetCompaction;
 }>;
 
 /**

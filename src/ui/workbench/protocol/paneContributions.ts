@@ -59,6 +59,8 @@ export interface PaneContribution {
   Icon?: PaneContributionIcon;
   associations?: SurfaceAssociation[];
   defaultPane?: PaneContributionDefault;
+  /** Default slot declared by an extension surface when it has no defaultPane. */
+  defaultSlot?: WorkbenchSlotId;
   /**
    * Header inset declaration for panes that land in the main slot.
    * "offset" — the frame reserves header height.

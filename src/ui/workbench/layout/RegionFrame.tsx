@@ -7,7 +7,12 @@ import {
 } from "@/ui/workbench/contracts";
 import type { RegionLayout } from "@/ui/workbench/protocol";
 import { cn } from "@/lib/utils";
-import { TiledRegion, type RenderSurface } from "./TiledRegion";
+import {
+  regionContainsSurface,
+  regionTreeForMaximized,
+  TiledRegion,
+  type RenderSurface,
+} from "./TiledRegion";
 import { RegionErrorBoundary } from "./RegionErrorBoundary";
 
 // Region wrapper. Renders nothing when the region is closed/collapsed or empty;
@@ -30,7 +35,14 @@ export function RegionFrame({
   port: LayoutPort;
   renderSurface: RenderSurface;
 }) {
-  if (region.mode !== "open" || !region.tree) return null;
+  const maximizedSurfaceId = port.state.maximized?.surfaceId;
+  const keepMountedForMaximized =
+    typeof maximizedSurfaceId === "string" &&
+    regionContainsSurface(region, maximizedSurfaceId);
+  const activeTree = keepMountedForMaximized
+    ? regionTreeForMaximized(region, maximizedSurfaceId)
+    : region.tree;
+  if ((region.mode !== "open" && !keepMountedForMaximized) || !activeTree) return null;
   const resolvedChrome =
     chrome ?? buildRegionChromeContract({ safeAreaClassName: "" });
 
@@ -53,7 +65,7 @@ export function RegionFrame({
             regionId: region.id,
             safeAreaClassName: resolvedChrome.safeAreaClassName,
           }}
-          node={region.tree}
+          node={activeTree}
           port={port}
           renderSurface={renderSurface}
           activeSurfaceId={region.activeSurfaceId}

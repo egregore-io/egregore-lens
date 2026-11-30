@@ -17,6 +17,8 @@ import type { ProjectIntegrationRuntimeLink } from "@/ports/extensions/ProjectIn
 import { visibleMembers, type NexusMember, type NexusStatus } from "./model";
 import { resolveNexusLink } from "./ProjectNexusIntegration";
 import { exactAgentSideChatTarget } from "./exactAgentSideChat";
+import { createNexusAgentPeekSession, type NexusAgentPeekRuntime } from "./nexusAgentPeek";
+import { createNexusChannelPeekSession, type NexusChannelPeekRuntime } from "./nexusChannelPeek";
 import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND } from "./projectNexusLinkWrite";
 import { membershipThread, type NexusSnapshot } from "./store";
 import { agentAttentionEndpoint, laneAttentionOf, subscribeLaneAttention } from "./laneAttention";
@@ -272,8 +274,12 @@ export function createNexusReferenceOwners(deps: {
   messages: NexusLoadedMessages;
   /** Reads a message by id (a full id written outside the conversation that loaded it). */
   readMessage?: ReadMessage;
+  /** Live agent runtime for interactive agent peeks (session transcript, requests, send, main open). */
+  agentPeek?: NexusAgentPeekRuntime;
+  /** Live channel runtime for interactive channel peeks (latest messages and reply in place). */
+  channelPeek?: NexusChannelPeekRuntime;
 }): { agent: ScopedReferenceProvider; channel: ScopedReferenceProvider; message: ScopedReferenceProvider } {
-  const { store, messages, readMessage } = deps;
+  const { store, messages, readMessage, agentPeek, channelPeek } = deps;
   // Full ids read by id, per Gateway: the message, or null when this operator cannot read it.
   type ReadOne = NonNullable<Awaited<ReturnType<ReadMessage>>>;
   const readById = new Map<string, ReadOne | null>();
@@ -365,6 +371,28 @@ export function createNexusReferenceOwners(deps: {
         work: member.currentWork?.trim() || null,
       };
     },
+    ...(agentPeek
+      ? {
+          openPeekSession(token, entry, scope) {
+            const [, agentId, sessionId] = entry.id.split("\n");
+            const findMember = (snapshot: NexusSnapshot) =>
+              agentsFor(snapshot, scope)?.members.find(
+                (candidate) => candidate.name === token && candidate.agentId === agentId && candidate.sessionId === sessionId,
+              ) ?? null;
+            const found = agentsFor(store.getSnapshot(), scope);
+            const member = found?.members.find(
+              (candidate) => candidate.name === token && candidate.agentId === agentId && candidate.sessionId === sessionId,
+            );
+            if (!found || !member || !agentId || !sessionId) return null;
+            return createNexusAgentPeekSession(
+              agentPeek,
+              member.name,
+              { gatewayUrl: found.gateway, agentId, sessionId },
+              findMember,
+            );
+          },
+        }
+      : {}),
   };
 
   const channels = (scope: ReferenceScope) =>
@@ -406,6 +434,24 @@ export function createNexusReferenceOwners(deps: {
       }
       return { type: "channel", name: thread.name, members: thread.members.length, messages };
     },
+    ...(channelPeek
+      ? {
+          openChannelPeekSession(token, entry, scope) {
+            const built = channels(scope);
+            if (!built || built.entries.get(token)?.id !== entry.id || !store.threadHistory) return null;
+            const source = { gatewayUrl: built.gateway, sourceEpoch: store.getSnapshot().sourceEpoch ?? 0 };
+            if (!membershipThread(store.getSnapshot(), token, source)) return null;
+            return createNexusChannelPeekSession(
+              {
+                ...channelPeek,
+                store,
+              },
+              token,
+              source,
+            );
+          },
+        }
+      : {}),
   };
 
   let landing = 0;
@@ -464,7 +510,7 @@ export function createNexusReferenceOwners(deps: {
       const row = messages.forGateway(built.gateway).get(entry.id);
       const read = row ? null : readMessageOf(built.gateway, entry.id);
       const thread = row ? (row.mode === "thread" ? row.target : null) : read?.thread || null;
-      const where = thread ? `&${thread}` : `DM with ${row?.target ?? read?.from ?? "someone"}`;
+      const where = thread ? `#${thread}` : `DM with ${row?.target ?? read?.from ?? "someone"}`;
       const alone = row?.from && row.text
         ? [{ from: row.from, when: row.when ?? null, text: row.text, focus: true }]
         : read?.body ? [{ from: read.from || "someone", when: read.createdAt ?? null, text: read.body.slice(0, PEEK_TEXT), focus: true }] : [];
@@ -499,7 +545,7 @@ export function createNexusReferenceOwners(deps: {
         return {
           type: "message",
           from: read.from || "someone",
-          where: read.thread ? `&${read.thread}` : "DM",
+          where: read.thread ? `#${read.thread}` : "DM",
           when: read.createdAt ?? null,
           text: read.body.slice(0, PEEK_TEXT),
         };
@@ -508,7 +554,7 @@ export function createNexusReferenceOwners(deps: {
       return {
         type: "message",
         from: row.from,
-        where: row.mode === "thread" ? `&${row.target}` : `DM → ${row.target}`,
+        where: row.mode === "thread" ? `#${row.target}` : `DM → ${row.target}`,
         when: row.when ?? null,
         text: row.text,
       };

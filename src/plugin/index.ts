@@ -81,6 +81,13 @@ export type {
 
 export type { LensPlugin } from "./plugin";
 
+export type {
+  PaletteItem,
+  PaletteItemKind,
+  PaletteItemSource,
+  PaletteItemTone,
+} from "@/ports/palette";
+
 // C36 surface header descriptor seat (`SurfaceBindOptions.header`).
 export type {
   SurfaceHeaderDescriptor,

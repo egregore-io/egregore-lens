@@ -50,6 +50,7 @@ import { avatarForMember } from "./store";
 import { useLaneAttention, type LaneAttention } from "./laneAttention";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
 import { classifySideChatBinding, exactAgentParamsAgree, NEXUS_CONVERSATION_RESOLVER_ID, type ExactAgentIdentity } from "./exactAgentSideChat";
+import { NO_COMPACTION_SIGNAL_HARNESSES } from "./harnesses";
 import type { NexusUi } from "./runtime";
 import { ChannelMembersHeader } from "./components/ChannelMembersHeader";
 import type { SurfaceRenderProps } from "./plugin-api";
@@ -81,10 +82,7 @@ export function laneState(member: NexusMember | null, turnActive: boolean, atten
   return { id: "unknown", label: "status unknown", tone: "neutral" };
 }
 
-/** Harnesses known not to report live compaction start/end signals. */
-const NO_COMPACTION_SIGNAL_HARNESSES: ReadonlySet<string> = new Set([
-  "opencode",
-]);
+export { NO_COMPACTION_SIGNAL_HARNESSES };
 
 function memberHarnessLabel(member: NexusMember | null): string | null {
   const harness = member?.agent?.trim();

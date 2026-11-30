@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { LayoutPort } from "@/ports";
 import {
   appHeaderStyleVars,
@@ -7,12 +7,13 @@ import {
   type RailContract,
 } from "@/ui/workbench/contracts";
 import { useRailShell } from "@/stores/workbench/railShell";
+import { WORKBENCH_SURFACE_REVEALED } from "@/stores/workbench/layout/surfaceReveal";
 import { RegionFrame } from "./RegionFrame";
 import { RailRegion, type RenderRailPane } from "./RailRegion";
 import { SplitHandle } from "./SplitHandle";
 import { MaximizedSurfaceLayer } from "./MaximizedSurfaceLayer";
 import { FloatingSurfaceLayer } from "./FloatingSurfaceLayer";
-import type { RenderSurface } from "./TiledRegion";
+import { regionContainsSurface, type RenderSurface } from "./TiledRegion";
 import "./tiling.css";
 
 // Publish only DOM-derived live measurements. Contract builders consume these
@@ -82,11 +83,52 @@ export function TiledLayout({
     showLeft &&
     railShell.mode === "spine" &&
     railShowsProjectsRail(railContract);
-  const showRight = right.mode === "open" && right.tree != null;
-  const showBottom = bottom.mode === "open" && bottom.tree != null;
+  const maximizedSurfaceId = port.state.maximized?.surfaceId;
+  const mainHasMaximized =
+    typeof maximizedSurfaceId === "string" &&
+    regionContainsSurface(main, maximizedSurfaceId);
+  const rightHasMaximized =
+    typeof maximizedSurfaceId === "string" &&
+    regionContainsSurface(right, maximizedSurfaceId);
+  const bottomHasMaximized =
+    typeof maximizedSurfaceId === "string" &&
+    regionContainsSurface(bottom, maximizedSurfaceId);
+  const maximizedMountedInRegion =
+    mainHasMaximized || rightHasMaximized || bottomHasMaximized;
+  const rightVisible = right.mode === "open" && right.tree != null;
+  const bottomVisible = bottom.mode === "open" && bottom.tree != null;
+  const showRight = rightVisible || rightHasMaximized;
+  const showBottom = bottomVisible || bottomHasMaximized;
 
   const rootRef = useRef<HTMLDivElement>(null);
   const { activeSurfaceId, floating } = port.state;
+  const [revealed, setRevealed] = useState<{ surfaceId: string } | null>(null);
+  useLayoutEffect(() => {
+    const reveal = (event: Event) => {
+      const surfaceId: unknown = (event as CustomEvent<unknown>).detail;
+      if (typeof surfaceId === "string" && surfaceId) setRevealed({ surfaceId });
+    };
+    window.addEventListener(WORKBENCH_SURFACE_REVEALED, reveal);
+    return () => window.removeEventListener(WORKBENCH_SURFACE_REVEALED, reveal);
+  }, []);
+  useEffect(() => {
+    if (!revealed) return;
+    const expiry = window.setTimeout(() => setRevealed(null), 650);
+    return () => window.clearTimeout(expiry);
+  }, [revealed]);
+  useLayoutEffect(() => {
+    if (!revealed || revealed.surfaceId !== activeSurfaceId) return;
+    // Expand leaves the region frame mounted under a second, visible copy.
+    const root = revealed.surfaceId === maximizedSurfaceId
+      ? rootRef.current?.querySelector(".lens-tile-maximized-layer")
+      : rootRef.current;
+    const frames = root?.querySelectorAll<HTMLElement>("[data-surface-frame][data-surface-id]");
+    const frame = Array.from(frames ?? []).find((item) => item.dataset.surfaceId === revealed.surfaceId);
+    if (!frame) return;
+    frame.focus({ preventScroll: true });
+    frame.setAttribute("data-surface-revealed", "");
+    return () => frame.removeAttribute("data-surface-revealed");
+  }, [activeSurfaceId, maximizedSurfaceId, revealed]);
   const previousFloating = useRef(floating);
   useLayoutEffect(() => {
     const wasFloating = previousFloating.current.some(item => item.ref.surfaceId === activeSurfaceId);
@@ -102,7 +144,7 @@ export function TiledLayout({
 
   const railRef = useRef<HTMLDivElement>(null);
   const sideRef = useRef<HTMLDivElement>(null);
-  usePublishRegionWidths(railRef, sideRef, showLeft, showRight);
+  usePublishRegionWidths(railRef, sideRef, showLeft, rightVisible);
   // Memoized so chrome.header keeps a stable identity across non-layout
   // re-renders — it flows by reference through regionChromeForWorkbenchChrome
   // into every tiled surface's render context, where surfaceContractFor keys on
@@ -145,7 +187,10 @@ export function TiledLayout({
         </>
       ) : null}
 
-      <div className="lens-tiled-content">
+      <div
+        className="lens-tiled-content"
+        data-has-maximized={maximizedMountedInRegion ? "true" : undefined}
+      >
         <div className="lens-tiled-content-row">
           <div className="lens-tiled-main" style={{ flex: "1 1 0%" }}>
             <RegionFrame
@@ -203,11 +248,13 @@ export function TiledLayout({
           </>
         ) : null}
 
-        <MaximizedSurfaceLayer
-          chrome={chrome}
-          port={port}
-          renderSurface={renderSurface}
-        />
+        {maximizedMountedInRegion ? null : (
+          <MaximizedSurfaceLayer
+            chrome={chrome}
+            port={port}
+            renderSurface={renderSurface}
+          />
+        )}
       </div>
 
       <FloatingSurfaceLayer

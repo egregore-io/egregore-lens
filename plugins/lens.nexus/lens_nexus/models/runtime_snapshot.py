@@ -1,9 +1,10 @@
 """Canonical runtime snapshot server frames, not a durable replay cursor."""
 from typing import Annotated, Any, Literal
 
-from pydantic import ConfigDict, Field, StrictBool, StrictStr, TypeAdapter, model_validator
+from pydantic import ConfigDict, Field, StrictBool, StrictStr, TypeAdapter, field_validator, model_validator
 
 from .runtime_telemetry import Identity, MAX_SAFE, RuntimeModelReport, Source, TelemetryWire
+from .subagents import Subagent, parse_subagents_field
 
 LifecycleTime = Annotated[int, Field(strict=True)] | Annotated[float, Field(strict=True, allow_inf_nan=False)]
 Sequence = Annotated[int, Field(strict=True, ge=1, le=MAX_SAFE)]
@@ -21,6 +22,14 @@ class RuntimeSnapshotRow(TelemetryWire):
     cwd: StrictStr | None = None
     transport: StrictStr | None = None
     model_report: RuntimeModelReport | None = None
+    subagents: list[Subagent] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @field_validator("subagents", mode="before")
+    @classmethod
+    def _parse_subagents(cls, value: Any) -> list[Subagent] | None:
+        return parse_subagents_field(value)
 
 
 class _Envelope(TelemetryWire):

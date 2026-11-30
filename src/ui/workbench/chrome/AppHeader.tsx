@@ -27,7 +27,8 @@ import {
 } from "@/ui/design/primitives";
 import { useProfilePort } from "@/stores/ai/profiles";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
-import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import { isLeftRailToggleLocked, useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import { setRailShellMode, useRailShell } from "@/stores/workbench/railShell";
 import {
   appHeaderStyleVars,
   buildChromeContract,
@@ -49,7 +50,7 @@ import {
   useWorkbenchViewSlotLocks,
 } from "@/ui/workbench/routing";
 import { SurfaceFrameHeaderSeat } from "@/ui/workbench/frame/SurfaceFrameHeaderSeat";
-import { SurfaceTabMenu } from "@/ui/workbench/frame/SurfaceTabMenu";
+import { SurfaceTabStripMenu, useRailTabKeepOpen } from "@/ui/workbench/frame/SurfaceTabMenu";
 import { runSurfaceFrameAction } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import { paneTabShortcutTarget, paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
 import type { LayoutPort } from "@/ports";
@@ -204,7 +205,21 @@ export function AppHeader() {
     }
     setSlotOpen("right", false);
   };
-  const onToggleRail = () => setSlotOpen("left", !railOpen);
+  const slotLocks = useWorkbenchViewSlotLocks();
+  const railShell = useRailShell();
+  const leftRailLocked = isLeftRailToggleLocked(slotLocks, layout.state);
+  const railPanelExpanded = leftRailLocked
+    ? railOpen
+    : railOpen && railShell.mode === "expanded";
+  const onToggleRail = () => {
+    if (leftRailLocked) return;
+    if (!railOpen) {
+      setRailShellMode("expanded");
+      setSlotOpen("left", true);
+      return;
+    }
+    setRailShellMode(railShell.mode === "expanded" ? "spine" : "expanded");
+  };
   const activeSessionIdentity = activeSessionId ?? activeSessionMeta?.id ?? null;
   const sessionInspectTarget = resolveSessionInspectTarget({
     activeSessionId: activeSessionIdentity,
@@ -220,7 +235,6 @@ export function AppHeader() {
     sessionInspectTarget === "extension-session-brief";
   const MainHeaderControls = mainContribution?.HeaderControls;
   const MainHeaderRightControls = mainContribution?.HeaderRightControls;
-  const slotLocks = useWorkbenchViewSlotLocks();
   const cycleNumber = preferredNumber(
     activeSessionMeta?.current_cycle,
     sessionEpisode,
@@ -424,7 +438,8 @@ export function AppHeader() {
               onBack={back}
               onForward={forward}
               onToggleRail={onToggleRail}
-              railOpen={railOpen}
+              railOpen={railPanelExpanded}
+              railToggleDisabled={leftRailLocked}
             />
           </div>
 
@@ -454,29 +469,26 @@ export function AppHeader() {
 
   if (headerContract.branch === "rail-only") {
     return (
-      <>
-        {railOpen ? (
-          <div
-            className="lens-app-header lens-app-header-rail-only"
-            data-tauri-drag-region
-            data-hide-header-divider="true"
-            data-rail-open="true"
-            data-side-open={sideOpen ? "true" : "false"}
-            style={headerStyle}
-          >
-            <div className="lens-header-edge-slot lens-header-edge-slot-start">
-              <HeaderNavigationControls
-                canGoBack={canGoBack}
-                canGoForward={canGoForward}
-                onBack={back}
-                onForward={forward}
-                onToggleRail={onToggleRail}
-                railOpen={railOpen}
-              />
-            </div>
-          </div>
-        ) : null}
-      </>
+      <div
+        className="lens-app-header lens-app-header-rail-only"
+        data-tauri-drag-region
+        data-hide-header-divider="true"
+        data-rail-open={railOpen ? "true" : "false"}
+        data-side-open={sideOpen ? "true" : "false"}
+        style={headerStyle}
+      >
+        <div className="lens-header-edge-slot lens-header-edge-slot-start">
+          <HeaderNavigationControls
+            canGoBack={canGoBack}
+            canGoForward={canGoForward}
+            onBack={back}
+            onForward={forward}
+            onToggleRail={onToggleRail}
+            railOpen={railPanelExpanded}
+            railToggleDisabled={leftRailLocked}
+          />
+        </div>
+      </div>
     );
   }
 
@@ -592,7 +604,8 @@ export function AppHeader() {
             onBack={back}
             onForward={forward}
             onToggleRail={onToggleRail}
-            railOpen={railOpen}
+            railOpen={railPanelExpanded}
+            railToggleDisabled={leftRailLocked}
           />
         </div>
 
@@ -715,60 +728,68 @@ function HeaderEditorTabs({
       ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activeId, panes.length]);
   return (
-    <div ref={strip} className="lens-header-side-tabs" role={exclusive ? undefined : "tablist"}
+    <div
+      className="u-row u-flex-1 u-min-w-0 u-h-full u-items-center u-gap-1"
+      role={exclusive ? undefined : "tablist"}
       {...paneTabStripShortcuts(sessionActive ? sessionSurfaceId : activeId, (id) => {
         if (port) runSurfaceFrameAction(port, "close", id);
       })}
     >
-      <Button
-        {...paneTabShortcutTarget(sessionSurfaceId)}
-        data-frame-shortcut-owner={sessionSurfaceId ?? ""}
-        aria-selected={exclusive ? undefined : sessionActive}
-        aria-label="Session"
-        disabled={!sessionAvailable}
-        onClick={onOpenSession}
-        role={exclusive ? undefined : "tab"}
-        title={
-          sessionAvailable
-            ? "Session brief"
-            : "Session brief — open a session first"
-        }
-        variant={sessionActive ? "primary" : "ghost"}
+      <SurfaceTabStripMenu
+        surfaces={surfaces}
+        port={port}
+        disabled={exclusive}
+        stripRef={strip}
       >
-        <span className="lens-header-pane-tab-label">
-          <Info aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0" />
-        </span>
-      </Button>
-      {panes.map((pane) => {
-        const tab = (
+        <div
+          ref={strip}
+          className="lens-header-side-tabs"
+        >
           <Button
-            {...paneTabShortcutTarget(pane.surfaceId ?? pane.id)}
-            aria-selected={exclusive ? undefined : pane.id === activeId}
-            key={pane.id}
-            onClick={() => onSelect(pane.id)}
+            {...paneTabShortcutTarget(sessionSurfaceId)}
+            data-frame-shortcut-owner={sessionSurfaceId ?? ""}
+            aria-selected={exclusive ? undefined : sessionActive}
+            aria-label="Session"
+            disabled={!sessionAvailable}
+            onClick={onOpenSession}
             role={exclusive ? undefined : "tab"}
-            variant={pane.id === activeId ? "primary" : "ghost"}
+            title={
+              sessionAvailable
+                ? "Session brief"
+                : "Session brief — open a session first"
+            }
+            variant={sessionActive ? "primary" : "ghost"}
           >
-            <HeaderPaneTabLabel pane={pane} onClose={onClosePane} />
+            <span className="lens-header-pane-tab-label">
+              <Info aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0" />
+            </span>
           </Button>
-        );
-        const surface = surfaces.find((candidate) => candidate.id === (pane.surfaceId ?? pane.id));
-        // Right-click: the same rows as the frame's ⋯ (one list, two doors).
-        return surface && port ? (
-          <SurfaceTabMenu key={pane.id} surface={surface} port={port}>
-            {tab}
-          </SurfaceTabMenu>
-        ) : (
-          tab
-        );
-      })}
+          {panes.map((pane) => {
+            const surface = surfaces.find(
+              (candidate) => candidate.id === (pane.surfaceId ?? pane.id),
+            );
+            return (
+              <HeaderPaneTab
+                key={pane.id}
+                pane={pane}
+                surface={surface}
+                port={port}
+                exclusive={exclusive}
+                isActive={pane.id === activeId}
+                onClose={onClosePane}
+                onSelect={onSelect}
+              />
+            );
+          })}
+        </div>
+      </SurfaceTabStripMenu>
       {exclusive ? null : (
         <IconButton
           aria-label="New pane"
           title="New pane"
           variant="ghost"
           size="icon-xs"
-          className="lens-header-add-pane"
+          className="lens-header-add-pane u-shrink-0"
           data-testid="header-add-pane"
           onClick={onAddPane}
         >
@@ -776,6 +797,41 @@ function HeaderEditorTabs({
         </IconButton>
       )}
     </div>
+  );
+}
+
+function HeaderPaneTab({
+  pane,
+  surface,
+  port,
+  exclusive,
+  isActive,
+  onClose,
+  onSelect,
+}: {
+  pane: WorkbenchPane;
+  surface: SurfaceInstance | undefined;
+  port?: LayoutPort;
+  exclusive: boolean;
+  isActive: boolean;
+  onClose: (pane: WorkbenchPane) => void;
+  onSelect: (id: string) => void;
+}) {
+  const keepOpen = useRailTabKeepOpen(surface, port);
+  return (
+    <Button
+      {...paneTabShortcutTarget(pane.surfaceId ?? pane.id)}
+      data-frame-shortcut-owner={surface?.id ?? pane.surfaceId ?? pane.id}
+      aria-selected={exclusive ? undefined : isActive}
+      onClick={() => onSelect(pane.id)}
+      onDoubleClick={() => {
+        if (keepOpen?.enabled) keepOpen.run();
+      }}
+      role={exclusive ? undefined : "tab"}
+      variant={isActive ? "primary" : "ghost"}
+    >
+      <HeaderPaneTabLabel pane={pane} onClose={onClose} />
+    </Button>
   );
 }
 

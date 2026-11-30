@@ -19,6 +19,8 @@ export const terminalPaneContribution: PaneContribution = {
   kind: "native",
   title: "Terminal",
   Icon: SquareTerminal,
+  headerInset: "offset",
+  detachable: true,
   Render: ({ pane }) => <TerminalPane pane={pane} />,
 };
 

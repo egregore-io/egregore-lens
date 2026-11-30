@@ -6,6 +6,8 @@ export type ProjectWidgetManager = {
   linkId: string | null;
   menuItems: ReadonlyMap<string, ReactNode>;
   status: ReactNode;
+  /** Compact home rail rows omit per-row overflow (`...` Unlink) buttons. */
+  compactRows?: boolean;
 };
 
 export const ProjectWidgetManagerContext = createContext<ProjectWidgetManager | null>(null);

@@ -1,5 +1,6 @@
 import type { ComposerDraft } from "./ComposerDraft";
 import {
+  Fragment,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -23,6 +24,7 @@ import {
   ChevronsDownUp,
   Cpu,
   Eraser,
+  FileText,
   Glasses,
   Hash,
   Image as ImageIcon,
@@ -31,10 +33,13 @@ import {
   Monitor,
   Paperclip,
   Plus,
+  Puzzle,
   Search,
   Slash,
   Square,
+  Terminal,
   TriangleAlert,
+  User,
   Wrench,
   X,
 } from "lucide-react";
@@ -104,6 +109,85 @@ import {
 const noDraft = () => null;
 const noSubscription = () => () => {};
 const commandIcons = { compact: ChevronsDownUp, model: Box, clear: Eraser };
+const sourceIcons = {
+  builtin: Terminal,
+  project: FileText,
+  user: User,
+  plugin: Puzzle,
+} as const;
+
+function commandPrefix(command: ChatComposerCommand): "/" | "$" {
+  return command.displayPrefix === "$" ? "$" : "/";
+}
+
+function commandOptionId(menuId: string, command: ChatComposerCommand): string {
+  const prefixKey = commandPrefix(command) === "$" ? "dollar" : "slash";
+  return `${menuId}-${prefixKey}-${command.name}`;
+}
+
+function parseCommandTrigger(
+  draft: string,
+  allowDollar: boolean,
+): { prefix: "/" | "$"; query: string } | null {
+  const slashMatch = draft.match(/^\/(\S*)$/);
+  if (slashMatch) return { prefix: "/", query: slashMatch[1] };
+  if (allowDollar) {
+    const dollarMatch = draft.match(/^\$(\S*)$/);
+    if (dollarMatch) return { prefix: "$", query: dollarMatch[1] };
+  }
+  return null;
+}
+
+function findDraftCommand(
+  items: readonly ChatComposerCommand[] | undefined,
+  draft: string,
+): { command: ChatComposerCommand; prefix: "/" | "$" } | undefined {
+  if (!items || items.length === 0) return undefined;
+  const slashMatch = draft.match(/^\/(\S+)[ \t]*$/);
+  if (slashMatch) {
+    const command = items.find(
+      (item) => commandPrefix(item) === "/" && item.name === slashMatch[1],
+    );
+    if (command) return { command, prefix: "/" };
+  }
+  const dollarMatch = draft.match(/^\$(\S+)[ \t]*$/);
+  if (dollarMatch) {
+    const command = items.find(
+      (item) => commandPrefix(item) === "$" && item.name === dollarMatch[1],
+    );
+    if (command) return { command, prefix: "$" };
+  }
+  return undefined;
+}
+
+function filterAndOrderCommands(
+  items: readonly ChatComposerCommand[],
+  query: string,
+): readonly ChatComposerCommand[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) {
+    return items.some((command) => command.recent)
+      ? [
+          ...items.filter((command) => command.recent),
+          ...items.filter((command) => !command.recent),
+        ]
+      : items;
+  }
+  const prefixMatches: ChatComposerCommand[] = [];
+  const nameMatches: ChatComposerCommand[] = [];
+  const descriptionMatches: ChatComposerCommand[] = [];
+  for (const command of items) {
+    const nameLower = command.name.toLowerCase();
+    if (nameLower.startsWith(needle)) {
+      prefixMatches.push(command);
+    } else if (nameLower.includes(needle)) {
+      nameMatches.push(command);
+    } else if (command.description.toLowerCase().includes(needle)) {
+      descriptionMatches.push(command);
+    }
+  }
+  return [...prefixMatches, ...nameMatches, ...descriptionMatches];
+}
 
 export function ComposerInput({
   autoFocus = false,
@@ -209,20 +293,37 @@ export function ComposerInput({
   const commandMenuId = useId();
   const commandHintId = `${commandMenuId}-hint`;
   const [commandMenuMode, setCommandMenuMode] = useState<"typing" | "menu" | null>(null);
-  const [selectedCommandName, setSelectedCommandName] = useState<string>();
-  const query = commandMenuMode === "menu" ? "" : draft.match(/^\/(\S*)$/)?.[1];
-  const matchingCommands = commandMenuMode && !submissionUnavailable && query !== undefined
-    ? commandCatalog?.items.filter((command) =>
-        command.name.toLowerCase().startsWith(query.toLowerCase()),
-      ) ?? []
-    : [];
+  const [selectedCommandKey, setSelectedCommandKey] = useState<string>();
+  const hasDollarCommands = Boolean(
+    commandCatalog?.items.some((command) => commandPrefix(command) === "$"),
+  );
+  const trigger =
+    commandMenuMode === "typing"
+      ? parseCommandTrigger(draft, hasDollarCommands)
+      : null;
+  const query = commandMenuMode === "menu" ? "" : trigger?.query;
+  const matchingCommands = useMemo(() => {
+    if (!commandCatalog || !commandMenuMode || submissionUnavailable || query === undefined) {
+      return [];
+    }
+    const candidates =
+      trigger?.prefix === "$"
+        ? commandCatalog.items.filter((command) => commandPrefix(command) === "$")
+        : commandCatalog.items;
+    return filterAndOrderCommands(candidates, query);
+  }, [commandCatalog, commandMenuMode, query, submissionUnavailable, trigger?.prefix]);
   const enabledCommands = matchingCommands.filter((command) => !command.disabledReason);
   // T-522: the composer frame (.lens-composer-auxbar) clips its overflow, so a
   // list drawn above the input inside it was cut away. It now sits on the
   // document, placed over the input the way the model menu's portal is.
   const commandInputRef = useRef<HTMLDivElement>(null);
   const commandMenuRef = useRef<HTMLDivElement>(null);
-  const showCommandMenu = matchingCommands.length > 0;
+  const showCommandMenu =
+    Boolean(commandCatalog) &&
+    !submissionUnavailable &&
+    commandMenuMode !== null &&
+    query !== undefined &&
+    (commandMenuMode === "menu" ? true : (commandCatalog?.items.length ?? 0) > 0);
   const [commandMenuBox, setCommandMenuBox] = useState<CommandMenuPlacement | null>(null);
   useLayoutEffect(() => {
     if (!showCommandMenu) {
@@ -234,9 +335,9 @@ export function ComposerInput({
       if (!input) return;
       const box = input.getBoundingClientRect();
       const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-      const cap = Math.min(16 * rem, window.innerHeight * 0.35);
+      const cap = Math.min(20 * rem, window.innerHeight * 0.44);
       const next = placeCommandMenu(box, { width: window.innerWidth, height: window.innerHeight }, {
-        preferredWidth: 24 * rem,
+        preferredWidth: 28 * rem,
         maxHeight: cap,
         desiredHeight: commandMenuRef.current?.scrollHeight || cap,
         gap: rem,
@@ -270,13 +371,17 @@ export function ComposerInput({
     };
     frame = schedule(follow);
     return () => cancel(frame);
-  }, [showCommandMenu, matchingCommands.length]);
-  const activeCommand = enabledCommands.find((command) => command.name === selectedCommandName) ?? enabledCommands[0];
-  const activeCommandId = activeCommand && `${commandMenuId}-${activeCommand.name}`;
-  const draftCommandName = draft.match(/^\/(\S+)[ \t]*$/)?.[1];
-  const inputHint = commandCatalog?.items.find((command) =>
-    command.name === draftCommandName && !command.disabledReason,
-  )?.inputHint;
+  }, [showCommandMenu, matchingCommands.length, query]);
+  const activeCommand =
+    enabledCommands.find(
+      (command) => `${commandPrefix(command)}:${command.name}` === selectedCommandKey,
+    ) ?? enabledCommands[0];
+  const activeCommandId = activeCommand && commandOptionId(commandMenuId, activeCommand);
+  const draftCommandMatch = findDraftCommand(commandCatalog?.items, draft);
+  const inputHint =
+    draftCommandMatch && !draftCommandMatch.command.disabledReason
+      ? draftCommandMatch.command.inputHint
+      : undefined;
   const setDraft = useCallback(
     (next: string) => {
       draftRevisionRef.current += 1;
@@ -290,14 +395,17 @@ export function ComposerInput({
 
   const editDraft = (next: string) => {
     setDraft(next);
-    setSelectedCommandName(undefined);
-    setCommandMenuMode(commandCatalog && /^\/\S*$/.test(next) ? "typing" : null);
+    setSelectedCommandKey(undefined);
+    setCommandMenuMode(
+      commandCatalog && parseCommandTrigger(next, hasDollarCommands) ? "typing" : null,
+    );
   };
 
   const pickCommand = (command: ChatComposerCommand) => {
     if (command.disabledReason) return;
     setCommandMenuMode(null);
-    setDraft(`/${command.name} `);
+    setDraft(command.insertText ?? `/${command.name} `);
+    commandCatalog?.onSelect?.(command);
     textareaRef.current?.focus();
   };
 
@@ -385,7 +493,10 @@ export function ComposerInput({
     }
     const commandName = commandCatalog && text.match(/^\/(\S+)/)?.[1];
     const textOnlyCommand = !onSubmit && commandCatalog?.items.some(
-      (command) => command.name === commandName && command.acceptsAttachments === false,
+      (command) =>
+        commandPrefix(command) === "/" &&
+        command.name === commandName &&
+        command.acceptsAttachments === false,
     );
     if (outgoingAttachments.length > 0 && !canAttachImages && !textOnlyCommand) {
       discardUnsupportedAttachments();
@@ -496,23 +607,27 @@ export function ComposerInput({
     if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
       return;
     }
+    if (showCommandMenu && !e.nativeEvent.isComposing && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setCommandMenuMode(null);
+      return;
+    }
     if (matchingCommands.length > 0 && !e.nativeEvent.isComposing) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setCommandMenuMode(null);
-        return;
-      }
       if (activeCommand && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         e.preventDefault();
         const index = enabledCommands.indexOf(activeCommand);
         const direction = e.key === "ArrowDown" ? 1 : -1;
         const next = (index + direction + enabledCommands.length) % enabledCommands.length;
-        setSelectedCommandName(enabledCommands[next].name);
+        const nextCommand = enabledCommands[next];
+        setSelectedCommandKey(`${commandPrefix(nextCommand)}:${nextCommand.name}`);
         return;
       }
       if (!e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
-        const hasExactCommand = matchingCommands.some((command) => command.name === draftCommandName);
+        const hasExactCommand = Boolean(
+          draftCommandMatch &&
+            matchingCommands.some((command) => command === draftCommandMatch.command),
+        );
         if (activeCommand && (e.key === "Tab" || (e.key === "Enter" && !hasExactCommand))) {
           e.preventDefault();
           pickCommand(activeCommand);
@@ -565,8 +680,8 @@ export function ComposerInput({
     <AttachmentMenu
       unavailableReason={imageAttachmentUnavailableReason}
       onPickImage={handlePickImage}
-      onOpenCommands={commandCatalog?.items.length && !submissionUnavailable ? () => {
-        setSelectedCommandName(undefined);
+      onOpenCommands={commandCatalog && !submissionUnavailable ? () => {
+        setSelectedCommandKey(undefined);
         setCommandMenuMode("menu");
         textareaRef.current?.focus();
       } : undefined}
@@ -594,6 +709,9 @@ export function ComposerInput({
       className={slim ? "lens-composer-slim-input" : "lens-composer-input"}
     />
   );
+  const commandMenuLabel = commandCatalog?.label ?? "Commands and skills";
+  const hasRecentGroups =
+    !query?.trim() && matchingCommands.some((command) => command.recent);
   const composerInput = commandCatalog ? (
     <div className="lens-composer-command-input" data-slim={slim} ref={commandInputRef}>
       {textarea}
@@ -616,34 +734,79 @@ export function ComposerInput({
             ...(commandMenuBox.side === "above" ? { bottom: commandMenuBox.bottom } : { top: commandMenuBox.top }),
           } : { visibility: "hidden" }}
         >
-          <div className="lens-menu-label">{commandCatalog.label ?? "Commands"}</div>
-          <div role="listbox" aria-label={commandCatalog.label ?? "Commands"} id={commandMenuId}>
-            {matchingCommands.map((command) => {
-              const Icon = command.disabledReason ? Ban : (command.icon && commandIcons[command.icon]) || Slash;
-              return (
-                <button
-                  key={command.name}
-                  id={`${commandMenuId}-${command.name}`}
-                  className="lens-menu-item lens-composer-command-option"
-                  role="option"
-                  type="button"
-                  tabIndex={-1}
-                  aria-selected={command === activeCommand}
-                  aria-disabled={Boolean(command.disabledReason)}
-                  title={command.disabledReason}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => pickCommand(command)}
-                >
-                  <Icon className="lens-composer-menu-icon" aria-hidden="true" />
-                  <span className="lens-composer-menu-copy">
-                    <span>/{command.name}</span>
-                    <span>{command.description}</span>
-                  </span>
-                  {command.argument ? <code>{command.argument}</code> : null}
-                </button>
-              );
-            })}
+          <div className="lens-composer-command-header">
+            <span className="lens-menu-label">{commandMenuLabel}</span>
+            {commandCatalog.subtitle ? (
+              <span className="lens-composer-command-subtitle">
+                {commandCatalog.subtitle}
+              </span>
+            ) : null}
           </div>
+          {commandCatalog.items.length === 0 ? (
+            <div className="lens-composer-command-empty">
+              {commandCatalog.emptyMessage ??
+                "This agent has not reported any commands or skills."}
+            </div>
+          ) : matchingCommands.length === 0 ? (
+            <div className="lens-composer-command-empty">
+              Nothing matches “{trigger?.prefix ?? "/"}{query}”.
+            </div>
+          ) : (
+            <div role="listbox" aria-label={commandMenuLabel} id={commandMenuId}>
+              {matchingCommands.map((command, index) => {
+                const prefix = commandPrefix(command);
+                const Icon = command.disabledReason
+                  ? Ban
+                  : (command.source && sourceIcons[command.source]) ||
+                    (command.icon && commandIcons[command.icon]) ||
+                    Slash;
+                const groupHeader = hasRecentGroups
+                  ? index === 0
+                    ? "Recent"
+                    : !command.recent && matchingCommands[index - 1]?.recent
+                      ? "All"
+                      : null
+                  : null;
+                return (
+                  <Fragment key={`${prefix}-${command.name}`}>
+                    {groupHeader ? (
+                      <div className="lens-menu-label lens-composer-command-group">
+                        {groupHeader}
+                      </div>
+                    ) : null}
+                    <button
+                      id={commandOptionId(commandMenuId, command)}
+                      className="lens-menu-item lens-composer-command-option"
+                      role="option"
+                      type="button"
+                      tabIndex={-1}
+                      aria-selected={command === activeCommand}
+                      aria-disabled={Boolean(command.disabledReason)}
+                      title={command.disabledReason}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => pickCommand(command)}
+                    >
+                      <span
+                        className="lens-composer-command-source"
+                        title={command.sourceLabel}
+                      >
+                        <Icon className="lens-composer-menu-icon" aria-hidden="true" />
+                      </span>
+                      <span className="lens-composer-menu-copy">
+                        <span className="lens-composer-command-title">
+                          <span>{prefix}{command.name}</span>
+                          {command.argument ? <code>{command.argument}</code> : null}
+                        </span>
+                        <span className="lens-composer-command-desc">
+                          {command.description}
+                        </span>
+                      </span>
+                    </button>
+                  </Fragment>
+                );
+              })}
+            </div>
+          )}
         </div>,
         document.body,
       ) : null}

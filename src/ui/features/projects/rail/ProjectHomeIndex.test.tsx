@@ -6,14 +6,22 @@ import { usePublishProjectsHomeCounts } from "@/ui/extensions/projects-dashboard
 import type { ProjectsHomeFleet } from "@/ui/extensions/projects-dashboard/ProjectsHomeFleet";
 import { ProjectHomeIndex } from "./ProjectHomeIndex";
 
+const { agentsChannelsMock } = vi.hoisted(() => ({
+  agentsChannelsMock: {
+    value: { ready: false, header: null as unknown, body: null as unknown },
+  },
+}));
 vi.mock("@/ui/extensions/projects-dashboard/ProjectsHomeFleet", async importOriginal => ({
   ...(await importOriginal<typeof import("@/ui/extensions/projects-dashboard/ProjectsHomeFleet")>()),
   useProjectsHomeFleet: () => { throw Error("The rail started a duplicate read"); },
 }));
 vi.mock("@/ui/extensions/projects-dashboard/ProjectRailAgentsChannels", () => ({
-  useProjectRailAgentsChannels: () => ({ ready: false, header: null, body: null }),
+  useProjectRailAgentsChannels: () => agentsChannelsMock.value,
 }));
-afterEach(cleanup);
+afterEach(() => {
+  agentsChannelsMock.value = { ready: false, header: null, body: null };
+  cleanup();
+});
 const quiet = { id: "quiet", name: "Quiet", status: "active" } as ProjectMeta;
 const busy = { ...quiet, id: "busy", name: "Busy" };
 const groups = [quiet, busy, { ...quiet, id: "archive", name: "Hidden", status: "archived" }].map(project => ({ project }));
@@ -66,4 +74,35 @@ it("carries shared theme targets on rail search, counts, manager and project row
   expect(screen.getByRole("button", { name: /Chat with Ada/ }).classList.contains("lens-icon-button")).toBe(true);
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "no match" } });
   expect(screen.getByText("No projects match.").closest(".lens-empty-state")).toBeTruthy();
+});
+
+it("keeps the ready agents/channels provider mounted on Projects Home when a project has zero links", () => {
+  agentsChannelsMock.value = {
+    ready: true,
+    header: null,
+    body: (
+      <div data-testid="empty-project-channels-widget">
+        <h3>Channels</h3>
+        <button type="button" aria-label="New channel">+</button>
+      </div>
+    ),
+  };
+  render(
+    <>
+      <Pages />
+      <ProjectHomeIndex
+        homePaneId="main-home"
+        groups={groups}
+        error={null}
+        onCreateProject={() => {}}
+        onOpenProjectDashboard={() => {}}
+      />
+    </>,
+  );
+  // Expand Quiet, which has 0 fleet links and 0 members.
+  fireEvent.click(screen.getByRole("button", { name: "Quiet" }));
+  const group = within(screen.getByRole("group", { name: "Quiet Fleet" }));
+  expect(group.getByTestId("empty-project-channels-widget")).toBeTruthy();
+  expect(group.getByRole("button", { name: "New channel" })).toBeTruthy();
+  expect(group.queryByText("No agents or channels linked.")).toBeNull();
 });

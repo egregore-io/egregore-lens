@@ -27,7 +27,61 @@ const NEXUS_PLUGIN_ID = "lens.nexus";
 const NEXUS_AGENT_BINDING_KIND = "lens.plugins.nexus.agent";
 const NEXUS_THREAD_BINDING_KIND = "lens.plugins.nexus.thread";
 const EXACT_TARGET_KEYS = ["agentId", "gatewayUrl", "mode", "sessionId"];
+const LEGACY_EXACT_TARGET_KEYS = new Set([
+  "mode",
+  "target",
+  "agentId",
+  "sessionId",
+  "gatewayUrl",
+]);
 const EXACT_THREAD_TARGET_KEYS = ["gatewayUrl", "mode", "target"];
+const EXACT_DURABLE_THREAD_TARGET_KEYS = ["gatewayUrl", "mode", "target", "threadId"];
+
+/**
+ * Normalize a pre-upgrade Nexus exact-session target (which also carried the
+ * display-name `target` key alongside `gatewayUrl`, `agentId`, and `sessionId`)
+ * to the canonical name-free tuple. Name-only targets, missing IDs, or targets
+ * carrying extra selectors (such as `me`) are left untouched.
+ */
+export function normalizeNexusChatBindingTarget(
+  target: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  if (target.mode !== "session") return target;
+  for (const key of Object.keys(target)) {
+    if (!LEGACY_EXACT_TARGET_KEYS.has(key)) return target;
+  }
+  if (
+    target.target !== undefined &&
+    (typeof target.target !== "string" || target.target.trim().length === 0)
+  ) {
+    return target;
+  }
+  const gatewayUrl =
+    typeof target.gatewayUrl === "string" && target.gatewayUrl.trim() === target.gatewayUrl
+      ? target.gatewayUrl
+      : "";
+  const agentId =
+    typeof target.agentId === "string" && target.agentId.trim() === target.agentId
+      ? target.agentId
+      : "";
+  const sessionId =
+    typeof target.sessionId === "string" && target.sessionId.trim() === target.sessionId
+      ? target.sessionId
+      : "";
+  if (!gatewayUrl || !agentId || !sessionId) return target;
+  if (
+    target.target === undefined &&
+    Object.keys(target).length === EXACT_TARGET_KEYS.length
+  ) {
+    return target;
+  }
+  return {
+    mode: "session",
+    gatewayUrl,
+    agentId,
+    sessionId,
+  };
+}
 
 export type ExactAgentIdentity = Readonly<{
   gatewayUrl: string;
@@ -38,6 +92,7 @@ export type ExactAgentIdentity = Readonly<{
 export type ExactThreadIdentity = Readonly<{
   gatewayUrl: string;
   thread: string;
+  threadId?: string;
 }>;
 
 /** The name-free binding of one exact agent session. */
@@ -85,24 +140,36 @@ export function exactAgentSideChatTarget(
   };
 }
 
-/** The binding of one exact thread on one Gateway. */
+/** The binding of one exact thread incarnation on one Gateway. */
 export function exactThreadSideChatBinding(identity: ExactThreadIdentity): ChatPaneBinding {
+  const threadId = identity.threadId?.trim() || undefined;
   return {
     resolverId: NEXUS_CONVERSATION_RESOLVER_ID,
-    target: { mode: "thread", gatewayUrl: identity.gatewayUrl, target: identity.thread },
+    target: {
+      mode: "thread",
+      gatewayUrl: identity.gatewayUrl,
+      target: identity.thread,
+      ...(threadId ? { threadId } : {}),
+    },
     bindingRef: {
-      subject: { kind: NEXUS_THREAD_BINDING_KIND, id: identity.thread, label: `#${identity.thread}` },
+      subject: {
+        kind: NEXUS_THREAD_BINDING_KIND,
+        id: threadId ?? identity.thread,
+        label: `#${identity.thread}`,
+      },
       title: conversationTitle("thread", identity.thread),
     },
   };
 }
 
 /** The side target of a project thread open: binding and params from the
- * same pair; `projectId` is provenance only. */
+ * same identity (including durable `threadId` when reported); `projectId` is
+ * provenance only. */
 export function exactThreadSideChatTarget(
   identity: ExactThreadIdentity,
   projectId: string,
 ): ProjectIntegrationOpenTarget {
+  const threadId = identity.threadId?.trim() || undefined;
   return {
     extensionId: NEXUS_PLUGIN_ID,
     surfaceId: NEXUS_SIDE_CHAT_SURFACE_ID,
@@ -110,6 +177,7 @@ export function exactThreadSideChatTarget(
       mode: "thread",
       target: identity.thread,
       gatewayUrl: identity.gatewayUrl,
+      ...(threadId ? { threadId } : {}),
       projectId,
     },
     title: conversationTitle("thread", identity.thread),
@@ -135,16 +203,31 @@ export function classifySideChatBinding(binding: ChatPaneBinding | undefined): S
   const target = binding.target;
   if (target.mode === "thread" && Object.prototype.hasOwnProperty.call(target, "gatewayUrl")) {
     const keys = Object.keys(target).sort();
-    const { gatewayUrl, target: thread } = target;
+    const { gatewayUrl, target: thread, threadId } = target;
+    const isLegacyShape =
+      keys.length === EXACT_THREAD_TARGET_KEYS.length &&
+      keys.every((key, index) => key === EXACT_THREAD_TARGET_KEYS[index]);
+    const isDurableShape =
+      keys.length === EXACT_DURABLE_THREAD_TARGET_KEYS.length &&
+      keys.every((key, index) => key === EXACT_DURABLE_THREAD_TARGET_KEYS[index]) &&
+      typeof threadId === "string" &&
+      threadId.trim().length > 0 &&
+      threadId.trim() === threadId;
     if (
-      keys.length !== EXACT_THREAD_TARGET_KEYS.length ||
-      keys.some((key, index) => key !== EXACT_THREAD_TARGET_KEYS[index]) ||
+      (!isLegacyShape && !isDurableShape) ||
       typeof gatewayUrl !== "string" || !gatewayUrl ||
       typeof thread !== "string" || !thread
     ) {
       return { kind: "malformed" };
     }
-    return { kind: "exact-thread", identity: { gatewayUrl, thread } };
+    return {
+      kind: "exact-thread",
+      identity: {
+        gatewayUrl,
+        thread,
+        ...(isDurableShape ? { threadId: threadId as string } : {}),
+      },
+    };
   }
   if (typeof target.target === "string" && target.target) return { kind: "other" };
   const keys = Object.keys(target).sort();
@@ -185,10 +268,15 @@ export function exactAgentParamsAgree(identity: ExactAgentIdentity, params: Para
  */
 export function exactThreadParamsAgree(identity: ExactThreadIdentity, params: Params): boolean {
   const empty = (value: unknown) => value === undefined || value === "";
+  const paramThreadId = typeof params.threadId === "string" ? params.threadId : undefined;
+  const threadIdAgrees = identity.threadId
+    ? paramThreadId === identity.threadId
+    : empty(params.threadId);
   return (
     params.mode === "thread" &&
     params.gatewayUrl === identity.gatewayUrl &&
     params.target === identity.thread &&
+    threadIdAgrees &&
     empty(params.me) &&
     empty(params.agentId) &&
     empty(params.sessionId)

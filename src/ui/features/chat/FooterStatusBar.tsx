@@ -18,7 +18,7 @@ export function FooterStatusBar({
 
   return (
     <div className="lens-bottom-status-bar lens-chat-shell-status-bar">
-      <span className="u-row u-gap-2" title={lifecycle.title}>
+      <span className="lens-chat-shell-status-start u-row u-gap-2 u-min-w-0" title={lifecycle.title}>
         <ChatStatusPill
           status={lifecycle.label}
           tone={lifecycle.tone}

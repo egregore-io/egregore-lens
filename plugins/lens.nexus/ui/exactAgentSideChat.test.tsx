@@ -17,6 +17,7 @@ import {
   exactAgentParamsAgree,
   exactAgentSideChatBinding,
   exactAgentSideChatTarget,
+  normalizeNexusChatBindingTarget,
 } from "./exactAgentSideChat";
 import { NexusUi } from "./runtime";
 import type { ChatPaneBinding, PluginContext } from "./plugin-api";
@@ -267,5 +268,106 @@ describe("exact agent side chat: render, restore and rename", () => {
 
     expect(screen.getAllByTestId("nexus-side-chat-brief")).toHaveLength(1);
     expect(screen.getAllByTestId("nexus-conversation")).toHaveLength(1);
+  });
+
+  it("normalizes complete pre-upgrade session targets while refusing name-only or distinct identities", () => {
+    const exact = exactAgentSideChatBinding(AGENT_SESSION, "alpha").target;
+    expect(
+      normalizeNexusChatBindingTarget({
+        mode: "session",
+        target: "alpha",
+        gatewayUrl: GATEWAY,
+        agentId: "a_alpha",
+        sessionId: "s_1",
+      }),
+    ).toEqual(exact);
+
+    // Negative control: name-only pre-upgrade target must NEVER be promoted.
+    expect(normalizeNexusChatBindingTarget({ mode: "session", target: "alpha" })).toEqual({
+      mode: "session",
+      target: "alpha",
+    });
+    // Malformed empty display target or padded IDs stay untouched (not laundered).
+    expect(
+      normalizeNexusChatBindingTarget({
+        mode: "session",
+        target: "",
+        gatewayUrl: GATEWAY,
+        agentId: "a_alpha",
+        sessionId: "s_1",
+      }),
+    ).toEqual({
+      mode: "session",
+      target: "",
+      gatewayUrl: GATEWAY,
+      agentId: "a_alpha",
+      sessionId: "s_1",
+    });
+    expect(
+      normalizeNexusChatBindingTarget({
+        mode: "session",
+        target: "alpha",
+        gatewayUrl: ` ${GATEWAY} `,
+        agentId: "a_alpha",
+        sessionId: "s_1",
+      }),
+    ).toEqual({
+      mode: "session",
+      target: "alpha",
+      gatewayUrl: ` ${GATEWAY} `,
+      agentId: "a_alpha",
+      sessionId: "s_1",
+    });
+    // Missing any required ID stays untouched.
+    expect(
+      normalizeNexusChatBindingTarget({
+        mode: "session",
+        target: "alpha",
+        agentId: "a_alpha",
+        sessionId: "s_1",
+      }),
+    ).toEqual({
+      mode: "session",
+      target: "alpha",
+      agentId: "a_alpha",
+      sessionId: "s_1",
+    });
+    // Extra selector (e.g. me) stays untouched.
+    expect(
+      normalizeNexusChatBindingTarget({
+        mode: "session",
+        target: "alpha",
+        gatewayUrl: GATEWAY,
+        agentId: "a_alpha",
+        sessionId: "s_1",
+        me: "bravo",
+      }),
+    ).toEqual({
+      mode: "session",
+      target: "alpha",
+      gatewayUrl: GATEWAY,
+      agentId: "a_alpha",
+      sessionId: "s_1",
+      me: "bravo",
+    });
+    // Distinct Gateway/session/agent never collapses.
+    expect(
+      normalizeNexusChatBindingTarget({
+        mode: "session",
+        target: "alpha",
+        gatewayUrl: "http://127.0.0.1:4200",
+        agentId: "a_alpha",
+        sessionId: "s_1",
+      }),
+    ).not.toEqual(exact);
+    expect(
+      normalizeNexusChatBindingTarget({
+        mode: "session",
+        target: "alpha",
+        gatewayUrl: GATEWAY,
+        agentId: "a_alpha",
+        sessionId: "s_2",
+      }),
+    ).not.toEqual(exact);
   });
 });

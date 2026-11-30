@@ -18,8 +18,10 @@ import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBind
 import type { ScopedReferenceProvider } from "@/ui/features/references/references";
 import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 import type { ExtensionHeaderControlsProps } from "@/ports/extensions/ExtensionPort";
+import type { NexusSubagent } from "@/runtime/nexus/contract/types";
 import type { PersistedActionItem } from "@/runtime/types/projects";
 import type { AgentHealthSource, WaitingAgentSource } from "@/ports/attention";
+import type { PaletteItemSource } from "@/ports/palette";
 
 export type {
   ChatPlaneContract,
@@ -221,15 +223,25 @@ export type PresentationMark = Readonly<{
 
 export type ProjectFleetLinkActivity = "working" | "waiting" | "idle";
 
+export type ProjectFleetCompaction = Readonly<{
+  trigger?: "auto" | "manual";
+  waitingCount?: number;
+}>;
+
 export type ProjectFleetLinkRow = Readonly<{
   linkId: string;
   label: string;
   state: ProjectFleetLinkState;
+  agentId?: string;
+  sessionId?: string;
+  subagents?: readonly NexusSubagent[];
   activity?: ProjectFleetLinkActivity;
   currentWork?: string;
   detail?: string;
   /** Replaces `detail` with a host-drawn mark; `detail` stays its fallback text. */
   detailMark?: PresentationMark;
+  /** Live compaction state when the exact bound target is compacting. */
+  compacting?: ProjectFleetCompaction;
 }>;
 
 /**
@@ -338,6 +350,7 @@ export interface PluginContext {
     on<E>(stream: EventStream, handler: (event: E) => void): Unsubscribe;
   };
   waitingAgentRequests?: { bind(source: WaitingAgentSource): void; bindHealth?(source: AgentHealthSource): void };
+  paletteItems?: { bind(source: PaletteItemSource): void };
   fail: (action: string, error: unknown) => void;
   chatPlane?: ChatPlaneContract;
   terminal?: TerminalPlaneContract;

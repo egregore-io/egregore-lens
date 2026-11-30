@@ -33,6 +33,8 @@ import { useLayoutPort } from "@/stores/workbench/layout";
 import { useSettings } from "@/stores/workbench/appChrome";
 import type { AgentHealthSource, WaitingAgentSource } from "@/ports/attention";
 import { registerAgentHealthSource, registerWaitingAgentSource } from "@/stores/attention";
+import type { PaletteItemSource } from "@/ports/palette";
+import { registerPaletteItemSource } from "@/stores/palette";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 import {
@@ -217,9 +219,11 @@ type Binds = {
   referenceKinds: Map<string, ScopedReferenceProvider>;
   waitingAgentRequests?: WaitingAgentSource;
   agentHealthAlerts?: AgentHealthSource;
+  paletteItems?: PaletteItemSource;
 };
 
 const waitingRequestBindings = new Map<string, () => void>();
+const paletteItemBindings = new Map<string, () => void>();
 
 function unbindWaitingRequests(pluginId: string) {
   const dispose = waitingRequestBindings.get(pluginId);
@@ -231,6 +235,21 @@ function unbindWaitingRequests(pluginId: string) {
       area: "plugins",
       action: `${pluginId}:waitingAgentRequests`,
       message: "Could not unsubscribe from waiting requests",
+      toast: false,
+    });
+  }
+}
+
+function unbindPaletteItems(pluginId: string) {
+  const dispose = paletteItemBindings.get(pluginId);
+  paletteItemBindings.delete(pluginId);
+  try {
+    dispose?.();
+  } catch (error) {
+    surfaceUserActionError(error, {
+      area: "plugins",
+      action: `${pluginId}:paletteItems`,
+      message: "Could not unsubscribe from command palette items",
       toast: false,
     });
   }
@@ -308,6 +327,8 @@ function bindReferenceKinds(
           ...(owner.subscribe ? { subscribe: owner.subscribe } : {}),
           ...(owner.peek ? { peek: (token, entry, scope, signal) => (live() ? owner.peek!(token, entry, ownScope(scope), signal) : null) } : {}),
           ...(owner.context ? { context: (token, entry, scope, signal) => (live() ? owner.context!(token, entry, ownScope(scope), signal) : null) } : {}),
+          ...(owner.openPeekSession ? { openPeekSession: (token, entry, scope) => (live() ? owner.openPeekSession!(token, entry, ownScope(scope)) : null) } : {}),
+          ...(owner.openChannelPeekSession ? { openChannelPeekSession: (token, entry, scope) => (live() ? owner.openChannelPeekSession!(token, entry, ownScope(scope)) : null) } : {}),
         },
         open: (confirmed, entry) => {
           if (!live()) return false;
@@ -322,7 +343,8 @@ function bindReferenceKinds(
             const target = request.sideChat;
             if (target.extensionId !== manifest.id || target.surfaceId !== kind.surface) return false;
             const surface = manifest.contributes.surfaces?.find(item => item.id === kind.surface && item.slot === "right");
-            return admitSideChat(target, surface && (surface.restorableParams ?? [])).status !== "refused";
+            const outcome = admitSideChat(target, surface && (surface.restorableParams ?? []));
+            return outcome.status === "opened" || outcome.status === "refocused";
           }
           const title = typeof entry.label === "string" ? entry.label.trim().slice(0, 120) : "";
           return dispatchPluginNavOpenSurface({
@@ -566,8 +588,8 @@ export function PluginNavBridge() {
   useLayoutEffect(() => {
     reviewTarget.current = { navigation, openPluginAccessReview };
   }, [navigation, openPluginAccessReview]);
-  // C35 side-chat unit: the adapter's admitted side targets open here, in
-  // the right panel, and never reach navigation.
+  // C35: new side targets open in the right panel; an exact existing tab
+  // is revealed through the layout wherever the user placed it.
   const sideLayout = useRef(layout);
   useLayoutEffect(() => {
     sideLayout.current = layout;
@@ -879,13 +901,15 @@ function buildCtx(
         // Read once into a plain owner; the plugin's object is not read again.
         let owner: ScopedReferenceProvider | null = null;
         try {
-          const { index, confirm, subscribe, peek, context } = rawOwner;
+          const { index, confirm, subscribe, peek, context, openPeekSession, openChannelPeekSession } = rawOwner;
           if (
             typeof index === "function" &&
             typeof confirm === "function" &&
             (subscribe === undefined || typeof subscribe === "function") &&
             (peek === undefined || typeof peek === "function") &&
-            (context === undefined || typeof context === "function")
+            (context === undefined || typeof context === "function") &&
+            (openPeekSession === undefined || typeof openPeekSession === "function") &&
+            (openChannelPeekSession === undefined || typeof openChannelPeekSession === "function")
           ) {
             owner = {
               index: (scope) => index.call(rawOwner, scope),
@@ -895,6 +919,10 @@ function buildCtx(
               ...(peek ? { peek: (token: string, entry: ScopedReferenceEntry, scope: ReferenceScope, signal: AbortSignal) => peek.call(rawOwner, token, entry, scope, signal) } : {}),
               // A message's overlay context (read-only, plain data the host cleans).
               ...(context ? { context: (token: string, entry: ScopedReferenceEntry, scope: ReferenceScope, signal: AbortSignal) => context.call(rawOwner, token, entry, scope, signal) } : {}),
+              // Live agent peek session (scoped to this activation and surface scope).
+              ...(openPeekSession ? { openPeekSession: (token: string, entry: ScopedReferenceEntry, scope: ReferenceScope) => openPeekSession.call(rawOwner, token, entry, scope) } : {}),
+              // Live channel peek session (scoped to this activation and surface scope).
+              ...(openChannelPeekSession ? { openChannelPeekSession: (token: string, entry: ScopedReferenceEntry, scope: ReferenceScope) => openChannelPeekSession.call(rawOwner, token, entry, scope) } : {}),
             };
           }
         } catch {
@@ -987,6 +1015,19 @@ function buildCtx(
           },
         }
       : undefined,
+    paletteItems: {
+      bind(source) {
+        if (
+          binds.paletteItems ||
+          typeof source?.subscribe !== "function" ||
+          typeof source.getSnapshot !== "function"
+        ) {
+          bindErrors.push(`[plugin-gate] ${manifest.id}: expected one palette-items source with subscribe and getSnapshot.`);
+          return;
+        }
+        binds.paletteItems = source;
+      },
+    },
     // C13 §1: every resolver is stamped with this plugin and THIS activation,
     // fenced to the plugin's namespace, and lives only as long as the
     // activation's resolver lifetime.
@@ -1053,6 +1094,7 @@ async function ensureActivated(
   // A replaced activation's reference kinds are plain text from now.
   unbindReferenceKinds(manifest.id);
   unbindWaitingRequests(manifest.id);
+  unbindPaletteItems(manifest.id);
   // A replaced activation (a retry never runs its cleanup) stops serving and
   // admitting resolvers now; this activation gets its own lifetime.
   revokeResolverLifetime(manifest.id);
@@ -1233,6 +1275,18 @@ async function ensureActivated(
         try { previous?.(); } finally { unbind(); }
       });
     }
+    if (binds.paletteItems) {
+      const unbind = registerPaletteItemSource(manifest.id, binds.paletteItems, (error) =>
+        surfaceUserActionError(error, {
+          area: "plugins",
+          action: `${manifest.id}:paletteItems`,
+          message: `${manifest.name}: could not read command palette items`,
+          toast: false,
+        }),
+      );
+      if (!isCurrent()) { unbind(); retireResolvers(); await cleanup(); return; }
+      paletteItemBindings.set(manifest.id, unbind);
+    }
     // Registration was admitted while activating; backing is served from here.
     resolverLifetime.markReady();
     setActivation(manifest.id, { status: "ready", binds, plugin: activePlugin });
@@ -1241,7 +1295,10 @@ async function ensureActivated(
   } catch (error) {
     // Close resolver admission and use before any plugin cleanup is awaited.
     retireResolvers();
-    if (isCurrent()) unbindWaitingRequests(manifest.id);
+    if (isCurrent()) {
+      unbindWaitingRequests(manifest.id);
+      unbindPaletteItems(manifest.id);
+    }
     const retirement = interop.retire({ failed: isCurrent() }).catch(() => undefined);
     await cleanup();
     await retirement;
@@ -1261,6 +1318,7 @@ async function deactivateManifestPlugin(pluginId: string): Promise<void> {
   retireEditorPlaneLifetime(pluginId);
   unbindReferenceKinds(pluginId);
   unbindWaitingRequests(pluginId);
+  unbindPaletteItems(pluginId);
   const interop = interopHandles.get(pluginId);
   interopHandles.delete(pluginId);
   const cleanup = activationCleanups.get(pluginId);
@@ -2054,6 +2112,7 @@ function makeLazyProjectIntegration(
         revokeResolverLifetime(manifest.id);
         retireEditorPlaneLifetime(manifest.id);
         unbindWaitingRequests(manifest.id);
+        unbindPaletteItems(manifest.id);
         activations.delete(manifest.id);
         publishPluginActivation(manifest.id, { status: "idle" });
         void ensureActivated(manifest, entries);
@@ -2634,6 +2693,7 @@ export function __resetPluginActivations(): void {
   editorPlaneLifetimes.clear();
   for (const pluginId of [...referenceKindBindings.keys()]) unbindReferenceKinds(pluginId);
   for (const pluginId of [...waitingRequestBindings.keys()]) unbindWaitingRequests(pluginId);
+  for (const pluginId of [...paletteItemBindings.keys()]) unbindPaletteItems(pluginId);
   pluginLifecycleWork.clear();
   for (const cleanup of activationCleanups.values()) void cleanup();
   activationCleanups.clear();

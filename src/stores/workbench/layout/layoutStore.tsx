@@ -26,6 +26,7 @@ import {
   maximizeSurface as maximizeSurfaceOp,
   moveFloatingOverlay as moveFloatingOverlayOp,
   moveSurface as moveSurfaceOp,
+  normalizeLayoutChatBindings,
   openRegion as openRegionOp,
   replaceRegionSurface as replaceRegionSurfaceOp,
   openSurface as openSurfaceOp,
@@ -34,6 +35,7 @@ import {
   restoreMaximizedSurface as restoreMaximizedSurfaceOp,
   restoreRegion as restoreRegionOp,
   splitSurface as splitSurfaceOp,
+  subscribeChatPaneBindingNormalizers,
   updateSurfaceParams as updateSurfaceParamsOp,
   type IdFactory,
   type OptionalRegionId,
@@ -53,7 +55,7 @@ import {
   serializeLayout,
   TILING_LAYOUT_STORAGE_KEY,
 } from "./persistence";
-import { enforceViewSlotLocks } from "./viewSlotLocks";
+import { enforceViewSlotLocks, getActiveViewSlotLocks } from "./viewSlotLocks";
 import { paneContributionIdForSurface } from "@/ui/workbench/surfaces/surfacePaneIds";
 import { uiDebug } from "@/lib/uiLog";
 import { validateNativeSurfaceState, type NativeSurfaceStateTransfer } from "@/ui/workbench/contracts/nativeSurfaceState";
@@ -78,9 +80,10 @@ function dispatchMainSurfaceFocused(
   before: WorkbenchLayoutState,
   after: WorkbenchLayoutState,
   surfaceId: string,
+  options?: { allowNewSurface?: boolean },
 ): void {
   if (typeof window === "undefined") return;
-  if (!before.surfaces[surfaceId]) return;
+  if (!options?.allowNewSurface && !before.surfaces[surfaceId]) return;
   if (before.regions.main.activeSurfaceId === after.regions.main.activeSurfaceId) {
     return;
   }
@@ -212,6 +215,19 @@ export function LayoutStoreProvider({
     [reconcileThenCommit],
   );
 
+  // When a plugin resolver registers a chatBinding normalizer after initial
+  // layout restore, normalize legacy persisted bindings and collapse any
+  // pre-upgrade duplicates so one chat always maps to one surface.
+  useEffect(() => {
+    const reconcileBindings = () => {
+      const prev = stateRef.current;
+      const next = normalizeLayoutChatBindings(prev);
+      if (next !== prev) reconcileThenCommit(next);
+    };
+    reconcileBindings();
+    return subscribeChatPaneBindingNormalizers(reconcileBindings);
+  }, [reconcileThenCommit]);
+
   const focusSurface = useCallback(
     (surfaceId: string) => {
       const before = stateRef.current;
@@ -224,7 +240,7 @@ export function LayoutStoreProvider({
   const restoreLayout = useCallback(
     (next: WorkbenchLayoutState) => {
       uiDebug("layout", "restoreLayout (full snapshot)");
-      commit(() => next);
+      commit(() => normalizeLayoutChatBindings(next));
     },
     [commit],
   );
@@ -325,11 +341,24 @@ export function LayoutStoreProvider({
       targetSurfaceId?: string,
     ) => {
       uiDebug("layout", `moveSurface ${surfaceId} -> ${targetRegion}`);
-      commit((prev) =>
-        moveSurfaceOp(prev, surfaceId, targetRegion, layoutIds, targetSurfaceId),
+      const before = stateRef.current;
+      if (
+        targetRegion !== "main" &&
+        getActiveViewSlotLocks()[targetRegion]?.mode === "locked-closed"
+      ) {
+        return;
+      }
+      const next = commitSync(
+        moveSurfaceOp(before, surfaceId, targetRegion, layoutIds, targetSurfaceId),
       );
+      const nextMainActive = next.regions.main.activeSurfaceId;
+      if (nextMainActive) {
+        dispatchMainSurfaceFocused(before, next, nextMainActive, {
+          allowNewSurface: true,
+        });
+      }
     },
-    [commit],
+    [commitSync],
   );
 
   const resizeSplit = useCallback(

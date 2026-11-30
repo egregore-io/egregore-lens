@@ -8,6 +8,7 @@ import type {
 import {
   isTileLeaf,
   type RegionId,
+  type RegionLayout,
   type SurfaceInstance,
   type TileNode,
 } from "@/ui/workbench/protocol";
@@ -33,6 +34,47 @@ export type RenderSurface = (
 function leafSurfaceIds(node: Extract<TileNode, { type: "leaf" }>): string[] {
   if (!node.tabSurfaceIds?.length) return [node.surfaceId];
   return [...new Set([...node.tabSurfaceIds, node.surfaceId])];
+}
+
+function treeContainsSurface(node: TileNode, targetSurfaceId: string): boolean {
+  if (isTileLeaf(node)) {
+    return leafSurfaceIds(node).includes(targetSurfaceId);
+  }
+  return (
+    treeContainsSurface(node.children[0], targetSurfaceId) ||
+    treeContainsSurface(node.children[1], targetSurfaceId)
+  );
+}
+
+/** Returns the tile tree that currently owns `maximizedSurfaceId` in `region`.
+ * When an optional region (right/bottom) is closed via `closeRegion`, its live
+ * `tree` moves to `previousTree` and `tree` becomes `null`; falling back to
+ * `previousTree` while `maximizedSurfaceId` lives inside it keeps the expanded
+ * React fiber mounted in place instead of remounting in MaximizedSurfaceLayer. */
+export function regionTreeForMaximized(
+  region: RegionLayout,
+  maximizedSurfaceId: string | undefined,
+): TileNode | null {
+  if (region.tree) return region.tree;
+  if (
+    typeof maximizedSurfaceId === "string" &&
+    region.previousTree &&
+    treeContainsSurface(region.previousTree, maximizedSurfaceId)
+  ) {
+    return region.previousTree;
+  }
+  return null;
+}
+
+/** True when `surfaceId` exists in `region`'s live or preserved tile tree
+ * (even if the region is temporarily closed/collapsed or another tab is active
+ * while `surfaceId` is maximized). */
+export function regionContainsSurface(
+  region: RegionLayout,
+  surfaceId: string,
+): boolean {
+  const tree = regionTreeForMaximized(region, surfaceId);
+  return tree !== null && treeContainsSurface(tree, surfaceId);
 }
 
 /** The frame placement of a leaf: main alone, a pane of a split, or a rail tab. */
@@ -68,27 +110,47 @@ export function TiledRegion({
 }) {
   if (isTileLeaf(node)) {
     const tabSurfaceIds = leafSurfaceIds(node);
+    const maximizedSurfaceId = port.state.maximized?.surfaceId;
+    // Keep the maximized surface pinned as the leaf's mounted child even if
+    // another background tab in this leaf becomes active while expanded, so
+    // switching rail tabs never unmounts the expanded pane or drops its draft.
     const visibleSurfaceId =
-      activeSurfaceId && tabSurfaceIds.includes(activeSurfaceId)
-        ? activeSurfaceId
-        : node.surfaceId;
+      maximizedSurfaceId && tabSurfaceIds.includes(maximizedSurfaceId)
+        ? maximizedSurfaceId
+        : activeSurfaceId && tabSurfaceIds.includes(activeSurfaceId)
+          ? activeSurfaceId
+          : node.surfaceId;
     const surface = port.state.surfaces[visibleSurfaceId];
     if (!surface) return null;
+    const isMaximized = port.state.maximized?.surfaceId === surface.id;
     const placement = placementFor(renderContext.regionId, isRoot);
+    // Keep the exact same React fiber mounted across Normal <-> Expand <-> Restore
+    // so local pane state (unsaved editor drafts, browser guests, Ghostty terminals)
+    // is preserved without double-mounting in MaximizedSurfaceLayer.
     return (
-      <TileFrame
-        chrome={chrome}
-        surface={surface}
-        active={surface.id === activeSurfaceId}
-        regionId={renderContext.regionId}
-        placement={placement}
-        port={port}
-        // Alone in main, the row is seated in the app header's title slot.
-        seat={placement === "main" ? "header" : "tile"}
-        onFocus={() => port.focusSurface(surface.id)}
+      <div
+        className={
+          isMaximized
+            ? "lens-tile-slot lens-tile-maximized-layer"
+            : "lens-tile-slot"
+        }
+        data-region={isMaximized ? renderContext.regionId : undefined}
       >
-        {renderSurface(surface, renderContext)}
-      </TileFrame>
+        <TileFrame
+          chrome={chrome}
+          surface={surface}
+          active={isMaximized || surface.id === activeSurfaceId}
+          regionId={renderContext.regionId}
+          placement={placement}
+          port={port}
+          // Alone in main, the row is seated in the app header's title slot.
+          seat={placement === "main" ? "header" : "tile"}
+          expanded={isMaximized}
+          onFocus={() => port.focusSurface(surface.id)}
+        >
+          {renderSurface(surface, renderContext)}
+        </TileFrame>
+      </div>
     );
   }
 

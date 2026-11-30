@@ -142,7 +142,7 @@ describe("Fleet row hover", () => {
     const row = within(screen.getByRole("region", { name: "Linked agents" })).getByRole("button", { name: /^Ada,/ });
     fireEvent.pointerEnter(row, { pointerType: "mouse" });
     fireEvent.pointerMove(row, { pointerType: "mouse" });
-    const card = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    const card = await screen.findByRole("dialog", {}, { timeout: 2000 });
     await waitFor(() => expect(card.textContent).toContain("Review the design notes."));
     expect(card.textContent).toMatch(/Ada.*codex.*online/i);
     fireEvent.click(row);
@@ -1260,7 +1260,7 @@ describe("Nexus project integration: fleet source", () => {
       ]),
     ).toEqual([
       // Amendment 1: the mark carries harness + state; the detail is its fallback.
-      { linkId: "link-a_alpha", label: "alpha-renamed", state: "online", activity: "working", currentWork: "reviewing", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" } },
+      { linkId: "link-a_alpha", label: "alpha-renamed", state: "online", activity: "working", currentWork: "reviewing", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" }, agentId: "a_alpha", sessionId: "s1" },
       { linkId: "link-a_bo", label: "bo", state: "offline", detail: "codex", detailMark: { id: "codex", label: "Codex, offline", tooltip: "Offline", emphasis: "muted" } },
       { linkId: "link-a_cy", label: "cy", state: "unavailable", detail: "codex", detailMark: { id: "codex", label: "Codex, status unknown", tooltip: "Status unknown", emphasis: "muted" } },
       { linkId: "link-a_gone", label: "gone", state: "unavailable" },
@@ -1282,10 +1282,10 @@ describe("Nexus project integration: fleet source", () => {
     expect(
       binding.fleet!.getSnapshot([agentLink("a_cl"), agentLink("a_odd"), agentLink("a_none")]),
     ).toEqual([
-      { linkId: "link-a_cl", label: "cl", state: "online", detail: "claude", detailMark: { id: "claude-code", label: "Claude, online", tooltip: "Online", emphasis: "normal" } },
+      { linkId: "link-a_cl", label: "cl", state: "online", detail: "claude", detailMark: { id: "claude-code", label: "Claude, online", tooltip: "Online", emphasis: "normal" }, agentId: "a_cl", sessionId: "s1" },
       // No mark for an unmapped harness: the plain text stays.
-      { linkId: "link-a_odd", label: "odd", state: "online", detail: "other" },
-      { linkId: "link-a_none", label: "none", state: "online" },
+      { linkId: "link-a_odd", label: "odd", state: "online", detail: "other", agentId: "a_odd", sessionId: "s2" },
+      { linkId: "link-a_none", label: "none", state: "online", agentId: "a_none", sessionId: "s3" },
     ]);
   });
 
@@ -1302,9 +1302,9 @@ describe("Nexus project integration: fleet source", () => {
     expect(
       binding.fleet!.getSnapshot([agentLink("a_oc"), agentLink("a_he"), agentLink("a_pi")]),
     ).toEqual([
-      { linkId: "link-a_oc", label: "oc", state: "online", detail: "opencode", detailMark: { id: "opencode", label: "OpenCode, online", tooltip: "Online", emphasis: "normal" } },
-      { linkId: "link-a_he", label: "he", state: "online", detail: "hermes" },
-      { linkId: "link-a_pi", label: "pi", state: "online", detail: "pi" },
+      { linkId: "link-a_oc", label: "oc", state: "online", detail: "opencode", detailMark: { id: "opencode", label: "OpenCode, online", tooltip: "Online", emphasis: "normal" }, agentId: "a_oc", sessionId: "s1" },
+      { linkId: "link-a_he", label: "he", state: "online", detail: "hermes", agentId: "a_he", sessionId: "s2" },
+      { linkId: "link-a_pi", label: "pi", state: "online", detail: "pi", agentId: "a_pi", sessionId: "s3" },
     ]);
   });
 
@@ -1354,7 +1354,7 @@ describe("Nexus project integration: fleet source", () => {
     binding.fleet!.subscribe(listener);
     expect(subscribe).toHaveBeenCalledWith(listener);
     await expect(binding.fleet!.refresh([agentLink("a_alpha")])).resolves.toEqual([
-      { linkId: "link-a_alpha", label: "alpha", state: "online", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" } },
+      { linkId: "link-a_alpha", label: "alpha", state: "online", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" }, agentId: "a_alpha", sessionId: "s1" },
     ]);
     expect(refresh).toHaveBeenCalledTimes(1);
   });
@@ -1418,6 +1418,180 @@ describe("Nexus project integration: fleet source", () => {
       ctx: { backend: { invoke: invoke as unknown as Invoke } },
     });
     await expect(binding.fleet!.workdirs!([agentLink("a_alpha")])).resolves.toEqual([]);
+  });
+
+  it("projects compacting state only for active online lanes and notifies fleet subscribers on stream updates", async () => {
+    const { NexusSessionStreamStore } = await import("./sessionStreamStore");
+    const stream = new NexusSessionStreamStore();
+    const ui = fakeUi({
+      members: [
+        member({ name: "alpha", agentId: "a_alpha", sessionId: "s1", presence: "busy" }),
+        member({ name: "bo", agentId: "a_bo", sessionId: "s2", presence: "offline" }),
+      ],
+    });
+    const laneKey = (name: string, authority?: { agentId: string; sessionId: string; gatewayUrl?: string }) =>
+      authority ? `${authority.gatewayUrl ?? GATEWAY}::${authority.agentId}::${authority.sessionId}` : name;
+    const agentLane = laneKey("alpha", { gatewayUrl: GATEWAY, agentId: "a_alpha", sessionId: "s1" });
+    const boLane = laneKey("bo", { gatewayUrl: GATEWAY, agentId: "a_bo", sessionId: "s2" });
+    stream.bindRuntimeSession(agentLane, "s1");
+    stream.bindRuntimeSession(boLane, "s2");
+
+    const binding = createProjectNexusIntegrationBinding({
+      ...ui,
+      sessionStream: stream,
+      sessionLaneKey: laneKey,
+    });
+    const listener = vi.fn();
+    const unsubscribe = binding.fleet!.subscribe(listener);
+
+    // Idle/non-compacting rows omit compacting property completely.
+    const initialRows = binding.fleet!.getSnapshot([agentLink("a_alpha"), agentLink("a_bo")])!;
+    expect("compacting" in initialRows[0]!).toBe(false);
+    expect("compacting" in initialRows[1]!).toBe(false);
+
+    stream.apply({
+      session: agentLane,
+      runtimeSessionId: "s1",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-fleet", phase: "started", source: "claude", trigger: "auto" },
+    });
+    stream.apply({
+      session: agentLane,
+      runtimeSessionId: "s1",
+      op: "queue_snapshot",
+      queueRevision: 1,
+      queueSequence: 1,
+      commands: [
+        { commandId: "q1", text: "wait", state: "queued", createdAt: 1, sequence: 1, revision: 1 },
+      ],
+    });
+    // Offline agent must never report compacting.
+    stream.apply({
+      session: boLane,
+      runtimeSessionId: "s2",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-bo", phase: "started", source: "codex", trigger: "manual" },
+    });
+
+    expect(listener).toHaveBeenCalled();
+    const activeRows = binding.fleet!.getSnapshot([agentLink("a_alpha"), agentLink("a_bo")])!;
+    expect(activeRows[0]?.compacting).toEqual({ trigger: "auto", waitingCount: 1 });
+    expect("compacting" in activeRows[1]!).toBe(false);
+
+    unsubscribe();
+  });
+
+  it("vetoes fleet and linked-row compacting when exact runtime is stopped despite online roster, and recovers on fresh live evidence", async () => {
+    const { NexusSessionStreamStore } = await import("./sessionStreamStore");
+    const stream = new NexusSessionStreamStore();
+    const agentOption = member({ name: "alpha", agentId: "a_alpha", sessionId: "s1", presence: "online" });
+    const laneKey = (name: string, authority?: { agentId: string; sessionId: string; gatewayUrl?: string }) =>
+      authority ? `${authority.gatewayUrl ?? GATEWAY}::${authority.agentId}::${authority.sessionId}` : name;
+    const agentLane = laneKey("alpha", { gatewayUrl: GATEWAY, agentId: "a_alpha", sessionId: "s1" });
+    stream.bindRuntimeSession(agentLane, "s1");
+    stream.apply({
+      session: agentLane,
+      runtimeSessionId: "s1",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-fleet-veto", phase: "started", source: "codex", trigger: "auto" },
+    });
+    stream.apply({
+      session: agentLane,
+      runtimeSessionId: "s1",
+      op: "queue_snapshot",
+      queueRevision: 1,
+      queueSequence: 1,
+      commands: [
+        { commandId: "q1", text: "wait", state: "queued", createdAt: 1, sequence: 1, revision: 1 },
+      ],
+    });
+
+    let currentSnapshot = snapshotWith({
+      members: [agentOption],
+      runtimes: [
+        {
+          agentId: "a_alpha",
+          runtimeId: "s1",
+          active: false,
+          presence: "offline",
+          stoppedAt: 2,
+          harness: "codex",
+        },
+        {
+          agentId: "a_other",
+          runtimeId: "s_other",
+          active: true,
+          presence: "online",
+          harness: "codex",
+        },
+      ],
+    });
+    const listeners = new Set<() => void>();
+    const ui: ProjectNexusUi = {
+      ...fakeUi(),
+      store: {
+        getSnapshot: () => currentSnapshot,
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        refresh: async () => undefined,
+      },
+      sessionStream: stream,
+      sessionLaneKey: laneKey,
+    };
+    const commitSnapshot = (next: NexusSnapshot) => {
+      currentSnapshot = next;
+      for (const fn of listeners) fn();
+    };
+
+    const binding = createProjectNexusIntegrationBinding(ui);
+    // Exact stopped runtime vetoes fleet compacting even while roster member is still online.
+    const vetoedRows = binding.fleet!.getSnapshot([agentLink("a_alpha")])!;
+    expect("compacting" in vetoedRows[0]!).toBe(false);
+
+    render(view({ ui, runtimeLinks: [agentLink("a_alpha")] }));
+    expect(screen.queryByTestId("projects-fleet-compacting")).toBeNull();
+
+    // Clearing stale start + restoring live active runtime does not revive old episode;
+    // fresh live episode for the live runtime displays again.
+    act(() => {
+      stream.clearCompaction(agentLane);
+      commitSnapshot(
+        snapshotWith({
+          members: [agentOption],
+          runtimes: [
+            {
+              agentId: "a_alpha",
+              runtimeId: "s1",
+              active: true,
+              presence: "online",
+              harness: "codex",
+            },
+          ],
+        }),
+      );
+    });
+    expect("compacting" in binding.fleet!.getSnapshot([agentLink("a_alpha")])![0]!).toBe(false);
+    expect(screen.queryByTestId("projects-fleet-compacting")).toBeNull();
+
+    act(() => {
+      stream.apply({
+        session: agentLane,
+        runtimeSessionId: "s1",
+        op: "compaction_state",
+        state: "active",
+        compaction: { operationId: "cmp-fleet-recover", phase: "started", source: "codex", trigger: "manual" },
+      });
+    });
+    expect(binding.fleet!.getSnapshot([agentLink("a_alpha")])![0]?.compacting).toEqual({
+      trigger: "manual",
+      waitingCount: 1,
+    });
+    expect(screen.getByTestId("projects-fleet-compacting")).toBeTruthy();
   });
 });
 

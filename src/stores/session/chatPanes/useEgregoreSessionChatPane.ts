@@ -21,7 +21,10 @@ import {
 } from "@/stores/session/sessions/runtime/stream";
 import { subscribeAguiChannelReader } from "@/stores/session/sessions/runtime/aguiChannelReader";
 import { buildAguiRowSink } from "@/stores/session/sessions/runtime/aguiRowSink";
-import { addAguiComponent } from "@/stores/session/sessions/runtime/aguiComponentStore";
+import {
+  addAguiComponent,
+  pinAguiSession,
+} from "@/stores/session/sessions/runtime/aguiComponentStore";
 import { RUNTIME_AGENT_TURN_REFRESH_EVENT } from "@/stores/session/sessions/runtime/turnStatusEvents";
 import { chatRowsToState } from "@/stores/session/sessions/displayShape/chatRowCache";
 import {
@@ -61,6 +64,7 @@ export function useEgregoreSessionChatPane(options: {
   const runtime = useLensRuntimeOptional();
   const sessionId = sessionIdFromEgregoreBinding(options.binding);
   const agentId = agentIdFromEgregoreBinding(options.binding);
+  useEffect(() => pinAguiSession(sessionId), [sessionId]);
   const transcriptDurability = transcriptDurabilityFromBinding(options.binding);
   const hydrateFromPact = Boolean(
     sessionId && (!agentId || transcriptDurability === "durable"),

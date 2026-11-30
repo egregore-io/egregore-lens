@@ -6,8 +6,26 @@ import {
   type MutableRefObject,
 } from "react";
 import type { ToolCallChip } from "@/lib/types";
+import { registerSessionCacheEvictor } from "./session";
 
 const FALLBACK_TOOL_CALL_SESSION = "__lens_active_tool_calls__";
+export const MAX_CACHED_TOOL_CALL_SESSIONS = 6;
+
+function setToolCallCacheEntry(
+  cache: Map<string, ToolCallChip[]>,
+  key: string,
+  value: ToolCallChip[],
+  activeKey: string,
+): void {
+  // Refresh LRU insertion order.
+  cache.delete(key);
+  cache.set(key, value);
+  for (const candidateKey of [...cache.keys()]) {
+    if (cache.size <= MAX_CACHED_TOOL_CALL_SESSIONS) break;
+    if (candidateKey === key || candidateKey === activeKey) continue;
+    cache.delete(candidateKey);
+  }
+}
 
 export type UpdateToolCalls = (
   nextOrUpdater:
@@ -52,7 +70,12 @@ export function useSessionToolCalls({
         typeof nextOrUpdater === "function"
           ? nextOrUpdater(previous)
           : nextOrUpdater;
-      toolCallsBySessionRef.current.set(key, next);
+      setToolCallCacheEntry(
+        toolCallsBySessionRef.current,
+        key,
+        next,
+        toolCallSessionKey(sessionIdRef.current),
+      );
       if (key !== toolCallSessionKey(sessionIdRef.current)) return;
       toolCallsRef.current = next;
       setToolCalls((current) => (current === next ? current : next));
@@ -75,11 +98,24 @@ export function useSessionToolCalls({
 
   useEffect(() => {
     toolCallsRef.current = toolCalls;
-    toolCallsBySessionRef.current.set(
-      toolCallSessionKey(sessionIdRef.current),
+    const activeKey = toolCallSessionKey(sessionIdRef.current);
+    setToolCallCacheEntry(
+      toolCallsBySessionRef.current,
+      activeKey,
       toolCalls,
+      activeKey,
     );
   }, [sessionId, sessionIdRef, toolCallSessionKey, toolCalls]);
+
+  useEffect(() => {
+    return registerSessionCacheEvictor((evictedSessionId) => {
+      toolCallsBySessionRef.current.delete(evictedSessionId);
+      if (evictedSessionId === sessionIdRef.current) {
+        toolCallsRef.current = [];
+        setToolCalls([]);
+      }
+    });
+  }, [sessionIdRef]);
 
   return {
     toolCalls,

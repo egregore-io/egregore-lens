@@ -7,6 +7,7 @@
   .lens-chat-shell-root {
     overflow: hidden;
     isolation: isolate;
+    container-type: inline-size;
   }
 
   .lens-chat-shell-watermark {
@@ -141,9 +142,9 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    /* Occupy from top to the vertical midpoint so the heading ends
-       directly above the composer, which is centered at ~50%. */
-    bottom: 50%;
+    /* Keep the hero above both centered and bottom-clamped empty composers
+       so short split panes never overlap the hero over the composer. */
+    bottom: max(calc(var(--lens-space-6) + 11.5rem), 50%);
     justify-content: flex-end;
     padding-bottom: var(--lens-space-6);
   }
@@ -226,16 +227,15 @@
     user-select: none;
   }
 
-  /* In empty mode: move the bottom-chrome (which holds the composer) to
-     the vertical midpoint of the pane. The layer order means
-     lens-features beats lens-utilities, so this overrides u-absolute's
-     bare position:absolute without !important. */
+  /* In empty mode: center the composer in tall panes while clamping its
+     bottom edge above the status dock (height = --lens-space-6) so short
+     split panes never collide with READY / TOKENS. */
   .lens-chat-shell-root[data-chat-empty="true"] .lens-chat-shell-bottom-chrome {
-    top: 50%;
-    bottom: auto;
-    /* Nudge slightly above dead-center so heading + composer read as a
-       cohesive centered unit rather than the composer feeling low. */
-    transform: translateY(-1rem);
+    top: auto;
+    bottom: max(var(--lens-space-6), calc(50% - 10.5rem));
+    transform: none;
+    max-height: calc(100% - var(--lens-space-6));
+    overflow-y: auto;
   }
 
   /* Composer card: give it the chat column width + a subtle surface so
@@ -277,8 +277,7 @@
 
     .lens-chat-shell-root[data-chat-empty="true"] .lens-chat-shell-bottom-chrome {
       transition:
-        top var(--lens-duration-standard, 200ms) var(--lens-easing-standard, ease),
-        transform var(--lens-duration-standard, 200ms) var(--lens-easing-standard, ease);
+        bottom var(--lens-duration-standard, 200ms) var(--lens-easing-standard, ease);
     }
   }
 
@@ -317,7 +316,7 @@
     display: grid;
     height: var(--lens-space-6);
     flex-shrink: 0;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     gap: var(--lens-space-3);
     padding-inline: var(--lens-space-4);
@@ -325,6 +324,12 @@
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--lens-text-muted);
+    white-space: nowrap;
+  }
+
+  .lens-chat-shell-status-start {
+    min-width: 0;
+    overflow: hidden;
   }
 
   .lens-chat-shell-status-cluster {
@@ -389,7 +394,7 @@
 
   .lens-chat-shell-status-summary {
     display: none;
-    max-width: 48vw;
+    max-width: 100%;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -400,15 +405,20 @@
     color: color-mix(in srgb, var(--lens-text-muted) 70%, transparent);
   }
 
-  /* tailwind lg: breakpoint */
-  @media (min-width: 1024px) {
+  /* Hide the middle workspace summary when THIS chat pane (e.g. a narrow
+     split pane) is narrower than 36rem, rather than trusting window width. */
+  @container (min-width: 36rem) {
     .lens-chat-shell-status-summary {
       display: block;
     }
   }
 
   .lens-chat-shell-status-end {
+    grid-column: 3;
+    justify-self: end;
+    min-width: 0;
     justify-content: flex-end;
+    white-space: nowrap;
   }
 
   .lens-chat-shell-token-button {
@@ -421,6 +431,7 @@
     padding-inline: var(--lens-space-1);
     text-transform: uppercase;
     letter-spacing: 0.05em;
+    white-space: nowrap;
   }
 
   .lens-chat-shell-token-button:hover {
@@ -613,13 +624,18 @@
     grid-template-rows: auto minmax(0, 1fr);
     inline-size: min(31rem, calc(100vw - var(--lens-space-6)));
     block-size: min(40rem, calc(100vh - 7rem));
-    min-block-size: 18rem;
+    min-block-size: min(18rem, calc(100vh - 7rem));
     overflow: hidden;
-    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 76%, transparent);
-    border-radius: 8px;
+    border: var(--lens-border-width) solid var(--lens-border-default);
+    border-radius: var(--lens-radius-lg);
     background: color-mix(in srgb, var(--lens-chrome-bg) 96%, var(--lens-surface-inset));
     box-shadow: var(--lens-shadow-elevated);
     color: var(--lens-text-primary);
+  }
+
+  .lens-floating-chat-window[data-compact="true"]:not([data-minimized="true"]):not([data-maximized="true"]) {
+    inline-size: min(26rem, calc(100vw - var(--lens-space-6)));
+    block-size: min(32rem, calc(100vh - 7rem));
   }
 
   /* Multiplex sidebar visible: give the window room for list + chat. */
@@ -763,9 +779,107 @@
   }
 
   .lens-floating-chat-body {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
     min-block-size: 0;
     overflow: hidden;
     background: var(--lens-bg-primary);
+  }
+
+  .lens-floating-chat-surface-body > * {
+    min-block-size: 0;
+    min-inline-size: 0;
+    block-size: 100%;
+  }
+
+  /* Bottom-right hidden corner trigger for floating last chat (T-594). */
+  .lens-corner-chat-anchor {
+    position: absolute;
+    inset-block-end: var(--lens-space-8);
+    inset-inline-end: var(--lens-space-4);
+    z-index: var(--lens-z-floating);
+    pointer-events: none;
+  }
+
+  /* Slim edge sensor so approaching the bottom-right corner also reveals the
+     trigger over embedded browser webviews without covering the status bar. */
+  .lens-corner-chat-sensor {
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline-end: calc(-1 * var(--lens-space-4));
+    inline-size: var(--lens-space-1);
+    block-size: 3.5rem;
+    pointer-events: auto;
+  }
+
+  .lens-corner-chat-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    max-inline-size: 13.5rem;
+    block-size: 2rem;
+    padding-inline: var(--lens-space-3);
+    border: var(--lens-border-width) solid var(--lens-border-default);
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-bg-secondary);
+    box-shadow: var(--lens-shadow-elevated);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transform: translate3d(0, 6px, 0) scale(0.95);
+    transition:
+      opacity var(--lens-duration-fast) var(--lens-easing-emphasized),
+      transform var(--lens-duration-fast) var(--lens-easing-emphasized),
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      border-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-corner-chat-trigger[data-visible="true"] {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+
+  .lens-corner-chat-trigger[data-visible="true"]:hover {
+    background: var(--lens-bg-hover);
+    border-color: var(--lens-border-strong);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-corner-chat-trigger:focus-visible {
+    background: var(--lens-bg-hover);
+    border-color: var(--lens-border-focus);
+    box-shadow: 0 0 0 1px var(--lens-border-focus), var(--lens-shadow-elevated);
+    color: var(--lens-text-primary);
+    outline: none;
+  }
+
+  .lens-corner-chat-trigger[data-visible="true"]:active {
+    transform: translate3d(0, 0, 0) scale(0.985);
+  }
+
+  .lens-corner-chat-icon {
+    inline-size: 0.875rem;
+    block-size: 0.875rem;
+  }
+
+  .lens-corner-chat-label {
+    min-inline-size: 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-corner-chat-trigger {
+      transition: none;
+      transform: none;
+    }
+    .lens-corner-chat-trigger[data-visible="true"]:active {
+      transform: none;
+    }
   }
 
   .lens-floating-chat-composer {

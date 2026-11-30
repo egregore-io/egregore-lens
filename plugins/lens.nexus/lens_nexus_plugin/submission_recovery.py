@@ -31,8 +31,15 @@ def submission_scope(gateway: str, auth: NexusAuth) -> str:
 #: Dismissals kept per viewer (Gateway and operator); the oldest go first.
 DISMISSAL_CAPACITY = 512
 
+#: Verified native queue deliveries kept per viewer; oldest evicted first.
+NATIVE_DELIVERY_CAPACITY = 1024
+
 #: What a dismissal acknowledged: an unconfirmed row, or what any other row showed.
 DISMISSAL_EVIDENCE = ("unconfirmed", "other")
+
+
+def native_delivery_text_digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def dismissal_viewer(gateway: str, principal: list[str]) -> str:
@@ -98,6 +105,15 @@ class SubmissionJournal:
                 ON queue_dismissal_acks(viewer, agent, session, client)""")
             connection.execute("""CREATE INDEX IF NOT EXISTS queue_dismissal_acks_age
                 ON queue_dismissal_acks(viewer, created)""")
+            # Gateway-verified native queue deliveries keyed by exact
+            # (viewer, agent, session, command, client, text_sha256).
+            connection.execute("""CREATE TABLE IF NOT EXISTS native_delivery_proofs (
+                viewer TEXT NOT NULL, agent TEXT NOT NULL, session TEXT NOT NULL,
+                command TEXT NOT NULL, client TEXT NOT NULL, text_sha256 TEXT NOT NULL,
+                created INTEGER NOT NULL,
+                PRIMARY KEY(viewer, agent, session, command, client, text_sha256))""")
+            connection.execute("""CREATE INDEX IF NOT EXISTS native_delivery_proofs_age
+                ON native_delivery_proofs(viewer, created)""")
             connection.execute("BEGIN IMMEDIATE")
             yield connection
             connection.commit()
@@ -207,3 +223,57 @@ class SubmissionJournal:
                 if match not in result:
                     result.append(match)
         return result
+
+    def native_delivered(self, viewer, agent, session, commands):
+        """Return the subset of ``commands`` already proved delivered in Gateway history."""
+        if not commands:
+            return []
+        result = []
+        with self._db() as db:
+            for item in commands:
+                digest = native_delivery_text_digest(item["text"])
+                row = db.execute(
+                    """SELECT 1 FROM native_delivery_proofs
+                    WHERE viewer=? AND agent=? AND session=?
+                      AND command=? AND client=? AND text_sha256=?
+                    LIMIT 1""",
+                    (
+                        viewer,
+                        agent,
+                        session,
+                        item["commandId"],
+                        item["clientMessageId"],
+                        digest,
+                    ),
+                ).fetchone()
+                if row is not None:
+                    result.append(item)
+        return result
+
+    def record_native_delivered(self, viewer, agent, session, commands, *, now):
+        """Persist immutable Gateway-verified native queue deliveries for this viewer."""
+        if not commands:
+            return
+        with self._db() as db:
+            for item in commands:
+                digest = native_delivery_text_digest(item["text"])
+                db.execute(
+                    """INSERT INTO native_delivery_proofs VALUES (?,?,?,?,?,?,?)
+                    ON CONFLICT(viewer, agent, session, command, client, text_sha256)
+                    DO UPDATE SET created=excluded.created""",
+                    (
+                        viewer,
+                        agent,
+                        session,
+                        item["commandId"],
+                        item["clientMessageId"],
+                        digest,
+                        now,
+                    ),
+                )
+            db.execute(
+                """DELETE FROM native_delivery_proofs WHERE viewer=? AND rowid NOT IN (
+                    SELECT rowid FROM native_delivery_proofs WHERE viewer=?
+                    ORDER BY created DESC, rowid DESC LIMIT ?)""",
+                (viewer, viewer, NATIVE_DELIVERY_CAPACITY),
+            )

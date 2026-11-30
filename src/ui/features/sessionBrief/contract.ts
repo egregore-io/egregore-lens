@@ -28,6 +28,8 @@ export type SessionBriefContext =
       used?: number;
       max?: number;
       total?: number;
+      remainingPercent?: number;
+      provenance?: string;
       compact?: () => Promise<void> | void;
     }
   | {
@@ -106,6 +108,7 @@ export type SessionBriefTaskRow = {
   label: string;
   live: boolean;
   detail?: string;
+  model?: string;
   turn?: number;
   startedAt: number;
   durationMs?: number;
@@ -173,6 +176,14 @@ export type SessionBriefSection =
       id?: string;
       label?: string;
       items: readonly SessionBriefScaffold[];
+    }
+  | {
+      kind: "facts";
+      id: string;
+      label: string;
+      meta?: string;
+      defaultOpen?: boolean;
+      rows: readonly SessionBriefDetailRow[];
     };
 
 /** One scaffold's drill-in page (wire design C, Owner 2026-07-05): running

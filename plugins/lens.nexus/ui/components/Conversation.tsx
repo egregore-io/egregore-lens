@@ -27,7 +27,6 @@ import { projectNexusInteractive } from "../interactiveElements";
 import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
-import type { ChatComposerCommand } from "@/ui/workbench/contracts/types";
 import type { SurfaceRenderProps } from "../plugin-api";
 import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
 import { conversationTitle } from "../runtime";
@@ -37,8 +36,8 @@ import {
   exactThreadParamsAgree,
 } from "../exactAgentSideChat";
 import { useNexusSnapshot } from "../hooks";
-import type { NexusSnapshot } from "../store";
-import type { NexusStatus } from "../model";
+import { isThreadsCurrentForAuthority, type NexusSnapshot } from "../store";
+import { isLivePresence, resolveAgentLiveSubagents, runtimeForMember, type NexusStatus } from "../model";
 import {
   buildNexusChatContract,
   createNexusSessionModelProfile,
@@ -59,14 +58,23 @@ import { ThreadBrief } from "../threadBrief";
 import { GatewayOfflineMark } from "./StatusBanner";
 import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
-import { CompactingStrip } from "./CompactingStrip";
 import {
-  compactHint,
+  CompactingStrip,
+  compactingTooltip,
+  isRuntimeCompactionLive,
+} from "./CompactingStrip";
+import {
   compactPhase,
   compactSupport,
   parseCompactCommand,
   type CompactCommand,
 } from "../composerCompact";
+import {
+  buildComposerCommands,
+  normalizeHarnessName,
+  recentScopeKey,
+  type AgentSkillEntry,
+} from "../composerCommands";
 import { countWaitingMessagesDuringCompaction } from "../sessionStreamStore";
 import { sendNowDisabledReason } from "../queueSendNow";
 import type { RailConversation, RailSeenAnchor } from "../railUnread";
@@ -75,6 +83,10 @@ import { anchorFor, inboxItemsFromRows, isGatewayMessageId, type InboxItem } fro
 /** How long a lane's rows must stay unchanged before the inbox's first sight
  * places its anchor (a live lane replays its history when it attaches). */
 const INBOX_ANCHOR_SETTLE_MS = 2_000;
+const EMPTY_SKILLS: readonly AgentSkillEntry[] = [];
+const EMPTY_RECENTS: readonly string[] = [];
+const NO_DELETED_SUB = () => () => undefined;
+const NO_DELETED_VERSION = () => 0;
 import { LaneInbox, useLaneInboxState } from "../LaneInbox";
 
 /** The Lens window is visible and focused: what is on screen is being seen. */
@@ -569,11 +581,13 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       mode === "session" && target && params.view === "brief" ? target : null,
     );
     const [briefFromChat, setBriefFromChat] = useState(false);
+    const [briefInitialTab, setBriefInitialTab] = useState<"drilldown" | "tasks" | "session" | "details">("drilldown");
     useEffect(() => {
       setBrief(
         mode === "session" && target && params.view === "brief" ? target : null,
       );
       setBriefFromChat(false);
+      setBriefInitialTab("drilldown");
     }, [mode, target, params.view]);
     const [replyTarget, setReplyTarget] = useState<NexusReplyTarget | null>(
       null,
@@ -612,11 +626,64 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     const rows = laneRows ?? fetchedRows;
     // The stamp the shown rows carry, for an incremental read to keep.
     const stampRef = useRef<{ gateway: string; visit: number } | null>(null);
+    useSyncExternalStore(
+      ui.onDeletedThreadChange ?? NO_DELETED_SUB,
+      ui.deletedThreadVersionSnapshot ?? NO_DELETED_VERSION,
+      ui.deletedThreadVersionSnapshot ?? NO_DELETED_VERSION,
+    );
     const thread =
       mode === "thread"
         ? (snapshot.threads.find((candidate) => candidate.name === target) ??
           null)
         : null;
+    const explicitThreadId =
+      mode === "thread" && typeof params.threadId === "string" && params.threadId.trim()
+        ? params.threadId.trim()
+        : null;
+    const capturedThreadIncarnationRef = useRef<{
+      key: string;
+      threadId: string | null;
+    } | null>(null);
+    const threadMountKey =
+      mode === "thread"
+        ? `${capturedRuntimeGateway}\0${target}\0${snapshot.sourceEpoch ?? 0}\0${explicitThreadId ?? ""}`
+        : "";
+    if (mode === "thread") {
+      const observedThreadId = thread?.threadId?.trim() || null;
+      const prev = capturedThreadIncarnationRef.current;
+      if (!prev || prev.key !== threadMountKey) {
+        capturedThreadIncarnationRef.current = {
+          key: threadMountKey,
+          threadId: explicitThreadId ?? observedThreadId,
+        };
+      } else if (!prev.threadId && observedThreadId) {
+        prev.threadId = observedThreadId;
+      }
+    } else {
+      capturedThreadIncarnationRef.current = null;
+    }
+    const capturedThreadId =
+      mode === "thread" && capturedThreadIncarnationRef.current?.key === threadMountKey
+        ? capturedThreadIncarnationRef.current.threadId
+        : null;
+    const threadReplaced =
+      mode === "thread" &&
+      !linkedSourceBlocked &&
+      Boolean(capturedThreadId) &&
+      Boolean(thread?.threadId?.trim()) &&
+      thread!.threadId!.trim() !== capturedThreadId;
+    const threadCommittedDeleted =
+      mode === "thread" &&
+      !linkedSourceBlocked &&
+      Boolean(capturedThreadId) &&
+      Boolean(ui.isThreadIncarnationDeleted?.(capturedRuntimeGateway, capturedThreadId));
+    const threadDeleted =
+      mode === "thread" &&
+      !linkedSourceBlocked &&
+      !ui.store.replacingPublishedAuthority &&
+      (threadCommittedDeleted ||
+        threadReplaced ||
+        (isThreadsCurrentForAuthority(snapshot) && thread === null));
     const runtimeSessionId =
       mode === "session" && !linkedSourceBlocked
         ? ui.sessionForAgent(target, sessionAuthority)
@@ -643,43 +710,89 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         ui.ensureCommandCatalog(target, sessionAuthority);
       }
     }, [catalogGateway, linkedSourceBlocked, sessionAuthority, snapshot.sourceEpoch, target, ui]);
-    const fleetRuntime = sessionAuthority && snapshot.runtimes.find((row) =>
-      row.agentId === sessionAuthority.agentId && row.runtimeId === sessionAuthority.sessionId);
+    const fleetRuntime = sessionAuthority
+      ? snapshot.runtimes.find((row) =>
+          row.agentId === sessionAuthority.agentId && row.runtimeId === sessionAuthority.sessionId)
+      : runtimeForMember(laneMember, snapshot.runtimes);
     const laneRuntime = runtimeSnapshot?.runtime ?? fleetRuntime;
+    const liveSubagents = useMemo(
+      () =>
+        mode === "session" && !linkedSourceBlocked && status?.connected === true && !snapshot.gatewayOffline
+          ? resolveAgentLiveSubagents({
+              runtime: runtimeSnapshot?.runtime ?? null,
+              runtimePhase: runtimeSnapshot?.phase,
+              runtimeAwaitingRecovery: runtimeSnapshot?.awaitingRecovery,
+              fleetRuntime,
+              member: laneMember,
+            })
+          : [],
+      [fleetRuntime, laneMember, linkedSourceBlocked, mode, runtimeSnapshot?.awaitingRecovery, runtimeSnapshot?.phase, runtimeSnapshot?.runtime, snapshot.gatewayOffline, status?.connected],
+    );
+    const rawActiveCompaction = streamSnapshot.compaction.active;
+    const compactionLive = isRuntimeCompactionLive({
+      gatewayOffline: snapshot.gatewayOffline,
+      connected: status?.connected === true && !linkedSourceBlocked,
+      memberPresence: laneMember?.presence,
+      runtime: runtimeSnapshot
+        ? (runtimeSnapshot.runtime ?? null)
+        : (fleetRuntime ?? null),
+      runtimePhase: runtimeSnapshot?.phase,
+      activeEpisode: rawActiveCompaction,
+      runtimeInvalidatedEpoch: runtimeSnapshot?.compactionInvalidatedEpoch,
+    });
+    const shouldInvalidateCachedCompaction = Boolean(
+      mode === "session" &&
+        sessionLaneKey &&
+        rawActiveCompaction &&
+        !compactionLive &&
+        (runtimeSnapshot?.phase !== "awaitingSnapshot" ||
+          (runtimeSnapshot?.compactionInvalidatedEpoch ?? 0) > 0 ||
+          linkedSourceBlocked ||
+          snapshot.gatewayOffline === true ||
+          status?.connected === false ||
+          (laneMember != null && !isLivePresence(laneMember.presence))),
+    );
+    useEffect(() => {
+      if (shouldInvalidateCachedCompaction && sessionLaneKey &&
+        ui.sessionStream.getSnapshot(sessionLaneKey).compaction.active === rawActiveCompaction) {
+        ui.sessionStream.clearCompaction(sessionLaneKey);
+      }
+    }, [rawActiveCompaction, sessionLaneKey, shouldInvalidateCachedCompaction, ui.sessionStream]);
     const harness = laneRuntime?.harness ?? laneMember?.agent;
-    const support = compactSupport(harness, laneRuntime?.transport);
+    const runtimeCwd = laneRuntime?.cwd ?? null;
+    const support = compactSupport(normalizeHarnessName(harness), laneRuntime?.transport);
+    const skills = useSyncExternalStore(
+      ui.subscribeSessionSkills,
+      () =>
+        mode === "session" && !linkedSourceBlocked
+          ? ui.sessionSkillsFor(target, sessionAuthority, { harness, cwd: runtimeCwd })
+          : EMPTY_SKILLS,
+      () => EMPTY_SKILLS,
+    );
+    useEffect(() => {
+      if (mode === "session" && sessionAuthority && catalogGateway && !linkedSourceBlocked && harness) {
+        ui.ensureSessionSkills(target, sessionAuthority, { harness, cwd: runtimeCwd });
+      }
+    }, [catalogGateway, harness, linkedSourceBlocked, mode, runtimeCwd, sessionAuthority, snapshot.sourceEpoch, target, ui]);
+    const recentKey = recentScopeKey(catalogAgentId, harness);
+    const recentNames = useSyncExternalStore(
+      ui.subscribeRecentCommands,
+      () => (mode === "session" && recentKey ? ui.recentCommandsFor(recentKey) : EMPTY_RECENTS),
+      () => EMPTY_RECENTS,
+    );
     const commands = useMemo(() => {
       if (mode !== "session") return undefined;
-      const compact = {
-        name: "compact",
-        icon: "compact" as const,
-        acceptsAttachments: false as const,
-        description: support === "unsupported"
-          ? "Not available for this agent"
-          : "Swap the conversation so far for a summary",
-        ...(support === "unsupported" ? { disabledReason: "This agent can't compact from Lens." } : {}),
-        ...(harness === "codex"
-          ? { inputHint: "no note for Codex · Enter" }
-          : compactHint(support) ? { inputHint: compactHint(support) } : {}),
-        ...(support === "full" ? { argument: "[what to keep]" } : {}),
-        ...(support === "message" ? { argument: "[message]" } : {}),
-      };
-      return {
-        label: `Commands for ${displayTarget}`,
-        // send_now belongs to the lane's queue controls.
-        items: [compact, ...(commandCatalog?.commands ?? []).filter((command) =>
-          command.name !== "compact" && command.name !== "send_now")
-          .map((command): ChatComposerCommand => ({
-            name: command.name,
-            description: command.description || command.title || (
-              command.name === "model" ? "Change the model"
-                : command.name === "clear" ? "Start over with an empty conversation" : ""
-            ),
-            icon: command.name === "model" || command.name === "clear" ? command.name : undefined,
-            argument: command.args.map(({ name, required }) => required ? `<${name}>` : `[${name}]`).join(" "),
-          }))],
-      };
-    }, [commandCatalog, displayTarget, harness, mode, support]);
+      return buildComposerCommands({
+        harness,
+        transport: laneRuntime?.transport,
+        commandCatalog,
+        skills,
+        recentNames,
+        onSelect: (command) => {
+          if (recentKey) ui.recordRecentCommand(recentKey, command.name);
+        },
+      });
+    }, [commandCatalog, harness, laneRuntime?.transport, mode, recentKey, recentNames, skills, ui]);
     const [compactRefusal, setCompactRefusal] = useState<{
       draftKey: number; laneKey: string; text: string; reason: string;
     } | null>(null);
@@ -750,14 +863,25 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     };
     const modelReportRevision = runtimeSnapshot?.runtime?.modelReport?.reportRevision;
     const modelReportPhase = runtimeSnapshot?.phase;
+    const lastModelReportRevisionRef = useRef<unknown>(modelReportRevision);
     useEffect(() => {
       if (linkedSourceBlocked || !catalogAgentId || !catalogSessionId || !catalogGateway || !runtimeSessionId) return;
-      // Eagerly read once for the mounted exact lane; picker opens can refresh
-      // it. Focus can belong to the adjacent brief while this composer stays
-      // visible. The runtime stores errors and fences stale completions.
-      void ui.refreshSessionModelCatalog(target, {
-        agentId: catalogAgentId, sessionId: catalogSessionId, gatewayUrl: catalogGateway,
-      }).catch(() => {});
+      const revisionChanged =
+        modelReportRevision !== undefined &&
+        modelReportRevision !== lastModelReportRevisionRef.current;
+      lastModelReportRevisionRef.current = modelReportRevision;
+      // Eagerly read once for the mounted exact lane; picker opens and telemetry
+      // revision bumps force a fresh read, while phase churn and warm switches
+      // reuse an in-flight or recently fetched catalog.
+      void ui.refreshSessionModelCatalog(
+        target,
+        {
+          agentId: catalogAgentId,
+          sessionId: catalogSessionId,
+          gatewayUrl: catalogGateway,
+        },
+        { reuseWarm: !revisionChanged },
+      ).catch(() => {});
     }, [catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, modelReportPhase, modelReportRevision, runtimeSessionId, target, ui]);
     // A bounded read-only confirmation pass. Reconnect/telemetry also refresh
     // the catalog; no timer ever resubmits a model mutation.
@@ -1445,6 +1569,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
           ...(contractIdentity ? { identity: contractIdentity } : {}),
           operatorName: operator,
           rows: provedRows,
+          ...(threadDeleted ? { readOnly: true } : {}),
           interactive,
           membersCount: thread?.members.length,
           // Pushed activity controls the empty composer's Stop affordance,
@@ -1565,6 +1690,18 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
             : {}),
           ...(sessionModelProfile ? { profile: sessionModelProfile } : {}),
           ...(composerTelemetry ? { telemetry: composerTelemetry } : {}),
+          ...(mode === "session" && liveSubagents.length > 0
+            ? {
+                subagents: {
+                  items: liveSubagents,
+                  onOpenBriefTasks: () => {
+                    setBriefInitialTab("tasks");
+                    setBrief(displayTarget);
+                    setBriefFromChat(true);
+                  },
+                },
+              }
+            : {}),
           ...(composerWorkingDirectory ? { workingDirectory: composerWorkingDirectory } : {}),
           ...(composerRuntimeMode ? { runtimeMode: composerRuntimeMode } : {}),
           ...(mode === "session" ? { commands, onCompact: submitCompact, onCompactRefused: refuseCompact } : {}),
@@ -1621,6 +1758,20 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
             : {}),
           onSubmit: async (text, preparedClientMessageId, answersSource) => {
             requireSendReady();
+            if (mode === "thread") {
+              const live = ui.store.getSnapshot();
+              const liveGateway = linkedGatewayUrl ?? live.status?.gatewayUrl ?? "";
+              const liveThread = live.threads.find((candidate) => candidate.name === target);
+              const liveThreadId = liveThread?.threadId?.trim() || null;
+              if (
+                (capturedThreadId &&
+                  (ui.isThreadIncarnationDeleted(liveGateway, capturedThreadId) ||
+                    (liveThreadId !== null && liveThreadId !== capturedThreadId))) ||
+                (isThreadsCurrentForAuthority(live) && !liveThread)
+              ) {
+                throw new Error(`#${target} is no longer on this Gateway.`);
+              }
+            }
             // Answers to list items go only to the source visit they were
             // written in: the store's epoch NOW must still be it. A channel
             // post or a DM is fenced to its Gateway on the wire; a session
@@ -1711,6 +1862,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         operator,
         provedRows,
         transcriptRows,
+        threadDeleted,
         interactive,
         thread,
         queueProjection,
@@ -1720,6 +1872,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         sessionModelProfile,
         displayTarget,
         composerTelemetry,
+        liveSubagents,
         composerWorkingDirectory,
         composerRuntimeMode,
         commands,
@@ -1792,12 +1945,12 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
 
     const waitingMessagesCount = useMemo(
       () =>
-        mode === "session" && !linkedSourceBlocked
+        mode === "session" && !linkedSourceBlocked && compactionLive
           ? countWaitingMessagesDuringCompaction(streamSnapshot, (id) =>
               ui.sessionStream.isQueueCommandDismissed(sessionLaneKey, id),
             )
           : 0,
-      [linkedSourceBlocked, mode, sessionLaneKey, streamSnapshot, ui],
+      [compactionLive, linkedSourceBlocked, mode, sessionLaneKey, streamSnapshot, ui],
     );
 
     if (waitingForRoster && explicitSessionAuthority) {
@@ -1833,8 +1986,15 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
             name={brief}
             authority={sessionAuthority}
             gatewayUrl={capturedBriefGateway.current.gatewayUrl}
+            initialTab={briefInitialTab}
             {...(briefFromChat
-              ? { backLabel: "Chat", onBack: () => setBrief(null) }
+              ? {
+                  backLabel: "Chat",
+                  onBack: () => {
+                    setBrief(null);
+                    setBriefInitialTab("drilldown");
+                  },
+                }
               : {})}
           />
         </div>
@@ -1858,6 +2018,11 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       <div className="nx-main" data-testid="nexus-conversation" ref={mainRef}>
         {signInOpen ? (
           <Wizard ui={ui} onDismiss={() => setSignInOpen(false)} />
+        ) : null}
+        {threadDeleted ? (
+          <div className="nx-banner" role="status" data-testid="nexus-thread-deleted">
+            #{target} is no longer on this Gateway.
+          </div>
         ) : null}
         {status?.connected && !writeAuthenticated && !signInOpen ? (
           <div className="nx-banner" role="status" data-testid="nexus-signin">
@@ -1968,8 +2133,12 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
               // occlusion. As the first row of .nx-main it rendered under the header, unseen.
               header={mode === "session" && !linkedSourceBlocked ? (
                 <CompactingStrip
-                  compaction={streamSnapshot.compaction}
-                  waitingCount={waitingMessagesCount}
+                  compaction={
+                    compactionLive
+                      ? streamSnapshot.compaction
+                      : { active: null, lastCompleted: null }
+                  }
+                  waitingCount={compactionLive ? waitingMessagesCount : 0}
                 />
               ) : undefined}
               overlays={mode === "session" ? (
@@ -1993,8 +2162,9 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                   }}
                 />
               ) : undefined}
-              // A synthetic agent-viewpoint DM has no authenticated human composer.
-              composer={mode === "dm" && viewAs ? undefined : (
+              // A synthetic agent-viewpoint DM or a positively-deleted channel
+              // has no writable human composer.
+              composer={(mode === "dm" && viewAs) || threadDeleted ? undefined : (
                 <>
                   {/* Any conversation with a composer: an ask-user card can come from a channel or DM too. */}
                   <InteractiveElementDock />
@@ -2014,17 +2184,35 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                       <span>Compact sent to {displayTarget}</span>
                     </div>
                   ) : mode === "session" &&
-                  streamSnapshot.compaction.active !== null &&
-                  waitingMessagesCount > 0 ? (
-                    <div
-                      className="nx-compact-held-cue"
-                      data-testid="nexus-compacting-held-cue"
-                      role="status"
-                      title="Waiting · sent when compaction ends"
-                    >
-                      <Clock className="nx-compact-held-cue-icon" aria-hidden="true" />
-                      <span>Waiting · sent when compaction ends</span>
-                    </div>
+                  !linkedSourceBlocked &&
+                  compactionLive &&
+                  streamSnapshot.compaction.active !== null ? (
+                    waitingMessagesCount > 0 ? (
+                      <div
+                        className="nx-compact-held-cue"
+                        data-testid="nexus-compacting-held-cue"
+                        role="status"
+                        title="Waiting · sent when compaction ends"
+                      >
+                        <Clock className="nx-compact-held-cue-icon" aria-hidden="true" />
+                        <span>Waiting · sent when compaction ends</span>
+                      </div>
+                    ) : (
+                      <div
+                        className="nx-compact-held-cue"
+                        data-testid="nexus-compacting-composer-cue"
+                        role="status"
+                        title={compactingTooltip(streamSnapshot.compaction.active.trigger)}
+                      >
+                        <span className="nx-compact-spin" aria-hidden="true" />
+                        <span>Compacting context</span>
+                        {streamSnapshot.compaction.active.trigger ? (
+                          <span className="nx-compact-strip-trigger">
+                            {streamSnapshot.compaction.active.trigger}
+                          </span>
+                        ) : null}
+                      </div>
+                    )
                   ) : null}
                   <Composer
                     key={draft.key}

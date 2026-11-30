@@ -2,12 +2,14 @@ import { Chip, SectionHeaderCount } from "@/ui/design/patterns";
 import { PROJECTS_CENTER_TITLE } from "./projectsDashboardNavigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Folder } from "lucide-react";
-import { useAgentHealthAlerts, useWaitingAgentRequests, type PersistedActionItem, type ProjectMeta } from "@/ui/extensions/host";
+import { SubagentListPopover, useAgentHealthAlerts, useWaitingAgentRequests, type PersistedActionItem, type ProjectMeta } from "@/ui/extensions/host";
 import type { ProjectActionItemsSource } from "@/ports/extensions/ProjectIntegrationPort";
+import { isBackendTimeoutError } from "@/lib/backendTimeout";
 import { useLensRuntime } from "@/runtime";
 import type { SessionMeta } from "@/runtime/types/sessions";
 import { ProjectsHomeCards } from "./ProjectsHomeCards";
 import { restoreProjectsHomeProject } from "./ProjectsHomeCardsModel";
+import { machineSubagentsFromFleets } from "./ProjectsHomeFleet";
 import {
   ProjectsHomeNeedDetail, ProjectsHomeNeeds, ProjectsHomeNeedsProvider,
 } from "./ProjectsHomeNeeds";
@@ -22,12 +24,13 @@ import {
 } from "./projectWaitingRequests";
 import "./ProjectsHome.css";
 
-export function ProjectsHome({ projects, actions, actionsUnavailable, actionItemsSource = null, projectsLoaded, projectsInventoryWitness, homePaneId, homeActive, onOpenProject, onOpenItem }: {
+export function ProjectsHome({ projects, actions, actionsUnavailable, actionItemsSource = null, projectsLoaded, projectsLoading = !projectsLoaded, projectsInventoryWitness, homePaneId, homeActive, onOpenProject, onOpenItem }: {
   projects: readonly ProjectMeta[];
   actions: readonly PersistedActionItem[];
   actionsUnavailable: boolean;
   actionItemsSource?: ProjectActionItemsSource | null;
   projectsLoaded: boolean;
+  projectsLoading?: boolean;
   projectsInventoryWitness?: InventoryWitness;
   homePaneId: string;
   homeActive?: boolean;
@@ -40,16 +43,44 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, actionItem
   const runtime = useLensRuntime();
   useEffect(() => {
     let request = 0;
+    let retryTimer: number | null = null;
+    let timeoutAttempts = 0;
+    const clearRetry = () => {
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
     const refresh = () => {
+      clearRetry();
       const current = ++request;
       void runtime.sessions.list({ fallback: false }).then(
-        result => { if (current === request) setSessions(result.sessions); },
-        () => { if (current === request) setSessions(null); },
+        result => {
+          if (current !== request) return;
+          timeoutAttempts = 0;
+          setSessions(result.sessions);
+        },
+        err => {
+          if (current !== request) return;
+          setSessions(null);
+          if (isBackendTimeoutError(err)) {
+            const delayMs = Math.min(1000 * (timeoutAttempts + 1), 3000);
+            timeoutAttempts += 1;
+            retryTimer = window.setTimeout(() => {
+              retryTimer = null;
+              if (current === request) refresh();
+            }, delayMs);
+          }
+        },
       );
     };
     refresh();
     window.addEventListener("lens:sessions-refresh", refresh);
-    return () => { ++request; window.removeEventListener("lens:sessions-refresh", refresh); };
+    return () => {
+      ++request;
+      clearRetry();
+      window.removeEventListener("lens:sessions-refresh", refresh);
+    };
   }, [runtime]);
   const [active, archived] = useMemo(() => [
     projects.filter(p => p.status !== "archived"), projects.filter(p => p.status === "archived"),
@@ -57,6 +88,7 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, actionItem
   const { readers, projections, results, rows, counts, fleets } = useProjectsHomeProjection({
     projects: active, actions, actionsUnavailable, now, sessions,
   });
+  const machineSubagents = useMemo(() => machineSubagentsFromFleets(fleets.values()), [fleets]);
   const waiting = useWaitingAgentRequests();
   const alerts = useAgentHealthAlerts();
   const inventoryWitness = useMemo<InventoryWitness>(
@@ -100,9 +132,17 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, actionItem
       onOpenItem={key => { const row = rows.find(r => r.key === key); if (row) onOpenItem(key, row.title); }}>
       <SectionHeaderCount as="header" className="ph-header" title={PROJECTS_CENTER_TITLE} titleAs="h1" countClassName="ph-chips" count={<>
         <Chip title="Active projects" aria-label={`${active.length} active projects`}><Folder />{projectsLoaded ? active.length : "–"}</Chip>
+        {machineSubagents.length > 0 ? (
+          <SubagentListPopover
+            items={machineSubagents}
+            showParentAgent
+            triggerVariant="chip"
+            testId="projects-home-subagents"
+          />
+        ) : null}
       </>} />
       <ProjectsHomeNeeds scope="queue" unknown={partial} requests={requests} alerts={alerts} active={homeActive} />
-      <ProjectsHomeCards rows={cards} archived={archived} expandedId={activeCard}
+      <ProjectsHomeCards rows={cards} archived={archived} loading={projectsLoading} expandedId={activeCard}
         onExpand={setExpandedId} onGo={onOpenProject} onRestore={restoreProjectsHomeProject}
         renderNeeds={id => <ProjectsHomeNeeds scope="card" projectId={id} unknown={results.get(id)?.partial} requests={byProject.get(id)} />} />
       <ProjectsHomeItemPortal homePaneId={homePaneId} renderItem={key => <ProjectsHomeNeedDetail itemKey={key} />} />

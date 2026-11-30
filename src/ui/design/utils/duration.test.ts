@@ -28,4 +28,16 @@ describe("formatDuration", () => {
       }),
     ).toBe("1m 1s");
   });
+
+  it("formats waits of an hour or more in hours and minutes", () => {
+    expect(formatDuration(3599, { underMinute: "seconds" })).toBe("59m 59s");
+    expect(formatDuration(3600, { underMinute: "seconds" })).toBe("1h 0m");
+    expect(formatDuration(3665, { underMinute: "seconds" })).toBe("1h 1m");
+    expect(
+      formatDuration(77_724_000, {
+        inputUnit: "milliseconds",
+        underMinute: "seconds",
+      }),
+    ).toBe("21h 35m");
+  });
 });

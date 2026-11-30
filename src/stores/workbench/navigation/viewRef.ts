@@ -1,3 +1,7 @@
+import {
+  chatPaneBindingKey,
+  type ChatPaneBinding,
+} from "@/ui/workbench/protocol/chatPaneBinding";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 
@@ -24,6 +28,14 @@ export type ViewRef =
       extensionSurfaceId: string;
       params: Record<string, string | number | boolean>;
       title?: string;
+      /** Exact mounted instance id when derived from an existing surface;
+       * excluded from viewRefKey so reopening a closed bound pane still
+       * satisfies assertNavHeadMatchesView. */
+      surfaceId?: string;
+      /** Exact chat binding for moved/bound side-chat surfaces so Forward
+       * preserves binding + center placement instead of opening an unbound
+       * default-slot copy. */
+      chatBinding?: ChatPaneBinding;
       /** C16 descriptive pane context carried through navigation/history for the
        * source pane. DESCRIPTIVE ONLY — deliberately EXCLUDED from viewRefKey /
        * viewRefEquals so it is never a nav dedupe/identity key (A2/I5). */
@@ -53,6 +65,14 @@ function canonicalParams(params: Record<string, string | number | boolean>): str
   );
 }
 
+function canonicalChatBinding(binding: ChatPaneBinding): string {
+  try {
+    return chatPaneBindingKey(binding);
+  } catch {
+    return JSON.stringify(binding);
+  }
+}
+
 export function viewRefKey(ref: ViewRef): string {
   switch (ref.kind) {
     case "session":
@@ -62,7 +82,9 @@ export function viewRefKey(ref: ViewRef): string {
     case "marketplace":
       return `market:${ref.page}:${JSON.stringify(ref.subView)}`;
     case "extension-surface":
-      return `ext:${ref.extensionId}:${ref.extensionSurfaceId}:${canonicalParams(ref.params)}`;
+      return `ext:${ref.extensionId}:${ref.extensionSurfaceId}:${canonicalParams(ref.params)}${
+        ref.chatBinding ? `:${canonicalChatBinding(ref.chatBinding)}` : ""
+      }`;
     case "takeover":
       return `take:${ref.viewDefId}:${canonicalParams(ref.params)}`;
     case "terminal":

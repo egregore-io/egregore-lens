@@ -1,6 +1,7 @@
 import type { ProjectDashboardScope } from "@/ui/extensions/host";
 import type {
   PresentationMark,
+  ProjectFleetCompaction,
   ProjectFleetDeclaration,
   ProjectFleetLinkActivity,
   ProjectFleetLinkRow,
@@ -8,6 +9,7 @@ import type {
   ProjectIntegrationId,
 } from "@/ports";
 import { validatePresentationMark } from "@/ui/workbench/chrome/header/PresentationMark";
+import type { NexusSubagent } from "@/runtime/nexus/contract/types";
 import type {
   ProjectDetail,
   ProjectMeta,
@@ -15,6 +17,10 @@ import type {
   ProjectRuntimeLink,
 } from "@/runtime/types/projects";
 import type { SessionMeta } from "@/runtime/types/sessions";
+import {
+  liveSubagentsOf,
+  normalizeNexusSubagents,
+} from "@/ui/extensions/host";
 
 /** A native Lens session in the Fleet. */
 export type ProjectFleetSessionMember = {
@@ -53,6 +59,9 @@ export type ProjectFleetLinkMember = {
   /** Registered provider title (the plugin's registered name). */
   providerTitle: string;
   state: ProjectFleetLinkState;
+  agentId?: string;
+  sessionId?: string;
+  subagents?: readonly NexusSubagent[];
   /** Optional provider-reported live work state (working / waiting / idle). */
   activity?: ProjectFleetLinkActivity;
   currentWork?: string;
@@ -65,6 +74,8 @@ export type ProjectFleetLinkMember = {
    * detail (else kindLabel) stays its fallback text. Live rows only.
    */
   detailMark?: PresentationMark;
+  /** Live compaction state when the exact bound target is compacting. */
+  compacting?: ProjectFleetCompaction;
   /** True only for a row reported by a ready provider. */
   live: boolean;
   /** Unresolved links (no source) are listed but not opened. */
@@ -198,12 +209,20 @@ export function buildProjectFleetLinkMembers({
         : "unavailable";
       const activity = readLinkActivity(row);
       const currentWork = state === "online" ? readCurrentWork(row) : null;
+      const agentId = readRowIdentity(row, "agentId");
+      const sessionId = readRowIdentity(row, "sessionId");
+      const subagents = state === "online" ? readRowSubagents(row) : [];
+      const compacting = state === "online" ? readCompacting(row) : undefined;
       members.push({
         ...base,
         label: boundedText(row.label) ?? stored,
         state,
+        ...(agentId ? { agentId } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        ...(subagents.length > 0 ? { subagents } : {}),
         ...(activity ? { activity } : {}),
         ...(currentWork ? { currentWork } : {}),
+        ...(compacting ? { compacting } : {}),
         statusLabel: state,
         detail: boundedText(row.detail),
         // Read once and validated inside the containment; a malformed or
@@ -232,6 +251,25 @@ function readCurrentWork(row: ProjectFleetLinkRow): string | null {
   }
 }
 
+function readRowIdentity(
+  row: ProjectFleetLinkRow,
+  key: "agentId" | "sessionId",
+): string | undefined {
+  try {
+    return boundedText((row as Record<string, unknown>)[key])?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readRowSubagents(row: ProjectFleetLinkRow): NexusSubagent[] {
+  try {
+    return liveSubagentsOf(normalizeNexusSubagents((row as { subagents?: unknown }).subagents));
+  } catch {
+    return [];
+  }
+}
+
 function readLinkActivity(row: ProjectFleetLinkRow): ProjectFleetLinkActivity | undefined {
   let raw: unknown;
   try {
@@ -253,6 +291,31 @@ function withDetailMark(row: ProjectFleetLinkRow): { detailMark?: PresentationMa
   }
   const mark = validatePresentationMark(raw);
   return mark ? { detailMark: mark } : {};
+}
+
+function readCompacting(row: ProjectFleetLinkRow): ProjectFleetCompaction | undefined {
+  let raw: unknown;
+  try {
+    raw = (row as { compacting?: unknown }).compacting;
+  } catch {
+    return undefined;
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const record = raw as { trigger?: unknown; waitingCount?: unknown };
+  const trigger =
+    record.trigger === "auto" || record.trigger === "manual"
+      ? record.trigger
+      : undefined;
+  const waitingCount =
+    typeof record.waitingCount === "number" &&
+    Number.isSafeInteger(record.waitingCount) &&
+    record.waitingCount > 0
+      ? record.waitingCount
+      : undefined;
+  return Object.freeze({
+    ...(trigger ? { trigger } : {}),
+    ...(waitingCount !== undefined ? { waitingCount } : {}),
+  });
 }
 
 function linkStateWeight(state: ProjectFleetLinkState): number {

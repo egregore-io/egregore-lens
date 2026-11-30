@@ -110,7 +110,108 @@ export type ScopedReferenceProvider = {
     scope: ReferenceScope,
     signal: AbortSignal,
   ): ReferenceMessageContext | null | Promise<ReferenceMessageContext | null>;
+  /**
+   * Optional live session for an interactive agent peek (small + expanded
+   * chat in place). Only opened while the peek card is mounted; disposing
+   * its subscription releases any lane/hook watches.
+   */
+  openPeekSession?(
+    token: string,
+    entry: ScopedReferenceEntry,
+    scope: ReferenceScope,
+  ): AgentPeekSession | null;
+  /**
+   * Optional live session for interactive channel peeks (latest messages plus
+   * reply in place). Only opened while the peek card is mounted.
+   */
+  openChannelPeekSession?(
+    token: string,
+    entry: ScopedReferenceEntry,
+    scope: ReferenceScope,
+  ): ChannelPeekSession | null;
 };
+
+/** One message row in an agent peek's conversation. */
+export type AgentPeekMessage = Readonly<{
+  id: string;
+  mine: boolean;
+  author: string;
+  body: string;
+  when?: number | null;
+  streaming?: boolean;
+}>;
+
+/** Pending permission or question request surfaced on an agent peek card. */
+export type AgentPeekWaitingRequest =
+  | Readonly<{
+      id: string;
+      kind: "permission";
+      title: string;
+      command?: string | null;
+      cwd?: string | null;
+      alwaysLabel?: string | null;
+      submitting?: boolean;
+      allowOnce?: () => Promise<void>;
+      alwaysAllow?: () => Promise<void>;
+      deny?: () => Promise<void>;
+    }>
+  | Readonly<{
+      id: string;
+      kind: "question";
+      title: string;
+      text?: string | null;
+      options: readonly Readonly<{ key: string; label: string; description?: string | null }>[];
+      allowCustom?: boolean;
+      submitting?: boolean;
+      answer?: (choiceOrText: string, isCustom?: boolean) => Promise<void>;
+      decline?: () => Promise<void>;
+    }>;
+
+/** Confirmation line after an inline request settles. */
+export type AgentPeekSettledNotice = Readonly<{
+  text: string;
+  at: number;
+}>;
+
+/** Live state projected by an agent peek session. */
+export type AgentPeekLiveState = Readonly<{
+  name: string;
+  harness?: string | null;
+  state?: string | null;
+  work?: string | null;
+  liveTool?: Readonly<{ name: string; title: string }> | null;
+  messages: readonly AgentPeekMessage[];
+  waitingRequest?: AgentPeekWaitingRequest | null;
+  settledNotice?: AgentPeekSettledNotice | null;
+  canSend?: boolean;
+  cannotSendReason?: string | null;
+  send?: (text: string) => Promise<void>;
+  openMain?: () => void;
+  openRail?: () => void;
+}>;
+
+/** Live subscription handle owned by an agent peek while the card is open. */
+export type AgentPeekSession = Readonly<{
+  getSnapshot(): AgentPeekLiveState | null;
+  subscribe(listener: () => void): () => void;
+}>;
+
+/** Live state projected by an interactive channel peek session. */
+export type ChannelPeekLiveState = Readonly<{
+  name: string;
+  members: number;
+  messages: readonly ReferencePeekMessage[];
+  canSend?: boolean;
+  cannotSendReason?: string | null;
+  send?: (text: string) => Promise<void>;
+}>;
+
+/** Live subscription handle owned by an interactive channel peek while the card is open. */
+export type ChannelPeekSession = Readonly<{
+  getSnapshot(): ChannelPeekLiveState | null;
+  subscribe(listener: () => void): () => void;
+  setExpanded?(expanded: boolean): void;
+}>;
 
 /** A message in its conversation: the rows around it (one of them `focus`), and where. */
 export type ReferenceMessageContext = Readonly<{
@@ -123,7 +224,14 @@ export type ReferencePeekMessage = Readonly<{ from: string; when?: number | null
 
 /** What a plugin kind's peek shows (C-references peek, Owner 2026-11-25): plain data, never markup. */
 export type ReferencePeekData =
-  | Readonly<{ type: "agent"; name: string; harness?: string | null; state?: string | null; work?: string | null }>
+  | Readonly<{
+      type: "agent";
+      name: string;
+      harness?: string | null;
+      state?: string | null;
+      work?: string | null;
+      messages?: readonly AgentPeekMessage[];
+    }>
   | Readonly<{ type: "channel"; name: string; members?: number | null; messages: readonly ReferencePeekMessage[] }>
   | Readonly<{ type: "message"; from: string; where: string; when?: number | null; text: string }>;
 
@@ -344,8 +452,8 @@ function escapeRegExp(value: string): string {
 
 function grammarPatterns(grammar: ReferenceGrammar): { exact: RegExp; inText: RegExp } {
   if (grammar.type === "sigil-name") {
-    // A channel is written `&name` now and `#name` before (Owner: "for now we
-    // parse all"): the `#` grammar reads both.
+    // A channel is written `#name` now and `&name` in earlier messages (Owner:
+    // "for now we parse all"): the `#` grammar reads both.
     // An HTML entity (`&amp;`, `&lt;`) is never a channel.
     const sigil = grammar.sigil === "#" ? "(?:#|&(?![A-Za-z0-9]+;))" : escapeRegExp(grammar.sigil);
     // Not after a word, a sigil, a slash, a dot or `&` (an address, `@@x`,
@@ -514,7 +622,7 @@ export function resolveScopedName(
     if (provider && !kind.startsWith(`${provider}/`)) continue;
     if (behaviour.grammar.type !== "sigil-name") continue;
     if ((behaviour.grammar.sigil === "@") !== (style === "agent")) continue;
-    const reference: Reference = { kind, text: `${style === "agent" ? "@" : "&"}${token}`, value: token };
+    const reference: Reference = { kind, text: `${style === "agent" ? "@" : "#"}${token}`, value: token };
     const entry = resolveScopedReference(reference, scope);
     if (entry) return { reference, entry };
   }
@@ -541,12 +649,33 @@ export function cleanReferencePeek(raw: unknown): ReferencePeekData | null {
   if (value.type === "agent") {
     const name = peekString(value.name, PEEK_NAME);
     if (!name) return null;
+    const rawMessages = Array.isArray(value.messages) ? value.messages.slice(-30) : null;
+    const messages: AgentPeekMessage[] = [];
+    if (rawMessages) {
+      for (const row of rawMessages) {
+        if (!row || typeof row !== "object") continue;
+        const record = row as Record<string, unknown>;
+        const id = peekString(record.id, PEEK_NAME) ?? `${messages.length}`;
+        const author = peekString(record.author, PEEK_NAME) ?? name;
+        const body = peekString(record.body, PEEK_TEXT);
+        if (!body) continue;
+        messages.push(Object.freeze({
+          id,
+          mine: record.mine === true,
+          author,
+          body,
+          when: peekWhen(record.when),
+          streaming: record.streaming === true,
+        }));
+      }
+    }
     return Object.freeze({
       type: "agent",
       name,
       harness: peekString(value.harness, PEEK_NAME),
       state: peekString(value.state, PEEK_NAME),
       work: peekString(value.work, PEEK_TEXT),
+      ...(rawMessages ? { messages: Object.freeze(messages) } : {}),
     });
   }
   if (value.type === "channel") {
@@ -591,6 +720,51 @@ export async function peekScopedReference(
   try {
     const raw = await behaviour.provider.peek(ref.value, now, scope, signal);
     return signal.aborted || scoped.get(ref.kind) !== behaviour ? null : cleanReferencePeek(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Open a live peek session for a scoped reference (e.g. an interactive agent
+ * peek with live messages, requests, and send). Re-validates identity against `scope`.
+ */
+export function openScopedPeekSession(
+  ref: Reference,
+  entry: ScopedReferenceEntry,
+  scope: ReferenceScope | null,
+): AgentPeekSession | null {
+  const behaviour = scoped.get(ref.kind);
+  if (!behaviour?.provider.openPeekSession || !scope) return null;
+  const now = resolveScopedReference(ref, scope);
+  if (!now || now.id !== entry.id) return null;
+  try {
+    return behaviour.provider.openPeekSession(ref.value, now, scope) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the registered provider for `ref` supports an interactive channel peek session. */
+export function hasScopedChannelPeekSession(ref: Reference): boolean {
+  return Boolean(scoped.get(ref.kind)?.provider.openChannelPeekSession);
+}
+
+/**
+ * Open a live peek session for an interactive channel reference (latest messages
+ * plus reply in place). Re-validates identity against `scope`.
+ */
+export function openScopedChannelPeekSession(
+  ref: Reference,
+  entry: ScopedReferenceEntry,
+  scope: ReferenceScope | null,
+): ChannelPeekSession | null {
+  const behaviour = scoped.get(ref.kind);
+  if (!behaviour?.provider.openChannelPeekSession || !scope) return null;
+  const now = resolveScopedReference(ref, scope);
+  if (!now || now.id !== entry.id) return null;
+  try {
+    return behaviour.provider.openChannelPeekSession(ref.value, now, scope) ?? null;
   } catch {
     return null;
   }

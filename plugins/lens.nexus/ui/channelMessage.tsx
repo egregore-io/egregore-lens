@@ -23,49 +23,11 @@ import {
   ListItemReplyBlock,
   ListItemReplyScope,
 } from "@/ui/features/chat/quotes/ListItemReply";
+import { PeekFor } from "@/ui/features/references/chips/kindChips";
 import { Identicon } from "./identicon";
-import { isLivePresence } from "./model";
-import { HarnessBadge, Presence } from "./shared";
 import type { ConversationMode } from "./runtime";
 
 export const NEXUS_CHANNEL_MESSAGE_KIND = "channel_message";
-export type NexusAuthorSidePlacement = "rail" | "separate-pane";
-
-type ChannelMessageActions = {
-  openAuthor(name: string): void;
-  openAuthorToSide(name: string, placement: NexusAuthorSidePlacement): void;
-};
-
-const DEFAULT_ACTIONS: ChannelMessageActions = {
-  openAuthor(name) {
-    window.dispatchEvent(
-      new CustomEvent("lens:nexus-open-author", { detail: { name } }),
-    );
-  },
-  openAuthorToSide(name, placement) {
-    window.dispatchEvent(
-      new CustomEvent("lens:nexus-open-lane", {
-        detail: {
-          mode: "session",
-          target: name,
-          ...(placement === "separate-pane" ? { placement: "split" } : {}),
-        },
-      }),
-    );
-  },
-};
-
-let channelMessageActions = DEFAULT_ACTIONS;
-
-export function configureChannelMessageActions(
-  actions: Partial<ChannelMessageActions>,
-): () => void {
-  const previous = channelMessageActions;
-  channelMessageActions = { ...DEFAULT_ACTIONS, ...actions };
-  return () => {
-    channelMessageActions = previous;
-  };
-}
 
 function ChannelAvatar({ author }: { author: ChatItemAuthor | null }) {
   const name = author?.name ?? "?";
@@ -106,14 +68,14 @@ export function ChannelMessageTurn({
       <ChatMessageItem
         layout="flow"
         author={author}
-        authorHover={
-          details && !readOnly ? (
-            <AuthorHovercard
-              author={details}
-              isOperator={role === "user"}
-              surfaceRole={nexus.surfaceRole}
-            />
-          ) : undefined
+        renderAuthorName={
+          author && !readOnly
+            ? (nameNode) => (
+                <PeekFor person={{ name: author.name }} openOnClick>
+                  {nameNode}
+                </PeekFor>
+              )
+            : undefined
         }
         timestamp={timestamp}
         avatar={<ChannelAvatar author={author} />}
@@ -266,89 +228,6 @@ function ReplyIndicator({
         Last reply {relativeTime(replies.lastAt)}
       </span>
     </button>
-  );
-}
-
-function AuthorHovercard({
-  author,
-  isOperator,
-  surfaceRole,
-}: {
-  author: NexusAuthorDetails;
-  isOperator: boolean;
-  surfaceRole: NexusSurfaceRole;
-}) {
-  const hasSession = Boolean(author.sessionId);
-  const sidePlacement: NexusAuthorSidePlacement =
-    surfaceRole === "side" ? "separate-pane" : "rail";
-  const sideLabel =
-    sidePlacement === "separate-pane"
-      ? "Open in separate pane"
-      : "Open to the side";
-  return (
-    <div className="nx-hovercard on">
-      <div className="nx-hc-top">
-        <span className="nx-hc-av" data-h={author.harness}>
-          <Identicon name={author.name} />
-        </span>
-        <div className="nx-hc-id">
-          <span className="nx-hc-name">{author.name}</span>
-          <span className="nx-hc-sub">
-            <HarnessBadge kind={isOperator ? "human" : author.harness} />
-            {author.model ? <code>{author.model}</code> : null}
-          </span>
-        </div>
-      </div>
-      <div className="nx-hc-work">
-        {author.currentWork ||
-          author.summary ||
-          (isOperator ? "Operator — steering the fleet" : "No recent activity")}
-      </div>
-      <div className="nx-hc-meta">
-        <Presence on={isLivePresence(author.presence)} />
-        {author.presence === "busy"
-          ? "busy"
-          : isLivePresence(author.presence)
-            ? "online"
-            : "offline"}{" "}
-        · last seen {relativeTime(author.lastSeen)}
-        {author.sessionId ? (
-          <>
-            {" "}
-            · <code>{author.sessionId.slice(0, 10)}</code>
-          </>
-        ) : null}
-      </div>
-      <div className="nx-hc-actions">
-        {hasSession ? (
-          <>
-            <button
-              type="button"
-              className="nx-hc-btn nx-hc-btn-primary"
-              onClick={() => channelMessageActions.openAuthor(author.name)}
-            >
-              Open session
-            </button>
-            <button
-              type="button"
-              className="nx-hc-btn nx-hc-btn-ghost"
-              onClick={() =>
-                channelMessageActions.openAuthorToSide(
-                  author.name,
-                  sidePlacement,
-                )
-              }
-            >
-              {sideLabel}
-            </button>
-          </>
-        ) : (
-          <span className="nx-hc-btn nx-hc-btn-ghost nx-hc-btn-static">
-            {isOperator ? "That's you" : "No live session"}
-          </span>
-        )}
-      </div>
-    </div>
   );
 }
 

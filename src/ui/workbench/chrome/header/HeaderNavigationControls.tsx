@@ -8,6 +8,7 @@ type HeaderNavigationControlsProps = {
   onForward: () => void;
   onToggleRail: () => void;
   railOpen: boolean;
+  railToggleDisabled?: boolean;
 };
 
 export function HeaderNavigationControls({
@@ -17,11 +18,13 @@ export function HeaderNavigationControls({
   onForward,
   onToggleRail,
   railOpen,
+  railToggleDisabled = false,
 }: HeaderNavigationControlsProps) {
   return (
     <div className="lens-header-pill-group">
       <HeaderIcon
         title={railOpen ? "Hide sidebar" : "Show sidebar"}
+        disabled={railToggleDisabled}
         onClick={onToggleRail}
         active={railOpen}
         data-testid="rail-toggle"

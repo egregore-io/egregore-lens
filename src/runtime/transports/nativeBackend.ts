@@ -1,4 +1,11 @@
 import { pyInvoke } from "tauri-plugin-pytauri-api";
+import {
+  BACKEND_TIMEOUT_CODE,
+  BackendTimeoutError,
+  isBackendTimeoutError,
+} from "@/lib/backendTimeout";
+
+export { BackendTimeoutError, isBackendTimeoutError };
 
 export const PROFILE_COMMAND_TIMEOUT_MS = 20000;
 
@@ -30,6 +37,21 @@ export function hasBackendBridge(): boolean {
   return hasElectronBridge() || isTauriRuntime();
 }
 
+/**
+ * Dev-only Vite middleware endpoints (`/__lens/*`) exist solely under the Vite
+ * dev server and never in installed/packaged builds (`import.meta.env.DEV` is
+ * statically folded to `false`, or the app is loaded over `file:`).
+ */
+export function isDevFallbackRuntime(
+  env: { DEV?: boolean } = import.meta.env,
+): boolean {
+  if (!env.DEV) return false;
+  if (typeof window !== "undefined" && window.location?.protocol === "file:") {
+    return false;
+  }
+  return true;
+}
+
 export async function withTimeout<T>(
   promise: Promise<T>,
   ms: number,
@@ -38,7 +60,7 @@ export async function withTimeout<T>(
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timeoutId = setTimeout(() => {
-      reject(new Error(`${label} timed out after ${ms}ms`));
+      reject(new BackendTimeoutError(label, ms));
     }, ms);
   });
   try {
@@ -54,7 +76,31 @@ export async function invokeBackend<T>(
 ): Promise<T> {
   assertWireCommandId(command);
   if (hasElectronBridge()) {
-    return window.lensElectron!.invoke<T>(command, args);
+    const bridge = window.lensElectron!;
+    if (typeof bridge.invokeEnvelope === "function") {
+      const response = await bridge.invokeEnvelope<T>(command, args);
+      if (
+        response &&
+        typeof response === "object" &&
+        "__lensInvokeResult" in response
+      ) {
+        if (
+          response.__lensInvokeResult === false &&
+          response.code === BACKEND_TIMEOUT_CODE
+        ) {
+          throw new BackendTimeoutError(
+            response.label ?? command,
+            typeof response.timeoutMs === "number" ? response.timeoutMs : 0,
+            response.message,
+          );
+        }
+        if (response.__lensInvokeResult === true) {
+          return response.value;
+        }
+      }
+      return response as unknown as T;
+    }
+    return bridge.invoke<T>(command, args);
   }
   if (!hasBackendBridge()) {
     throw new Error(`Lens backend bridge is not available for ${command}.`);
@@ -71,6 +117,8 @@ export interface InvokeBackendWithDevFallbackOptions<T> {
   label?: string;
   fallback?: (error: unknown) => Promise<T>;
   fallbackPolicy?: BackendFallbackPolicy;
+  /** Override dev-runtime detection (tests only). */
+  isDevRuntime?: () => boolean;
 }
 
 export async function invokeBackendWithDevFallback<T>(
@@ -83,12 +131,14 @@ export async function invokeBackendWithDevFallback<T>(
     label = command,
     fallback,
     fallbackPolicy = "onlyWithoutBackend",
+    isDevRuntime = isDevFallbackRuntime,
   } = options;
   try {
     const invoke = invokeBackend<T>(command, args);
     return timeoutMs == null ? await invoke : await withTimeout(invoke, timeoutMs, label);
   } catch (error) {
     if (!fallback) throw error;
+    if (!isDevRuntime()) throw error;
     if (fallbackPolicy === "onlyWithoutBackend" && hasBackendBridge()) {
       throw error;
     }

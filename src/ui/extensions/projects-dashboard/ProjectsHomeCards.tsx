@@ -7,7 +7,7 @@ import {
 import {
   projectIconForValue, surfaceUserActionError, type ProjectMeta,
 } from "@/ui/extensions/host";
-import { CardSurface, PanelSurface, Row, SectionHeader } from "@/ui/design/patterns";
+import { CardSurface, EmptyState, PanelSurface, Row, SectionHeader } from "@/ui/design/patterns";
 import { Button, IconButton, ProjectMark } from "@/ui/design/primitives";
 import { ProjectCount } from "./ProjectIndicators";
 import "./ProjectsHomeCards.css";
@@ -29,6 +29,7 @@ export function ProjectsHomeProjectMark({ project, working, size }: { size?: "de
 type CardsProps = {
   rows: readonly ProjectsHomeCardRow[];
   archived: readonly ProjectMeta[];
+  loading?: boolean;
   expandedId: string | null;
   onExpand(id: string | null): void;
   onGo(projectId: string): void;
@@ -119,7 +120,7 @@ function ArchivedProjects({ projects, restore }: {
   </div>;
 }
 
-export function ProjectsHomeCards({ rows, archived, expandedId, onExpand, onGo, onRestore, renderNeeds }: CardsProps) {
+export function ProjectsHomeCards({ rows, archived, loading = false, expandedId, onExpand, onGo, onRestore, renderNeeds }: CardsProps) {
   const root = useRef<HTMLDivElement>(null);
   const triggers = useRef(new Map<string, HTMLButtonElement>());
   const [width, setWidth] = useState(0);
@@ -159,10 +160,16 @@ export function ProjectsHomeCards({ rows, archived, expandedId, onExpand, onGo, 
   }
   return <section className="ph-cards-section" aria-label="Projects" ref={root}>
     <SectionHeader><h2>Projects</h2></SectionHeader>
-    <div className="ph-cards-grid" style={{ "--ph-columns": columns } as CSSProperties}
-      onKeyDown={event => { if (expandedId && event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); close(); } }}>
-      {cells}
-    </div>
-    <ArchivedProjects projects={archived} restore={onRestore} />
+    {loading && rows.length === 0 ? (
+      <EmptyState className="ph-cards-loading">Loading projects…</EmptyState>
+    ) : (
+      <>
+        <div className="ph-cards-grid" style={{ "--ph-columns": columns } as CSSProperties}
+          onKeyDown={event => { if (expandedId && event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); close(); } }}>
+          {cells}
+        </div>
+        <ArchivedProjects projects={archived} restore={onRestore} />
+      </>
+    )}
   </section>;
 }

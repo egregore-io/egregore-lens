@@ -57,6 +57,7 @@ import type {
   PaneParams,
   SurfaceOpenInput,
 } from "@/ui/workbench/protocol";
+import { isBackendTimeoutError } from "@/lib/backendTimeout";
 import { useLensRuntime, type LensRuntimeContract } from "@/runtime";
 import { RegionErrorBoundary } from "@/ui/workbench/layout/RegionErrorBoundary";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
@@ -222,6 +223,7 @@ export function ProjectsDashboardSurface({
   const projectDetail = detailState.detail?.project.id === projectId ? detailState.detail : null;
   const statusDigest = loadedDigest?.project_id === projectId ? loadedDigest : null;
   const [error, setError] = useState<string>("");
+  const [projectsListError, setProjectsListError] = useState<string>("");
   const [nerveRoot, setNerveRoot] = useState("");
   const autoOpenedWikiProjects = useRef<Set<string>>(new Set());
   const sessionId = sessionCapability?.sessionId ?? null;
@@ -459,7 +461,17 @@ export function ProjectsDashboardSurface({
 
   useEffect(() => {
     let active = true;
+    let retryTimer: number | null = null;
+    let timeoutAttempts = 0;
+    const clearRetry = () => {
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+    setProjectsListError("");
     const refresh = () => {
+      clearRetry();
       const request = ++projectsInventoryReads.current.started;
       setProjectsInventoryState((prev) => ({
         source: projectsSource,
@@ -470,6 +482,8 @@ export function ProjectsDashboardSurface({
       }));
       void projectsSource.list().then(result => {
         if (!active || request !== projectsInventoryReads.current.started) return;
+        timeoutAttempts = 0;
+        setProjectsListError("");
         setProjectsInventoryState({
           source: projectsSource,
           projects: result.projects,
@@ -486,13 +500,30 @@ export function ProjectsDashboardSurface({
           sequence: request,
           current: false,
         }));
-        setError(errorMessage(err, "Could not load projects."));
+        if (isBackendTimeoutError(err)) {
+          // Bridge is still starting or slow: keep a quiet loading state and
+          // retry with gentle capped backoff; surface an error only on a real
+          // bridge failure.
+          setProjectsListError("");
+          const delayMs = Math.min(1000 * (timeoutAttempts + 1), 3000);
+          timeoutAttempts += 1;
+          retryTimer = window.setTimeout(() => {
+            retryTimer = null;
+            if (active && request === projectsInventoryReads.current.started) {
+              refresh();
+            }
+          }, delayMs);
+          return;
+        }
+        timeoutAttempts = 0;
+        setProjectsListError(errorMessage(err, "Could not load projects."));
       });
     };
     refresh();
     window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
     return () => {
       active = false;
+      clearRetry();
       const cancelled = ++projectsInventoryReads.current.started;
       setProjectsInventoryState((prev) => ({
         ...prev,
@@ -864,7 +895,9 @@ export function ProjectsDashboardSurface({
       <div className="lens-projects-dashboard-inner" data-glance={scope.kind === "project" && atAGlance || undefined}>
         {scope.kind === "project" && !atAGlance && renderProjectHero()}
 
-        {error ? <div className="lens-projects-error">{error}</div> : null}
+        {(error || projectsListError) ? (
+          <div className="lens-projects-error">{error || projectsListError}</div>
+        ) : null}
 
         {scope.kind === "home" ? (
           <ProjectsHome
@@ -873,6 +906,7 @@ export function ProjectsDashboardSurface({
             actionItemsSource={actionItemsSource ?? null}
             projects={visibleProjects}
             projectsLoaded={visibleProjectsLoaded}
+            projectsLoading={!visibleProjectsLoaded && !projectsListError}
             projectsInventoryWitness={projectsInventoryWitness}
             homePaneId={pane.id}
             homeActive={contract.active}

@@ -1,6 +1,7 @@
 import { createElement, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { WaitingAgentRequest } from "@/ports/attention";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
+import { isBackendTimeoutError } from "@/lib/backendTimeout";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import {
@@ -224,17 +225,42 @@ export function usePresentedWaitingAgentRequests() {
   useEffect(() => {
     if (!readProjects || !needsFallback) return;
     let generation = 0;
+    let retryTimer: number | null = null;
+    let timeoutAttempts = 0;
+    const clearRetry = () => {
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
     const refresh = () => {
+      clearRetry();
       const current = ++generation;
       void readProjects().then(
-        ({ projects }) => { if (current === generation) setFallback({ source: readProjects, projects }); },
-        () => { if (current === generation) setFallback(undefined); },
+        ({ projects }) => {
+          if (current !== generation) return;
+          timeoutAttempts = 0;
+          setFallback({ source: readProjects, projects });
+        },
+        (err) => {
+          if (current !== generation) return;
+          setFallback(undefined);
+          if (isBackendTimeoutError(err)) {
+            const delayMs = Math.min(1000 * (timeoutAttempts + 1), 3000);
+            timeoutAttempts += 1;
+            retryTimer = window.setTimeout(() => {
+              retryTimer = null;
+              if (current === generation) refresh();
+            }, delayMs);
+          }
+        },
       );
     };
     refresh();
     window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
     return () => {
       generation++;
+      clearRetry();
       window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
     };
   }, [readProjects, needsFallback]);

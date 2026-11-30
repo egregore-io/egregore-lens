@@ -288,8 +288,22 @@ async function createWindow(routeSearch = "", bounds = null, fragment = "") {
   }
 }
 
-ipcMain.handle("lens:invoke", (_event, command, args) => {
-  return bridge.invoke(command, args || {});
+ipcMain.handle("lens:invoke", async (_event, command, args) => {
+  try {
+    const value = await bridge.invoke(command, args || {});
+    return { __lensInvokeResult: true, value };
+  } catch (error) {
+    if (error && error.code === "BACKEND_TIMEOUT") {
+      return {
+        __lensInvokeResult: false,
+        code: "BACKEND_TIMEOUT",
+        label: error.label || command || "Python bridge invoke",
+        timeoutMs: typeof error.timeoutMs === "number" ? error.timeoutMs : bridge.pending.timeoutMs,
+        message: error.message || `${command || "Python bridge invoke"} timed out`,
+      };
+    }
+    throw error;
+  }
 });
 
 ipcMain.handle("lens:window-command", (event, command) => {

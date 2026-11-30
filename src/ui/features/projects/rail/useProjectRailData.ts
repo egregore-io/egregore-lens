@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useSubscribe } from "@/lib/useSubscribe";
+import { isBackendTimeoutError } from "@/lib/backendTimeout";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
 import type { InventoryWitness } from "@/ui/extensions/projects-dashboard/projectWaitingRequests";
 import {
@@ -13,12 +14,30 @@ export function useProjectRailData(ready: boolean) {
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [projectsLoading, setProjectsLoading] = useState(false);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [projectsError, setProjectsError] = useState<string | null>(null);
   const archivePort = useSessionArchivePort();
   const archivePortRef = useRef(archivePort);
   archivePortRef.current = archivePort;
-  const refreshEpochRef = useRef(0);
+  const sessionsEpochRef = useRef(0);
+  const projectsEpochRef = useRef(0);
+  const sessionsRetryTimerRef = useRef<number | null>(null);
+  const projectsRetryTimerRef = useRef<number | null>(null);
+  const sessionsTimeoutAttemptsRef = useRef(0);
+  const projectsTimeoutAttemptsRef = useRef(0);
+  const clearSessionsRetryTimer = useCallback(() => {
+    if (sessionsRetryTimerRef.current !== null) {
+      window.clearTimeout(sessionsRetryTimerRef.current);
+      sessionsRetryTimerRef.current = null;
+    }
+  }, []);
+  const clearProjectsRetryTimer = useCallback(() => {
+    if (projectsRetryTimerRef.current !== null) {
+      window.clearTimeout(projectsRetryTimerRef.current);
+      projectsRetryTimerRef.current = null;
+    }
+  }, []);
   const [projectsInventoryState, setProjectsInventoryState] = useState<{
     epoch: number;
     port: typeof archivePort | null;
@@ -42,7 +61,7 @@ export function useProjectRailData(ready: boolean) {
         projectsInventoryLatest.current.current &&
         projectsInventoryLatest.current.epoch === capturedEpoch &&
         projectsInventoryLatest.current.port === capturedPort &&
-        refreshEpochRef.current === capturedEpoch &&
+        projectsEpochRef.current === capturedEpoch &&
         archivePortRef.current === capturedPort,
     };
   }, [archivePort, projectsInventoryState.current, projectsInventoryState.epoch, projectsInventoryState.port]);
@@ -93,66 +112,118 @@ export function useProjectRailData(ready: boolean) {
     [],
   );
 
-  const refresh = useCallback(async () => {
-    const epoch = refreshEpochRef.current + 1;
-    refreshEpochRef.current = epoch;
+  const refreshSessions = useCallback(async () => {
+    clearSessionsRetryTimer();
+    const epoch = sessionsEpochRef.current + 1;
+    sessionsEpochRef.current = epoch;
+    traceProjectsRail("sessions:refresh:start", {});
+    setSessionsLoading(true);
+    setSessionsError(null);
+
+    try {
+      const nextSessions = await archivePort.listSessions();
+      if (sessionsEpochRef.current !== epoch) return;
+      sessionsTimeoutAttemptsRef.current = 0;
+      traceProjectsRail("sessions:refresh:done", {
+        branches: nextSessions.filter((session) => Boolean(session.parent_id))
+          .length,
+        count: nextSessions.length,
+      });
+      mergeRefreshedSessions(nextSessions);
+      setSessionsLoading(false);
+    } catch (error) {
+      if (sessionsEpochRef.current !== epoch) return;
+      if (isBackendTimeoutError(error)) {
+        traceProjectsRail("sessions:refresh:timeout", {
+          error: String(error),
+        });
+        const delayMs = Math.min(
+          1000 * (sessionsTimeoutAttemptsRef.current + 1),
+          3000,
+        );
+        sessionsTimeoutAttemptsRef.current += 1;
+        sessionsRetryTimerRef.current = window.setTimeout(() => {
+          sessionsRetryTimerRef.current = null;
+          if (sessionsEpochRef.current === epoch) {
+            void refreshSessions();
+          }
+        }, delayMs);
+        return;
+      }
+      sessionsTimeoutAttemptsRef.current = 0;
+      traceProjectsRail("sessions:refresh:error", {
+        error: String(error),
+      });
+      setSessionsError(String(error));
+      setSessionsLoading(false);
+    }
+  }, [archivePort, clearSessionsRetryTimer, mergeRefreshedSessions]);
+
+  const refreshProjects = useCallback(async () => {
+    clearProjectsRetryTimer();
+    const epoch = projectsEpochRef.current + 1;
+    projectsEpochRef.current = epoch;
     setProjectsInventoryState((prev) =>
       prev.current || prev.epoch !== epoch || prev.port !== archivePort
         ? { epoch, port: archivePort, current: false }
         : prev,
     );
-    traceProjectsRail("sessions:refresh:start", {});
-    setSessionsLoading(true);
-    setSessionsError(null);
+    setProjectsLoading(true);
     setProjectsError(null);
 
-    const [sessionResult, projectResult] = await Promise.allSettled([
-      archivePort.listSessions(),
-      archivePort.listProjects(),
-    ]);
-    if (refreshEpochRef.current !== epoch) return;
-
-    if (sessionResult.status === "fulfilled") {
-      traceProjectsRail("sessions:refresh:done", {
-        branches: sessionResult.value.filter((session) =>
-          Boolean(session.parent_id),
-        ).length,
-        count: sessionResult.value.length,
-      });
-      mergeRefreshedSessions(sessionResult.value);
-    } else {
-      traceProjectsRail("sessions:refresh:error", {
-        error: String(sessionResult.reason),
-      });
-      setSessionsError(String(sessionResult.reason));
-    }
-
-    if (projectResult.status === "fulfilled") {
-      setProjects(projectResult.value);
+    try {
+      const nextProjects = await archivePort.listProjects();
+      if (projectsEpochRef.current !== epoch) return;
+      projectsTimeoutAttemptsRef.current = 0;
+      setProjects(nextProjects);
       setProjectsInventoryState({ epoch, port: archivePort, current: true });
-    } else {
-      traceProjectsRail("projects:refresh:error", {
-        error: String(projectResult.reason),
-      });
-      setProjectsError(String(projectResult.reason));
+      setProjectsLoading(false);
+    } catch (error) {
+      if (projectsEpochRef.current !== epoch) return;
       setProjectsInventoryState({ epoch, port: archivePort, current: false });
+      if (isBackendTimeoutError(error)) {
+        traceProjectsRail("projects:refresh:timeout", {
+          error: String(error),
+        });
+        const delayMs = Math.min(
+          1000 * (projectsTimeoutAttemptsRef.current + 1),
+          3000,
+        );
+        projectsTimeoutAttemptsRef.current += 1;
+        projectsRetryTimerRef.current = window.setTimeout(() => {
+          projectsRetryTimerRef.current = null;
+          if (projectsEpochRef.current === epoch) {
+            void refreshProjects();
+          }
+        }, delayMs);
+        return;
+      }
+      projectsTimeoutAttemptsRef.current = 0;
+      traceProjectsRail("projects:refresh:error", {
+        error: String(error),
+      });
+      setProjectsError(String(error));
+      setProjectsLoading(false);
     }
+  }, [archivePort, clearProjectsRetryTimer]);
 
-    setSessionsLoading(false);
-  }, [archivePort, mergeRefreshedSessions]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh, ready]);
+  const refresh = useCallback(async () => {
+    await Promise.all([refreshSessions(), refreshProjects()]);
+  }, [refreshProjects, refreshSessions]);
 
   useEffect(() => {
-    window.addEventListener("lens:sessions-refresh", refresh);
-    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
+    void refreshSessions();
+    void refreshProjects();
+  }, [ready, refreshProjects, refreshSessions]);
+
+  useEffect(() => {
+    window.addEventListener("lens:sessions-refresh", refreshSessions);
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, refreshProjects);
     return () => {
-      window.removeEventListener("lens:sessions-refresh", refresh);
-      window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
+      window.removeEventListener("lens:sessions-refresh", refreshSessions);
+      window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, refreshProjects);
     };
-  }, [refresh]);
+  }, [refreshProjects, refreshSessions]);
 
   useEffect(() => {
     const onOptimisticSession = (event: Event) => {
@@ -211,19 +282,23 @@ export function useProjectRailData(ready: boolean) {
       );
   }, []);
 
-  useSubscribe("sessions_changed", refresh);
+  useSubscribe("sessions_changed", refreshSessions);
 
   useEffect(
     () => () => {
-      refreshEpochRef.current += 1;
+      sessionsEpochRef.current += 1;
+      projectsEpochRef.current += 1;
+      clearSessionsRetryTimer();
+      clearProjectsRetryTimer();
     },
-    [],
+    [clearProjectsRetryTimer, clearSessionsRetryTimer],
   );
 
   return {
     archivePort,
     projects,
     projectsError,
+    projectsLoading,
     projectsInventoryWitness,
     refresh,
     sessions,

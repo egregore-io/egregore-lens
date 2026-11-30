@@ -349,13 +349,13 @@ describe("the peek: lazy, cached, cancelled", () => {
     const texts: string[] = [];
     for (const kind of ["agent", "channel", "link"]) {
       hover(chip(kind));
-      const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+      const peek = await screen.findByRole(kind === "agent" ? "dialog" : "tooltip", {}, { timeout: 2000 });
       await waitFor(() => expect(peek.querySelector(".lens-peek-loading")).toBeNull());
       texts.push(peek.textContent ?? "");
       leave(chip(kind));
-      await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole(kind === "agent" ? "dialog" : "tooltip")).toBeNull());
     }
-    expect(texts[0]).toMatch(/neon.*agy.*Busy.*building T-242 round 4/);
+    expect(texts[0]).toMatch(/neon.*Antigravity.*Working.*building T-242 round 4/);
     expect(texts[1]).toMatch(/Nexus.*channel.*6 members.*Earl Tan.*when I hover.*trisha.*Right\. Ticket hover/);
     expect(texts[2]).toMatch(/paul.*DM → trisha.*Official c41b7476 HELD/);
   });

@@ -49,6 +49,8 @@ type ChipOwn = {
   description?: string;
   /** The registry kind id (`ticket`, `lens.nexus/agent`), as `data-kind`. */
   referenceKind?: string;
+  /** Unsent agent-peek chat draft kept in memory for this chip. */
+  hasDraft?: boolean;
 };
 
 type ElementProps = Omit<AnchorHTMLAttributes<HTMLElement> & ButtonHTMLAttributes<HTMLElement>, "children" | "type">;
@@ -68,7 +70,7 @@ function isLongLabel(label: string): boolean {
 }
 
 export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(function ReferenceChip(props, ref) {
-  const { kind, written, label, suffix, mark, state, description, referenceKind, className, as = "button", ...rest } = props;
+  const { kind, written, label, suffix, mark, state, description, referenceKind, hasDraft, className, as = "button", ...rest } = props;
   const fileParts = kind === "file" ? middleSplit(label) : null;
   const body = (
     <>
@@ -84,6 +86,7 @@ export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(functio
       ) : (
         <span className="lens-refchip-label" aria-hidden="true" data-label={label} />
       )}
+      {hasDraft ? <span className="lens-refchip-draft" aria-hidden="true" title="Unsent draft" /> : null}
     </>
   );
   const shared = {
@@ -93,6 +96,7 @@ export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(functio
     "data-chip": kind,
     "data-chip-state": state ?? "ready",
     "data-long-label": isLongLabel(label) || undefined,
+    ...(hasDraft ? { "data-has-draft": "true" } : {}),
     ...(referenceKind ? { "data-kind": referenceKind } : {}),
     "aria-roledescription": ROLE[kind],
     ...(description ? { "aria-description": description } : {}),

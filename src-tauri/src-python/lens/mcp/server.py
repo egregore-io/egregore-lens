@@ -77,6 +77,15 @@ class MCPAppHandle:
 
 APP_HANDLE = MCPAppHandle()
 _SERVICES_READY = False
+_CONSTRUCTED_DOMAINS: set[str] = set()
+_READONLY_SESSION_COMMANDS: frozenset[str] = frozenset({
+    "sessions.list_session_events",
+    "sessions.list_session_tool_timeline_events",
+    "sessions.get_tool_ui_debug_dump",
+    "sessions.get_lens_ui_projection",
+    "sessions.get_lens_ui_projection_window",
+    "sessions.get_pact_stream",
+})
 
 
 def _ensure_services() -> None:
@@ -86,11 +95,46 @@ def _ensure_services() -> None:
     from lens.runtime.app import construct_services
 
     construct_services()
+    _CONSTRUCTED_DOMAINS.update(("logs", "sessions"))
     _SERVICES_READY = True
 
 
-async def _dispatch_command(command: str, args: dict[str, Any]) -> Any:
+def _ensure_command_service(command: str, args: dict[str, Any]) -> None:
+    """Lazily construct only the domain service needed for *command*.
+
+    Avoids importing Egregore, bundled plugins, and unrelated services for
+    idle MCP sidecars and lightweight read-only log/session queries (T-610).
+    """
+    if _SERVICES_READY:
+        return
+    if command.startswith("logs."):
+        if "logs" not in _CONSTRUCTED_DOMAINS:
+            from lens.appspace import declare_environment
+            from lens.domains.logs import LogsService
+
+            declare_environment()
+            LogsService()
+            _CONSTRUCTED_DOMAINS.add("logs")
+        return
+    session_id = args.get("session_id")
+    if (
+        command in _READONLY_SESSION_COMMANDS
+        and isinstance(session_id, str)
+        and bool(session_id.strip())
+    ):
+        if "sessions" not in _CONSTRUCTED_DOMAINS:
+            from lens.appspace import declare_environment
+            from lens.domains.sessions import SessionsService
+
+            declare_environment()
+            SessionsService()
+            _CONSTRUCTED_DOMAINS.add("sessions")
+        return
     _ensure_services()
+
+
+async def _dispatch_command(command: str, args: dict[str, Any]) -> Any:
+    _ensure_command_service(command, args)
     from lens.runtime.command import dispatch
 
     return await dispatch(command, args, APP_HANDLE)
@@ -349,7 +393,8 @@ async def handle_call_tool(name: str, arguments: dict[str, Any]) -> list[TextCon
 
 
 async def _run() -> None:
-    _ensure_services()
+    # Keep startup lazy: do not construct domain services or import Egregore
+    # until a tool is actually invoked (T-610).
     async with stdio_server() as (read_stream, write_stream):
         await server.run(
             read_stream,

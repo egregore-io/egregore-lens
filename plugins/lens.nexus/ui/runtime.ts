@@ -3049,10 +3049,11 @@ export class NexusUi {
               row.settled === false || state.openRowIds.has(rowIdentity(row));
             const livePrefixExplicitlyIncomplete =
               (isSuffix && state.turnActive) || livePrefix.some(isLiveRowIncomplete);
-            const savedTurnTextCount = (() => {
-              if (turnEndAt < 0) return 0;
-              const seenItemIds = new Set<string>();
+            const savedTurnTextStats = (() => {
+              const itemIds = new Set<string>();
               let count = 0;
+              let allKeyed = true;
+              if (turnEndAt < 0) return { count: 0, itemIds, allKeyed: false };
               for (let i = scanSaved; i < turnEndAt; i++) {
                 const doc = savedHookDocument(saved[i]!);
                 if (doc?.kind !== "text" || typeof doc.data.text !== "string" || !doc.data.text.trim()) {
@@ -3060,18 +3061,21 @@ export class NexusUi {
                 }
                 const rawItemId =
                   typeof doc.data.itemId === "string" && doc.data.itemId.trim()
-                    ? doc.data.itemId
+                    ? doc.data.itemId.trim()
                     : typeof doc.data.item_id === "string" && doc.data.item_id.trim()
-                      ? doc.data.item_id
+                      ? doc.data.item_id.trim()
                       : null;
                 if (rawItemId !== null) {
-                  if (seenItemIds.has(rawItemId)) continue;
-                  seenItemIds.add(rawItemId);
+                  if (itemIds.has(rawItemId)) continue;
+                  itemIds.add(rawItemId);
+                } else {
+                  allKeyed = false;
                 }
                 count += 1;
               }
-              return count;
+              return { count, itemIds, allKeyed: allKeyed && itemIds.size > 0 };
             })();
+            const savedTurnTextCount = savedTurnTextStats.count;
             const livePrefixTextCount = livePrefix.filter(isLiveVisibleTurnRow).length;
             const savedHasExtraTool =
               turnEndAt >= 0 &&
@@ -3079,8 +3083,10 @@ export class NexusUi {
             const savedCoversLiveTexts =
               savedTurnTextCount > 0 && savedTurnTextCount >= livePrefixTextCount;
             // When the saved turn has fewer distinct texts than the live prefix,
-            // never erase settled live rows: at most repair a trailing run of
-            // individually incomplete live rows that the saved text count covers.
+            // never erase settled live rows and never substitute an unproved or
+            // differently-identified saved item for an open live row. Only
+            // replace a trailing incomplete live suffix when native item/message
+            // IDs positively prove 1:1 correspondence with the saved text rows.
             let trailingIncompleteStart = livePrefixEnd;
             while (trailingIncompleteStart > 0) {
               const candidate = livePrefix[trailingIncompleteStart - 1]!;
@@ -3089,9 +3095,24 @@ export class NexusUi {
               }
               trailingIncompleteStart -= 1;
             }
-            const trailingIncompleteTextCount = livePrefix
+            const trailingIncompleteVisible = livePrefix
               .slice(trailingIncompleteStart)
-              .filter(isLiveVisibleTurnRow).length;
+              .filter(isLiveVisibleTurnRow);
+            const trailingIncompleteProvedByItemId =
+              trailingIncompleteVisible.length > 0 &&
+              savedTurnTextStats.allKeyed &&
+              trailingIncompleteVisible.every((row) => {
+                const liveItemId =
+                  typeof row.messageId === "string" && row.messageId.trim()
+                    ? row.messageId.trim()
+                    : null;
+                return liveItemId !== null && savedTurnTextStats.itemIds.has(liveItemId);
+              }) &&
+              [...savedTurnTextStats.itemIds].every((savedId) =>
+                trailingIncompleteVisible.some(
+                  (row) => typeof row.messageId === "string" && row.messageId.trim() === savedId,
+                ),
+              );
             if (
               turnEndAt >= 0 &&
               livePrefixEnd > 0 &&
@@ -3111,11 +3132,11 @@ export class NexusUi {
             } else if (
               turnEndAt >= 0 &&
               savedTurnTextCount > 0 &&
-              trailingIncompleteTextCount > 0 &&
-              savedTurnTextCount >= trailingIncompleteTextCount
+              trailingIncompleteProvedByItemId
             ) {
               // Keep leading witnessed settled live responses intact and apply
-              // completed saved-turn repair only to the trailing incomplete rows.
+              // completed saved-turn repair only to trailing incomplete rows
+              // whose native item/message IDs positively match the saved rows.
               overlapStart = scanSaved;
               overlapEnd = scanSaved;
               replaceLiveStart = trailingIncompleteStart;

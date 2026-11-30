@@ -2135,11 +2135,13 @@ export class NexusUi {
       const renderedRaw = rawOverlapKeys?.has(eventKey) ?? false;
       if (renderedRaw) {
         textItems.clear();
-      } else if (rows.length > 0 && breaks.has(rowIdentity(event))) {
-        gapPending = true;
+      }
+      if (breaks.has(rowIdentity(event))) {
         textItems.clear();
         // Unkeyed legacy compaction markers cannot be safely correlated across an unread gap.
         openLegacyCompactionsBySource.clear();
+        // Raw overlap rows draw their own divider via raw(); only projected rows need gapPending.
+        if (!renderedRaw && rows.length > 0) gapPending = true;
       }
       const document = savedHookDocument(event);
       if (!document) {

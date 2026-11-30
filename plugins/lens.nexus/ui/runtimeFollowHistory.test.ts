@@ -531,6 +531,56 @@ it("does not coalesce same-itemId chunks across an unread breaks gap or user_inp
   ]);
 });
 
+it("a raw mixed interval resets unkeyed compaction across an unread gap without duplicating the divider", async () => {
+  const { ui } = setupCustom();
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const tool = (id: string) => ({ id, name: "read", args: "", result: "" });
+  const compact = (phase: string) => ({
+    kind: "thinking",
+    data: { phase, status: "compaction", source: "legacy", trigger: "auto", text: "" },
+  });
+  const first = [
+    savedHookEvent(1, compact("pre"), 10),
+    savedHookEvent(2, { kind: "tool_call", data: tool("anchor-a") }, 20),
+  ];
+  const second = [
+    savedHookEvent(20, { kind: "text", data: { text: "Raw gap boundary" } }, 30),
+    savedHookEvent(21, { kind: "tool_call", data: tool("anchor-b") }, 40),
+    savedHookEvent(22, compact("post"), 50),
+    savedHookEvent(23, { kind: "text", data: { itemId: "after-gap", text: "Projected after anchor." } }, 60),
+  ];
+  ui.sessionStream.seed(key, first as never, false, 0, {
+    canonicalRowIds: first.map((e) => e.id),
+    canonicalContent: first as never,
+    hasBefore: true,
+    beforeCursor: { rowId: "first" },
+    headRootId: "file-codex",
+    headRevision: 2,
+  });
+  const live = [
+    { id: "tool-a", role: "agent", when: 20, text: "", tool: tool("anchor-a") },
+    { id: "live-overlap", role: "agent", when: 31, text: "Live overlap" },
+    { id: "tool-b", role: "agent", when: 40, text: "", tool: tool("anchor-b") },
+  ];
+  ui.sessionStream.seed(key, [...second, ...live] as never, false, ui.sessionStream.getSnapshot(key).revision, {
+    canonicalRowIds: second.map((e) => e.id),
+    canonicalContent: second as never,
+    liveRowIds: ["tool:anchor-a", "live-overlap", "tool:anchor-b"],
+    hasBefore: true,
+    beforeCursor: { rowId: "second" },
+    headRootId: "file-codex",
+    headRevision: 23,
+  });
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  expect(rows.filter((r) => r.gapBefore)).toHaveLength(1);
+  expect(rows.find((r) => r.evidence && r.gapBefore)).toBeDefined();
+  expect(rows.filter((r) => r.channel === "compaction").map((r) => r.compaction?.phase)).toEqual(["started"]);
+  const projected = rows.find((r) => r.body === "Projected after anchor.");
+  expect(projected).toBeDefined();
+  expect(Boolean(projected?.gapBefore)).toBe(false);
+});
+
 it("coalesces thinking chunks by itemId separately from text chunks sharing the same itemId", async () => {
   const { ui } = setupCustom({ memberAgent: "opencode" });
   await ui.store.refresh();

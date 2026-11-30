@@ -1586,4 +1586,42 @@ it("T-616 R7 (Bob R5 + R6): partial repair requires positive same-item ID correl
     ],
   );
   expect(provedTexts).toEqual(["Shared question", "First response", "Completed second response"]);
+
+  // 4) Bob R7 counterexample: equal counts (2 == 2) with overlapping/disjoint native IDs
+  // (live has A/B settled, saved has B/C + turn_end) must preserve A, deduplicate B, and show C.
+  const subsetOverlapTexts = await projectVisible(
+    [
+      savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+      savedHookEvent(2, { kind: "text", data: { itemId: "native-second", text: "Second response" } }, 12),
+      savedHookEvent(3, { kind: "text", data: { itemId: "native-third", text: "Third response" } }, 13),
+      savedHookEvent(4, { kind: "turn_end", data: {} }, 14),
+    ],
+    [
+      { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+      { id: "live-r-1", messageId: "native-first", role: "agent", when: 11, text: "First response", settled: true },
+      { id: "live-r-2", messageId: "native-second", role: "agent", when: 12, text: "Second response", settled: true },
+    ],
+  );
+  expect(subsetOverlapTexts).toEqual([
+    "Shared question",
+    "First response",
+    "Second response",
+    "Third response",
+  ]);
+
+  // 5) Completely disjoint keyed IDs (live has A/B, saved has C/D) never erase settled A/B.
+  const disjointTexts = await projectVisible(
+    [
+      savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+      savedHookEvent(2, { kind: "text", data: { itemId: "native-third", text: "Third response" } }, 13),
+      savedHookEvent(3, { kind: "text", data: { itemId: "native-fourth", text: "Fourth response" } }, 14),
+      savedHookEvent(4, { kind: "turn_end", data: {} }, 15),
+    ],
+    [
+      { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+      { id: "live-r-1", messageId: "native-first", role: "agent", when: 11, text: "First response", settled: true },
+      { id: "live-r-2", messageId: "native-second", role: "agent", when: 12, text: "Second response", settled: true },
+    ],
+  );
+  expect(disjointTexts).toEqual(["Shared question", "First response", "Second response"]);
 });

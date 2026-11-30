@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { formatDuration } from "@/ui/design/utils/duration";
 import { Button, IconButton, Input, Spinner } from "@/ui/design/primitives";
 import { PretextText } from "@/ui/components/PretextText";
@@ -710,6 +711,21 @@ function DurableQueueRow({
     });
   };
 
+  const saveEdit = () => {
+    const content = draft.trim();
+    if (!canEdit || pendingActionRef.current || !content || !onEdit) return;
+    invoke(async () => {
+      await onEdit(content);
+      setEditing(false);
+    }, "edit");
+  };
+
+  const discardEdit = () => {
+    if (pendingActionRef.current) return;
+    setDraft(message.content);
+    setEditing(false);
+  };
+
   return (
     <div
       className="lens-composer-queue-row u-row"
@@ -723,6 +739,17 @@ function DurableQueueRow({
           className="lens-composer-queue-text u-min-w-0 u-flex-1"
           disabled={pendingAction !== null}
           onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (isImeComposing(event)) return;
+            if (event.key === "Enter") {
+              event.preventDefault();
+              saveEdit();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              discardEdit();
+            }
+          }}
           value={draft}
         />
       ) : (
@@ -756,15 +783,7 @@ function DurableQueueRow({
             variant="ghost"
             size="xs"
             disabled={pendingAction !== null || !draft.trim()}
-            onClick={() => {
-              const content = draft.trim();
-              if (!canEdit || pendingActionRef.current || !content || !onEdit)
-                return;
-              invoke(async () => {
-                await onEdit(content);
-                setEditing(false);
-              }, "edit");
-            }}
+            onClick={saveEdit}
           >
             Save
           </Button>
@@ -773,10 +792,7 @@ function DurableQueueRow({
             variant="ghost"
             size="xs"
             disabled={pendingAction !== null}
-            onClick={() => {
-              setDraft(message.content);
-              setEditing(false);
-            }}
+            onClick={discardEdit}
           >
             Discard
           </Button>

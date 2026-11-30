@@ -2,7 +2,6 @@ import { UsageMonitorHost } from "@/ports/usage/UsagePort";
 import "@/ui/scaffolds";
 import "@/ui/workbench/views";
 import "@/ui/workbench/overlays/register";
-import "@/ui/features/chat/dock/builtins";
 import "@/ui/extensions/bundled";
 import { WorkbenchShell } from "@/ui/workbench/chrome";
 import { NativePaneWindow } from "@/ui/workbench/chrome/NativePaneWindow";

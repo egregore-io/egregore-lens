@@ -1,5 +1,5 @@
 /* Chat shell shard — semantic styles for the top-level chat surface:
-   ChatSurface (status bar, occlusion, readonly banner), ControlRequests,
+   ChatSurface (status bar, occlusion), ControlRequests,
    FloatingChatOverlay.
    Translation of the former Tailwind utilities; visual identity preserved. */
 
@@ -281,36 +281,6 @@
     }
   }
 
-  /* Readonly auxiliary-branch banner shown in place of the composer. */
-  .lens-chat-shell-readonly-banner {
-    margin-inline: auto;
-    margin-bottom: var(--lens-space-2);
-    width: 100%;
-    max-width: 640px; /* lens-style-allow: legacy fixed banner width */
-    border-radius: var(--lens-radius-md);
-    border: 1px solid rgba(251, 191, 36, 0.35); /* lens-style-allow: amber = overseer/supervision color, no token yet */
-    background: color-mix(in srgb, var(--lens-bg-primary) 90%, transparent);
-    padding-block: calc(var(--lens-space-1) * 2.5);
-    padding-inline: var(--lens-space-4);
-    font-size: var(--lens-text-sm);
-    line-height: 1.45;
-    /* lens-style-allow: tailwind shadow-lg computed value, no equivalent token */
-    box-shadow:
-      0 10px 15px -3px rgba(0, 0, 0, 0.1),
-      0 4px 6px -4px rgba(0, 0, 0, 0.1); /* lens-style-allow: tailwind shadow-lg computed value */
-    backdrop-filter: blur(8px);
-  }
-
-  .lens-chat-shell-readonly-icon {
-    width: var(--lens-space-4);
-    height: var(--lens-space-4);
-    color: rgba(251, 191, 36, 0.8); /* lens-style-allow: amber = overseer/supervision color, no token yet */
-  }
-
-  .lens-chat-shell-readonly-text {
-    color: var(--lens-text-muted);
-  }
-
   /* Bottom status strip. */
   .lens-chat-shell-status-bar {
     display: grid;
@@ -525,14 +495,6 @@
     font-size: var(--lens-text-xs);
     line-height: 1.35;
     color: var(--lens-text-muted);
-  }
-
-  .lens-chat-shell-control-dock {
-    margin-inline: auto;
-    margin-bottom: var(--lens-space-2);
-    width: 100%;
-    max-width: 672px; /* lens-style-allow: legacy max-w-2xl column width */
-    padding-inline: var(--lens-space-4);
   }
 
   .lens-chat-shell-control-overlay {

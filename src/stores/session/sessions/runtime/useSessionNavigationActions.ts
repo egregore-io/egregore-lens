@@ -228,7 +228,19 @@ const branchFromMessageAction = useCallback(
       branchSessionId,
     });
     window.dispatchEvent(new CustomEvent("lens:sessions-refresh"));
-    window.dispatchEvent(new CustomEvent("lens:composer-focus"));
+    const dispatchComposerFocus = () => {
+      if (sessionIdRef.current !== branchSessionId) return;
+      window.dispatchEvent(
+        new CustomEvent("lens:composer-focus", {
+          detail: { sessionId: branchSessionId },
+        }),
+      );
+    };
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(dispatchComposerFocus);
+    } else {
+      dispatchComposerFocus();
+    }
 
     const branchReservation = runtime.sessions.reserveBranch({
       branch_session_id: branchSessionId,
@@ -510,11 +522,23 @@ const editMessageAction = useCallback(
       });
     }
 
-    window.dispatchEvent(
-      new CustomEvent("lens:composer-set-draft", {
-        detail: { text: content },
-      }),
-    );
+    const targetSessionId = sessionIdRef.current;
+    const dispatchComposerDraft = () => {
+      if (targetSessionId && sessionIdRef.current !== targetSessionId) return;
+      window.dispatchEvent(
+        new CustomEvent("lens:composer-set-draft", {
+          detail: {
+            text: content,
+            ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+          },
+        }),
+      );
+    };
+    if (canReviseActiveSend || typeof window.requestAnimationFrame !== "function") {
+      dispatchComposerDraft();
+    } else {
+      window.requestAnimationFrame(dispatchComposerDraft);
+    }
   },
   [branchFromMessageAction, clearStreaming, runtime],
 );

@@ -15,6 +15,7 @@ import {
   DropdownMenuTrigger,
   Identicon,
 } from "@/ui/design/primitives";
+import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { CommentThreads, PeekFor, type CommentThreadsProps } from "@/ui/extensions/host";
 import type { ActionItemManualUpdateKind, ActionItemUpdate } from "@/runtime/types/projects";
@@ -193,6 +194,7 @@ export function ActionBoardUpdates({ item }: { item: Pick<ActionItem, "id" | "re
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposing(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();

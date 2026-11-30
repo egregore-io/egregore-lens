@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, Check, Clock3, RotateCcw, Trash2, X } from "lucide-react";
+import { isImeComposing, shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
 import { ReviewAvatar, ReviewButton } from "./ReviewControls";
 import type { ReviewNote } from "./reviewTypes";
 
@@ -162,6 +163,11 @@ export function ReviewNoteCard({
                   setBody(e.target.value);
                   onReplyDraft(Boolean(e.target.value));
                 }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && isImeComposing(e)) {
+                    e.preventDefault();
+                  }
+                }}
                 aria-label="Reply"
                 placeholder="Reply"
                 readOnly={busy}
@@ -188,7 +194,7 @@ export function ReviewNoteCard({
             onChange={(e) => setBody(e.target.value)}
             readOnly={busy}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+              if (shouldSubmitComposerKey(e, "mod-enter")) {
                 e.preventDefault();
                 e.currentTarget.form?.requestSubmit();
               }

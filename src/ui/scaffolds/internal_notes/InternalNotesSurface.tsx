@@ -15,6 +15,7 @@ import {
   EmptyState,
   PanelSurface,
 } from "@/ui/design/patterns";
+import { shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
   Button,
@@ -172,7 +173,7 @@ export function InternalNotesSurface({
   }, [scaffolds, busy, editorDraft, selectedNote?.id]);
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+    if (shouldSubmitComposerKey(e, "mod-enter")) {
       e.preventDefault();
       append();
     }

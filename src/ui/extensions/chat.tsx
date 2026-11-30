@@ -1,5 +1,5 @@
 import "./extensions.css";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { ArrowUp, History } from "lucide-react";
 import {
   IconButton,
@@ -8,6 +8,7 @@ import {
   PopoverTrigger,
   Textarea,
 } from "@/ui/design/primitives";
+import { shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
 import type { ExtensionAssistantMessage } from "@/ports";
 import type { ChatContract } from "@/ui/workbench/contracts";
 import { surfaceUserActionError } from "@/ui/extensions/host";
@@ -41,6 +42,8 @@ export function ExtensionAssistantComposer({
 }: ExtensionAssistantComposerProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [draft, setDraft] = useState("");
+  const submitInFlightRef = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
   const historyProps = { [historyAttribute]: true };
   const resolvedMessages =
     messages ?? extensionMessagesFromChatContract(chat) ?? [];
@@ -54,7 +57,9 @@ export function ExtensionAssistantComposer({
     placeholder ?? chat?.core.composer.placeholder ?? "Ask assistant...";
   const submit = async () => {
     const text = draft.trim();
-    if (!text || resolvedDisabled) return;
+    if (!text || resolvedDisabled || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
+    setSubmitting(true);
     try {
       if (onSubmit) {
         await onSubmit(text);
@@ -71,6 +76,9 @@ export function ExtensionAssistantComposer({
         area: "extension-assistant",
         message: "Could not send assistant prompt.",
       });
+    } finally {
+      submitInFlightRef.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -118,7 +126,7 @@ export function ExtensionAssistantComposer({
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key !== "Enter" || event.shiftKey) return;
+            if (!shouldSubmitComposerKey(event, "enter")) return;
             event.preventDefault();
             void submit();
           }}
@@ -129,7 +137,7 @@ export function ExtensionAssistantComposer({
           type="button"
           title={submitLabel}
           aria-label={submitLabel}
-          disabled={resolvedDisabled || !draft.trim()}
+          disabled={resolvedDisabled || submitting || !draft.trim()}
           variant="primary"
           size="icon-sm"
           onClick={() => void submit()}

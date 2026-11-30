@@ -69,6 +69,7 @@ import {
   PopoverTrigger,
   Textarea,
 } from "@/ui/design/primitives";
+import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import { modelMarkKey } from "./modelMark";
 import type { ProviderUsageResult } from "@/ports";
@@ -187,6 +188,35 @@ function filterAndOrderCommands(
     }
   }
   return [...prefixMatches, ...nameMatches, ...descriptionMatches];
+}
+
+export interface ComposerEventTargetDetail {
+  chatId?: string | null;
+  sessionId?: string | null;
+}
+
+function matchesComposerEventTarget(
+  detail: ComposerEventTargetDetail | null | undefined,
+  identity: { chatId?: string | null; sessionId?: string | null },
+): boolean {
+  const targetChatId =
+    typeof detail?.chatId === "string" && detail.chatId.length > 0
+      ? detail.chatId
+      : undefined;
+  const targetSessionId =
+    typeof detail?.sessionId === "string" && detail.sessionId.length > 0
+      ? detail.sessionId
+      : undefined;
+  if (targetChatId === undefined && targetSessionId === undefined) {
+    return true;
+  }
+  if (targetChatId !== undefined && identity.chatId !== targetChatId) {
+    return false;
+  }
+  if (targetSessionId !== undefined && identity.sessionId !== targetSessionId) {
+    return false;
+  }
+  return true;
 }
 
 export function ComposerInput({
@@ -430,12 +460,18 @@ export function ComposerInput({
     });
   }, [autoFocus]);
 
+  const identityRef = useRef(contract.core.identity);
+  identityRef.current = contract.core.identity;
+
   useEffect(() => {
-    const focusComposer = () => {
+    const focusComposer = (event: Event) => {
+      const detail = event instanceof CustomEvent ? event.detail : undefined;
+      if (!matchesComposerEventTarget(detail, identityRef.current)) return;
       window.requestAnimationFrame(() => textareaRef.current?.focus());
     };
     const setComposerDraft = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
+      if (!matchesComposerEventTarget(event.detail, identityRef.current)) return;
       const text = event.detail?.text;
       if (typeof text !== "string") return;
       setDraft(text);
@@ -452,7 +488,7 @@ export function ComposerInput({
       window.removeEventListener("lens:composer-focus", focusComposer);
       window.removeEventListener("lens:composer-set-draft", setComposerDraft);
     };
-  }, []);
+  }, [setDraft]);
 
   const handlePickImage = useCallback(() => {
     if (!canAttachImages) {
@@ -604,16 +640,17 @@ export function ComposerInput({
     // Enter while an input method is composing commits the composition; it
     // is the input method's, never a send (keyCode 229 where isComposing is
     // not reported).
-    if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+    const composing = isImeComposing(e);
+    if (e.key === "Enter" && composing) {
       return;
     }
-    if (showCommandMenu && !e.nativeEvent.isComposing && e.key === "Escape") {
+    if (showCommandMenu && !composing && e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       setCommandMenuMode(null);
       return;
     }
-    if (matchingCommands.length > 0 && !e.nativeEvent.isComposing) {
+    if (matchingCommands.length > 0 && !composing) {
       if (activeCommand && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         e.preventDefault();
         const index = enabledCommands.indexOf(activeCommand);
@@ -977,6 +1014,17 @@ export function ComposerInput({
   const runtimeMode = contract.core.composer.runtimeMode;
   const validRuntimeMode =
     runtimeMode === "headed" || runtimeMode === "headless" ? runtimeMode : null;
+  const customAddOnChips = contract.addOns.custom
+    .filter((addOn) => addOn.capability.available)
+    .map((addOn) => (
+      <span
+        key={addOn.id}
+        className="lens-composer-control lens-composer-chip lens-composer-custom-chip"
+        data-addon={addOn.id}
+      >
+        {addOn.label}
+      </span>
+    ));
   if (slim) {
     return (
       <>
@@ -991,16 +1039,21 @@ export function ComposerInput({
         <div className="lens-composer-slim-row u-row">
           {attachMenu}
           {composerInput}
-          <ModelChip
-            open={modelMenuOpen}
-            onOpenChange={handleModelMenuOpenChange}
-            focusPermissionsOnOpen={focusPermissionsOnOpen}
-            confirmedPriorModeId={confirmedPriorModeId}
-            gestureGuard={optionGestureGuard}
-          />
+          {customAddOnChips}
+          {contract.addOns.profile.available ? (
+            <ModelChip
+              open={modelMenuOpen}
+              onOpenChange={handleModelMenuOpenChange}
+              focusPermissionsOnOpen={focusPermissionsOnOpen}
+              confirmedPriorModeId={confirmedPriorModeId}
+              gestureGuard={optionGestureGuard}
+            />
+          ) : null}
           {validRuntimeMode ? <RuntimeModeIndicator mode={validRuntimeMode} /> : null}
           {contract.addOns.telemetry ? <UsageRing /> : null}
-          {!chatScopedModelCatalog ? <ReasoningEffortSelect /> : null}
+          {contract.addOns.profile.available && !chatScopedModelCatalog ? (
+            <ReasoningEffortSelect />
+          ) : null}
           <ChromeChip title="Visualize (coming soon)" disabled iconOnly>
             <Glasses className="lens-composer-icon" />
           </ChromeChip>
@@ -1026,17 +1079,7 @@ export function ComposerInput({
       {attachmentErrorRow}
       <div className="lens-composer-chrome u-row">
         {attachMenu}
-        {contract.addOns.custom
-          .filter((addOn) => addOn.capability.available)
-          .map((addOn) => (
-            <span
-              key={addOn.id}
-              className="lens-composer-control lens-composer-chip lens-composer-custom-chip"
-              data-addon={addOn.id}
-            >
-              {addOn.label}
-            </span>
-          ))}
+        {customAddOnChips}
         {contract.addOns.profile.available ? (
           <ModelChip
             open={modelMenuOpen}

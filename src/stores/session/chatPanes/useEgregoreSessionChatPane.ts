@@ -60,6 +60,16 @@ function transcriptDurabilityFromBinding(
   return value === "durable" ? "durable" : "ephemeral";
 }
 
+type SessionRefreshPayload = {
+  id?: string | null;
+  running?: boolean;
+  turn_changed?: boolean;
+  task_id?: string | null;
+  deleted?: boolean;
+};
+
+const LENS_SESSIONS_REFRESH_EVENT = "lens:sessions-refresh";
+
 export function useEgregoreSessionChatPane(options: {
   binding: ChatPaneBinding | null | undefined;
   paneId: string;
@@ -119,7 +129,15 @@ export function useEgregoreSessionChatPane(options: {
     null,
   );
   const [bootError, setBootError] = useState<string | null>(null);
-  const runningEpochRef = useRef(0);
+  const activeSessionIdRef = useRef<string | null>(sessionId);
+  activeSessionIdRef.current = sessionId;
+  const activeAgentIdRef = useRef<string | null>(agentId);
+  activeAgentIdRef.current = agentId;
+  const visitEpochRef = useRef(0);
+  const liveEpochRef = useRef(0);
+  const rosterSeqRef = useRef(0);
+  const latestPublishedRosterSeqRef = useRef(0);
+  const lastPublishedRunningRosterSeqRef = useRef(0);
   const hasAuthoritativeRunningRef = useRef(false);
   const allControlRequests = useControlRequests();
 
@@ -169,10 +187,16 @@ export function useEgregoreSessionChatPane(options: {
   }, [viewportIdentity, viewportStore]);
 
   useEffect(() => {
-    runningEpochRef.current += 1;
+    visitEpochRef.current += 1;
+    liveEpochRef.current += 1;
+    latestPublishedRosterSeqRef.current = rosterSeqRef.current;
+    lastPublishedRunningRosterSeqRef.current = 0;
     hasAuthoritativeRunningRef.current = false;
     setActiveSessionMeta(null);
     setInFlight(initialRunningRef.current);
+    return () => {
+      visitEpochRef.current += 1;
+    };
   }, [agentId, sessionId]);
 
   useEffect(() => {
@@ -193,49 +217,88 @@ export function useEgregoreSessionChatPane(options: {
     if (!sessionId || agentId || !runtime) return;
     let disposed = false;
     let unsubscribe: (() => void) | null = null;
+    const capturedVisitEpoch = visitEpochRef.current;
 
     const syncFromSessionList = () => {
       const listSessions = runtime.sessions?.list;
       if (typeof listSessions !== "function") return;
-      const requestEpoch = runningEpochRef.current;
+      const requestSeq = ++rosterSeqRef.current;
+      const capturedLiveEpoch = liveEpochRef.current;
       void Promise.resolve(listSessions({ fallback: false }))
         .then((result) => {
-          if (disposed) return;
+          if (
+            disposed ||
+            visitEpochRef.current !== capturedVisitEpoch ||
+            activeSessionIdRef.current !== sessionId ||
+            activeAgentIdRef.current !== agentId
+          ) {
+            return;
+          }
+          if (requestSeq <= latestPublishedRosterSeqRef.current) {
+            return;
+          }
           const matched =
             result?.sessions?.find((session) => session.id === sessionId) ??
             null;
           if (!matched) return;
+          latestPublishedRosterSeqRef.current = requestSeq;
           setActiveSessionMeta(matched);
           if (
-            runningEpochRef.current === requestEpoch &&
+            liveEpochRef.current === capturedLiveEpoch &&
             typeof matched.is_running === "boolean"
           ) {
             hasAuthoritativeRunningRef.current = true;
             setInFlight(matched.is_running);
+            if (matched.is_running) {
+              lastPublishedRunningRosterSeqRef.current = requestSeq;
+            }
           }
         })
         .catch(() => {});
     };
 
+    const handleSessionRefresh = (
+      payload: SessionRefreshPayload | null | undefined,
+    ) => {
+      if (
+        disposed ||
+        visitEpochRef.current !== capturedVisitEpoch ||
+        activeSessionIdRef.current !== sessionId ||
+        activeAgentIdRef.current !== agentId
+      ) {
+        return;
+      }
+      const eventSessionId =
+        typeof payload?.id === "string" && payload.id ? payload.id : null;
+      if (eventSessionId && eventSessionId !== sessionId) return;
+      if (eventSessionId === sessionId && typeof payload?.running === "boolean") {
+        liveEpochRef.current += 1;
+        hasAuthoritativeRunningRef.current = true;
+        setInFlight(payload.running);
+      }
+      syncFromSessionList();
+    };
+
     syncFromSessionList();
+
+    const onWindowSessionsRefresh = (event: Event) => {
+      const detail = (
+        event as CustomEvent<SessionRefreshPayload | null | undefined>
+      ).detail;
+      handleSessionRefresh(
+        detail && typeof detail === "object" ? detail : undefined,
+      );
+    };
+    window.addEventListener(
+      LENS_SESSIONS_REFRESH_EVENT,
+      onWindowSessionsRefresh,
+    );
 
     const subscribe = runtime.events?.subscribe;
     if (typeof subscribe === "function") {
       void Promise.resolve(
-        subscribe<{
-          id?: string | null;
-          running?: boolean;
-          task_id?: string | null;
-          deleted?: boolean;
-        }>("sessions_changed", (payload) => {
-          if (disposed) return;
-          if (payload?.id && payload.id !== sessionId) return;
-          if (payload?.id === sessionId && typeof payload.running === "boolean") {
-            runningEpochRef.current += 1;
-            hasAuthoritativeRunningRef.current = true;
-            setInFlight(payload.running);
-          }
-          syncFromSessionList();
+        subscribe<SessionRefreshPayload>("sessions_changed", (payload) => {
+          handleSessionRefresh(payload);
         }),
       )
         .then((dispose) => {
@@ -247,6 +310,10 @@ export function useEgregoreSessionChatPane(options: {
 
     return () => {
       disposed = true;
+      window.removeEventListener(
+        LENS_SESSIONS_REFRESH_EVENT,
+        onWindowSessionsRefresh,
+      );
       unsubscribe?.();
     };
   }, [agentId, runtime, sessionId]);
@@ -255,6 +322,7 @@ export function useEgregoreSessionChatPane(options: {
     if (!sessionId) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
+    const capturedVisitEpoch = visitEpochRef.current;
     const baseSink = buildAguiRowSink({
       sessionId,
       upsertLiveResponseSegment: (input) => {
@@ -300,7 +368,8 @@ export function useEgregoreSessionChatPane(options: {
         ]);
       },
       finalizeTurn() {
-        runningEpochRef.current += 1;
+        if (disposed || visitEpochRef.current !== capturedVisitEpoch) return;
+        liveEpochRef.current += 1;
         hasAuthoritativeRunningRef.current = true;
         setInFlight(false);
       },
@@ -308,7 +377,8 @@ export function useEgregoreSessionChatPane(options: {
     const sink = {
       ...baseSink,
       onRunStart(runId: string) {
-        runningEpochRef.current += 1;
+        if (disposed || visitEpochRef.current !== capturedVisitEpoch) return;
+        liveEpochRef.current += 1;
         hasAuthoritativeRunningRef.current = true;
         setInFlight(true);
         baseSink.onRunStart(runId);
@@ -355,25 +425,37 @@ export function useEgregoreSessionChatPane(options: {
       const text = input.text.trim();
       const attachments = input.attachments ?? [];
       if (!text && attachments.length === 0) return;
-      runningEpochRef.current += 1;
+      const originSessionId = sessionId;
+      const originAgentId = agentId;
+      const originVisitEpoch = visitEpochRef.current;
+      const originSubmitEpoch = ++liveEpochRef.current;
+      const originRosterSeq = rosterSeqRef.current;
       hasAuthoritativeRunningRef.current = true;
       setInFlight(true);
       try {
         await runtime.chat.sendMessage(
           text,
           input.mode ?? "stream",
-          sessionId,
+          originSessionId,
           undefined,
           undefined,
           attachments,
         );
       } catch (error) {
-        runningEpochRef.current += 1;
-        setInFlight(false);
+        if (
+          activeSessionIdRef.current === originSessionId &&
+          activeAgentIdRef.current === originAgentId &&
+          visitEpochRef.current === originVisitEpoch &&
+          liveEpochRef.current === originSubmitEpoch &&
+          lastPublishedRunningRosterSeqRef.current <= originRosterSeq
+        ) {
+          liveEpochRef.current += 1;
+          setInFlight(false);
+        }
         throw error;
       }
     },
-    [runtime, sessionId],
+    [agentId, runtime, sessionId],
   );
 
   const stop = useCallback(async () => {

@@ -2,14 +2,20 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 
 import {
+  chatPaneBindingSurfaceId,
   createDefaultLayout,
   createIdFactory,
   leaves,
+  normalizeLayoutChatBindings,
   openSurface,
+  registerChatPaneBindingResolver,
   registerPaneContribution,
   replaceRegionSurface,
   restoreRegion,
+  splitSurface,
   surfaceIdsInTree,
+  surfaceOpenInputFromInstance,
+  type ChatPaneBinding,
   type WorkbenchLayoutState,
 } from "@/ui/workbench/protocol";
 import {
@@ -619,4 +625,144 @@ test("deserializeLayout returns null on a structurally invalid terminalBinding",
   };
 
   assert.equal(deserializeLayout(JSON.stringify(parsed)), null);
+});
+
+test("deserializeLayout and normalizeLayoutChatBindings preserve deliberate same-binding splits", () => {
+  const ids = createIdFactory();
+  const resolverId = "lens.testsplit.conversation";
+  const dispose = registerChatPaneBindingResolver({
+    id: resolverId,
+    normalizeTarget(target) {
+      if (
+        target.mode === "session" &&
+        typeof target.agentId === "string" &&
+        typeof target.sessionId === "string" &&
+        typeof target.gatewayUrl === "string"
+      ) {
+        return {
+          mode: "session",
+          gatewayUrl: target.gatewayUrl,
+          agentId: target.agentId,
+          sessionId: target.sessionId,
+        };
+      }
+      return target;
+    },
+    resolve: () => null,
+  });
+  try {
+    const canonicalBinding: ChatPaneBinding = {
+      resolverId,
+      target: {
+        mode: "session",
+        gatewayUrl: "http://127.0.0.1:4100",
+        agentId: "a_ada",
+        sessionId: "s_1",
+      },
+    };
+    const opened = openSurface(
+      createDefaultLayout(ids),
+      {
+        kind: "extension",
+        title: "ada",
+        regionAffinity: "main",
+        placement: "tab",
+        extensionId: "lens.testsplit",
+        extensionSurfaceId: "side-chat",
+        chatBinding: canonicalBinding,
+        navProvenance: markNavDriven("to"),
+      },
+      ids,
+    );
+    const split = splitSurface(
+      opened.state,
+      opened.surfaceId,
+      "column",
+      surfaceOpenInputFromInstance(opened.state.surfaces[opened.surfaceId]!),
+      ids,
+    );
+    assert.notEqual(split.surfaceId, opened.surfaceId);
+    const beforeIds = surfaceIdsInTree(split.state.regions.main.tree);
+    assert.ok(beforeIds.includes(opened.surfaceId));
+    assert.ok(beforeIds.includes(split.surfaceId));
+
+    const restored = deserializeLayout(serializeLayout(split.state));
+    assert.ok(restored);
+    assert.deepEqual(
+      surfaceIdsInTree(restored.regions.main.tree),
+      beforeIds,
+    );
+    assert.deepEqual(
+      surfaceIdsInTree(normalizeLayoutChatBindings(restored).regions.main.tree),
+      beforeIds,
+    );
+    assert.equal(restored.regions.main.tree?.type, "split");
+
+    // Even when a pre-upgrade legacy-alias pane was deliberately split via
+    // Split down, normalization updates both bindings to canonical while
+    // preserving both split panes.
+    const legacyBinding: ChatPaneBinding = {
+      resolverId,
+      target: {
+        mode: "session",
+        target: "ada",
+        gatewayUrl: "http://127.0.0.1:4100",
+        agentId: "a_ada",
+        sessionId: "s_1",
+      },
+    };
+    const baseSurfaceId = "extension:lens.testsplit:side-chat:right";
+    const legacyId = chatPaneBindingSurfaceId(baseSurfaceId, legacyBinding);
+    const withLegacy = {
+      ...split.state,
+      regions: {
+        ...split.state.regions,
+        main: {
+          ...split.state.regions.main,
+          tree: {
+            id: "legacy-split",
+            type: "split" as const,
+            direction: "column" as const,
+            sizes: [0.5, 0.5] as [number, number],
+            children: [
+              { id: "leaf-a", type: "leaf" as const, surfaceId: legacyId },
+              { id: "leaf-b", type: "leaf" as const, surfaceId: split.surfaceId },
+            ] as [
+              { id: string; type: "leaf"; surfaceId: string },
+              { id: string; type: "leaf"; surfaceId: string },
+            ],
+          },
+          activeSurfaceId: split.surfaceId,
+        },
+      },
+      surfaces: {
+        ...split.state.surfaces,
+        [legacyId]: {
+          ...split.state.surfaces[opened.surfaceId]!,
+          id: legacyId,
+          chatBinding: legacyBinding,
+        },
+        [split.surfaceId]: {
+          ...split.state.surfaces[split.surfaceId]!,
+          chatBinding: legacyBinding,
+        },
+      },
+    };
+    const restoredLegacySplit = deserializeLayout(serializeLayout(withLegacy));
+    assert.ok(restoredLegacySplit);
+    assert.deepEqual(
+      surfaceIdsInTree(restoredLegacySplit.regions.main.tree),
+      [legacyId, split.surfaceId],
+    );
+    assert.deepEqual(
+      restoredLegacySplit.surfaces[legacyId]?.chatBinding?.target,
+      canonicalBinding.target,
+    );
+    assert.deepEqual(
+      restoredLegacySplit.surfaces[split.surfaceId]?.chatBinding?.target,
+      canonicalBinding.target,
+    );
+  } finally {
+    dispose();
+  }
 });

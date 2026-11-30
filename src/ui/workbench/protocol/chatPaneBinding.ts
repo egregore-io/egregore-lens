@@ -407,6 +407,40 @@ export function chatPaneBindingSurfaceId(
   return `${baseSurfaceId}:chat-${hashString(chatPaneBindingKey(binding))}`;
 }
 
+/**
+ * Classify whether `surfaceId` was deterministically derived from `binding`
+ * via `chatPaneBindingSurfaceId(...)`:
+ * - `"canonical"`: suffix matches the normalized binding key hash
+ * - `"legacy-alias"`: suffix matches the un-normalized raw binding key hash
+ *   (and differs from the canonical hash)
+ * - `null`: independently minted surface id (such as an intentional split pane)
+ */
+export function chatPaneBindingSurfaceIdKind(
+  surfaceId: string,
+  binding: ChatPaneBinding,
+): "canonical" | "legacy-alias" | null {
+  if (!isChatPaneBinding(binding)) return null;
+  const canonicalKey = chatPaneBindingKey(binding);
+  const canonicalSuffix = `:chat-${hashString(canonicalKey)}`;
+  if (
+    surfaceId.length > canonicalSuffix.length &&
+    surfaceId.endsWith(canonicalSuffix)
+  ) {
+    return "canonical";
+  }
+  const rawKey = `${binding.resolverId}:${stableStringify(binding.target)}`;
+  if (rawKey !== canonicalKey) {
+    const legacySuffix = `:chat-${hashString(rawKey)}`;
+    if (
+      surfaceId.length > legacySuffix.length &&
+      surfaceId.endsWith(legacySuffix)
+    ) {
+      return "legacy-alias";
+    }
+  }
+  return null;
+}
+
 function normalizeResolverId(id: string): string {
   const normalizedId = id.trim();
   if (!normalizedId) {

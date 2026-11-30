@@ -39,6 +39,7 @@ import { defaultDetachableForSurface } from "../surfaces/surfacePaneIds";
 import {
   chatPaneBindingEquals,
   chatPaneBindingKey,
+  chatPaneBindingSurfaceIdKind,
   normalizeChatPaneBinding,
 } from "./chatPaneBinding";
 import { enforceSurfaceOpenInputPolicy } from "./surfaceOpenInputContract";
@@ -2067,7 +2068,10 @@ export function normalizeLayoutChatBindings(
     }
   }
 
-  const seen = new Map<string, string>();
+  const seenDeterministic = new Map<
+    string,
+    { surfaceId: string; idKind: "canonical" | "legacy-alias" }
+  >();
   const duplicates = new Set<string>();
   let normalizedSurfaces: Record<string, SurfaceInstance> | null = null;
 
@@ -2076,7 +2080,9 @@ export function normalizeLayoutChatBindings(
     if (!surface?.chatBinding) continue;
     let normalizedBinding;
     let bindingKey: string;
+    let idKind: "canonical" | "legacy-alias" | null;
     try {
+      idKind = chatPaneBindingSurfaceIdKind(surfaceId, surface.chatBinding);
       normalizedBinding = normalizeChatPaneBinding(surface.chatBinding);
       bindingKey = chatPaneBindingKey(normalizedBinding);
     } catch {
@@ -2086,18 +2092,32 @@ export function normalizeLayoutChatBindings(
       surface.kind === "extension"
         ? `ext:${surface.extensionId ?? ""}:${surface.extensionSurfaceId ?? ""}:${bindingKey}`
         : `${surface.kind}:${bindingKey}`;
-    const winner = seen.get(identityKey);
-    if (winner === undefined) {
-      seen.set(identityKey, surfaceId);
-      if (normalizedBinding !== surface.chatBinding) {
-        normalizedSurfaces ??= { ...state.surfaces };
-        normalizedSurfaces[surfaceId] = {
-          ...surface,
-          chatBinding: normalizedBinding,
-        };
+
+    // Independently minted panes (e.g. intentional Split right/down clones,
+    // where idKind is null) are always preserved; only a pair of deterministic
+    // chat-binding opener ids where at least one is a pre-upgrade legacy alias
+    // proves an accidental historical duplicate.
+    let isHistoricalAliasDuplicate = false;
+    if (idKind !== null) {
+      const winner = seenDeterministic.get(identityKey);
+      if (winner === undefined) {
+        seenDeterministic.set(identityKey, { surfaceId, idKind });
+      } else if (
+        winner.surfaceId !== surfaceId &&
+        (winner.idKind === "legacy-alias" || idKind === "legacy-alias")
+      ) {
+        isHistoricalAliasDuplicate = true;
       }
-    } else if (winner !== surfaceId) {
+    }
+
+    if (isHistoricalAliasDuplicate) {
       duplicates.add(surfaceId);
+    } else if (normalizedBinding !== surface.chatBinding) {
+      normalizedSurfaces ??= { ...state.surfaces };
+      normalizedSurfaces[surfaceId] = {
+        ...surface,
+        chatBinding: normalizedBinding,
+      };
     }
   }
 

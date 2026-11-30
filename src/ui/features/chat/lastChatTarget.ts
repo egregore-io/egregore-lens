@@ -1,4 +1,9 @@
-import type { PaneContribution, SurfaceInstance } from "@/ui/workbench/protocol";
+import {
+  chatPaneBindingKey,
+  isChatPaneBinding,
+  type PaneContribution,
+  type SurfaceInstance,
+} from "@/ui/workbench/protocol";
 
 export type FloatingChatSurfaceTarget = Readonly<{
   key: string;
@@ -39,15 +44,39 @@ function isConciergeSurface(surface: SurfaceInstance | null): boolean {
 }
 
 function surfaceTargetKey(surface: SurfaceInstance): string {
-  const params = surface.params ? Object.entries(surface.params).sort(([a], [b]) => a.localeCompare(b)) : [];
-  return `${surface.extensionId ?? ""}:${surface.extensionSurfaceId ?? ""}:${JSON.stringify(params)}`;
+  const bindingKey = isChatPaneBinding(surface.chatBinding)
+    ? chatPaneBindingKey(surface.chatBinding)
+    : "";
+  const params = surface.params
+    ? Object.entries(surface.params).sort(([a], [b]) => a.localeCompare(b))
+    : [];
+  return `${surface.extensionId ?? ""}:${surface.extensionSurfaceId ?? ""}:${bindingKey}:${JSON.stringify(params)}`;
+}
+
+/**
+ * True when an extension surface is an admitted chat — either a primary chat
+ * projection (`presentation: "chat"`) or a bound chat surface carrying a valid
+ * `chatBinding` (such as a right-rail project side chat), excluding brief-only
+ * inspector views (`presentation: "inspector"`).
+ */
+export function isExtensionChatSurface(
+  surface: SurfaceInstance | null | undefined,
+): boolean {
+  if (!surface || surface.kind !== "extension") return false;
+  if (!surface.extensionId || !surface.extensionSurfaceId) return false;
+  if (surface.presentation === "inspector") return false;
+  return (
+    surface.presentation === "chat" ||
+    isChatPaneBinding(surface.chatBinding)
+  );
 }
 
 /**
  * Derive a last-chat target from the currently active surface when that surface
- * is a non-concierge chat (native Lens chat OR a plugin surface declaring
- * `presentation: "chat"`). Returns `null` for non-chat surfaces so callers
- * retain the chat the user was last in.
+ * is a non-concierge chat (native Lens chat, extension surface declaring
+ * `presentation: "chat"`, or a bound chat surface carrying a valid `chatBinding`).
+ * Returns `null` for non-chat surfaces and inspector briefs so callers retain
+ * the chat the user was last in.
  */
 export function captureLastChatTarget(args: {
   activeSurface: SurfaceInstance | null;
@@ -66,17 +95,19 @@ export function captureLastChatTarget(args: {
 
   if (!activeSurface || isConciergeSurface(activeSurface)) return null;
 
-  if (
-    activeSurface.kind === "extension" &&
-    activeSurface.presentation === "chat" &&
-    activeSurface.extensionId &&
-    activeSurface.extensionSurfaceId
-  ) {
+  if (isExtensionChatSurface(activeSurface)) {
     const key = surfaceTargetKey(activeSurface);
+    const bindingTitle = activeSurface.chatBinding?.bindingRef?.title?.trim();
     const title =
-      activeSurface.title?.trim() || activeContribution?.title?.trim() || "Chat";
+      activeSurface.title?.trim() ||
+      bindingTitle ||
+      activeContribution?.title?.trim() ||
+      "Chat";
     if (isConciergeLabel(title)) return null;
-    const contributionTitle = activeContribution?.title?.trim() ?? "";
+    const contributionTitle =
+      activeSurface.presentation === "chat"
+        ? activeContribution?.title?.trim() ?? ""
+        : "";
     const normalizedTitle = title.replace(/^#\s*/, "").toLowerCase();
     const subtitle =
       contributionTitle &&
@@ -147,10 +178,7 @@ export function isChatSurface(
   surface: SurfaceInstance | null | undefined,
 ): boolean {
   if (!surface) return false;
-  return (
-    surface.kind === "chat" ||
-    (surface.kind === "extension" && surface.presentation === "chat")
-  );
+  return surface.kind === "chat" || isExtensionChatSurface(surface);
 }
 
 export function sameLastChatTarget(

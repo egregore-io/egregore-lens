@@ -1,7 +1,18 @@
 // @vitest-environment jsdom
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { SurfaceInstance } from "@/ui/workbench/protocol";
+import {
+  __resetOverlaysForTest,
+  openOverlay,
+  peekTopModalOverlay,
+} from "@/stores/workbench/overlays/overlayStore";
+import {
+  __resetOverlayRegistryForTest,
+  registerOverlay,
+} from "@/ui/workbench/overlays/overlayRegistry";
+import { buildEscapeCoordinator } from "@/ui/workbench/overlays/escapeCoordinator";
 
 const mockRuntime = {
   projects: { get: vi.fn(async () => ({ sessions: [] })) },
@@ -157,5 +168,146 @@ describe("FloatingChatWindow last-chat mode (T-594)", () => {
     // Escape closes.
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes a newer OverlayHost modal overlay before a background floating chat (two Escapes in order)", () => {
+    __resetOverlaysForTest();
+    __resetOverlayRegistryForTest();
+    registerOverlay("command-palette", () => null, {
+      escape: true,
+      backdrop: true,
+    });
+    const stopCoordinator = buildEscapeCoordinator(window);
+
+    try {
+      const surface: SurfaceInstance = {
+        id: "floating-last-chat:rook",
+        kind: "extension",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-conversation",
+        presentation: "chat",
+        title: "rook",
+        closePolicy: "close-leaf",
+        params: { mode: "session", target: "rook" },
+        regionAffinity: "main",
+      };
+      const onClose = vi.fn();
+
+      function Harness() {
+        const [floatOpen, setFloatOpen] = useState(true);
+        return floatOpen ? (
+          <FloatingChatWindow
+            surfaceTarget={{
+              key: "lens.nexus:nexus-conversation:rook",
+              title: "rook",
+              surface,
+            }}
+            renderSurface={() => <div data-testid="float-body">rook</div>}
+            onClose={() => {
+              onClose();
+              setFloatOpen(false);
+            }}
+            onDockRight={vi.fn()}
+            onPromote={vi.fn()}
+          />
+        ) : null;
+      }
+
+      render(<Harness />);
+      expect(screen.getByTestId("floating-chat-window")).toBeTruthy();
+
+      // Open a newer workbench modal overlay while the float is open.
+      act(() => {
+        openOverlay({ kind: "command-palette" });
+      });
+      expect(peekTopModalOverlay()?.ref.kind).toBe("command-palette");
+
+      // 1st Escape closes ONLY the newer modal overlay; the background float stays open.
+      act(() => {
+        fireEvent.keyDown(document.body, { key: "Escape" });
+      });
+      expect(peekTopModalOverlay()).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByTestId("floating-chat-window")).toBeTruthy();
+
+      // 2nd Escape now closes the floating chat.
+      act(() => {
+        fireEvent.keyDown(document.body, { key: "Escape" });
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("floating-chat-window")).toBeNull();
+    } finally {
+      stopCoordinator();
+      __resetOverlaysForTest();
+      __resetOverlayRegistryForTest();
+    }
+  });
+
+  it("yields to a newer menu/dialog handling Escape on document before closing the float on the second Escape", () => {
+    const stopCoordinator = buildEscapeCoordinator(window);
+    let menuOpen = true;
+    // Models Radix DismissableLayer / menu listener registered on document after float mounted.
+    const handleDocumentEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && menuOpen) {
+        menuOpen = false;
+        event.preventDefault();
+      }
+    };
+    document.addEventListener("keydown", handleDocumentEscape, true);
+
+    try {
+      const surface: SurfaceInstance = {
+        id: "floating-last-chat:rook",
+        kind: "extension",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-conversation",
+        presentation: "chat",
+        title: "rook",
+        closePolicy: "close-leaf",
+        params: { mode: "session", target: "rook" },
+        regionAffinity: "main",
+      };
+      const onClose = vi.fn();
+
+      function Harness() {
+        const [floatOpen, setFloatOpen] = useState(true);
+        return floatOpen ? (
+          <FloatingChatWindow
+            surfaceTarget={{
+              key: "lens.nexus:nexus-conversation:rook",
+              title: "rook",
+              surface,
+            }}
+            renderSurface={() => <div data-testid="float-body">rook</div>}
+            onClose={() => {
+              onClose();
+              setFloatOpen(false);
+            }}
+            onDockRight={vi.fn()}
+            onPromote={vi.fn()}
+          />
+        ) : null;
+      }
+
+      render(<Harness />);
+
+      // 1st Escape dismisses the newer document-level menu (preventDefault); float stays open.
+      act(() => {
+        fireEvent.keyDown(document.body, { key: "Escape" });
+      });
+      expect(menuOpen).toBe(false);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByTestId("floating-chat-window")).toBeTruthy();
+
+      // 2nd Escape closes the float.
+      act(() => {
+        fireEvent.keyDown(document.body, { key: "Escape" });
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("floating-chat-window")).toBeNull();
+    } finally {
+      document.removeEventListener("keydown", handleDocumentEscape, true);
+      stopCoordinator();
+    }
   });
 });

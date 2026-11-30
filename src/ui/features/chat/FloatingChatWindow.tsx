@@ -28,7 +28,11 @@ import { ChatPanel } from "./ChatPanel";
 import { ComposerInput } from "./composer/ComposerInput";
 import type { FleetChatSessionTarget } from "./fleetChatEvents";
 import type { FloatingChatSurfaceTarget } from "./lastChatTarget";
-import { afterEditorKeyHandled } from "@/ui/workbench/overlays/afterEditorKeyHandled";
+import { peekTopModalOverlay } from "@/stores/workbench/overlays/overlayStore";
+import {
+  hasActiveEscapeCoordinator,
+  registerFloatingEscapeDismissal,
+} from "@/ui/workbench/overlays/escapeCoordinator";
 
 type FloatingChatWindowProps =
   | {
@@ -243,28 +247,27 @@ function useFloatingWindowShellState(args: {
     return () => window.removeEventListener("resize", handleResize);
   }, [compact]);
 
-  // Escape closes the floating window. This is a floating overlay (not routed
-  // through OverlayHost), so it owns its own listener. Register in the CAPTURE
-  // phase so this listener always runs before the coordinator's bubble-phase
-  // listener, regardless of registration order. stopImmediatePropagation then
-  // prevents any remaining capture AND the subsequent bubble listeners from
-  // firing, making the ordering unconditionally safe.
-  //
-  // Except for an Escape aimed at a Lens editor with the editor preview on
-  // (§6c R4): the editor has it first (vim leaving Insert mode, Find closing,
-  // a selection collapsing), and the window closes only on an Escape the
-  // editor left unconsumed, which is then consumed so the takeover exit does
-  // not also act on it.
+  // Escape closes the floating window through the shared Escape coordinator
+  // (after DOM/Radix/editor defaultPrevented handlers and OverlayHost modal
+  // overlays, and before takeover/exclusive exits). When mounted standalone
+  // without OverlayHost/buildEscapeCoordinator (e.g. isolated tests), a
+  // bubble-phase fallback preserves the same defaultPrevented/overlay guards.
   useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent): void {
+    const unregister = registerFloatingEscapeDismissal(onClose);
+    function handleFallbackKeyDown(event: KeyboardEvent): void {
+      if (hasActiveEscapeCoordinator()) return;
       if (event.key !== "Escape") return;
-      if (afterEditorKeyHandled(event, onClose)) return;
-      event.stopImmediatePropagation();
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (peekTopModalOverlay()) return;
+      event.stopPropagation();
       event.preventDefault();
       onClose();
     }
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("keydown", handleFallbackKeyDown);
+    return () => {
+      unregister();
+      window.removeEventListener("keydown", handleFallbackKeyDown);
+    };
   }, [onClose]);
 
   const beginDrag = useCallback(

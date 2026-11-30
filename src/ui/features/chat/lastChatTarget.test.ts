@@ -3,6 +3,7 @@ import type { PaneContribution, SurfaceInstance } from "@/ui/workbench/protocol"
 import {
   captureLastChatTarget,
   fallbackLastChatTarget,
+  isChatSurface,
   sameLastChatTarget,
 } from "./lastChatTarget";
 
@@ -140,5 +141,89 @@ describe("lastChatTarget", () => {
     });
     expect(sameLastChatTarget(a, b)).toBe(true);
     expect(sameLastChatTarget(a, c)).toBe(false);
+  });
+
+  it("recognizes bound project side chats (inspector chrome, no presentation: 'chat') and excludes brief-only inspectors", () => {
+    const sideChat = makeSurface({
+      id: "surf-side-b",
+      kind: "extension",
+      regionAffinity: "right",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-side-chat",
+      title: "rook",
+      params: {
+        mode: "session",
+        target: "rook",
+        agentId: "a_rook",
+        sessionId: "s_rook",
+        gatewayUrl: "http://127.0.0.1:4100",
+        projectId: "proj-1",
+      },
+      chatBinding: {
+        resolverId: "lens.nexus.conversation",
+        target: {
+          mode: "session",
+          gatewayUrl: "http://127.0.0.1:4100",
+          agentId: "a_rook",
+          sessionId: "s_rook",
+        },
+        bindingRef: {
+          subject: {
+            kind: "lens.plugins.nexus.agent",
+            id: "a_rook",
+            label: "rook",
+          },
+          title: "rook",
+        },
+      },
+    });
+    const sideContribution = {
+      id: "ext:lens.nexus:nexus-side-chat",
+      kind: "extension",
+      title: "Thread",
+    } as unknown as PaneContribution;
+
+    // 1. Right-rail suppression recognizes the bound side chat.
+    expect(isChatSurface(sideChat)).toBe(true);
+
+    // 2. Focusing the project side chat updates lastChat from main chat A to side chat B.
+    const captured = captureLastChatTarget({
+      activeSurface: sideChat,
+      activeContribution: sideContribution,
+      activeChatSessionId: null,
+      activeSessionTitle: null,
+      activeProfileName: "Default",
+    });
+    expect(captured?.kind).toBe("surface");
+    if (captured?.kind === "surface") {
+      expect(captured.surfaceTarget.title).toBe("rook");
+      // Does not mislabel a 1:1 agent side chat with the generic "Thread" contribution title.
+      expect(captured.surfaceTarget.subtitle).toBeNull();
+      expect(captured.surfaceTarget.surface.chatBinding).toEqual(sideChat.chatBinding);
+      expect(captured.surfaceTarget.surface.params).toEqual(sideChat.params);
+    }
+
+    // 3. Brief-only inspector views are never recognized or captured as chats.
+    const agentBrief = makeSurface({
+      kind: "extension",
+      regionAffinity: "right",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-agent-brief",
+      presentation: "inspector",
+      title: "rook",
+      params: { target: "rook", agentId: "a_rook", sessionId: "s_rook" },
+      // Even with a chatBinding present, presentation: "inspector" excludes briefs.
+      chatBinding: sideChat.chatBinding,
+    });
+    expect(isChatSurface(agentBrief)).toBe(false);
+    expect(
+      captureLastChatTarget({
+        activeSurface: agentBrief,
+        activeContribution: null,
+        activeChatSessionId: null,
+        activeSessionTitle: null,
+        activeProfileName: "Default",
+      }),
+    ).toBeNull();
   });
 });

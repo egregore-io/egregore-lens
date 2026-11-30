@@ -49,9 +49,13 @@ const PAGE_COMMANDS: Array<{ id: string; label: string }> = [
 // This component is mounted by OverlayHost only when the overlay is open.
 // It receives `close` from the host; the hotkey that opens/closes it lives
 // in useCommandPaletteHotkey (WorkbenchShell).
+type PaletteSelection =
+  | { mode: "auto" }
+  | { mode: "explicit"; id: string };
+
 export function CommandPalette({ close }: OverlayRenderProps<"command-palette">) {
   const [query, setQuery] = useState("");
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [selection, setSelection] = useState<PaletteSelection>({ mode: "auto" });
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -85,7 +89,7 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
 
   useEffect(() => {
     setQuery("");
-    setActiveIndex(0);
+    setSelection({ mode: "auto" });
     refreshPaletteItemSources();
     archivePort
       .listSessions()
@@ -212,13 +216,14 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
     setSection,
   ]);
 
-  useEffect(() => {
-    setActiveIndex((current) =>
-      commands.length === 0 ? 0 : Math.min(current, commands.length - 1),
-    );
-  }, [commands.length]);
+  const activeIndex = useMemo(() => {
+    if (commands.length === 0) return -1;
+    if (selection.mode === "auto") return 0;
+    return commands.findIndex((item) => item.id === selection.id);
+  }, [commands, selection]);
 
   useEffect(() => {
+    if (activeIndex < 0) return;
     const node = listRef.current?.querySelector('[data-active="true"]');
     node?.scrollIntoView({ block: "nearest" });
   }, [activeIndex]);
@@ -251,19 +256,28 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
             className="lens-shell-palette-input"
             onChange={(event) => {
               setQuery(event.target.value);
-              setActiveIndex(0);
+              setSelection({ mode: "auto" });
             }}
             onKeyDown={(event) => {
               if (event.key === "ArrowDown") {
                 event.preventDefault();
-                setActiveIndex((current) =>
-                  Math.min(current + 1, commands.length - 1),
-                );
+                if (commands.length === 0) return;
+                const nextIndex =
+                  activeIndex < 0
+                    ? 0
+                    : Math.min(activeIndex + 1, commands.length - 1);
+                setSelection({ mode: "explicit", id: commands[nextIndex]!.id });
               } else if (event.key === "ArrowUp") {
                 event.preventDefault();
-                setActiveIndex((current) => Math.max(current - 1, 0));
+                if (commands.length === 0) return;
+                const prevIndex =
+                  activeIndex < 0
+                    ? commands.length - 1
+                    : Math.max(activeIndex - 1, 0);
+                setSelection({ mode: "explicit", id: commands[prevIndex]!.id });
               } else if (event.key === "Enter") {
                 event.preventDefault();
+                if (activeIndex < 0) return;
                 runCommand(commands[activeIndex]);
               }
             }}
@@ -293,7 +307,9 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
                   data-palette-kind={command.kind}
                   data-testid="palette-item"
                   className="lens-shell-palette-item"
-                  onPointerMove={() => setActiveIndex(index)}
+                  onPointerMove={() =>
+                    setSelection({ mode: "explicit", id: command.id })
+                  }
                   onClick={() => runCommand(command)}
                 >
                   {command.avatarSeed ? (

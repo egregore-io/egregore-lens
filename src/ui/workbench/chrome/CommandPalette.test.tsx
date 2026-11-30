@@ -8,7 +8,7 @@
  *  - Selecting a session calls navigation.to({ kind:"session", sessionId }).
  */
 import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
-import { cleanup, render, screen, fireEvent } from "@testing-library/react";
+import { cleanup, render, screen, fireEvent, act } from "@testing-library/react";
 import React from "react";
 
 // ── mock port hooks ────────────────────────────────────────────────────────────
@@ -424,5 +424,128 @@ describe("CommandPalette contributed people and channels (T-595)", () => {
 
     fireEvent.keyDown(input, { key: "Enter" });
     expect(openGeneral).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves explicit ArrowDown selection by stable item ID across live reranking", () => {
+    const openRobin = vi.fn();
+    const openRook = vi.fn();
+    const listeners = new Set<() => void>();
+    let rows = [
+      {
+        id: "agent:robin",
+        kind: "person" as const,
+        label: "robin",
+        exactNames: ["robin"],
+        recentAt: 9_000,
+        run: openRobin,
+      },
+      {
+        id: "agent:rook",
+        kind: "person" as const,
+        label: "rook",
+        exactNames: ["rook"],
+        recentAt: 1_000,
+        run: openRook,
+      },
+    ];
+
+    registerPaletteItemSource("lens.nexus", {
+      getSnapshot: () => rows,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+
+    render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
+    const input = screen.getByTestId("palette-input");
+    fireEvent.change(input, { target: { value: "ro" } });
+
+    // Initial order: robin (0, active), rook (1).
+    let items = screen.getAllByTestId("palette-item");
+    expect(items.slice(0, 2).map((el) => el.textContent?.trim())).toEqual(["robin", "rook"]);
+    expect(items[0]!.getAttribute("data-active")).toBe("true");
+
+    // ArrowDown explicitly selects rook (index 1).
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    items = screen.getAllByTestId("palette-item");
+    expect(items[1]!.textContent?.trim()).toBe("rook");
+    expect(items[1]!.getAttribute("data-active")).toBe("true");
+
+    // Live activity flips rank order: rook jumps to index 0, robin moves to index 1.
+    act(() => {
+      rows = [
+        { ...rows[0]!, recentAt: 9_000 },
+        { ...rows[1]!, recentAt: 20_000 },
+      ];
+      for (const listener of listeners) listener();
+    });
+
+    items = screen.getAllByTestId("palette-item");
+    expect(items.slice(0, 2).map((el) => el.textContent?.trim())).toEqual(["rook", "robin"]);
+    expect(items[0]!.getAttribute("data-active")).toBe("true");
+    expect(items[1]!.getAttribute("data-active")).toBe("false");
+
+    // Enter must open rook, not whatever moved into old index 1.
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(openRook).toHaveBeenCalledTimes(1);
+    expect(openRobin).not.toHaveBeenCalled();
+  });
+
+  it("does not silently activate a replacement when an explicitly selected item disappears", () => {
+    const openRobin = vi.fn();
+    const openRook = vi.fn();
+    const listeners = new Set<() => void>();
+    let rows = [
+      {
+        id: "agent:robin",
+        kind: "person" as const,
+        label: "robin",
+        exactNames: ["robin"],
+        recentAt: 9_000,
+        run: openRobin,
+      },
+      {
+        id: "agent:rook",
+        kind: "person" as const,
+        label: "rook",
+        exactNames: ["rook"],
+        recentAt: 1_000,
+        run: openRook,
+      },
+    ];
+
+    registerPaletteItemSource("lens.nexus", {
+      getSnapshot: () => rows,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+
+    render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
+    const input = screen.getByTestId("palette-input");
+    fireEvent.change(input, { target: { value: "ro" } });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+
+    // Remove the explicitly selected item (rook).
+    act(() => {
+      rows = [rows[0]!];
+      for (const listener of listeners) listener();
+    });
+
+    const remaining = screen.getAllByTestId("palette-item");
+    expect(remaining.some((el) => el.textContent?.trim() === "rook")).toBe(false);
+    expect(remaining.every((el) => el.getAttribute("data-active") === "false")).toBe(true);
+
+    // Pressing Enter must NOT silently open robin or close the palette.
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(openRobin).not.toHaveBeenCalled();
+    expect(openRook).not.toHaveBeenCalled();
+    expect(closeMock).not.toHaveBeenCalled();
+
+    // Subsequent ArrowDown recovers selection cleanly.
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(screen.getAllByTestId("palette-item")[0]!.getAttribute("data-active")).toBe("true");
   });
 });

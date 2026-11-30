@@ -154,7 +154,8 @@ describe("createPaletteItemSource (lens.nexus)", () => {
     const earl = items.find((item) => item.label === "earl")!;
     expect(earl.harness?.label).toBe("Human");
     earl.run();
-    expect(harness.openAgentSession).toHaveBeenCalledWith("earl", undefined);
+    expect(harness.openConversation).toHaveBeenCalledWith("dm", "earl");
+    expect(harness.openAgentSession).toHaveBeenCalledTimes(1);
 
     const general = items.find((item) => item.label === "#general")!;
     expect(general.kind).toBe("channel");
@@ -162,6 +163,46 @@ describe("createPaletteItemSource (lens.nexus)", () => {
     expect(general.recentAt).toBe(1_700_000_000_000);
     general.run();
     expect(harness.openConversation).toHaveBeenCalledWith("thread", "general");
+
+    source.dispose();
+  });
+
+  it("does not fall back to another same-name member when a captured durable agentId disappears", () => {
+    const harness = makeFakeUi({
+      members: [
+        {
+          agentId: "a_rook_original",
+          name: "rook",
+          sessionId: "s_rook_1",
+          agent: "claude",
+          role: null,
+          presence: "online",
+          currentWork: null,
+        },
+      ],
+    });
+
+    const source = createPaletteItemSource(harness.ui);
+    const originalRook = source.getSnapshot()[0]!;
+
+    // Replace the roster entry with a different agent reusing the same name.
+    harness.setSnapshot({
+      members: [
+        {
+          agentId: "a_rook_replacement",
+          name: "rook",
+          sessionId: "s_rook_2",
+          agent: "codex",
+          role: null,
+          presence: "online",
+          currentWork: null,
+        },
+      ],
+    });
+
+    originalRook.run();
+    expect(harness.openAgentSession).not.toHaveBeenCalled();
+    expect(harness.openConversation).not.toHaveBeenCalled();
 
     source.dispose();
   });

@@ -107,10 +107,14 @@ function memberState(
   return { label: presence || "unknown", tone: "neutral" };
 }
 
+function isHumanMember(member: Pick<NexusMember, "kind" | "agent">): boolean {
+  return member.kind === "human" || member.agent === "human";
+}
+
 function memberHarness(member: NexusMember): PaletteItem["harness"] {
   const raw = member.agent?.trim() ?? "";
-  if (!raw) return undefined;
-  if (member.kind === "human" || raw === "human") {
+  if (!raw && !isHumanMember(member)) return undefined;
+  if (isHumanMember(member)) {
     return { label: "Human", mark: <HarnessMark kind="human" /> };
   }
   return {
@@ -120,7 +124,11 @@ function memberHarness(member: NexusMember): PaletteItem["harness"] {
 }
 
 function memberKey(gateway: string, member: NexusMember): string {
-  return `agent:${gateway}:${member.agentId ?? member.sessionId}:${member.name}`;
+  if (isHumanMember(member)) {
+    return `human:${gateway}:${member.sessionId.trim() || member.name}`;
+  }
+  const durable = member.agentId?.trim() || member.sessionId.trim() || member.name;
+  return `agent:${gateway}:${durable}`;
 }
 
 function channelKey(gateway: string, thread: NexusThread): string {
@@ -267,7 +275,8 @@ export function createPaletteItemSource(ui: NexusUi): PaletteItemSource & {
           ? recent.get(recentAgentKey(gateway, { name: member.name })) ?? 0
           : 0;
         const recentAt = Math.max(recentById, recentByName) || null;
-        const capturedMemberId = member.agentId ?? null;
+        const capturedIsHuman = isHumanMember(member);
+        const capturedMemberId = member.agentId?.trim() || null;
         const capturedSessionId = member.sessionId;
         const capturedName = member.name;
 
@@ -301,22 +310,46 @@ export function createPaletteItemSource(ui: NexusUi): PaletteItemSource & {
               return;
             }
             const currentMembers = visibleMembers(currentLive.snapshot.members);
-            const current =
-              (capturedMemberId
-                ? currentMembers.find((entry) => entry.agentId === capturedMemberId)
-                : undefined) ??
-              currentMembers.find(
-                (entry) =>
-                  entry.sessionId === capturedSessionId &&
-                  entry.name === capturedName,
-              ) ??
-              currentMembers.find((entry) => entry.name === capturedName);
-            if (!current) return;
+            if (capturedIsHuman) {
+              const currentHuman =
+                currentMembers.find(
+                  (entry) =>
+                    isHumanMember(entry) &&
+                    entry.sessionId === capturedSessionId &&
+                    entry.name === capturedName,
+                ) ??
+                currentMembers.find(
+                  (entry) =>
+                    isHumanMember(entry) && entry.name === capturedName,
+                );
+              if (!currentHuman) return;
+              ui.openConversation("dm", currentHuman.name);
+              return;
+            }
+            // Durable agent IDs must match that exact agent; never fall back to
+            // a different same-name member when the original agent disappears.
+            const currentAgent = capturedMemberId
+              ? currentMembers.find(
+                  (entry) =>
+                    !isHumanMember(entry) &&
+                    entry.agentId?.trim() === capturedMemberId,
+                )
+              : currentMembers.find(
+                  (entry) =>
+                    !isHumanMember(entry) &&
+                    !entry.agentId?.trim() &&
+                    entry.sessionId === capturedSessionId &&
+                    entry.name === capturedName,
+                );
+            if (!currentAgent) return;
             const exact =
-              current.agentId && current.sessionId
-                ? { agentId: current.agentId, sessionId: current.sessionId }
+              currentAgent.agentId && currentAgent.sessionId
+                ? {
+                    agentId: currentAgent.agentId,
+                    sessionId: currentAgent.sessionId,
+                  }
                 : undefined;
-            ui.openAgentSession(current.name, exact);
+            ui.openAgentSession(currentAgent.name, exact);
           },
         });
       }

@@ -3000,9 +3000,8 @@ export class NexusUi {
       overlapStart: number;
       overlapEnd: number;
       mergeTurnEnd: number;
-      mergeAtLiveIndex: number;
       mergeLivePrefixEnd: number;
-      dropLivePrefixIndices: Set<number> | null;
+      keyedMergeAnchors: Array<{ saved: number; live: number }> | null;
     }> = [];
     const rawOverlapKeys = new Set<string>();
     {
@@ -3016,9 +3015,8 @@ export class NexusUi {
         let overlapStart = end.saved;
         let overlapEnd = end.saved;
         let mergeTurnEnd = -1;
-        let mergeAtLiveIndex = -1;
         let mergeLivePrefixEnd = 0;
-        let dropLivePrefixIndices: Set<number> | null = null;
+        let keyedMergeAnchors: Array<{ saved: number; live: number }> | null = null;
         if (anchors.length > 0 && scanSaved < end.saved) {
           if (!hasVisibleLive) {
             if (isSuffix && scanLive < end.live) {
@@ -3055,12 +3053,15 @@ export class NexusUi {
               (isSuffix && state.turnActive) || livePrefix.some(isLiveRowIncomplete);
             const savedTurnTextStats = (() => {
               const itemIds = new Set<string>();
+              const firstIndexByItemId = new Map<string, number>();
               let count = 0;
               let allKeyed = true;
-              if (turnEndAt < 0) return { count: 0, itemIds, allKeyed: false };
+              if (turnEndAt < 0) {
+                return { count: 0, itemIds, firstIndexByItemId, allKeyed: false };
+              }
               for (let i = scanSaved; i < turnEndAt; i++) {
                 const doc = savedHookDocument(saved[i]!);
-                if (doc?.kind !== "text" || typeof doc.data.text !== "string" || !doc.data.text.trim()) {
+                if (doc?.kind !== "text" || typeof doc.data.text !== "string") {
                   continue;
                 }
                 const rawItemId =
@@ -3069,6 +3070,12 @@ export class NexusUi {
                     : typeof doc.data.item_id === "string" && doc.data.item_id.trim()
                       ? doc.data.item_id.trim()
                       : null;
+                if (rawItemId !== null && !firstIndexByItemId.has(rawItemId)) {
+                  firstIndexByItemId.set(rawItemId, i);
+                }
+                if (!doc.data.text.trim()) {
+                  continue;
+                }
                 if (rawItemId !== null) {
                   if (itemIds.has(rawItemId)) continue;
                   itemIds.add(rawItemId);
@@ -3077,7 +3084,12 @@ export class NexusUi {
                 }
                 count += 1;
               }
-              return { count, itemIds, allKeyed: allKeyed && itemIds.size > 0 };
+              return {
+                count,
+                itemIds,
+                firstIndexByItemId,
+                allKeyed: allKeyed && itemIds.size > 0,
+              };
             })();
             const savedTurnTextCount = savedTurnTextStats.count;
             const livePrefixTextCount = livePrefix.filter(isLiveVisibleTurnRow).length;
@@ -3095,34 +3107,40 @@ export class NexusUi {
             );
             if (turnEndAt >= 0 && savedTurnTextCount > 0 && livePrefixEnd > 0) {
               if (livePrefixHasKeyedRow) {
-                // Unified keyed-row coverage rule (for both whole and partial
-                // replacement): an extra saved item can never stand in for an
-                // unaccounted keyed live row. Only replace keyed live rows
-                // whose native messageId is positively matched by saved itemIds,
-                // and only splice the saved turn when all saved texts are keyed
-                // and at least one live row positively correlates in the same
-                // ID namespace (preventing cross-namespace duplication or loss).
-                const matchedIndices: number[] = [];
+                // Unified keyed-row monotone-anchor merge: confirmed native IDs
+                // act as individual monotone anchors delimiting [scanSaved, turnEndAt)
+                // and livePrefix. Each sub-interval merges without replacing
+                // unaccounted live rows or moving them past later matched rows.
+                const keyedAnchors: Array<{ saved: number; live: number }> = [];
                 const matchedKeys = new Set<string>();
                 let matchedHasIncomplete = false;
+                let matchedOrderMonotone = true;
                 if (savedTurnTextStats.allKeyed) {
+                  let lastSavedPos = -1;
                   for (let j = 0; j < livePrefixEnd; j++) {
                     const row = livePrefix[j]!;
                     if (!isLiveVisibleTurnRow(row)) continue;
                     const key = liveKeyOf(row);
-                    if (key !== null && savedTurnTextStats.itemIds.has(key)) {
-                      matchedIndices.push(j);
-                      matchedKeys.add(key);
-                      if (isLiveRowIncomplete(row)) matchedHasIncomplete = true;
+                    if (key === null || !savedTurnTextStats.itemIds.has(key)) continue;
+                    const savedPos = savedTurnTextStats.firstIndexByItemId.get(key);
+                    if (savedPos === undefined) continue;
+                    if (savedPos <= lastSavedPos) {
+                      matchedOrderMonotone = false;
+                      break;
                     }
+                    keyedAnchors.push({ saved: savedPos, live: j });
+                    matchedKeys.add(key);
+                    lastSavedPos = savedPos;
+                    if (isLiveRowIncomplete(row)) matchedHasIncomplete = true;
                   }
                 }
                 const hasExtraSavedItem =
                   savedTurnTextStats.allKeyed &&
                   savedTurnTextStats.itemIds.size > matchedKeys.size;
-                const allLiveMatched = matchedIndices.length === livePrefixTextCount;
+                const allLiveMatched = keyedAnchors.length === livePrefixTextCount;
                 if (
-                  matchedIndices.length > 0 &&
+                  matchedOrderMonotone &&
+                  keyedAnchors.length > 0 &&
                   (hasExtraSavedItem ||
                     matchedHasIncomplete ||
                     savedHasExtraTool ||
@@ -3131,9 +3149,8 @@ export class NexusUi {
                   overlapStart = scanSaved;
                   overlapEnd = scanSaved;
                   mergeTurnEnd = turnEndAt;
-                  mergeAtLiveIndex = matchedIndices[0]!;
                   mergeLivePrefixEnd = livePrefixEnd;
-                  dropLivePrefixIndices = new Set(matchedIndices);
+                  keyedMergeAnchors = keyedAnchors;
                 }
               } else if (
                 savedCoversLiveTexts &&
@@ -3147,14 +3164,10 @@ export class NexusUi {
                 overlapStart = scanSaved;
                 overlapEnd = scanSaved;
                 mergeTurnEnd = turnEndAt;
-                mergeAtLiveIndex = 0;
                 mergeLivePrefixEnd = livePrefixEnd;
-                dropLivePrefixIndices = new Set(
-                  Array.from({ length: livePrefixEnd }, (_, j) => j),
-                );
               }
             }
-            if (mergeAtLiveIndex < 0) {
+            if (mergeLivePrefixEnd === 0) {
               const liveHasTool = liveSlice.some((row) => Boolean(row.tool));
               const hasTurnBoundaryInRange = (from: number, to: number): boolean => {
                 for (let j = from; j < to; j++) {
@@ -3194,9 +3207,8 @@ export class NexusUi {
           overlapStart,
           overlapEnd,
           mergeTurnEnd,
-          mergeAtLiveIndex,
           mergeLivePrefixEnd,
-          dropLivePrefixIndices,
+          keyedMergeAnchors,
         });
         scanSaved = end.saved + 1;
         scanLive = end.live + 1;
@@ -3215,9 +3227,49 @@ export class NexusUi {
     const result: HistoryRow[] = [];
     // Emit each interval in chronological order.
     for (const range of intervalRanges) {
-      if (range.mergeAtLiveIndex >= 0) {
+      if (range.keyedMergeAnchors !== null) {
         const liveSlice = live.slice(range.liveStart, range.liveEnd);
-        const dropped = range.dropLivePrefixIndices;
+        const turnSplit =
+          range.mergeTurnEnd >= range.savedStart && range.mergeTurnEnd <= range.savedEnd
+            ? range.mergeTurnEnd
+            : range.savedEnd;
+        const emitSavedRange = (from: number, to: number): void => {
+          for (let i = from; i < to; i++) {
+            const row = byKey.get(observeEventKey(saved[i]!));
+            if (row) result.push(row);
+          }
+        };
+        let subSaved = range.savedStart;
+        let subLive = 0;
+        for (let k = 0; k < range.keyedMergeAnchors.length; k++) {
+          const anchor = range.keyedMergeAnchors[k]!;
+          if (k === 0) {
+            emitSavedRange(subSaved, anchor.saved);
+            for (let j = subLive; j < anchor.live; j++) {
+              result.push(raw(liveSlice[j]!));
+            }
+          } else {
+            for (let j = subLive; j < anchor.live; j++) {
+              result.push(raw(liveSlice[j]!));
+            }
+            emitSavedRange(subSaved, anchor.saved);
+          }
+          const anchorRow = byKey.get(observeEventKey(saved[anchor.saved]!));
+          if (anchorRow) result.push(anchorRow);
+          else result.push(raw(liveSlice[anchor.live]!));
+          subSaved = anchor.saved + 1;
+          subLive = anchor.live + 1;
+        }
+        for (let j = subLive; j < range.mergeLivePrefixEnd; j++) {
+          result.push(raw(liveSlice[j]!));
+        }
+        emitSavedRange(subSaved, turnSplit);
+        emitSavedRange(turnSplit, range.savedEnd);
+        for (const liveRow of liveSlice.slice(range.mergeLivePrefixEnd)) {
+          result.push(raw(liveRow));
+        }
+      } else if (range.mergeLivePrefixEnd > 0) {
+        const liveSlice = live.slice(range.liveStart, range.liveEnd);
         const turnSplit =
           range.mergeTurnEnd >= range.savedStart && range.mergeTurnEnd <= range.savedEnd
             ? range.mergeTurnEnd
@@ -3225,25 +3277,13 @@ export class NexusUi {
         let savedTurnEmitted = false;
         for (let j = 0; j < range.mergeLivePrefixEnd; j++) {
           const liveRow = liveSlice[j]!;
-          if (j === range.mergeAtLiveIndex) {
-            if (dropped?.has(j) && liveRow.channel === "compaction") {
-              result.push(raw(liveRow));
-            }
+          if (liveRow.channel === "compaction") result.push(raw(liveRow));
+          if (!savedTurnEmitted) {
             for (let i = range.savedStart; i < turnSplit; i++) {
               const row = byKey.get(observeEventKey(saved[i]!));
               if (row) result.push(row);
             }
             savedTurnEmitted = true;
-            if (!dropped?.has(j)) result.push(raw(liveRow));
-            continue;
-          }
-          if (dropped?.has(j) && liveRow.channel !== "compaction") continue;
-          result.push(raw(liveRow));
-        }
-        if (!savedTurnEmitted) {
-          for (let i = range.savedStart; i < turnSplit; i++) {
-            const row = byKey.get(observeEventKey(saved[i]!));
-            if (row) result.push(row);
           }
         }
         for (let i = turnSplit; i < range.savedEnd; i++) {

@@ -1624,4 +1624,71 @@ it("T-616 R7 (Bob R5 + R6): partial repair requires positive same-item ID correl
     ],
   );
   expect(disjointTexts).toEqual(["Shared question", "First response", "Second response"]);
+
+  // 6) Bob R8 counterexample: confirmed native IDs act as monotone anchors so an
+  // intermediate live-only reply B between matched A and C is never moved past C.
+  const monotoneAnchorTexts = await projectVisible(
+    [
+      savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+      savedHookEvent(2, { kind: "text", data: { itemId: "native-a", text: "First reply" } }, 11),
+      savedHookEvent(3, { kind: "text", data: { itemId: "native-c", text: "Final reply" } }, 13),
+      savedHookEvent(4, { kind: "text", data: { itemId: "native-d", text: "Saved-only after final reply" } }, 14),
+      savedHookEvent(5, { kind: "turn_end", data: {} }, 15),
+    ],
+    [
+      { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+      { id: "live-a", messageId: "native-a", role: "agent", when: 11, text: "First reply", settled: true },
+      { id: "live-b", messageId: "native-b", role: "agent", when: 12, text: "Middle live-only reply", settled: true },
+      { id: "live-c", messageId: "native-c", role: "agent", when: 13, text: "Final reply", settled: true },
+    ],
+  );
+  expect(monotoneAnchorTexts).toEqual([
+    "Shared question",
+    "First reply",
+    "Middle live-only reply",
+    "Final reply",
+    "Saved-only after final reply",
+  ]);
+
+  // 7) Multi-chunk saved text (including an empty leading chunk) still anchors on the
+  // canonical first saved event for each itemId while repairing an open later live reply.
+  const multiChunkTexts = await projectVisible(
+    [
+      savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+      savedHookEvent(2, { kind: "text", data: { itemId: "native-a", text: "" } }, 11),
+      savedHookEvent(3, { kind: "text", data: { itemId: "native-a", text: "First " } }, 11),
+      savedHookEvent(4, { kind: "text", data: { itemId: "native-a", text: "reply" } }, 11),
+      savedHookEvent(5, { kind: "text", data: { itemId: "native-c", text: "Completed final reply" } }, 13),
+      savedHookEvent(6, { kind: "turn_end", data: {} }, 14),
+    ],
+    [
+      { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+      { id: "live-a", messageId: "native-a", role: "agent", when: 11, text: "First reply", settled: true },
+      { id: "live-b", messageId: "native-b", role: "agent", when: 12, text: "Middle live-only reply", settled: true },
+      { id: "live-c", messageId: "native-c", role: "agent", when: 13, text: "Partial final", settled: false },
+    ],
+  );
+  expect(multiChunkTexts).toEqual([
+    "Shared question",
+    "First reply",
+    "Middle live-only reply",
+    "Completed final reply",
+  ]);
+
+  // 8) Non-monotone matched IDs fail closed instead of duplicating or reordering witnessed live replies.
+  const outOfOrderTexts = await projectVisible(
+    [
+      savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+      savedHookEvent(2, { kind: "text", data: { itemId: "native-a", text: "Reply A" } }, 11),
+      savedHookEvent(3, { kind: "text", data: { itemId: "native-c", text: "Reply C" } }, 12),
+      savedHookEvent(4, { kind: "text", data: { itemId: "native-d", text: "Reply D" } }, 13),
+      savedHookEvent(5, { kind: "turn_end", data: {} }, 14),
+    ],
+    [
+      { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+      { id: "live-c", messageId: "native-c", role: "agent", when: 12, text: "Reply C", settled: true },
+      { id: "live-a", messageId: "native-a", role: "agent", when: 11, text: "Reply A", settled: true },
+    ],
+  );
+  expect(outOfOrderTexts).toEqual(["Shared question", "Reply C", "Reply A"]);
 });

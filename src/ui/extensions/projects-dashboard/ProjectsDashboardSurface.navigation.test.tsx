@@ -3516,4 +3516,47 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     await waitFor(() => expect(mockLinkFolder).toHaveBeenCalledWith("project-1", "/home/u/same-visit-folder"));
     await waitFor(() => expect(mockGetProject.mock.calls.length).toBeGreaterThan(readsBefore));
   });
+
+  it("keeps Projects Center project selection in-pane when docked in the right rail", async () => {
+    mockGetProject.mockResolvedValue(projectDetail("project-1", []));
+    mockListProjects.mockResolvedValue({
+      projects: [
+        {
+          id: "project-1",
+          name: "Alpha Project",
+          color: "#4f8ef7",
+          description: "Alpha",
+          status: "active",
+          session_count: 1,
+          resource_count: 0,
+        },
+      ],
+    });
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    render(
+      <Surface
+        contract={{
+          active: true,
+          chrome: { regionId: "right", frame: "tile" },
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: false },
+            session: { available: false },
+          },
+          params: {},
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ id: "home-right", slot: "right", params: {} } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+    const projectBtn = await screen.findByTitle("Go to project");
+    mockUpdateParams.mockClear();
+    mockTo.mockClear();
+    fireEvent.click(projectBtn);
+    expect(mockUpdateParams).toHaveBeenCalledWith({ projectId: "project-1", edit: undefined });
+    expect(mockTo).not.toHaveBeenCalled();
+  });
 });

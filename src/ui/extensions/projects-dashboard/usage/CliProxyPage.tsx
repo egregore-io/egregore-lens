@@ -217,8 +217,24 @@ export function CliProxyPage({ section, onSection }: { section: ProxySection; on
   </div></div>;
 }
 
-export function CliProxySurface({ contract, pane }: ExtensionSurfaceRenderProps) {
+export function CliProxySurface({ contract, pane, updateParams }: ExtensionSurfaceRenderProps) {
   const navigation = useNavigation();
   const section = (contract.params ?? pane.params)?.section === "usage" ? "usage" : "accounts";
-  return <CliProxyPage section={section} onSection={next => navigation.to(proxyView(next))} />;
+  const surfaceRegionId = contract.chrome?.regionId ?? pane?.slot ?? "main";
+  const inMain =
+    surfaceRegionId === "main" &&
+    contract.chrome?.frame !== "floating" &&
+    contract.chrome?.frame !== "native";
+  const selectSection = (next: ProxySection) => {
+    if (!inMain) {
+      if (contract.capabilities?.layout?.available) {
+        contract.actions.updateParams({ section: next });
+      } else {
+        updateParams({ section: next });
+      }
+      return;
+    }
+    navigation.to(proxyView(next));
+  };
+  return <CliProxyPage section={section} onSection={selectSection} />;
 }

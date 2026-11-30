@@ -35,6 +35,9 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { dismissToast, useToasts } from "@/stores/toasts";
 import { chatPaneBindingSurfaceId, surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
+import { buildSurfaceContractFromInstance } from "@/ui/workbench/contracts";
+import { renderSurfaceViaPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
+import { CliProxySurface } from "@/ui/extensions/projects-dashboard/usage/CliProxyPage";
 import { Owner } from "@/ui/extensions/action-board/ActionBoardList";
 import { normalizeActionItem } from "@/ui/extensions/action-board/actionBoardModel";
 import { ProjectActivityPanel } from "@/ui/extensions/projects-dashboard/ProjectActivityPanel";
@@ -733,6 +736,100 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(current().layout.state.surfaces[cliProxyId!]?.regionAffinity).toBe("main");
     expect(current().layout.state.surfaces[cliProxyId!]?.params).toEqual({ section: "usage" });
     expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(cliProxyId);
+  });
+
+  it("T-599: clicking Accounts inside a docked right-rail CLI Proxy pane stays in the rail while Back still restores it to center", async () => {
+    registerDashboard();
+    dashboards.push(
+      registerBundledExtension(
+        { id: "lens.projects", name: "Projects", description: "d", status: "installed", Icon },
+        (host) => {
+          host.surfaces.register({
+            id: "cli-proxy",
+            label: "CLI Proxy",
+            description: "Manage local CLI accounts, usage, quotas and agent alerts.",
+            preferredChrome: "main",
+            preferredSlot: "main",
+            headerInset: "offset",
+            restorableParams: ["section"],
+            Render: CliProxySurface,
+          });
+        },
+        { source: "manifest" },
+      ),
+    );
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    function MountedLayout() {
+      const layout = useLayoutPort();
+      return (
+        <TiledLayout
+          port={layout}
+          renderSurface={(surface, ctx) => {
+            const active = layout.state.activeSurfaceId === surface.id;
+            return renderSurfaceViaPane(
+              surface,
+              active,
+              buildSurfaceContractFromInstance({
+                surface,
+                active,
+                regionId: ctx.regionId,
+                frame: ctx.frame,
+                layoutActions: layout,
+              }),
+            );
+          }}
+        />
+      );
+    }
+
+    try {
+      const { current, dashboardId } = await mountOnDashboard(<MountedLayout />);
+
+      await act(async () => {
+        current().navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.projects",
+          extensionSurfaceId: "cli-proxy",
+          params: { section: "usage" },
+        });
+      });
+      const cliProxyId = current().layout.state.regions.main.activeSurfaceId;
+      expect(cliProxyId).toBeTruthy();
+      expect(cliProxyId).not.toBe(dashboardId);
+
+      // Move CLI Proxy to the right rail while Usage and quotas is selected.
+      await act(async () => {
+        current().layout.moveSurface(cliProxyId!, "right");
+      });
+      await act(async () => {
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+      });
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+      expect(current().layout.state.regions.right.activeSurfaceId).toBe(cliProxyId);
+
+      const rightRegion = document.querySelector('[data-region="right"]') as HTMLElement;
+      expect(rightRegion).toBeTruthy();
+      const accountsBtn = within(rightRegion).getByRole("button", { name: /Accounts/ });
+      fireEvent.click(accountsBtn);
+
+      // Section click stays inside the docked right-rail pane; center remains Dashboard.
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+      expect(current().layout.state.regions.right.activeSurfaceId).toBe(cliProxyId);
+      expect(current().layout.state.surfaces[cliProxyId!]?.regionAffinity).toBe("right");
+      expect(current().layout.state.surfaces[cliProxyId!]?.params).toEqual({ section: "accounts" });
+      expect(within(rightRegion).getByRole("button", { name: /Accounts/ }).getAttribute("aria-current")).toBe("page");
+
+      // Back still restores the exact CLI Proxy instance to center with its recorded history section.
+      await act(async () => {
+        current().navigation.back();
+      });
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(cliProxyId);
+      expect(current().layout.state.surfaces[cliProxyId!]?.regionAffinity).toBe("main");
+      expect(current().layout.state.surfaces[cliProxyId!]?.params).toEqual({ section: "usage" });
+      expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(cliProxyId);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("T-598: restores a pre-upgrade side-chat tab with target in chatBinding, moves it center, and reopens from Fleet or Nexus without duplicating", async () => {

@@ -150,6 +150,7 @@ type ActionBoardInstance = {
   openItemId?: string | null;
   openThreadId?: string;
   lockedProject: LockedProject | null;
+  inMain?: boolean;
 };
 
 type LockedProject = Readonly<{ id: string; name: string; icon?: string | null; color?: string | null }>;
@@ -193,6 +194,11 @@ export function ActionBoardSurface({
     },
     [contract, updateParams],
   );
+  const surfaceRegionId = contract.chrome?.regionId ?? pane?.slot ?? "main";
+  const inMain =
+    surfaceRegionId === "main" &&
+    contract.chrome?.frame !== "floating" &&
+    contract.chrome?.frame !== "native";
   const detailRequested = surfaceParams.detail === "1";
   const requestedTaskRef = typeof surfaceParams.taskRef === "string" ? surfaceParams.taskRef : null;
 
@@ -218,11 +224,12 @@ export function ActionBoardSurface({
       selection={globalActionBoardSelection}
       openDetail={revealActionBoardDetail}
       lockedProject={null}
+      inMain={inMain}
     />
   );
 }
 
-function ActionBoard({ params, setParams, selection, openDetail, lockedProject, openItemId, openThreadId }: ActionBoardInstance) {
+function ActionBoard({ params, setParams, selection, openDetail, lockedProject, openItemId, openThreadId, inMain = true }: ActionBoardInstance) {
   const [items, setItems] = usePersistentActionItems();
   // The items as last rendered, for a write that patches one of them.
   const itemsRef = useRef(items);
@@ -620,6 +627,18 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                     selectedId={selectedId}
                     onMove={moveAction}
                     onSelect={openTicket}
+                    onOpenProject={
+                      inMain
+                        ? undefined
+                        : (project) =>
+                            updateSurfaceParams({
+                              filter: "all",
+                              project: project.name,
+                              projectId: project.id,
+                              q: "",
+                              view: "list",
+                            })
+                    }
                   />
                 ) : quickCreateView ? (
                   <ProjectBoardFilters scope={lockedProject.id} items={filteredItems} trackItems={trackItems}>

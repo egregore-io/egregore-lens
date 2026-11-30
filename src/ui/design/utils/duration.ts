@@ -30,6 +30,11 @@ function formatSeconds(
   if (underMinute === "seconds" && totalSeconds < 60) {
     return `${totalSeconds}s`;
   }
+  if (totalSeconds >= 3600) {
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    return `${hours}h ${minutes}m`;
+  }
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   return `${minutes}m ${seconds}s`;

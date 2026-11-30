@@ -123,6 +123,9 @@ from lens_nexus_plugin.bridge_models import (
     NexusSendNowArgs,
     NexusPromptArgs,
     NexusQueueMutationArgs,
+    NexusNativeQueuedItem,
+    NexusReconcileNativeQueuedArgs,
+    NexusReconcileNativeQueuedResult,
     NexusQueueMutationResult,
     NexusQueueReceipt,
     NexusPromptOutcome,
@@ -4150,6 +4153,118 @@ class NexusBackend:
                 kind="upstream",
             ) from err
 
+    async def reconcile_native_queued(
+        self, body: NexusReconcileNativeQueuedArgs, app_handle: "AppHandle"
+    ) -> NexusReconcileNativeQueuedResult:
+        """Reconcile completed nativeQueued commands against committed Gateway user_input history."""
+        from lens_nexus_plugin.gateway_recording import (
+            RecordingReadAuthError,
+            find_delivered_user_inputs,
+        )
+
+        generation = self._session_source_generation
+        if body.source_generation != generation:
+            raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
+        scope = await self._recording_auth_scope()
+        if scope.gateway != body.expected_gateway_url or scope.generation != generation:
+            raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
+
+        async def is_current() -> bool:
+            return (
+                self._session_source_generation == generation
+                and scope == await self._recording_auth_scope()
+            )
+
+        requested = [
+            {
+                "commandId": item.command_id,
+                "clientMessageId": item.client_message_id,
+                "text": item.text,
+            }
+            for item in body.commands
+        ]
+        viewer = self._dismissal_viewer(scope.gateway)
+        journal = SubmissionJournal(self._host.storage_dir)
+        cached: list[dict] = []
+        try:
+            cached = await asyncio.to_thread(
+                journal.native_delivered, viewer, body.agent_id, body.session_id, requested
+            )
+        except (OSError, sqlite3.Error, ValueError):
+            logger.exception("native delivery cache read unavailable")
+
+        cached_keys = {
+            (item["commandId"], item["clientMessageId"], item["text"])
+            for item in cached
+        }
+        unresolved = [
+            item
+            for item in requested
+            if (item["commandId"], item["clientMessageId"], item["text"]) not in cached_keys
+        ]
+        if not unresolved:
+            if not await is_current():
+                raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
+            return NexusReconcileNativeQueuedResult(
+                sessionId=body.session_id,
+                sourceGeneration=generation,
+                delivered=[NexusNativeQueuedItem.model_validate(item) for item in cached],
+                complete=True,
+            )
+
+        binding = {
+            "gateway": scope.gateway,
+            "agentId": body.agent_id,
+            "sessionId": body.session_id,
+        }
+        try:
+            credential = await self._recording_auth.acquire(scope, is_current)
+            if not await is_current():
+                raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
+            try:
+                found, complete = await find_delivered_user_inputs(
+                    binding,
+                    credential.access_token,
+                    unresolved,
+                    is_current=is_current,
+                )
+            except Exception as error:
+                if not await is_current():
+                    raise PluginCommandError(
+                        "Gateway history scope changed; discard stale read", kind="config"
+                    ) from None
+                if isinstance(error, RecordingReadAuthError):
+                    self._recording_auth.invalidate_family(scope, credential)
+                raise
+        except PluginCommandError:
+            raise
+        except Exception as error:
+            raise PluginCommandError(str(error), kind="unavailable") from error
+
+        if not await is_current():
+            raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
+
+        if found:
+            try:
+                await asyncio.to_thread(
+                    journal.record_native_delivered,
+                    viewer,
+                    body.agent_id,
+                    body.session_id,
+                    found,
+                    now=int(time.time() * 1000),
+                )
+            except (OSError, sqlite3.Error, ValueError):
+                logger.exception("native delivery cache write unavailable")
+
+        delivered = [*cached, *found]
+        return NexusReconcileNativeQueuedResult(
+            sessionId=body.session_id,
+            sourceGeneration=generation,
+            delivered=[NexusNativeQueuedItem.model_validate(item) for item in delivered],
+            complete=complete,
+        )
+
     async def observe_stop(
         self, body: NexusObserveArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
@@ -4403,6 +4518,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.interrupt)
     host.command(backend.queue_mutate)
     host.command(backend.queue_snapshot)
+    host.command(backend.reconcile_native_queued)
     host.command(backend.commands)
     host.command(backend.session_skills)
     host.command(backend.command)

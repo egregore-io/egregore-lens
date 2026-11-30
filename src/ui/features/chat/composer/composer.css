@@ -2055,6 +2055,88 @@
   .lens-composer-subagents-row {
     padding: 0;
   }
+
+  /* ── AuxActionCardFrame.tsx & consolidated auxbar bands ────────────── */
+
+  .lens-aux-action-card {
+    min-width: 0;
+  }
+
+  .lens-aux-action-card-head {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-width: 0;
+  }
+
+  .lens-aux-action-card-trailing {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--lens-space-1) / 2);
+    margin-inline-start: auto;
+    flex-shrink: 0;
+  }
+
+  .lens-aux-action-card-body-plain {
+    min-width: 0;
+  }
+
+  .lens-aux-action-pager {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--lens-space-1) / 2);
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+    flex-shrink: 0;
+  }
+
+  .lens-aux-action-pager-count {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-aux-action-pager-btn {
+    flex-shrink: 0;
+  }
+
+  .lens-aux-action-pager-icon {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+  }
+
+  .lens-composer-auxbar-action-band {
+    min-width: 0;
+  }
+
+  .lens-composer-auxbar-notice-band {
+    min-width: 0;
+    padding: var(--lens-space-1) var(--lens-space-2) 0;
+  }
+
+  .lens-composer-auxbar-quotes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+    min-width: 0;
+    padding: var(--lens-space-2) var(--lens-space-3) var(--lens-space-1);
+  }
+
+  /* Embedded interactive dock inside .lens-composer-auxbar shares the bar's
+     surface without stacking a second floating card frame above it. */
+  .lens-composer-auxbar .lens-interactive-dock[data-embedded="true"] {
+    margin-block-end: 0;
+    gap: 0;
+  }
+
+  .lens-composer-auxbar
+    .lens-interactive-dock[data-embedded="true"]
+    .lens-interactive-frame[data-placement="dock"] {
+    border: 0;
+    border-bottom: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-border-subtle) 65%, transparent);
+    border-radius: 0;
+    background: transparent;
+  }
 }
 
 /* Contract addOns.custom chips (identity / mode affordances). */

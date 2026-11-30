@@ -17,7 +17,6 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   Clock,
   ExternalLink,
@@ -64,7 +63,16 @@ import {
   selectVisibleControlRequestsForSession,
   userMayAnswerControlRequest,
 } from "../controlRequestFormat";
+import {
+  AuxActionCardFrame,
+  AuxActionCardPager,
+} from "./AuxActionCardFrame";
 import { AuxNoticeStrip, type AuxNoticeStripTone } from "./AuxNoticeStrip";
+import {
+  ChatItemReplyTray,
+  ChatQuoteTray,
+} from "../quotes/ChatQuoteCards";
+import { useChatQuoteTraySlot } from "../quotes/chatAuxQuoteContext";
 import {
   ComposerStopProvider,
   useComposerStopCoordinator,
@@ -150,6 +158,10 @@ export function useHeldControlPressGuard(): ControlPressGuard {
 
 interface AuxiliaryChatBarProps {
   children?: ReactNode;
+  /** Optional docked action card band (e.g. embedded InteractiveElementDock). */
+  actionBand?: ReactNode;
+  /** Optional auxiliary notice strip band (e.g. Nexus compaction cues). */
+  noticeBand?: ReactNode;
   className?: string;
   forceVisible?: boolean;
   showWorkingState?: boolean;
@@ -226,7 +238,7 @@ function useControlRequestPager(
   };
 }
 
-function ControlRequestSection({
+function ControlRequestActionSection({
   pager,
   pressGuard,
   onToggleTranscript,
@@ -238,32 +250,62 @@ function ControlRequestSection({
   transcriptOpen?: boolean;
 }) {
   const pendingPagerFocusRef = useRef<"prev" | "next" | null>(null);
-  if (pager.activeRequest) {
-    return (
-      <ControlRequestRow
-        entry={pager.activeRequest.entry}
-        presentation={pager.activeRequest.presentation}
-        respond={pager.activeRequest.respond}
-        pressGuard={pressGuard}
-        queueIndex={pager.activeIndex}
-        queueCount={pager.queueCount}
-        onPrev={pager.onPrev}
-        onNext={pager.onNext}
-        pendingPagerFocusRef={pendingPagerFocusRef}
-        onToggleTranscript={onToggleTranscript}
-        transcriptOpen={transcriptOpen}
-      />
-    );
+  if (!pager.activeRequest) return null;
+  return (
+    <ControlRequestRow
+      entry={pager.activeRequest.entry}
+      presentation={pager.activeRequest.presentation}
+      respond={pager.activeRequest.respond}
+      pressGuard={pressGuard}
+      queueIndex={pager.activeIndex}
+      queueCount={pager.queueCount}
+      onPrev={pager.onPrev}
+      onNext={pager.onNext}
+      pendingPagerFocusRef={pendingPagerFocusRef}
+      onToggleTranscript={onToggleTranscript}
+      transcriptOpen={transcriptOpen}
+    />
+  );
+}
+
+function AuxQuoteBand({ chatId }: { chatId: string }) {
+  const quoteSlot = useChatQuoteTraySlot();
+  const claimantId = useId();
+  const canClaim = quoteSlot !== null && quoteSlot.chatId === chatId;
+  const claimQuoteSlot = quoteSlot?.claim;
+
+  useLayoutEffect(() => {
+    if (!canClaim || !claimQuoteSlot) return;
+    return claimQuoteSlot(claimantId);
+  }, [canClaim, claimQuoteSlot, claimantId]);
+
+  if (
+    !canClaim ||
+    !quoteSlot ||
+    quoteSlot.claimedBy !== claimantId ||
+    (quoteSlot.quotes.length === 0 && quoteSlot.items.length === 0)
+  ) {
+    return null;
   }
-  if (pager.settledNotice) {
-    return (
-      <SettledControlRequestRow
-        key={pager.settledNotice.key}
-        notice={pager.settledNotice}
+
+  return (
+    <div
+      className="lens-composer-auxbar-quotes"
+      data-aux-quote-band=""
+      data-testid="auxbar-quote-band"
+    >
+      <ChatQuoteTray
+        onRemove={quoteSlot.removeQuote}
+        quotes={quoteSlot.quotes}
       />
-    );
-  }
-  return null;
+      <ChatItemReplyTray
+        items={quoteSlot.items}
+        onAdvance={quoteSlot.advanceItem}
+        onAnswer={quoteSlot.setItemAnswer}
+        onRemove={quoteSlot.removeItem}
+      />
+    </div>
+  );
 }
 
 function LiveSubagentsRow({
@@ -310,6 +352,8 @@ export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
 
 function ContractAuxiliaryChatBar({
   children,
+  actionBand,
+  noticeBand,
   className,
   showWorkingState = false,
   transcriptOpen = false,
@@ -359,12 +403,25 @@ function ContractAuxiliaryChatBar({
   return (
     <ComposerStopProvider coordinator={stopCoordinator}>
       <div className={cn("lens-composer-auxbar", className)}>
-        <ControlRequestSection
+        <ControlRequestActionSection
           pager={controlPager}
           pressGuard={pressGuard}
           onToggleTranscript={onToggleTranscript}
           transcriptOpen={transcriptOpen}
         />
+        {actionBand ? (
+          <div className="lens-composer-auxbar-action-band">{actionBand}</div>
+        ) : null}
+        {!controlPager.activeRequest && controlPager.settledNotice ? (
+          <SettledControlRequestRow
+            key={controlPager.settledNotice.key}
+            notice={controlPager.settledNotice}
+          />
+        ) : null}
+        {noticeBand ? (
+          <div className="lens-composer-auxbar-notice-band">{noticeBand}</div>
+        ) : null}
+        <AuxQuoteBand chatId={contract.core.identity.chatId} />
         {runtimeQueue ? (
           <DurableQueueRows
             key={contract.core.identity.chatId}
@@ -417,6 +474,8 @@ function ContractAuxiliaryChatBar({
 
 function SessionAuxiliaryChatBar({
   children,
+  actionBand,
+  noticeBand,
   className,
   forceVisible = false,
   showWorkingState = false,
@@ -533,14 +592,29 @@ function SessionAuxiliaryChatBar({
   return (
     <ComposerStopProvider coordinator={stopCoordinator}>
       <div className={cn("lens-composer-auxbar", className)}>
+        {showTop ? (
+          <ControlRequestActionSection
+            pager={controlPager}
+            pressGuard={pressGuard}
+            onToggleTranscript={onToggleTranscript}
+            transcriptOpen={transcriptOpen}
+          />
+        ) : null}
+        {actionBand ? (
+          <div className="lens-composer-auxbar-action-band">{actionBand}</div>
+        ) : null}
+        {showTop && !controlPager.activeRequest && controlPager.settledNotice ? (
+          <SettledControlRequestRow
+            key={controlPager.settledNotice.key}
+            notice={controlPager.settledNotice}
+          />
+        ) : null}
+        {noticeBand ? (
+          <div className="lens-composer-auxbar-notice-band">{noticeBand}</div>
+        ) : null}
+        <AuxQuoteBand chatId={contract.core.identity.chatId} />
         {showTop && (
           <>
-            <ControlRequestSection
-              pager={controlPager}
-              pressGuard={pressGuard}
-              onToggleTranscript={onToggleTranscript}
-              transcriptOpen={transcriptOpen}
-            />
             {pending.length > 0 && !controlPager.activeRequest ? (
               <DurableQueueRows
                 key={contract.core.identity.chatId}
@@ -1211,83 +1285,6 @@ function SettledControlRequestRow({
   );
 }
 
-function ControlRequestPager({
-  queueIndex,
-  queueCount,
-  onPrev,
-  onNext,
-  pendingFocusRef,
-}: {
-  queueIndex: number;
-  queueCount: number;
-  onPrev?: () => void;
-  onNext?: () => void;
-  pendingFocusRef?: MutableRefObject<"prev" | "next" | null>;
-}) {
-  const prevRef = useRef<HTMLButtonElement | null>(null);
-  const nextRef = useRef<HTMLButtonElement | null>(null);
-
-  useLayoutEffect(() => {
-    const intent = pendingFocusRef?.current ?? null;
-    if (!intent) return;
-    pendingFocusRef!.current = null;
-    const preferred = intent === "next" ? nextRef.current : prevRef.current;
-    const fallback = intent === "next" ? prevRef.current : nextRef.current;
-    const target =
-      preferred && !preferred.disabled
-        ? preferred
-        : fallback && !fallback.disabled
-          ? fallback
-          : null;
-    if (target && document.activeElement !== target) {
-      target.focus();
-    }
-  }, [onNext, onPrev, pendingFocusRef, queueCount, queueIndex]);
-
-  if (queueCount <= 1) return null;
-  return (
-    <span className="lens-composer-auxbar-pager">
-      <IconButton
-        ref={prevRef}
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        disabled={!onPrev}
-        onClick={() => {
-          if (!onPrev) return;
-          if (pendingFocusRef) pendingFocusRef.current = "prev";
-          onPrev();
-        }}
-        className="lens-composer-auxbar-icon-btn"
-        aria-label="Previous request"
-        title="Previous request"
-      >
-        <ChevronLeft className="lens-composer-icon-sm" />
-      </IconButton>
-      <span className="lens-composer-auxbar-pager-count">
-        {queueIndex + 1}/{queueCount}
-      </span>
-      <IconButton
-        ref={nextRef}
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        disabled={!onNext}
-        onClick={() => {
-          if (!onNext) return;
-          if (pendingFocusRef) pendingFocusRef.current = "next";
-          onNext();
-        }}
-        className="lens-composer-auxbar-icon-btn"
-        aria-label="Next request"
-        title="Next request"
-      >
-        <ChevronRight className="lens-composer-icon-sm" />
-      </IconButton>
-    </span>
-  );
-}
-
 export function WaitingControlRequest({
   request,
   pressGuard,
@@ -1676,47 +1673,60 @@ function ControlRequestRow({
 
   if (!isPermissionBar) {
     return (
-      <div
+      <AuxActionCardFrame
         ref={rowRef}
         tabIndex={-1}
-        className="lens-composer-auxbar-primary u-row u-gap-2"
-      >
-        <div className="lens-composer-auxbar-control u-min-w-0 u-flex-1 u-row u-gap-2">
-          <span className="lens-composer-auxbar-control-kicker u-shrink-0">
-            {kicker}
-          </span>
-          <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
-            {title}
-          </span>
-          {detail && <span className="lens-composer-auxbar-meta">{detail}</span>}
-        </div>
-        <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
-          <ControlRequestPager
-            queueIndex={queueIndex}
-            queueCount={queueCount}
+        headerClassName="lens-composer-auxbar-primary u-row u-gap-2"
+        trailingClassName="lens-composer-auxbar-control-actions u-row u-shrink-0"
+        expanded={false}
+        leading={
+          <div className="lens-composer-auxbar-control u-min-w-0 u-flex-1 u-row u-gap-2">
+            <span className="lens-composer-auxbar-control-kicker u-shrink-0">
+              {kicker}
+            </span>
+            <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
+              {title}
+            </span>
+            {detail && <span className="lens-composer-auxbar-meta">{detail}</span>}
+          </div>
+        }
+        pager={
+          <AuxActionCardPager
+            index={queueIndex}
+            count={queueCount}
             onPrev={onPrev}
             onNext={onNext}
+            prevLabel="Previous request"
+            nextLabel="Next request"
             pendingFocusRef={pendingPagerFocusRef}
+            className="lens-composer-auxbar-pager"
+            countClassName="lens-composer-auxbar-pager-count"
+            buttonClassName="lens-composer-auxbar-icon-btn"
+            iconClassName="lens-composer-icon-sm"
           />
-          {renderActionButtons()}
-          {onToggleTranscript && (
-            <IconButton
-              type="button"
-              onClick={onToggleTranscript}
-              variant="ghost"
-              size="icon-xs"
-              className="lens-composer-auxbar-icon-btn"
-              title={transcriptOpen ? "Hide transcript" : "Show transcript"}
-              aria-label="Toggle transcript"
-            >
-              <ChevronRight
-                className="lens-composer-icon lens-composer-auxbar-chevron"
-                data-open={transcriptOpen ? "true" : "false"}
-              />
-            </IconButton>
-          )}
-        </div>
-      </div>
+        }
+        actions={
+          <>
+            {renderActionButtons()}
+            {onToggleTranscript && (
+              <IconButton
+                type="button"
+                onClick={onToggleTranscript}
+                variant="ghost"
+                size="icon-xs"
+                className="lens-composer-auxbar-icon-btn"
+                title={transcriptOpen ? "Hide transcript" : "Show transcript"}
+                aria-label="Toggle transcript"
+              >
+                <ChevronRight
+                  className="lens-composer-icon lens-composer-auxbar-chevron"
+                  data-open={transcriptOpen ? "true" : "false"}
+                />
+              </IconButton>
+            )}
+          </>
+        }
+      />
     );
   }
 
@@ -1810,83 +1820,99 @@ function ControlRequestRow({
   const formLayout = waitingView?.answerSingleChoice === false;
 
   return (
-    <div
+    <AuxActionCardFrame
       ref={rowRef}
       tabIndex={-1}
       className="lens-composer-auxbar-perm"
+      headerClassName="lens-composer-auxbar-perm-head u-row u-gap-2"
+      trailingClassName="lens-composer-auxbar-perm-meta u-row u-shrink-0"
       data-request-key={entry.key}
       data-request-kind={kind}
-    >
-      {!waitingView && <div className="lens-composer-auxbar-perm-head u-row u-gap-2">
+      showHeader={!waitingView}
+      expanded
+      leading={
         <span className="lens-composer-auxbar-control-kicker u-shrink-0">
           <KickerIcon className="lens-composer-auxbar-kicker-icon" aria-hidden="true" />
           <span>{kicker}</span>
         </span>
+      }
+      title={
         <span className="lens-composer-auxbar-label u-min-w-0 u-flex-1 u-truncate" title={title}>
           {title}
         </span>
-        <div className="lens-composer-auxbar-perm-meta u-row u-shrink-0">
-          {remainingSec !== null && (
-            <span
-              className="lens-composer-auxbar-countdown"
-              data-low={countdownLow ? "true" : "false"}
-              title="Time left to answer"
-              aria-label={`Time remaining ${formatCountdown(remainingSec)}`}
-            >
-              {countdownFraction !== null && (
-                <svg
-                  className="lens-composer-auxbar-countdown-ring"
-                  viewBox="0 0 14 14"
-                  aria-hidden="true"
-                >
-                  <circle
-                    className="lens-composer-auxbar-countdown-bg"
-                    cx="7"
-                    cy="7"
-                    r={countdownRingRadius}
-                  />
-                  <circle
-                    className="lens-composer-auxbar-countdown-fg"
-                    cx="7"
-                    cy="7"
-                    r={countdownRingRadius}
-                    strokeDasharray={countdownCircumference.toFixed(2)}
-                    strokeDashoffset={(
-                      countdownCircumference *
-                      (1 - countdownFraction)
-                    ).toFixed(2)}
-                  />
-                </svg>
-              )}
-              <span>{formatCountdown(remainingSec)}</span>
-            </span>
-          )}
-          <ControlRequestPager
-            queueIndex={queueIndex}
-            queueCount={queueCount}
-            onPrev={onPrev}
-            onNext={onNext}
-            pendingFocusRef={pendingPagerFocusRef}
-          />
-          {hasExpandableDetails && (
-            <IconButton
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => setDetailsOpen((open) => !open)}
-              className="lens-composer-auxbar-icon-btn"
-              aria-expanded={detailsOpen}
-              aria-label={detailsOpen ? "Collapse details" : "Expand details"}
-              title={detailsOpen ? "Collapse details" : "Show full details"}
-            >
-              <ChevronDown
-                className="lens-composer-icon-sm lens-composer-auxbar-expand-chevron"
-                data-open={detailsOpen ? "true" : "false"}
-              />
-            </IconButton>
-          )}
-        </div>
-      </div>}
+      }
+      meta={
+        remainingSec !== null ? (
+          <span
+            className="lens-composer-auxbar-countdown"
+            data-low={countdownLow ? "true" : "false"}
+            title="Time left to answer"
+            aria-label={`Time remaining ${formatCountdown(remainingSec)}`}
+          >
+            {countdownFraction !== null && (
+              <svg
+                className="lens-composer-auxbar-countdown-ring"
+                viewBox="0 0 14 14"
+                aria-hidden="true"
+              >
+                <circle
+                  className="lens-composer-auxbar-countdown-bg"
+                  cx="7"
+                  cy="7"
+                  r={countdownRingRadius}
+                />
+                <circle
+                  className="lens-composer-auxbar-countdown-fg"
+                  cx="7"
+                  cy="7"
+                  r={countdownRingRadius}
+                  strokeDasharray={countdownCircumference.toFixed(2)}
+                  strokeDashoffset={(
+                    countdownCircumference *
+                    (1 - countdownFraction)
+                  ).toFixed(2)}
+                />
+              </svg>
+            )}
+            <span>{formatCountdown(remainingSec)}</span>
+          </span>
+        ) : null
+      }
+      pager={
+        <AuxActionCardPager
+          index={queueIndex}
+          count={queueCount}
+          onPrev={onPrev}
+          onNext={onNext}
+          prevLabel="Previous request"
+          nextLabel="Next request"
+          pendingFocusRef={pendingPagerFocusRef}
+          className="lens-composer-auxbar-pager"
+          countClassName="lens-composer-auxbar-pager-count"
+          buttonClassName="lens-composer-auxbar-icon-btn"
+          iconClassName="lens-composer-icon-sm"
+        />
+      }
+      actions={
+        hasExpandableDetails ? (
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            onClick={() => setDetailsOpen((open) => !open)}
+            className="lens-composer-auxbar-icon-btn"
+            aria-expanded={detailsOpen}
+            aria-label={detailsOpen ? "Collapse details" : "Expand details"}
+            title={detailsOpen ? "Collapse details" : "Show full details"}
+          >
+            <ChevronDown
+              className="lens-composer-icon-sm lens-composer-auxbar-expand-chevron"
+              data-open={detailsOpen ? "true" : "false"}
+            />
+          </IconButton>
+        ) : null
+      }
+    >
 
       {hasExpandableDetails && (
         <div
@@ -2258,7 +2284,7 @@ function ControlRequestRow({
           </div>
         </div>
       )}
-    </div>
+    </AuxActionCardFrame>
   );
 }
 

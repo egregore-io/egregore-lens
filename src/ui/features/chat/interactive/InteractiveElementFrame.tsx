@@ -21,11 +21,14 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, CornerDownRight, LocateFixed, Pin, X } from "lucide-react";
+import { ChevronDown, CornerDownRight, LocateFixed, Pin, X } from "lucide-react";
 import { Button, IconButton } from "@/ui/design/primitives";
+import {
+  AuxActionCardFrame,
+  AuxActionCardPager,
+} from "@/ui/features/chat/composer/AuxActionCardFrame";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
 import { ChatRowRevealContext, createChatRowReveal, useChatRowReveal } from "@/ui/features/chat/lens-copilot/revealChatRow";
 import {
@@ -47,6 +50,16 @@ import { useBoundedLocalRecord } from "./boundedLocalRecords";
 /** Transcript rows carry this metadata key to name their element. */
 export const INTERACTIVE_ELEMENT_ID_KEY = "interactiveElementId";
 
+type DockClaimant = {
+  id: string;
+  priority: "embedded" | "standalone";
+};
+
+function resolveDockOwner(claimants: readonly DockClaimant[]): string | null {
+  const embedded = claimants.find((entry) => entry.priority === "embedded");
+  return (embedded ?? claimants[0])?.id ?? null;
+}
+
 type InteractiveElementsContextValue = {
   ownerKey: string;
   elements: readonly InteractiveElementInstance[];
@@ -55,6 +68,8 @@ type InteractiveElementsContextValue = {
   borrow(id: string, visit: symbol): () => void;
   dockCurrentId: string | null;
   showInDock(id: string): void;
+  dockOwnerId: string | null;
+  claimDock(id: string, priority: "embedded" | "standalone"): () => void;
 };
 
 const InteractiveElementsContext = createContext<InteractiveElementsContextValue | null>(null);
@@ -71,6 +86,22 @@ export function InteractiveElementsProvider({
 }) {
   const [dockCurrentId, setDockCurrentId] = useState<string | null>(null);
   const [borrowed, setBorrowed] = useState<InteractiveElementsContextValue["borrowed"]>(null);
+  const dockClaimantsRef = useRef<DockClaimant[]>([]);
+  const [dockOwnerId, setDockOwnerId] = useState<string | null>(null);
+  const claimDock = useCallback(
+    (id: string, priority: "embedded" | "standalone") => {
+      const existing = dockClaimantsRef.current.filter((entry) => entry.id !== id);
+      dockClaimantsRef.current = [...existing, { id, priority }];
+      const nextOwner = resolveDockOwner(dockClaimantsRef.current);
+      setDockOwnerId((current) => (current === nextOwner ? current : nextOwner));
+      return () => {
+        dockClaimantsRef.current = dockClaimantsRef.current.filter((entry) => entry.id !== id);
+        const fallbackOwner = resolveDockOwner(dockClaimantsRef.current);
+        setDockOwnerId((current) => (current === fallbackOwner ? current : fallbackOwner));
+      };
+    },
+    [],
+  );
   const borrow = useCallback((id: string, visit: symbol) => {
     setBorrowed({ id, visit });
     return () => setBorrowed(current => current?.visit === visit ? null : current);
@@ -84,8 +115,10 @@ export function InteractiveElementsProvider({
       byId: new Map(owned.map((element) => [element.id, element])),
       borrowed, borrow, dockCurrentId,
       showInDock: setDockCurrentId,
+      dockOwnerId,
+      claimDock,
     }),
-    [borrowed, borrow, dockCurrentId, owned, ownerKey],
+    [borrowed, borrow, claimDock, dockCurrentId, dockOwnerId, owned, ownerKey],
   );
   return (
     <ChatRowRevealContext.Provider value={rowReveal}>
@@ -96,6 +129,34 @@ export function InteractiveElementsProvider({
 
 export function useInteractiveElements(): InteractiveElementsContextValue | null {
   return useContext(InteractiveElementsContext);
+}
+
+function TypedElementBody({
+  instance,
+  type,
+  mode,
+  sender,
+  borrowed,
+  placement,
+}: {
+  instance: InteractiveElementInstance;
+  type: InteractiveElementType;
+  mode: "interactive" | "sterile";
+  sender: InteractiveElementInstance["host"]["sendPrompt"];
+  borrowed: boolean;
+  placement: InteractiveElementPlacement;
+}) {
+  const sendPrompt = useInteractiveSender(borrowed ? undefined : sender);
+  return (
+    <type.Render
+      instance={{
+        ...instance,
+        mode,
+        host: { ownerLabel: instance.host.ownerLabel, ...(sender && { sendPrompt }) },
+      }}
+      placement={placement}
+    />
+  );
 }
 
 function FrameView({
@@ -125,76 +186,57 @@ function FrameView({
   const canSend = Boolean(description.active && description.canSend && instance.host.sendPrompt);
   const mode = canSend ? (preferences?.mode ?? instance.mode ?? "interactive") : "sterile";
   const sender = mode === "interactive" ? instance.host.sendPrompt : undefined;
-  const sendPrompt = useInteractiveSender(borrowed ? undefined : sender);
   const titleId = useId();
   const bodyId = useId();
-  const rootRef = useRef<HTMLDivElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
-  const focusInside = useRef(false);
   const stub = placement === "inline" && pinned;
   const showBody = expanded && !stub;
-
-  // A body that closed while it held focus hands focus to the title button,
-  // never to the document body. Nothing else here moves focus.
-  useLayoutEffect(() => {
-    if (showBody || !focusInside.current) return;
-    const active = document.activeElement;
-    if (!active || active === document.body || rootRef.current?.contains(active)) {
-      toggleRef.current?.focus();
-    }
-  }, [showBody]);
-
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== "Escape" || event.defaultPrevented || !showBody) return;
-    event.preventDefault();
-    focusInside.current = true;
-    setExpanded(false);
-  };
 
   const dismiss = description.dismiss ?? {
     label: `Dismiss ${description.title}`,
     run: () => updateInteractiveElementPreferences(key, { dismissed: true }),
   };
+
   return (
-    <div
-      ref={rootRef}
+    <AuxActionCardFrame
       role="group"
       aria-labelledby={titleId}
       className="lens-interactive-frame"
+      headerClassName="lens-interactive-head"
+      trailingClassName="lens-interactive-actions"
+      bodyClassName="lens-interactive-body"
+      bodyId={bodyId}
+      bodyInert={borrowed}
+      bodyDataAttributes={{ "data-placement": placement }}
       data-placement={placement}
       data-pinned={pinned ? "true" : "false"}
       data-active={description.active ? "true" : "false"}
       data-mode={mode}
       data-testid="interactive-element-frame"
       data-element-id={instance.id}
-      onKeyDown={onKeyDown}
-      onFocus={() => {
-        focusInside.current = true;
-      }}
-      onBlur={(event) => {
-        if (rootRef.current?.contains(event.relatedTarget as Node | null)) return;
-        // Decided after this commit: a control removed by a collapse blurs
-        // first, and the layout effect above must still see focus inside.
-        queueMicrotask(() => {
-          if (!rootRef.current?.contains(document.activeElement)) focusInside.current = false;
-        });
-      }}
-    >
-      <div className="lens-interactive-head">
-        <IconButton
-          variant="ghost"
-          size="icon-xs"
-          aria-label={`Pin ${description.title}`}
-          aria-pressed={pinned}
-          title={pinned ? "Unpin" : "Pin above the composer"}
-          data-testid="interactive-element-pin"
-          onClick={() => setInteractiveElementPinned(instance.ownerKey, instance.id, !pinned, description.active)}
-        >
-          <Pin aria-hidden="true" className="lens-interactive-icon" fill={pinned ? "currentColor" : "none"} />
-        </IconButton>
-        <span className="lens-interactive-glyph" aria-hidden="true">
-          {description.glyph}
-        </span>
+      titleToggleRef={toggleRef}
+      expanded={showBody}
+      restoreFocusOnBodyClose
+      onEscapeCollapse={showBody ? () => setExpanded(false) : undefined}
+      leading={
+        <>
+          <IconButton
+            variant="ghost"
+            size="icon-xs"
+            aria-label={`Pin ${description.title}`}
+            aria-pressed={pinned}
+            title={pinned ? "Unpin" : "Pin above the composer"}
+            data-testid="interactive-element-pin"
+            onClick={() => setInteractiveElementPinned(instance.ownerKey, instance.id, !pinned, description.active)}
+          >
+            <Pin aria-hidden="true" className="lens-interactive-icon" fill={pinned ? "currentColor" : "none"} />
+          </IconButton>
+          <span className="lens-interactive-glyph" aria-hidden="true">
+            {description.glyph}
+          </span>
+        </>
+      }
+      title={
         <button
           ref={toggleRef}
           type="button"
@@ -209,10 +251,16 @@ function FrameView({
         >
           {description.title}
         </button>
-        {description.summary ? <span className="lens-interactive-summary">{description.summary}</span> : null}
-        <span className="lens-interactive-actions">
-          {pager}
-          {!stub && (
+      }
+      meta={
+        description.summary ? (
+          <span className="lens-interactive-summary">{description.summary}</span>
+        ) : null
+      }
+      pager={pager}
+      actions={
+        !stub ? (
+          <>
             <Button
               type="button"
               size="xs"
@@ -224,8 +272,6 @@ function FrameView({
             >
               {mode === "interactive" ? "Interactive" : "Sterile"}
             </Button>
-          )}
-          {!stub ? (
             <IconButton
               variant="ghost"
               size="icon-xs"
@@ -235,8 +281,6 @@ function FrameView({
             >
               <LocateFixed aria-hidden="true" className="lens-interactive-icon" />
             </IconButton>
-          ) : null}
-          {!stub ? (
             <IconButton
               variant="ghost"
               size="icon-xs"
@@ -252,8 +296,6 @@ function FrameView({
                 data-open={showBody ? "true" : "false"}
               />
             </IconButton>
-          ) : null}
-          {!stub ? (
             <IconButton
               variant="ghost"
               size="icon-xs"
@@ -263,22 +305,20 @@ function FrameView({
             >
               <X aria-hidden="true" className="lens-interactive-icon" />
             </IconButton>
-          ) : null}
-        </span>
-      </div>
-      {showBody ? (
-        <div id={bodyId} className="lens-interactive-body" data-placement={placement} ref={node => { if (node) node.inert = borrowed; }}>
-          <type.Render
-            instance={{
-              ...instance,
-              mode,
-              host: { ownerLabel: instance.host.ownerLabel, ...(sender && { sendPrompt }) },
-            }}
-            placement={placement}
-          />
-        </div>
-      ) : null}
-    </div>
+          </>
+        ) : null
+      }
+    >
+      <TypedElementBody
+        key={`${key}\u0000${instance.type}`}
+        instance={instance}
+        type={type}
+        mode={mode}
+        sender={sender}
+        borrowed={borrowed}
+        placement={placement}
+      />
+    </AuxActionCardFrame>
   );
 }
 
@@ -361,25 +401,46 @@ export function InteractiveElementReferenceTurn({ content, metadata }: SpecialCh
   );
 }
 
-function TypedDockSlot({
+function TypedDockProbe({
   instance,
   type,
-  current,
   report,
-  pager,
 }: {
   instance: InteractiveElementInstance;
   type: InteractiveElementType;
-  current: boolean;
   report(id: string, pinned: boolean): void;
-  pager: ReactNode;
 }) {
-  const { description, pinned } = useFrameDescription(instance, type);
+  const { pinned } = useFrameDescription(instance, type);
   useLayoutEffect(() => {
     report(instance.id, pinned);
   }, [instance.id, pinned, report]);
   useLayoutEffect(() => () => report(instance.id, false), [instance.id, report]);
-  if (!pinned || !current) return null;
+  return null;
+}
+
+function DockProbe({
+  instance,
+  report,
+}: {
+  instance: InteractiveElementInstance;
+  report(id: string, pinned: boolean): void;
+}) {
+  const type = useInteractiveElementType(instance.type);
+  if (!type) return null;
+  return <TypedDockProbe key={instance.type} instance={instance} type={type} report={report} />;
+}
+
+function TypedActiveDockedSlot({
+  instance,
+  type,
+  pager,
+}: {
+  instance: InteractiveElementInstance;
+  type: InteractiveElementType;
+  pager: ReactNode;
+}) {
+  const { description, pinned } = useFrameDescription(instance, type);
+  if (!pinned) return null;
   return (
     <FrameView
       instance={instance}
@@ -392,15 +453,16 @@ function TypedDockSlot({
   );
 }
 
-function DockSlot(props: {
+function ActiveDockedSlot({
+  instance,
+  pager,
+}: {
   instance: InteractiveElementInstance;
-  current: boolean;
-  report(id: string, pinned: boolean): void;
   pager: ReactNode;
 }) {
-  const type = useInteractiveElementType(props.instance.type);
+  const type = useInteractiveElementType(instance.type);
   if (!type) return null;
-  return <TypedDockSlot key={props.instance.type} {...props} type={type} />;
+  return <TypedActiveDockedSlot key={instance.type} instance={instance} type={type} pager={pager} />;
 }
 
 /** Announces elements that appear after mount (never the ones already there). */
@@ -426,14 +488,24 @@ function ArrivalAnnouncer({ elements }: { elements: readonly InteractiveElementI
 
 /**
  * The dock above the composer: the chat's pinned elements, one shown at a
- * time (oldest first) with a pager. Inside the chat's bottom chrome it is
- * measured with the composer, so the transcript reserves its height and it
- * never covers the message being read; the composer stays usable.
+ * time (oldest first) with a pager. Inside the chat's bottom chrome (and
+ * embedded inside AuxiliaryChatBar when hosted by Composer) it is measured
+ * with the composer, so the transcript reserves its height and it never covers
+ * the message being read; the composer stays usable.
  */
-export function InteractiveElementDock() {
+export function InteractiveElementDock({ embedded = false }: { embedded?: boolean } = {}) {
   const context = useInteractiveElements();
+  const claimantId = useId();
+  const claimDock = context?.claimDock;
+  const priority = embedded ? "embedded" : "standalone";
+  useLayoutEffect(() => {
+    if (!claimDock) return;
+    return claimDock(claimantId, priority);
+  }, [claimDock, claimantId, priority]);
+
   const [pinnedIds, setPinnedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [localCurrent, setLocalCurrent] = useState<string | null>(null);
+  const pendingPagerFocusRef = useRef<"prev" | "next" | null>(null);
   const report = useCallback((id: string, pinned: boolean) => {
     setPinnedIds((previous) => {
       if (previous.has(id) === pinned) return previous;
@@ -448,8 +520,12 @@ export function InteractiveElementDock() {
     if (requested) setLocalCurrent(requested);
   }, [requested]);
   if (!context) return null;
+  if (context.dockOwnerId !== null && context.dockOwnerId !== claimantId) {
+    return null;
+  }
   const order = context.elements.map((element) => element.id).filter((id) => pinnedIds.has(id));
   const currentId = localCurrent && order.includes(localCurrent) ? localCurrent : (order[0] ?? null);
+  const currentElement = currentId ? context.byId.get(currentId) ?? null : null;
   const index = currentId ? order.indexOf(currentId) : -1;
   const move = (step: number) => {
     const next = order[(index + step + order.length) % order.length];
@@ -460,15 +536,19 @@ export function InteractiveElementDock() {
   };
   const pager =
     order.length > 1 ? (
-      <span className="lens-interactive-pager">
-        <IconButton variant="ghost" size="icon-xs" aria-label="Previous pinned element" onClick={() => move(-1)}>
-          <ChevronLeft aria-hidden="true" className="lens-interactive-icon" />
-        </IconButton>
-        <span className="lens-interactive-pager-count">{`${index + 1} of ${order.length}`}</span>
-        <IconButton variant="ghost" size="icon-xs" aria-label="Next pinned element" onClick={() => move(1)}>
-          <ChevronRight aria-hidden="true" className="lens-interactive-icon" />
-        </IconButton>
-      </span>
+      <AuxActionCardPager
+        index={index}
+        count={order.length}
+        onPrev={() => move(-1)}
+        onNext={() => move(1)}
+        prevLabel="Previous pinned element"
+        nextLabel="Next pinned element"
+        format="of"
+        pendingFocusRef={pendingPagerFocusRef}
+        className="lens-interactive-pager"
+        countClassName="lens-interactive-pager-count"
+        iconClassName="lens-interactive-icon"
+      />
     ) : null;
   return (
     <div
@@ -476,18 +556,20 @@ export function InteractiveElementDock() {
       role={order.length ? "region" : undefined}
       aria-label={order.length ? "Pinned interactive elements" : undefined}
       data-empty={order.length === 0 ? "true" : "false"}
+      data-embedded={embedded ? "true" : undefined}
       data-testid="interactive-element-dock"
     >
       <ArrivalAnnouncer elements={context.elements} />
       {context.elements.map((element) => (
-        <DockSlot
+        <DockProbe
           key={interactiveElementKey(element.ownerKey, element.id)}
           instance={element}
-          current={element.id === currentId}
           report={report}
-          pager={pager}
         />
       ))}
+      {currentElement ? (
+        <ActiveDockedSlot instance={currentElement} pager={pager} />
+      ) : null}
     </div>
   );
 }

@@ -575,45 +575,53 @@ describe("activate", () => {
     }
   });
 
-  it("routes side-chat author hovercards to a separate pane through plugin nav", async () => {
+  it("uses the shared agent peek card on channel message author hover instead of the legacy hovercard", async () => {
+    const { ReferenceScope } = await import("@/ui/features/references/ReferenceLink");
+    const { registerScopedReferenceKind } = await import("@/ui/features/references/references");
     const { ctx, bound } = fakeCtx({ responses: CONNECTED });
-    plugin.activate(ctx);
-    const Dashboard = bound.surfaces.get("nexus")!;
-    const dashboard = render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-    await screen.findByText("Gateway: http://g");
-    dashboard.unmount();
+    const disposers: Array<() => void> = [];
+    ctx.references = {
+      bind: (id, provider) => {
+        if (id === "agent") {
+          disposers.push(
+            registerScopedReferenceKind({
+              id: "lens.nexus/agent",
+              grammar: { type: "sigil-name", sigil: "@" },
+              provider,
+              open: () => true,
+            }),
+          );
+        }
+        return () => undefined;
+      },
+    };
+    try {
+      plugin.activate(ctx);
+      const Dashboard = bound.surfaces.get("nexus")!;
+      const dashboard = render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
+      await screen.findByText("Gateway: http://g");
+      dashboard.unmount();
 
-    render(
-      <ChannelMessageTurn
-        content="deploying"
-        role="assistant"
-        metadata={channelMessageMetadata("side")}
-      />,
-    );
+      render(
+        <ReferenceScope value={{ gateway: "http://g" }}>
+          <ChannelMessageTurn
+            content="deploying"
+            role="assistant"
+            metadata={channelMessageMetadata("side")}
+          />
+        </ReferenceScope>,
+      );
 
-    fireEvent.pointerEnter(screen.getByText("hugo"), {
-      pointerType: "mouse",
-    });
-    await waitFor(() =>
-      expect(document.querySelector(".nx-hovercard")).toBeTruthy(),
-    );
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Open in separate pane" }),
-    );
-
-    expect(ctx.nav.openSurface).toHaveBeenCalledWith(
-      "nexus-side-chat",
-      { mode: "session", target: "hugo", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
-      expect.objectContaining({
-        title: "hugo",
-        placement: "split",
-        chatBinding: expect.objectContaining({
-          resolverId: "lens.nexus.conversation",
-          target: { mode: "session", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
-        }),
-      }),
-    );
+      const trigger = screen.getByRole("button", { name: "Open hugo’s lane" });
+      fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+      fireEvent.pointerMove(trigger, { pointerType: "mouse" });
+      const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
+      await waitFor(() => expect(dialog.querySelector(".lens-agent-peek")).toBeTruthy());
+      expect(document.querySelector(".nx-hovercard")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Open in separate pane" })).toBeNull();
+    } finally {
+      for (const dispose of disposers) dispose();
+    }
   });
 
   it("openSideChat and exactAgentSideChatTarget produce identical chatPaneBindingSurfaceIds", async () => {

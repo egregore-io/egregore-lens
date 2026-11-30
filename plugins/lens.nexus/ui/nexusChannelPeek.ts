@@ -1,0 +1,274 @@
+// Live channel peek session bridge for Nexus #channel references (T-481).
+// Reads real Gateway channel history and fences reply-in-place posting to the
+// exact captured Gateway, sourceEpoch, and live channel membership.
+import type {
+  ChannelPeekLiveState,
+  ChannelPeekSession,
+  ReferencePeekMessage,
+} from "@/ui/features/references/references";
+import { membershipThread, type NexusSnapshot } from "./store";
+
+const PEEK_TEXT = 600;
+const COMPACT_LIMIT = 2;
+const EXPANDED_LIMIT = 8;
+
+export type NexusChannelPeekSource = Readonly<{
+  gatewayUrl: string;
+  sourceEpoch: number;
+}>;
+
+export type NexusChannelPeekRuntime = {
+  store: {
+    getSnapshot(): NexusSnapshot;
+    subscribe(listener: () => void): () => void;
+    threadHistory?(
+      name: string,
+      limit?: number,
+      expectedGatewayUrl?: string,
+    ): Promise<readonly { messageId?: string | null; from: string; when: number; summary: string | null; body: string }[]>;
+  };
+  channelLanes?: {
+    peek(
+      gatewayUrl: string,
+      target: string,
+    ): { entries: readonly { from: string; when: number; summary?: string | null; body: string }[] } | null | undefined;
+    subscribe(listener: () => void): () => void;
+  };
+  send(
+    mode: "thread",
+    target: string,
+    body: string,
+    options?: { gatewayUrl?: string },
+  ): Promise<void>;
+};
+
+function parsePeekMessages(
+  rows: readonly { from?: unknown; when?: unknown; summary?: unknown; body?: unknown }[],
+  limit: number,
+): readonly ReferencePeekMessage[] | null {
+  if (!Array.isArray(rows)) return null;
+  const messages: ReferencePeekMessage[] = [];
+  for (const row of rows.slice(-limit)) {
+    const from = row?.from;
+    const text = typeof row?.summary === "string" && row.summary.trim() ? row.summary : row?.body;
+    if (typeof from !== "string" || !from.trim() || typeof text !== "string" || !text.trim()) return null;
+    messages.push(
+      Object.freeze({
+        from,
+        when: typeof row.when === "number" ? row.when : null,
+        text: text.trim().slice(0, PEEK_TEXT),
+      }),
+    );
+  }
+  return Object.freeze(messages);
+}
+
+export function createNexusChannelPeekSession(
+  runtime: NexusChannelPeekRuntime,
+  channelName: string,
+  source: NexusChannelPeekSource,
+): ChannelPeekSession {
+  const listeners = new Set<() => void>();
+  let expanded = false;
+  let hasLoadedHistory = false;
+  let loadedMessages: readonly ReferencePeekMessage[] = Object.freeze([]);
+  let lastMemberCount: number | null = null;
+  let currentSnapshot: ChannelPeekLiveState | null = null;
+  let readSeq = 0;
+  let refreshInFlight = false;
+  let refreshPending = false;
+  let lastObservedRevision: number | null = null;
+  let disposed = false;
+  let unsubStore: (() => void) | null = null;
+  let unsubLanes: (() => void) | null = null;
+
+  const channelRevision = (snapshot: NexusSnapshot): number =>
+    snapshot.conversationRevisions?.[`thread:${channelName}`] ?? 0;
+
+  const isSourceCurrent = (snapshot: NexusSnapshot): boolean =>
+    snapshot.status?.connected === true &&
+    snapshot.gatewayOffline !== true &&
+    snapshot.status.gatewayUrl === source.gatewayUrl &&
+    (snapshot.sourceEpoch ?? 0) === source.sourceEpoch;
+
+  const liveThread = (snapshot: NexusSnapshot) =>
+    isSourceCurrent(snapshot) ? (membershipThread(snapshot, channelName, source) ?? null) : null;
+
+  const assertLiveChannel = (): void => {
+    const snapshot = runtime.store.getSnapshot();
+    if (snapshot.status?.connected !== true || snapshot.gatewayOffline === true) {
+      throw new Error("Disconnected from Nexus; message was not sent.");
+    }
+    if (snapshot.status.gatewayUrl !== source.gatewayUrl || (snapshot.sourceEpoch ?? 0) !== source.sourceEpoch) {
+      throw new Error("This channel belongs to a previous Nexus connection; message was not sent.");
+    }
+    if (!membershipThread(snapshot, channelName, source)) {
+      throw new Error(`Channel #${channelName} is no longer available; message was not sent.`);
+    }
+    if (snapshot.status.writeAuthenticated !== true) {
+      throw new Error("Sign in to message; message was not sent.");
+    }
+  };
+
+  const notify = (): void => {
+    for (const listener of listeners) listener();
+  };
+
+  const buildSnapshot = (): ChannelPeekLiveState | null => {
+    if (!hasLoadedHistory) return null;
+    const snapshot = runtime.store.getSnapshot();
+    const thread = liveThread(snapshot);
+    const members = thread && Array.isArray(thread.members) ? thread.members.length : lastMemberCount;
+    if (members == null) return null;
+    if (thread && Array.isArray(thread.members)) {
+      lastMemberCount = thread.members.length;
+    }
+
+    const canSend = thread !== null && snapshot.status?.writeAuthenticated === true;
+    const cannotSendReason = canSend
+      ? null
+      : snapshot.status?.connected !== true || snapshot.gatewayOffline === true
+        ? "Disconnected from Nexus"
+        : snapshot.status.writeAuthenticated !== true
+          ? "Sign in to message"
+          : "Channel is no longer available";
+
+    const send = canSend
+      ? async (text: string) => {
+          const trimmed = text.trim();
+          if (!trimmed) return;
+          assertLiveChannel();
+          await runtime.send("thread", channelName, trimmed, { gatewayUrl: source.gatewayUrl });
+          if (!disposed && liveThread(runtime.store.getSnapshot())) {
+            void scheduleRefreshHistory();
+          }
+        }
+      : undefined;
+
+    return Object.freeze({
+      name: channelName,
+      members,
+      messages: loadedMessages,
+      canSend,
+      cannotSendReason,
+      send,
+    });
+  };
+
+  const recompute = (): void => {
+    currentSnapshot = buildSnapshot();
+    notify();
+  };
+
+  const refreshHistoryOnce = async (): Promise<void> => {
+    if (disposed || !runtime.store.threadHistory) return;
+    const before = runtime.store.getSnapshot();
+    if (!liveThread(before)) return;
+    const seq = ++readSeq;
+    const limit = expanded ? EXPANDED_LIMIT : COMPACT_LIMIT;
+    let rows: Awaited<ReturnType<NonNullable<typeof runtime.store.threadHistory>>>;
+    try {
+      rows = await runtime.store.threadHistory(channelName, limit, source.gatewayUrl);
+    } catch {
+      return;
+    }
+    if (disposed || seq !== readSeq) return;
+    const after = runtime.store.getSnapshot();
+    const thread = liveThread(after);
+    if (!thread || !Array.isArray(thread.members)) return;
+    const parsed = parsePeekMessages(rows, limit);
+    if (!parsed) return;
+    lastMemberCount = thread.members.length;
+    loadedMessages = parsed;
+    hasLoadedHistory = true;
+    recompute();
+  };
+
+  const scheduleRefreshHistory = async (): Promise<void> => {
+    if (disposed || !runtime.store.threadHistory) return;
+    if (!liveThread(runtime.store.getSnapshot())) return;
+    if (refreshInFlight) {
+      refreshPending = true;
+      return;
+    }
+    refreshInFlight = true;
+    try {
+      do {
+        refreshPending = false;
+        await refreshHistoryOnce();
+      } while (refreshPending && !disposed && liveThread(runtime.store.getSnapshot()));
+    } finally {
+      refreshInFlight = false;
+    }
+  };
+
+  const syncFromLiveLane = (): void => {
+    if (disposed || !hasLoadedHistory || !runtime.channelLanes) return;
+    const snapshot = runtime.store.getSnapshot();
+    if (!liveThread(snapshot)) return;
+    const lane = runtime.channelLanes.peek(source.gatewayUrl, channelName);
+    if (!lane || lane.entries.length === 0) return;
+    const limit = expanded ? EXPANDED_LIMIT : COMPACT_LIMIT;
+    const parsed = parsePeekMessages(lane.entries, limit);
+    if (!parsed) return;
+    loadedMessages = parsed;
+    recompute();
+  };
+
+  const start = (): void => {
+    disposed = false;
+    const initial = runtime.store.getSnapshot();
+    lastObservedRevision = channelRevision(initial);
+    unsubStore = runtime.store.subscribe(() => {
+      recompute();
+      if (disposed) return;
+      const snapshot = runtime.store.getSnapshot();
+      if (!liveThread(snapshot)) return;
+      const nextRev = channelRevision(snapshot);
+      if (nextRev !== lastObservedRevision) {
+        lastObservedRevision = nextRev;
+        void scheduleRefreshHistory();
+      }
+    });
+    if (runtime.channelLanes) {
+      unsubLanes = runtime.channelLanes.subscribe(() => {
+        syncFromLiveLane();
+      });
+    }
+    void scheduleRefreshHistory();
+  };
+
+  const stop = (): void => {
+    disposed = true;
+    readSeq += 1;
+    refreshInFlight = false;
+    refreshPending = false;
+    lastObservedRevision = null;
+    unsubStore?.();
+    unsubStore = null;
+    unsubLanes?.();
+    unsubLanes = null;
+  };
+
+  return {
+    getSnapshot() {
+      return currentSnapshot;
+    },
+    subscribe(listener) {
+      const wasEmpty = listeners.size === 0;
+      listeners.add(listener);
+      if (wasEmpty) start();
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) stop();
+      };
+    },
+    setExpanded(nextExpanded) {
+      if (expanded === nextExpanded) return;
+      expanded = nextExpanded;
+      if (listeners.size > 0 && !disposed) {
+        void scheduleRefreshHistory();
+      }
+    },
+  };
+}

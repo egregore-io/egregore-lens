@@ -328,6 +328,7 @@ function bindReferenceKinds(
           ...(owner.peek ? { peek: (token, entry, scope, signal) => (live() ? owner.peek!(token, entry, ownScope(scope), signal) : null) } : {}),
           ...(owner.context ? { context: (token, entry, scope, signal) => (live() ? owner.context!(token, entry, ownScope(scope), signal) : null) } : {}),
           ...(owner.openPeekSession ? { openPeekSession: (token, entry, scope) => (live() ? owner.openPeekSession!(token, entry, ownScope(scope)) : null) } : {}),
+          ...(owner.openChannelPeekSession ? { openChannelPeekSession: (token, entry, scope) => (live() ? owner.openChannelPeekSession!(token, entry, ownScope(scope)) : null) } : {}),
         },
         open: (confirmed, entry) => {
           if (!live()) return false;
@@ -900,14 +901,15 @@ function buildCtx(
         // Read once into a plain owner; the plugin's object is not read again.
         let owner: ScopedReferenceProvider | null = null;
         try {
-          const { index, confirm, subscribe, peek, context, openPeekSession } = rawOwner;
+          const { index, confirm, subscribe, peek, context, openPeekSession, openChannelPeekSession } = rawOwner;
           if (
             typeof index === "function" &&
             typeof confirm === "function" &&
             (subscribe === undefined || typeof subscribe === "function") &&
             (peek === undefined || typeof peek === "function") &&
             (context === undefined || typeof context === "function") &&
-            (openPeekSession === undefined || typeof openPeekSession === "function")
+            (openPeekSession === undefined || typeof openPeekSession === "function") &&
+            (openChannelPeekSession === undefined || typeof openChannelPeekSession === "function")
           ) {
             owner = {
               index: (scope) => index.call(rawOwner, scope),
@@ -919,6 +921,8 @@ function buildCtx(
               ...(context ? { context: (token: string, entry: ScopedReferenceEntry, scope: ReferenceScope, signal: AbortSignal) => context.call(rawOwner, token, entry, scope, signal) } : {}),
               // Live agent peek session (scoped to this activation and surface scope).
               ...(openPeekSession ? { openPeekSession: (token: string, entry: ScopedReferenceEntry, scope: ReferenceScope) => openPeekSession.call(rawOwner, token, entry, scope) } : {}),
+              // Live channel peek session (scoped to this activation and surface scope).
+              ...(openChannelPeekSession ? { openChannelPeekSession: (token: string, entry: ScopedReferenceEntry, scope: ReferenceScope) => openChannelPeekSession.call(rawOwner, token, entry, scope) } : {}),
             };
           }
         } catch {

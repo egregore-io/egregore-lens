@@ -6,17 +6,24 @@
 // declared surface with the params the owner confirms, and unbinds it when
 // the plugin is deactivated: plain text again, no stale opener.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   listRegisteredExtensions,
+  setRegisteredExtensionDisabled,
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
 import "@/stores/extensions/extensionPaneContributions";
 import {
+  hasScopedChannelPeekSession,
   isScopedReferenceKind,
+  openScopedChannelPeekSession,
   openScopedReference,
   referenceFor,
   resolveScopedReference,
+  type ChannelPeekSession,
+  type ReferenceScope as ReferenceScopeValue,
 } from "@/ui/features/references/references";
+import { ReferenceScope, ReferenceText } from "@/ui/features/references/ReferenceLink";
 import { loadManifests } from "../loadManifests";
 import { __resetPluginActivations, registerManifestPlugins } from "../registerManifestPlugins";
 import { bindProjectIntegrationSideOpener } from "../projectIntegrationSideOpen";
@@ -84,6 +91,8 @@ beforeEach(() => {
   window.addEventListener("lens:plugin-nav-open-surface", onOpen);
 });
 afterEach(async () => {
+  cleanup();
+  setRegisteredExtensionDisabled(PLUGIN_ID, false);
   window.removeEventListener("lens:plugin-nav-open-surface", onOpen);
   for (const extension of listRegisteredExtensions()) {
     if (extension.id === PLUGIN_ID) await unregisterExtension(extension.id);
@@ -199,5 +208,81 @@ describe("declared reference kinds", () => {
     } finally {
       errors.mockRestore();
     }
+  });
+
+  it("forwards openChannelPeekSession through registerManifestPlugins with own-scope filtering, mounted reply box, and disabled/replaced negatives", async () => {
+    const CHANNEL = { id: "channel", title: "Channel", grammar: "hash-name", surface: "conversation" };
+    const seenScopes: ReferenceScopeValue[] = [];
+    const sent: string[] = [];
+    const createSession = (): ChannelPeekSession => {
+      const snapshot = {
+        name: "Nexus",
+        members: 3,
+        messages: [{ from: "paul", when: 1000, text: "Channel ready" }],
+        canSend: true,
+        cannotSendReason: null,
+        send: async (text: string) => { sent.push(text); },
+      };
+      return {
+        getSnapshot: () => snapshot,
+        subscribe: () => () => {},
+        setExpanded: () => {},
+      };
+    };
+    const bindChannel = (label: string) =>
+      plugin((ctx) => {
+        const r = refs(ctx) as unknown as { bind(id: string, provider: Record<string, unknown>): void };
+        r.bind("channel", {
+          index: (scope: ReferenceScopeValue) =>
+            scope.gateway === "http://g" ? new Map([["Nexus", { id: "ch_nexus", label }]]) : null,
+          confirm: () => ({ target: "Nexus" }),
+          openChannelPeekSession: (_token: string, _entry: unknown, scope: ReferenceScopeValue) => {
+            seenScopes.push(scope);
+            return createSession();
+          },
+        });
+      });
+
+    await activate(manifest([CHANNEL]), bindChannel("Nexus"));
+    const ref = referenceFor("#Nexus")!;
+    expect(ref.kind).toBe(`${PLUGIN_ID}/channel`);
+    expect(hasScopedChannelPeekSession(ref)).toBe(true);
+
+    const mixedScope: ReferenceScopeValue = {
+      gateway: "http://g",
+      links: [
+        { provider: PLUGIN_ID, kind: "nexus", id: "own" } as never,
+        { provider: "lens.other", kind: "other", id: "foreign" } as never,
+      ],
+    };
+    const entry = resolveScopedReference(ref, mixedScope)!;
+    const session = openScopedChannelPeekSession(ref, entry, mixedScope);
+    expect(session).not.toBeNull();
+    expect(seenScopes.at(-1)?.links).toEqual([{ provider: PLUGIN_ID, kind: "nexus", id: "own" }]);
+
+    // Mounted control: hovering #Nexus renders the live ChannelPeekCard with reply input.
+    render(
+      <ReferenceScope value={mixedScope}>
+        <ReferenceText text="Discuss in #Nexus" />
+      </ReferenceScope>,
+    );
+    const chip = document.querySelector<HTMLElement>(".lens-refchip--channel")!;
+    fireEvent.pointerEnter(chip, { pointerType: "mouse" });
+    fireEvent.pointerMove(chip, { pointerType: "mouse" });
+    const textbox = await screen.findByRole("textbox", { name: "Message #Nexus" }, { timeout: 2000 });
+    fireEvent.change(textbox, { target: { value: "Hello from manifest door" } });
+    fireEvent.keyDown(textbox, { key: "Enter" });
+    await waitFor(() => expect(sent).toEqual(["Hello from manifest door"]));
+
+    // Disabled plugin negative: channel peek session refuses to open.
+    setRegisteredExtensionDisabled(PLUGIN_ID, true);
+    expect(openScopedChannelPeekSession(ref, entry, mixedScope)).toBeNull();
+    setRegisteredExtensionDisabled(PLUGIN_ID, false);
+    expect(openScopedChannelPeekSession(ref, entry, mixedScope)).not.toBeNull();
+
+    // Replaced/unregistered activation negative: channel peek session refuses to open.
+    await unregisterExtension(PLUGIN_ID);
+    expect(hasScopedChannelPeekSession(ref)).toBe(false);
+    expect(openScopedChannelPeekSession(ref, entry, mixedScope)).toBeNull();
   });
 });

@@ -19,6 +19,7 @@ import { useLensRuntimeOptional, type ActionDecision, type PersistedActionItem }
 import { useReferenceProjectName } from "../useProjectReferenceScope";
 import { ProjectReferenceScope, ReferenceText } from "../ReferenceLink";
 import {
+  hasScopedChannelPeekSession,
   scopedPeekKey,
   subscribeScopedReferences,
   type ReferencePeekData,
@@ -39,6 +40,7 @@ import { QuestionPeek } from "./QuestionPeek";
 import { PeekDiscussion } from "./PeekDiscussion";
 import { PeekFoot as Foot } from "./PeekFoot";
 import { AgentPeekCard } from "./AgentPeekCard";
+import { ChannelPeekCard } from "./ChannelPeekCard";
 import type { PeekActions, PeekTarget } from "./ReferencePeek";
 
 type CardProps = {
@@ -68,6 +70,17 @@ export default function PeekCard(props: CardProps) {
         onExpand={props.onExpand}
         onClose={props.onClose}
         focusInputRequest={props.focusInputRequest}
+      />
+    );
+  }
+  if (target.kind === "scoped" && target.style === "channel" && hasScopedChannelPeekSession(target.reference)) {
+    return (
+      <ChannelPeekCard
+        target={{ ...target, style: "channel" }}
+        actions={props.actions}
+        expanded={props.expanded}
+        onExpand={props.onExpand}
+        channelFrame={props.channelFrame}
       />
     );
   }

@@ -7,7 +7,7 @@ Design authority: Earl's approved v4 mock-up (`index-v4.html` / `notes.md`: *"th
 
 Every `@agent` reference peek renders ONE card (`AgentPeekCard`) at a fixed width of `min(23.375rem, calc(100vw - 1rem))` (`374px` at `17px`/`16px` UI scale, clamped to small viewports) in both **Small** and **Expanded** sizes, growing in place rather than switching between separate peek and docked chat cards.
 
-Non-agent peeks (`ticket`, `decision`, `file`, `channel`, `message`, `question`, `discussion`, `person`) and Fleet/board-row clicks keep their existing behavior unchanged.
+Non-agent peeks (`decision`, `file`, `message`, `question`, `discussion`, `person`) and Fleet/board-row clicks keep their existing behavior unchanged. `#channel` peeks use the live `ChannelPeekCard` (`openChannelPeekSession`) with expandable messages and reply-in-place, and ticket clicks follow T-510 (pinning the ticket peek outside Action Board while keeping direct right-rail opening inside Action Board).
 
 ## 1. Card States & Lifecycle
 
@@ -64,6 +64,10 @@ Contents:
 ## 3. Port & Nexus Real-Data Wiring
 
 - `ScopedReferenceProvider.openPeekSession?(token, entry, scope)` returns an optional `AgentPeekSession` (`getSnapshot()`, `subscribe(listener)`).
-- `registerManifestPlugins.tsx` forwards `openPeekSession` only while the plugin activation is current and enabled, scoping `scope` to the plugin's own links.
+- `ScopedReferenceProvider.openChannelPeekSession?(token, entry, scope)` returns an optional `ChannelPeekSession` (`getSnapshot()`, `subscribe(listener)`, `setExpanded?(expanded)`).
+- `registerManifestPlugins.tsx` forwards both `openPeekSession` and `openChannelPeekSession` only while the plugin activation is current and enabled, scoping `scope` to the plugin's own links.
 - `plugins/lens.nexus/ui/nexusAgentPeek.ts` binds the real `NexusUi` session stream (`sessionStream`, `sessionConversationRows`, `retainSessionObserver`, `bootstrapSession`), live hook requests (`hookRequests.watchLane`, `forLane`, `reply`, `alwaysAllow`), exact-session `send("session", ...)` (`agentId`, `sessionId`, `gatewayUrl`), and `openAgentSession` (`openMain`).
-- Providers that only implement `peek()` (non-Nexus or lightweight test providers) seamlessly render the same v4 card using `ReferencePeekData` without live streaming or send.
+- `plugins/lens.nexus/ui/nexusChannelPeek.ts` binds real Gateway channel history (`threadHistory` refreshed on `conversationRevisions` updates with in-flight coalescing + live `channelLanes` updates when mounted) and exact-Gateway/sourceEpoch/membership-fenced `send("thread", ...)`.
+- `ChannelPeekCard` renders `#channel` peeks on hover/focus with latest 2 messages (expandable to 8 messages) and an inline reply composer, while clicking the `#channel` chip opens the channel.
+- Ticket clicks (T-510): `InActionBoardHost` positively identifies Action Board surfaces (`ActionBoardDetail`, `ActionBoardViews`, `ActionBoardList`); inside Action Board with a rail available, clicking a ticket chip opens the right rail directly; outside Action Board (including ordinary docked `ChatPanel` chats), clicking pins the ticket peek card open with a `"Go to Action Board"` button (alternate-click still opens the popup).
+- Providers that only implement `peek()` (non-Nexus or lightweight test providers) seamlessly render read-only peek cards without live streaming or send.

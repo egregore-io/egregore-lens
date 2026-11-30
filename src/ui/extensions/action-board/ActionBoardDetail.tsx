@@ -881,5 +881,5 @@ export function ActionDetail({
       </div>
     </aside>
   );
-  return <ProjectReferenceScope ticketTarget="rail" projectId={stored.egregoreProjectId || null}>{detail}</ProjectReferenceScope>;
+  return <ProjectReferenceScope inActionBoard ticketTarget="rail" projectId={stored.egregoreProjectId || null}>{detail}</ProjectReferenceScope>;
 }

@@ -368,7 +368,7 @@ describe("keyboard", () => {
     act(() => trigger.focus());
     await screen.findByRole("button", { name: "Expand" }, { timeout: 2000 });
     fireEvent.keyDown(trigger, { key: "Tab" });
-    const board = screen.getByRole("button", { name: "Go to board" });
+    const board = screen.getByRole("button", { name: "Go to Action Board" });
     expect(document.activeElement).toBe(board);
     await wait(250);
     fireEvent.keyDown(board, { key: "Tab" });
@@ -402,7 +402,7 @@ describe("keyboard", () => {
     const expand = await screen.findByRole("button", { name: "Expand" });
     const footer = expand.closest(".lens-peek-foot")!;
     const footerButtons = footer.querySelectorAll("button");
-    expect(footerButtons[0].title).toBe("Go to board");
+    expect(footerButtons[0].title).toBe("Go to Action Board");
     expect(footerButtons[1].hasAttribute("data-peek-discuss")).toBe(true);
     expect(footerButtons[2]).toBe(expand);
     fireEvent.click(expand);

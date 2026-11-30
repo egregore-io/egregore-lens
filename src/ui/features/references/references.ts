@@ -120,6 +120,15 @@ export type ScopedReferenceProvider = {
     entry: ScopedReferenceEntry,
     scope: ReferenceScope,
   ): AgentPeekSession | null;
+  /**
+   * Optional live session for interactive channel peeks (latest messages plus
+   * reply in place). Only opened while the peek card is mounted.
+   */
+  openChannelPeekSession?(
+    token: string,
+    entry: ScopedReferenceEntry,
+    scope: ReferenceScope,
+  ): ChannelPeekSession | null;
 };
 
 /** One message row in an agent peek's conversation. */
@@ -185,6 +194,23 @@ export type AgentPeekLiveState = Readonly<{
 export type AgentPeekSession = Readonly<{
   getSnapshot(): AgentPeekLiveState | null;
   subscribe(listener: () => void): () => void;
+}>;
+
+/** Live state projected by an interactive channel peek session. */
+export type ChannelPeekLiveState = Readonly<{
+  name: string;
+  members: number;
+  messages: readonly ReferencePeekMessage[];
+  canSend?: boolean;
+  cannotSendReason?: string | null;
+  send?: (text: string) => Promise<void>;
+}>;
+
+/** Live subscription handle owned by an interactive channel peek while the card is open. */
+export type ChannelPeekSession = Readonly<{
+  getSnapshot(): ChannelPeekLiveState | null;
+  subscribe(listener: () => void): () => void;
+  setExpanded?(expanded: boolean): void;
 }>;
 
 /** A message in its conversation: the rows around it (one of them `focus`), and where. */
@@ -714,6 +740,31 @@ export function openScopedPeekSession(
   if (!now || now.id !== entry.id) return null;
   try {
     return behaviour.provider.openPeekSession(ref.value, now, scope) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the registered provider for `ref` supports an interactive channel peek session. */
+export function hasScopedChannelPeekSession(ref: Reference): boolean {
+  return Boolean(scoped.get(ref.kind)?.provider.openChannelPeekSession);
+}
+
+/**
+ * Open a live peek session for an interactive channel reference (latest messages
+ * plus reply in place). Re-validates identity against `scope`.
+ */
+export function openScopedChannelPeekSession(
+  ref: Reference,
+  entry: ScopedReferenceEntry,
+  scope: ReferenceScope | null,
+): ChannelPeekSession | null {
+  const behaviour = scoped.get(ref.kind);
+  if (!behaviour?.provider.openChannelPeekSession || !scope) return null;
+  const now = resolveScopedReference(ref, scope);
+  if (!now || now.id !== entry.id) return null;
+  try {
+    return behaviour.provider.openChannelPeekSession(ref.value, now, scope) ?? null;
   } catch {
     return null;
   }

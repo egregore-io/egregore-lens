@@ -1,0 +1,211 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent,
+  type ReactElement,
+} from "react";
+import { ArrowUp } from "lucide-react";
+import { Identicon } from "@/ui/design/primitives";
+import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { ReferenceText } from "../ReferenceLink";
+import {
+  openScopedChannelPeekSession,
+  scopedPeekKey,
+  subscribeScopedReferences,
+  type ChannelPeekSession,
+  type ReferencePeekMessage,
+} from "../references";
+import {
+  clearAgentPeekDraft,
+  getAgentPeekDraft,
+  setAgentPeekDraft,
+  subscribeAgentPeekDraft,
+} from "./agentPeekDrafts";
+import { ChannelMark } from "./ReferenceChip";
+import { PeekFoot as Foot } from "./PeekFoot";
+import type { PeekActions, PeekTarget } from "./ReferencePeek";
+
+function clock(when: number | null | undefined): string {
+  if (!when) return "";
+  const ms = when < 1e12 ? when * 1000 : when;
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return "";
+  if (Date.now() - ms > 24 * 60 * 60 * 1000) return formatRelativeTime(ms);
+  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+function firstLines(text: string): string {
+  return text.replace(/\s+/g, " ").trim().slice(0, 400);
+}
+
+function ChannelMessageRow({ message, expanded }: { message: ReferencePeekMessage; expanded: boolean }) {
+  return (
+    <div className="lens-peek-row">
+      <span className="lens-peek-lead" data-lead="avatar"><Identicon seed={message.from} /></span>
+      <div className="lens-peek-main">
+        <div className="lens-peek-l1">
+          <span className="lens-peek-who" data-quiet="true">{message.from}</span>
+          <span className="lens-peek-when">{clock(message.when)}</span>
+        </div>
+        <div className="lens-peek-text"><ReferenceText text={expanded ? message.text : firstLines(message.text)} /></div>
+      </div>
+    </div>
+  );
+}
+
+export function ChannelPeekCard({
+  target,
+  actions,
+  expanded,
+  onExpand,
+  channelFrame,
+}: {
+  target: Extract<PeekTarget, { kind: "scoped" }> & { style: "channel" };
+  actions: PeekActions;
+  expanded: boolean;
+  onExpand: () => void;
+  channelFrame?: (body: ReactElement) => ReactElement;
+}) {
+  const currentKey = () => scopedPeekKey(target.reference.kind, target.entry);
+  const peekKey = useSyncExternalStore(subscribeScopedReferences, currentKey, currentKey);
+  const [session, setSession] = useState<ChannelPeekSession | null>(null);
+
+  useEffect(() => {
+    const opened = openScopedChannelPeekSession(target.reference, target.entry, target.scope);
+    setSession(opened);
+  }, [target.reference, target.entry, target.scope, peekKey]);
+
+  useEffect(() => {
+    session?.setExpanded?.(expanded);
+  }, [session, expanded]);
+
+  const subscribeSession = useCallback(
+    (listener: () => void) => (session ? session.subscribe(listener) : () => undefined),
+    [session],
+  );
+  const readSessionSnapshot = useCallback(
+    () => (session ? session.getSnapshot() : null),
+    [session],
+  );
+  const data = useSyncExternalStore(subscribeSession, readSessionSnapshot, readSessionSnapshot);
+
+  const subscribeDraft = useCallback(
+    (listener: () => void) => subscribeAgentPeekDraft(peekKey, listener),
+    [peekKey],
+  );
+  const readDraft = useCallback(() => getAgentPeekDraft(peekKey), [peekKey]);
+  const draft = useSyncExternalStore(subscribeDraft, readDraft, readDraft);
+
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const name = target.reference.value;
+  if (!data || data.name !== name || data.members == null) return null;
+
+  const trimmedDraft = draft.trim();
+  const composerDisabled = data.canSend === false || !data.send;
+  const placeholder = composerDisabled
+    ? (data.cannotSendReason ?? "Channel unavailable")
+    : `Message #${data.name}…`;
+
+  const handleSend = async () => {
+    const sendFn = data.send;
+    if (!trimmedDraft || !sendFn || sending || composerDisabled) return;
+    const text = trimmedDraft;
+    const capturedKey = peekKey;
+    setSending(true);
+    setSendError(null);
+    clearAgentPeekDraft(capturedKey);
+    try {
+      await sendFn(text);
+    } catch (error) {
+      if (!getAgentPeekDraft(capturedKey)) setAgentPeekDraft(capturedKey, text);
+      setSendError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSending(false);
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  };
+
+  const handleInputKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void handleSend();
+    }
+  };
+
+  const last = data.messages[data.messages.length - 1];
+  const senders = [...new Set(data.messages.map((message) => message.from))];
+  const card = (
+    <>
+      <div className="lens-peek-row">
+        <span className="lens-peek-lead"><ChannelMark /></span>
+        <div className="lens-peek-main">
+          <div className="lens-peek-l1">
+            <span className="lens-peek-who">{data.name}</span>
+            <span className="lens-peek-scope">channel</span>
+            {last ? <span className="lens-peek-when">{clock(last.when)}</span> : null}
+          </div>
+          {senders.length || data.members != null ? (
+            <div className="lens-peek-meta">
+              {senders.length ? <span className="lens-peek-stack" aria-hidden="true">{senders.map((who) => <Identicon key={who} seed={who} />)}</span> : null}
+              <span>{data.members} {data.members === 1 ? "member" : "members"}</span>
+            </div>
+          ) : null}
+        </div>
+      </div>
+      {data.messages.length ? (
+        <div className="lens-peek-msgs">
+          {data.messages.map((message, index) => (
+            <ChannelMessageRow expanded={expanded} key={`${message.from}:${message.when ?? index}:${index}`} message={message} />
+          ))}
+        </div>
+      ) : (
+        <div className="lens-peek-note">No messages yet.</div>
+      )}
+      {sendError ? (
+        <div className="lens-agent-peek-error" role="alert">
+          {sendError}
+        </div>
+      ) : null}
+      <form
+        className="lens-agent-peek-comp lens-channel-peek-comp"
+        data-disabled={composerDisabled ? "true" : undefined}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void handleSend();
+        }}
+      >
+        <textarea
+          ref={inputRef}
+          rows={1}
+          data-channel-peek-input="true"
+          aria-label={`Message #${data.name}`}
+          placeholder={placeholder}
+          value={draft}
+          disabled={composerDisabled || sending}
+          onChange={(event) => {
+            setSendError(null);
+            setAgentPeekDraft(peekKey, event.target.value);
+          }}
+          onKeyDown={handleInputKeyDown}
+        />
+        <button
+          type="submit"
+          className="lens-agent-peek-send"
+          aria-label="Send"
+          title={composerDisabled ? (data.cannotSendReason ?? "Channel unavailable") : "Send (Enter)"}
+          disabled={composerDisabled || sending || !trimmedDraft}
+        >
+          <ArrowUp aria-hidden="true" />
+        </button>
+      </form>
+      <Foot actions={actions} expanded={expanded} onExpand={onExpand} />
+    </>
+  );
+  return channelFrame ? channelFrame(card) : card;
+}

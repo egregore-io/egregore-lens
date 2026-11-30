@@ -247,7 +247,7 @@ export function ActionBoardList({
       })}
     </div>
   );
-  return <ProjectReferenceScope ticketTarget="rail" projectId={scope}>{list}</ProjectReferenceScope>;
+  return <ProjectReferenceScope inActionBoard ticketTarget="rail" projectId={scope}>{list}</ProjectReferenceScope>;
 }
 
 function toggled(set: ReadonlySet<string>, key: string): ReadonlySet<string> {

@@ -1,0 +1,161 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { ReferenceScope, ReferenceText } from "../ReferenceLink";
+import {
+  registerScopedReferenceKind,
+  type ChannelPeekLiveState,
+  type ChannelPeekSession,
+} from "../references";
+import { resetReferenceDataForTests } from "./referenceData";
+import { resetAgentPeekDraftsForTests } from "./agentPeekDrafts";
+
+function createControlledChannelSession(initial: ChannelPeekLiveState | null) {
+  let state = initial;
+  const listeners = new Set<() => void>();
+  const setExpanded = vi.fn();
+  const session: ChannelPeekSession = {
+    getSnapshot: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    setExpanded,
+  };
+  const setState = (next: ChannelPeekLiveState | null) => {
+    state = next;
+    for (const listener of listeners) listener();
+  };
+  return { session, setState, setExpanded };
+}
+
+function hover(node: Element) {
+  fireEvent.pointerEnter(node, { pointerType: "mouse" });
+  fireEvent.pointerMove(node, { pointerType: "mouse" });
+}
+
+describe("ChannelPeekCard (T-481 reply in place)", () => {
+  let unregister: (() => void) | null = null;
+
+  beforeEach(() => {
+    resetReferenceDataForTests();
+    resetAgentPeekDraftsForTests();
+  });
+
+  afterEach(() => {
+    unregister?.();
+    unregister = null;
+    cleanup();
+    resetReferenceDataForTests();
+    resetAgentPeekDraftsForTests();
+  });
+
+  function mountChannel(
+    initial: ChannelPeekLiveState | null,
+    entryId = "http://gw\n1\n#Nexus",
+  ) {
+    const controlled = createControlledChannelSession(initial);
+    unregister = registerScopedReferenceKind({
+      id: "test.nexus/channel",
+      grammar: { type: "sigil-name", sigil: "#" },
+      provider: {
+        index: (scope) =>
+          scope.gateway === "http://gw"
+            ? new Map([["Nexus", { id: entryId, label: "#Nexus" }]])
+            : null,
+        confirm: () => ({ mode: "thread", target: "Nexus" }),
+        openChannelPeekSession: () => controlled.session,
+      },
+      open: vi.fn(() => true),
+    });
+    const view = render(
+      <ReferenceScope value={{ gateway: "http://gw" }}>
+        <ReferenceText text="Discuss in #Nexus" />
+      </ReferenceScope>,
+    );
+    return { ...controlled, view };
+  }
+
+  it("shows messages and posts in place with Enter, keeping Shift+Enter as newline", async () => {
+    const send = vi.fn(async () => undefined);
+    mountChannel({
+      name: "Nexus",
+      members: 2,
+      messages: [
+        { from: "Earl Tan", when: 1_700_000_000_000, text: "there should be no detach key though" },
+        { from: "trisha", when: 1_700_000_060_000, text: "Noted: no detach key." },
+      ],
+      canSend: true,
+      send,
+    });
+
+    const chip = screen.getByRole("button", { name: "#Nexus" });
+    hover(chip);
+
+    const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
+    expect(dialog.textContent).toContain("Nexus");
+    expect(dialog.textContent).toContain("2 members");
+    expect(dialog.textContent).toContain("Noted: no detach key.");
+
+    const input = screen.getByRole("textbox", { name: "Message #Nexus" }) as HTMLTextAreaElement;
+    const sendBtn = screen.getByRole("button", { name: "Send" }) as HTMLButtonElement;
+    expect(sendBtn.disabled).toBe(true);
+
+    fireEvent.change(input, { target: { value: "line 1" } });
+    expect(sendBtn.disabled).toBe(false);
+
+    // Shift+Enter does not submit.
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    expect(send).not.toHaveBeenCalled();
+
+    // Enter posts in place and clears the draft.
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(send).toHaveBeenCalledWith("line 1"));
+    await waitFor(() => expect(input.value).toBe(""));
+  });
+
+  it("restores draft and shows alert when sending fails, and disables composer when unavailable", async () => {
+    const send = vi.fn(async () => {
+      throw new Error("Disconnected from Nexus; message was not sent.");
+    });
+    const { setState } = mountChannel({
+      name: "Nexus",
+      members: 2,
+      messages: [],
+      canSend: true,
+      send,
+    });
+
+    hover(screen.getByRole("button", { name: "#Nexus" }));
+    const input = (await screen.findByRole("textbox", { name: "Message #Nexus" }, { timeout: 2000 })) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "keep my draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Disconnected from Nexus");
+    expect(input.value).toBe("keep my draft");
+
+    act(() => {
+      setState({
+        name: "Nexus",
+        members: 2,
+        messages: [],
+        canSend: false,
+        cannotSendReason: "Disconnected from Nexus",
+      });
+    });
+    expect(input.disabled).toBe(true);
+    expect(input.placeholder).toBe("Disconnected from Nexus");
+    expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("renders nothing while channel history is unavailable (null snapshot)", async () => {
+    mountChannel(null);
+    hover(screen.getByRole("button", { name: "#Nexus" }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 450));
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+});

@@ -721,3 +721,185 @@ def test_live_started_cancelled_ended_fails_closed():
     assert state_mutations[-1]["state"] == "cleared"
     assert not any(m.get("state") == "completed" for m in state_mutations)
     assert reader.tail() == []
+
+
+def test_nexus_observe_event_roundtrips_compaction_tail_rows():
+    from lens_nexus_plugin.bridge_models import NexusObserveEvent
+
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "90",
+            "timestamp": 1_700_000_000_000,
+            "value": {
+                "operationId": "cmp-validate-1",
+                "phase": "started",
+                "source": "claude-hook",
+                "trigger": "auto",
+                "vendorVersion": "2.1.0",
+                "startedAt": 1_700_000_000_000,
+            },
+        },
+    )
+    started_dumped = [
+        NexusObserveEvent.model_validate(row).model_dump(by_alias=True)
+        for row in reader.tail()
+    ]
+    assert len(started_dumped) == 1
+    assert started_dumped[0]["channel"] == "compaction"
+    assert started_dumped[0]["compaction"] == {
+        "operationId": "cmp-validate-1",
+        "phase": "started",
+        "source": "claude-hook",
+        "trigger": "auto",
+        "vendorVersion": "2.1.0",
+        "startedAt": 1_700_000_000_000,
+    }
+
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "91",
+            "timestamp": 1_700_000_015_000,
+            "value": {
+                "operationId": "cmp-validate-1",
+                "phase": "ended",
+                "source": "claude-hook",
+                "trigger": "auto",
+                "endedAt": 1_700_000_015_000,
+            },
+        },
+    )
+    ended_dumped = [
+        NexusObserveEvent.model_validate(row).model_dump(by_alias=True)
+        for row in reader.tail()
+    ]
+    assert len(ended_dumped) == 1
+    assert ended_dumped[0]["channel"] == "compaction"
+    assert ended_dumped[0]["compaction"] == {
+        "operationId": "cmp-validate-1",
+        "phase": "ended",
+        "source": "claude-hook",
+        "trigger": "auto",
+        "vendorVersion": "2.1.0",
+        "startedAt": 1_700_000_000_000,
+        "endedAt": 1_700_000_015_000,
+        "durationMs": 15_000,
+    }
+
+
+@pytest.mark.asyncio
+async def test_backend_observe_tail_preserves_compaction_rows_through_keep_live(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from lens_nexus_plugin import lane_history
+    from lens_nexus_plugin.backend import NexusBackend
+    from lens_nexus_plugin.bridge_models import NexusObserveArgs
+
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader.live = True
+    reader.queue_snapshot = lambda: None
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "100",
+            "timestamp": 1_700_000_200_000,
+            "value": {
+                "operationId": "cmp-e2e-1",
+                "phase": "started",
+                "source": "claude-hook",
+                "trigger": "auto",
+                "startedAt": 1_700_000_200_000,
+            },
+        },
+    )
+
+    gateway = "http://127.0.0.1:4100"
+    instance = NexusBackend.__new__(NexusBackend)
+    instance._host = SimpleNamespace(storage_dir=tmp_path)
+    instance._session_source_generation = "epoch"
+    instance._observers = SimpleNamespace(ensure=lambda *_args, **_opts: reader)
+    session = SimpleNamespace(
+        configured_gateway=gateway,
+        sessions=SimpleNamespace(source_generation="epoch"),
+    )
+    monkeypatch.setattr(instance, "_nexus", lambda: asyncio.sleep(0, result=session))
+    monkeypatch.setattr(instance, "_channel_history_viewer", lambda _url: "viewer")
+    monkeypatch.setattr(instance, "_scoped_bearer", lambda _url: None)
+    monkeypatch.setattr(instance, "_scoped_pair", lambda _url: (None, None))
+    monkeypatch.setattr(instance, "_check_captured_source", lambda *_: asyncio.sleep(0))
+    monkeypatch.setattr(instance, "_bind_session_stream_emitter", lambda _handle: None)
+
+    args = NexusObserveArgs(
+        name="paul",
+        agentId="a_paul",
+        sessionId="s_paul",
+        expectedGatewayUrl=gateway,
+    )
+    started_res = await instance.observe_tail(args, None)
+    assert started_res.live is True
+    assert len(started_res.events) == 1
+    assert started_res.events[0].channel == "compaction"
+    assert started_res.events[0].compaction is not None
+    assert started_res.events[0].compaction.phase == "started"
+
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "101",
+            "timestamp": 1_700_000_210_000,
+            "value": {
+                "operationId": "cmp-e2e-1",
+                "phase": "ended",
+                "source": "claude-hook",
+                "trigger": "auto",
+                "endedAt": 1_700_000_210_000,
+            },
+        },
+    )
+    ended_res = await instance.observe_tail(args, None)
+    assert ended_res.live is True
+    assert len(ended_res.events) == 1
+    assert ended_res.events[0].channel == "compaction"
+    assert ended_res.events[0].compaction is not None
+    assert ended_res.events[0].compaction.phase == "ended"
+    assert ended_res.events[0].compaction.duration_ms == 10_000
+
+    _, live_rows = lane_history.LaneHistoryStore(tmp_path).live_snapshot(("viewer", "a_paul", "s_paul"))
+    assert len(live_rows) == 1
+    assert live_rows[0]["channel"] == "compaction"
+    assert live_rows[0]["compaction"]["phase"] == "ended"
+
+
+def test_lane_history_has_live_content_recognizes_compaction_rows():
+    from lens_nexus_plugin import lane_history
+
+    started = {
+        "id": "compaction:claude-hook:cmp-1",
+        "occurrenceId": "compaction:claude-hook:cmp-1",
+        "role": "system",
+        "channel": "compaction",
+        "text": "",
+        "when": 1,
+        "sourceSeq": "10",
+        "compaction": {"operationId": "cmp-1", "phase": "started", "source": "claude-hook"},
+    }
+    ended = {
+        **started,
+        "sourceSeq": "11",
+        "compaction": {"operationId": "cmp-1", "phase": "ended", "source": "claude-hook", "durationMs": 500},
+    }
+    assert lane_history.has_live_content(started) is True
+    assert lane_history.has_live_content({"channel": "compaction", "text": "", "compaction": None}) is False
+    assert lane_history.observed_row(started, ended) == ended

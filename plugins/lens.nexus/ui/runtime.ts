@@ -2116,6 +2116,7 @@ export class NexusUi {
     const sessionId = this.sessionForAgent(target, authority);
     const rows: HistoryRow[] = [];
     const tools = new Map<string, HistoryRow>();
+    const textItems = new Map<string, HistoryRow>();
     const openCompactionsByKey = new Map<string, HistoryRow>();
     const terminatedCompactionKeys = new Set<string>();
     const openLegacyCompactionsBySource = new Map<string, HistoryRow>();
@@ -2131,6 +2132,7 @@ export class NexusUi {
       if (!event.evidence) continue;
       if (rows.length > 0 && breaks.has(rowIdentity(event))) {
         gapPending = true;
+        textItems.clear();
         // Unkeyed legacy compaction markers cannot be safely correlated across an unread gap.
         openLegacyCompactionsBySource.clear();
       }
@@ -2337,9 +2339,30 @@ export class NexusUi {
         continue;
       }
       if ((kind === "text" || (unresolved && kind === "thinking")) && typeof data.text === "string") {
-        push({ ...base, ...agentFields, body: data.text, tool: null,
-          ...(kind === "thinking" ? { channel: "reasoning" as const } : {}) });
+        const rawItemId =
+          typeof data.itemId === "string" && data.itemId.trim()
+            ? data.itemId
+            : typeof data.item_id === "string" && data.item_id.trim()
+              ? data.item_id
+              : null;
+        const itemKey = rawItemId !== null ? `${kind}\u0000${rawItemId}` : null;
+        const existing = itemKey !== null ? textItems.get(itemKey) : undefined;
+        if (existing) {
+          existing.body += data.text;
+          if (existing.when <= 0 && event.when > 0) existing.when = event.when;
+          continue;
+        }
+        const row: HistoryRow = {
+          ...base,
+          ...agentFields,
+          body: data.text,
+          tool: null,
+          ...(kind === "thinking" ? { channel: "reasoning" as const } : {}),
+        };
+        if (itemKey !== null) textItems.set(itemKey, row);
+        push(row);
       } else if (kind === "user_input" && typeof data.text === "string") {
+        textItems.clear();
         push({ ...base, author: me, authorKind: "human", mine: true, presence: null,
           currentWork: null, body: data.text, tool: null });
       } else if (kind === "tool_call" && typeof data.id === "string" && data.id) {

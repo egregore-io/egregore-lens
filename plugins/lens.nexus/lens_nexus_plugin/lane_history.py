@@ -223,7 +223,12 @@ def live_version(row):
 
 def has_live_content(row):
     tool = row.get("tool") or {}
-    return bool(row.get("text") or tool.get("args") or tool.get("result"))
+    return bool(
+        row.get("text")
+        or tool.get("args")
+        or tool.get("result")
+        or (row.get("channel") == "compaction" and row.get("compaction"))
+    )
 
 
 def observed_row(previous, row):

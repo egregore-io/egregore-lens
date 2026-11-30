@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WaitingAgentRequest } from "@/ports/attention";
+import { BackendTimeoutError } from "@/lib/backendTimeout";
 import { useWaitingAgentRequests, WaitingAgentToast } from "@/ui/extensions/host";
 import { useOpenWaitingAgentRequest } from "./waitingRequestNavigation";
 
@@ -3515,5 +3516,119 @@ describe("ProjectsDashboardSurface runtime link door", () => {
 
     await waitFor(() => expect(mockLinkFolder).toHaveBeenCalledWith("project-1", "/home/u/same-visit-folder"));
     await waitFor(() => expect(mockGetProject.mock.calls.length).toBeGreaterThan(readsBefore));
+  });
+
+  it("keeps Projects Center in a quiet loading state and retries automatically when listProjects times out", async () => {
+    vi.useFakeTimers();
+    try {
+      const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+      mockGetProject.mockImplementation(async (id: string) => projectDetail(id, []));
+      mockListSessions.mockResolvedValue({ sessions: [] });
+      mockListProjects
+        .mockRejectedValueOnce(new BackendTimeoutError("projects.list_projects", 3000))
+        .mockResolvedValueOnce({
+          projects: [
+            { id: "p-delayed", name: "Delayed Project", status: "active", session_count: 0, created_at: 1, updated_at: 1 },
+          ],
+        });
+
+      const { container, unmount } = render(
+        <Surface
+          contract={
+            {
+              actions: { updateParams: mockUpdateParams },
+              bus: { subscribe: vi.fn(() => vi.fn()) },
+              capabilities: {
+                layout: { available: true },
+                project: { available: false },
+                session: { available: false },
+              },
+              params: {},
+            } as any
+          }
+          extension={{ id: "lens.projects" } as any}
+          pane={{ id: "home-pane", params: {} } as any}
+          updateParams={mockUpdateParams}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Quiet loading state: no error banner, no /__lens/projects 404.
+      expect(container.querySelector(".lens-projects-error")).toBeNull();
+      expect(screen.getByText("Loading projects…")).toBeTruthy();
+
+      // Automatic retry runs and renders the loaded project cleanly.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1100);
+      });
+
+      expect(container.querySelector(".lens-projects-error")).toBeNull();
+      expect(screen.queryByText("Loading projects…")).toBeNull();
+      expect(screen.getByRole("button", { name: "Delayed Project" })).toBeTruthy();
+
+      // Unmounting while a subsequent refresh timeout retry is armed cancels the timer.
+      mockListProjects.mockRejectedValueOnce(new BackendTimeoutError("projects.list_projects", 3000));
+      const callsBefore = mockListProjects.mock.calls.length;
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent("lens:projects-refresh"));
+        await Promise.resolve();
+      });
+      expect(mockListProjects).toHaveBeenCalledTimes(callsBefore + 1);
+      unmount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(mockListProjects).toHaveBeenCalledTimes(callsBefore + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("surfaces a real Projects Center error without silent retry when the bridge truly fails", async () => {
+    vi.useFakeTimers();
+    try {
+      const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+      mockListSessions.mockResolvedValue({ sessions: [] });
+      mockListProjects.mockRejectedValueOnce(new Error("Python bridge stopped"));
+
+      const { container } = render(
+        <Surface
+          contract={
+            {
+              actions: { updateParams: mockUpdateParams },
+              bus: { subscribe: vi.fn(() => vi.fn()) },
+              capabilities: {
+                layout: { available: true },
+                project: { available: false },
+                session: { available: false },
+              },
+              params: {},
+            } as any
+          }
+          extension={{ id: "lens.projects" } as any}
+          pane={{ id: "home-pane", params: {} } as any}
+          updateParams={mockUpdateParams}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const banner = container.querySelector(".lens-projects-error");
+      expect(banner?.textContent).toBe("Python bridge stopped");
+      expect(screen.queryByText("Loading projects…")).toBeNull();
+
+      const callsAfterFailure = mockListProjects.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(mockListProjects).toHaveBeenCalledTimes(callsAfterFailure);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

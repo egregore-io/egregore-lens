@@ -4,7 +4,16 @@ vi.mock("tauri-plugin-pytauri-api", () => ({
   pyInvoke: vi.fn(),
 }));
 
-import { invokeBackendWithDevFallback } from "./nativeBackend";
+import {
+  BackendTimeoutError,
+  invokeBackendWithDevFallback,
+  isBackendTimeoutError,
+  isDevFallbackRuntime,
+  withTimeout,
+} from "./nativeBackend";
+import { devJsonFallback } from "./devFallback";
+import { listProjects, listSessions } from "../implementations/tauriDomains";
+import { listSessionToolTimelineEvents } from "../implementations/tauriCommands";
 
 type ElectronInvoke = NonNullable<Window["lensElectron"]>["invoke"];
 
@@ -96,5 +105,97 @@ describe("invokeBackendWithDevFallback", () => {
         fallbackPolicy: "always",
       }),
     ).resolves.toEqual({ sessions: [] });
+  });
+
+  it("never calls dev fallback in installed builds even with fallbackPolicy always or missing bridge", async () => {
+    const fallback = vi.fn(async () => ({ projects: [] }));
+    const timeoutErr = new BackendTimeoutError("projects.list_projects", 3000);
+    setWindow({
+      lensElectron: {
+        invoke: vi.fn(async () => {
+          throw timeoutErr;
+        }) as ElectronInvoke,
+      },
+    });
+
+    await expect(
+      invokeBackendWithDevFallback({
+        command: "projects.list_projects",
+        fallback,
+        fallbackPolicy: "always",
+        isDevRuntime: () => false,
+      }),
+    ).rejects.toBe(timeoutErr);
+    expect(fallback).not.toHaveBeenCalled();
+
+    // Even without a bridge in an installed build, never hit Vite dev endpoints.
+    setWindow({});
+    await expect(
+      invokeBackendWithDevFallback({
+        command: "projects.list_projects",
+        fallback,
+        fallbackPolicy: "onlyWithoutBackend",
+        isDevRuntime: () => false,
+      }),
+    ).rejects.toThrow("Lens backend bridge is not available");
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it("rejects devJsonFallback without fetching when not in a dev runtime", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    await expect(
+      devJsonFallback("/__lens/projects", undefined, { DEV: false }),
+    ).rejects.toThrow("not available in installed builds");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("disables dev fallback on file:// protocol and recognizes BackendTimeoutError", async () => {
+    expect(isDevFallbackRuntime({ DEV: false })).toBe(false);
+    setWindow({ location: { protocol: "file:" } as Location });
+    expect(isDevFallbackRuntime({ DEV: true })).toBe(false);
+    setWindow({ location: { protocol: "http:" } as Location });
+    expect(isDevFallbackRuntime({ DEV: true })).toBe(true);
+
+    vi.useFakeTimers();
+    try {
+      const pending = withTimeout(new Promise<never>(() => undefined), 50, "projects.list_projects");
+      const caught = pending.catch((err) => err);
+      await vi.advanceTimersByTimeAsync(50);
+      const err = await caught;
+      expect(err).toBeInstanceOf(BackendTimeoutError);
+      expect(isBackendTimeoutError(err)).toBe(true);
+      expect(isBackendTimeoutError(new Error("Python bridge stopped"))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never falls back to /__lens/* on timeout for listProjects, listSessions, or tool timeline when a desktop bridge exists", async () => {
+    vi.useFakeTimers();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    setWindow({
+      lensElectron: {
+        invoke: vi.fn(() => new Promise<never>(() => undefined)) as ElectronInvoke,
+      },
+    });
+    try {
+      const projectsPromise = listProjects().catch((err) => err);
+      const sessionsPromise = listSessions().catch((err) => err);
+      const timelinePromise = listSessionToolTimelineEvents("s1").catch((err) => err);
+
+      await vi.advanceTimersByTimeAsync(3100);
+
+      const [projectsErr, sessionsErr, timelineErr] = await Promise.all([
+        projectsPromise,
+        sessionsPromise,
+        timelinePromise,
+      ]);
+      expect(isBackendTimeoutError(projectsErr)).toBe(true);
+      expect(isBackendTimeoutError(sessionsErr)).toBe(true);
+      expect(isBackendTimeoutError(timelineErr)).toBe(true);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

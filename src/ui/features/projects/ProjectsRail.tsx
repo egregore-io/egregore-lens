@@ -189,6 +189,7 @@ export function ProjectsRail({
       projectNameById={rail.projectNameById}
       projects={rail.projects}
       projectsError={rail.projectsError}
+      projectsLoading={rail.projectsLoading}
       projectsOpen={rail.projectsOpen}
       projectsHomeActive={rail.projectsHomeActive}
       runningOpen={rail.runningOpen}

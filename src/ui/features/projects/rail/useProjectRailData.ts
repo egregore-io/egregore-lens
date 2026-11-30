@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useSubscribe } from "@/lib/useSubscribe";
+import { isBackendTimeoutError } from "@/lib/backendTimeout";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
 import type { InventoryWitness } from "@/ui/extensions/projects-dashboard/projectWaitingRequests";
 import {
@@ -13,12 +14,21 @@ export function useProjectRailData(ready: boolean) {
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [projectsLoading, setProjectsLoading] = useState(false);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [projectsError, setProjectsError] = useState<string | null>(null);
   const archivePort = useSessionArchivePort();
   const archivePortRef = useRef(archivePort);
   archivePortRef.current = archivePort;
   const refreshEpochRef = useRef(0);
+  const retryTimerRef = useRef<number | null>(null);
+  const timeoutAttemptsRef = useRef(0);
+  const clearRetryTimer = useCallback(() => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  }, []);
   const [projectsInventoryState, setProjectsInventoryState] = useState<{
     epoch: number;
     port: typeof archivePort | null;
@@ -94,6 +104,7 @@ export function useProjectRailData(ready: boolean) {
   );
 
   const refresh = useCallback(async () => {
+    clearRetryTimer();
     const epoch = refreshEpochRef.current + 1;
     refreshEpochRef.current = epoch;
     setProjectsInventoryState((prev) =>
@@ -103,6 +114,7 @@ export function useProjectRailData(ready: boolean) {
     );
     traceProjectsRail("sessions:refresh:start", {});
     setSessionsLoading(true);
+    setProjectsLoading(true);
     setSessionsError(null);
     setProjectsError(null);
 
@@ -112,6 +124,8 @@ export function useProjectRailData(ready: boolean) {
     ]);
     if (refreshEpochRef.current !== epoch) return;
 
+    let timedOut = false;
+
     if (sessionResult.status === "fulfilled") {
       traceProjectsRail("sessions:refresh:done", {
         branches: sessionResult.value.filter((session) =>
@@ -120,26 +134,52 @@ export function useProjectRailData(ready: boolean) {
         count: sessionResult.value.length,
       });
       mergeRefreshedSessions(sessionResult.value);
+      setSessionsLoading(false);
+    } else if (isBackendTimeoutError(sessionResult.reason)) {
+      timedOut = true;
+      traceProjectsRail("sessions:refresh:timeout", {
+        error: String(sessionResult.reason),
+      });
     } else {
       traceProjectsRail("sessions:refresh:error", {
         error: String(sessionResult.reason),
       });
       setSessionsError(String(sessionResult.reason));
+      setSessionsLoading(false);
     }
 
     if (projectResult.status === "fulfilled") {
       setProjects(projectResult.value);
       setProjectsInventoryState({ epoch, port: archivePort, current: true });
+      setProjectsLoading(false);
+    } else if (isBackendTimeoutError(projectResult.reason)) {
+      timedOut = true;
+      traceProjectsRail("projects:refresh:timeout", {
+        error: String(projectResult.reason),
+      });
+      setProjectsInventoryState({ epoch, port: archivePort, current: false });
     } else {
       traceProjectsRail("projects:refresh:error", {
         error: String(projectResult.reason),
       });
       setProjectsError(String(projectResult.reason));
       setProjectsInventoryState({ epoch, port: archivePort, current: false });
+      setProjectsLoading(false);
     }
 
-    setSessionsLoading(false);
-  }, [archivePort, mergeRefreshedSessions]);
+    if (timedOut) {
+      const delayMs = Math.min(1000 * (timeoutAttemptsRef.current + 1), 3000);
+      timeoutAttemptsRef.current += 1;
+      retryTimerRef.current = window.setTimeout(() => {
+        retryTimerRef.current = null;
+        if (refreshEpochRef.current === epoch) {
+          void refresh();
+        }
+      }, delayMs);
+    } else {
+      timeoutAttemptsRef.current = 0;
+    }
+  }, [archivePort, clearRetryTimer, mergeRefreshedSessions]);
 
   useEffect(() => {
     void refresh();
@@ -216,14 +256,16 @@ export function useProjectRailData(ready: boolean) {
   useEffect(
     () => () => {
       refreshEpochRef.current += 1;
+      clearRetryTimer();
     },
-    [],
+    [clearRetryTimer],
   );
 
   return {
     archivePort,
     projects,
     projectsError,
+    projectsLoading,
     projectsInventoryWitness,
     refresh,
     sessions,

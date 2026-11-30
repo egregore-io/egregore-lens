@@ -105,10 +105,11 @@ function ProjectHomeRow({ project, count, fleet, onOpen }: {
   );
 }
 
-export function ProjectHomeIndex({ homePaneId, groups, error, onOpenProjectDashboard, onCreateProject }: {
+export function ProjectHomeIndex({ homePaneId, groups, error, loading = false, onOpenProjectDashboard, onCreateProject }: {
   homePaneId: string | null;
   groups: readonly { project: ProjectMeta }[];
   error: string | null;
+  loading?: boolean;
   onOpenProjectDashboard: OpenProject;
   onCreateProject(): void;
 }) {
@@ -135,7 +136,7 @@ export function ProjectHomeIndex({ homePaneId, groups, error, onOpenProjectDashb
         </SectionHeader>
         {error && <div role="alert" className="lens-rail-meta lens-rail-error">{error}</div>}
         {visible.map(({ project }) => <ProjectHomeRow key={project.id} project={project} fleet={fleets.get(project.id)} count={counts[project.id] ?? 0} onOpen={onOpenProjectDashboard} />)}
-        {!visible.length && !error && <EmptyState className="lens-home-rail-empty">{live.length ? "No projects match." : "No projects yet."}</EmptyState>}
+        {!visible.length && !error && <EmptyState className="lens-home-rail-empty">{loading ? "Loading projects…" : live.length ? "No projects match." : "No projects yet."}</EmptyState>}
       </div>
     </div>
   );

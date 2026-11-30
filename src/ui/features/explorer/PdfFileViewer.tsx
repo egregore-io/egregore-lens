@@ -14,6 +14,9 @@ export function PdfFileViewer({ file }: { file: WorkspaceFileReadResult }) {
 
   useEffect(() => {
     let cancelled = false;
+    let loadingTask: ReturnType<typeof pdfjs.getDocument> | null = null;
+    let pdfDoc: Awaited<ReturnType<typeof pdfjs.getDocument>["promise"]> | null = null;
+    let renderTask: { cancel(): void; promise: Promise<unknown> } | null = null;
     const canvas = canvasRef.current;
     if (!canvas) return;
     if (!runtime?.artifacts?.artifactUrlForPath) {
@@ -21,13 +24,41 @@ export function PdfFileViewer({ file }: { file: WorkspaceFileReadResult }) {
       return;
     }
 
+    const destroyDocument = () => {
+      try {
+        renderTask?.cancel();
+      } catch {
+        // ignore cancel races
+      }
+      renderTask = null;
+      const doc = pdfDoc as { destroy?: () => Promise<void> } | null;
+      pdfDoc = null;
+      if (doc && typeof doc.destroy === "function") {
+        void doc.destroy().catch(() => {});
+      }
+      const task = loadingTask;
+      loadingTask = null;
+      if (task) {
+        void task.destroy().catch(() => {});
+      }
+    };
+
     void runtime.artifacts
       .artifactUrlForPath("project", file.path)
       .then(async (url) => {
-        setStatus("Loading PDF");
-        const loadingTask = pdfjs.getDocument({ url });
-        const pdf = await loadingTask.promise;
         if (cancelled) return;
+        setStatus("Loading PDF");
+        const task = pdfjs.getDocument({ url });
+        loadingTask = task;
+        const pdf = await task.promise;
+        if (cancelled) {
+          const destroyable = pdf as unknown as { destroy?: () => Promise<void> };
+          if (typeof destroyable.destroy === "function") {
+            void destroyable.destroy().catch(() => {});
+          }
+          return;
+        }
+        pdfDoc = pdf;
         const page = await pdf.getPage(1);
         if (cancelled) return;
         const viewport = page.getViewport({ scale: 1.2 });
@@ -38,7 +69,11 @@ export function PdfFileViewer({ file }: { file: WorkspaceFileReadResult }) {
         }
         canvas.width = Math.floor(viewport.width);
         canvas.height = Math.floor(viewport.height);
-        await page.render({ canvas, canvasContext: context, viewport }).promise;
+        const activeRender = page.render({ canvas, canvasContext: context, viewport });
+        renderTask = activeRender;
+        await activeRender.promise;
+        if (renderTask === activeRender) renderTask = null;
+        page.cleanup();
         if (!cancelled) setStatus(`Page 1 of ${pdf.numPages}`);
       })
       .catch((error) => {
@@ -47,6 +82,7 @@ export function PdfFileViewer({ file }: { file: WorkspaceFileReadResult }) {
 
     return () => {
       cancelled = true;
+      destroyDocument();
     };
   }, [file.path, runtime]);
 

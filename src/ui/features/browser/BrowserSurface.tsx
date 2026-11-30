@@ -357,6 +357,35 @@ function BrowserWebsiteTabs({
 
 type OpenAddress = (previousId: string, url: string) => void;
 
+export const MAX_LIVE_BROWSER_TABS = 3;
+
+/** Select at most `maxLive` tabs to keep mounted as live `<webview>` guests,
+ * always keeping the active tab and the most-recently-active background tabs. */
+export function selectLiveBrowserTabIds(
+  tabs: readonly BrowserTab[],
+  activeTabId: string | null,
+  recentTabIds: readonly string[],
+  maxLive: number = MAX_LIVE_BROWSER_TABS,
+): Set<string> {
+  if (tabs.length <= maxLive) {
+    return new Set(tabs.map((tab) => tab.id));
+  }
+  const present = new Set(tabs.map((tab) => tab.id));
+  const live = new Set<string>();
+  if (activeTabId && present.has(activeTabId)) {
+    live.add(activeTabId);
+  }
+  for (let i = recentTabIds.length - 1; i >= 0 && live.size < maxLive; i -= 1) {
+    const id = recentTabIds[i]!;
+    if (present.has(id)) live.add(id);
+  }
+  for (const tab of tabs) {
+    if (live.size >= maxLive) break;
+    live.add(tab.id);
+  }
+  return live;
+}
+
 function BrowserTabContent({
   activeTabId,
   onOpenAddress,
@@ -370,18 +399,30 @@ function BrowserTabContent({
   paneId?: string;
   tabs: readonly BrowserTab[];
 }) {
+  const recentOrderRef = useRef<string[]>([]);
+  const presentIds = new Set(tabs.map((tab) => tab.id));
+  recentOrderRef.current = recentOrderRef.current.filter((id) => presentIds.has(id));
+  if (activeTabId && presentIds.has(activeTabId)) {
+    const idx = recentOrderRef.current.indexOf(activeTabId);
+    if (idx !== -1) recentOrderRef.current.splice(idx, 1);
+    recentOrderRef.current.push(activeTabId);
+  }
+  const liveTabIds = selectLiveBrowserTabIds(tabs, activeTabId, recentOrderRef.current);
+
   return (
     <div className="browser-webview-stack">
-      {tabs.map((tab) => (
-        <BrowserWebView
-          active={tab.id === activeTabId}
-          key={tab.id}
-          onOpenAddress={onOpenAddress}
-          onTabChange={onTabChange}
-          paneId={paneId}
-          tab={tab}
-        />
-      ))}
+      {tabs
+        .filter((tab) => liveTabIds.has(tab.id))
+        .map((tab) => (
+          <BrowserWebView
+            active={tab.id === activeTabId}
+            key={tab.id}
+            onOpenAddress={onOpenAddress}
+            onTabChange={onTabChange}
+            paneId={paneId}
+            tab={tab}
+          />
+        ))}
     </div>
   );
 }

@@ -11,20 +11,150 @@ import type {
   TerminalViewportSize,
 } from "./TerminalEngineAdapter";
 
+type GhosttyWasmHandle = {
+  exports: {
+    memory: WebAssembly.Memory;
+    deinit?: (ptr: number) => void;
+    free_buffer?: (ptr: number, len: number) => void;
+  };
+  instance: WebAssembly.Instance;
+};
+
+type GhosttyCoreInternal = {
+  wasm?: GhosttyWasmHandle;
+  termPtr?: number;
+  _viewportBufPtr?: number;
+  _viewportBufSize?: number;
+  _viewportView?: DataView | null;
+  _scrollbackBufPtr?: number;
+  _scrollbackBufSize?: number;
+  _scrollbackView?: DataView | null;
+  _graphemeBufPtr?: number;
+  _graphemeBufSize?: number;
+  _hyperlinkBufPtr?: number;
+  _hyperlinkBufSize?: number;
+};
+
+// Share ONLY the immutable compiled WebAssembly.Module across terminal panes so
+// each terminal still owns an isolated WebAssembly.Instance + linear memory
+// (preventing cross-pane Zig heap corruption or WASM trap bleed) while avoiding
+// repeated fetch + WASM compilation per pane.
+let compiledGhosttyModulePromise: Promise<WebAssembly.Module> | null = null;
+const ghosttyLogDecoder = new TextDecoder();
+
+function hasWasmMagic(bytes: ArrayBuffer): boolean {
+  if (bytes.byteLength < 4) return false;
+  const head = new Uint8Array(bytes, 0, 4);
+  return head[0] === 0x00 && head[1] === 0x61 && head[2] === 0x73 && head[3] === 0x6d;
+}
+
+function getCompiledGhosttyModule(): Promise<WebAssembly.Module> {
+  if (!compiledGhosttyModulePromise) {
+    compiledGhosttyModulePromise = fetch(ghosttyWasmUrl)
+      .then((response) => {
+        if (!response.ok) {
+          throw new Error(
+            `@wterm/ghostty: fetching ${ghosttyWasmUrl} returned ${response.status} ${response.statusText}.`,
+          );
+        }
+        return response.arrayBuffer();
+      })
+      .then((bytes) => {
+        if (!hasWasmMagic(bytes)) {
+          throw new Error(
+            `@wterm/ghostty: ${ghosttyWasmUrl} did not return a WASM module.`,
+          );
+        }
+        return WebAssembly.compile(bytes);
+      })
+      .catch((error) => {
+        compiledGhosttyModulePromise = null;
+        throw error;
+      });
+  }
+  return compiledGhosttyModulePromise;
+}
+
+async function createGhosttyCore(): Promise<GhosttyCore> {
+  if (typeof GhosttyCore !== "function") {
+    return (
+      GhosttyCore as unknown as {
+        load: (options: { wasmPath: string }) => Promise<GhosttyCore>;
+      }
+    ).load({ wasmPath: ghosttyWasmUrl });
+  }
+  const module = await getCompiledGhosttyModule();
+  let wasmMemory: WebAssembly.Memory | undefined;
+  const instance = await WebAssembly.instantiate(module, {
+    env: {
+      log(ptr: number, len: number) {
+        if (!wasmMemory) return;
+        const text = ghosttyLogDecoder.decode(
+          new Uint8Array(wasmMemory.buffer, ptr, len),
+        );
+        console.log("[ghostty-vt]", text);
+      },
+    },
+  });
+  const exports = instance.exports as unknown as GhosttyWasmHandle["exports"];
+  wasmMemory = exports.memory;
+  return new (GhosttyCore as unknown as new (
+    wasm: GhosttyWasmHandle,
+    options: Record<string, unknown>,
+  ) => GhosttyCore)({ exports, instance }, {});
+}
+
+function freeWasmBuf(
+  exports: GhosttyWasmHandle["exports"],
+  ptr: number | undefined,
+  size: number | undefined,
+): void {
+  if (typeof ptr === "number" && ptr !== 0 && typeof size === "number" && size > 0) {
+    exports.free_buffer?.(ptr, size);
+  }
+}
+
+function disposeGhosttyCore(core: GhosttyCore): void {
+  const internal = core as unknown as GhosttyCoreInternal;
+  const exports = internal.wasm?.exports;
+  try {
+    if (exports) {
+      freeWasmBuf(exports, internal._viewportBufPtr, internal._viewportBufSize);
+      freeWasmBuf(exports, internal._scrollbackBufPtr, internal._scrollbackBufSize);
+      freeWasmBuf(exports, internal._graphemeBufPtr, internal._graphemeBufSize);
+      freeWasmBuf(exports, internal._hyperlinkBufPtr, internal._hyperlinkBufSize);
+      if (typeof internal.termPtr === "number" && internal.termPtr !== 0) {
+        exports.deinit?.(internal.termPtr);
+      }
+    }
+  } catch {
+    // A trapped WASM instance may reject deinit/free_buffer; drop references anyway.
+  } finally {
+    internal._viewportBufPtr = 0;
+    internal._viewportBufSize = 0;
+    internal._viewportView = null;
+    internal._scrollbackBufPtr = 0;
+    internal._scrollbackBufSize = 0;
+    internal._scrollbackView = null;
+    internal._graphemeBufPtr = 0;
+    internal._graphemeBufSize = 0;
+    internal._hyperlinkBufPtr = 0;
+    internal._hyperlinkBufSize = 0;
+    internal.termPtr = 0;
+    internal.wasm = undefined;
+  }
+}
+
 /**
  * Ghostty VT engine adapter. This is the ONLY module that imports `@wterm/dom`,
- * `@wterm/ghostty`, or their CSS. It loads the real ghostty-vt WASM parser and drives a
- * `WTerm` DOM renderer over it.
- *
- * Each call loads its own Ghostty WASM instance so distinct terminals never share VT grid
- * state. (A future optimization can cache the compiled module while keeping per-terminal
- * cores; that is deliberately out of scope for the engine proof.)
+ * `@wterm/ghostty`, or their CSS. It loads the real ghostty-vt WASM parser once
+ * and drives per-pane `WTerm` DOM renderers over isolated Ghostty cores.
  */
 export async function createWtermGhosttyAdapter(
   host: HTMLElement,
   options: TerminalEngineOptions,
 ): Promise<TerminalEngineAdapter> {
-  const core = await GhosttyCore.load({ wasmPath: ghosttyWasmUrl });
+  const core = await createGhosttyCore();
   const { renderCore, invalidateAll } = withRowInvalidation(core);
   const terminal = new WTerm(host, {
     cols: options.cols,
@@ -32,7 +162,7 @@ export async function createWtermGhosttyAdapter(
     core: renderCore,
     autoResize: options.autoResize ?? typeof ResizeObserver !== "undefined",
     cursorBlink: true,
-    debug: true,
+    debug: false,
     // A missing callback makes WTerm echo keyboard input into its local parser.
     onData: options.writable ? options.onData : () => undefined,
     onResize: options.onResize,
@@ -75,8 +205,15 @@ export async function createWtermGhosttyAdapter(
   // outside write/resize. Keep the private integration local to the adapter.
   const render = terminal["_doRender"].bind(terminal);
   terminal["_doRender"] = () => { guard(render); };
-  const setupRenderer: (cols: number, rows: number) => void = terminal["_setupRenderer"].bind(terminal);
-  terminal["_setupRenderer"] = (cols: number, rows: number) => { guard(() => setupRenderer(cols, rows)); };
+  const terminalInternal = terminal as unknown as Record<string, unknown>;
+  if (typeof terminalInternal["_setupRenderer"] === "function") {
+    const setupRenderer = (
+      terminalInternal["_setupRenderer"] as (cols: number, rows: number) => void
+    ).bind(terminal);
+    terminalInternal["_setupRenderer"] = (cols: number, rows: number) => {
+      guard(() => setupRenderer(cols, rows));
+    };
+  }
   const write = terminal.write.bind(terminal);
   terminal.write = (data) => {
     guard(() => {
@@ -125,28 +262,54 @@ export async function createWtermGhosttyAdapter(
       terminal.focus();
     },
     dispose() {
+      failed = true;
       terminal.destroy();
+      disposeGhosttyCore(core);
     },
     snapshotText() {
-      const debug = terminal.debug;
-      if (!debug) return host.textContent ?? "";
-      const grid = debug.grid();
-      if (!grid) return "";
-      const lines: string[] = [];
-      for (let row = 0; row < grid.rows; row += 1) {
-        const cells = debug.row(row) ?? [];
-        lines.push(cells.map((cell) => cell.charStr || " ").join("").replace(/\s+$/u, ""));
+      const internal = core as unknown as GhosttyCoreInternal;
+      if (
+        internal.wasm &&
+        typeof core.getRows === "function" &&
+        typeof core.getCols === "function" &&
+        typeof core.getCell === "function"
+      ) {
+        const rows = core.getRows();
+        const cols = core.getCols();
+        if (rows > 0 && cols > 0) {
+          const lines: string[] = [];
+          for (let row = 0; row < rows; row += 1) {
+            let line = "";
+            for (let col = 0; col < cols; col += 1) {
+              const cell = core.getCell(row, col) as
+                | { char: number; chars?: string; width?: number }
+                | undefined;
+              if (!cell) {
+                line += " ";
+              } else if (cell.width === 0) {
+                continue;
+              } else if (cell.chars) {
+                line += cell.chars;
+              } else {
+                line += cell.char > 0 ? String.fromCodePoint(cell.char) : " ";
+              }
+            }
+            lines.push(line.replace(/\s+$/u, ""));
+          }
+          return lines.join("\n").replace(/\n+$/u, "");
+        }
       }
-      return lines.join("\n").replace(/\n+$/u, "");
+      return host.textContent ?? "";
     },
   };
 }
 
 /**
- * Test-teardown hook. No cached core exists (each adapter loads its own WASM instance), so
- * this is currently a no-op kept for a stable test API.
+ * Test-teardown hook. Clears the shared Ghostty WASM promise between tests.
  */
-export function resetGhosttyCoreForTest(): void {}
+export function resetGhosttyCoreForTest(): void {
+  compiledGhosttyModulePromise = null;
+}
 
 /** Ghostty marks erased rows dirty. Also repaint the full viewport on new grids
  * and screen switches, and invalidate the cursor rows on visibility changes. */

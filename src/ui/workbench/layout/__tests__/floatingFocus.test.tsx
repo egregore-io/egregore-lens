@@ -140,7 +140,7 @@ it("expands the pane whose More button received keyboard focus when starting a c
   expect(panes.state.maximized?.surfaceId).toBe(panes.terminal);
 });
 
-it("focuses and highlights only the visible copy when revealing the maximized pane", () => {
+it("focuses and highlights the single expanded copy when revealing the maximized pane", () => {
   const panes = mountPanes("split");
   const input = screen.getByRole("textbox", { name: "Terminal B" });
   act(() => input.focus());
@@ -151,16 +151,20 @@ it("focuses and highlights only the visible copy when revealing the maximized pa
   const frames = Array.from(document.querySelectorAll(
     `[data-surface-frame][data-surface-id="${panes.terminal}"]`,
   ));
-  expect(frames).toHaveLength(2);
-  const expanded = frames.find(frame => frame.closest(".lens-tile-maximized-layer"));
-  const covered = frames.find(frame => frame !== expanded);
-  expect(expanded).toBeDefined();
+  expect(frames).toHaveLength(1);
+  const expanded = frames[0];
+  expect(expanded?.closest(".lens-tile-maximized-layer")).not.toBeNull();
+  expect(
+    document.querySelector(
+      `.lens-tile-maximized-placeholder[data-surface-id="${panes.terminal}"]`,
+    ),
+  ).not.toBeNull();
+  expect(screen.getAllByRole("textbox", { name: "Terminal B" })).toHaveLength(1);
 
   act(() => notifySurfaceRevealed(panes.terminal));
 
   expect(document.activeElement).toBe(expanded);
   expect(expanded?.hasAttribute("data-surface-revealed")).toBe(true);
-  expect(covered?.hasAttribute("data-surface-revealed")).toBe(false);
   expect(panes.state.maximized?.surfaceId).toBe(panes.terminal);
 });
 

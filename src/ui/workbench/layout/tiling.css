@@ -122,6 +122,12 @@
   background: var(--color-background, var(--lens-bg-primary));
 }
 
+.lens-tile-maximized-placeholder {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+}
+
 /* --- Region layout (left rail + content area; bottom is a real drawer row) --- */
 
 .lens-tiled-root {

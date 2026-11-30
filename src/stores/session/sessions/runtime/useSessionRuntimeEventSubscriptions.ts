@@ -172,18 +172,13 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     void subscribeAguiChannelReader({
       sessionId,
       sink,
-      onPayload: (payload) => {
-      if (cancelled) return false;
-      // RECV boundary: log the raw frame as it lands (timestamp + full payload),
-      // correlated by session, before it's decoded/applied — the ground truth of
-      // "what arrived and when" for diagnosing data loss / out-of-order hydration.
-      logData("agui", "recv", payload, { corr: sessionId });
+      onPayload: () => {
+        if (cancelled) return false;
       },
       onEvent: (event) => {
         if (cancelled) return false;
-        // …and each decoded event on a type-tagged channel, so the console
-        // stream reads as the turn unfolds (TEXT_MESSAGE_CONTENT deltas,
-        // TOOL_CALL_*, RUN_*) and a single type is greppable end-to-end.
+        // Log each decoded event once on its type-tagged channel (bounded by dataLog)
+        // instead of double-logging both the raw envelope and decoded payload.
         const eventType =
           typeof (event as { type?: unknown }).type === "string"
             ? (event as { type: string }).type

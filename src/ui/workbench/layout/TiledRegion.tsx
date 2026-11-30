@@ -74,6 +74,17 @@ export function TiledRegion({
         : node.surfaceId;
     const surface = port.state.surfaces[visibleSurfaceId];
     if (!surface) return null;
+    if (port.state.maximized?.surfaceId === surface.id) {
+      // MaximizedSurfaceLayer mounts the live instance above the tiled tree;
+      // keep a lightweight placeholder here to avoid double-mounting surfaces.
+      return (
+        <div
+          className="lens-tile-maximized-placeholder"
+          data-surface-id={surface.id}
+          aria-hidden="true"
+        />
+      );
+    }
     const placement = placementFor(renderContext.regionId, isRoot);
     return (
       <TileFrame

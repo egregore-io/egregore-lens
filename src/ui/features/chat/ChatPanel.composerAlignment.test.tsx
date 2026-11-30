@@ -51,4 +51,76 @@ describe("composer baseline across chat adapters", () => {
     expect(reserved).toBe("var(--lens-space-6)");
     expect(reserved).toBe(statusHeight);
   });
+
+  it("uses pane container queries for status summary and clamps empty-draft composer above the status dock", async () => {
+    const css = readFileSync("src/ui/features/chat/chat-shell.css", "utf8");
+    const root = postcss.parse(css);
+    let containerType: string | undefined;
+    let emptyBottom: string | undefined;
+    let emptyHeroBottom: string | undefined;
+    let statusGridCols: string | undefined;
+    let summaryMaxWidth: string | undefined;
+    let summaryContainerRule: string | undefined;
+    let summaryMediaCount = 0;
+
+    root.walkRules((rule) => {
+      if (rule.selector === ".lens-chat-shell-root") {
+        rule.walkDecls("container-type", (decl) => {
+          containerType = decl.value;
+        });
+      }
+      if (rule.selector === '.lens-chat-shell-root[data-chat-empty="true"] .lens-chat-shell-bottom-chrome') {
+        rule.walkDecls("bottom", (decl) => {
+          emptyBottom = decl.value;
+        });
+      }
+      if (rule.selector === '.lens-chat-shell-root[data-chat-empty="true"] .lens-chat-shell-empty-hero') {
+        rule.walkDecls("bottom", (decl) => {
+          emptyHeroBottom = decl.value;
+        });
+      }
+      if (rule.selector === ".lens-chat-shell-status-bar") {
+        rule.walkDecls("grid-template-columns", (decl) => {
+          statusGridCols = decl.value;
+        });
+      }
+      if (rule.selector === ".lens-chat-shell-status-summary") {
+        const parent = rule.parent as { type?: string; name?: string; params?: string } | undefined;
+        if (parent?.type === "atrule" && parent.name === "container") {
+          summaryContainerRule = parent.params;
+        } else if (parent?.type === "atrule" && parent.name === "media") {
+          summaryMediaCount += 1;
+        } else {
+          rule.walkDecls("max-width", (decl) => {
+            summaryMaxWidth = decl.value;
+          });
+        }
+      }
+    });
+
+    expect(containerType).toBe("inline-size");
+    expect(statusGridCols).toBe("minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr)");
+    expect(summaryMaxWidth).toBe("100%");
+    expect(summaryContainerRule).toBe("(min-width: 36rem)");
+    expect(summaryMediaCount).toBe(0);
+    expect(emptyBottom).toContain("var(--lens-space-6)");
+    expect(emptyHeroBottom).toContain("var(--lens-space-6)");
+
+    const { FooterStatusBar: ActualFooterStatusBar } = await vi.importActual<typeof import("./FooterStatusBar")>(
+      "./FooterStatusBar",
+    );
+    const contract = createChatPlaneContract().buildConversation({
+      identity: { chatId: "pane", scope: "primary" },
+      transcript: { rows: [], messages: [] },
+      composer: { inFlight: false, submit() {} },
+    });
+    const footer = render(
+      <ActualFooterStatusBar
+        contract={buildFooterStatusContract({ chat: contract, emptyDraft: true, stalled: false, tokenMode: "current" })}
+      />,
+    );
+    const leftCluster = footer.container.querySelector(".lens-chat-shell-status-start");
+    expect(leftCluster).not.toBeNull();
+    expect(leftCluster?.classList.contains("u-min-w-0")).toBe(true);
+  });
 });

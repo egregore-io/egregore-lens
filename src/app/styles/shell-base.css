@@ -266,7 +266,7 @@
     position: relative;
     flex: 0 0 var(--lens-header-rail-width);
     inline-size: var(--lens-header-rail-width);
-    min-inline-size: min(100%, max-content);
+    min-inline-size: var(--lens-header-rail-closed-width);
     max-inline-size: 100%;
     padding-inline: 0.5rem;
     gap: 0.25rem;
@@ -311,7 +311,7 @@
 
   .lens-header-side-tab-area {
     flex: 1 1 auto;
-    min-inline-size: 10rem;
+    min-inline-size: 0;
     padding-inline: var(--lens-space-2);
   }
 
@@ -415,16 +415,27 @@
   .lens-header-side-tabs {
     display: flex;
     flex: 1 1 auto;
-    min-inline-size: 10rem;
+    min-inline-size: 0;
     block-size: 100%;
     max-inline-size: 100%;
     align-items: center;
     gap: var(--lens-space-1);
-    overflow: hidden;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .lens-header-side-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .lens-header-add-pane {
+    flex-shrink: 0;
   }
 
   .lens-header-side-tabs .lens-button {
     display: inline-flex;
+    flex-shrink: 0;
     min-inline-size: max-content;
     max-inline-size: 11rem;
     min-block-size: var(--lens-right-pane-head-height);

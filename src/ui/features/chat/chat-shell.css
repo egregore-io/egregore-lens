@@ -7,6 +7,7 @@
   .lens-chat-shell-root {
     overflow: hidden;
     isolation: isolate;
+    container-type: inline-size;
   }
 
   .lens-chat-shell-watermark {
@@ -141,9 +142,9 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    /* Occupy from top to the vertical midpoint so the heading ends
-       directly above the composer, which is centered at ~50%. */
-    bottom: 50%;
+    /* Keep the hero above both centered and bottom-clamped empty composers
+       so short split panes never overlap the hero over the composer. */
+    bottom: max(calc(var(--lens-space-6) + 8rem), 50%);
     justify-content: flex-end;
     padding-bottom: var(--lens-space-6);
   }
@@ -226,16 +227,15 @@
     user-select: none;
   }
 
-  /* In empty mode: move the bottom-chrome (which holds the composer) to
-     the vertical midpoint of the pane. The layer order means
-     lens-features beats lens-utilities, so this overrides u-absolute's
-     bare position:absolute without !important. */
+  /* In empty mode: center the composer in tall panes while clamping its
+     bottom edge above the status dock (height = --lens-space-6) so short
+     split panes never collide with READY / TOKENS. */
   .lens-chat-shell-root[data-chat-empty="true"] .lens-chat-shell-bottom-chrome {
-    top: 50%;
-    bottom: auto;
-    /* Nudge slightly above dead-center so heading + composer read as a
-       cohesive centered unit rather than the composer feeling low. */
-    transform: translateY(-1rem);
+    top: auto;
+    bottom: max(var(--lens-space-6), calc(50% - 6.5rem));
+    transform: none;
+    max-height: calc(100% - var(--lens-space-6));
+    overflow-y: auto;
   }
 
   /* Composer card: give it the chat column width + a subtle surface so
@@ -277,8 +277,7 @@
 
     .lens-chat-shell-root[data-chat-empty="true"] .lens-chat-shell-bottom-chrome {
       transition:
-        top var(--lens-duration-standard, 200ms) var(--lens-easing-standard, ease),
-        transform var(--lens-duration-standard, 200ms) var(--lens-easing-standard, ease);
+        bottom var(--lens-duration-standard, 200ms) var(--lens-easing-standard, ease);
     }
   }
 
@@ -317,7 +316,7 @@
     display: grid;
     height: var(--lens-space-6);
     flex-shrink: 0;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
     align-items: center;
     gap: var(--lens-space-3);
     padding-inline: var(--lens-space-4);
@@ -325,6 +324,12 @@
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--lens-text-muted);
+    white-space: nowrap;
+  }
+
+  .lens-chat-shell-status-start {
+    min-width: 0;
+    overflow: hidden;
   }
 
   .lens-chat-shell-status-cluster {
@@ -389,7 +394,7 @@
 
   .lens-chat-shell-status-summary {
     display: none;
-    max-width: 48vw;
+    max-width: 100%;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -400,15 +405,18 @@
     color: color-mix(in srgb, var(--lens-text-muted) 70%, transparent);
   }
 
-  /* tailwind lg: breakpoint */
-  @media (min-width: 1024px) {
+  /* Hide the middle workspace summary when THIS chat pane (e.g. a narrow
+     split pane) is narrower than 36rem, rather than trusting window width. */
+  @container (min-width: 36rem) {
     .lens-chat-shell-status-summary {
       display: block;
     }
   }
 
   .lens-chat-shell-status-end {
+    min-width: 0;
     justify-content: flex-end;
+    white-space: nowrap;
   }
 
   .lens-chat-shell-token-button {
@@ -421,6 +429,7 @@
     padding-inline: var(--lens-space-1);
     text-transform: uppercase;
     letter-spacing: 0.05em;
+    white-space: nowrap;
   }
 
   .lens-chat-shell-token-button:hover {

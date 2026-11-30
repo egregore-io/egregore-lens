@@ -213,4 +213,14 @@ describe("right-rail tab context menu targeting (T-598)", () => {
     expect(menu.textContent).toMatch(/nel\s*·\s*in the right rail/i);
     expect(menu.textContent).not.toMatch(/Von/i);
   });
+
+  it("keeps the + New pane button outside the scrollable tab strip as a pinned sibling", () => {
+    mountRightRailTabs(["Von", "Orin", "nel", "ivy"]);
+    const tabArea = document.querySelector<HTMLElement>(".lens-header-side-tab-area")!;
+    const strip = tabArea.querySelector<HTMLElement>(".lens-header-side-tabs")!;
+    const addButton = screen.getByTestId("header-add-pane");
+    expect(tabArea.contains(addButton)).toBe(true);
+    expect(strip.contains(addButton)).toBe(false);
+    expect(addButton.classList.contains("u-shrink-0")).toBe(true);
+  });
 });

@@ -21,6 +21,7 @@ import type { ExtensionHeaderControlsProps } from "@/ports/extensions/ExtensionP
 import type { NexusSubagent } from "@/runtime/nexus/contract/types";
 import type { PersistedActionItem } from "@/runtime/types/projects";
 import type { AgentHealthSource, WaitingAgentSource } from "@/ports/attention";
+import type { PaletteItemSource } from "@/ports/palette";
 
 export type {
   ChatPlaneContract,
@@ -349,6 +350,7 @@ export interface PluginContext {
     on<E>(stream: EventStream, handler: (event: E) => void): Unsubscribe;
   };
   waitingAgentRequests?: { bind(source: WaitingAgentSource): void; bindHealth?(source: AgentHealthSource): void };
+  paletteItems?: { bind(source: PaletteItemSource): void };
   fail: (action: string, error: unknown) => void;
   chatPlane?: ChatPlaneContract;
   terminal?: TerminalPlaneContract;

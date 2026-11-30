@@ -52,6 +52,7 @@ import { bindNexusChat } from "./interop";
 import { createNexusReferenceOwners, loadedMessagesOf } from "./nexusReferences";
 import { createWaitingRequestSource } from "./waitingRequests";
 import { createAgentHealthSource } from "./agentHealth";
+import { createPaletteItemSource } from "./paletteItems";
 
 let unregisterTerminalProvider: (() => void) | null = null;
 let unregisterBriefLane: (() => void) | null = null;
@@ -67,6 +68,7 @@ let interactiveDisposers: Array<() => void> = [];
 let unlistenOpenLane: (() => void) | null = null;
 let unregisterConversationResolver: (() => void) | null = null;
 let disposeWaitingRequests: (() => void) | null = null;
+let disposePaletteItems: (() => void) | null = null;
 let activeUi: NexusUi | null = null;
 
 const plugin: LensPlugin = {
@@ -98,6 +100,8 @@ const plugin: LensPlugin = {
     );
     disposeWaitingRequests?.();
     disposeWaitingRequests = null;
+    disposePaletteItems?.();
+    disposePaletteItems = null;
     activeUi?.dispose();
     const ui = new NexusUi(ctx);
     activeUi = ui;
@@ -331,6 +335,11 @@ const plugin: LensPlugin = {
         ctx.waitingAgentRequests.bindHealth(health);
       }
     }
+    if (ctx.paletteItems) {
+      const paletteSource = createPaletteItemSource(ui);
+      disposePaletteItems = paletteSource.dispose;
+      ctx.paletteItems.bind(paletteSource);
+    }
     return bindNexusChat(ctx);
   },
   deactivate() {
@@ -339,6 +348,8 @@ const plugin: LensPlugin = {
     unregisterRecordingEvidence = null;
     disposeWaitingRequests?.();
     disposeWaitingRequests = null;
+    disposePaletteItems?.();
+    disposePaletteItems = null;
     activeUi?.dispose();
     activeUi = null;
     unregisterChannelMessage?.();

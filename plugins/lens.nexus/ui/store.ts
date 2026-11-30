@@ -56,6 +56,27 @@ export type RecoveryProbe = {
 
 export type ChannelMembershipSource = Readonly<{ gatewayUrl: string; sourceEpoch: number }>;
 
+/**
+ * True when the snapshot's connected authority has a current members roster
+ * for its `sourceEpoch` (with no members read error). During an authority
+ * handoff (`announceAuthority` / `noteAuthorityChange`), `sourceEpoch`
+ * advances and `rosterEpoch` clears to `null` while previous status/members
+ * remain visible — this returns false until the replacement authority's own
+ * roster read completes. Hand-built test fixtures that omit both epoch fields
+ * remain admitted.
+ */
+export function isRosterCurrentForAuthority(snapshot: NexusSnapshot): boolean {
+  if (snapshot.gatewayOffline || snapshot.status?.connected !== true) return false;
+  if (snapshot.errors.members !== undefined) return false;
+  if (
+    (snapshot.sourceEpoch !== undefined || snapshot.rosterEpoch !== undefined) &&
+    snapshot.rosterEpoch !== (snapshot.sourceEpoch ?? 0)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function membershipThread(snapshot: NexusSnapshot, name: string, source: ChannelMembershipSource) {
   if (!snapshot.status?.connected || snapshot.status.gatewayUrl !== source.gatewayUrl ||
       (snapshot.sourceEpoch ?? 0) !== source.sourceEpoch || snapshot.rosterEpoch !== snapshot.sourceEpoch ||

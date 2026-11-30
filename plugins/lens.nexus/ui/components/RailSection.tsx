@@ -32,6 +32,7 @@ import {
 import { NewAgentModal } from "./NewAgentModal";
 import { NewChannelModal } from "./NewChannelModal";
 import { useNexusSnapshot } from "../hooks";
+import { isRosterCurrentForAuthority } from "../store";
 import { PeekFor } from "@/ui/features/references/chips/kindChips";
 import type { ReferenceScope as ReferenceScopeValue } from "@/ui/features/references/references";
 import type { NexusUi } from "../runtime";
@@ -111,11 +112,20 @@ export function makeRailSection(ui: NexusUi) {
     const [renaming, setRenaming] = useState<RenameState>(null);
     const [deleting, setDeleting] = useState<DeleteState>(null);
     const renameDone = useRef(false);
-    const agentMenuSourceKey =
-      !offline && snapshot.status?.connected && snapshot.status.gatewayUrl
-        ? `${snapshot.status.gatewayUrl}\0${snapshot.sourceEpoch ?? 0}`
-        : null;
-    const agentMenu = useAgentMenuActions(ui, offline, agentMenuSourceKey);
+    const rosterCurrent = isRosterCurrentForAuthority(snapshot);
+    const agentActionsDisabled = offline || !rosterCurrent;
+    const agentMenuSourceKey = !agentActionsDisabled
+      ? `${snapshot.status?.gatewayUrl ?? ""}\0${snapshot.sourceEpoch ?? 0}\0${snapshot.rosterEpoch ?? ""}`
+      : null;
+    const agentMenu = useAgentMenuActions(
+      ui,
+      agentActionsDisabled,
+      agentMenuSourceKey,
+      () => {
+        const current = ui.store.getSnapshot();
+        return !current.gatewayOffline && isRosterCurrentForAuthority(current);
+      },
+    );
     const [filter, setFilter] = useState<AgentRailFilter>(() => ({
       ...DEFAULT_AGENT_RAIL_FILTER,
       ...ui.ctx.storage.get<Partial<AgentRailFilter>>(FILTER_KEY, {}),
@@ -416,11 +426,11 @@ export function makeRailSection(ui: NexusUi) {
                 key={`${member.agentId ?? "agent"}:${member.sessionId}`}
                 member={member}
                 peekScope={peekScope}
-                readOnly={offline}
+                readOnly={agentActionsDisabled}
                 compaction={activeCompaction}
                 waitingCount={waitingCount}
                 subagents={subagents}
-                renaming={offline ? null : agentMenu.agentRenaming}
+                renaming={agentActionsDisabled ? null : agentMenu.agentRenaming}
                 onOpen={() =>
                   ui.openAgentSession(member.name, {
                     agentId: member.agentId ?? "",
@@ -494,7 +504,7 @@ export function makeRailSection(ui: NexusUi) {
           />
         ) : null}
         <AgentLifecycleDialog
-          state={offline ? null : agentMenu.agentLifecycle}
+          state={agentActionsDisabled ? null : agentMenu.agentLifecycle}
           onCancel={agentMenu.cancelLifecycle}
           onConfirm={() => void agentMenu.commitLifecycle()}
         />

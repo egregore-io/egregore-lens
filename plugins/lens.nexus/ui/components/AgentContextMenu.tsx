@@ -71,6 +71,7 @@ export function useAgentMenuActions(
   ui: AgentLifecycleUi,
   offline: boolean,
   sourceKey: string | null = null,
+  canDispatch?: () => boolean,
 ) {
   const [agentRenaming, setAgentRenaming] = useState<AgentRenameState>(null);
   const [agentLifecycle, setAgentLifecycle] =
@@ -79,6 +80,8 @@ export function useAgentMenuActions(
   const agentLifecycleBusy = useRef(false);
   const latestSourceKey = useRef<string | null>(sourceKey);
   latestSourceKey.current = sourceKey;
+  const canDispatchRef = useRef(canDispatch);
+  canDispatchRef.current = canDispatch;
 
   useEffect(() => {
     setAgentRenaming(null);
@@ -87,41 +90,59 @@ export function useAgentMenuActions(
     agentLifecycleBusy.current = false;
   }, [offline, sourceKey]);
 
-  const startRename = useCallback((member: NexusMember) => {
-    agentRenameDone.current = false;
-    setAgentRenaming({
-      source: agentRenameSource(member),
-      name: member.name,
-      value: member.name,
-      busy: false,
-      error: null,
-      sourceKey: latestSourceKey.current,
-    });
-  }, []);
+  const startRename = useCallback(
+    (member: NexusMember) => {
+      if (offline || (canDispatchRef.current && !canDispatchRef.current())) {
+        return;
+      }
+      agentRenameDone.current = false;
+      setAgentRenaming({
+        source: agentRenameSource(member),
+        name: member.name,
+        value: member.name,
+        busy: false,
+        error: null,
+        sourceKey: latestSourceKey.current,
+      });
+    },
+    [offline],
+  );
 
-  const startKill = useCallback((member: NexusMember) => {
-    agentLifecycleBusy.current = false;
-    setAgentLifecycle({
-      action: "kill",
-      source: agentLifecycleSource(member),
-      name: member.name,
-      busy: false,
-      error: null,
-      sourceKey: latestSourceKey.current,
-    });
-  }, []);
+  const startKill = useCallback(
+    (member: NexusMember) => {
+      if (offline || (canDispatchRef.current && !canDispatchRef.current())) {
+        return;
+      }
+      agentLifecycleBusy.current = false;
+      setAgentLifecycle({
+        action: "kill",
+        source: agentLifecycleSource(member),
+        name: member.name,
+        busy: false,
+        error: null,
+        sourceKey: latestSourceKey.current,
+      });
+    },
+    [offline],
+  );
 
-  const startDelete = useCallback((member: NexusMember) => {
-    agentLifecycleBusy.current = false;
-    setAgentLifecycle({
-      action: "delete",
-      source: agentLifecycleSource(member),
-      name: member.name,
-      busy: false,
-      error: null,
-      sourceKey: latestSourceKey.current,
-    });
-  }, []);
+  const startDelete = useCallback(
+    (member: NexusMember) => {
+      if (offline || (canDispatchRef.current && !canDispatchRef.current())) {
+        return;
+      }
+      agentLifecycleBusy.current = false;
+      setAgentLifecycle({
+        action: "delete",
+        source: agentLifecycleSource(member),
+        name: member.name,
+        busy: false,
+        error: null,
+        sourceKey: latestSourceKey.current,
+      });
+    },
+    [offline],
+  );
 
   const updateRenameValue = useCallback(
     (member: NexusMember, value: string) => {
@@ -142,7 +163,10 @@ export function useAgentMenuActions(
     ) {
       return;
     }
-    if (agentRenaming.sourceKey !== latestSourceKey.current) {
+    if (
+      agentRenaming.sourceKey !== latestSourceKey.current ||
+      (canDispatchRef.current && !canDispatchRef.current())
+    ) {
       setAgentRenaming(null);
       return;
     }
@@ -207,7 +231,11 @@ export function useAgentMenuActions(
     ) {
       return;
     }
-    if (agentLifecycle.sourceKey !== latestSourceKey.current) {
+    if (
+      offline ||
+      agentLifecycle.sourceKey !== latestSourceKey.current ||
+      (canDispatchRef.current && !canDispatchRef.current())
+    ) {
       setAgentLifecycle(null);
       return;
     }
@@ -235,7 +263,7 @@ export function useAgentMenuActions(
         error: errorMessage(error),
       });
     }
-  }, [agentLifecycle, ui]);
+  }, [agentLifecycle, offline, ui]);
 
   const cancelLifecycle = useCallback(() => {
     if (!agentLifecycle?.busy) setAgentLifecycle(null);

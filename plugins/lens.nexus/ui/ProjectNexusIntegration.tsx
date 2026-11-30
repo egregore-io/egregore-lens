@@ -49,7 +49,7 @@ import {
 } from "./model";
 import { agentAttentionEndpoint, useLaneWaitingCount } from "./laneAttention";
 import { AgentWaitingMark } from "./shared";
-import type { NexusSnapshot } from "./store";
+import { isRosterCurrentForAuthority, type NexusSnapshot } from "./store";
 import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
 import { exactAgentSideChatTarget, exactThreadSideChatTarget } from "./exactAgentSideChat";
 import { loopTargetGateway } from "./loopsApi";
@@ -598,6 +598,7 @@ type OpenedChannelCreate = Readonly<{
   projectId: string;
   source: string;
   sourceEpoch: number;
+  rosterEpoch: number | null;
   /** Linked agent name -> durable agentId captured when the modal opened. */
   agentIdsByName: ReadonlyMap<string, string>;
 }>;
@@ -620,23 +621,46 @@ function ProjectNexusLinksView({
   const createChannelTriggerRef = useRef<HTMLButtonElement>(null);
   const latestVisitRef = useRef({ projectId, runtimeLinks });
   latestVisitRef.current = { projectId, runtimeLinks };
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const { HeaderAction, projectManager } = useProjectWidgetSlots();
   const source = snapshot.status?.gatewayUrl;
   const sourceEpoch = snapshot.sourceEpoch ?? 0;
+  const rosterEpoch = snapshot.rosterEpoch ?? null;
   const offline = Boolean(snapshot.gatewayOffline) || snapshot.status?.connected !== true;
+  const rosterCurrent = isRosterCurrentForAuthority(snapshot);
   const peekGateway = snapshot.status?.connected === true ? source ?? null : null;
-  const sourceKey = !offline && peekGateway ? `${peekGateway}\0${sourceEpoch}` : null;
+  const agentActionsDisabled = offline || !rosterCurrent || !peekGateway;
+  const sourceKey = !agentActionsDisabled
+    ? `${peekGateway}\0${sourceEpoch}\0${rosterEpoch ?? ""}`
+    : null;
   const peekScope = useMemo<ReferenceScope | null>(() => (peekGateway ? { gateway: peekGateway } : null), [peekGateway]);
-  const agentMenu = useAgentMenuActions(ui, offline, sourceKey);
+  const agentMenu = useAgentMenuActions(ui, agentActionsDisabled, sourceKey, () => {
+    const current = ui.store.getSnapshot();
+    const currentGateway = current.status?.connected ? current.status.gatewayUrl : null;
+    return (
+      !current.gatewayOffline &&
+      isRosterCurrentForAuthority(current) &&
+      currentGateway === peekGateway &&
+      (current.sourceEpoch ?? 0) === sourceEpoch
+    );
+  });
   const hasAgentActions = Boolean(ui.renameAgent && ui.killAgent && ui.deleteAgent);
   const createSourceProblem = gatewaySourceProblem(peekGateway);
-  const createChannelDisabled = pending || offline || Boolean(createSourceProblem);
+  const createChannelDisabled =
+    pending || offline || !rosterCurrent || !peekGateway || Boolean(createSourceProblem);
   const createModalOpen =
     openedCreate !== null &&
     !createChannelDisabled &&
     openedCreate.projectId === projectId &&
     openedCreate.source === peekGateway &&
-    openedCreate.sourceEpoch === sourceEpoch;
+    openedCreate.sourceEpoch === sourceEpoch &&
+    openedCreate.rosterEpoch === rosterEpoch;
   useEffect(() => {
     if (!createModalOpen && openedCreate !== null) {
       setOpenedCreate(null);
@@ -646,13 +670,14 @@ function ProjectNexusLinksView({
     if (
       pendingChannelLink &&
       (offline ||
+        !rosterCurrent ||
         pendingChannelLink.projectId !== projectId ||
         pendingChannelLink.source !== peekGateway ||
         pendingChannelLink.sourceEpoch !== sourceEpoch)
     ) {
       setPendingChannelLink(null);
     }
-  }, [offline, peekGateway, pendingChannelLink, projectId, sourceEpoch]);
+  }, [offline, peekGateway, pendingChannelLink, projectId, rosterCurrent, sourceEpoch]);
   const unread = ui.unread;
   // Re-render on mark changes; the marks themselves are read per row below.
   useSyncExternalStore(unread?.subscribe ?? noSubscription, unread?.getVersion ?? noVersion, unread?.getVersion ?? noVersion);
@@ -732,6 +757,18 @@ function ProjectNexusLinksView({
 
   const openCreateChannelModal = () => {
     if (createChannelDisabled || !peekGateway) return;
+    const live = ui.store.getSnapshot();
+    const liveSource = live.status?.connected ? live.status.gatewayUrl : null;
+    const liveEpoch = live.sourceEpoch ?? 0;
+    const liveRosterEpoch = live.rosterEpoch ?? null;
+    if (
+      !isRosterCurrentForAuthority(live) ||
+      liveSource !== peekGateway ||
+      liveEpoch !== sourceEpoch ||
+      liveRosterEpoch !== rosterEpoch
+    ) {
+      return;
+    }
     const agentIdsByName = new Map<string, string>();
     for (const { link, resolution } of agents) {
       if (
@@ -751,8 +788,54 @@ function ProjectNexusLinksView({
     setOpenedCreate({
       projectId,
       source: peekGateway,
-      sourceEpoch,
+      sourceEpoch: liveEpoch,
+      rosterEpoch: liveRosterEpoch,
       agentIdsByName,
+    });
+  };
+
+  const applyChannelLinkResult = (
+    result: Awaited<ReturnType<ProjectRuntimeLinkActions["add"]>>,
+    channel: { projectId: string; name: string; source: string; sourceEpoch: number },
+    isRetry: boolean,
+  ) => {
+    if (result.status === "committed") {
+      setPendingChannelLink(null);
+      setNotice({
+        tone: "status",
+        text: isRetry ? `Linked #${channel.name}.` : `Created #${channel.name}.`,
+      });
+      return;
+    }
+    const refusal = refusalNotice(result, "add", `#${channel.name}`, "channel");
+    if (result.code === "retired") {
+      // C35 retired(committed: true) means the link WAS written before the view
+      // closed; never surface it as a definite failure or offer a duplicate retry.
+      setPendingChannelLink(null);
+      setNotice(
+        result.committed
+          ? refusal
+          : {
+              tone: "alert",
+              text: isRetry
+                ? refusal.text
+                : `Created #${channel.name} on Nexus. ${refusal.text}`,
+            },
+      );
+      return;
+    }
+    if (result.code === "unknown") {
+      setPendingChannelLink({ ...channel, reason: refusal.text });
+      setNotice({
+        tone: "alert",
+        text: `Created #${channel.name} on Nexus, but the project link outcome is unknown.`,
+      });
+      return;
+    }
+    setPendingChannelLink({ ...channel, reason: refusal.text });
+    setNotice({
+      tone: "alert",
+      text: `Created #${channel.name} on Nexus, but linking it to this project failed: ${refusal.text}`,
     });
   };
 
@@ -762,14 +845,16 @@ function ProjectNexusLinksView({
     const current = ui.store.getSnapshot();
     const currentSource = current.status?.connected ? current.status.gatewayUrl : null;
     const currentEpoch = current.sourceEpoch ?? 0;
+    const currentRosterEpoch = current.rosterEpoch ?? null;
     const { projectId: currentProjectId, runtimeLinks: currentRuntimeLinks } =
       latestVisitRef.current;
 
     if (
-      current.gatewayOffline ||
+      !isRosterCurrentForAuthority(current) ||
       currentProjectId !== captured.projectId ||
       currentSource !== captured.source ||
-      currentEpoch !== captured.sourceEpoch
+      currentEpoch !== captured.sourceEpoch ||
+      currentRosterEpoch !== captured.rosterEpoch
     ) {
       setOpenedCreate(null);
       setNotice({
@@ -828,9 +913,35 @@ function ProjectNexusLinksView({
       open: false,
     });
 
+    // If this rail view collapsed/unmounted or switched project/Gateway while
+    // createThread was in flight, keep the confirmed Gateway receipt honest
+    // and never start the separate project-link write on a retired visit.
+    if (!mountedRef.current) return;
+    const afterCreate = ui.store.getSnapshot();
+    const afterSource = afterCreate.status?.connected ? afterCreate.status.gatewayUrl : null;
+    const afterEpoch = afterCreate.sourceEpoch ?? 0;
+    if (
+      latestVisitRef.current.projectId !== captured.projectId ||
+      afterSource !== captured.source ||
+      afterEpoch !== captured.sourceEpoch ||
+      !isRosterCurrentForAuthority(afterCreate)
+    ) {
+      setNotice({
+        tone: "alert",
+        text: `Created #${name} on Nexus, but the Gateway or project changed before it could be linked.`,
+      });
+      return;
+    }
+
     // Channel now exists on Nexus. Link it to this project; if linking fails or
     // is refused, record link-only recovery so the user can finish linking
     // without attempting a second create_thread call.
+    const channelRef = {
+      projectId: captured.projectId,
+      name,
+      source: currentSource,
+      sourceEpoch: captured.sourceEpoch,
+    };
     try {
       const result = await runtimeLinkActions.add({
         kind: NEXUS_THREAD_LINK_KIND,
@@ -838,37 +949,17 @@ function ProjectNexusLinksView({
         targetId: name,
         metadata: { label: name },
       });
-      if (result.status !== "committed") {
-        const refusal = refusalNotice(result, "add", `#${name}`, "channel");
-        setPendingChannelLink({
-          projectId: captured.projectId,
-          name,
-          source: currentSource,
-          sourceEpoch: captured.sourceEpoch,
-          reason: refusal.text,
-        });
-        setNotice({
-          tone: "alert",
-          text: `Created #${name} on Nexus, but linking it to this project failed: ${refusal.text}`,
-        });
-        return;
-      }
+      if (!mountedRef.current) return;
+      applyChannelLinkResult(result, channelRef, false);
     } catch {
+      if (!mountedRef.current) return;
       const reason = "Outcome unknown, not retried.";
-      setPendingChannelLink({
-        projectId: captured.projectId,
-        name,
-        source: currentSource,
-        sourceEpoch: captured.sourceEpoch,
-        reason,
-      });
+      setPendingChannelLink({ ...channelRef, reason });
       setNotice({
         tone: "alert",
-        text: `Created #${name} on Nexus, but linking it to this project failed: ${reason}`,
+        text: `Created #${name} on Nexus, but the project link outcome is unknown.`,
       });
-      return;
     }
-    setNotice({ tone: "status", text: `Created #${name}.` });
   };
 
   const retryPendingChannelLink = async () => {
@@ -878,7 +969,7 @@ function ProjectNexusLinksView({
     const currentSource = current.status?.connected ? current.status.gatewayUrl : null;
     const currentEpoch = current.sourceEpoch ?? 0;
     if (
-      current.gatewayOffline ||
+      !isRosterCurrentForAuthority(current) ||
       latestVisitRef.current.projectId !== saved.projectId ||
       currentSource !== saved.source ||
       currentEpoch !== saved.sourceEpoch
@@ -893,27 +984,65 @@ function ProjectNexusLinksView({
     setPending(true);
     setNotice(null);
     try {
+      // Refresh the Gateway channel roster first so we prove the exact channel
+      // name still exists on this Gateway before retrying link storage (no
+      // create_thread replay).
+      try {
+        await ui.store.refresh();
+      } catch {
+        if (!mountedRef.current) return;
+        setNotice({
+          tone: "alert",
+          text: `Could not verify #${saved.name} on Nexus; nothing was linked.`,
+        });
+        return;
+      }
+      if (!mountedRef.current) return;
+      const fresh = ui.store.getSnapshot();
+      const freshSource = fresh.status?.connected ? fresh.status.gatewayUrl : null;
+      const freshEpoch = fresh.sourceEpoch ?? 0;
+      if (
+        !isRosterCurrentForAuthority(fresh) ||
+        latestVisitRef.current.projectId !== saved.projectId ||
+        freshSource !== saved.source ||
+        freshEpoch !== saved.sourceEpoch
+      ) {
+        setPendingChannelLink(null);
+        setNotice({
+          tone: "alert",
+          text: "The Gateway or project changed; link recovery retired.",
+        });
+        return;
+      }
+      if (fresh.errors.threads !== undefined) {
+        setNotice({
+          tone: "alert",
+          text: `Could not verify #${saved.name} on Nexus (${fresh.errors.threads}); nothing was linked.`,
+        });
+        return;
+      }
+      if (!fresh.threads.some((thread) => thread.name === saved.name)) {
+        setPendingChannelLink(null);
+        setNotice({
+          tone: "alert",
+          text: `#${saved.name} is no longer on this Gateway (it may have been renamed or deleted); nothing was linked.`,
+        });
+        return;
+      }
+
       const result = await runtimeLinkActions.add({
         kind: NEXUS_THREAD_LINK_KIND,
         source: saved.source,
         targetId: saved.name,
         metadata: { label: saved.name },
       });
-      if (result.status === "committed") {
-        setPendingChannelLink(null);
-        setNotice({ tone: "status", text: `Linked #${saved.name}.` });
-      } else {
-        const refusal = refusalNotice(result, "add", `#${saved.name}`, "channel");
-        setPendingChannelLink({ ...saved, reason: refusal.text });
-        setNotice({
-          tone: "alert",
-          text: `Created #${saved.name} on Nexus, but linking it to this project failed: ${refusal.text}`,
-        });
-      }
+      if (!mountedRef.current) return;
+      applyChannelLinkResult(result, saved, true);
     } catch {
+      if (!mountedRef.current) return;
       setNotice({ tone: "alert", text: "Outcome unknown, not retried." });
     } finally {
-      setPending(false);
+      if (mountedRef.current) setPending(false);
     }
   };
 
@@ -991,8 +1120,8 @@ function ProjectNexusLinksView({
                 compacting={compactingFor(entry.resolution)}
                 isManager={isManager(entry)}
                 menuItem={projectManager?.menuItems.get(entry.link.id)}
-                agentMenuEnabled={!offline && hasAgentActions}
-                renaming={offline ? null : agentMenu.agentRenaming}
+                agentMenuEnabled={!agentActionsDisabled && hasAgentActions}
+                renaming={agentActionsDisabled ? null : agentMenu.agentRenaming}
                 onRenameAgent={agentMenu.startRename}
                 onKillAgent={agentMenu.startKill}
                 onDeleteAgent={agentMenu.startDelete}
@@ -1031,7 +1160,7 @@ function ProjectNexusLinksView({
         />
       )}
       <AgentLifecycleDialog
-        state={offline ? null : agentMenu.agentLifecycle}
+        state={agentActionsDisabled ? null : agentMenu.agentLifecycle}
         onCancel={agentMenu.cancelLifecycle}
         onConfirm={() => void agentMenu.commitLifecycle()}
       />

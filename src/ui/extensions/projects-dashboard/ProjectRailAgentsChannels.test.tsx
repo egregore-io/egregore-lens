@@ -10,7 +10,7 @@ import { ProjectWidgetManagerContext, useProjectWidgetSlots } from "@/ui/design/
 import type { ProjectIntegrationRenderProps } from "@/ports";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 
-const { contract, navigation, writer, seenProps } = vi.hoisted(() => ({
+const { contract, navigation, writer, seenProps, writerInputs } = vi.hoisted(() => ({
   contract: {
     id: "nexus",
     title: "Agents and channels",
@@ -21,6 +21,11 @@ const { contract, navigation, writer, seenProps } = vi.hoisted(() => ({
   navigation: { to: vi.fn() },
   writer: { add: vi.fn(), remove: vi.fn() },
   seenProps: [] as ProjectIntegrationRenderProps[],
+  writerInputs: [] as Array<{
+    visit: object;
+    currentVisit: { readonly current: object | null };
+    isCurrent?: () => boolean;
+  }>,
 }));
 
 vi.mock("@/ui/extensions/host", () => ({
@@ -33,7 +38,16 @@ vi.mock("./useProjectDependency", () => ({
   useProjectDependency: () => ({ status: "ready", pluginId: "lens.nexus", contract }),
 }));
 vi.mock("./projectDependencyState", () => ({ officialProjectIntegration: () => ({}) }));
-vi.mock("./projectRuntimeLinkActions", () => ({ useProjectRuntimeLinkActions: () => writer }));
+vi.mock("./projectRuntimeLinkActions", () => ({
+  useProjectRuntimeLinkActions: (input: {
+    visit: object;
+    currentVisit: { readonly current: object | null };
+    isCurrent?: () => boolean;
+  }) => {
+    writerInputs.push(input);
+    return writer;
+  },
+}));
 vi.mock("./projectIntegrationNavigation", () => ({ projectIntegrationViewRef: (target: unknown) => ({ ref: target }) }));
 // The host's PM control, reduced to what it hands the provider: the PM row
 // and a menu item per eligible row.
@@ -169,4 +183,25 @@ it("withdraws a published home channel action synchronously when its project lin
   current = false;
   fireEvent.click(row);
   expect(contract.open).not.toHaveBeenCalled();
+});
+
+it("retires the captured runtime link writer on unmount so deferred link writes cannot fire after collapse", () => {
+  writerInputs.length = 0;
+  let current = true;
+  function HomeFleet() {
+    const fleet = useProjectRailAgentsChannels({
+      projectId: "p1", links, refreshLinks: () => undefined, isCurrent: () => current,
+      home: { visibleLinkIds: ["l-chan"], managerLinkId: null },
+    });
+    return fleet.body;
+  }
+  const { unmount } = render(<HomeFleet />);
+  const captured = writerInputs.at(-1)!;
+  expect(captured.currentVisit.current).toBe(captured.visit);
+  expect(captured.isCurrent?.()).toBe(true);
+
+  unmount();
+  expect(captured.currentVisit.current).toBeNull();
+  current = false;
+  expect(captured.isCurrent?.()).toBe(false);
 });

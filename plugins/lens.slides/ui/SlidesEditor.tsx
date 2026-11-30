@@ -1,0 +1,1452 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Lock,
+  MoreHorizontal,
+  PanelLeft,
+  StickyNote,
+} from "lucide-react";
+import type { SeatedFileEditorProps } from "@lens/plugin";
+import { SlideEditToolbar } from "./SlideEditToolbar";
+import { SlideFilmstrip } from "./SlideFilmstrip";
+import { SlideStage } from "./SlideStage";
+import {
+  FIFTY_MIB_BYTES,
+  buildExportPdfHtml,
+  defaultPdfFileName,
+  fileBasename,
+  formatAspectDescriptor,
+  formatBytes,
+  formatVersionTag,
+  sanitizeSelectedDataPath,
+  type SlideOp,
+  type SlideZoom,
+  type SlidesApplyOpsResult,
+  type SlidesBackendInvoke,
+  type SlidesInspectResult,
+  type SlidesToastFn,
+  type SlidesValidateResult,
+} from "./types";
+import {
+  deleteCachedSlidesViewState,
+  getCachedSlidesViewState,
+  setCachedSlidesViewState,
+} from "./viewStateCache";
+
+const TEXT_DEBOUNCE_MS = 400;
+const NOTES_DEBOUNCE_MS = 400;
+const ZOOM_OPTIONS: readonly { value: SlideZoom; label: string }[] = [
+  { value: "fit", label: "Fit" },
+  { value: "75", label: "75%" },
+  { value: "100", label: "100%" },
+  { value: "125", label: "125%" },
+];
+
+export type SlidesEditorProps = SeatedFileEditorProps & {
+  invoke: SlidesBackendInvoke;
+  notify?: SlidesToastFn;
+  onError?: (action: string, error: unknown) => void;
+};
+
+type PendingTextEdit = {
+  dataPath: string;
+  slideIndex: number;
+  text: string;
+};
+
+type PendingNotesEdit = {
+  slideIndex: number;
+  notes: string;
+};
+
+function errorText(cause: unknown, fallback: string): string {
+  if (cause instanceof Error && cause.message.trim()) return cause.message.trim();
+  if (typeof cause === "string" && cause.trim()) return cause.trim();
+  return fallback;
+}
+
+export function SlidesEditor({
+  file,
+  cwd,
+  visitId,
+  mode,
+  saving,
+  binarySession,
+  onDirtyChange,
+  onEditCapabilityChange,
+  onStatusChange,
+  registerBeforeSaveValidate,
+  registerDiscardHandler,
+  registerExportPdfHandler,
+  onOpenDefault,
+  onRequestModeChange,
+  invoke,
+  notify,
+  onError,
+}: SlidesEditorProps) {
+  const initialCached = useMemo(
+    () => getCachedSlidesViewState(file.path, binarySession?.grantId),
+    // Only seed on initial mount; target changes restore via effect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  const [loading, setLoading] = useState(true);
+  const [inspectError, setInspectError] = useState<string | null>(null);
+  const [deck, setDeck] = useState<SlidesInspectResult | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const [activeSlideIndex, setActiveSlideIndex] = useState<number>(
+    () => initialCached?.activeSlideIndex ?? 0,
+  );
+  const [zoom, setZoom] = useState<SlideZoom>(() => initialCached?.zoom ?? "fit");
+  const [filmstripOpen, setFilmstripOpen] = useState<boolean>(
+    () => initialCached?.filmstripOpen ?? true,
+  );
+  const [notesOpen, setNotesOpen] = useState<boolean>(
+    () => initialCached?.notesOpen ?? false,
+  );
+  const [selectedDataPath, setSelectedDataPath] = useState<string | null>(
+    () => initialCached?.selectedDataPath ?? null,
+  );
+
+  const [inlineTextDraft, setInlineTextDraft] = useState<PendingTextEdit | null>(null);
+  const [notesDraft, setNotesDraft] = useState<PendingNotesEdit | null>(null);
+  const [openPopover, setOpenPopover] = useState<"toolbar" | "zoom" | null>(null);
+  const [inspectRetryTick, setInspectRetryTick] = useState(0);
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const notesInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const userToggledFilmstripRef = useRef<boolean>(initialCached !== null);
+
+  const mountedRef = useRef(true);
+  const requestEpochRef = useRef(0);
+  const opChainRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingAddFirstSlideRef = useRef(false);
+
+  const pendingTextRef = useRef<PendingTextEdit | null>(null);
+  const pendingNotesRef = useRef<PendingNotesEdit | null>(null);
+  const pendingTextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingNotesTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const activeTargetRef = useRef({
+    path: file.path,
+    grantId: binarySession?.grantId ?? null,
+    stagedPath: binarySession?.stagedPath ?? null,
+  });
+  activeTargetRef.current = {
+    path: file.path,
+    grantId: binarySession?.grantId ?? null,
+    stagedPath: binarySession?.stagedPath ?? null,
+  };
+
+  const deckRef = useRef(deck);
+  deckRef.current = deck;
+  const activeSlideIndexRef = useRef(activeSlideIndex);
+  activeSlideIndexRef.current = activeSlideIndex;
+  const selectedDataPathRef = useRef(selectedDataPath);
+  selectedDataPathRef.current = selectedDataPath;
+  const savingRef = useRef(saving);
+  savingRef.current = saving;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const binarySessionRef = useRef(binarySession);
+  binarySessionRef.current = binarySession;
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+  const onEditCapabilityChangeRef = useRef(onEditCapabilityChange);
+  onEditCapabilityChangeRef.current = onEditCapabilityChange;
+  const onStatusChangeRef = useRef(onStatusChange);
+  onStatusChangeRef.current = onStatusChange;
+  const registerBeforeSaveValidateRef = useRef(registerBeforeSaveValidate);
+  registerBeforeSaveValidateRef.current = registerBeforeSaveValidate;
+  const registerDiscardHandlerRef = useRef(registerDiscardHandler);
+  registerDiscardHandlerRef.current = registerDiscardHandler;
+  const registerExportPdfHandlerRef = useRef(registerExportPdfHandler);
+  registerExportPdfHandlerRef.current = registerExportPdfHandler;
+  const invokeRef = useRef(invoke);
+  invokeRef.current = invoke;
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+
+  const clearPendingTimers = useCallback((clearDrafts: boolean) => {
+    if (pendingTextTimerRef.current !== null) {
+      clearTimeout(pendingTextTimerRef.current);
+      pendingTextTimerRef.current = null;
+    }
+    if (pendingNotesTimerRef.current !== null) {
+      clearTimeout(pendingNotesTimerRef.current);
+      pendingNotesTimerRef.current = null;
+    }
+    if (clearDrafts) {
+      pendingTextRef.current = null;
+      pendingNotesRef.current = null;
+      setInlineTextDraft(null);
+      setNotesDraft(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestEpochRef.current += 1;
+      if (pendingTextTimerRef.current !== null) {
+        clearTimeout(pendingTextTimerRef.current);
+        pendingTextTimerRef.current = null;
+      }
+      if (pendingNotesTimerRef.current !== null) {
+        clearTimeout(pendingNotesTimerRef.current);
+        pendingNotesTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Auto-collapse filmstrip when container narrows below 560px unless user toggled explicitly.
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || typeof ResizeObserver === "undefined") return;
+    const checkWidth = () => {
+      if (userToggledFilmstripRef.current) return;
+      if (root.clientWidth > 0 && root.clientWidth < 560) {
+        setFilmstripOpen(false);
+      }
+    };
+    checkWidth();
+    const observer = new ResizeObserver(checkWidth);
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, []);
+
+  // Persist lightweight viewport state so placement flips (Auto / Left / Right / Pinned)
+  // feel 100% continuous.
+  useEffect(() => {
+    setCachedSlidesViewState(file.path, binarySession?.grantId ?? null, {
+      activeSlideIndex,
+      zoom,
+      filmstripOpen,
+      notesOpen,
+      selectedDataPath,
+    });
+  }, [
+    activeSlideIndex,
+    binarySession?.grantId,
+    file.path,
+    filmstripOpen,
+    notesOpen,
+    selectedDataPath,
+    zoom,
+  ]);
+
+  // Derived operational states
+  const isLegacyPpt = Boolean(
+    deck?.legacyPpt || file.path.toLowerCase().endsWith(".ppt"),
+  );
+  const effectiveSizeBytes = deck?.sizeBytes ?? file.size_bytes ?? 0;
+  const isOversize = Boolean(
+    deck?.oversize || effectiveSizeBytes > FIFTY_MIB_BYTES,
+  );
+  const isOfficecliUnavailable = Boolean(
+    deck && !isLegacyPpt && !isOversize && !deck.officecliAvailable,
+  );
+  const isReadOnlyBlocked = isLegacyPpt || isOversize || isOfficecliUnavailable;
+  const isEditMode = Boolean(
+    mode === "edit" && binarySession && !isReadOnlyBlocked && !loading,
+  );
+
+  const slides = deck?.slides ?? [];
+  const slideCount = deck?.slideCount ?? slides.length;
+  const safeSlideIndex =
+    slides.length > 0 ? Math.min(Math.max(0, activeSlideIndex), slides.length - 1) : 0;
+  const activeSlide = slides.length > 0 ? slides[safeSlideIndex] ?? null : null;
+  const activeSlideNumber = activeSlide ? activeSlide.index || safeSlideIndex + 1 : 0;
+
+  const selectedElement = useMemo(() => {
+    if (!activeSlide || !selectedDataPath) return null;
+    return activeSlide.elements.find((el) => el.dataPath === selectedDataPath) ?? null;
+  }, [activeSlide, selectedDataPath]);
+
+  const isTargetStillCurrent = useCallback(
+    (
+      epoch: number,
+      captured: { path: string; grantId: string | null; stagedPath: string | null },
+    ): boolean =>
+      mountedRef.current &&
+      requestEpochRef.current === epoch &&
+      activeTargetRef.current.path === captured.path &&
+      activeTargetRef.current.grantId === captured.grantId &&
+      activeTargetRef.current.stagedPath === captured.stagedPath,
+    [],
+  );
+
+  // Sync a returned apply_ops snapshot into component state safely.
+  const applyDeckUpdate = useCallback(
+    (
+      res: SlidesApplyOpsResult,
+      options?: {
+        nextSlideIndex?: number;
+        preferredDataPath?: string | null;
+        preserveNotesFocus?: boolean;
+      },
+    ) => {
+      const prevDeck = deckRef.current;
+      const merged: SlidesInspectResult = {
+        path: prevDeck?.path ?? activeTargetRef.current.path,
+        extension: prevDeck?.extension ?? ".pptx",
+        sizeBytes: prevDeck?.sizeBytes ?? file.size_bytes ?? 0,
+        legacyPpt: false,
+        oversize: false,
+        officecliAvailable: true,
+        officecliVersion: prevDeck?.officecliVersion ?? null,
+        widthPt: res.widthPt,
+        heightPt: res.heightPt,
+        widthPx: res.widthPx,
+        heightPx: res.heightPx,
+        aspectRatio: res.aspectRatio,
+        slideCount: res.slideCount,
+        slides: res.slides,
+        canUndo: res.canUndo,
+        canRedo: res.canRedo,
+        undoDepth: res.undoDepth,
+        redoDepth: res.redoDepth,
+        error: null,
+      };
+      deckRef.current = merged;
+      setDeck(merged);
+
+      const clampedIdx =
+        res.slides.length > 0
+          ? Math.min(
+              Math.max(0, options?.nextSlideIndex ?? activeSlideIndexRef.current),
+              res.slides.length - 1,
+            )
+          : 0;
+      activeSlideIndexRef.current = clampedIdx;
+      setActiveSlideIndex(clampedIdx);
+
+      const nextActiveSlide = res.slides[clampedIdx] ?? null;
+      const nextSelected = sanitizeSelectedDataPath(
+        nextActiveSlide,
+        options?.preferredDataPath !== undefined
+          ? options.preferredDataPath
+          : selectedDataPathRef.current,
+      );
+      selectedDataPathRef.current = nextSelected;
+      setSelectedDataPath(nextSelected);
+
+      // Clear any stale inline draft that matches what just landed.
+      setInlineTextDraft(null);
+      pendingTextRef.current = null;
+      setNotesDraft(null);
+      pendingNotesRef.current = null;
+
+      // Explicitly sync the notes textarea DOM value so focused Ctrl+Z / Ctrl+Y
+      // never shows stale text AND preserves focus inside #notes-input.
+      if (notesInputRef.current) {
+        const nextNotes = nextActiveSlide?.notes ?? "";
+        notesInputRef.current.value = nextNotes;
+        if (options?.preserveNotesFocus) {
+          notesInputRef.current.focus();
+          queueMicrotask(() => {
+            notesInputRef.current?.focus();
+          });
+        }
+      }
+
+      const nextEditCount = res.undoDepth;
+      onDirtyChangeRef.current(nextEditCount > 0, nextEditCount);
+    },
+    [file.size_bytes],
+  );
+
+  // Serialized apply_ops dispatcher with stale-epoch fencing.
+  const dispatchOps = useCallback(
+    (
+      ops: SlideOp[],
+      options?: {
+        nextSlideIndex?: number;
+        preferredDataPath?: string | null;
+        selectNewestElement?: boolean;
+        preserveNotesFocus?: boolean;
+      },
+    ): Promise<SlidesApplyOpsResult | null> => {
+      const session = binarySessionRef.current;
+      if (!session || ops.length === 0) return Promise.resolve(null);
+
+      const captured = {
+        path: activeTargetRef.current.path,
+        grantId: session.grantId,
+        stagedPath: session.stagedPath,
+      };
+      const epoch = requestEpochRef.current;
+
+      const task = opChainRef.current.then(async (): Promise<SlidesApplyOpsResult | null> => {
+        if (!isTargetStillCurrent(epoch, captured)) return null;
+        setBusy(true);
+        try {
+          const beforeSlide = deckRef.current?.slides[activeSlideIndexRef.current] ?? null;
+          const beforePaths = new Set(beforeSlide?.elements.map((e) => e.dataPath) ?? []);
+
+          const res = await invokeRef.current<SlidesApplyOpsResult>("apply_ops", {
+            grant_id: captured.grantId,
+            staged_path: captured.stagedPath,
+            ops,
+          });
+          if (!isTargetStillCurrent(epoch, captured)) return null;
+
+          let preferredPath = options?.preferredDataPath;
+          if (options?.selectNewestElement) {
+            const targetIdx =
+              options.nextSlideIndex !== undefined
+                ? options.nextSlideIndex
+                : activeSlideIndexRef.current;
+            const afterSlide = res.slides[targetIdx] ?? null;
+            const added = afterSlide?.elements.find((e) => !beforePaths.has(e.dataPath));
+            if (added) preferredPath = added.dataPath;
+          }
+
+          applyDeckUpdate(res, {
+            nextSlideIndex: options?.nextSlideIndex,
+            preferredDataPath: preferredPath,
+            preserveNotesFocus: options?.preserveNotesFocus,
+          });
+          return res;
+        } catch (cause) {
+          if (isTargetStillCurrent(epoch, captured)) {
+            const msg = errorText(cause, "Could not apply slide edit.");
+            notifyRef.current?.({ kind: "error", message: msg });
+            onErrorRef.current?.("apply_ops", cause);
+          }
+          return null;
+        } finally {
+          if (mountedRef.current) setBusy(false);
+        }
+      });
+
+      opChainRef.current = task.then(
+        () => undefined,
+        () => undefined,
+      );
+      return task;
+    },
+    [applyDeckUpdate, isTargetStillCurrent],
+  );
+
+  // Flush any pending debounced text or speaker-notes edits to staged_path.
+  const flushPendingEdits = useCallback(async (): Promise<void> => {
+    if (pendingTextTimerRef.current !== null) {
+      clearTimeout(pendingTextTimerRef.current);
+      pendingTextTimerRef.current = null;
+    }
+    if (pendingNotesTimerRef.current !== null) {
+      clearTimeout(pendingNotesTimerRef.current);
+      pendingNotesTimerRef.current = null;
+    }
+
+    const ops: SlideOp[] = [];
+    const textPending = pendingTextRef.current;
+    const notesPending = pendingNotesRef.current;
+    pendingTextRef.current = null;
+    pendingNotesRef.current = null;
+
+    if (textPending) {
+      const currentSlide = deckRef.current?.slides.find(
+        (s, idx) => (s.index || idx + 1) === textPending.slideIndex,
+      );
+      const currentEl = currentSlide?.elements.find(
+        (el) => el.dataPath === textPending.dataPath,
+      );
+      if (!currentEl || currentEl.text !== textPending.text) {
+        ops.push({
+          op: "set_text",
+          dataPath: textPending.dataPath,
+          text: textPending.text,
+        });
+      }
+    }
+
+    if (notesPending) {
+      const currentSlide = deckRef.current?.slides.find(
+        (s, idx) => (s.index || idx + 1) === notesPending.slideIndex,
+      );
+      if (!currentSlide || currentSlide.notes !== notesPending.notes) {
+        ops.push({
+          op: "set_notes",
+          slideIndex: notesPending.slideIndex,
+          notes: notesPending.notes,
+        });
+      }
+    }
+
+    if (ops.length > 0 && binarySessionRef.current) {
+      await dispatchOps(ops);
+    } else {
+      await opChainRef.current;
+    }
+  }, [dispatchOps]);
+
+  // Inspect presentation whenever (file.path, binarySession?.grantId, binarySession?.stagedPath) changes.
+  useEffect(() => {
+    clearPendingTimers(true);
+    const epoch = ++requestEpochRef.current;
+    const captured = {
+      path: file.path,
+      grantId: binarySession?.grantId ?? null,
+      stagedPath: binarySession?.stagedPath ?? null,
+    };
+
+    const cached = getCachedSlidesViewState(file.path, binarySession?.grantId ?? null);
+    if (cached) {
+      setActiveSlideIndex(cached.activeSlideIndex);
+      setZoom(cached.zoom);
+      setFilmstripOpen(cached.filmstripOpen);
+      setNotesOpen(cached.notesOpen);
+      setSelectedDataPath(cached.selectedDataPath);
+    } else {
+      setActiveSlideIndex(0);
+      setSelectedDataPath(null);
+    }
+
+    setLoading(true);
+    setInspectError(null);
+
+    const args: Record<string, unknown> = {
+      path: file.path,
+      cwd: cwd ?? null,
+      visit_id: visitId || null,
+    };
+    if (binarySession) {
+      args.grant_id = binarySession.grantId;
+      args.staged_path = binarySession.stagedPath;
+    }
+
+    void invokeRef.current<SlidesInspectResult>("inspect", args).then(
+      (res) => {
+        if (!isTargetStillCurrent(epoch, captured)) return;
+        deckRef.current = res;
+        setDeck(res);
+        setLoading(false);
+        setInspectError(null);
+
+        const nextIdx =
+          res.slides.length > 0
+            ? Math.min(Math.max(0, cached?.activeSlideIndex ?? 0), res.slides.length - 1)
+            : 0;
+        activeSlideIndexRef.current = nextIdx;
+        setActiveSlideIndex(nextIdx);
+
+        const nextSlide = res.slides[nextIdx] ?? null;
+        const nextPath = sanitizeSelectedDataPath(
+          nextSlide,
+          cached?.selectedDataPath ?? null,
+        );
+        selectedDataPathRef.current = nextPath;
+        setSelectedDataPath(nextPath);
+
+        if (captured.grantId) {
+          onDirtyChangeRef.current(res.undoDepth > 0, res.undoDepth);
+        }
+
+        // Complete deferred "Add first slide" flow when user clicked it in Read mode.
+        if (
+          pendingAddFirstSlideRef.current &&
+          captured.grantId &&
+          res.slideCount === 0 &&
+          !res.legacyPpt &&
+          !res.oversize &&
+          res.officecliAvailable
+        ) {
+          pendingAddFirstSlideRef.current = false;
+          void dispatchOps(
+            [{ op: "add_slide", afterIndex: 0, title: "Untitled Slide" }],
+            { nextSlideIndex: 0 },
+          );
+        }
+      },
+      (cause) => {
+        if (!isTargetStillCurrent(epoch, captured)) return;
+        setLoading(false);
+        setInspectError(errorText(cause, "Failed to inspect presentation."));
+      },
+    );
+  }, [
+    binarySession?.grantId,
+    binarySession?.stagedPath,
+    clearPendingTimers,
+    cwd,
+    dispatchOps,
+    file.path,
+    inspectRetryTick,
+    isTargetStillCurrent,
+    visitId,
+  ]);
+
+  // Publish edit capability to FileViewer.
+  useEffect(() => {
+    if (loading) {
+      if (mode === "edit" && binarySession) {
+        onEditCapabilityChangeRef.current({ editable: true, disabledReason: null });
+      } else {
+        onEditCapabilityChangeRef.current({
+          editable: false,
+          disabledReason: "Loading presentation…",
+        });
+      }
+      return;
+    }
+    if (isLegacyPpt) {
+      onEditCapabilityChangeRef.current({
+        editable: false,
+        disabledReason: "Legacy .ppt is read-only — save as .pptx to edit",
+      });
+      return;
+    }
+    if (isOversize) {
+      onEditCapabilityChangeRef.current({
+        editable: false,
+        disabledReason: "Exceeds 50 MiB binary edit cap",
+      });
+      return;
+    }
+    if (isOfficecliUnavailable) {
+      onEditCapabilityChangeRef.current({
+        editable: false,
+        disabledReason: "officecli binary unavailable",
+      });
+      return;
+    }
+    if (inspectError) {
+      onEditCapabilityChangeRef.current({
+        editable: false,
+        disabledReason: "Presentation could not be loaded",
+      });
+      return;
+    }
+    onEditCapabilityChangeRef.current({ editable: true, disabledReason: null });
+  }, [
+    binarySession,
+    inspectError,
+    isLegacyPpt,
+    isOfficecliUnavailable,
+    isOversize,
+    loading,
+    mode,
+  ]);
+
+  // Publish status bar left/right strings to FileViewer (data-path lives HERE only,
+  // never floating over the slide canvas).
+  useEffect(() => {
+    if (loading) {
+      onStatusChangeRef.current({
+        left: "Rendering via officecli view html…",
+        right: "Loading",
+      });
+      return;
+    }
+    const sizeText = formatBytes(effectiveSizeBytes);
+    const verText = formatVersionTag(deck?.officecliVersion);
+    if (isLegacyPpt) {
+      onStatusChangeRef.current({
+        left: `PPT · Legacy binary (read-only) · ${sizeText}`,
+        right:
+          slideCount > 0
+            ? `Slide ${safeSlideIndex + 1} of ${slideCount} · Read-only`
+            : "Read-only",
+      });
+      return;
+    }
+    if (isOversize) {
+      onStatusChangeRef.current({
+        left: `PPTX · ${sizeText} (exceeds 50 MiB C30 cap) · Read-only`,
+        right:
+          slideCount > 0
+            ? `Slide ${safeSlideIndex + 1} of ${slideCount} · Read-only`
+            : "Read-only",
+      });
+      return;
+    }
+    if (isOfficecliUnavailable) {
+      onStatusChangeRef.current({
+        left: `PPTX · officecli unavailable · ${sizeText}`,
+        right: "Read-only",
+      });
+      return;
+    }
+    if (inspectError) {
+      onStatusChangeRef.current({
+        left: `PPTX · ${sizeText}`,
+        right: "Error",
+      });
+      return;
+    }
+    if (slideCount === 0) {
+      onStatusChangeRef.current({
+        left: `PPTX · 0 slides · ${sizeText} · ${verText}`,
+        right: "Empty presentation",
+      });
+      return;
+    }
+    const aspectText = formatAspectDescriptor(deck?.aspectRatio);
+    onStatusChangeRef.current({
+      left: `PPTX · ${aspectText} · ${sizeText} · ${verText} (surgical OOXML)`,
+      right: isEditMode
+        ? `Slide ${safeSlideIndex + 1} of ${slideCount} · ${selectedDataPath ?? "Edit mode"}`
+        : `Slide ${safeSlideIndex + 1} of ${slideCount} · Read mode`,
+    });
+  }, [
+    deck?.aspectRatio,
+    deck?.officecliVersion,
+    effectiveSizeBytes,
+    inspectError,
+    isEditMode,
+    isLegacyPpt,
+    isOfficecliUnavailable,
+    isOversize,
+    loading,
+    safeSlideIndex,
+    selectedDataPath,
+    slideCount,
+  ]);
+
+  // Register C30 before-save validation hook (flushes pending text/notes first).
+  useEffect(() => {
+    if (!binarySession) {
+      registerBeforeSaveValidateRef.current(null);
+      return;
+    }
+    registerBeforeSaveValidateRef.current(async () => {
+      const captured = {
+        path: activeTargetRef.current.path,
+        grantId: binarySession.grantId,
+        stagedPath: binarySession.stagedPath,
+      };
+      await flushPendingEdits();
+      const res = await invokeRef.current<SlidesValidateResult>("validate", {
+        grant_id: captured.grantId,
+        staged_path: captured.stagedPath,
+      });
+      return {
+        valid: Boolean(res?.valid),
+        errors: Array.isArray(res?.errors) ? res.errors.map(String) : [],
+      };
+    });
+    return () => registerBeforeSaveValidateRef.current(null);
+  }, [binarySession, flushPendingEdits]);
+
+  // Register discard handler (cancels pending timers & clears grant view cache).
+  useEffect(() => {
+    registerDiscardHandlerRef.current(() => {
+      requestEpochRef.current += 1;
+      pendingAddFirstSlideRef.current = false;
+      clearPendingTimers(true);
+      const session = binarySessionRef.current;
+      if (session) {
+        deleteCachedSlidesViewState(activeTargetRef.current.path, session.grantId);
+      }
+      onDirtyChangeRef.current(false, 0);
+    });
+    return () => registerDiscardHandlerRef.current(null);
+  }, [clearPendingTimers]);
+
+  // Register Export PDF handler.
+  const canExportPdf = !loading && slideCount > 0;
+  useEffect(() => {
+    if (!canExportPdf) {
+      registerExportPdfHandlerRef.current(null);
+      return;
+    }
+    registerExportPdfHandlerRef.current(async () => {
+      const currentDeck = deckRef.current;
+      if (!currentDeck || currentDeck.slides.length === 0) return;
+      const exportFn = window.lensElectron?.exportSlidesPdf;
+      if (typeof exportFn !== "function") {
+        notifyRef.current?.({
+          kind: "info",
+          message: "Export PDF is available in the Lens desktop app.",
+        });
+        return;
+      }
+      if (binarySessionRef.current) {
+        await flushPendingEdits();
+      }
+      const latestDeck = deckRef.current ?? currentDeck;
+      const html = buildExportPdfHtml({
+        title: fileBasename(file.path),
+        widthPt: latestDeck.widthPt,
+        heightPt: latestDeck.heightPt,
+        slides: latestDeck.slides,
+      });
+      try {
+        const result = await exportFn({
+          html,
+          defaultFileName: defaultPdfFileName(file.path),
+        });
+        if (result && "saved" in result && result.saved) {
+          notifyRef.current?.({
+            kind: "success",
+            message: `Exported PDF to ${result.path}`,
+          });
+        }
+      } catch (cause) {
+        notifyRef.current?.({
+          kind: "error",
+          message: errorText(cause, "Could not export presentation to PDF."),
+        });
+      }
+    });
+    return () => registerExportPdfHandlerRef.current(null);
+  }, [canExportPdf, file.path, flushPendingEdits]);
+
+  // Handlers for slide navigation, editing, undo/redo, notes, and toolbar actions.
+  const handleSelectSlide = useCallback(
+    (index: number) => {
+      if (index === activeSlideIndexRef.current) return;
+      void flushPendingEdits();
+      const currentSlides = deckRef.current?.slides ?? [];
+      const clamped = Math.min(Math.max(0, index), Math.max(0, currentSlides.length - 1));
+      activeSlideIndexRef.current = clamped;
+      setActiveSlideIndex(clamped);
+      const nextSlide = currentSlides[clamped] ?? null;
+      const nextSelected = sanitizeSelectedDataPath(nextSlide, null);
+      selectedDataPathRef.current = nextSelected;
+      setSelectedDataPath(nextSelected);
+      setInlineTextDraft(null);
+      setNotesDraft(null);
+    },
+    [flushPendingEdits],
+  );
+
+  const handleSelectElement = useCallback(
+    (dataPath: string) => {
+      if (pendingTextRef.current && pendingTextRef.current.dataPath !== dataPath) {
+        void flushPendingEdits();
+      }
+      selectedDataPathRef.current = dataPath;
+      setSelectedDataPath(dataPath);
+    },
+    [flushPendingEdits],
+  );
+
+  const handleInlineTextChange = useCallback(
+    (dataPath: string, text: string) => {
+      if (!isEditMode || !activeSlide) return;
+      const slideIdx = activeSlide.index || safeSlideIndex + 1;
+      const draft: PendingTextEdit = { dataPath, slideIndex: slideIdx, text };
+      pendingTextRef.current = draft;
+      setInlineTextDraft(draft);
+
+      const baseCount = deckRef.current?.undoDepth ?? 0;
+      onDirtyChangeRef.current(true, Math.max(1, baseCount + 1));
+
+      if (pendingTextTimerRef.current !== null) {
+        clearTimeout(pendingTextTimerRef.current);
+      }
+      pendingTextTimerRef.current = setTimeout(() => {
+        pendingTextTimerRef.current = null;
+        void flushPendingEdits();
+      }, TEXT_DEBOUNCE_MS);
+    },
+    [activeSlide, flushPendingEdits, isEditMode, safeSlideIndex],
+  );
+
+  const handleInlineTextBlur = useCallback(() => {
+    if (pendingTextRef.current) {
+      void flushPendingEdits();
+    }
+  }, [flushPendingEdits]);
+
+  const handleNotesChange = useCallback(
+    (nextNotes: string) => {
+      if (!isEditMode || !activeSlide) return;
+      const slideIdx = activeSlide.index || safeSlideIndex + 1;
+      const draft: PendingNotesEdit = { slideIndex: slideIdx, notes: nextNotes };
+      pendingNotesRef.current = draft;
+      setNotesDraft(draft);
+
+      const baseCount = deckRef.current?.undoDepth ?? 0;
+      onDirtyChangeRef.current(true, Math.max(1, baseCount + 1));
+
+      if (pendingNotesTimerRef.current !== null) {
+        clearTimeout(pendingNotesTimerRef.current);
+      }
+      pendingNotesTimerRef.current = setTimeout(() => {
+        pendingNotesTimerRef.current = null;
+        void flushPendingEdits();
+      }, NOTES_DEBOUNCE_MS);
+    },
+    [activeSlide, flushPendingEdits, isEditMode, safeSlideIndex],
+  );
+
+  const handleNotesBlur = useCallback(() => {
+    if (pendingNotesRef.current) {
+      void flushPendingEdits();
+    }
+  }, [flushPendingEdits]);
+
+  const handleUndo = useCallback(
+    async (preserveNotesFocus = false) => {
+      if (!binarySessionRef.current || savingRef.current) return;
+      const hasPendingDraft = Boolean(pendingTextRef.current || pendingNotesRef.current);
+      if (hasPendingDraft) {
+        await flushPendingEdits();
+      }
+      if (!deckRef.current?.canUndo && !hasPendingDraft) return;
+      await dispatchOps([{ op: "undo" }], { preserveNotesFocus });
+    },
+    [dispatchOps, flushPendingEdits],
+  );
+
+  const handleRedo = useCallback(
+    async (preserveNotesFocus = false) => {
+      if (!binarySessionRef.current || savingRef.current) return;
+      if (!deckRef.current?.canRedo) return;
+      clearPendingTimers(true);
+      await dispatchOps([{ op: "redo" }], { preserveNotesFocus });
+    },
+    [clearPendingTimers, dispatchOps],
+  );
+
+  const handleInsertTextbox = useCallback(async () => {
+    if (!isEditMode || !activeSlideNumber) return;
+    await flushPendingEdits();
+    await dispatchOps(
+      [
+        {
+          op: "add_textbox",
+          slideIndex: activeSlideNumber,
+          text: "New text box",
+          x: 120,
+          y: 160,
+          width: 320,
+          height: 80,
+        },
+      ],
+      { selectNewestElement: true },
+    );
+  }, [activeSlideNumber, dispatchOps, flushPendingEdits, isEditMode]);
+
+  const handleInsertShape = useCallback(async () => {
+    if (!isEditMode || !activeSlideNumber) return;
+    await flushPendingEdits();
+    await dispatchOps(
+      [
+        {
+          op: "add_shape",
+          slideIndex: activeSlideNumber,
+          shapeType: "roundRect",
+          text: "Callout",
+          x: 160,
+          y: 220,
+          width: 240,
+          height: 110,
+        },
+      ],
+      { selectNewestElement: true },
+    );
+  }, [activeSlideNumber, dispatchOps, flushPendingEdits, isEditMode]);
+
+  const handleInsertImage = useCallback(async () => {
+    if (!isEditMode || !activeSlideNumber) return;
+    const pickImage = window.lensElectron?.pickImageFilePath;
+    if (typeof pickImage !== "function") {
+      notifyRef.current?.({
+        kind: "info",
+        message: "Image picker is available in the Lens desktop app.",
+      });
+      return;
+    }
+    let imagePath: string | null = null;
+    try {
+      imagePath = await pickImage();
+    } catch (cause) {
+      notifyRef.current?.({
+        kind: "error",
+        message: errorText(cause, "Could not open image picker."),
+      });
+      return;
+    }
+    if (!imagePath) return;
+    await flushPendingEdits();
+    await dispatchOps(
+      [
+        {
+          op: "add_image",
+          slideIndex: activeSlideNumber,
+          imagePath,
+          x: 140,
+          y: 140,
+          width: 280,
+          height: 200,
+        },
+      ],
+      { selectNewestElement: true },
+    );
+  }, [activeSlideNumber, dispatchOps, flushPendingEdits, isEditMode]);
+
+  const handleStyleChange = useCallback(
+    async (patch: {
+      fontSizePt?: number;
+      bold?: boolean;
+      italic?: boolean;
+      align?: "left" | "center";
+      color?: string;
+    }) => {
+      const targetPath = selectedDataPathRef.current;
+      if (!isEditMode || !targetPath) return;
+      await flushPendingEdits();
+      await dispatchOps([{ op: "set_style", dataPath: targetPath, ...patch }]);
+    },
+    [dispatchOps, flushPendingEdits, isEditMode],
+  );
+
+  const handleResizeCommit = useCallback(
+    async (
+      dataPath: string,
+      bounds: { x: number; y: number; width: number; height: number },
+    ) => {
+      if (!isEditMode) return;
+      await flushPendingEdits();
+      await dispatchOps([{ op: "set_bounds", dataPath, ...bounds }]);
+    },
+    [dispatchOps, flushPendingEdits, isEditMode],
+  );
+
+  const handleDeleteElement = useCallback(async () => {
+    const targetPath = selectedDataPathRef.current;
+    if (!isEditMode || !targetPath) return;
+    clearPendingTimers(true);
+    await dispatchOps([{ op: "remove_element", dataPath: targetPath }]);
+  }, [clearPendingTimers, dispatchOps, isEditMode]);
+
+  const handleAddSlide = useCallback(async () => {
+    if (!isEditMode) return;
+    await flushPendingEdits();
+    const afterIndex = activeSlideNumber;
+    const nextIdx = slideCount === 0 ? 0 : safeSlideIndex + 1;
+    await dispatchOps(
+      [{ op: "add_slide", afterIndex, title: "Untitled Slide" }],
+      { nextSlideIndex: nextIdx, preferredDataPath: null },
+    );
+  }, [activeSlideNumber, dispatchOps, flushPendingEdits, isEditMode, safeSlideIndex, slideCount]);
+
+  const handleAddFirstSlide = useCallback(() => {
+    if (isEditMode) {
+      void handleAddSlide();
+      return;
+    }
+    pendingAddFirstSlideRef.current = true;
+    onRequestModeChange("edit");
+  }, [handleAddSlide, isEditMode, onRequestModeChange]);
+
+  const handleMoveSlideUp = useCallback(
+    async (slideNumber: number) => {
+      if (!isEditMode || slideNumber <= 1) return;
+      await flushPendingEdits();
+      await dispatchOps(
+        [{ op: "move_slide", fromIndex: slideNumber, toIndex: slideNumber - 1 }],
+        { nextSlideIndex: Math.max(0, safeSlideIndex - 1) },
+      );
+    },
+    [dispatchOps, flushPendingEdits, isEditMode, safeSlideIndex],
+  );
+
+  const handleMoveSlideDown = useCallback(
+    async (slideNumber: number) => {
+      if (!isEditMode || slideNumber >= slideCount) return;
+      await flushPendingEdits();
+      await dispatchOps(
+        [{ op: "move_slide", fromIndex: slideNumber, toIndex: slideNumber + 1 }],
+        { nextSlideIndex: Math.min(slideCount - 1, safeSlideIndex + 1) },
+      );
+    },
+    [dispatchOps, flushPendingEdits, isEditMode, safeSlideIndex, slideCount],
+  );
+
+  const handleDuplicateSlide = useCallback(
+    async (slideNumber: number) => {
+      if (!isEditMode) return;
+      await flushPendingEdits();
+      await dispatchOps([{ op: "duplicate_slide", slideIndex: slideNumber }], {
+        nextSlideIndex: slideCount,
+        preferredDataPath: null,
+      });
+    },
+    [dispatchOps, flushPendingEdits, isEditMode, slideCount],
+  );
+
+  const handleDeleteSlide = useCallback(
+    async (slideNumber: number) => {
+      if (!isEditMode || slideCount <= 1) return;
+      clearPendingTimers(true);
+      await dispatchOps([{ op: "delete_slide", slideIndex: slideNumber }], {
+        nextSlideIndex: Math.max(0, safeSlideIndex - 1),
+        preferredDataPath: null,
+      });
+    },
+    [clearPendingTimers, dispatchOps, isEditMode, safeSlideIndex, slideCount],
+  );
+
+  // Close popovers on outside click.
+  useEffect(() => {
+    if (!openPopover) return;
+    const onDocClick = () => setOpenPopover(null);
+    document.addEventListener("click", onDocClick);
+    return () => document.removeEventListener("click", onDocClick);
+  }, [openPopover]);
+
+  // Keyboard shortcuts: Escape (popovers), Ctrl/Cmd+Z / Ctrl/Cmd+Y / Ctrl/Cmd+Shift+Z
+  // (including when #notes-input is focused!), and ArrowLeft / ArrowRight outside inputs.
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape" && openPopover !== null) {
+        ev.preventDefault();
+        setOpenPopover(null);
+        return;
+      }
+
+      const target = ev.target as HTMLElement | null;
+      const isNotesInput = Boolean(target && target === notesInputRef.current);
+      const isEditableField = Boolean(
+        target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.isContentEditable),
+      );
+
+      const mod = ev.ctrlKey || ev.metaKey;
+      if (mod && modeRef.current === "edit" && binarySessionRef.current) {
+        const key = ev.key.toLowerCase();
+        // Inside inline text editor (other than #notes-input), let native input undo work unless notes is focused or focus is outside inputs.
+        if (!isEditableField || isNotesInput) {
+          if (key === "z" && !ev.shiftKey) {
+            if (deckRef.current?.canUndo || pendingTextRef.current || pendingNotesRef.current) {
+              ev.preventDefault();
+              void handleUndo(isNotesInput);
+              return;
+            }
+          }
+          if (key === "y" || (key === "z" && ev.shiftKey)) {
+            if (deckRef.current?.canRedo) {
+              ev.preventDefault();
+              void handleRedo(isNotesInput);
+              return;
+            }
+          }
+        }
+      }
+
+      if (isEditableField) return;
+      const count = deckRef.current?.slides.length ?? 0;
+      if (count <= 1) return;
+      if (ev.key === "ArrowLeft" && activeSlideIndexRef.current > 0) {
+        ev.preventDefault();
+        handleSelectSlide(activeSlideIndexRef.current - 1);
+      } else if (ev.key === "ArrowRight" && activeSlideIndexRef.current < count - 1) {
+        ev.preventDefault();
+        handleSelectSlide(activeSlideIndexRef.current + 1);
+      }
+    };
+
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [handleRedo, handleSelectSlide, handleUndo, openPopover]);
+
+  // Live filmstrip title update while user is typing in the active slide's title element.
+  const liveTitleOverride = useMemo(() => {
+    if (!inlineTextDraft || !activeSlide) return null;
+    if (inlineTextDraft.slideIndex !== activeSlideNumber) return null;
+    const target = activeSlide.elements.find(
+      (el) => el.dataPath === inlineTextDraft.dataPath,
+    );
+    return target?.kind === "title" ? inlineTextDraft.text : null;
+  }, [activeSlide, activeSlideNumber, inlineTextDraft]);
+
+  const activeNotesValue =
+    notesDraft && notesDraft.slideIndex === activeSlideNumber
+      ? notesDraft.notes
+      : activeSlide?.notes ?? "";
+
+  const showEditToolbar = isEditMode && slideCount > 0;
+  const effectiveBusy = busy || saving;
+  const canUndoNow = Boolean(
+    deck?.canUndo || inlineTextDraft !== null || notesDraft !== null,
+  );
+  const canRedoNow = Boolean(deck?.canRedo);
+
+  const readOnlyBannerMessage = isOversize ? (
+    <>
+      <strong>Read-only</strong> · File exceeds 50 MiB C30 binary edit cap (
+      {formatBytes(effectiveSizeBytes)}) — open in default app to edit.
+    </>
+  ) : isLegacyPpt ? (
+    <>
+      <strong>Read-only</strong> · Legacy binary .ppt format — save as .pptx in
+      LibreOffice or PowerPoint to edit in Lens.
+    </>
+  ) : isOfficecliUnavailable ? (
+    <>
+      <strong>Read-only</strong> · officecli binary unavailable — install officecli
+      or open in default app to view and edit.
+    </>
+  ) : null;
+
+  return (
+    <div
+      ref={rootRef}
+      className="sl-root"
+      data-testid="slides-editor"
+      data-mode={isEditMode ? "edit" : "read"}
+      data-slide-count={slideCount}
+    >
+      {!loading && readOnlyBannerMessage ? (
+        <div className="sl-ro-banner" role="status" data-testid="slides-ro-banner">
+          <div className="sl-ro-banner-left">
+            <Lock size={14} className="sl-ro-banner-icon" aria-hidden="true" />
+            <span className="sl-ro-banner-text">{readOnlyBannerMessage}</span>
+          </div>
+          <button
+            type="button"
+            className="sl-ro-action"
+            onClick={onOpenDefault}
+          >
+            Open in app
+          </button>
+        </div>
+      ) : null}
+
+      {showEditToolbar ? (
+        <SlideEditToolbar
+          selectedElement={selectedElement}
+          canUndo={canUndoNow}
+          canRedo={canRedoNow}
+          busy={effectiveBusy}
+          overflowOpen={openPopover === "toolbar"}
+          onToggleOverflow={() =>
+            setOpenPopover((prev) => (prev === "toolbar" ? null : "toolbar"))
+          }
+          onCloseOverflow={() => setOpenPopover(null)}
+          onUndo={() => void handleUndo(false)}
+          onRedo={() => void handleRedo(false)}
+          onInsertTextbox={() => void handleInsertTextbox()}
+          onInsertShape={() => void handleInsertShape()}
+          onInsertImage={() => void handleInsertImage()}
+          onStyleChange={(patch) => void handleStyleChange(patch)}
+          onDeleteElement={() => void handleDeleteElement()}
+        />
+      ) : null}
+
+      <div className="sl-workspace">
+        <SlideFilmstrip
+          slides={slides}
+          activeSlideIndex={safeSlideIndex}
+          open={filmstripOpen}
+          loading={loading}
+          editable={isEditMode}
+          busy={effectiveBusy}
+          liveTitleOverride={liveTitleOverride}
+          onSelectSlide={handleSelectSlide}
+          onAddSlide={() => void handleAddSlide()}
+          onMoveSlideUp={(num) => void handleMoveSlideUp(num)}
+          onMoveSlideDown={(num) => void handleMoveSlideDown(num)}
+          onDuplicateSlide={(num) => void handleDuplicateSlide(num)}
+          onDeleteSlide={(num) => void handleDeleteSlide(num)}
+        />
+
+        <div className="sl-stage-col">
+          <SlideStage
+            loading={loading}
+            error={inspectError}
+            slide={activeSlide}
+            slideCount={slideCount}
+            widthPt={deck?.widthPt ?? 960}
+            heightPt={deck?.heightPt ?? 540}
+            widthPx={deck?.widthPx ?? 1280}
+            heightPx={deck?.heightPx ?? 720}
+            editable={isEditMode}
+            zoom={zoom}
+            selectedDataPath={selectedDataPath}
+            inlineTextDraft={
+              inlineTextDraft && inlineTextDraft.slideIndex === activeSlideNumber
+                ? { dataPath: inlineTextDraft.dataPath, text: inlineTextDraft.text }
+                : null
+            }
+            canAddFirstSlide={!isReadOnlyBlocked}
+            onSelectElement={handleSelectElement}
+            onInlineTextChange={handleInlineTextChange}
+            onInlineTextBlur={handleInlineTextBlur}
+            onResizeCommit={(dataPath, bounds) => void handleResizeCommit(dataPath, bounds)}
+            onAddFirstSlide={handleAddFirstSlide}
+            onRetryInspect={() => setInspectRetryTick((n) => n + 1)}
+            onOpenDefault={onOpenDefault}
+          />
+
+          {/* Persistent-DOM Collapsible Speaker Notes Drawer */}
+          <div
+            className={notesOpen ? "sl-notes-acc is-open" : "sl-notes-acc"}
+            data-testid="slides-notes-drawer"
+            aria-hidden={!notesOpen}
+          >
+            <div className="sl-notes-acc-inner">
+              <div className="sl-notes-inner">
+                <div className="sl-notes-head">
+                  <span>
+                    {slideCount > 0
+                      ? `Speaker notes · Slide ${safeSlideIndex + 1}`
+                      : "Speaker notes"}
+                  </span>
+                  <span className="sl-notes-hint" data-testid="slides-notes-hint">
+                    {isEditMode && slideCount > 0
+                      ? `Editable (notesSlide${activeSlideNumber}.xml)`
+                      : "Read-only"}
+                  </span>
+                </div>
+                {isEditMode && slideCount > 0 ? (
+                  <textarea
+                    ref={notesInputRef}
+                    id="notes-input"
+                    className="sl-notes-input"
+                    aria-label="Speaker notes"
+                    placeholder="Add speaker notes for this slide…"
+                    readOnly={effectiveBusy}
+                    value={activeNotesValue}
+                    onChange={(ev) => handleNotesChange(ev.target.value)}
+                    onBlur={handleNotesBlur}
+                  />
+                ) : (
+                  <p className="sl-notes-read" data-testid="slides-notes-read">
+                    {activeSlide?.notes?.trim()
+                      ? activeSlide.notes
+                      : "No speaker notes for this slide."}
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Stage Footer Controls */}
+          <div className="sl-stage-bar" data-testid="slides-stage-footer">
+            <div className="sl-stage-grp">
+              <button
+                type="button"
+                className="sl-tb-btn"
+                aria-pressed={filmstripOpen}
+                aria-label="Toggle slide filmstrip"
+                title="Toggle slide filmstrip"
+                onClick={() => {
+                  userToggledFilmstripRef.current = true;
+                  setFilmstripOpen((prev) => !prev);
+                }}
+              >
+                <PanelLeft size={14} aria-hidden="true" />
+                <span>Slides</span>
+              </button>
+
+              <button
+                type="button"
+                className="sl-tb-btn"
+                aria-label="Previous slide"
+                title="Previous slide (←)"
+                disabled={loading || slideCount === 0 || safeSlideIndex === 0}
+                onClick={() => handleSelectSlide(safeSlideIndex - 1)}
+              >
+                <ChevronLeft size={14} aria-hidden="true" />
+              </button>
+
+              <span className="sl-nav-count" data-testid="slides-nav-count">
+                {loading
+                  ? "— / —"
+                  : slideCount > 0
+                    ? `${safeSlideIndex + 1} / ${slideCount}`
+                    : "0 / 0"}
+              </span>
+
+              <button
+                type="button"
+                className="sl-tb-btn"
+                aria-label="Next slide"
+                title="Next slide (→)"
+                disabled={loading || slideCount === 0 || safeSlideIndex >= slideCount - 1}
+                onClick={() => handleSelectSlide(safeSlideIndex + 1)}
+              >
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="sl-stage-grp">
+              <div className="sl-zoom-seg sl-hide-narrow" role="group" aria-label="Stage zoom">
+                {ZOOM_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={zoom === opt.value}
+                    onClick={() => setZoom(opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="sl-zoom-more-wrap">
+                <button
+                  type="button"
+                  className="sl-tb-btn"
+                  aria-label="Stage zoom options"
+                  aria-haspopup="menu"
+                  aria-expanded={openPopover === "zoom"}
+                  title="Stage zoom"
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    setOpenPopover((prev) => (prev === "zoom" ? null : "zoom"));
+                  }}
+                >
+                  <MoreHorizontal size={14} aria-hidden="true" />
+                </button>
+                {openPopover === "zoom" ? (
+                  <div
+                    className="sl-pop sl-pop--up"
+                    role="menu"
+                    aria-label="Stage zoom"
+                    data-testid="slides-zoom-overflow"
+                    onClick={(ev) => ev.stopPropagation()}
+                  >
+                    <span className="sl-pop-lbl">Stage Zoom</span>
+                    {ZOOM_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={zoom === opt.value}
+                        className={zoom === opt.value ? "sl-pop-item is-active" : "sl-pop-item"}
+                        onClick={() => {
+                          setZoom(opt.value);
+                          setOpenPopover(null);
+                        }}
+                      >
+                        <span>{opt.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+
+              <button
+                type="button"
+                className="sl-tb-btn"
+                aria-pressed={notesOpen}
+                aria-label="Toggle speaker notes"
+                title="Toggle speaker notes"
+                onClick={() => setNotesOpen((prev) => !prev)}
+              >
+                <StickyNote size={14} aria-hidden="true" />
+                <span>Notes</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

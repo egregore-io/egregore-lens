@@ -1516,3 +1516,144 @@ async def test_t616_latest_window_catchup_respects_page_limit_cuts_and_root_repl
     assert len(replaced["events"]) == 80
     assert replaced["events"][0]["id"] == "replaced-file-181"
     assert replaced["events"][-1]["id"] == "replaced-file-260"
+
+
+@pytest.mark.asyncio
+async def test_t616_r2_wide_burst_never_certifies_append_past_ipc_wire_budget(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from lens import electron_bridge
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend
+
+    class WideRecording(Recording):
+        def __init__(self, count, payload_bytes=35_000):
+            super().__init__(count)
+            self.payload = "x" * payload_bytes
+
+        async def read(self, cursor, limit):
+            page = await super().read(cursor, limit)
+            for row in page["events"]:
+                row["evidence"]["entry"]["record"] = {"text": self.payload}
+            # Every individual mock SDK page stays under Gateway's 8 MiB page limit.
+            assert len(lanes.encoded(page)) < 8 * 1024 * 1024
+            return page
+
+    recording = WideRecording(49, payload_bytes=35_000)
+    identity = ("earl", "default")
+    gateway = "http://127.0.0.1:4100"
+    auth = NexusAuth(gateway=gateway, bearer="test")
+
+    be = NexusBackend.__new__(NexusBackend)
+    be._host = SimpleNamespace(storage_dir=tmp_path)
+    be._session_source_generation = "g"
+    be._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    be._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    be._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+    monkeypatch.setattr(be, "_has_explicit_credentials", lambda: False)
+
+    async def captured(expected):
+        assert expected == gateway
+        return None, gateway, auth
+
+    monkeypatch.setattr(be, "_captured_source", captured)
+    monkeypatch.setattr(be, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(
+        be,
+        "_gateway_session_transcript",
+        lambda body: recording.read(body.anchor_row_id, body.limit),
+    )
+
+    args = NexusSessionTranscriptArgs(
+        name="neon",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        limit=80,
+    )
+    first = await be.session_transcript(args, None)
+    assert len(first["events"]) == 49
+
+    # Bob's exact repro: 401 new 35 kB rows (14+ MB total > 12 MB Electron bridge line limit).
+    recording.n = 450
+    held = args.model_copy(update={"direction": "after", "anchor_row_id": "49:49", "anchor_seq": 49})
+    reply = await be.session_transcript(held, None)
+
+    # Must NEVER certify mode="append" when records were omitted, and must fit
+    # cleanly through electron_bridge without truncation or shortening.
+    assert reply["mode"] == "replace"
+    assert reply["head"]["revision"] == 450
+    assert reply["events"][-1]["id"] == "first-file-450"
+    assert reply["has_before"] is True
+    first_delivered_rev = lanes.position(reply["events"][0])[0]
+    assert reply["cursors"]["before"] == {"row_id": f"450:{first_delivered_rev}"}
+    # Contiguous delivered tail with zero gaps.
+    delivered_revs = [lanes.position(row)[0] for row in reply["events"]]
+    assert delivered_revs == list(range(first_delivered_rev, 451))
+
+    # Passing through real Electron bridge encoder must keep every row intact with zero truncation.
+    wire = electron_bridge._encode_compacted({"type": "response", "id": "t616", "ok": True, "result": reply})
+    decoded = json.loads(wire)
+    assert decoded["ok"] is True
+    assert "lens_truncated" not in wire
+    assert len(decoded["result"]["events"]) == len(reply["events"])
+    assert decoded["result"]["events"][-1]["id"] == "first-file-450"
+    assert len(decoded["result"]["events"][-1]["evidence"]["entry"]["record"]["text"]) == 35_000
+
+
+@pytest.mark.asyncio
+async def test_t616_r2_same_revision_repeated_ordinal_burst_ramps_without_overshoot():
+    # 180 visible hooks batched into ONE revision (revision 11, ordinals 0..179).
+    records = [(i, 0) for i in range(1, 11)] + [(11, o) for o in range(180)]
+    reads = []
+
+    async def read(cursor, limit):
+        end = len(records) if cursor is None else int(cursor)
+        start = max(0, end - limit)
+        chunk = records[start:end]
+        reads.append((cursor, limit, len(chunk)))
+        events = [
+            {
+                "id": f"r-{rev}-{ord_}",
+                "evidence": {
+                    "binding": {"agentId": LANE[1], "sessionId": LANE[2], "gateway": "http://127.0.0.1:4100"},
+                    "nativeVersion": {"fileIdentity": "same-file", "branchId": "main"},
+                    "entry": {"revision": rev, "ordinal": ord_, "branch_id": "main"},
+                },
+            }
+            for rev, ord_ in chunk
+        ]
+        return {
+            "events": events,
+            "head": {"root_id": "same-file", "revision": 11},
+            "has_before": start > 0,
+            "has_after": end < len(records),
+            "cursors": {
+                "before": {"row_id": str(start)} if events else None,
+                "after": {"row_id": str(end)} if events else None,
+            },
+        }
+
+    old = lanes.page_header({
+        "events": [{
+            "id": "r-10-0",
+            "evidence": {
+                "binding": {"agentId": LANE[1], "sessionId": LANE[2], "gateway": "http://127.0.0.1:4100"},
+                "nativeVersion": {"fileIdentity": "same-file", "branchId": "main"},
+                "entry": {"revision": 10, "ordinal": 0, "branch_id": "main"},
+            },
+        }],
+        "head": {"root_id": "same-file", "revision": 10},
+        "has_before": True,
+        "has_after": False,
+        "cursors": {"before": {"row_id": "9"}, "after": {"row_id": "10"}},
+    })
+
+    suffix, contiguous = await lanes.latest_window(read, old, 80, max_catchup=lanes.MAX_RECORDS)
+    assert contiguous is True
+    assert len(suffix["events"]) == 180
+    assert suffix["events"][0]["id"] == "r-11-0"
+    assert suffix["events"][-1]["id"] == "r-11-179"
+    # Exponential ramp fetches 180 same-revision hooks in <= 10 reads, never 180!
+    assert len(reads) <= 10

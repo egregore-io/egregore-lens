@@ -229,23 +229,30 @@ Gateway replays only the session's user inputs and closes with 1013
 prefix. The saved history still holds the agent's records. Then:
 - Position is the newest saved hook `tool_call` record; its id is the live
   `toolCallId`, so the two sources compare on it.
-- The lane is behind when its live rows do not show (and have not passed via a
-  later saved user input anchor) that newest saved tool call—even when the
-  stream stays connected (`live: true`) and previously saw agent rows—or when
-  the stream is down (`observe_tail` `live: false`); with no saved tool call,
-  only a down stream counts. Unknown `live` is not down.
+- The lane is behind when the stream is down (`observe_tail` `live: false`) or
+  has shown no agent row while missing the newest saved tool, OR when there is
+  positive comparable progress evidence on a connected stream (`live` shares a
+  comparable saved tool/input anchor, holds no newer unrecorded anchor, and
+  saved history has advanced strictly past live's newest comparable anchor); a
+  healthy live stream whose old saved tool merely fell outside bounded live
+  replay is never replaced. Unknown `live` is not down.
 - Mixed saved/live projection (T-616): unanchored live reasoning/compaction rows
   never classify an interval as a visible-turn overlap or force saved history
-  rows into raw `evidence` DTOs (which T-456 omits). In unbounded prefix/suffix
-  intervals around the first/last shared anchor, earlier historical turns before
-  the last `turn_end`/`user_input` and newer saved turns after the first
-  post-anchor `turn_end`/`user_input` (or unanchored `tool_call` when live has
-  no tools) stay projected visibly in chronological order around observed rows.
-- Same-file burst catch-up (T-616): `latest_window` walks backward up to
-  `MAX_RECORDS` (2000, bounded by `MAX_PAGE_LIMIT = 200` per SDK page and
-  `MAX_COPY_BYTES`) on the same file, recording `_cuts` per fetched page so
-  bursts wider than a single 80-row page append contiguously without wiping the
-  kept SQLite or in-memory lane cache.
+  rows into raw `evidence` DTOs (which T-456 omits). In prefix/interior/suffix
+  intervals around shared anchors, separate saved-only turns (delimited by
+  `turn_end`/`user_input` or distinct unanchored `tool_call`s, excluding
+  completions/updates of anchored tools) remain projected visibly; a completed
+  saved turn (`turn_end` + saved content) structurally repairs an overlapping
+  live text turn without comparing text while preserving any subsequent
+  unrecorded live operator/tool turns.
+- Same-file burst catch-up & wire budget (T-616): `latest_window` walks backward
+  on the same file within `MAX_IPC_EVENTS` (1000), `MAX_IPC_PAYLOAD_BYTES`
+  (8 MiB), `MAX_CATCHUP_REQUESTS` (16), and `MAX_CATCHUP_SECONDS` (5 s),
+  adapting single-page reads to stay under Gateway's 8 MiB SDK limit and ramping
+  same-revision ordinal reads without overshooting `previous_rev`. `fit_ipc_window`
+  enforces real `_cuts` page boundaries on every wire reply, downgrading to
+  `mode: "replace"` if an append cannot fit whole so generic IPC compaction
+  never truncates or certifies a cursor past unsent records.
 - Behind for 10 s, the lane follows the history: it draws the saved hook
   records itself (agent text, tool calls with the start and completion merged
   into one row per tool call, user inputs), in native revision/ordinal order,

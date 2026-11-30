@@ -15,7 +15,12 @@ import time
 # Keep real page boundaries so the oldest kept record always has a valid
 # Gateway cursor. Opaque cursors cannot be constructed for arbitrary rows.
 MAX_RECORDS = 2000
-MAX_PAGE_LIMIT = 200
+MAX_PAGE_LIMIT = 80
+MAX_SDK_PAGE_BYTES = 6 * 1024 * 1024
+MAX_IPC_PAYLOAD_BYTES = 8 * 1024 * 1024
+MAX_IPC_EVENTS = 1000
+MAX_CATCHUP_REQUESTS = 16
+MAX_CATCHUP_SECONDS = 5.0
 MAX_LIVE = 200
 MAX_COPY_BYTES = 12 * 1024 * 1024
 MAX_TOTAL_BYTES = 128 * 1024 * 1024
@@ -859,17 +864,94 @@ def keep_live(
     return list(observed.values()), {}
 
 
-async def latest_window(read, old, limit, *, max_catchup=None):
+def fit_ipc_window(
+    page,
+    mode,
+    *,
+    max_events=MAX_IPC_EVENTS,
+    max_bytes=MAX_IPC_PAYLOAD_BYTES,
+):
+    """Bound a wire transcript reply using only real Gateway page cuts.
+
+    Never lets generic IPC compaction shorten a response or certify a head/after
+    cursor past unsent records. If an append reply cannot fit whole on the wire,
+    it trims oldest page segments at real ``_cuts`` boundaries and downgrades to
+    ``mode="replace"`` with that cut's true ``before`` cursor.
+    """
+    events = list(page.get("events") or [])
+    cuts = dict(page.get("_cuts") or {})
+    if events and not cuts:
+        cuts[events[0]["id"]] = [
+            (page.get("cursors") or {}).get("before"),
+            bool(page.get("has_before")),
+        ]
+    base = {k: v for k, v in page.items() if k not in ("_cuts", "events", "cursors", "has_before")}
+    after_cursor = (page.get("cursors") or {}).get("after")
+
+    def build(kept_events, before_cursor, has_before, out_mode):
+        return {
+            **base,
+            "events": kept_events,
+            "has_before": has_before,
+            "cursors": {"before": before_cursor, "after": after_cursor},
+            "mode": out_mode,
+        }
+
+    initial = build(
+        events,
+        (page.get("cursors") or {}).get("before"),
+        bool(page.get("has_before")),
+        mode,
+    )
+    if len(events) <= max_events and len(encoded(initial)) <= max_bytes:
+        return initial
+
+    # Drop oldest full page segments using only real Gateway cuts.
+    cut_indices = [i for i, row in enumerate(events) if row["id"] in cuts]
+    for start in cut_indices:
+        if start == 0:
+            continue
+        kept_events = events[start:]
+        if len(kept_events) > max_events:
+            continue
+        before_cursor, has_before = cuts[kept_events[0]["id"]]
+        candidate = build(kept_events, before_cursor, bool(has_before), "replace")
+        if len(encoded(candidate)) <= max_bytes:
+            return candidate
+
+    # Last real cut (newest fetched segment) — if even that segment exceeds the
+    # wire budget, keep only the newest page cut's head without falsely claiming
+    # a contiguous append.
+    if cut_indices:
+        start = cut_indices[-1]
+        kept_events = events[start:]
+        before_cursor, has_before = cuts[kept_events[0]["id"]]
+        return build(kept_events, before_cursor, bool(has_before), "replace")
+    return build(events, (page.get("cursors") or {}).get("before"), bool(page.get("has_before")), "replace")
+
+
+async def latest_window(
+    read,
+    old,
+    limit,
+    *,
+    max_catchup=None,
+    max_bytes=None,
+    max_requests=MAX_CATCHUP_REQUESTS,
+    max_seconds=MAX_CATCHUP_SECONDS,
+):
     """Return a newest page or a contiguous suffix using only opaque SDK reads.
 
     An after cursor pins the historical snapshot. The newest-one probe is
     therefore necessary even for an unchanged recording. Walk backward from
     *its* cursor to cover only the new records, within the caller's window (or
-    up to *max_catchup* records on the same file so bursts wider than a single
-    page remain contiguous without wiping the kept copy).
+    up to *max_catchup* records / *max_bytes* serialized bytes on the same file
+    so bursts wider than a single page remain contiguous without exceeding the
+    IPC transport budget or wiping the kept copy).
     """
     if not old or not old["last"]:
         return await read(None, limit), False
+    deadline = time.monotonic() + max_seconds
     newest = await read(None, 1)
     events = newest["events"]
     head, previous = newest["head"], old["head"]
@@ -879,37 +961,82 @@ async def latest_window(read, old, limit, *, max_catchup=None):
         if page_header(newest)["digest"] != old["digest"]:
             raise RuntimeError("Gateway evidence identity conflict; saved history was not replaced")
         return {**newest, "events": []}, True
-    # On replacement or a burst wider than the catch-up budget, return a
-    # bounded new window with its own older cursor and page cuts.
+    # On replacement or a burst wider than the catch-up/wire budget, return a
+    # bounded new window with its own older cursor and real page cuts.
     previous_rev = previous["revision"] if same_file else -1
-    target_limit = max(limit, max_catchup) if (same_file and max_catchup is not None) else limit
-    page_limit = MAX_PAGE_LIMIT if (same_file and max_catchup is not None) else limit
+    catchup_enabled = same_file and max_catchup is not None
+    target_limit = (
+        min(max(limit, max_catchup), MAX_IPC_EVENTS)
+        if catchup_enabled
+        else limit
+    )
+    byte_budget = (
+        max_bytes
+        if max_bytes is not None
+        else (min(MAX_IPC_PAYLOAD_BYTES, MAX_COPY_BYTES - 65536) if catchup_enabled else None)
+    )
+    # Cap individual SDK reads to the caller's page limit (<= MAX_PAGE_LIMIT)
+    # and adapt downward when wide rows could approach Gateway's 8 MiB SDK cap.
+    base_page_limit = min(max(1, limit), MAX_PAGE_LIMIT) if catchup_enabled else limit
     first_page = newest
     cuts = {events[0]["id"]: [newest["cursors"]["before"], newest["has_before"]]} if events else {}
     byte_size = sum(len(encoded(row)) for row in events)
+    requests = 1
+    same_rev_reads = 0
     while events and len(events) < target_limit and first_page["has_before"]:
-        first_rev, _ = position(events[0])
+        first_rev, first_ordinal = position(events[0])
         if same_file and (first_rev <= previous_rev or starts_next_revision(events[0], previous_rev)):
             break
-        if same_file and max_catchup is not None and byte_size >= MAX_COPY_BYTES - 65536:
+        if catchup_enabled and (requests >= max_requests or time.monotonic() >= deadline):
+            break
+        if byte_budget is not None and byte_size >= byte_budget:
             break
         cursor = token(first_page, "before")
         if not cursor:
             raise ValueError("Gateway latest page has no earlier cursor")
         remaining = target_limit - len(events)
-        # Native ordinals count hidden fragments too. Read one visible row
-        # when only the current revision remains unresolved.
-        if same_file:
-            count = min(remaining, page_limit, max(1, first_rev - previous_rev - 1))
+        if catchup_enabled:
+            avg_row_bytes = max(1, byte_size // max(1, len(events)))
+            # Leave headroom for both Gateway's 8 MiB SDK page limit and remaining IPC budget.
+            sdk_safe = max(1, min(base_page_limit, MAX_SDK_PAGE_BYTES // avg_row_bytes))
+            if byte_budget is not None:
+                budget_left = max(0, byte_budget - byte_size)
+                ipc_safe = max(1, budget_left // avg_row_bytes)
+                page_cap = min(sdk_safe, ipc_safe)
+            else:
+                page_cap = sdk_safe
         else:
-            count = min(remaining, page_limit)
+            page_cap = base_page_limit
+        # Native ordinals count hidden fragments too. On the first probe into
+        # revision previous_rev + 1, read one visible row to avoid overshooting
+        # chunked manifests; if repeated reads stay in previous_rev + 1 (e.g.
+        # hundreds of hooks batched into one revision), ramp exponentially up to
+        # first_ordinal (never past ordinal 0).
+        if same_file:
+            rev_gap = first_rev - previous_rev - 1
+            if rev_gap > 0:
+                same_rev_reads = 0
+                count = min(remaining, page_cap, rev_gap)
+            else:
+                same_rev_reads += 1
+                ramp = 1 if same_rev_reads == 1 else min(page_cap, 1 << min(10, same_rev_reads * 2 - 2))
+                ordinal_cap = max(1, first_ordinal)
+                count = min(remaining, page_cap, ramp, ordinal_cap)
+        else:
+            count = min(remaining, page_cap)
         older = await read(cursor, count)
+        requests += 1
         if older["head"] != head or not older["events"] or position(older["events"][-1]) >= position(events[0]):
             raise ValueError("Gateway earlier page did not advance within its snapshot")
+        older_bytes = sum(len(encoded(row)) for row in older["events"])
+        if byte_budget is not None and byte_size + older_bytes > byte_budget:
+            # Do not include a page that would push the wire reply past the
+            # transport budget; keep the previous real before cursor cleanly.
+            break
         events = older["events"] + events
         first_page = older
         cuts[older["events"][0]["id"]] = [older["cursors"]["before"], older["has_before"]]
-        byte_size += sum(len(encoded(row)) for row in older["events"])
+        byte_size += older_bytes
     contiguous = bool(same_file and events and (
         any(row["id"] == old["last"] for row in events)
         or starts_next_revision(events[0], previous_rev)))

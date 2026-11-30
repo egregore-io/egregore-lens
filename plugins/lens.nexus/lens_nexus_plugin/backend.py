@@ -2693,18 +2693,22 @@ class NexusBackend:
                 await asyncio.to_thread(store.write, lane, "saved", header,
                                         lane_history.page_header(kept), kept, current)
             if append and held:
-                result = {**{k: v for k, v in page.items() if k != "_cuts"},
-                          "events": [row for row in page["events"]
-                                     if lane_history.position(row)[0] > header["head"]["revision"]],
-                          "mode": "append"}
+                delta_events = [row for row in page["events"]
+                                if lane_history.position(row)[0] > header["head"]["revision"]]
+                result = lane_history.fit_ipc_window(
+                    {**page, "events": delta_events},
+                    "append",
+                )
             else:
-                result = {**{k: v for k, v in page.items() if k != "_cuts"},
-                          **{k: v for k, v in kept.items() if k != "_cuts"}, "mode": "replace"}
+                result = lane_history.fit_ipc_window(
+                    {**page, **kept},
+                    "replace",
+                )
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
             logger.exception("lane copy update failed")
             if append:
                 page = await read(None, body.limit)
-            result = {**{k: v for k, v in page.items() if k != "_cuts"}, "mode": "replace"}
+            result = lane_history.fit_ipc_window(page, "replace")
         await check_source()
         if not current():
             raise PluginCommandError("Gateway or operator changed; discard stale lane read", kind="user")

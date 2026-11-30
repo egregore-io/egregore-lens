@@ -1745,6 +1745,10 @@ code .lens-refchip .lens-refchip-avatar {
     background-color var(--lens-duration-fast) var(--lens-easing-standard);
 }
 
+.lens-channel-peek-comp {
+  margin: 6px 2px 2px;
+}
+
 .lens-agent-peek-comp:focus-within {
   border-color: var(--lens-border-subtle);
   background: var(--lens-bg-secondary);

@@ -18,6 +18,7 @@ import { visibleMembers, type NexusMember, type NexusStatus } from "./model";
 import { resolveNexusLink } from "./ProjectNexusIntegration";
 import { exactAgentSideChatTarget } from "./exactAgentSideChat";
 import { createNexusAgentPeekSession, type NexusAgentPeekRuntime } from "./nexusAgentPeek";
+import { createNexusChannelPeekSession, type NexusChannelPeekRuntime } from "./nexusChannelPeek";
 import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND } from "./projectNexusLinkWrite";
 import { membershipThread, type NexusSnapshot } from "./store";
 import { agentAttentionEndpoint, laneAttentionOf, subscribeLaneAttention } from "./laneAttention";
@@ -275,8 +276,10 @@ export function createNexusReferenceOwners(deps: {
   readMessage?: ReadMessage;
   /** Live agent runtime for interactive agent peeks (session transcript, requests, send, main open). */
   agentPeek?: NexusAgentPeekRuntime;
+  /** Live channel runtime for interactive channel peeks (latest messages and reply in place). */
+  channelPeek?: NexusChannelPeekRuntime;
 }): { agent: ScopedReferenceProvider; channel: ScopedReferenceProvider; message: ScopedReferenceProvider } {
-  const { store, messages, readMessage, agentPeek } = deps;
+  const { store, messages, readMessage, agentPeek, channelPeek } = deps;
   // Full ids read by id, per Gateway: the message, or null when this operator cannot read it.
   type ReadOne = NonNullable<Awaited<ReturnType<ReadMessage>>>;
   const readById = new Map<string, ReadOne | null>();
@@ -431,6 +434,24 @@ export function createNexusReferenceOwners(deps: {
       }
       return { type: "channel", name: thread.name, members: thread.members.length, messages };
     },
+    ...(channelPeek
+      ? {
+          openChannelPeekSession(token, entry, scope) {
+            const built = channels(scope);
+            if (!built || built.entries.get(token)?.id !== entry.id || !store.threadHistory) return null;
+            const source = { gatewayUrl: built.gateway, sourceEpoch: store.getSnapshot().sourceEpoch ?? 0 };
+            if (!membershipThread(store.getSnapshot(), token, source)) return null;
+            return createNexusChannelPeekSession(
+              {
+                ...channelPeek,
+                store,
+              },
+              token,
+              source,
+            );
+          },
+        }
+      : {}),
   };
 
   let landing = 0;

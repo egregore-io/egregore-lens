@@ -7,10 +7,9 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  ChannelMessageTurn,
-  configureChannelMessageActions,
-} from "./channelMessage";
+import { ReferenceScope } from "@/ui/features/references/ReferenceLink";
+import { registerScopedReferenceKind } from "@/ui/features/references/references";
+import { ChannelMessageTurn } from "./channelMessage";
 
 afterEach(() => {
   cleanup();
@@ -86,131 +85,70 @@ describe("ChannelMessageTurn social layer", () => {
     ).toBeTruthy();
   });
 
-  it("shows a wire-shaped hovercard that can open the author session", async () => {
-    const events: unknown[] = [];
-    const onOpen = (event: Event) => {
-      if (event instanceof CustomEvent) events.push(event.detail);
-    };
-    window.addEventListener("lens:nexus-open-author", onOpen);
+  it("uses the shared agent peek card on author hover and retires the legacy hovercard", async () => {
+    const open = vi.fn(() => true);
+    const dispose = registerScopedReferenceKind({
+      id: "test.nexus/agent",
+      grammar: { type: "sigil-name", sigil: "@" },
+      provider: {
+        index: (scope) =>
+          scope.gateway === "http://g"
+            ? new Map([["hugo", { id: "http://g\na_hugo\ns_1234567890", label: "hugo" }]])
+            : null,
+        confirm: () => ({ mode: "session", target: "hugo" }),
+        peek: () => ({
+          type: "agent",
+          name: "hugo",
+          harness: "claude",
+          state: "busy",
+          work: "reviewing gateway",
+        }),
+      },
+      open,
+    });
     try {
       render(
-        <ChannelMessageTurn
-          content="deploying"
-          role="assistant"
-          metadata={messageMetadata()}
-        />,
+        <ReferenceScope value={{ gateway: "http://g" }}>
+          <ChannelMessageTurn
+            content="deploying"
+            role="assistant"
+            metadata={messageMetadata({ presence: "busy" })}
+          />
+        </ReferenceScope>,
       );
 
-      // The hovercard rides the HoverCard PRIMITIVE now (Radix opens on
-      // non-touch pointer entry, not the old hand-rolled mouseover machine).
-      fireEvent.pointerEnter(screen.getByText("hugo"), {
-        pointerType: "mouse",
-      });
-      await waitFor(() =>
-        expect(document.querySelector(".nx-hovercard")).toBeTruthy(),
-      );
-      expect(document.querySelector(".nx-hovercard")?.textContent).toContain(
-        "claude-opus-4.8",
-      );
+      const trigger = screen.getByRole("button", { name: "Open hugo’s lane" });
+      fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+      fireEvent.pointerMove(trigger, { pointerType: "mouse" });
 
-      fireEvent.click(screen.getByRole("button", { name: "Open session" }));
-      expect(events).toEqual([{ name: "hugo" }]);
+      const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
+      await waitFor(() => expect(dialog.querySelector(".lens-agent-peek")).toBeTruthy());
+      expect(dialog.textContent).toContain("hugo");
+      expect(dialog.textContent).toContain("Claude Code");
+      expect(dialog.textContent).toContain("Working");
+      expect(dialog.textContent).toContain("reviewing gateway");
+      expect(document.querySelector(".nx-hovercard")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Open in separate pane" })).toBeNull();
+
+      fireEvent.click(trigger);
+      expect(open).toHaveBeenCalledTimes(1);
     } finally {
-      window.removeEventListener("lens:nexus-open-author", onOpen);
+      dispose();
     }
   });
 
-  it("renders busy authors as live instead of offline", async () => {
+  it("renders a plain author label without peek when readOnly is true", () => {
     render(
       <ChannelMessageTurn
         content="deploying"
         role="assistant"
-        metadata={messageMetadata({ presence: "busy" })}
+        metadata={{ ...messageMetadata(), readOnly: true }}
       />,
     );
 
-    fireEvent.pointerEnter(screen.getByText("hugo"), {
-      pointerType: "mouse",
-    });
-    await waitFor(() =>
-      expect(document.querySelector(".nx-hovercard")).toBeTruthy(),
-    );
-
-    const hovercard = document.querySelector(".nx-hovercard");
-    expect(hovercard?.textContent).toContain("busy · last seen");
-    expect(hovercard?.querySelector(".nx-presence")?.classList).toContain(
-      "nx-on",
-    );
-    expect(hovercard?.querySelector(".nx-presence")?.classList).not.toContain(
-      "nx-off",
-    );
-  });
-
-  it("opens the author session to the side from the thread author hovercard", async () => {
-    const events: unknown[] = [];
-    const onOpenLane = (event: Event) => {
-      if (event instanceof CustomEvent) events.push(event.detail);
-    };
-    window.addEventListener("lens:nexus-open-lane", onOpenLane);
-    try {
-      render(
-        <ChannelMessageTurn
-          content="deploying"
-          role="assistant"
-          metadata={messageMetadata()}
-        />,
-      );
-
-      fireEvent.pointerEnter(screen.getByText("hugo"), {
-        pointerType: "mouse",
-      });
-      await waitFor(() =>
-        expect(document.querySelector(".nx-hovercard")).toBeTruthy(),
-      );
-      expect(screen.queryByRole("button", { name: "Prompt" })).toBeNull();
-
-      fireEvent.click(screen.getByRole("button", { name: "Open to the side" }));
-
-      expect(events).toEqual([{ mode: "session", target: "hugo" }]);
-    } finally {
-      window.removeEventListener("lens:nexus-open-lane", onOpenLane);
-    }
-  });
-
-  it("opens the author session in a separate pane from side-chat author hovercards", async () => {
-    const actions: unknown[] = [];
-    const resetActions = configureChannelMessageActions({
-      openAuthorToSide(name, placement) {
-        actions.push({ name, placement });
-      },
-    });
-    try {
-      render(
-        <ChannelMessageTurn
-          content="deploying"
-          role="assistant"
-          metadata={messageMetadata({ surfaceRole: "side" })}
-        />,
-      );
-
-      fireEvent.pointerEnter(screen.getByText("hugo"), {
-        pointerType: "mouse",
-      });
-      await waitFor(() =>
-        expect(document.querySelector(".nx-hovercard")).toBeTruthy(),
-      );
-
-      expect(
-        screen.queryByRole("button", { name: "Open to the side" }),
-      ).toBeNull();
-      fireEvent.click(
-        screen.getByRole("button", { name: "Open in separate pane" }),
-      );
-
-      expect(actions).toEqual([{ name: "hugo", placement: "separate-pane" }]);
-    } finally {
-      resetActions();
-    }
+    expect(screen.getByText("hugo")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open hugo’s lane" })).toBeNull();
+    expect(document.querySelector(".nx-hovercard")).toBeNull();
   });
 
   it("reveals message actions, toggles a reaction pill, and emits reply intent", () => {

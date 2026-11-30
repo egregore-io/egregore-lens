@@ -19,7 +19,6 @@ import {
 import type { LensPlugin } from "./plugin-api";
 import {
   ChannelMessageTurn,
-  configureChannelMessageActions,
   NEXUS_CHANNEL_MESSAGE_KIND,
 } from "./channelMessage";
 import { makeChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
@@ -59,7 +58,6 @@ let unregisterTerminalProvider: (() => void) | null = null;
 let unregisterBriefLane: (() => void) | null = null;
 
 let unregisterChannelMessage: (() => void) | null = null;
-let unregisterChannelMessageActions: (() => void) | null = null;
 let unregisterChannelIntro: (() => void) | null = null;
 let unregisterSignalTile: (() => void) | null = null;
 let unregisterHarnessNotice: (() => void) | null = null;
@@ -106,18 +104,6 @@ const plugin: LensPlugin = {
     activeUi?.dispose();
     const ui = new NexusUi(ctx);
     activeUi = ui;
-    unregisterChannelMessageActions?.();
-    unregisterChannelMessageActions = configureChannelMessageActions({
-      openAuthor: (name) => ui.openConversation("session", name),
-      openAuthorToSide: (name, placement) =>
-        ui.openSideChat(
-          "session",
-          name,
-          undefined,
-          undefined,
-          placement === "separate-pane" ? { placement: "split" } : undefined,
-        ),
-    });
     unregisterConversationResolver?.();
     unregisterConversationResolver = ctx.chatPlane.registerResolver({
       id: "lens.nexus.conversation",
@@ -332,6 +318,7 @@ const plugin: LensPlugin = {
         // A full message id written anywhere is read by id (the existing read_message verb).
         readMessage: (id) => ctx.backend.invoke("read_message", { id }),
         agentPeek: ui,
+        channelPeek: ui,
       });
       ctx.references.bind("agent", owners.agent);
       ctx.references.bind("channel", owners.channel);
@@ -369,8 +356,6 @@ const plugin: LensPlugin = {
     activeUi = null;
     unregisterChannelMessage?.();
     unregisterChannelMessage = null;
-    unregisterChannelMessageActions?.();
-    unregisterChannelMessageActions = null;
     unregisterChannelIntro?.();
     unregisterChannelIntro = null;
     unregisterSignalTile?.();

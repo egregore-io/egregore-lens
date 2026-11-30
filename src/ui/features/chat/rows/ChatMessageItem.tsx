@@ -9,12 +9,7 @@
 //   "bubble-end"   — user-side turn
 //
 // Row kinds compose this; none of them re-own message chrome.
-import type { ReactNode } from "react";
-import {
-  HoverCard,
-  HoverCardContent,
-  HoverCardTrigger,
-} from "@/ui/design/primitives";
+import type { ReactElement, ReactNode } from "react";
 import "./rows.css";
 
 export type ChatItemAuthor = {
@@ -55,14 +50,12 @@ export function chatItemAuthorFromMetadata(
 
 export function ChatItemAuthorLine({
   author,
-  authorHover,
+  renderAuthorName,
   timestamp,
 }: {
   author: ChatItemAuthor | null;
-  /** Rich hover surface for the author name — content only; the hover
-   *  BEHAVIOR (intent delay, leave grace, collision positioning, dismissal)
-   *  is the HoverCard primitive's, never the feature's. */
-  authorHover?: ReactNode;
+  /** Optional wrapper around the author name element (e.g. shared PeekFor agent peek). */
+  renderAuthorName?: (name: ReactElement) => ReactNode;
   timestamp?: number;
 }) {
   if (!author && !timestamp) return null;
@@ -74,14 +67,7 @@ export function ChatItemAuthorLine({
           className="lens-chat-author-byline"
           data-author-kind={author.kind}
         >
-          {authorHover ? (
-            <HoverCard>
-              <HoverCardTrigger asChild>{name}</HoverCardTrigger>
-              <HoverCardContent>{authorHover}</HoverCardContent>
-            </HoverCard>
-          ) : (
-            name
-          )}
+          {renderAuthorName ? renderAuthorName(name) : name}
           {author.kind ? (
             <span className="lens-chat-author-kind">{author.kind}</span>
           ) : null}
@@ -105,7 +91,7 @@ export function ChatItemAuthorLine({
 export function ChatMessageItem({
   layout,
   author = null,
-  authorHover,
+  renderAuthorName,
   timestamp,
   avatar,
   actions,
@@ -115,8 +101,8 @@ export function ChatMessageItem({
 }: {
   layout: ChatMessageItemLayout;
   author?: ChatItemAuthor | null;
-  /** Hover-profile content for the author name (HoverCard primitive). */
-  authorHover?: ReactNode;
+  /** Optional wrapper around the author name element (e.g. shared PeekFor agent peek). */
+  renderAuthorName?: (name: ReactElement) => ReactNode;
   timestamp?: number;
   /** Leading avatar for the flow layout. Ignored for bubbles — a slot, the
    * primitive doesn't own who/what it draws. */
@@ -140,7 +126,7 @@ export function ChatMessageItem({
         <div className="lens-chat-item-column">
           <ChatItemAuthorLine
             author={author}
-            authorHover={authorHover}
+            renderAuthorName={renderAuthorName}
             timestamp={timestamp}
           />
           <div className="lens-chat-item-body">{children}</div>
@@ -157,7 +143,7 @@ export function ChatMessageItem({
     >
       <ChatItemAuthorLine
         author={author}
-        authorHover={authorHover}
+        renderAuthorName={renderAuthorName}
         timestamp={layout === "flow" ? timestamp : undefined}
       />
       <div className="lens-chat-item-body">{children}</div>

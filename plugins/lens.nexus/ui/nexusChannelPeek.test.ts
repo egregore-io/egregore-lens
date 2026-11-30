@@ -1,0 +1,210 @@
+import { describe, expect, it, vi } from "vitest";
+import { createNexusReferenceOwners, NexusLoadedMessages } from "./nexusReferences";
+import type { PluginContext } from "./plugin-api";
+import { NexusStore } from "./store";
+
+const GATEWAY = "http://gateway-a";
+const SCOPE = { gateway: GATEWAY };
+
+async function fixture() {
+  let status: {
+    connected: boolean;
+    writeAuthenticated?: boolean;
+    gatewayUrl: string;
+    localOperatorName: string;
+  } = {
+    connected: true,
+    writeAuthenticated: true,
+    gatewayUrl: GATEWAY,
+    localOperatorName: "earl",
+  };
+  let threadList = [{ name: "Nexus", members: ["earl", "trisha"], lastAt: 10 }];
+  const historyRows = vi.fn<() => Promise<unknown>>().mockResolvedValue({
+    entries: [
+      { from: "Earl Tan", when: 1000, body: "there should be no detach key though", summary: null },
+      { from: "trisha", when: 2000, body: "Noted: no detach key.", summary: null },
+    ],
+  });
+  const send = vi.fn(async () => undefined);
+  const invoke = vi.fn(async (verb: string) => {
+    if (verb === "status") return status;
+    if (verb === "threads") return { threads: threadList };
+    if (verb === "members") return { members: [] };
+    if (verb === "thread_history") return historyRows();
+    throw new Error(`unexpected verb ${verb}`);
+  });
+  const laneListeners = new Set<() => void>();
+  let laneEntries: { from: string; when: number; body: string; summary?: string | null }[] = [];
+  const channelLanes = {
+    peek: (gatewayUrl: string, target: string) =>
+      gatewayUrl === GATEWAY && target === "Nexus" ? { entries: laneEntries } : null,
+    subscribe: (listener: () => void) => {
+      laneListeners.add(listener);
+      return () => laneListeners.delete(listener);
+    },
+  };
+  const store = new NexusStore({ backend: { invoke }, fail: vi.fn() } as unknown as PluginContext);
+  await store.refresh();
+
+  const { channel } = createNexusReferenceOwners({
+    store,
+    messages: new NexusLoadedMessages(),
+    channelPeek: { store, channelLanes, send },
+  });
+  const entry = channel.index(SCOPE)!.get("Nexus")!;
+
+  const update = async (
+    nextStatus: Partial<typeof status>,
+    nextThreads?: typeof threadList,
+  ) => {
+    status = { ...status, ...nextStatus };
+    if (nextThreads) threadList = nextThreads;
+    await store.refresh();
+  };
+
+  const publishLane = (entries: typeof laneEntries) => {
+    laneEntries = entries;
+    for (const listener of laneListeners) listener();
+  };
+
+  return { channel, entry, store, historyRows, send, invoke, update, publishLane };
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+}
+
+describe("nexusChannelPeek (T-481)", () => {
+  it("loads live messages, posts to the exact Gateway, and refreshes history after send", async () => {
+    const { channel, entry, historyRows, send, invoke } = await fixture();
+    const session = channel.openChannelPeekSession!("Nexus", entry, SCOPE);
+    expect(session).not.toBeNull();
+
+    const updates: unknown[] = [];
+    const unsub = session!.subscribe(() => updates.push(session!.getSnapshot()));
+    expect(session!.getSnapshot()).toBeNull();
+
+    await flushMicrotasks();
+    const loaded = session!.getSnapshot();
+    expect(loaded).not.toBeNull();
+    expect(loaded!.name).toBe("Nexus");
+    expect(loaded!.members).toBe(2);
+    expect(loaded!.canSend).toBe(true);
+    expect(loaded!.messages).toHaveLength(2);
+    expect(invoke).toHaveBeenCalledWith("thread_history", {
+      name: "Nexus",
+      limit: 2,
+      expectedGatewayUrl: GATEWAY,
+    });
+
+    historyRows.mockResolvedValueOnce({
+      entries: [
+        { from: "trisha", when: 2000, body: "Noted: no detach key.", summary: null },
+        { from: "Earl Tan", when: 3000, body: "Looks great", summary: null },
+      ],
+    });
+    await loaded!.send!("  Looks great  ");
+    await flushMicrotasks();
+
+    expect(send).toHaveBeenCalledWith("thread", "Nexus", "Looks great", { gatewayUrl: GATEWAY });
+    expect(session!.getSnapshot()!.messages.map((m) => m.text)).toEqual([
+      "Noted: no detach key.",
+      "Looks great",
+    ]);
+
+    // Expanding requests up to 8 messages.
+    historyRows.mockResolvedValueOnce({
+      entries: [
+        { from: "Earl Tan", when: 1000, body: "one", summary: null },
+        { from: "trisha", when: 2000, body: "two", summary: null },
+        { from: "Earl Tan", when: 3000, body: "three", summary: null },
+      ],
+    });
+    session!.setExpanded!(true);
+    await flushMicrotasks();
+    expect(invoke).toHaveBeenLastCalledWith("thread_history", {
+      name: "Nexus",
+      limit: 8,
+      expectedGatewayUrl: GATEWAY,
+    });
+    expect(session!.getSnapshot()!.messages).toHaveLength(3);
+
+    unsub();
+  });
+
+  it("keeps snapshot null when history read fails or returns unreadable rows", async () => {
+    const { channel, entry, historyRows } = await fixture();
+    historyRows.mockRejectedValueOnce(new Error("Gateway down"));
+    const session = channel.openChannelPeekSession!("Nexus", entry, SCOPE)!;
+    const unsub = session.subscribe(() => undefined);
+    await flushMicrotasks();
+    expect(session.getSnapshot()).toBeNull();
+    unsub();
+
+    historyRows.mockResolvedValueOnce({
+      entries: [{ from: "trisha", when: 1, body: "   ", summary: null }],
+    });
+    const session2 = channel.openChannelPeekSession!("Nexus", entry, SCOPE)!;
+    const unsub2 = session2.subscribe(() => undefined);
+    await flushMicrotasks();
+    expect(session2.getSnapshot()).toBeNull();
+    unsub2();
+  });
+
+  it.each([
+    "disconnected",
+    "signed out",
+    "channel removed",
+    "operator switched",
+    "Gateway switched and back",
+  ])("fences previously captured send callback and degrades presentation on %s", async (change) => {
+    const { channel, entry, send, update } = await fixture();
+    const session = channel.openChannelPeekSession!("Nexus", entry, SCOPE)!;
+    const unsub = session.subscribe(() => undefined);
+    await flushMicrotasks();
+
+    const capturedSend = session.getSnapshot()!.send!;
+    expect(session.getSnapshot()!.canSend).toBe(true);
+
+    if (change === "disconnected") {
+      await update({ connected: false });
+    } else if (change === "signed out") {
+      await update({ writeAuthenticated: false });
+    } else if (change === "channel removed") {
+      await update({}, []);
+    } else if (change === "operator switched") {
+      await update({ localOperatorName: "ada" });
+    } else {
+      await update({ gatewayUrl: "http://gateway-b" });
+      await update({ gatewayUrl: GATEWAY });
+    }
+
+    expect(session.getSnapshot()!.canSend).toBe(false);
+    expect(session.getSnapshot()!.send).toBeUndefined();
+    if (change === "signed out") {
+      expect(session.getSnapshot()!.cannotSendReason).toBe("Sign in to message");
+    }
+    await expect(capturedSend("stale reply")).rejects.toThrow(/not sent/i);
+    expect(send).not.toHaveBeenCalled();
+
+    unsub();
+  });
+
+  it("updates open peek messages from live channel lane entries when source matches", async () => {
+    const { channel, entry, publishLane } = await fixture();
+    const session = channel.openChannelPeekSession!("Nexus", entry, SCOPE)!;
+    const unsub = session.subscribe(() => undefined);
+    await flushMicrotasks();
+
+    publishLane([
+      { from: "trisha", when: 2000, body: "Noted: no detach key." },
+      { from: "neon", when: 4000, body: "Live reply in channel" },
+    ]);
+    expect(session.getSnapshot()!.messages.map((m) => m.text)).toEqual([
+      "Noted: no detach key.",
+      "Live reply in channel",
+    ]);
+
+    unsub();
+  });
+});

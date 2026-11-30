@@ -155,12 +155,22 @@ describe("a click never opens a split", () => {
     expect(calls.popup).toEqual([]);
   });
 
-  it("a ticket opens in the Action Board's pop-up over the window, not the rail or a split", async () => {
+  it("outside an Action Board, clicking a ticket pins its peek open with a visible Go to Action Board button (T-510)", async () => {
     render(<View text="see T-242 in the channel" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     fireEvent.click(chip("ticket"));
-    await waitFor(() => expect(calls.popup).toEqual([{ id: "task-242", ref: "T-242" }]));
+    const dialog = await screen.findByRole("dialog", { name: "T-242 preview" });
+    expect(dialog.getAttribute("data-pinned")).toBe("true");
+    expect(dialog.getAttribute("data-expanded")).toBe("true");
+    expect(calls.popup).toEqual([]);
     expect(calls.layout).toEqual([]);
+
+    const goBtn = await screen.findByRole("button", { name: "Go to Action Board" });
+    expect(goBtn.textContent).toContain("Go to Action Board");
+    fireEvent.click(goBtn);
+    await waitFor(() => expect(calls.to).toHaveLength(1));
+    expect(calls.to[0]).toMatchObject({ params: expect.objectContaining({ tab: "action-board" }) });
+    expect(calls.layout).toContainEqual(["openSurface", "right"]);
   });
 
   it("a decision opens its card in the overlay: answerable while open, its recorded answer once decided", async () => {
@@ -224,13 +234,13 @@ describe("a click never opens a split", () => {
     expect(scopedOpened).toEqual([{ target: "neon" }, { target: "neon" }]);
   });
 
-  it("where no overlay is mounted a ticket opens as a tab of the RIGHT RAIL, even clicked in a pane in the rail (never below it)", async () => {
+  it("outside an Action Board without an overlay host, clicking a ticket still pins its peek open and never opens a split", async () => {
     render(<ReferenceScope value={{ gateway: "g" }}><ReferenceText text="see T-242" /></ReferenceScope>);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     fireEvent.click(chip("ticket"));
-    await settle();
+    const dialog = await screen.findByRole("dialog", { name: "T-242 preview" });
+    expect(dialog.getAttribute("data-pinned")).toBe("true");
     expect(calls.popup).toEqual([]);
-    expect(calls.layout[0]).toEqual(["openSurface", "right"]);
     expect(noSplit()).toBe(true);
   });
 });
@@ -312,7 +322,7 @@ describe("the right-click menu, the same for every kind", () => {
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     act(() => chip("ticket").focus());
     await screen.findByRole("dialog", {}, { timeout: 2000 });
-    fireEvent.click(await screen.findByRole("button", { name: "Go to board" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Go to Action Board" }));
     await settle();
     expect(calls.to).toEqual([expect.objectContaining({ params: expect.objectContaining({ tab: "action-board" }) })]);
   });

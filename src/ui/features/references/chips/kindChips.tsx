@@ -107,6 +107,57 @@ export function ReferenceMenu({ source, openChat, overlay, rail, link, id, idLab
 
 // ---- ticket ----------------------------------------------------------------
 
+const TicketChipTrigger = forwardRef<HTMLElement, {
+  alias: string;
+  written: string;
+  referenceKind: string;
+  status: string | null;
+  scope: string;
+  chipState: ChipState | null;
+  description?: string;
+  onBoard: boolean;
+  openRail: (from?: HTMLElement | null) => void;
+  fallbackOpen: () => void;
+}>(function TicketChipTrigger({
+  alias,
+  written,
+  referenceKind,
+  status,
+  scope,
+  chipState,
+  description,
+  onBoard,
+  openRail,
+  fallbackOpen,
+  ...rest
+}, ref) {
+  const expandPeek = usePeekExpandTrigger();
+  return (
+    <ReferenceChip
+      ref={ref}
+      {...rest}
+      kind="ticket"
+      written={written}
+      label={alias}
+      mark={<TicketMark status={status} scope={scope} />}
+      state={chipState}
+      description={description}
+      referenceKind={referenceKind}
+      className="lens-ref-link"
+      {...linkActivation((alternate, from) => {
+        if (alternate && openTicketAnywhere(alias, "popup", from) !== "fallback") return;
+        if (onBoard && !alternate) {
+          openRail(from);
+        } else if (expandPeek) {
+          expandPeek(from ?? null);
+        } else {
+          fallbackOpen();
+        }
+      })}
+    />
+  );
+});
+
 export function TicketChip({ alias, written = alias, referenceKind = "ticket" }: { alias: string; written?: string; referenceKind?: string }) {
   const context = useOpenContext();
   const state = useAliasData(alias, "task");
@@ -118,42 +169,40 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
         : stage === "cancelled" ? "cancelled"
           : state?.status === "loading" ? "loading" : null;
   const reference: Reference = { kind: "ticket", text: written, value: alias, alias };
-  // A click opens the ticket over the window (Earl: "Modal overlay"); where no
-  // overlay is mounted, the right rail. Never a split.
   const open = () => {
     if (openReferenceOverlay({ kind: "ticket", alias })) return;
     if (!openReference(reference, context)) void goToSource({ kind: "ticket", alias }, context);
   };
   const ticketTarget = useContext(TicketReferenceTarget);
   const railAvailable = useContext(ReferenceRailAvailable);
+  const onBoard = ticketTarget === "rail" && railAvailable;
   const source: SourceTarget = { kind: "ticket", alias };
   return (
     <ReferencePeek
       target={{ kind: "ticket", alias }}
-      actions={{ label: "Go to board", open: () => void goToSource(source, context) }}
+      actions={{ label: "Go to Action Board", open: () => void goToSource(source, context) }}
       label={`${alias} preview`}
       anchor="text"
+      expandOnClick={!onBoard}
     >
       <ReferenceMenu source={source} overlay={{ kind: "ticket", alias }} rail={alias} link={written} id={alias}>
-      <ReferenceChip
-        kind="ticket"
-        written={written}
-        label={alias}
-        mark={<TicketMark status={task?.status ?? null} scope={task?.egregoreProjectId ?? ""} />}
-        state={chipState}
-        description={task ? ticketStatusLabel(task) : chipState === "missing" ? "not found" : undefined}
-        referenceKind={referenceKind}
-        className="lens-ref-link"
-        {...linkActivation((alternate, from) => {
-          if (alternate && openTicketAnywhere(alias, "popup", from) !== "fallback") return;
-          if (ticketTarget === "rail" && railAvailable && !alternate) {
+        <TicketChipTrigger
+          alias={alias}
+          written={written}
+          referenceKind={referenceKind}
+          status={task?.status ?? null}
+          scope={task?.egregoreProjectId ?? ""}
+          chipState={chipState}
+          description={task ? ticketStatusLabel(task) : chipState === "missing" ? "not found" : undefined}
+          onBoard={onBoard}
+          openRail={(from) => {
             if (openTicketAnywhere(alias, "rail", from) === "fallback") {
               if (context.layout) openTaskTab(context.layout, alias);
               else open();
             }
-          } else open();
-        })}
-      />
+          }}
+          fallbackOpen={open}
+        />
       </ReferenceMenu>
     </ReferencePeek>
   );
@@ -506,7 +555,7 @@ export function PeekFor({
   if (ticket) {
     return (
       <ReferencePeek anchor={anchor} target={{ kind: "ticket", alias: ticket }}
-        actions={{ label: "Go to board", open: () => void goToSource({ kind: "ticket", alias: ticket }, context) }}
+        actions={{ label: "Go to Action Board", open: () => void goToSource({ kind: "ticket", alias: ticket }, context) }}
         label={`${ticket} preview`}>
         {children}
       </ReferencePeek>
@@ -529,20 +578,21 @@ export function PeekFor({
       </ReferencePeek>
     );
   }
+  const effectiveScope = scope ?? ambientScope;
   if (channel) {
-    const known = resolveScopedName("channel", channel, scope);
+    const known = resolveScopedName("channel", channel, effectiveScope);
     if (!known) return children;
     return (
       <ReferencePeek
           anchor={anchor}
-        target={{ kind: "scoped", style: "channel", reference: known.reference, entry: known.entry, scope }}
-        actions={{ label: "Open channel", open: () => void openScopedReference(known.reference, known.entry, scope) }}
+        target={{ kind: "scoped", style: "channel", reference: known.reference, entry: known.entry, scope: effectiveScope }}
+        actions={{ label: "Open channel", open: () => void openScopedReference(known.reference, known.entry, effectiveScope) }}
         label={`&${channel} preview`}
       >
         {children}
       </ReferencePeek>
     );
   }
-  if (person) return <PersonReferencePeek person={person} scope={scope} anchor={anchor} openOnClick={openOnClick}>{children}</PersonReferencePeek>;
+  if (person) return <PersonReferencePeek person={person} scope={effectiveScope} anchor={anchor} openOnClick={openOnClick}>{children}</PersonReferencePeek>;
   return children;
 }

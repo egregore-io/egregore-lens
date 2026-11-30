@@ -12,6 +12,7 @@ import {
   useImperativeHandle,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type ReactElement,
   type ReactNode,
@@ -21,7 +22,13 @@ import {
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/design/primitives";
 import type { DiscussionReference } from "./discussionReference";
 import { PeekReplyProvider } from "./peekReplyDraft";
-import type { Reference, ReferenceScope, ScopedReferenceEntry } from "../references";
+import {
+  hasScopedChannelPeekSession,
+  subscribeScopedReferences,
+  type Reference,
+  type ReferenceScope,
+  type ScopedReferenceEntry,
+} from "../references";
 
 /** What a peek shows: its target, as the chip knows it. */
 export type PeekTarget =
@@ -98,7 +105,7 @@ function hasDraft(card: HTMLElement | null) {
 
 const PeekCard = lazy(() => import("./peekCards"));
 
-export type PeekActionLabel = "Open" | "Open discussion" | "Go to board" | "Open chat" | "Open channel" | "Go to conversation";
+export type PeekActionLabel = "Open" | "Open discussion" | "Go to board" | "Go to Action Board" | "Open chat" | "Open channel" | "Go to conversation";
 
 export type PeekActions = {
   label?: PeekActionLabel;
@@ -152,7 +159,12 @@ export function ReferencePeek({
   const [editing, setEditing] = useState(false);
   const discardReply = useRef<(() => void) | null>(null);
   const isAgentPeek = target.kind === "scoped" && target.style === "agent";
-  const interactive = target.kind === "ticket" || target.kind === "decision" || target.kind === "question" || isAgentPeek;
+  const readChannelSession = useCallback(
+    () => target.kind === "scoped" && target.style === "channel" && hasScopedChannelPeekSession(target.reference),
+    [target],
+  );
+  const isChannelPeek = useSyncExternalStore(subscribeScopedReferences, readChannelSession, readChannelSession);
+  const interactive = target.kind === "ticket" || target.kind === "decision" || target.kind === "question" || isAgentPeek || isChannelPeek;
   const pinned = isAgentPeek ? expanded : interactive && (discussionOpen || expanded || editing);
   const content = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -217,7 +229,7 @@ export function ReferencePeek({
   const escape = (event: { preventDefault(): void; stopPropagation(): void }) => {
     event.preventDefault();
     event.stopPropagation();
-    if (isAgentPeek) {
+    if (isAgentPeek || (isChannelPeek && !expanded)) {
       focusAnchor();
       close();
       return;
@@ -292,7 +304,7 @@ export function ReferencePeek({
             if (!insideCard && !expanded && !trigger?.contains(next)) close();
             return;
           }
-          const keepDraft = interactive && (hasDraft(content.current) || (insideCard && !!next?.matches(textFields)));
+          const keepDraft = interactive && ((!isChannelPeek && hasDraft(content.current)) || (insideCard && !!next?.matches(textFields)));
           setEditing(keepDraft);
           if (!insideCard && !(interactive && (discussionOpen || expanded || keepDraft))) close();
         }}
@@ -308,9 +320,9 @@ export function ReferencePeek({
           const next = buttons[position + (event.shiftKey ? -1 : 1)];
           if (next) { event.preventDefault(); next.focus(); }
           else {
-            const editingDraft = !isAgentPeek && hasDraft(content.current);
+            const editingDraft = !isAgentPeek && !isChannelPeek && hasDraft(content.current);
             focusAnchor();
-            if (!editingDraft && !(isAgentPeek && expanded)) close();
+            if (!editingDraft && !((isAgentPeek || isChannelPeek) && expanded)) close();
           }
         }}
         aria-label={label}
@@ -318,11 +330,11 @@ export function ReferencePeek({
         data-peek={target.kind === "scoped" ? target.style : target.kind}
         onEscapeKeyDown={escape}
         onPointerDownOutside={event => {
-          if (isAgentPeek) {
-            if (expandOnClick && trigger && event.target instanceof Node && trigger.contains(event.target)) {
-              event.preventDefault();
-              return;
-            }
+          if (expandOnClick && trigger && event.target instanceof Node && trigger.contains(event.target)) {
+            event.preventDefault();
+            return;
+          }
+          if (isAgentPeek || isChannelPeek) {
             close();
             return;
           }

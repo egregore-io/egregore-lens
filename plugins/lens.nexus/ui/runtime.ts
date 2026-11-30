@@ -443,12 +443,11 @@ export class NexusUi {
   private readonly nativeQueueReconcileInFlight = new Set<string>();
   // Retryable misses keyed by exact checkKey. Only an exact positive proof
   // installed in sessionStream.nativeSubmissions is durable; misses retry once
-  // the lane observes newer same-source queue/history progress or bounded backoff elapses.
+  // accepted same-source queue/history progress advances or bounded backoff elapses.
   private readonly nativeQueueReconcileMisses = new Map<
     string,
     { witness: string; nextEligibleAt: number; misses: number }
   >();
-  private readonly nativeQueueReconcileProgress = new Map<string, number>();
   private readonly submissionRecovery = new SubmissionRecoveryLoop();
   private readonly submissionRecoveryWatches = new Map<
     string,
@@ -561,7 +560,6 @@ export class NexusUi {
         this.sessionSourceEpoch = {};
         this.pendingSessionMutations = [];
         this.nativeQueueReconcileMisses.clear();
-        this.nativeQueueReconcileProgress.clear();
         this.nativeQueueReconcileInFlight.clear();
       }
       this.sessionSourceGeneration = source;
@@ -804,7 +802,6 @@ export class NexusUi {
     this.blockedSessionBeforeCursors.clear();
     this.nativeQueueReconcileInFlight.clear();
     this.nativeQueueReconcileMisses.clear();
-    this.nativeQueueReconcileProgress.clear();
   }
 
   private flushSessionMutations(): void {
@@ -848,8 +845,6 @@ export class NexusUi {
       }
     }
     for (const lane of reconcileLanes.values()) {
-      const laneKey = this.sessionLaneKey(lane.target, lane.authority);
-      this.bumpNativeQueueReconcileProgress(laneKey);
       void this.reconcileNativeQueued(lane.target, lane.authority);
     }
   }
@@ -1666,7 +1661,6 @@ export class NexusUi {
     this.observedTailRevisions.clear();
     this.sessionBootstraps.clear();
     this.nativeQueueReconcileMisses.clear();
-    this.nativeQueueReconcileProgress.clear();
     this.sessionStream.clearTranscriptRows();
   }
 
@@ -1896,7 +1890,6 @@ export class NexusUi {
           shouldReconcileNativeQueued = true;
         }
         if (shouldReconcileNativeQueued) {
-          this.bumpNativeQueueReconcileProgress(key);
           void this.reconcileNativeQueued(target, authority);
         }
         // Stopgap (2026-11-25): a live stream stuck behind the saved history.
@@ -2991,24 +2984,9 @@ export class NexusUi {
         observationReadCurrent: observationReadCurrent(),
       });
       if (!runtimeChanged) {
-        this.bumpNativeQueueReconcileProgress(lane.key);
         void this.reconcileNativeQueued(target, authority);
       }
     }
-  }
-
-  private bumpNativeQueueReconcileProgress(laneKey: string): void {
-    const next = (this.nativeQueueReconcileProgress.get(laneKey) ?? 0) + 1;
-    if (
-      !this.nativeQueueReconcileProgress.has(laneKey) &&
-      this.nativeQueueReconcileProgress.size >= 256
-    ) {
-      const oldest = this.nativeQueueReconcileProgress.keys().next().value;
-      if (typeof oldest === "string") {
-        this.nativeQueueReconcileProgress.delete(oldest);
-      }
-    }
-    this.nativeQueueReconcileProgress.set(laneKey, next);
   }
 
   private nativeQueueProgressWitness(
@@ -3016,11 +2994,14 @@ export class NexusUi {
     state: ReturnType<NexusSessionStreamStore["getSnapshot"]>,
   ): string {
     return JSON.stringify([
-      this.nativeQueueReconcileProgress.get(laneKey) ?? 0,
       state.queueSequence,
       state.queueRevision,
+      state.pactRootId ?? "",
+      state.pactRevision ?? null,
       state.rows.size,
       state.beforeCursor ? JSON.stringify(state.beforeCursor) : "",
+      state.afterCursor ? JSON.stringify(state.afterCursor) : "",
+      this.observedTailRevisions.get(laneKey) ?? "",
     ]);
   }
 
@@ -3174,7 +3155,7 @@ export class NexusUi {
         }
         const prev = this.nativeQueueReconcileMisses.get(entry.checkKey);
         const misses = (prev?.misses ?? 0) + 1;
-        const backoffMs = Math.min(30_000, 1_500 * 2 ** Math.min(misses - 1, 4));
+        const backoffMs = Math.min(30_000, 4_000 * 2 ** Math.min(misses - 1, 3));
         if (
           !this.nativeQueueReconcileMisses.has(entry.checkKey) &&
           this.nativeQueueReconcileMisses.size >= 1024

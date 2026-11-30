@@ -42,6 +42,13 @@ import {
 } from "./useFileEditing";
 import type { SurfaceInstanceStateContract } from "@/ui/workbench/contracts";
 import { readFilesSurfaceState } from "@/ui/features/files/filesSurfaceState";
+import {
+  clearRelocatedSnapshots,
+  isSurfaceRelocating,
+  peekRelocatedExplorerSnapshot,
+  saveRelocatedExplorerSnapshot,
+  usePreviewPlacementMode,
+} from "./previewPlacement";
 
 type FileManagerTreeState = {
   tree: FileTreeNode | null;
@@ -56,6 +63,7 @@ export type ExplorerSurfaceStateInput =
       contextScopeSnapshot?: ContextScopeSnapshot;
       instanceState?: SurfaceInstanceStateContract;
       preferredScaffoldKey?: string;
+      surfaceId?: string | null;
     }
   | null
   | undefined;
@@ -164,12 +172,26 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     }),
     [activeDirectory, tree, workingDir],
   );
+  const previewPlacementMode = usePreviewPlacementMode();
+  const isPinned = previewPlacementMode === "pinned";
+  const isPinnedRef = useRef(isPinned);
+  isPinnedRef.current = isPinned;
+  const surfaceId = binding.surfaceId ?? null;
+  const surfaceIdRef = useRef(surfaceId);
+  surfaceIdRef.current = surfaceId;
+  const initialRelocatedRef = useRef<ReturnType<typeof peekRelocatedExplorerSnapshot>>(
+    surfaceId && isSurfaceRelocating(surfaceId)
+      ? peekRelocatedExplorerSnapshot(surfaceId)
+      : null,
+  );
   const [activeFile, setActiveFile] = useState<WorkspaceFileReadResult | null>(
-    null,
+    () => initialRelocatedRef.current?.activeFile ?? null,
   );
   const [previewCache, setPreviewCache] = useState<
     Record<string, WorkspaceFileReadResult>
-  >({});
+  >(() => initialRelocatedRef.current?.previewCache ?? {});
+  const previewCacheRef = useRef(previewCache);
+  previewCacheRef.current = previewCache;
   const filesState = readFilesSurfaceState(binding.instanceState);
   const activePath = filesState.activePath;
   const newFileTabActive = filesState.newTabOpen;
@@ -183,10 +205,14 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   // this visit opened. The selected path is kept apart from the resolved
   // preview path, and every new selection moves the file-visit generation that
   // fences late edit results.
-  const visitIdRef = useRef(newVisitId());
-  const selectedPathsRef = useRef(new Map<string, string>());
-  const fileVisitRef = useRef(0);
-  const [fileVisit, setFileVisit] = useState(0);
+  const visitIdRef = useRef(initialRelocatedRef.current?.visitId ?? newVisitId());
+  const selectedPathsRef = useRef(
+    new Map<string, string>(initialRelocatedRef.current?.selectedPaths ?? []),
+  );
+  const fileVisitRef = useRef(initialRelocatedRef.current?.fileVisit ?? 0);
+  const [fileVisit, setFileVisit] = useState(
+    () => initialRelocatedRef.current?.fileVisit ?? 0,
+  );
   const nextFileVisit = useCallback(() => {
     fileVisitRef.current += 1;
     setFileVisit(fileVisitRef.current);
@@ -194,14 +220,38 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   // The visit at which each path was last explicitly opened or selected. A
   // close that started earlier must not remove a path the user reopened since.
   const pathOpenedAtRef = useRef(new Map<string, number>());
+  useEffect(() => {
+    if (!surfaceId) return;
+    saveRelocatedExplorerSnapshot(surfaceId, {
+      visitId: visitIdRef.current,
+      activeFile,
+      previewCache,
+      selectedPaths: [...selectedPathsRef.current.entries()],
+      fileVisit,
+    });
+  }, [activeFile, fileVisit, previewCache, surfaceId]);
+
   // Reads for a file visit. The selected-path record and every publication of
   // the result belong to that visit only: a read that returns after the user
   // moved on changes nothing.
-  // Unmounting retires every pending completion of this pane.
+  // Unmounting retires every pending completion of this pane (unless relocating
+  // across layout regions, in which case state transfers intact to the new mount).
   const paneAliveRef = useRef(true);
   useEffect(() => {
     paneAliveRef.current = true;
     return () => {
+      const currentSurfaceId = surfaceIdRef.current;
+      if (currentSurfaceId && isSurfaceRelocating(currentSurfaceId)) {
+        saveRelocatedExplorerSnapshot(currentSurfaceId, {
+          visitId: visitIdRef.current,
+          activeFile: activeFileRef.current,
+          previewCache: previewCacheRef.current,
+          selectedPaths: [...selectedPathsRef.current.entries()],
+          fileVisit: fileVisitRef.current,
+        });
+        return;
+      }
+      if (currentSurfaceId) clearRelocatedSnapshots(currentSurfaceId);
       paneAliveRef.current = false;
       fileVisitRef.current += 1;
       // The retired read no longer counts as one under way. React can attach
@@ -229,11 +279,14 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   // cache is keyed by path alone, so without a reset the previous session's
   // file content would be served on a cache hit in the new session — and the
   // active selection would point at a file the new tree may not contain.
+  // When preview placement is "pinned", shield open tabs, active file, and
+  // live edits across chat/session switches.
   const lastSessionRef = useRef(sessionId);
-  const sessionChanged = lastSessionRef.current !== sessionId;
+  const sessionChanged = lastSessionRef.current !== sessionId && !isPinned;
   useEffect(() => {
     if (lastSessionRef.current === sessionId) return;
     lastSessionRef.current = sessionId;
+    if (isPinnedRef.current) return;
     hydrationRequestedRef.current = null;
     visitIdRef.current = newVisitId();
     selectedPathsRef.current.clear();
@@ -865,13 +918,63 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     [fileManagerControl, sessionId],
   );
 
+  const beginBinaryFileEdit = useCallback(
+    async (path: string, visitIdOverride?: string | null) => {
+      const visitId = visitIdOverride ?? visitIdRef.current;
+      const selectedPath = selectedPathsRef.current.get(path) ?? path;
+      // Ensure the host admitted this path in the current visit before minting
+      // a binary staging grant.
+      if (!selectedPathsRef.current.has(path)) {
+        try {
+          await readSelected(
+            selectedPath,
+            treeResult?.working_dir ?? treeResult?.active_directory ?? null,
+            fileVisitRef.current,
+          );
+        } catch {
+          // Let beginBinaryWorkspaceFileEdit surface the authoritative refusal.
+        }
+      }
+      return explorer.beginBinaryWorkspaceFileEdit(selectedPath, visitId);
+    },
+    [explorer, readSelected, treeResult?.active_directory, treeResult?.working_dir],
+  );
+
+  const saveBinaryFileEdit = useCallback(
+    async (input: {
+      grantId: string;
+      path: string;
+      stagedPath: string;
+      actionId: string;
+      visitId: string | null;
+    }) => {
+      return explorer.saveBinaryWorkspaceFileEdit({
+        ...input,
+        visitId: input.visitId ?? visitIdRef.current,
+      });
+    },
+    [explorer],
+  );
+
+  const discardBinaryFileEdit = useCallback(
+    async (grantId: string, visitIdOverride?: string | null) => {
+      return explorer.discardBinaryWorkspaceFileEdit(
+        grantId,
+        visitIdOverride ?? visitIdRef.current,
+      );
+    },
+    [explorer],
+  );
+
   return {
     activeFile,
     activePath,
+    beginBinaryFileEdit,
     // A missing or stale session never hides the workspace edit; a selection
     // still loading never offers the previous file.
     canEditFile: !fileLoading,
     closeOpenFile,
+    discardBinaryFileEdit,
     // The pane visit an edit started now would belong to.
     editOwner: visitIdRef.current,
     fileEditWriter,
@@ -886,6 +989,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     readingPaths,
     refreshFile,
     refreshCleanPreview,
+    saveBinaryFileEdit,
     saveFile,
     removeFileFromContext,
     selectOpenFile,
@@ -902,6 +1006,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     treeLoading,
     treeOpen,
     toggleTree,
+    workingDir: treeResult?.working_dir ?? treeResult?.active_directory ?? null,
   };
 }
 
@@ -1017,6 +1122,7 @@ function normalizeExplorerSurfaceInput(input: ExplorerSurfaceStateInput): {
   contextScopeSnapshot?: ContextScopeSnapshot;
   instanceState: SurfaceInstanceStateContract;
   preferredScaffoldKey?: string;
+  surfaceId?: string | null;
 } {
   if (!input) {
     return { associations: [], instanceState: unavailableFilesState };
@@ -1032,6 +1138,9 @@ function normalizeExplorerSurfaceInput(input: ExplorerSurfaceStateInput): {
       : {}),
     ...(input.preferredScaffoldKey !== undefined
       ? { preferredScaffoldKey: input.preferredScaffoldKey }
+      : {}),
+    ...(input.surfaceId !== undefined
+      ? { surfaceId: input.surfaceId }
       : {}),
   };
 }

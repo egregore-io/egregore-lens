@@ -27,6 +27,7 @@ const { createTerminalPtyHost } = require("./terminalPtyHost.cjs");
 const { PendingInvokeRegistry } = require("./pendingInvokes.cjs");
 const { installStorageFlush } = require("./storageFlush.cjs");
 const { openExternalWebUrl } = require("./openExternal.cjs");
+const { exportSlidesPdf } = require("./exportSlidesPdf.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -545,6 +546,11 @@ ipcMain.handle("lens:pick-image-file-path", async (event) => {
   });
   if (result.canceled || result.filePaths.length === 0) return null;
   return result.filePaths[0] || null;
+});
+
+ipcMain.handle("lens:export-slides-pdf", async (event, input) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  return exportSlidesPdf(input || {}, win ?? undefined);
 });
 
 app.whenReady().then(() => {

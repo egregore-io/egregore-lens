@@ -29,6 +29,7 @@ import type {
 import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBinding";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { ScopedReferenceProvider } from "@/ui/features/references/references";
+import type { SeatedFileEditorProps } from "@/ui/features/explorer/fileEditorRegistry";
 import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 import type { TerminalPlaneContract } from "./terminal-plane";
 import type { EditorPlaneContract } from "./editor-plane";
@@ -95,6 +96,9 @@ export type SurfaceBindOptions = {
 /** A rail-section renderer. */
 export type RailRender = ComponentType<RailRenderProps>;
 
+/** A Files `fileEditors` seat renderer. */
+export type FileEditorRender = ComponentType<SeatedFileEditorProps>;
+
 /** A palette command body. `args` carries command invocation params. */
 export type CommandRun = (args?: Params) => void | Promise<void>;
 
@@ -137,6 +141,10 @@ export interface PluginContext {
    */
   references: {
     bind(id: string, owner: ScopedReferenceProvider): void;
+  };
+  /** Bind a viewer/editor component to a manifest-declared `contributes.fileEditors` id. */
+  fileEditors?: {
+    bind(id: string, render: FileEditorRender): void;
   };
 
   /** Canonical nav only — self-realization is not expressible. */

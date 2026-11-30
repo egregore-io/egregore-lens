@@ -142,6 +142,7 @@ function isLensConfirmedSettlement(
 ): boolean {
   if (
     !receipt ||
+    receipt.firstWinner !== true ||
     receipt.requestId !== expectedRequestId ||
     receipt.state !== "settled" ||
     receipt.resolvedBy !== "lens"

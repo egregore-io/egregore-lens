@@ -321,6 +321,7 @@ describe("Nexus agent peek session wiring", () => {
       resolvedBy: "lens",
       selectedOptionId: "allow_once",
       settledAtMs: 2000,
+      firstWinner: true,
     });
     const req = snap.waitingRequest;
     if (req?.kind === "permission") {
@@ -673,6 +674,7 @@ describe("Nexus agent peek session wiring", () => {
       state: "settled",
       resolvedBy: "lens",
       settledAtMs: 3500,
+      firstWinner: true,
     });
     const qLens = session.getSnapshot()!.waitingRequest!;
     if (qLens.kind === "question") {
@@ -862,6 +864,7 @@ describe("Nexus agent peek session wiring", () => {
       resolvedBy: "lens",
       selectedOptionId: "decline",
       settledAtMs: 2000,
+      firstWinner: true,
     });
     const recoveredQ = session.getSnapshot()!.waitingRequest!;
     expect(recoveredQ.kind).toBe("question");
@@ -879,6 +882,7 @@ describe("Nexus agent peek session wiring", () => {
       resolvedBy: "lens",
       selectedOptionId: "allow_once",
       settledAtMs: 2100,
+      firstWinner: true,
     });
     if (recoveredPerm.kind === "permission") {
       await act(async () => {
@@ -1110,6 +1114,7 @@ describe("Nexus agent peek session wiring", () => {
       resolvedBy: "lens",
       selectedOptionId: "allow_once",
       settledAtMs: 1450,
+      firstWinner: true,
     });
     const req3 = session.getSnapshot()!.waitingRequest!;
     if (req3.kind === "permission") {
@@ -1163,10 +1168,254 @@ describe("Nexus agent peek session wiring", () => {
       resolvedBy: "lens",
       selectedOptionId: "allow_once",
       settledAtMs: 1600,
+      firstWinner: true,
     });
     await act(async () => {
       await latePromise;
     });
     expect(session.getSnapshot()?.settledNotice).toBeNull();
+  });
+
+  it("suppresses local success notices on competing Lens answers (firstWinner=false or absent) while allowing WS-raced winning replies", async () => {
+    const ctx = setupNexusScope();
+    cleanupScope = ctx.dispose;
+    const replyResponses = new Map<string, unknown>();
+    ctx.invoke.mockImplementation(async (verb: string, args?: Record<string, unknown>) => {
+      if (verb === "hook_request_try_rule") return { status: "no_match", ruleSaved: false };
+      if (verb === "hook_request_reply") {
+        const next = replyResponses.get(String(args?.requestId ?? ""));
+        return typeof next === "function" ? await (next as () => Promise<unknown>)() : next;
+      }
+      return { ok: true };
+    });
+
+    const session = createNexusAgentPeekSession(
+      ctx.runtime,
+      "Bob",
+      { gatewayUrl: GATEWAY, agentId: "a_bob", sessionId: "s_bob" },
+      (snap) => snap.members[0] ?? null,
+    );
+    const unsub = session.subscribe(() => undefined);
+    await waitFor(() => expect(ctx.invoke).toHaveBeenCalledWith("hook_requests_watch", expect.any(Object)));
+    const watchArgs = ctx.invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")?.[1] as { watchId: string };
+
+    // 1. Losing Allow once vs competing Lens cancellation (HTTP 409: resolvedBy="lens", no selectedOptionId, firstWinner=false)
+    act(() => {
+      ctx.emitHook({
+        kind: "frame",
+        gatewayUrl: GATEWAY,
+        agentId: "a_bob",
+        sessionId: "s_bob",
+        watchId: watchArgs.watchId,
+        frame: {
+          t: "acp.requests.snapshot",
+          agentId: "a_bob",
+          sessionId: "s_bob",
+          streamIncarnation: "inc-race",
+          runtimeId: "s_bob",
+          seq: 0,
+          items: [
+            {
+              requestId: "req-cancel-race",
+              agentId: "a_bob",
+              sessionId: "s_bob",
+              runtimeId: "s_bob",
+              harness: "codex",
+              createdAtMs: 1000,
+              method: "session/request_permission",
+              params: {
+                sessionId: "s_bob",
+                toolCall: { toolCallId: "tc-cr", title: "rm -rf /tmp/x" },
+                options: [
+                  { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+                  { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+                ],
+              },
+            },
+          ],
+        },
+      });
+    });
+    replyResponses.set("req-cancel-race", {
+      requestId: "req-cancel-race",
+      state: "settled",
+      resolvedBy: "lens",
+      settledAtMs: 1050,
+      firstWinner: false,
+    });
+    const permRace = session.getSnapshot()!.waitingRequest!;
+    expect(permRace.kind).toBe("permission");
+    if (permRace.kind === "permission") {
+      await act(async () => {
+        await permRace.allowOnce?.();
+      });
+    }
+    expect(session.getSnapshot()?.waitingRequest).toBeNull();
+    expect(session.getSnapshot()?.settledNotice).toBeNull();
+
+    // 2. Losing question accept ("yes") vs competing Lens accept ("no") (HTTP 409: selectedOptionId="accept", firstWinner=false)
+    act(() => {
+      ctx.emitHook({
+        kind: "frame",
+        gatewayUrl: GATEWAY,
+        agentId: "a_bob",
+        sessionId: "s_bob",
+        watchId: watchArgs.watchId,
+        frame: {
+          t: "acp.request",
+          agentId: "a_bob",
+          sessionId: "s_bob",
+          streamIncarnation: "inc-race",
+          runtimeId: "s_bob",
+          seq: 1,
+          requestId: "req-q-race",
+          harness: "codex",
+          createdAtMs: 1100,
+          method: "elicitation/create",
+          params: {
+            sessionId: "s_bob",
+            mode: "form",
+            message: "Deploy now?",
+            requestedSchema: {
+              type: "object",
+              properties: { choice: { type: "string", enum: ["yes", "no"] } },
+            },
+          },
+        },
+      });
+    });
+    replyResponses.set("req-q-race", {
+      requestId: "req-q-race",
+      state: "settled",
+      resolvedBy: "lens",
+      selectedOptionId: "accept",
+      settledAtMs: 1150,
+      firstWinner: false,
+    });
+    const qRace = session.getSnapshot()!.waitingRequest!;
+    expect(qRace.kind).toBe("question");
+    if (qRace.kind === "question") {
+      await act(async () => {
+        await qRace.answer?.("yes", false);
+      });
+    }
+    expect(session.getSnapshot()?.waitingRequest).toBeNull();
+    expect(session.getSnapshot()?.settledNotice).toBeNull();
+
+    // 3. Missing firstWinner fails closed (never attributes local success without backend firstWinner=true)
+    act(() => {
+      ctx.emitHook({
+        kind: "frame",
+        gatewayUrl: GATEWAY,
+        agentId: "a_bob",
+        sessionId: "s_bob",
+        watchId: watchArgs.watchId,
+        frame: {
+          t: "acp.request",
+          agentId: "a_bob",
+          sessionId: "s_bob",
+          streamIncarnation: "inc-race",
+          runtimeId: "s_bob",
+          seq: 2,
+          requestId: "req-no-flag",
+          harness: "codex",
+          createdAtMs: 1200,
+          method: "session/request_permission",
+          params: {
+            sessionId: "s_bob",
+            toolCall: { toolCallId: "tc-nf", title: "git status" },
+            options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+          },
+        },
+      });
+    });
+    replyResponses.set("req-no-flag", {
+      requestId: "req-no-flag",
+      state: "settled",
+      resolvedBy: "lens",
+      selectedOptionId: "allow_once",
+      settledAtMs: 1250,
+    });
+    const noFlag = session.getSnapshot()!.waitingRequest!;
+    if (noFlag.kind === "permission") {
+      await act(async () => {
+        await noFlag.allowOnce?.();
+      });
+    }
+    expect(session.getSnapshot()?.waitingRequest).toBeNull();
+    expect(session.getSnapshot()?.settledNotice).toBeNull();
+
+    // 4. Winning local reply (firstWinner=true) still confirms when WS settled frame arrives before HTTP 200
+    act(() => {
+      ctx.emitHook({
+        kind: "frame",
+        gatewayUrl: GATEWAY,
+        agentId: "a_bob",
+        sessionId: "s_bob",
+        watchId: watchArgs.watchId,
+        frame: {
+          t: "acp.request",
+          agentId: "a_bob",
+          sessionId: "s_bob",
+          streamIncarnation: "inc-race",
+          runtimeId: "s_bob",
+          seq: 3,
+          requestId: "req-ws-first",
+          harness: "codex",
+          createdAtMs: 1300,
+          method: "session/request_permission",
+          params: {
+            sessionId: "s_bob",
+            toolCall: { toolCallId: "tc-wf", title: "git diff" },
+            options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+          },
+        },
+      });
+    });
+    let resolveWin!: (value: unknown) => void;
+    replyResponses.set(
+      "req-ws-first",
+      () =>
+        new Promise((resolve) => {
+          resolveWin = resolve;
+        }),
+    );
+    const wsFirst = session.getSnapshot()!.waitingRequest!;
+    const winPromise = wsFirst.kind === "permission" ? wsFirst.allowOnce?.() : undefined;
+    act(() => {
+      ctx.emitHook({
+        kind: "frame",
+        gatewayUrl: GATEWAY,
+        agentId: "a_bob",
+        sessionId: "s_bob",
+        watchId: watchArgs.watchId,
+        frame: {
+          t: "acp.request.settled",
+          agentId: "a_bob",
+          sessionId: "s_bob",
+          streamIncarnation: "inc-race",
+          runtimeId: "s_bob",
+          seq: 4,
+          requestId: "req-ws-first",
+          state: "settled",
+          resolvedBy: "lens",
+          selectedOptionId: "allow_once",
+          settledAtMs: 1350,
+        },
+      });
+    });
+    resolveWin({
+      requestId: "req-ws-first",
+      state: "settled",
+      resolvedBy: "lens",
+      selectedOptionId: "allow_once",
+      settledAtMs: 1350,
+      firstWinner: true,
+    });
+    await act(async () => {
+      await winPromise;
+    });
+    expect(session.getSnapshot()?.settledNotice?.text).toBe("Allowed once · answered in Lens");
+    unsub();
   });
 });

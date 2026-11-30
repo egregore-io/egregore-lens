@@ -32,8 +32,17 @@ import httpx
 
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus import Nexus, NexusAuth
-from lens_nexus.models.hook_requests import HookReceipt, HookReply, HookRuleRequest, HookScope, HookSnapshot, HookUnwatch, HookWatch
-from lens_nexus.transport.hook_requests import read_hook_response
+from lens_nexus.models.hook_requests import (
+    HookReceipt,
+    HookReply,
+    HookReplyReceipt,
+    HookRuleRequest,
+    HookScope,
+    HookSnapshot,
+    HookUnwatch,
+    HookWatch,
+)
+from lens_nexus.transport.hook_requests import read_hook_response, send_hook_reply
 from lens_nexus_plugin.hook_rule_commands import RuleGateway, RuleId, RuleList, RuleResult, RuleToggle, apply_offer, management_scope
 from lens_nexus_plugin.hook_watches import HookWatchRegistry
 from lens_nexus.errors import NexusAuthError, NexusError, NexusModelConfigureRefused, NexusProtocolError
@@ -2088,9 +2097,16 @@ class NexusBackend:
                     self._require_portable_session_write_auth(gateway)
                     settled, claim = self._hook_watches.claim_reply(reply, gateway, auth)
                     if settled is not None:
-                        return settled
+                        return HookReplyReceipt.from_receipt(settled, first_winner=False)
                 try:
-                    result = await read_hook_response(client, body, reply)
+                    if reply is not None:
+                        evidence = await send_hook_reply(client, reply)
+                        result = HookReplyReceipt.from_receipt(
+                            evidence.receipt,
+                            first_winner=evidence.first_winner,
+                        )
+                    else:
+                        result = await read_hook_response(client, body, None)
                 except NexusProtocolError as error:
                     raise PluginCommandError(str(error), kind="upstream") from None
             await self._check_captured_source(gateway, auth)
@@ -2103,7 +2119,7 @@ class NexusBackend:
     async def hook_requests_snapshot(self, body: HookScope, app_handle: "AppHandle") -> HookSnapshot:
         return await self._hook_http(body)
 
-    async def hook_request_reply(self, body: HookReply, app_handle: "AppHandle") -> HookReceipt:
+    async def hook_request_reply(self, body: HookReply, app_handle: "AppHandle") -> HookReplyReceipt:
         return await self._hook_http(body, reply=body)
 
     async def hook_request_try_rule(self, body: HookRuleRequest, app_handle: "AppHandle") -> RuleResult:

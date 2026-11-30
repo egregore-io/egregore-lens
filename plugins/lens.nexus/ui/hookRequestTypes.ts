@@ -56,6 +56,8 @@ export type HookSettlement = {
   settledAtMs: number;
   error?: HookDeliveryError;
   nativeEvidence?: NativeEvidence;
+  /** Backend-attested HTTP 200 first-winner provenance (only present on hook_request_reply responses). */
+  firstWinner?: boolean;
 };
 export type HookOfferWitness = { streamIncarnation: string; offerSeq: number; offerInstance?: number };
 
@@ -243,6 +245,7 @@ export function readSettlement(v: unknown): HookSettlement | null {
     error:
       v.error === "persistence_failed" || v.error === "request_detached" ? v.error : undefined,
     ...(nativeEvidence ? { nativeEvidence } : {}),
+    ...(typeof v.firstWinner === "boolean" ? { firstWinner: v.firstWinner } : {}),
   };
 }
 

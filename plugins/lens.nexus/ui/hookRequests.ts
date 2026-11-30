@@ -548,12 +548,21 @@ export class HookRequestStore {
     }
     const generation = watch.generation;
     const sending = { ...row, submitting: true };
-    const isSameLiveOffer = () =>
+    const isSameWatch = () =>
       this.watches.get(keyOf(row)) === watch &&
       watch.generation === generation &&
       watch.incarnation === row.streamIncarnation &&
-      watch.runtime === row.runtimeId &&
-      watch.rows.includes(sending);
+      watch.runtime === row.runtimeId;
+    const isSameLiveOffer = () => isSameWatch() && watch.rows.includes(sending);
+    const hasSameOffer = () =>
+      isSameWatch() &&
+      watch.rows.some(
+        (candidate) =>
+          candidate.requestId === row.requestId &&
+          candidate.offerSeq === row.offerSeq &&
+          candidate.streamIncarnation === row.streamIncarnation &&
+          candidate.offerInstance === row.offerInstance,
+      );
     this.publish(
       watch,
       watch.rows.map((r) => (r === row ? sending : r)),
@@ -569,7 +578,7 @@ export class HookRequestStore {
         method: row.method,
         ...body,
       });
-      if (!isSameLiveOffer()) return null;
+      if (!hasSameOffer()) return null;
       const receipt = readSettlement(response);
       if (!receipt || receipt.requestId !== row.requestId) throw new Error("Unconfirmed reply.");
       const corroborated = this.settle(watch, receipt, {

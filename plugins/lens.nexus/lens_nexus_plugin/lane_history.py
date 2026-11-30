@@ -102,7 +102,18 @@ def fits_ipc_wire(
     )
 
 
+_SDK_PAGE_SIZE_ERROR_CODES = frozenset({
+    "frame_too_large",
+    "page_too_large",
+    "payload_too_large",
+    "response_too_large",
+    "message_too_large",
+    "buffer_limit_exceeded",
+})
+
+
 def _is_sdk_page_size_error(exc: Exception) -> bool:
+    """Return True only for typed SDK/Gateway page-size refusals (never 429/throttling or generic errors)."""
     seen: set[int] = set()
     cur: BaseException | None = exc
     while cur is not None and id(cur) not in seen:
@@ -110,43 +121,13 @@ def _is_sdk_page_size_error(exc: Exception) -> bool:
         if type(cur).__name__ in ("RecordingPageTooLargeError", "BufferLimitError"):
             return True
         code = getattr(cur, "code", None)
-        if isinstance(code, str) and code.strip().lower() in (
-            "frame_too_large",
-            "page_too_large",
-            "payload_too_large",
-            "response_too_large",
-            "message_too_large",
-            "buffer_limit_exceeded",
-        ):
+        if isinstance(code, str) and code.strip().lower() in _SDK_PAGE_SIZE_ERROR_CODES:
             return True
         status = getattr(cur, "status", None) or getattr(cur, "status_code", None)
         if status is None:
             response = getattr(cur, "response", None)
             status = getattr(response, "status_code", None)
         if status == 413:
-            return True
-        message = str(cur).lower()
-        if any(
-            token in message
-            for token in (
-                "frame_too_large",
-                "page_too_large",
-                "payload_too_large",
-                "response_too_large",
-                "too large",
-                "exceed",
-                "8 mib",
-                "8mb",
-                "8388608",
-                "payload",
-                "body size",
-                "page size",
-                "response size",
-                "message size",
-                "size limit",
-                "413",
-            )
-        ):
             return True
         cur = cur.__cause__ or cur.__context__
     return False
@@ -1215,7 +1196,17 @@ async def latest_window(
                 count = min(remaining, page_cap, ramp, ordinal_cap)
         else:
             count = min(remaining, page_cap)
-        older, used_count = await read_adaptive(cursor, count)
+        try:
+            older, used_count = await read_adaptive(cursor, count)
+        except Exception as exc:
+            if _is_sdk_page_size_error(exc):
+                # An older row still failed with a typed SDK/Gateway size error
+                # even at count=1. Keep the valid newest suffix with its real
+                # before cursor (non-contiguous -> mode="replace") instead of
+                # aborting the entire latest read; auth/authority/other errors
+                # still propagate immediately.
+                break
+            raise
         if used_count < count:
             base_page_limit = min(base_page_limit, used_count)
         if older["head"] != head or not older["events"] or position(older["events"][-1]) >= position(events[0]):

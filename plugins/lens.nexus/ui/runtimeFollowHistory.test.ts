@@ -1388,3 +1388,123 @@ it("T-616 R4 (Bob R3 #2): a saved turn_end across an unread gap never erases a w
   );
   expect(visibleTexts).toEqual(["Shared question", "First response", "Complete live response"]);
 });
+
+it("T-616 R5 (Bob R4 #1): keeps a saved reply at the start of an unread gap after live responses and preserves divider placement", async () => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const window1 = [
+    savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "r-1", text: "First response" } }, 11),
+  ];
+  ui.sessionStream.seed(key, window1 as never, false, 0, {
+    canonicalRowIds: window1.map((e) => e.id),
+    canonicalContent: window1 as never,
+    hasBefore: false,
+    hasAfter: false,
+    beforeCursor: null,
+    headRootId: "file-gap",
+    headRevision: 2,
+  });
+  const window2 = [
+    savedHookEvent(19, { kind: "text", data: { itemId: "new-saved", text: "Saved-only after gap" } }, 19),
+    savedHookEvent(20, { kind: "turn_end", data: {} }, 20),
+  ];
+  const live = [
+    { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+    { id: "live-r-1", role: "agent", when: 11, text: "First response", settled: true },
+    { id: "live-r-2", role: "agent", when: 12, text: "Complete live response", settled: true },
+  ];
+  ui.sessionStream.seed(
+    key,
+    [...window2, ...live] as never,
+    false,
+    ui.sessionStream.getSnapshot(key).revision,
+    {
+      canonicalRowIds: window2.map((e) => e.id),
+      canonicalContent: window2 as never,
+      liveRowIds: live.map((e) => e.id),
+      hasBefore: true,
+      hasAfter: false,
+      beforeCursor: { rowId: "20:20" },
+      headRootId: "file-gap",
+      headRevision: 20,
+    },
+  );
+  expect(ui.sessionStream.historyBreaks(key).has(window2[0]!.id)).toBe(true);
+
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  const contract = buildNexusChatContract({
+    chatPlane: createChatPlaneContract(),
+    mode: "session",
+    target: "trisha",
+    operatorName: "Earl",
+    inFlight: false,
+    onSubmit: async () => undefined,
+    rows,
+  });
+  const transcriptRows = contract.core.transcript.rows.flatMap((row) =>
+    row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+      ? [{ renderKind: row.renderKind ?? null, content: row.content }]
+      : [],
+  );
+  expect(transcriptRows).toEqual([
+    { renderKind: null, content: "Shared question" },
+    { renderKind: null, content: "First response" },
+    { renderKind: null, content: "Complete live response" },
+    { renderKind: "nexus_history_gap", content: "" },
+    { renderKind: null, content: "Saved-only after gap" },
+  ]);
+  // Divider must attach to the post-gap saved reply (after the live responses), not before them.
+  const gapRows = rows.filter((row) => row.gapBefore);
+  expect(gapRows).toHaveLength(1);
+  expect(gapRows[0]!.body).toBe("Saved-only after gap");
+  const liveIdx = rows.findIndex((row) => row.body === "Complete live response");
+  const postGapIdx = rows.findIndex((row) => row.body === "Saved-only after gap");
+  expect(liveIdx).toBeGreaterThanOrEqual(0);
+  expect(postGapIdx).toBeGreaterThan(liveIdx);
+});
+
+it("T-616 R5 (Bob R4 #2): a tool-only saved turn never erases witnessed settled live replies and still projects the saved tool", async () => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const saved = [
+    savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+    savedHookEvent(2, { kind: "tool_call", data: { id: "exec-only", tool: "shell", status: "completed" } }, 11),
+    savedHookEvent(3, { kind: "turn_end", data: {} }, 12),
+  ];
+  const live = [
+    { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+    { id: "live-r-1", role: "agent", when: 11, text: "First response", settled: true },
+    { id: "live-r-2", role: "agent", when: 12, text: "Complete live response", settled: true },
+  ];
+  ui.sessionStream.seed(key, [...saved, ...live] as never, false, 0, {
+    canonicalRowIds: saved.map((e) => e.id),
+    canonicalContent: saved as never,
+    liveRowIds: live.map((e) => e.id),
+    hasBefore: false,
+    hasAfter: false,
+    beforeCursor: null,
+    headRootId: "file-gap",
+    headRevision: 3,
+  });
+
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  const contract = buildNexusChatContract({
+    chatPlane: createChatPlaneContract(),
+    mode: "session",
+    target: "trisha",
+    operatorName: "Earl",
+    inFlight: false,
+    onSubmit: async () => undefined,
+    rows,
+  });
+  const visibleTexts = contract.core.transcript.rows.flatMap((row) =>
+    row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+      ? [row.content]
+      : [],
+  );
+  expect(visibleTexts).toEqual(["Shared question", "First response", "Complete live response"]);
+  expect(rows.some((row) => row.tool?.id === "exec-only")).toBe(true);
+});

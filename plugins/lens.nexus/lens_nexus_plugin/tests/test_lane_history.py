@@ -1831,7 +1831,13 @@ async def test_t616_r3_adaptive_sdk_retry_when_narrow_newest_precedes_wide_rows(
             rev = lanes.position(row)[0]
             row["evidence"]["entry"]["record"] = {"text": "w" * (50 if rev == 30 else 250_000)}
         if len(lanes.encoded(page)) > 1_200_000:
-            raise RuntimeError("Gateway hook recorder page exceeds 8 MiB limit")
+            from lens_nexus_plugin.gateway_recording import RecordingPageTooLargeError
+
+            raise RecordingPageTooLargeError(
+                "Gateway hook recorder page exceeds 8 MiB limit",
+                status_code=503,
+                code="frame_too_large",
+            )
         return page
 
     old = lanes.page_header(await Recording(10).read(None, 10))
@@ -2000,3 +2006,134 @@ async def test_t616_r4_real_sdk_http_503_frame_too_large_retries_catchup_and_loa
     assert lanes.position(earlier["events"][-1])[0] == 20
     assert all(c[0] == before_cursor and c[1] == "before" for c in history_calls)
     assert [c[2] for c in history_calls] == [80, 40, 20]
+
+
+@pytest.mark.asyncio
+async def test_t616_r5_http_error_hook_bounds_read_and_never_retries_429(monkeypatch):
+    """Exact Bob R4 #3 + #4 repros:
+    - 503 streaming body reads only a bounded prefix (<= 5 KiB), never drains 32 KiB.
+    - 413 classifies immediately without reading any body bytes.
+    - 429 {"message": "rate limit exceeded"} is NOT classified as a size error and is never retried.
+    """
+    import httpx
+    from lens_nexus_plugin import gateway_recording
+
+    consumed_503: list[int] = []
+
+    class Stream503(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"error":"frame_too_large"}'
+            for _ in range(32):
+                consumed_503.append(1024)
+                yield b" " * 1024
+
+    consumed_413: list[int] = []
+
+    class Stream413(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(32):
+                consumed_413.append(1024)
+                yield b"x" * 1024
+
+    consumed_503_other: list[int] = []
+
+    class Stream503Other(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"error":"upstream_down","detail":"'
+            for _ in range(32):
+                consumed_503_other.append(1024)
+                yield b"y" * 1024
+
+    real_async_client = httpx.AsyncClient
+    binding = {"gateway": "http://gateway.invalid", "agentId": "a", "sessionId": "s"}
+
+    # 1) 503 frame_too_large streaming body -> bounded read.
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *a, **kw: real_async_client(*a, transport=httpx.MockTransport(lambda _: httpx.Response(503, stream=Stream503())), **kw),
+    )
+    with pytest.raises(gateway_recording.RecordingPageTooLargeError):
+        await gateway_recording.read_history(binding, "tok", cursor="c", direction="before", limit=80, with_status=False)
+    assert sum(consumed_503) <= 5 * 1024
+
+    # 2) 503 unrelated large body -> also stops at 4 KiB cap and raises plain RuntimeError, not size error.
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *a, **kw: real_async_client(*a, transport=httpx.MockTransport(lambda _: httpx.Response(503, stream=Stream503Other())), **kw),
+    )
+    with pytest.raises(RuntimeError) as other_err:
+        await gateway_recording.read_history(binding, "tok", cursor="c", direction="before", limit=80, with_status=False)
+    assert not isinstance(other_err.value, gateway_recording.RecordingPageTooLargeError)
+    assert sum(consumed_503_other) <= 5 * 1024
+
+    # 3) 413 -> zero body bytes consumed, classified immediately as RecordingPageTooLargeError.
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *a, **kw: real_async_client(*a, transport=httpx.MockTransport(lambda _: httpx.Response(413, stream=Stream413())), **kw),
+    )
+    with pytest.raises(gateway_recording.RecordingPageTooLargeError):
+        await gateway_recording.read_history(binding, "tok", cursor="c", direction="before", limit=80, with_status=False)
+    assert sum(consumed_413) == 0
+
+    # 4) 429 rate limit exceeded -> NEVER classified as size error, NEVER retried (1 call total).
+    calls_429: list[int] = []
+
+    def handler_429(request):
+        calls_429.append(int(request.url.params.get("limit", "80")))
+        return httpx.Response(429, json={"message": "rate limit exceeded"})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *a, **kw: real_async_client(*a, transport=httpx.MockTransport(handler_429), **kw),
+    )
+    with pytest.raises(RuntimeError) as err_429:
+        await lanes.read_page_adaptive(
+            lambda cursor, limit: gateway_recording.read_history(
+                binding, "tok", cursor=cursor, direction="before", limit=limit, with_status=False
+            ),
+            "opaque",
+            80,
+        )
+    assert calls_429 == [80]
+    assert not isinstance(err_429.value, gateway_recording.RecordingPageTooLargeError)
+
+
+@pytest.mark.asyncio
+async def test_t616_r5_oversized_older_row_keeps_valid_newest_suffix_without_claiming_continuity():
+    """Bob R4 adjacent source finding: if a narrow newest suffix fits but an older row
+    fails with a typed SDK size error even at count=1, latest_window keeps the valid newest
+    suffix with its real before cursor and contiguous=False (mode='replace'). Auth and
+    unrelated failures must still abort immediately."""
+    from lens_nexus_plugin.gateway_recording import RecordingPageTooLargeError, RecordingReadAuthError
+
+    recording = Recording(30)
+    old = lanes.page_header(await Recording(10).read(None, 10))
+
+    async def read_oversized_row_28(cursor, limit):
+        page = await recording.read(cursor, limit)
+        if any(lanes.position(row)[0] <= 28 for row in page["events"]):
+            raise RecordingPageTooLargeError("row 28 too large", status_code=503, code="frame_too_large")
+        return page
+
+    suffix, contiguous = await lanes.latest_window(read_oversized_row_28, old, 80, max_catchup=lanes.MAX_RECORDS)
+    assert contiguous is False
+    assert [lanes.position(row)[0] for row in suffix["events"]] == [29, 30]
+    assert suffix["has_before"] is True
+    assert suffix["cursors"]["before"]["row_id"] == "30:29"
+
+    # Direct Load Earlier at that exact before cursor surfaces the typed size refusal.
+    with pytest.raises(RecordingPageTooLargeError):
+        await lanes.read_page_adaptive(read_oversized_row_28, suffix["cursors"]["before"]["row_id"], 80)
+
+    # Auth failures on older pages must NEVER fall back to partial suffix.
+    async def read_auth_fail_on_older(cursor, limit):
+        if cursor is not None:
+            raise RecordingReadAuthError("HTTP 401")
+        return await recording.read(cursor, limit)
+
+    with pytest.raises(RecordingReadAuthError):
+        await lanes.latest_window(read_auth_fail_on_older, old, 80, max_catchup=lanes.MAX_RECORDS)

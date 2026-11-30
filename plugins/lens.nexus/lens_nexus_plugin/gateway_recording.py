@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import json
 import math
+import re
 
 import httpx
 
@@ -26,61 +27,58 @@ class RecordingPageTooLargeError(RuntimeError):
         self.code = code
 
 
+_MAX_ERROR_PEEK_BYTES = 4096
+
+_NON_SIZE_HTTP_STATUSES = frozenset({401, 403, 404, 429})
+
 _PAGE_SIZE_ERROR_CODES = frozenset({
     "frame_too_large",
     "page_too_large",
     "payload_too_large",
     "response_too_large",
     "message_too_large",
+    "buffer_limit_exceeded",
 })
 
-_PAGE_SIZE_ERROR_TOKENS = (
-    "frame_too_large",
-    "page_too_large",
-    "payload_too_large",
-    "response_too_large",
-    "too large",
-    "exceed",
-    "8 mib",
-    "8mb",
-    "8388608",
-    "size limit",
+_PAGE_SIZE_JSON_KV_RE = re.compile(
+    r'"(?:code|error|reason)"\s*:\s*"('
+    + "|".join(sorted(_PAGE_SIZE_ERROR_CODES))
+    + r')"',
+    re.IGNORECASE,
 )
 
 
 def _extract_size_error_code(status_code: int, raw_body: bytes) -> str | None:
     if status_code == 413:
         return "payload_too_large"
-    snippet = raw_body[:4096].decode("utf-8", errors="ignore")
-    if snippet.strip():
-        try:
-            parsed = json.loads(snippet)
-        except ValueError:
-            parsed = None
-        if isinstance(parsed, dict):
-            candidates = [
-                parsed.get("code"),
-                parsed.get("error"),
-                parsed.get("reason"),
-                parsed.get("message"),
-            ]
-            nested = parsed.get("error")
-            if isinstance(nested, dict):
-                candidates.extend((nested.get("code"), nested.get("reason"), nested.get("message")))
-            for candidate in candidates:
-                if not isinstance(candidate, str):
-                    continue
-                lower = candidate.strip().lower()
-                if lower in _PAGE_SIZE_ERROR_CODES:
-                    return lower
-                if any(token in lower for token in _PAGE_SIZE_ERROR_TOKENS):
-                    return lower[:80]
-        lower_text = snippet.lower()
-        for code in _PAGE_SIZE_ERROR_CODES:
-            if code in lower_text:
-                return code
-        if any(token in lower_text for token in _PAGE_SIZE_ERROR_TOKENS):
-            return "frame_too_large"
+    if status_code in _NON_SIZE_HTTP_STATUSES:
+        return None
+    snippet = raw_body[:_MAX_ERROR_PEEK_BYTES].decode("utf-8", errors="ignore").strip()
+    if not snippet:
+        return None
+    try:
+        parsed = json.loads(snippet)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict):
+        candidates = [
+            parsed.get("code"),
+            parsed.get("error"),
+            parsed.get("reason"),
+        ]
+        nested = parsed.get("error")
+        if isinstance(nested, dict):
+            candidates.extend((nested.get("code"), nested.get("reason")))
+        for candidate in candidates:
+            if not isinstance(candidate, str):
+                continue
+            lower = candidate.strip().lower()
+            if lower in _PAGE_SIZE_ERROR_CODES:
+                return lower
+        return None
+    match = _PAGE_SIZE_JSON_KV_RE.search(snippet)
+    if match:
+        return match.group(1).lower()
     return None
 
 
@@ -383,18 +381,33 @@ async def read_history(binding: dict, bearer: str, *, cursor: str | None, direct
     captured_size_error: list[tuple[int, str]] = []
 
     async def _capture_history_error(response: httpx.Response) -> None:
-        if response.status_code == 200:
+        status = response.status_code
+        if status == 200 or status in _NON_SIZE_HTTP_STATUSES:
             return
         req_path = str(response.request.url.path).rstrip("/")
         if not req_path.endswith("/history"):
             return
+        if status == 413:
+            captured_size_error.append((413, "payload_too_large"))
+            return
+        chunks = bytearray()
         try:
-            raw_body = await response.aread()
+            async for chunk in response.aiter_bytes():
+                if not chunk:
+                    continue
+                remaining = _MAX_ERROR_PEEK_BYTES - len(chunks)
+                chunks.extend(chunk[:remaining])
+                code = _extract_size_error_code(status, bytes(chunks))
+                if code is not None:
+                    captured_size_error.append((status, code))
+                    return
+                if len(chunks) >= _MAX_ERROR_PEEK_BYTES:
+                    break
         except Exception:
-            raw_body = b""
-        code = _extract_size_error_code(response.status_code, raw_body)
+            pass
+        code = _extract_size_error_code(status, bytes(chunks))
         if code is not None:
-            captured_size_error.append((response.status_code, code))
+            captured_size_error.append((status, code))
 
     async with httpx.AsyncClient(
         trust_env=False,
@@ -423,7 +436,10 @@ async def read_history(binding: dict, bearer: str, *, cursor: str | None, direct
                 status_code=status_code,
                 code=code,
             ) from history
-        if isinstance(history, BufferLimitError):
+        if isinstance(history, BufferLimitError) or (
+            type(history).__name__ == "ProtocolError"
+            and "exceeds byte limit" in str(history).lower()
+        ):
             raise RecordingPageTooLargeError(
                 "Gateway saved history page exceeded SDK buffer limit",
                 code="buffer_limit_exceeded",
@@ -434,19 +450,13 @@ async def read_history(binding: dict, bearer: str, *, cursor: str | None, direct
                 status_code=413,
                 code="payload_too_large",
             ) from history
-        # Stubbed SDK errors may attach code/detail/message directly without HTTP hooks.
+        # Stubbed SDK errors may attach a typed size code directly without HTTP hooks.
         direct_code = getattr(history, "code", None)
         if isinstance(direct_code, str) and direct_code.strip().lower() in _PAGE_SIZE_ERROR_CODES:
             raise RecordingPageTooLargeError(
                 f"Gateway saved history page too large ({direct_code.strip().lower()})",
                 status_code=getattr(history, "status_code", None),
                 code=direct_code.strip().lower(),
-            ) from history
-        if any(token in str(history).lower() for token in _PAGE_SIZE_ERROR_TOKENS):
-            raise RecordingPageTooLargeError(
-                f"Gateway saved history page too large: {history}",
-                status_code=getattr(history, "status_code", None),
-                code="frame_too_large",
             ) from history
         raise RuntimeError("Gateway saved history unavailable: " + type(history).__name__) from history
     result = project_history(history, binding)

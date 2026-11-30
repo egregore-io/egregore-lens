@@ -3041,15 +3041,6 @@ export class NexusUi {
             ) {
               livePrefixEnd += 1;
             }
-            const hasSavedTurnContent =
-              turnEndAt >= 0 &&
-              saved.slice(scanSaved, turnEndAt).some((event) => {
-                const doc = savedHookDocument(event);
-                return (
-                  (doc?.kind === "text" && typeof doc.data.text === "string" && Boolean(doc.data.text.trim())) ||
-                  isDistinctNewSavedTool(event)
-                );
-              });
             const anchorKind = savedHookDocument(saved[anchors[idx - 1]!.saved]!)?.kind ?? null;
             const livePrefix = liveSlice.slice(0, livePrefixEnd);
             const livePrefixExplicitlyIncomplete =
@@ -3081,31 +3072,44 @@ export class NexusUi {
               return count;
             })();
             const livePrefixTextCount = livePrefix.filter(isLiveVisibleTurnRow).length;
-            const savedTurnHasExtraStructure =
+            const savedHasExtraTool =
               turnEndAt >= 0 &&
-              (saved.slice(scanSaved, turnEndAt).some(isDistinctNewSavedTool) ||
-                savedTurnTextCount > livePrefixTextCount);
+              saved.slice(scanSaved, turnEndAt).some(isDistinctNewSavedTool);
+            const savedCoversLiveTexts =
+              savedTurnTextCount > 0 && savedTurnTextCount >= livePrefixTextCount;
             if (
-              hasSavedTurnContent &&
+              turnEndAt >= 0 &&
+              savedTurnTextCount > 0 &&
               livePrefixEnd > 0 &&
-              ((anchorKind === "user_input" && savedTurnTextCount >= livePrefixTextCount) ||
-                livePrefixExplicitlyIncomplete ||
-                savedTurnHasExtraStructure)
+              (livePrefixExplicitlyIncomplete ||
+                savedTurnTextCount > livePrefixTextCount ||
+                (savedCoversLiveTexts &&
+                  (anchorKind === "user_input" || savedHasExtraTool)))
             ) {
-              // Completed saved turn (gap-free positive turn_end boundary)
-              // structurally repairs the overlapping live text prefix without
-              // comparing text, erasing witnessed settled live messages across
-              // a gap, or mistaking a single settled bracket for turn completion.
+              // Completed saved turn (gap-free positive turn_end boundary with
+              // assistant text coverage) structurally repairs the overlapping
+              // live text prefix without comparing text, erasing witnessed
+              // settled live messages for a tool-only saved turn or across a
+              // gap, or mistaking a single settled bracket for turn completion.
               overlapStart = scanSaved;
               overlapEnd = scanSaved;
               replaceLivePrefixEnd = livePrefixEnd;
             } else {
               const liveHasTool = liveSlice.some((row) => Boolean(row.tool));
+              const hasTurnBoundaryInRange = (from: number, to: number): boolean => {
+                for (let j = from; j < to; j++) {
+                  const k = savedHookDocument(saved[j]!)?.kind;
+                  if (k === "turn_end" || k === "user_input") return true;
+                }
+                return false;
+              };
               let cut = -1;
               for (let i = scanSaved; i < end.saved; i++) {
                 const event = saved[i]!;
                 const kind = savedHookDocument(event)?.kind;
                 if (
+                  (breaks.has(rowIdentity(event)) &&
+                    (isSuffix || hasTurnBoundaryInRange(i, end.saved))) ||
                   kind === "turn_end" ||
                   kind === "user_input" ||
                   (!liveHasTool && isDistinctNewSavedTool(event))

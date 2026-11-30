@@ -643,6 +643,98 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
   });
 
+  it("T-599: Back restores the same unbound CLI Proxy instance from open or closed right rail with history params and no rail duplicate", async () => {
+    registerDashboard();
+    dashboards.push(
+      registerBundledExtension(
+        { id: "lens.cli-proxy-test", name: "CLI Proxy", description: "d", status: "installed", Icon },
+        (host) => {
+          host.surfaces.register({
+            id: "cli-proxy",
+            label: "CLI Proxy",
+            description: "Manage local CLI accounts, usage, quotas and agent alerts.",
+            preferredChrome: "main",
+            preferredSlot: "main",
+            headerInset: "offset",
+            restorableParams: ["section"],
+            Render: () => <div>cli-proxy</div>,
+          });
+        },
+        { source: "manifest" },
+      ),
+    );
+    const { current, dashboardId } = await mountOnDashboard();
+
+    // Open unbound main-slot CLI Proxy via ordinary navigation.to (no surfaceId / chatBinding).
+    await act(async () => {
+      current().navigation.to({
+        kind: "extension-surface",
+        extensionId: "lens.cli-proxy-test",
+        extensionSurfaceId: "cli-proxy",
+        params: { section: "usage" },
+      });
+    });
+    const cliProxyId = current().layout.state.regions.main.activeSurfaceId;
+    expect(cliProxyId).toBeTruthy();
+    expect(cliProxyId).not.toBe(dashboardId);
+    expect(current().layout.state.surfaces[cliProxyId!]?.chatBinding).toBeUndefined();
+    expect(current().layout.state.surfaces[cliProxyId!]?.params).toEqual({ section: "usage" });
+
+    // Move CLI Proxy to right rail; center falls back to Dashboard and navigation reconciles.
+    await act(async () => {
+      current().layout.moveSurface(cliProxyId!, "right");
+    });
+    await act(async () => {
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+    expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).toContain(cliProxyId);
+
+    // Mutate params while in the right rail so Back proves history params are preserved.
+    await act(async () => {
+      current().layout.updateSurfaceParams(cliProxyId!, { section: "quotas" });
+    });
+    expect(current().layout.state.surfaces[cliProxyId!]?.params).toEqual({ section: "quotas" });
+
+    // Back restores the exact CLI Proxy instance to center with history params and zero rail duplicate.
+    await act(async () => {
+      current().navigation.back();
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(cliProxyId);
+    expect(current().layout.state.surfaces[cliProxyId!]?.regionAffinity).toBe("main");
+    expect(current().layout.state.surfaces[cliProxyId!]?.params).toEqual({ section: "usage" });
+    expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(cliProxyId);
+
+    // Forward returns to Dashboard.
+    await act(async () => {
+      current().navigation.forward();
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+
+    // Also verify Back from a CLOSED right rail (preserved in previousTree).
+    await act(async () => {
+      current().navigation.back();
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(cliProxyId);
+    await act(async () => {
+      current().layout.moveSurface(cliProxyId!, "right");
+      current().layout.closeRegion("right");
+    });
+    await act(async () => {
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+    expect(current().layout.state.regions.right.mode).toBe("closed");
+
+    await act(async () => {
+      current().navigation.back();
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(cliProxyId);
+    expect(current().layout.state.surfaces[cliProxyId!]?.regionAffinity).toBe("main");
+    expect(current().layout.state.surfaces[cliProxyId!]?.params).toEqual({ section: "usage" });
+    expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(cliProxyId);
+  });
+
   it("T-598: restores a pre-upgrade side-chat tab with target in chatBinding, moves it center, and reopens from Fleet or Nexus without duplicating", async () => {
     const legacyBinding = {
       resolverId: "lens.nexus.conversation",

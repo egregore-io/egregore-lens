@@ -175,9 +175,10 @@ function extensionSurfaceMatchesEntry(
     surface?.kind === "extension" &&
     surface.extensionId === entry.extensionId &&
     surface.extensionSurfaceId === entry.extensionSurfaceId &&
-    (!entry.chatBinding ||
-      (surface.chatBinding !== undefined &&
-        chatPaneBindingEquals(surface.chatBinding, entry.chatBinding)))
+    (entry.chatBinding
+      ? surface.chatBinding !== undefined &&
+        chatPaneBindingEquals(surface.chatBinding, entry.chatBinding)
+      : surface.chatBinding === undefined)
   );
 }
 
@@ -216,6 +217,7 @@ function findMountedExtensionSurface(
     surfaceId?: string;
     chatBinding?: ChatPaneBinding;
   },
+  deterministicSurfaceId?: string,
 ): MountedExtensionMatch | null {
   if (entry.surfaceId) {
     const direct = state.surfaces[entry.surfaceId];
@@ -224,7 +226,16 @@ function findMountedExtensionSurface(
       if (located) return located;
     }
   }
-  if (!entry.chatBinding) return null;
+  if (!entry.chatBinding) {
+    if (deterministicSurfaceId && deterministicSurfaceId !== entry.surfaceId) {
+      const direct = state.surfaces[deterministicSurfaceId];
+      if (extensionSurfaceMatchesEntry(direct, entry)) {
+        const located = liveLocationOfSurface(state, direct);
+        if (located) return located;
+      }
+    }
+    return null;
+  }
   for (const surface of Object.values(state.surfaces)) {
     if (!extensionSurfaceMatchesEntry(surface, entry)) continue;
     const located = liveLocationOfSurface(state, surface);
@@ -270,49 +281,6 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
         resolveExtensionSurfaceTitle: (extensionId, extensionSurfaceId) =>
           getExtensionSurface(extensionId, extensionSurfaceId)?.surface.label,
         openExtensionSurface: (entry) => {
-          const mounted = findMountedExtensionSurface(layout.state, entry);
-          if (mounted) {
-            if (
-              layout.state.maximized &&
-              layout.state.maximized.surfaceId !== mounted.surface.id
-            ) {
-              layout.restoreMaximizedSurface();
-            }
-            if (mounted.placement === "floating") {
-              layout.focusFloatingSurface(mounted.overlayId);
-              return;
-            }
-            if (
-              mounted.regionId !== "main" &&
-              mounted.regionId !== "left" &&
-              layout.state.regions[mounted.regionId].mode !== "open"
-            ) {
-              layout.restoreRegion(mounted.regionId);
-            }
-            const wantsMain =
-              Boolean(entry.chatBinding) ||
-              getExtensionSurface(entry.extensionId, entry.extensionSurfaceId)?.surface
-                .preferredSlot === "main";
-            if (mounted.regionId !== "main" && wantsMain) {
-              const canMoveToMain =
-                mounted.surface.closePolicy !== "locked" &&
-                mounted.surface.regionClaim !== "exclusive" &&
-                !regionHasExclusiveOccupant(layout.state, "main", mounted.surface.id) &&
-                !cardinalOccupant(
-                  layout.state,
-                  "main",
-                  mounted.surface,
-                  mounted.surface.id,
-                );
-              if (canMoveToMain) {
-                layout.moveSurface(mounted.surface.id, "main");
-                return;
-              }
-            }
-            layout.focusSurface(mounted.surface.id);
-            return;
-          }
-
           const inputs = buildExtensionSurfaceOpenInputs({
             extensionId: entry.extensionId,
             surfaceId: entry.extensionSurfaceId,
@@ -325,11 +293,78 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
               ? { chatBinding: entry.chatBinding, regionAffinity: "main" }
               : {}),
           });
+          const deterministicMainId =
+            !entry.chatBinding && inputs[0]?.regionAffinity === "main"
+              ? inputs[0].surfaceId
+              : undefined;
+          const mounted = findMountedExtensionSurface(
+            layout.state,
+            entry,
+            deterministicMainId,
+          );
+          const wantsMain =
+            Boolean(entry.chatBinding) ||
+            inputs[0]?.regionAffinity === "main" ||
+            getExtensionSurface(entry.extensionId, entry.extensionSurfaceId)?.surface
+              .preferredSlot === "main";
+          const refreshesThroughOpen =
+            !entry.chatBinding &&
+            inputs.length > 0 &&
+            inputs[0]?.regionAffinity === "main";
+
+          if (mounted) {
+            if (
+              layout.state.maximized &&
+              layout.state.maximized.surfaceId !== mounted.surface.id
+            ) {
+              layout.restoreMaximizedSurface();
+            }
+            if (mounted.placement === "floating") {
+              if (!refreshesThroughOpen) {
+                layout.focusFloatingSurface(mounted.overlayId);
+                return;
+              }
+            } else {
+              if (
+                mounted.regionId !== "main" &&
+                mounted.regionId !== "left" &&
+                layout.state.regions[mounted.regionId].mode !== "open"
+              ) {
+                layout.restoreRegion(mounted.regionId);
+              }
+              if (mounted.regionId !== "main" && wantsMain) {
+                const canMoveToMain =
+                  mounted.surface.closePolicy !== "locked" &&
+                  mounted.surface.regionClaim !== "exclusive" &&
+                  !regionHasExclusiveOccupant(layout.state, "main", mounted.surface.id) &&
+                  !cardinalOccupant(
+                    layout.state,
+                    "main",
+                    mounted.surface,
+                    mounted.surface.id,
+                  );
+                if (canMoveToMain) {
+                  layout.moveSurface(mounted.surface.id, "main");
+                  if (!refreshesThroughOpen) {
+                    return;
+                  }
+                } else {
+                  layout.focusSurface(mounted.surface.id);
+                  return;
+                }
+              } else if (!refreshesThroughOpen) {
+                layout.focusSurface(mounted.surface.id);
+                return;
+              }
+            }
+          }
+
           if (inputs.length === 0) return;
           if (!entry.chatBinding && inputs[0]!.regionAffinity !== "main") return;
 
           const navInputs = inputs.map((input, index) => ({
             ...input,
+            ...(index === 0 && mounted ? { surfaceId: mounted.surface.id } : {}),
             ...(index === 0 && entry.chatBinding
               ? { regionAffinity: "main" as const, placement: "tab" as const }
               : {}),

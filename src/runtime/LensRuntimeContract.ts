@@ -281,6 +281,9 @@ export interface LensWorkspaceRuntime {
   readImageThumbnail: typeof Ipc.readWorkspaceImageThumbnail;
   beginFileEdit: typeof Ipc.beginWorkspaceFileEdit;
   saveFileEdit: typeof Ipc.saveWorkspaceFileEdit;
+  beginBinaryFileEdit: typeof Ipc.beginBinaryWorkspaceFileEdit;
+  saveBinaryFileEdit: typeof Ipc.saveBinaryWorkspaceFileEdit;
+  discardBinaryFileEdit: typeof Ipc.discardBinaryWorkspaceFileEdit;
   readTree: typeof Ipc.readWorkspaceTree;
   openDefaultApplication: typeof Ipc.openDefaultApplication;
   openExternalEditor: typeof Ipc.openExternalEditor;

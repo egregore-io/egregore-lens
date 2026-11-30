@@ -1,0 +1,22 @@
+{
+  "name": "invalid-file-editor-extension",
+  "folder": "lens.slides",
+  "valid": false,
+  "errorContains": ["fileEditors[0].extensions[0]", "dot"],
+  "raw": {
+    "id": "lens.slides",
+    "name": "Slides",
+    "version": "0.1.0",
+    "contributes": {
+      "fileEditors": [
+        {
+          "id": "slides",
+          "title": "Slides",
+          "extensions": ["pptx"],
+          "binaryCapable": true,
+          "maxEditBytes": 52428800
+        }
+      ]
+    }
+  }
+}

@@ -28,14 +28,19 @@ from lens.domains.workspace import file_edit
 from lens.domains.workspace.tree import workspace_tree_payload
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
+    BeginBinaryWorkspaceFileEditArgs,
     BeginWorkspaceFileEditArgs,
+    DiscardBinaryWorkspaceFileEditArgs,
     ExportConversationArgs,
     ExportConversationResult,
     OpenExternalEditorArgs,
     OpenExternalEditorResult,
     ReadWorkspaceFileArgs,
     ReadWorkspaceTreeArgs,
+    SaveBinaryWorkspaceFileEditArgs,
     SaveWorkspaceFileEditArgs,
+    WorkspaceBinaryFileEditBeginResult,
+    WorkspaceBinaryFileEditDiscardResult,
     WorkspaceFileEditBeginResult,
     WorkspaceFileEditSaveResult,
     WorkspaceFileReadResult,
@@ -158,6 +163,75 @@ class WorkspaceService(CommandService):
             confirmed=body.confirmed,
             visit_id=body.visit_id,
             default_cwd=DEFAULT_STARTING_CWD,
+        )
+
+    @register_command
+    async def begin_binary_file_edit(
+        self,
+        body: BeginBinaryWorkspaceFileEditArgs,
+        app_handle: "AppHandle",
+    ) -> WorkspaceBinaryFileEditBeginResult:
+        """Open a binary regular file (<= 50 MiB) into a private host-owned staging copy.
+
+        Enforces all C30 visit admission, C44 read-only link, regular-file, and
+        metadata invariants without UTF-8 decoding.  wire: workspace.begin_binary_file_edit
+        """
+        declined = file_edit.admit_file_edit(
+            body.path,
+            body.visit_id,
+            cwd=body.cwd,
+            default_cwd=DEFAULT_STARTING_CWD,
+        )
+        if declined:
+            return WorkspaceBinaryFileEditBeginResult(
+                path=body.path, editable=False, reason=declined
+            )
+        return await asyncio.to_thread(
+            file_edit.begin_binary_file_edit,
+            body.path,
+            cwd=body.cwd,
+            default_cwd=DEFAULT_STARTING_CWD,
+            visit_id=body.visit_id,
+            admitted=True,
+        )
+
+    @register_command
+    async def save_binary_file_edit(
+        self,
+        body: SaveBinaryWorkspaceFileEditArgs,
+        app_handle: "AppHandle",
+    ) -> WorkspaceFileEditSaveResult:
+        """Atomically publish a verified private binary staging copy back to its granted target.
+
+        Re-verifies every C30 invariant under lock before atomic rename and
+        cleans up the private staging directory on terminal save.
+        wire: workspace.save_binary_file_edit
+        """
+        return await asyncio.to_thread(
+            file_edit.save_binary_file_edit,
+            grant_id=body.grant_id,
+            raw_path=body.path,
+            staged_path=body.staged_path,
+            action_id=body.action_id,
+            confirmed=body.confirmed,
+            visit_id=body.visit_id,
+            default_cwd=DEFAULT_STARTING_CWD,
+        )
+
+    @register_command
+    async def discard_binary_file_edit(
+        self,
+        body: DiscardBinaryWorkspaceFileEditArgs,
+        app_handle: "AppHandle",
+    ) -> WorkspaceBinaryFileEditDiscardResult:
+        """Delete a binary edit grant's private staging copy and revoke the grant.
+
+        wire: workspace.discard_binary_file_edit
+        """
+        return await asyncio.to_thread(
+            file_edit.discard_binary_file_edit,
+            grant_id=body.grant_id,
+            visit_id=body.visit_id,
         )
 
     @register_command

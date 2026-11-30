@@ -1,6 +1,8 @@
 export type {
   ExportConversationResult,
   OpenExternalEditorResult,
+  WorkspaceBinaryFileEditBeginResult,
+  WorkspaceBinaryFileEditDiscardResult,
   WorkspaceFileEditBeginResult,
   WorkspaceFileEditRefusal,
   WorkspaceFileEditSaveResult,

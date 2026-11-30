@@ -391,7 +391,8 @@ const CONTRIBUTES_FIELDS = [
   "agentTools",
   "settings",
   "panePicker",
-  "referenceKinds"
+  "referenceKinds",
+  "fileEditors"
 ] as const;
 const SURFACE_FIELDS = [
   "id",
@@ -476,6 +477,15 @@ export const REFERENCE_KIND_GRAMMARS = [
 ] as const;
 const REFERENCE_KIND_ID_PATTERN = new RegExp("^[a-z][a-z0-9-]{0,31}$");
 const REFERENCE_KIND_PREFIX_PATTERN = new RegExp("^[a-z]{1,8}_$");
+const FILE_EDITOR_FIELDS = [
+  "id",
+  "title",
+  "extensions",
+  "binaryCapable",
+  "maxEditBytes"
+] as const;
+const FILE_EDITOR_EXTENSION_PATTERN = new RegExp("^\\.[a-z0-9][a-z0-9._-]{0,31}$");
+const FILE_EDITOR_MAX_EDIT_BYTES_MAX = 1073741824;
 const SETTING_FIELDS = [
   "id",
   "title",
@@ -672,6 +682,42 @@ const GATE_FIXES = {
   },
   "referenceKindSurfaceUnknown": {
     "fix": "Reference a surface declared under contributes.surfaces"
+  },
+  "fileEditorObject": {
+    "violation": "file editor contribution must be an object",
+    "fix": "Declare { id, title, extensions, binaryCapable, maxEditBytes }"
+  },
+  "fileEditorIdMissing": {
+    "violation": "file editor without an id",
+    "fix": "Add an id"
+  },
+  "fileEditorIdDuplicate": {
+    "violation": "duplicate file editor id",
+    "fix": "Give each file editor contribution a unique id within the plugin"
+  },
+  "fileEditorTitleMissing": {
+    "violation": "file editor without a title",
+    "fix": "Add a title"
+  },
+  "fileEditorExtensionsInvalid": {
+    "violation": "file editor extensions must be a non-empty array of dotted lowercase file extensions",
+    "fix": "List one or more extensions such as [\".pptx\", \".ppt\"]"
+  },
+  "fileEditorExtensionInvalid": {
+    "violation": "file editor extension must start with a dot followed by lowercase letters, digits, dots, underscores or hyphens",
+    "fix": "Use a lowercase extension such as \".pptx\""
+  },
+  "fileEditorExtensionDuplicate": {
+    "violation": "duplicate file editor extension",
+    "fix": "List each extension once"
+  },
+  "fileEditorBinaryCapableInvalid": {
+    "violation": "binaryCapable must be a boolean",
+    "fix": "Use true or false"
+  },
+  "fileEditorMaxEditBytesInvalid": {
+    "violation": "maxEditBytes must be a positive integer up to 1073741824",
+    "fix": "Use a positive byte ceiling such as 52428800"
   },
   "panePickerRegionInvalid": {
     "violation": "defaultRegion must be \"main\", \"right\", or \"floating\"",
@@ -988,6 +1034,15 @@ export interface PluginReferenceKindContribution {
   surface: string;
 }
 
+/** A file editor/viewer contributed for the Files `fileEditors` seat. */
+export interface PluginFileEditorContribution {
+  id: string;
+  title: string;
+  extensions: readonly string[];
+  binaryCapable: boolean;
+  maxEditBytes: number;
+}
+
 export type PluginPanePickerRegion = "main" | "right" | "floating";
 export type PluginPanePickerPlacement = "tab" | "split";
 
@@ -1047,6 +1102,7 @@ export interface PluginContributes {
   settings?: readonly PluginSettingContribution[];
   panePicker?: readonly PluginPanePickerContribution[];
   referenceKinds?: readonly PluginReferenceKindContribution[];
+  fileEditors?: readonly PluginFileEditorContribution[];
 }
 
 export type SidecarRestartPolicy = (typeof SIDECAR_RESTART_POLICIES)[number];
@@ -1098,6 +1154,7 @@ export interface RawPluginManifest {
     settings?: PluginSettingContribution[];
     panePicker?: PluginPanePickerContribution[];
     referenceKinds?: PluginReferenceKindContribution[];
+    fileEditors?: PluginFileEditorContribution[];
   };
   capabilities?: string[];
   frontend?: { entry: string };
@@ -1538,6 +1595,49 @@ export function validateRawPluginManifest(
           "referenceKindSurfaceUnknown",
           `unknown surface "${String(kind.surface ?? "")}"`,
         );
+      }
+    }
+
+    const seenFileEditorIds = new Set<string>();
+    for (const [index, editor] of ((raw.contributes.fileEditors ?? []) as unknown[]).entries()) {
+      const locus = `lens-plugin.json#contributes.fileEditors[${index}]`;
+      if (!isRecord(editor)) return fail(folder, locus, "fileEditorObject");
+      const extra = firstExtraKey(editor, FILE_EDITOR_FIELDS);
+      if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
+      const editorId = stringValue(editor.id);
+      if (!editorId) return fail(folder, `${locus}.id`, "fileEditorIdMissing");
+      if (seenFileEditorIds.has(editorId)) {
+        return fail(folder, locus, "fileEditorIdDuplicate", `duplicate file editor id "${editorId}"`);
+      }
+      seenFileEditorIds.add(editorId);
+      if (!stringValue(editor.title)) {
+        return fail(folder, `${locus}.title`, "fileEditorTitleMissing");
+      }
+      const extensions = editor.extensions;
+      if (!Array.isArray(extensions) || extensions.length === 0) {
+        return fail(folder, `${locus}.extensions`, "fileEditorExtensionsInvalid");
+      }
+      const seenExts = new Set<string>();
+      for (const [extIndex, ext] of (extensions as unknown[]).entries()) {
+        const extLocus = `${locus}.extensions[${extIndex}]`;
+        if (typeof ext !== "string" || !FILE_EDITOR_EXTENSION_PATTERN.test(ext)) {
+          return fail(folder, extLocus, "fileEditorExtensionInvalid");
+        }
+        if (seenExts.has(ext)) {
+          return fail(folder, extLocus, "fileEditorExtensionDuplicate", `duplicate file editor extension "${ext}"`);
+        }
+        seenExts.add(ext);
+      }
+      if (typeof editor.binaryCapable !== "boolean") {
+        return fail(folder, `${locus}.binaryCapable`, "fileEditorBinaryCapableInvalid");
+      }
+      if (
+        typeof editor.maxEditBytes !== "number" ||
+        !Number.isInteger(editor.maxEditBytes) ||
+        editor.maxEditBytes < 1 ||
+        editor.maxEditBytes > FILE_EDITOR_MAX_EDIT_BYTES_MAX
+      ) {
+        return fail(folder, `${locus}.maxEditBytes`, "fileEditorMaxEditBytesInvalid");
       }
     }
 

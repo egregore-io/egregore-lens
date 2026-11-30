@@ -778,6 +778,7 @@ export const WORKSPACE_FILE_EDIT_REFUSALS = [
   "unencodable",
   "action_reused",
   "incomplete",
+  "stage_invalid",
 ] as const;
 
 export type WorkspaceFileEditRefusal = (typeof WORKSPACE_FILE_EDIT_REFUSALS)[number];
@@ -795,6 +796,23 @@ export interface WorkspaceFileEditSaveResult {
   written: boolean;
   replayed: boolean;
   size_bytes: number | null;
+  sha256?: string | null;
+}
+
+export interface WorkspaceBinaryFileEditBeginResult {
+  path: string;
+  editable: boolean;
+  reason: string | null;
+  grant_id: string | null;
+  staged_path: string | null;
+  size_bytes: number | null;
+  sha256: string | null;
+}
+
+export interface WorkspaceBinaryFileEditDiscardResult {
+  discarded: boolean;
+  grant_id: string;
+  reason: string | null;
 }
 
 export const EDIT_BASELINE_INCOMPLETE =
@@ -836,6 +854,56 @@ export async function saveWorkspaceFileEdit(input: {
     confirmed: true,
     visit_id: input.visitId,
   });
+}
+
+/**
+ * Session-independent binary edit door (<= 50 MiB): stages a private host-owned
+ * copy of the selected file after checking all C30 invariants.
+ */
+export async function beginBinaryWorkspaceFileEdit(
+  path: string,
+  visitId: string | null,
+): Promise<WorkspaceBinaryFileEditBeginResult> {
+  return invokeBackend<WorkspaceBinaryFileEditBeginResult>(
+    "workspace.begin_binary_file_edit",
+    {
+      path,
+      cwd: null,
+      visit_id: visitId,
+    },
+  );
+}
+
+/** Confirmed atomic save of a verified private binary staging copy. */
+export async function saveBinaryWorkspaceFileEdit(input: {
+  grantId: string;
+  path: string;
+  stagedPath: string;
+  actionId: string;
+  visitId: string | null;
+}): Promise<WorkspaceFileEditSaveResult> {
+  return invokeBackend<WorkspaceFileEditSaveResult>("workspace.save_binary_file_edit", {
+    grant_id: input.grantId,
+    path: input.path,
+    staged_path: input.stagedPath,
+    action_id: input.actionId,
+    confirmed: true,
+    visit_id: input.visitId,
+  });
+}
+
+/** Discard a binary edit grant and delete its private host-owned staging copy. */
+export async function discardBinaryWorkspaceFileEdit(
+  grantId: string,
+  visitId: string | null = null,
+): Promise<WorkspaceBinaryFileEditDiscardResult> {
+  return invokeBackend<WorkspaceBinaryFileEditDiscardResult>(
+    "workspace.discard_binary_file_edit",
+    {
+      grant_id: grantId,
+      visit_id: visitId,
+    },
+  );
 }
 
 export async function readWorkspaceTree(

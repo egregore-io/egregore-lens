@@ -20,7 +20,9 @@ vi.mock("../transports/nativeBackend", () => {
 
 import { invokeBackend } from "../transports/nativeBackend";
 import {
+  beginBinaryWorkspaceFileEdit,
   beginWorkspaceFileEdit,
+  discardBinaryWorkspaceFileEdit,
   exportConversation,
   getContext,
   getContextExplorerSnapshot,
@@ -33,6 +35,7 @@ import {
   readWorkspaceFile,
   readWorkspaceTree,
   recordLayoutMeasurements,
+  saveBinaryWorkspaceFileEdit,
   saveWorkspaceFileEdit,
 } from "./tauriCommands";
 import {
@@ -83,6 +86,40 @@ describe("final runtime canonical wire names", () => {
           confirmed: true,
           visit_id: "visit-1",
         },
+      ],
+    ]);
+  });
+
+  it("edits a binary workspace file through the canonical C30 binary door", async () => {
+    await beginBinaryWorkspaceFileEdit("/decks/demo.pptx", "visit-2");
+    await saveBinaryWorkspaceFileEdit({
+      grantId: "bgrant-1",
+      path: "/decks/demo.pptx",
+      stagedPath: "/tmp/staged.pptx",
+      actionId: "baction-1",
+      visitId: "visit-2",
+    });
+    await discardBinaryWorkspaceFileEdit("bgrant-1", "visit-2");
+
+    expect(vi.mocked(invokeBackend).mock.calls).toEqual([
+      [
+        "workspace.begin_binary_file_edit",
+        { path: "/decks/demo.pptx", cwd: null, visit_id: "visit-2" },
+      ],
+      [
+        "workspace.save_binary_file_edit",
+        {
+          grant_id: "bgrant-1",
+          path: "/decks/demo.pptx",
+          staged_path: "/tmp/staged.pptx",
+          action_id: "baction-1",
+          confirmed: true,
+          visit_id: "visit-2",
+        },
+      ],
+      [
+        "workspace.discard_binary_file_edit",
+        { grant_id: "bgrant-1", visit_id: "visit-2" },
       ],
     ]);
   });

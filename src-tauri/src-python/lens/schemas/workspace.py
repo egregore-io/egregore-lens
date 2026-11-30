@@ -121,6 +121,7 @@ WorkspaceFileEditRefusal = Literal[
     "unencodable",
     "action_reused",
     "incomplete",
+    "stage_invalid",
 ]
 
 
@@ -162,6 +163,45 @@ class SaveWorkspaceFileEditArgs(BaseModel):
     visit_id: str | None = None
 
 
+class BeginBinaryWorkspaceFileEditArgs(BaseModel):
+    # The path as the user selected it in Files (not the resolved preview).
+    path: str
+    cwd: str | None = None
+    visit_id: str | None = None
+
+
+class WorkspaceBinaryFileEditBeginResult(BaseModel):
+    """Host-owned private staging copy of one existing regular binary file (<= 50 MiB)."""
+
+    path: str
+    editable: bool
+    reason: str | None = None
+    grant_id: str | None = None
+    staged_path: str | None = None
+    size_bytes: int | None = None
+    sha256: str | None = None
+
+
+class SaveBinaryWorkspaceFileEditArgs(BaseModel):
+    grant_id: str
+    path: str
+    staged_path: str
+    action_id: str
+    confirmed: bool = False
+    visit_id: str | None = None
+
+
+class DiscardBinaryWorkspaceFileEditArgs(BaseModel):
+    grant_id: str
+    visit_id: str | None = None
+
+
+class WorkspaceBinaryFileEditDiscardResult(BaseModel):
+    discarded: bool
+    grant_id: str
+    reason: str | None = None
+
+
 class WorkspaceFileEditSaveResult(BaseModel):
     """``refused`` and ``failed`` happen before publication: the file on disk is
     unchanged. ``uncertain`` happens after it: the new bytes were published but
@@ -174,3 +214,4 @@ class WorkspaceFileEditSaveResult(BaseModel):
     written: bool = False
     replayed: bool = False
     size_bytes: int | None = None
+    sha256: str | None = None

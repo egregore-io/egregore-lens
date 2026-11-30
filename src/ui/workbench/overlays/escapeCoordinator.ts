@@ -1,10 +1,20 @@
 /**
  * Escape coordinator — single window-level Escape handler with fixed precedence:
  *
- *   1. Overlays first: call closeTopModalOverlay(). If it returns true, stop.
- *   2. Active takeover exit: if no overlay consumed Escape AND a takeover view
- *      is active, deactivate it via requestWorkbenchViewDeactivation.
- *   3. Non-takeover exclusive exit: if no takeover is active but a region holds
+ *   1. Modal overlays & dialogs first:
+ *      a) Host-managed modal overlays (`OverlayHost`): if a top modal exists,
+ *         consume Escape and close it if `dismissal.escape !== false` (a
+ *         non-dismissible modal blocks fall-through).
+ *      b) Registered portaled modal dialogs (`bindModalEscapeDismissal` /
+ *         `registerModalEscapeDismissal`, LIFO — e.g. ReferenceOverlayShell,
+ *         ActionBoardTicketPopup, Overview DecisionPopup): close the topmost
+ *         registered dialog and stop.
+ *   2. Floating workbench windows (`registerFloatingEscapeDismissal`, LIFO —
+ *      e.g. FloatingChatWindow): close the topmost floating window and stop.
+ *   3. Active takeover exit: if no overlay, modal dialog, or floating window
+ *      consumed Escape AND a takeover view is active, deactivate it via
+ *      requestWorkbenchViewDeactivation.
+ *   4. Non-takeover exclusive exit: if no takeover is active but a region holds
  *      a non-takeover exclusive surface with a RegionExit, invoke that exit.
  *      The caller supplies a `getExclusiveRegionExit` getter that reads live
  *      layout state (React context) and returns the thunk, or null when none.
@@ -13,8 +23,9 @@
  * whether overlays are currently open. This lets Escape fall through to the
  * takeover exit even when the overlay stack is empty.
  *
- * It is the fallback: an Escape already consumed (`defaultPrevented`) before
- * it reaches the window is left alone (no step runs, no propagation change).
+ * It is the fallback: an Escape already consumed (`defaultPrevented`) or part
+ * of IME composition (`isComposing` / `keyCode === 229`) before it reaches the
+ * window is left alone (no step runs, no propagation change).
  *
  * Call buildEscapeCoordinator() once at mount; call the returned cleanup fn at
  * unmount. OverlayHost calls this instead of registering its own conditional
@@ -58,27 +69,87 @@ export interface EscapeCoordinatorOptions {
   target?: EscapeCoordinatorTarget;
 }
 
-type FloatingEscapeDismissal = () => void;
+type EscapeDismissalCallback = () => void;
+type EscapeDismissalEntry = { onClose: EscapeDismissalCallback };
+
+// LIFO stack of mounted portaled modal dialogs that are not yet OverlayHost
+// entries (e.g. ReferenceOverlayShell, ActionBoardTicketPopup, Overview
+// DecisionPopup). Evaluated immediately after OverlayHost modal overlays
+// (preserving managed and non-dismissible overlay precedence) and ahead of
+// floating workbench windows, takeover views, and exclusive region exits.
+const modalEscapeStack: EscapeDismissalEntry[] = [];
 
 // LIFO stack of mounted floating workbench windows (e.g. FloatingChatWindow).
-// Evaluated after OverlayHost modal overlays (Step 1) and before takeover /
-// exclusive region exits (Steps 2–3), so a newer dialog/menu/overlay always
-// dismisses ahead of a background floating window.
-const floatingEscapeStack: FloatingEscapeDismissal[] = [];
-let activeWindowCoordinatorCount = 0;
+// Evaluated after modal overlays & portaled dialogs and before takeover /
+// exclusive region exits, so a newer dialog/menu/overlay always dismisses
+// ahead of a background floating window.
+const floatingEscapeStack: EscapeDismissalEntry[] = [];
+const activeCoordinatorCounts = new WeakMap<EscapeCoordinatorTarget, number>();
+
+export function registerModalEscapeDismissal(
+  onClose: EscapeDismissalCallback,
+): () => void {
+  const entry: EscapeDismissalEntry = { onClose };
+  modalEscapeStack.push(entry);
+  return () => {
+    const idx = modalEscapeStack.lastIndexOf(entry);
+    if (idx !== -1) modalEscapeStack.splice(idx, 1);
+  };
+}
+
+/**
+ * Seat a portaled modal dialog in the shared Escape coordinator (ahead of
+ * floating windows, takeover exits, and exclusive exits, and below OverlayHost
+ * managed/non-dismissible modals). When mounted standalone without an active
+ * window coordinator (e.g. isolated component tests), a LIFO bubble-phase
+ * fallback preserves the same defaultPrevented, IME, and overlay guards.
+ */
+export function bindModalEscapeDismissal(
+  onClose: EscapeDismissalCallback,
+  target: EscapeCoordinatorTarget = window,
+): () => void {
+  const entry: EscapeDismissalEntry = { onClose };
+  modalEscapeStack.push(entry);
+  function handleFallbackKeyDown(event: KeyboardEvent): void {
+    if (hasActiveEscapeCoordinator(target)) return;
+    if (event.key !== "Escape") return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (peekTopModalOverlay()) return;
+    if (modalEscapeStack[modalEscapeStack.length - 1] !== entry) return;
+    event.stopPropagation();
+    event.preventDefault();
+    entry.onClose();
+  }
+  target.addEventListener("keydown", handleFallbackKeyDown);
+  return () => {
+    const idx = modalEscapeStack.lastIndexOf(entry);
+    if (idx !== -1) modalEscapeStack.splice(idx, 1);
+    target.removeEventListener("keydown", handleFallbackKeyDown);
+  };
+}
+
+export function hasRegisteredModalEscapeDismissal(): boolean {
+  return modalEscapeStack.length > 0;
+}
 
 export function registerFloatingEscapeDismissal(
-  onClose: FloatingEscapeDismissal,
+  onClose: EscapeDismissalCallback,
 ): () => void {
-  floatingEscapeStack.push(onClose);
+  const entry: EscapeDismissalEntry = { onClose };
+  floatingEscapeStack.push(entry);
   return () => {
-    const idx = floatingEscapeStack.lastIndexOf(onClose);
+    const idx = floatingEscapeStack.lastIndexOf(entry);
     if (idx !== -1) floatingEscapeStack.splice(idx, 1);
   };
 }
 
-export function hasActiveEscapeCoordinator(): boolean {
-  return activeWindowCoordinatorCount > 0;
+export function hasActiveEscapeCoordinator(
+  target: EscapeCoordinatorTarget | undefined = typeof window !== "undefined"
+    ? window
+    : undefined,
+): boolean {
+  if (!target) return false;
+  return (activeCoordinatorCounts.get(target) ?? 0) > 0;
 }
 
 /** Mount the single Escape coordinator. Returns a cleanup function. */
@@ -124,13 +195,24 @@ export function buildEscapeCoordinator(
       return;
     }
 
-    // Step 1.5: floating workbench windows sit below modal overlays / menus
+    // Step 1b: registered portaled modal dialogs (reference overlays, ticket
+    // pop-up, decision pop-up) dismiss ahead of background floating windows,
+    // while still yielding to host-managed / non-dismissible overlays above.
+    const topRegisteredModal = modalEscapeStack[modalEscapeStack.length - 1];
+    if (topRegisteredModal) {
+      event.stopPropagation();
+      event.preventDefault();
+      topRegisteredModal.onClose();
+      return;
+    }
+
+    // Step 2: floating workbench windows sit below modal overlays / dialogs
     // and above takeover views & exclusive region exits.
     const topFloating = floatingEscapeStack[floatingEscapeStack.length - 1];
     if (topFloating) {
       event.stopPropagation();
       event.preventDefault();
-      topFloating();
+      topFloating.onClose();
       return;
     }
 
@@ -154,13 +236,15 @@ export function buildEscapeCoordinator(
     }
   }
 
-  const isGlobalWindow = typeof window !== "undefined" && target === window;
-  if (isGlobalWindow) activeWindowCoordinatorCount += 1;
+  activeCoordinatorCounts.set(target, (activeCoordinatorCounts.get(target) ?? 0) + 1);
   target.addEventListener("keydown", handleKeyDown);
   return () => {
     target.removeEventListener("keydown", handleKeyDown);
-    if (isGlobalWindow) {
-      activeWindowCoordinatorCount = Math.max(0, activeWindowCoordinatorCount - 1);
+    const next = (activeCoordinatorCounts.get(target) ?? 1) - 1;
+    if (next <= 0) {
+      activeCoordinatorCounts.delete(target);
+    } else {
+      activeCoordinatorCounts.set(target, next);
     }
   };
 }

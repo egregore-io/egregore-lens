@@ -18,8 +18,9 @@ let overlayHostMountCount = 0;
 
 /**
  * OverlayHost renders all open overlays into portals on document.body.
- * It owns the single Escape-key coordinator (overlays first → active takeover
- * exit second → non-takeover exclusive region exit third). The coordinator is
+ * It owns the single Escape-key coordinator (host modal overlays & registered
+ * portaled dialogs first → floating workbench windows second → active takeover
+ * exit third → non-takeover exclusive region exit fourth). The coordinator is
  * always armed — it does not gate on whether overlays are currently open, so
  * Escape can fall through to a region exit even with an empty overlay stack.
  *

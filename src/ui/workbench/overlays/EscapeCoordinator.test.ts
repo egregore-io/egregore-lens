@@ -45,7 +45,10 @@ import {
 import { getDismissal } from "./overlayRegistry";
 
 import {
+  bindModalEscapeDismissal,
   buildEscapeCoordinator,
+  registerFloatingEscapeDismissal,
+  registerModalEscapeDismissal,
   type EscapeCoordinatorTarget,
 } from "./escapeCoordinator";
 
@@ -556,6 +559,53 @@ describe("EscapeCoordinator", () => {
       expect(closeTopModalOverlay).not.toHaveBeenCalled();
       expect(requestWorkbenchViewDeactivation).not.toHaveBeenCalled();
       expect(exclusiveExit).not.toHaveBeenCalled();
+      cleanup();
+    });
+
+    it("dismisses registered portaled modal dialogs ahead of floating windows, and yields to host-managed / non-dismissible overlays", () => {
+      const target = makeStubTarget();
+      const cleanup = buildEscapeCoordinator({ target });
+      const floatClose = vi.fn();
+      const lowerDialogClose = vi.fn();
+      const upperDialogClose = vi.fn();
+      const unregisterFloat = registerFloatingEscapeDismissal(floatClose);
+      const unregisterLower = registerModalEscapeDismissal(lowerDialogClose);
+      const unregisterUpper = bindModalEscapeDismissal(upperDialogClose, target);
+
+      // 1. Non-dismissible managed overlay blocks registered dialogs and float.
+      vi.mocked(peekTopModalOverlay).mockReturnValue(makeModalInstance("create-project"));
+      vi.mocked(getDismissal).mockReturnValue({ escape: false, backdrop: false });
+      target.fire("Escape");
+      expect(closeTopModalOverlay).not.toHaveBeenCalled();
+      expect(upperDialogClose).not.toHaveBeenCalled();
+      expect(lowerDialogClose).not.toHaveBeenCalled();
+      expect(floatClose).not.toHaveBeenCalled();
+
+      // 2. Dismissible managed overlay closes ahead of registered dialogs and float.
+      vi.mocked(getDismissal).mockReturnValue({ escape: true, backdrop: true });
+      target.fire("Escape");
+      expect(closeTopModalOverlay).toHaveBeenCalledTimes(1);
+      expect(upperDialogClose).not.toHaveBeenCalled();
+      expect(floatClose).not.toHaveBeenCalled();
+
+      // 3. With no host modal open, LIFO registered modal dialogs close one per Escape ahead of float.
+      vi.mocked(peekTopModalOverlay).mockReturnValue(null);
+      target.fire("Escape");
+      expect(upperDialogClose).toHaveBeenCalledTimes(1);
+      expect(lowerDialogClose).not.toHaveBeenCalled();
+      expect(floatClose).not.toHaveBeenCalled();
+      unregisterUpper();
+
+      target.fire("Escape");
+      expect(lowerDialogClose).toHaveBeenCalledTimes(1);
+      expect(floatClose).not.toHaveBeenCalled();
+      unregisterLower();
+
+      // 4. Once registered dialogs are gone, Escape reaches the floating window.
+      target.fire("Escape");
+      expect(floatClose).toHaveBeenCalledTimes(1);
+
+      unregisterFloat();
       cleanup();
     });
   });

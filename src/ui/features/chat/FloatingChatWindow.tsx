@@ -31,6 +31,7 @@ import type { FloatingChatSurfaceTarget } from "./lastChatTarget";
 import { peekTopModalOverlay } from "@/stores/workbench/overlays/overlayStore";
 import {
   hasActiveEscapeCoordinator,
+  hasRegisteredModalEscapeDismissal,
   registerFloatingEscapeDismissal,
 } from "@/ui/workbench/overlays/escapeCoordinator";
 
@@ -247,28 +248,32 @@ function useFloatingWindowShellState(args: {
     return () => window.removeEventListener("resize", handleResize);
   }, [compact]);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   // Escape closes the floating window through the shared Escape coordinator
-  // (after DOM/Radix/editor defaultPrevented handlers and OverlayHost modal
-  // overlays, and before takeover/exclusive exits). When mounted standalone
-  // without OverlayHost/buildEscapeCoordinator (e.g. isolated tests), a
-  // bubble-phase fallback preserves the same defaultPrevented/overlay guards.
+  // (after DOM/Radix/editor defaultPrevented handlers, OverlayHost modal
+  // overlays, and registered portaled modal dialogs, and before
+  // takeover/exclusive exits). When mounted standalone without
+  // OverlayHost/buildEscapeCoordinator (e.g. isolated tests), a bubble-phase
+  // fallback preserves the same defaultPrevented/overlay guards.
   useEffect(() => {
-    const unregister = registerFloatingEscapeDismissal(onClose);
+    const unregister = registerFloatingEscapeDismissal(() => onCloseRef.current());
     function handleFallbackKeyDown(event: KeyboardEvent): void {
       if (hasActiveEscapeCoordinator()) return;
       if (event.key !== "Escape") return;
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      if (peekTopModalOverlay()) return;
+      if (peekTopModalOverlay() || hasRegisteredModalEscapeDismissal()) return;
       event.stopPropagation();
       event.preventDefault();
-      onClose();
+      onCloseRef.current();
     }
     window.addEventListener("keydown", handleFallbackKeyDown);
     return () => {
       unregister();
       window.removeEventListener("keydown", handleFallbackKeyDown);
     };
-  }, [onClose]);
+  }, []);
 
   const beginDrag = useCallback(
     (event: PointerEvent<HTMLButtonElement>) => {

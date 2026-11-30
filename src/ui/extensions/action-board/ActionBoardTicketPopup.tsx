@@ -9,6 +9,7 @@ import { useCallback, useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import { AgentLaneOpened } from "@/ui/extensions/host";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
+import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import {
   closeTicketPopup,
   closeTicketPopupToOrigin,
@@ -42,12 +43,15 @@ function TicketPopup({ popup }: { popup: TicketPopupState }) {
     if (!trigger.current && document.activeElement instanceof HTMLElement) trigger.current = document.activeElement;
     dialog.current?.focus({ preventScroll: true });
   }, [popup.taskId]);
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => bindModalEscapeDismissal(() => closeRef.current()), []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const closeKey = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "w" && !event.altKey && !event.shiftKey;
-      if ((event.key !== "Escape" && !closeKey) || event.defaultPrevented) return;
+      if (!closeKey || event.defaultPrevented) return;
       event.preventDefault();
-      if (!closeKey || !event.repeat) close();
+      if (!event.repeat) close();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

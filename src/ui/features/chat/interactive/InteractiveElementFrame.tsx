@@ -21,6 +21,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { ChevronDown, CornerDownRight, LocateFixed, Pin, X } from "lucide-react";
@@ -50,6 +53,152 @@ import { useBoundedLocalRecord } from "./boundedLocalRecords";
 /** Transcript rows carry this metadata key to name their element. */
 export const INTERACTIVE_ELEMENT_ID_KEY = "interactiveElementId";
 
+/** Exact gesture & render identity for an interactive element instance. */
+function interactiveElementIdentity(
+  instance: Pick<InteractiveElementInstance, "ownerKey" | "id" | "type">,
+): string {
+  return `${interactiveElementKey(instance.ownerKey, instance.id)}\u0000${instance.type}`;
+}
+
+type HeldPressSource = "pointer" | "keyboard";
+
+type HeldActionPress = {
+  owner: string;
+  action: string;
+  source: HeldPressSource;
+  released: boolean;
+};
+
+type ActionPressGuard = {
+  beginPress(
+    owner: string,
+    action: string,
+    source: HeldPressSource,
+    target?: EventTarget | null,
+  ): void;
+  consumeClick(owner: string, action: string): boolean;
+};
+
+function isActivationKey(key: string): boolean {
+  return key === " " || key === "Spacebar" || key === "Enter";
+}
+
+function useHeldActionPressGuard(enabled = true): ActionPressGuard {
+  const heldRef = useRef<HeldActionPress | null>(null);
+  const clearTimerRef = useRef<number | null>(null);
+  const detachTargetRef = useRef<(() => void) | null>(null);
+
+  const clearTimer = useCallback(() => {
+    if (clearTimerRef.current !== null) {
+      window.clearTimeout(clearTimerRef.current);
+      clearTimerRef.current = null;
+    }
+  }, []);
+
+  const detachTarget = useCallback(() => {
+    if (detachTargetRef.current) {
+      detachTargetRef.current();
+      detachTargetRef.current = null;
+    }
+  }, []);
+
+  const resetHeld = useCallback(() => {
+    clearTimer();
+    detachTarget();
+    heldRef.current = null;
+  }, [clearTimer, detachTarget]);
+
+  const scheduleRelease = useCallback(
+    (source?: HeldPressSource) => {
+      const held = heldRef.current;
+      if (!held) return;
+      if (source && held.source !== source) return;
+      held.released = true;
+      clearTimer();
+      clearTimerRef.current = window.setTimeout(() => {
+        clearTimerRef.current = null;
+        if (heldRef.current?.released) {
+          detachTarget();
+          heldRef.current = null;
+        }
+      }, 0);
+    },
+    [clearTimer, detachTarget],
+  );
+
+  useEffect(() => {
+    if (!enabled) {
+      resetHeld();
+      return;
+    }
+    const onPointerRelease = () => scheduleRelease("pointer");
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (isActivationKey(event.key)) {
+        scheduleRelease("keyboard");
+      }
+    };
+    const onWindowBlur = () => scheduleRelease();
+    window.addEventListener("pointerup", onPointerRelease, true);
+    window.addEventListener("pointercancel", onPointerRelease, true);
+    window.addEventListener("mouseup", onPointerRelease, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onWindowBlur);
+    return () => {
+      window.removeEventListener("pointerup", onPointerRelease, true);
+      window.removeEventListener("pointercancel", onPointerRelease, true);
+      window.removeEventListener("mouseup", onPointerRelease, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onWindowBlur);
+      resetHeld();
+    };
+  }, [enabled, resetHeld, scheduleRelease]);
+
+  return useMemo<ActionPressGuard>(
+    () => ({
+      beginPress(owner, action, source, target) {
+        clearTimer();
+        detachTarget();
+        heldRef.current = { owner, action, source, released: false };
+        if (target instanceof HTMLElement) {
+          const onDetachedPointerRelease = () => {
+            if (!target.isConnected) scheduleRelease("pointer");
+          };
+          const onDetachedKeyUp = (event: KeyboardEvent) => {
+            if (!target.isConnected && isActivationKey(event.key)) {
+              scheduleRelease("keyboard");
+            }
+          };
+          const onDetachedClick = () => {
+            if (!target.isConnected) resetHeld();
+          };
+          target.addEventListener("pointerup", onDetachedPointerRelease);
+          target.addEventListener("pointercancel", onDetachedPointerRelease);
+          target.addEventListener("mouseup", onDetachedPointerRelease);
+          target.addEventListener("keyup", onDetachedKeyUp);
+          target.addEventListener("click", onDetachedClick);
+          detachTargetRef.current = () => {
+            target.removeEventListener("pointerup", onDetachedPointerRelease);
+            target.removeEventListener("pointercancel", onDetachedPointerRelease);
+            target.removeEventListener("mouseup", onDetachedPointerRelease);
+            target.removeEventListener("keyup", onDetachedKeyUp);
+            target.removeEventListener("click", onDetachedClick);
+          };
+        }
+      },
+      consumeClick(owner, action) {
+        const held = heldRef.current;
+        if (held !== null && (held.owner !== owner || held.action !== action)) {
+          resetHeld();
+          return false;
+        }
+        resetHeld();
+        return true;
+      },
+    }),
+    [clearTimer, detachTarget, resetHeld, scheduleRelease],
+  );
+}
+
 type DockClaimant = {
   id: string;
   priority: "embedded" | "standalone";
@@ -70,6 +219,7 @@ type InteractiveElementsContextValue = {
   showInDock(id: string): void;
   dockOwnerId: string | null;
   claimDock(id: string, priority: "embedded" | "standalone"): () => void;
+  pressGuard: ActionPressGuard;
 };
 
 const InteractiveElementsContext = createContext<InteractiveElementsContextValue | null>(null);
@@ -88,6 +238,7 @@ export function InteractiveElementsProvider({
   const [borrowed, setBorrowed] = useState<InteractiveElementsContextValue["borrowed"]>(null);
   const dockClaimantsRef = useRef<DockClaimant[]>([]);
   const [dockOwnerId, setDockOwnerId] = useState<string | null>(null);
+  const pressGuard = useHeldActionPressGuard(true);
   const claimDock = useCallback(
     (id: string, priority: "embedded" | "standalone") => {
       const existing = dockClaimantsRef.current.filter((entry) => entry.id !== id);
@@ -117,8 +268,9 @@ export function InteractiveElementsProvider({
       showInDock: setDockCurrentId,
       dockOwnerId,
       claimDock,
+      pressGuard,
     }),
-    [borrowed, borrow, claimDock, dockCurrentId, dockOwnerId, owned, ownerKey],
+    [borrowed, borrow, claimDock, dockCurrentId, dockOwnerId, owned, ownerKey, pressGuard],
   );
   return (
     <ChatRowRevealContext.Provider value={rowReveal}>
@@ -177,12 +329,16 @@ function FrameView({
   onShowInDock?: () => void;
 }) {
   const { reveal } = useChatRowReveal();
+  const context = useInteractiveElements();
+  const localPressGuard = useHeldActionPressGuard(!context);
+  const pressGuard = context?.pressGuard ?? localPressGuard;
   const key = interactiveElementKey(instance.ownerKey, instance.id);
+  const elementIdentity = interactiveElementIdentity(instance);
   const preferences = useBoundedLocalRecord(interactiveElementPreferences, key);
   const expansionKey = description.active ? "expanded" : "expandedAfterCompletion";
   const expanded = preferences?.[expansionKey] ?? description.active;
   const setExpanded = (next: boolean) => updateInteractiveElementPreferences(key, { [expansionKey]: next });
-  const borrowed = useInteractiveElements()?.borrowed?.id === instance.id;
+  const borrowed = context?.borrowed?.id === instance.id;
   const canSend = Boolean(description.active && description.canSend && instance.host.sendPrompt);
   const mode = canSend ? (preferences?.mode ?? instance.mode ?? "interactive") : "sterile";
   const sender = mode === "interactive" ? instance.host.sendPrompt : undefined;
@@ -196,6 +352,27 @@ function FrameView({
     label: `Dismiss ${description.title}`,
     run: () => updateInteractiveElementPreferences(key, { dismissed: true }),
   };
+
+  const guardedActionProps = (action: string, onConfirmed: () => void) => ({
+    onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
+      if (event.currentTarget.disabled) return;
+      pressGuard.beginPress(elementIdentity, action, "pointer", event.currentTarget);
+    },
+    onMouseDown: (event: ReactMouseEvent<HTMLButtonElement>) => {
+      if (event.currentTarget.disabled) return;
+      pressGuard.beginPress(elementIdentity, action, "pointer", event.currentTarget);
+    },
+    onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+      if (event.currentTarget.disabled) return;
+      if (isActivationKey(event.key) && !event.repeat) {
+        pressGuard.beginPress(elementIdentity, action, "keyboard", event.currentTarget);
+      }
+    },
+    onClick: () => {
+      if (!pressGuard.consumeClick(elementIdentity, action)) return;
+      onConfirmed();
+    },
+  });
 
   return (
     <AuxActionCardFrame
@@ -221,13 +398,16 @@ function FrameView({
       leading={
         <>
           <IconButton
+            key={`${elementIdentity}:pin`}
             variant="ghost"
             size="icon-xs"
             aria-label={`Pin ${description.title}`}
             aria-pressed={pinned}
             title={pinned ? "Unpin" : "Pin above the composer"}
             data-testid="interactive-element-pin"
-            onClick={() => setInteractiveElementPinned(instance.ownerKey, instance.id, !pinned, description.active)}
+            {...guardedActionProps("pin", () =>
+              setInteractiveElementPinned(instance.ownerKey, instance.id, !pinned, description.active),
+            )}
           >
             <Pin aria-hidden="true" className="lens-interactive-icon" fill={pinned ? "currentColor" : "none"} />
           </IconButton>
@@ -238,16 +418,17 @@ function FrameView({
       }
       title={
         <button
+          key={`${elementIdentity}:title`}
           ref={toggleRef}
           type="button"
           id={titleId}
           className="lens-interactive-title"
           aria-expanded={stub ? undefined : showBody}
           aria-controls={stub ? undefined : bodyId}
-          onClick={() => {
+          {...guardedActionProps("title", () => {
             if (stub) onShowInDock?.();
             else setExpanded(!showBody);
-          }}
+          })}
         >
           {description.title}
         </button>
@@ -262,33 +443,40 @@ function FrameView({
         !stub ? (
           <>
             <Button
+              key={`${elementIdentity}:mode`}
               type="button"
               size="xs"
               variant="ghost"
               disabled={!canSend}
               aria-pressed={mode === "interactive"}
               title={mode === "interactive" ? "Interactive · allow posting to the agent" : "Sterile · display only"}
-              onClick={() => updateInteractiveElementPreferences(key, { mode: mode === "interactive" ? "sterile" : "interactive" })}
+              {...guardedActionProps("mode", () =>
+                updateInteractiveElementPreferences(key, {
+                  mode: mode === "interactive" ? "sterile" : "interactive",
+                }),
+              )}
             >
               {mode === "interactive" ? "Interactive" : "Sterile"}
             </Button>
             <IconButton
+              key={`${elementIdentity}:jump`}
               variant="ghost"
               size="icon-xs"
               aria-label="Jump to message"
               title="Jump to message"
-              onClick={() => reveal(instance.rowId)}
+              {...guardedActionProps("jump", () => reveal(instance.rowId))}
             >
               <LocateFixed aria-hidden="true" className="lens-interactive-icon" />
             </IconButton>
             <IconButton
+              key={`${elementIdentity}:collapse`}
               variant="ghost"
               size="icon-xs"
               aria-label={showBody ? `Collapse ${description.title}` : `Expand ${description.title}`}
               aria-expanded={showBody}
               aria-controls={bodyId}
               title={showBody ? "Collapse (Esc)" : "Expand"}
-              onClick={() => setExpanded(!showBody)}
+              {...guardedActionProps("collapse", () => setExpanded(!showBody))}
             >
               <ChevronDown
                 aria-hidden="true"
@@ -297,11 +485,12 @@ function FrameView({
               />
             </IconButton>
             <IconButton
+              key={`${elementIdentity}:dismiss`}
               variant="ghost"
               size="icon-xs"
               aria-label={dismiss.label}
               title={dismiss.label}
-              onClick={dismiss.run}
+              {...guardedActionProps("dismiss", dismiss.run)}
             >
               <X aria-hidden="true" className="lens-interactive-icon" />
             </IconButton>
@@ -310,7 +499,7 @@ function FrameView({
       }
     >
       <TypedElementBody
-        key={`${key}\u0000${instance.type}`}
+        key={elementIdentity}
         instance={instance}
         type={type}
         mode={mode}
@@ -354,7 +543,7 @@ function TypedInlineFrame({ instance, type }: { instance: InteractiveElementInst
 export function InteractiveElementFrame({ instance }: { instance: InteractiveElementInstance }) {
   const type = useInteractiveElementType(instance.type);
   if (!type) return null;
-  return <TypedInlineFrame key={interactiveElementKey(instance.ownerKey, instance.id) + instance.type} instance={instance} type={type} />;
+  return <TypedInlineFrame key={interactiveElementIdentity(instance)} instance={instance} type={type} />;
 }
 
 /** The chat row renderer: a row whose metadata names an element of this chat. */
@@ -367,7 +556,7 @@ export function InteractiveElementTurn({ content, metadata }: SpecialChatRowRend
     // Never swallow the row: without its element it reads as plain text.
     return <p className="lens-interactive-fallback">{content}</p>;
   }
-  return <TypedInlineFrame key={interactiveElementKey(instance.ownerKey, instance.id) + instance.type} instance={instance} type={type} />;
+  return <TypedInlineFrame key={interactiveElementIdentity(instance)} instance={instance} type={type} />;
 }
 
 /** Transcript rows that belong to an element (e.g. the answers it sent)

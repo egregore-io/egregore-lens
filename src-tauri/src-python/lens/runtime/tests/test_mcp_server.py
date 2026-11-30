@@ -216,3 +216,63 @@ def test_mcp_ensure_command_service_falls_back_to_full_services_for_live_or_unsc
     # Whitespace-only session_id also falls back to full services.
     mcp_server._ensure_command_service("sessions.get_pact_stream", {"session_id": "   "})
     assert len(full_calls) == 3
+
+
+def test_mcp_cold_turn_status_declares_lens_roots_before_importing_egregore(tmp_path):
+    """T-610 R2 (Bob P1): a cold lens_turn_status must call _ensure_services()
+    BEFORE importing egregore so $XDG_STATE_HOME/egregore/logs/egregore-debug.log
+    is never truncated."""
+    import json
+    import os
+    import subprocess
+    import sys
+
+    from lens.runtime.tests._isolation import SRC_ROOT, bundled_models_snapshot
+
+    home = tmp_path / "home"
+    xdg_state = tmp_path / "xdg-state"
+    lens_data = tmp_path / "lens-data"
+    sentinel_path = xdg_state / "egregore" / "logs" / "egregore-debug.log"
+    sentinel_path.parent.mkdir(parents=True, exist_ok=True)
+    sentinel_bytes = b"sentinel: plain egregore debug log must remain untouched\n"
+    sentinel_path.write_bytes(sentinel_bytes)
+
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(home),
+        "XDG_DATA_HOME": str(tmp_path / "xdg-data"),
+        "XDG_STATE_HOME": str(xdg_state),
+        "XDG_CONFIG_HOME": str(tmp_path / "xdg-config"),
+        "XDG_CACHE_HOME": str(tmp_path / "xdg-cache"),
+        "LENS_DATA_HOME": str(lens_data),
+        "EGREGORE_LENS_DATA_HOME": str(lens_data),
+        "LENS_CONFIG_DIR": str(tmp_path / "lens-config"),
+        "NEXUS_HOME": str(tmp_path / "nexus-home"),
+        "EGREGORE_MODELS_SNAPSHOT_PATH": str(bundled_models_snapshot()),
+        "EGREGORE_MODELS_URL": "http://127.0.0.1:9",
+        "PYTHON_DOTENV_DISABLED": "1",
+    }
+
+    script = """
+import asyncio, json, sys
+sys.path.insert(0, %r)
+from lens.mcp import server
+
+async def main():
+    res = await server.run_tool("lens_turn_status", {})
+    return {"ok": res["ok"], "services_ready": server._SERVICES_READY}
+
+print(json.dumps(asyncio.run(main())))
+""" % (str(SRC_ROOT),)
+
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert data["ok"] is True
+    assert data["services_ready"] is True
+    assert sentinel_path.read_bytes() == sentinel_bytes

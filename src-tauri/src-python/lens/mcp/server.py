@@ -174,10 +174,12 @@ class ToolSpec:
 
 
 async def _turn_status(args: dict[str, Any]) -> dict[str, Any]:
+    # Declare Lens appspace roots via _ensure_services() BEFORE importing
+    # egregore or runtime_registry so a cold lens_turn_status never truncates
+    # another application's default XDG egregore-debug.log (T-610).
+    _ensure_services()
     from lens.runtime.egregore_adapter import runtime_registry
     from egregore import appspace
-
-    _ensure_services()
     session_id = args.get("session_id") or appspace.current.store.get(
         "current_session_id"
     )

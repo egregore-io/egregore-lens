@@ -611,6 +611,342 @@ describe("NexusUi session runtime contract", () => {
         ui.dispose();
       }
     });
+
+    it("reconciles historical delivered nativeQueued rows on load against Gateway history while keeping genuinely queued rows", async () => {
+      const delivered = nativeCommand(1);
+      const stillWaiting = nativeCommand(2);
+      const status = {
+        ...CONNECTED.status,
+        recordingMode: "gateway",
+        localOperatorName: "operator",
+        localOperatorProject: "default",
+        writeAuthenticated: true,
+      };
+      const responses: Record<string, unknown> = {
+        ...CONNECTED,
+        status,
+        queue_snapshot: {
+          target, sessionId: authority.sessionId, sourceGeneration: "source",
+          seq: 2, revision: 2, commands: [delivered, stillWaiting],
+        },
+        observe_tail: { events: [], live: true, sourceGeneration: "source" },
+        submission_recovery: {
+          sessionId: authority.sessionId, sourceGeneration: "source", entries: [], dismissed: [],
+        },
+        session_transcript_cached: null,
+        session_transcript: {
+          events: [], has_before: true, has_after: false,
+          cursors: { before: { row_id: "older-page" }, after: null },
+          head: { root_id: "file-1", revision: 2600 },
+          recording_mode: "gateway",
+        },
+        reconcile_native_queued: {
+          sessionId: authority.sessionId,
+          sourceGeneration: "source",
+          delivered: [
+            {
+              commandId: delivered.commandId,
+              clientMessageId: delivered.clientMessageId,
+              text: delivered.text,
+            },
+          ],
+          complete: true,
+        },
+      };
+      const { ctx, invoke } = fakeCtx(responses);
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        await ui.bootstrapSession(target, authority.sessionId, true, authority);
+        await ui.reconcileNativeQueued(target, authority);
+        const reconcileCalls = invoke.mock.calls.filter(([verb]) => verb === "reconcile_native_queued");
+        expect(reconcileCalls).toHaveLength(1);
+        expect(reconcileCalls[0][1]).toEqual(
+          expect.objectContaining({
+            agentId: authority.agentId,
+            sessionId: authority.sessionId,
+            expectedGatewayUrl: authority.gatewayUrl,
+            sourceGeneration: "source",
+          }),
+        );
+        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
+          .toEqual([stillWaiting.commandId]);
+      } finally {
+        ui.dispose();
+      }
+    });
+
+    it("rejects stale-generation or mismatched-text reconcile replies and retries after transient failure", async () => {
+      const command = nativeCommand(1);
+      const status = {
+        ...CONNECTED.status,
+        recordingMode: "gateway",
+        localOperatorName: "operator",
+        localOperatorProject: "default",
+        writeAuthenticated: true,
+      };
+      let mode: "fail" | "stale_gen" | "wrong_text" | "valid" = "fail";
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED,
+        status,
+        queue_snapshot: {
+          target, sessionId: authority.sessionId, sourceGeneration: "source",
+          seq: 1, revision: 1, commands: [command],
+        },
+        observe_tail: { events: [], live: true, sourceGeneration: "source" },
+        submission_recovery: {
+          sessionId: authority.sessionId, sourceGeneration: "source", entries: [], dismissed: [],
+        },
+        session_transcript_cached: null,
+        session_transcript: {
+          events: [], has_before: false, has_after: false,
+          cursors: { before: null, after: null },
+          head: { root_id: "file-1", revision: 10 },
+          recording_mode: "gateway",
+        },
+        reconcile_native_queued: () => {
+          if (mode === "fail") return Promise.reject(new Error("Gateway temporarily unavailable"));
+          if (mode === "stale_gen") {
+            return {
+              sessionId: authority.sessionId,
+              sourceGeneration: "older-source",
+              delivered: [{ commandId: command.commandId, clientMessageId: command.clientMessageId, text: command.text }],
+              complete: true,
+            };
+          }
+          if (mode === "wrong_text") {
+            return {
+              sessionId: authority.sessionId,
+              sourceGeneration: "source",
+              delivered: [{ commandId: command.commandId, clientMessageId: command.clientMessageId, text: "different text" }],
+              complete: true,
+            };
+          }
+          return {
+            sessionId: authority.sessionId,
+            sourceGeneration: "source",
+            delivered: [{ commandId: command.commandId, clientMessageId: command.clientMessageId, text: command.text }],
+            complete: true,
+          };
+        },
+      });
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        await ui.bootstrapSession(target, authority.sessionId, true, authority);
+        await ui.reconcileNativeQueued(target, authority);
+        // Transient failure must not hide the row and must remain retryable.
+        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
+          .toEqual([command.commandId]);
+
+        mode = "stale_gen";
+        await ui.reconcileNativeQueued(target, authority);
+        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
+          .toEqual([command.commandId]);
+
+        mode = "wrong_text";
+        await ui.reconcileNativeQueued(target, authority);
+        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
+          .toEqual([command.commandId]);
+
+        // Force a fresh check after clearing cache/reconnect.
+        ui.sessionStream.recordNativeSubmissions(
+          ui.sessionLaneKey(target, authority),
+          authority.sessionId,
+          [{ commandId: command.commandId, clientMessageId: command.clientMessageId, text: "different text" }],
+        );
+        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
+          .toEqual([command.commandId]);
+
+        ui.sessionStream.recordNativeSubmissions(
+          ui.sessionLaneKey(target, authority),
+          authority.sessionId,
+          [{ commandId: command.commandId, clientMessageId: command.clientMessageId, text: command.text }],
+        );
+        expect(ui.queueProjection(target, authority).messages).toEqual([]);
+        expect(invoke.mock.calls.filter(([verb]) => verb === "reconcile_native_queued").length).toBeGreaterThanOrEqual(3);
+      } finally {
+        ui.dispose();
+      }
+    });
+
+    it("matches saved user_input records across evidence.v1 occurrence and processing.v1 schemas", () => {
+      const { ctx } = fakeCtx(CONNECTED);
+      const ui = new NexusUi(ctx);
+      try {
+        const lane = ui.sessionLaneKey(target, authority);
+        const occCmd = nativeCommand(1);
+        const procCmd = nativeCommand(2);
+        const rejectedCmd = nativeCommand(3);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        applySnapshot(ui, lane, 3, [occCmd, procCmd, rejectedCmd]);
+        const binding = {
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          sessionId: authority.sessionId,
+        };
+        const evidenceRow = {
+          id: "nexus-evidence:v1:occ-1",
+          role: "evidence",
+          when: 0,
+          text: "",
+          evidence: {
+            binding,
+            recordingId: "rec-1",
+            nativeVersion: { fileIdentity: "f1", branchId: "main", revision: 1 },
+            kind: "user_input",
+            label: "source observation",
+            entry: {
+              revision: 1,
+              ordinal: 0,
+              branch_id: "main",
+              record: {
+                schema: "nexus.recording.evidence.v1",
+                kind: "nexus.recording.evidence.v1",
+                record_id: "rec-occ-1",
+                payload: {
+                  version: 1,
+                  binding,
+                  ordinal: 1,
+                  type: "occurrence",
+                  envelope: {
+                    event: {
+                      type: "agent.update",
+                      sessionId: authority.sessionId,
+                      kind: "user_input",
+                      data: { text: occCmd.text, clientMessageId: occCmd.clientMessageId },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        };
+        const processingRow = {
+          id: "nexus-processing:v1:proc-1",
+          role: "evidence",
+          when: 0,
+          text: "",
+          evidence: {
+            binding,
+            recordingId: "rec-1",
+            nativeVersion: { fileIdentity: "f1", branchId: "main", revision: 2 },
+            kind: "user_input",
+            label: "processing observation",
+            entry: {
+              revision: 2,
+              ordinal: 0,
+              branch_id: "main",
+              record: {
+                schema: "nexus.recording.processing.v1",
+                kind: "nexus.recording.processing.v1",
+                record_id: "rec-proc-1",
+                payload: {
+                  version: 1,
+                  binding,
+                  handoff: {
+                    event: "agent.output",
+                    binding: { agentId: authority.agentId, runtimeId: authority.sessionId, sessionId: authority.sessionId },
+                    prepared: {
+                      resolution: {
+                        action: "continue",
+                        document: {
+                          kind: "user_input",
+                          data: { text: procCmd.text, clientMessageId: procCmd.clientMessageId },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        };
+        const rejectedRow = {
+          id: "nexus-processing:v1:proc-rej",
+          role: "evidence",
+          when: 0,
+          text: "",
+          evidence: {
+            binding,
+            recordingId: "rec-1",
+            nativeVersion: { fileIdentity: "f1", branchId: "main", revision: 3 },
+            kind: "user_input",
+            label: "processing observation",
+            entry: {
+              revision: 3,
+              ordinal: 0,
+              branch_id: "main",
+              record: {
+                schema: "nexus.recording.processing.v1",
+                kind: "nexus.recording.processing.v1",
+                record_id: "rec-proc-rej",
+                payload: {
+                  version: 1,
+                  binding,
+                  handoff: {
+                    event: "agent.input",
+                    binding: { agentId: authority.agentId, runtimeId: authority.sessionId, sessionId: authority.sessionId },
+                    prepared: {
+                      resolution: {
+                        action: "reject_input",
+                        document: {
+                          kind: "user_input",
+                          data: { text: rejectedCmd.text, clientMessageId: rejectedCmd.clientMessageId },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        };
+        ui.sessionStream.seed(lane, [evidenceRow, processingRow, rejectedRow], false, 0);
+        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
+          .toEqual([rejectedCmd.commandId]);
+      } finally {
+        ui.dispose();
+      }
+    });
+
+    it("clears a nativeQueued row immediately when Nexus sends a newer completed transition without nativeQueued", () => {
+      const { ctx } = fakeCtx(CONNECTED);
+      const ui = new NexusUi(ctx);
+      try {
+        const lane = ui.sessionLaneKey(target, authority);
+        const cmd = nativeCommand(1);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        applySnapshot(ui, lane, 1, [cmd]);
+        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
+          .toEqual([cmd.commandId]);
+
+        ui.sessionStream.apply({
+          session: lane,
+          op: "queue_transition",
+          correlationCurrent: true,
+          queueSequence: 2,
+          queueRevision: 2,
+          command: {
+            commandId: cmd.commandId,
+            clientMessageId: cmd.clientMessageId,
+            sessionId: cmd.sessionId,
+            text: cmd.text,
+            state: "completed",
+            mode: "queue",
+            createdAt: cmd.createdAt,
+            sequence: 2,
+            revision: 2,
+            correlationOwned: true,
+          },
+        });
+        expect(ui.queueProjection(target, authority).messages).toEqual([]);
+        expect(ui.sessionStream.getSnapshot(lane).queueCommands.get(cmd.commandId)?.nativeQueued)
+          .toBeUndefined();
+      } finally {
+        ui.dispose();
+      }
+    });
   });
 
   describe("persistent queue dismissal", () => {

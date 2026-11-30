@@ -225,6 +225,12 @@ fact keyed by stable identity.
   its lane observes a native `user_input` with the exact client message ID and
   text. Lens retains that observation while the command remains in the bounded
   queue projection, including across transcript removal, eviction and reconnect.
+  On load and after restart, Lens reconciles unresolved owned `nativeQueued`
+  commands against Nexus's committed Gateway `user_input` history (matching exact
+  gateway, agent, session, `clientMessageId`, and text across hook, occurrence,
+  and processing records) and persists verified delivery proofs per viewer so
+  already-delivered rows never linger across restarts or pagination. Waits of
+  an hour or more display in hours and minutes (`1h 0m`, `21h 35m`).
   Dismissal filters the status viewport without deleting retained command facts
   used for transcript withholding. Hidden facts still reconcile receipts and
   snapshots; stable client correlation carries dismissal to the durable command

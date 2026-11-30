@@ -2204,6 +2204,20 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
       expect(screen.queryByLabelText(/^Waiting /u)).toBeNull();
     });
 
+    it("formats waits of an hour or more in hours and minutes", () => {
+      mockListProviders.mockResolvedValue([]);
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date("2026-11-30T10:00:00Z"));
+        renderComposerWithAuxiliaryBar(
+          nativeQueueContract({ timestamp: Date.now() - 77_724_000 }),
+        );
+        expect(screen.getByLabelText("Waiting 21h 35m")).toBeTruthy();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("offers one lane action above multiple native rows and keeps them Queued", async () => {
       let finish!: () => void;
       const sendQueuedNow = vi.fn(

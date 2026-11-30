@@ -440,6 +440,8 @@ export class NexusUi {
   // One in-flight send per exact lane, tagged with the source epoch it started under: a caller under a
   // newer source never joins (or inherits the result of) an older send.
   private readonly queuedSends = new Map<string, { epoch: unknown; send: Promise<unknown> }>();
+  private readonly nativeQueueReconcileInFlight = new Set<string>();
+  private readonly nativeQueueReconcileChecked = new Set<string>();
   private readonly submissionRecovery = new SubmissionRecoveryLoop();
   private readonly submissionRecoveryWatches = new Map<
     string,
@@ -551,6 +553,8 @@ export class NexusUi {
         this.sessionModels.invalidateCallerCorrelations();
         this.sessionSourceEpoch = {};
         this.pendingSessionMutations = [];
+        this.nativeQueueReconcileChecked.clear();
+        this.nativeQueueReconcileInFlight.clear();
       }
       this.sessionSourceGeneration = source;
       if (
@@ -790,6 +794,8 @@ export class NexusUi {
     this.sessionPageLoads.clear();
     this.sessionDeltaLoads.clear();
     this.blockedSessionBeforeCursors.clear();
+    this.nativeQueueReconcileInFlight.clear();
+    this.nativeQueueReconcileChecked.clear();
   }
 
   private flushSessionMutations(): void {
@@ -805,13 +811,35 @@ export class NexusUi {
         (mutation): mutation is NexusSessionStreamMutation => mutation !== null,
       );
     this.sessionStream.applyBatch(routed);
+    const reconcileLanes = new Map<
+      string,
+      { target: string; authority?: NexusSessionLaneAuthority }
+    >();
     for (const mutation of routed) {
+      if (
+        mutation.op === "queue_snapshot" ||
+        mutation.op === "queue_transition"
+      ) {
+        const laneKey = mutation.laneKey?.trim() || mutation.session;
+        const obs = this.sessionObserverRefs.get(laneKey);
+        if (obs) {
+          reconcileLanes.set(laneKey, {
+            target: obs.target,
+            authority: obs.authority,
+          });
+        } else if (mutation.session) {
+          reconcileLanes.set(laneKey, { target: mutation.session });
+        }
+      }
       if (mutation.op === "input_error" && typeof mutation.error === "string") {
         this.ctx.fail(
           `nexus.send(${mutation.session})`,
           new Error(mutation.error),
         );
       }
+    }
+    for (const lane of reconcileLanes.values()) {
+      void this.reconcileNativeQueued(lane.target, lane.authority);
     }
   }
 
@@ -1589,7 +1617,7 @@ export class NexusUi {
               this.bindRuntimeSession(target, authoritativeSessionId, authority);
             }
             const queue = normalizeQueueSnapshot(target, snapshot);
-            if (queue)
+            if (queue) {
               this.sessionStream.apply({
                 ...queue,
                 correlationCurrent:
@@ -1598,6 +1626,8 @@ export class NexusUi {
                 laneKey: key,
                 observationReadCurrent: observationReadCurrent(),
               });
+              void this.reconcileNativeQueued(target, authority);
+            }
             return this.bootstrapSession(
               target,
               authoritativeSessionId ?? runtimeSessionId,
@@ -1625,6 +1655,7 @@ export class NexusUi {
     this.keptSessionLoads.clear();
     this.observedTailRevisions.clear();
     this.sessionBootstraps.clear();
+    this.nativeQueueReconcileChecked.clear();
     this.sessionStream.clearTranscriptRows();
   }
 
@@ -1831,6 +1862,21 @@ export class NexusUi {
         }
         if (pactResult.status === "fulfilled") {
           this.blockedSessionBeforeCursors.delete(key);
+          const sessionIdForGap = this.sessionStream.getSnapshot(key).runtimeSessionId;
+          if (
+            gatewayHistory &&
+            !append &&
+            sessionIdForGap &&
+            current.rows.size > 0 &&
+            !durableRows.some((row) => current.rows.has(rowIdentity(row)))
+          ) {
+            for (const checkedKey of [...this.nativeQueueReconcileChecked]) {
+              if (checkedKey.includes(JSON.stringify(sessionIdForGap))) {
+                this.nativeQueueReconcileChecked.delete(checkedKey);
+              }
+            }
+            void this.reconcileNativeQueued(target, authority);
+          }
         }
         const queue = normalizeQueueSnapshot(
           target,
@@ -1838,7 +1884,7 @@ export class NexusUi {
             ? observeResult.value.queue
             : null,
         );
-        if (queue)
+        if (queue) {
           this.sessionStream.apply({
             ...queue,
             correlationCurrent:
@@ -1847,6 +1893,8 @@ export class NexusUi {
             laneKey: key,
             observationReadCurrent: observationCurrent,
           });
+          void this.reconcileNativeQueued(target, authority);
+        }
         // Stopgap (2026-11-25): a live stream stuck behind the saved history.
         if (gatewayHistory && pactResult.status === "fulfilled") {
           const tail = observeResult.status === "fulfilled" ? observeResult.value : null;
@@ -2928,7 +2976,7 @@ export class NexusUi {
         );
       }
     }
-    if (mutation)
+    if (mutation) {
       this.sessionStream.apply({
         ...mutation,
         correlationCurrent:
@@ -2937,6 +2985,147 @@ export class NexusUi {
         laneKey: lane.key,
         observationReadCurrent: observationReadCurrent(),
       });
+      void this.reconcileNativeQueued(target, authority);
+    }
+  }
+
+  /** Reconcile completed `nativeQueued` commands against committed Gateway
+   * `user_input` history when their delivery row is older than the currently
+   * loaded transcript page (or after a Lens/daemon restart). */
+  async reconcileNativeQueued(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): Promise<void> {
+    if (this.disposed) return;
+    const status = this.store.getSnapshot().status;
+    const sourceGeneration = this.sessionSourceGeneration;
+    if (
+      !status?.connected ||
+      status.recordingMode !== "gateway" ||
+      this.store.replacingPublishedAuthority ||
+      this.store.getSnapshot().gatewayOffline ||
+      !sourceGeneration
+    ) {
+      return;
+    }
+    const key = this.sessionLaneKey(target, authority);
+    const args = this.sessionHistoryArgs(target, authority);
+    const expectedGatewayUrl =
+      typeof args.expectedGatewayUrl === "string" ? args.expectedGatewayUrl : "";
+    const agentId = typeof args.agentId === "string" ? args.agentId : "";
+    const sessionId = typeof args.sessionId === "string" ? args.sessionId : "";
+    const name = typeof args.name === "string" ? args.name : target;
+    if (!expectedGatewayUrl || !agentId || !sessionId) return;
+    const state = this.sessionStream.getSnapshot(key);
+    if (state.runtimeSessionId !== sessionId || !state.queueCommands.size) {
+      return;
+    }
+    const toCheck: Array<{
+      commandId: string;
+      clientMessageId: string;
+      text: string;
+    }> = [];
+    const checkKeys: string[] = [];
+    for (const command of state.queueCommands.values()) {
+      const clientId = command.clientMessageId;
+      if (
+        command.state !== "completed" ||
+        command.nativeQueued !== true ||
+        command.sessionId !== sessionId ||
+        !clientId ||
+        !this.isCurrentQueueCorrelation(command, clientId)
+      ) {
+        continue;
+      }
+      const observed = state.nativeSubmissions.get(clientId);
+      if (observed?.commandId === command.commandId && observed.text === command.text) {
+        continue;
+      }
+      const checkKey = JSON.stringify([
+        sourceGeneration,
+        expectedGatewayUrl,
+        agentId,
+        sessionId,
+        command.commandId,
+        clientId,
+        command.text,
+      ]);
+      if (
+        this.nativeQueueReconcileInFlight.has(checkKey) ||
+        this.nativeQueueReconcileChecked.has(checkKey)
+      ) {
+        continue;
+      }
+      toCheck.push({
+        commandId: command.commandId,
+        clientMessageId: clientId,
+        text: command.text,
+      });
+      checkKeys.push(checkKey);
+    }
+    if (toCheck.length === 0) return;
+
+    let lane: ReturnType<NexusUi["captureQueueLane"]>;
+    try {
+      lane = this.captureQueueLane(target, authority);
+    } catch {
+      return;
+    }
+    for (const checkKey of checkKeys) {
+      this.nativeQueueReconcileInFlight.add(checkKey);
+    }
+    try {
+      const result = await this.ctx.backend.invoke<{
+        sessionId?: string;
+        sourceGeneration?: string;
+        delivered?: Array<{
+          commandId: string;
+          clientMessageId: string;
+          text: string;
+        }>;
+        complete?: boolean;
+      }>("reconcile_native_queued", {
+        name,
+        agentId,
+        sessionId,
+        expectedGatewayUrl,
+        sourceGeneration,
+        commands: toCheck,
+      });
+      if (
+        this.disposed ||
+        !lane.isCurrent() ||
+        this.sessionSourceGeneration !== sourceGeneration ||
+        !result ||
+        result.sessionId !== sessionId ||
+        result.sourceGeneration !== sourceGeneration
+      ) {
+        return;
+      }
+      for (const checkKey of checkKeys) {
+        if (this.nativeQueueReconcileChecked.size >= 1024) {
+          const oldest = this.nativeQueueReconcileChecked.values().next().value;
+          if (typeof oldest === "string") {
+            this.nativeQueueReconcileChecked.delete(oldest);
+          }
+        }
+        this.nativeQueueReconcileChecked.add(checkKey);
+      }
+      if (Array.isArray(result.delivered) && result.delivered.length > 0) {
+        this.sessionStream.recordNativeSubmissions(
+          key,
+          sessionId,
+          result.delivered,
+        );
+      }
+    } catch {
+      // Transient reconciliation failure leaves rows unresolved and unchecked so
+      // a subsequent snapshot or reconnect retries without hiding genuinely queued input.
+    } finally {
+      for (const checkKey of checkKeys) {
+        this.nativeQueueReconcileInFlight.delete(checkKey);
+      }
+    }
   }
 
   private startSubmissionRecovery(
@@ -3098,6 +3287,9 @@ export class NexusUi {
                 ? entry.lookupRevision
                 : undefined,
           });
+          if (command.state === "completed" && command.nativeQueued === true) {
+            void this.reconcileNativeQueued(target, authority);
+          }
           const applied = this.sessionStream
             .getSnapshot(key)
             .queueCommands.get(command.commandId);

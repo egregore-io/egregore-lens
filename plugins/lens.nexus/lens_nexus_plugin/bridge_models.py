@@ -1025,6 +1025,28 @@ class NexusQueueDismissArgs(_Camel):
     evidence: Literal["unconfirmed", "other"]
 
 
+class NexusNativeQueuedItem(_Camel):
+    command_id: StrictStr = Field(alias="commandId", min_length=1, max_length=256)
+    client_message_id: StrictStr = Field(alias="clientMessageId", min_length=1, max_length=256)
+    text: StrictStr = Field(max_length=524_288)
+
+
+class NexusReconcileNativeQueuedArgs(_Camel):
+    name: StrictStr
+    agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
+    session_id: StrictStr = Field(alias="sessionId", min_length=1, max_length=256)
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", min_length=1, max_length=4096)
+    source_generation: StrictStr = Field(alias="sourceGeneration", min_length=1, max_length=256)
+    commands: list[NexusNativeQueuedItem] = Field(min_length=1, max_length=128)
+
+
+class NexusReconcileNativeQueuedResult(_Camel):
+    session_id: StrictStr = Field(alias="sessionId")
+    source_generation: StrictStr = Field(alias="sourceGeneration")
+    delivered: list[NexusNativeQueuedItem] = Field(default_factory=list)
+    complete: bool = True
+
+
 class NexusReadMessageArgs(_Camel):
     id: str
 

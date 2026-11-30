@@ -101,6 +101,46 @@ export function operatorInput(row: NexusStreamRow): { clientMessageId?: string |
       const clientMessageId = document.data.clientMessageId;
       return { text: document.data.text, clientMessageId: typeof clientMessageId === "string" ? clientMessageId : null };
     }
+    const entry = row.evidence.entry;
+    if (entry?.record.schema === "nexus.recording.evidence.v1") {
+      const payload = entry.record.payload as {
+        type?: unknown;
+        envelope?: { event?: { type?: unknown; sessionId?: unknown; kind?: unknown; data?: unknown } };
+      } | undefined;
+      const ev = payload?.type === "occurrence" ? payload.envelope?.event : undefined;
+      if (
+        ev?.type === "agent.update" &&
+        ev.sessionId === row.evidence.binding.sessionId &&
+        ev.kind === "user_input" &&
+        ev.data && typeof ev.data === "object" && !Array.isArray(ev.data)
+      ) {
+        const data = ev.data as Record<string, unknown>;
+        if (typeof data.text === "string") {
+          const clientMessageId = data.clientMessageId;
+          return { text: data.text, clientMessageId: typeof clientMessageId === "string" ? clientMessageId : null };
+        }
+      }
+    } else if (entry?.record.schema === "nexus.recording.processing.v1") {
+      const payload = entry.record.payload as { handoff?: unknown } | undefined;
+      const handoff = (payload?.handoff ?? entry.processing) as {
+        event?: unknown;
+        binding?: { sessionId?: unknown };
+        prepared?: { resolution?: { action?: unknown; document?: { kind?: unknown; data?: unknown } } };
+      } | undefined;
+      const doc =
+        handoff?.event === "agent.output" &&
+        handoff.binding?.sessionId === row.evidence.binding.sessionId &&
+        handoff.prepared?.resolution?.action === "continue"
+          ? handoff.prepared.resolution.document
+          : undefined;
+      if (doc?.kind === "user_input" && doc.data && typeof doc.data === "object" && !Array.isArray(doc.data)) {
+        const data = doc.data as Record<string, unknown>;
+        if (typeof data.text === "string") {
+          const clientMessageId = data.clientMessageId;
+          return { text: data.text, clientMessageId: typeof clientMessageId === "string" ? clientMessageId : null };
+        }
+      }
+    }
     return null;
   }
   if (row.role !== "operator") return null;
@@ -1841,7 +1881,7 @@ export class NexusSessionStreamStore {
       const previous =
         queueCommands.get(mutation.command.commandId) ??
         (optimisticId ? current.queueCommands.get(optimisticId) : undefined);
-      const updated = {
+      const updated: NexusQueueCommand = {
         ...previous,
         ...mutation.command,
         ...(knownClientMessageId
@@ -1852,6 +1892,14 @@ export class NexusSessionStreamStore {
         createdAt:
           mutation.command.createdAt || previous?.createdAt || Date.now(),
       };
+      if (
+        !(
+          mutation.command.state === "completed" &&
+          mutation.command.nativeQueued === true
+        )
+      ) {
+        delete updated.nativeQueued;
+      }
       queueCommands.set(mutation.command.commandId, updated);
       trimQueueCommands(queueCommands);
       this.commit(mutation.session, {
@@ -2236,6 +2284,41 @@ export class NexusSessionStreamStore {
       }
     }
     return observed ?? prior;
+  }
+
+  recordNativeSubmissions(
+    session: string,
+    runtimeSessionId: string,
+    delivered: readonly { commandId: string; clientMessageId: string; text: string }[],
+  ): void {
+    if (!session || !runtimeSessionId || delivered.length === 0) return;
+    const current = this.currentState(session);
+    if (current.runtimeSessionId !== runtimeSessionId || !current.queueCommands.size) return;
+    let next: Map<string, NativeSubmission> | undefined;
+    for (const item of delivered) {
+      const command = current.queueCommands.get(item.commandId);
+      if (
+        !command ||
+        command.sessionId !== runtimeSessionId ||
+        command.correlationOwned !== true ||
+        !command.clientMessageId ||
+        command.clientMessageId !== item.clientMessageId ||
+        command.text !== item.text
+      ) {
+        continue;
+      }
+      const existing = (next ?? current.nativeSubmissions).get(item.clientMessageId);
+      if (existing?.commandId === command.commandId && existing.text === command.text) {
+        continue;
+      }
+      next ??= new Map(current.nativeSubmissions);
+      next.set(item.clientMessageId, { commandId: command.commandId, text: command.text });
+    }
+    if (!next) return;
+    this.commit(session, {
+      ...current,
+      nativeSubmissions: next,
+    });
   }
 
   private commit(session: string, state: NexusSessionStreamState): void {

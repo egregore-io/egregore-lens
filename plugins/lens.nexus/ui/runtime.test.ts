@@ -749,24 +749,187 @@ describe("NexusUi session runtime contract", () => {
         expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
           .toEqual([command.commandId]);
 
-        // Force a fresh check after clearing cache/reconnect.
-        ui.sessionStream.recordNativeSubmissions(
-          ui.sessionLaneKey(target, authority),
-          authority.sessionId,
-          [{ commandId: command.commandId, clientMessageId: command.clientMessageId, text: "different text" }],
-        );
-        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
-          .toEqual([command.commandId]);
-
-        ui.sessionStream.recordNativeSubmissions(
-          ui.sessionLaneKey(target, authority),
-          authority.sessionId,
-          [{ commandId: command.commandId, clientMessageId: command.clientMessageId, text: command.text }],
-        );
+        // A rejected wrong-text proof must NOT permanently suppress later production reconciliation:
+        // once valid history lands and a later same-source snapshot refreshes, production reconcile retires it.
+        mode = "valid";
+        await ui.refreshQueueProjection(target, authority);
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
         expect(ui.queueProjection(target, authority).messages).toEqual([]);
-        expect(invoke.mock.calls.filter(([verb]) => verb === "reconcile_native_queued").length).toBeGreaterThanOrEqual(3);
+        expect(invoke.mock.calls.filter(([verb]) => verb === "reconcile_native_queued").length).toBeGreaterThanOrEqual(4);
       } finally {
         ui.dispose();
+      }
+    });
+
+    it("retries empty complete and bounded partial misses on later same-source snapshot/history updates and retires only proved rows", async () => {
+      const flush = async () => {
+        for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      };
+      const cmd1 = nativeCommand(1);
+      const cmd2 = nativeCommand(2);
+      const status = {
+        ...CONNECTED.status,
+        localOperatorName: "Earl",
+        localOperatorProject: "default",
+        writeAuthenticated: true,
+      };
+      let reconcileResult: {
+        delivered: Array<{ commandId: string; clientMessageId: string; text: string }>;
+        complete: boolean;
+      } = { delivered: [], complete: true };
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED,
+        status,
+        queue_snapshot: {
+          target, sessionId: authority.sessionId, sourceGeneration: "source",
+          seq: 2, revision: 2, commands: [cmd1, cmd2],
+        },
+        observe_tail: { events: [], live: true, sourceGeneration: "source" },
+        submission_recovery: {
+          sessionId: authority.sessionId, sourceGeneration: "source", entries: [], dismissed: [],
+        },
+        session_transcript_cached: null,
+        session_transcript: {
+          events: [], has_before: false, has_after: false,
+          cursors: { before: null, after: null },
+          head: { root_id: "file-1", revision: 10 },
+          recording_mode: "gateway",
+        },
+        reconcile_native_queued: () => ({
+          sessionId: authority.sessionId,
+          sourceGeneration: "source",
+          ...reconcileResult,
+        }),
+      });
+      const reconcileCount = () =>
+        invoke.mock.calls.filter(([verb]) => verb === "reconcile_native_queued").length;
+
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        await ui.bootstrapSession(target, authority.sessionId, true, authority);
+        await flush();
+        const afterInitial = reconcileCount();
+        expect(afterInitial).toBeGreaterThanOrEqual(1);
+        // First reconcile returned empty complete while genuinely queued: both rows stay Queued.
+        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
+          .toEqual([cmd1.commandId, cmd2.commandId]);
+
+        // Immediate repeat with no new same-source progress and inside backoff is deduplicated.
+        await ui.reconcileNativeQueued(target, authority);
+        expect(reconcileCount()).toBe(afterInitial);
+
+        // Commit only cmd1 to saved history without live echo; a later same-source queue snapshot
+        // makes the reconcile eligible again and retires ONLY cmd1 while cmd2 remains Queued.
+        reconcileResult = {
+          delivered: [{ commandId: cmd1.commandId, clientMessageId: cmd1.clientMessageId, text: cmd1.text }],
+          complete: false, // bounded partial scan still leaves cmd2 unproved
+        };
+        await ui.refreshQueueProjection(target, authority);
+        await flush();
+        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
+          .toEqual([cmd2.commandId]);
+        const afterPartial = reconcileCount();
+        expect(afterPartial).toBeGreaterThan(afterInitial);
+
+        // Bounded partial miss for cmd2 is also deduplicated immediately without progress,
+        // then retires cmd2 on a later same-source saved-history update.
+        await ui.reconcileNativeQueued(target, authority);
+        expect(reconcileCount()).toBe(afterPartial);
+
+        reconcileResult = {
+          delivered: [{ commandId: cmd2.commandId, clientMessageId: cmd2.clientMessageId, text: cmd2.text }],
+          complete: true,
+        };
+        await ui.bootstrapSession(target, authority.sessionId, true, authority);
+        await flush();
+        expect(ui.queueProjection(target, authority).messages).toEqual([]);
+        // Durable positive proofs prevent any further reconcile calls once both are installed.
+        const afterSettled = reconcileCount();
+        await ui.refreshQueueProjection(target, authority);
+        await flush();
+        await ui.reconcileNativeQueued(target, authority);
+        expect(reconcileCount()).toBe(afterSettled);
+      } finally {
+        ui.dispose();
+      }
+    });
+
+    it("keeps single-flight deduplication and retries a missed nativeQueued row after bounded backoff", async () => {
+      vi.useFakeTimers();
+      const cmd = nativeCommand(9);
+      const status = {
+        ...CONNECTED.status,
+        localOperatorName: "Earl",
+        localOperatorProject: "default",
+        writeAuthenticated: true,
+      };
+      let releaseFirst!: () => void;
+      let calls = 0;
+      let deliverNow = false;
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED,
+        status,
+        queue_snapshot: {
+          target, sessionId: authority.sessionId, sourceGeneration: "source",
+          seq: 1, revision: 1, commands: [cmd],
+        },
+        observe_tail: { events: [], live: true, sourceGeneration: "source" },
+        submission_recovery: {
+          sessionId: authority.sessionId, sourceGeneration: "source", entries: [], dismissed: [],
+        },
+        session_transcript_cached: null,
+        session_transcript: {
+          events: [], has_before: false, has_after: false,
+          cursors: { before: null, after: null },
+          head: { root_id: "file-1", revision: 10 },
+          recording_mode: "gateway",
+        },
+        reconcile_native_queued: async () => {
+          calls += 1;
+          if (calls === 1) {
+            await new Promise<void>((resolve) => { releaseFirst = resolve; });
+            return { sessionId: authority.sessionId, sourceGeneration: "source", delivered: [], complete: false };
+          }
+          return {
+            sessionId: authority.sessionId,
+            sourceGeneration: "source",
+            delivered: deliverNow
+              ? [{ commandId: cmd.commandId, clientMessageId: cmd.clientMessageId, text: cmd.text }]
+              : [],
+            complete: true,
+          };
+        },
+      });
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        ui.sessionStream.bindRuntimeSession(ui.sessionLaneKey(target, authority), authority.sessionId);
+        // Establish same-source authority via refreshQueueProjection (starts first in-flight reconcile).
+        await ui.refreshQueueProjection(target, authority);
+        expect(calls).toBe(1);
+
+        // An overlapping reconcile call while call #1 is still in flight shares single-flight deduplication.
+        await ui.reconcileNativeQueued(target, authority);
+        expect(invoke.mock.calls.filter(([verb]) => verb === "reconcile_native_queued")).toHaveLength(1);
+        releaseFirst();
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
+          .toEqual([cmd.commandId]);
+
+        // Inside the initial 1.5s backoff window without new progress, repeat call is skipped.
+        deliverNow = true;
+        await ui.reconcileNativeQueued(target, authority);
+        expect(calls).toBe(1);
+
+        // Once the bounded backoff elapses, the next call runs and retires the proved row.
+        vi.advanceTimersByTime(1_600);
+        await ui.reconcileNativeQueued(target, authority);
+        expect(calls).toBe(2);
+        expect(ui.queueProjection(target, authority).messages).toEqual([]);
+      } finally {
+        ui.dispose();
+        vi.useRealTimers();
       }
     });
 

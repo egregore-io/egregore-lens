@@ -441,7 +441,14 @@ export class NexusUi {
   // newer source never joins (or inherits the result of) an older send.
   private readonly queuedSends = new Map<string, { epoch: unknown; send: Promise<unknown> }>();
   private readonly nativeQueueReconcileInFlight = new Set<string>();
-  private readonly nativeQueueReconcileChecked = new Set<string>();
+  // Retryable misses keyed by exact checkKey. Only an exact positive proof
+  // installed in sessionStream.nativeSubmissions is durable; misses retry once
+  // the lane observes newer same-source queue/history progress or bounded backoff elapses.
+  private readonly nativeQueueReconcileMisses = new Map<
+    string,
+    { witness: string; nextEligibleAt: number; misses: number }
+  >();
+  private readonly nativeQueueReconcileProgress = new Map<string, number>();
   private readonly submissionRecovery = new SubmissionRecoveryLoop();
   private readonly submissionRecoveryWatches = new Map<
     string,
@@ -553,7 +560,8 @@ export class NexusUi {
         this.sessionModels.invalidateCallerCorrelations();
         this.sessionSourceEpoch = {};
         this.pendingSessionMutations = [];
-        this.nativeQueueReconcileChecked.clear();
+        this.nativeQueueReconcileMisses.clear();
+        this.nativeQueueReconcileProgress.clear();
         this.nativeQueueReconcileInFlight.clear();
       }
       this.sessionSourceGeneration = source;
@@ -795,7 +803,8 @@ export class NexusUi {
     this.sessionDeltaLoads.clear();
     this.blockedSessionBeforeCursors.clear();
     this.nativeQueueReconcileInFlight.clear();
-    this.nativeQueueReconcileChecked.clear();
+    this.nativeQueueReconcileMisses.clear();
+    this.nativeQueueReconcileProgress.clear();
   }
 
   private flushSessionMutations(): void {
@@ -839,6 +848,8 @@ export class NexusUi {
       }
     }
     for (const lane of reconcileLanes.values()) {
+      const laneKey = this.sessionLaneKey(lane.target, lane.authority);
+      this.bumpNativeQueueReconcileProgress(laneKey);
       void this.reconcileNativeQueued(lane.target, lane.authority);
     }
   }
@@ -1626,7 +1637,6 @@ export class NexusUi {
                 laneKey: key,
                 observationReadCurrent: observationReadCurrent(),
               });
-              void this.reconcileNativeQueued(target, authority);
             }
             return this.bootstrapSession(
               target,
@@ -1655,7 +1665,8 @@ export class NexusUi {
     this.keptSessionLoads.clear();
     this.observedTailRevisions.clear();
     this.sessionBootstraps.clear();
-    this.nativeQueueReconcileChecked.clear();
+    this.nativeQueueReconcileMisses.clear();
+    this.nativeQueueReconcileProgress.clear();
     this.sessionStream.clearTranscriptRows();
   }
 
@@ -1860,22 +1871,11 @@ export class NexusUi {
             turnEndObserved: false,
           });
         }
+        let shouldReconcileNativeQueued = false;
         if (pactResult.status === "fulfilled") {
           this.blockedSessionBeforeCursors.delete(key);
-          const sessionIdForGap = this.sessionStream.getSnapshot(key).runtimeSessionId;
-          if (
-            gatewayHistory &&
-            !append &&
-            sessionIdForGap &&
-            current.rows.size > 0 &&
-            !durableRows.some((row) => current.rows.has(rowIdentity(row)))
-          ) {
-            for (const checkedKey of [...this.nativeQueueReconcileChecked]) {
-              if (checkedKey.includes(JSON.stringify(sessionIdForGap))) {
-                this.nativeQueueReconcileChecked.delete(checkedKey);
-              }
-            }
-            void this.reconcileNativeQueued(target, authority);
+          if (gatewayHistory && !append) {
+            shouldReconcileNativeQueued = true;
           }
         }
         const queue = normalizeQueueSnapshot(
@@ -1893,6 +1893,10 @@ export class NexusUi {
             laneKey: key,
             observationReadCurrent: observationCurrent,
           });
+          shouldReconcileNativeQueued = true;
+        }
+        if (shouldReconcileNativeQueued) {
+          this.bumpNativeQueueReconcileProgress(key);
           void this.reconcileNativeQueued(target, authority);
         }
         // Stopgap (2026-11-25): a live stream stuck behind the saved history.
@@ -2959,13 +2963,14 @@ export class NexusUi {
     }
     // Reorder confirmation never rebinds a lane. Ordinary refresh retains its
     // existing daemon-authoritative rollover behavior.
+    let runtimeChanged = false;
     if (runtimeSessionId && minimumSequence === undefined) {
-      const changed = this.bindRuntimeSession(
+      runtimeChanged = this.bindRuntimeSession(
         target,
         runtimeSessionId,
         authority,
       );
-      if (changed) {
+      if (runtimeChanged) {
         void this.bootstrapSession(
           target,
           runtimeSessionId,
@@ -2985,8 +2990,38 @@ export class NexusUi {
         laneKey: lane.key,
         observationReadCurrent: observationReadCurrent(),
       });
-      void this.reconcileNativeQueued(target, authority);
+      if (!runtimeChanged) {
+        this.bumpNativeQueueReconcileProgress(lane.key);
+        void this.reconcileNativeQueued(target, authority);
+      }
     }
+  }
+
+  private bumpNativeQueueReconcileProgress(laneKey: string): void {
+    const next = (this.nativeQueueReconcileProgress.get(laneKey) ?? 0) + 1;
+    if (
+      !this.nativeQueueReconcileProgress.has(laneKey) &&
+      this.nativeQueueReconcileProgress.size >= 256
+    ) {
+      const oldest = this.nativeQueueReconcileProgress.keys().next().value;
+      if (typeof oldest === "string") {
+        this.nativeQueueReconcileProgress.delete(oldest);
+      }
+    }
+    this.nativeQueueReconcileProgress.set(laneKey, next);
+  }
+
+  private nativeQueueProgressWitness(
+    laneKey: string,
+    state: ReturnType<NexusSessionStreamStore["getSnapshot"]>,
+  ): string {
+    return JSON.stringify([
+      this.nativeQueueReconcileProgress.get(laneKey) ?? 0,
+      state.queueSequence,
+      state.queueRevision,
+      state.rows.size,
+      state.beforeCursor ? JSON.stringify(state.beforeCursor) : "",
+    ]);
   }
 
   /** Reconcile completed `nativeQueued` commands against committed Gateway
@@ -3020,12 +3055,19 @@ export class NexusUi {
     if (state.runtimeSessionId !== sessionId || !state.queueCommands.size) {
       return;
     }
+    const nowMs = Date.now();
+    const witnessAtStart = this.nativeQueueProgressWitness(key, state);
     const toCheck: Array<{
       commandId: string;
       clientMessageId: string;
       text: string;
     }> = [];
-    const checkKeys: string[] = [];
+    const checkEntries: Array<{
+      checkKey: string;
+      commandId: string;
+      clientMessageId: string;
+      text: string;
+    }> = [];
     for (const command of state.queueCommands.values()) {
       const clientId = command.clientMessageId;
       if (
@@ -3050,9 +3092,14 @@ export class NexusUi {
         clientId,
         command.text,
       ]);
+      if (this.nativeQueueReconcileInFlight.has(checkKey)) {
+        continue;
+      }
+      const priorMiss = this.nativeQueueReconcileMisses.get(checkKey);
       if (
-        this.nativeQueueReconcileInFlight.has(checkKey) ||
-        this.nativeQueueReconcileChecked.has(checkKey)
+        priorMiss &&
+        priorMiss.witness === witnessAtStart &&
+        nowMs < priorMiss.nextEligibleAt
       ) {
         continue;
       }
@@ -3061,7 +3108,12 @@ export class NexusUi {
         clientMessageId: clientId,
         text: command.text,
       });
-      checkKeys.push(checkKey);
+      checkEntries.push({
+        checkKey,
+        commandId: command.commandId,
+        clientMessageId: clientId,
+        text: command.text,
+      });
     }
     if (toCheck.length === 0) return;
 
@@ -3071,8 +3123,8 @@ export class NexusUi {
     } catch {
       return;
     }
-    for (const checkKey of checkKeys) {
-      this.nativeQueueReconcileInFlight.add(checkKey);
+    for (const entry of checkEntries) {
+      this.nativeQueueReconcileInFlight.add(entry.checkKey);
     }
     try {
       const result = await this.ctx.backend.invoke<{
@@ -3102,15 +3154,6 @@ export class NexusUi {
       ) {
         return;
       }
-      for (const checkKey of checkKeys) {
-        if (this.nativeQueueReconcileChecked.size >= 1024) {
-          const oldest = this.nativeQueueReconcileChecked.values().next().value;
-          if (typeof oldest === "string") {
-            this.nativeQueueReconcileChecked.delete(oldest);
-          }
-        }
-        this.nativeQueueReconcileChecked.add(checkKey);
-      }
       if (Array.isArray(result.delivered) && result.delivered.length > 0) {
         this.sessionStream.recordNativeSubmissions(
           key,
@@ -3118,12 +3161,41 @@ export class NexusUi {
           result.delivered,
         );
       }
+      const stateAfter = this.sessionStream.getSnapshot(key);
+      const completedAt = Date.now();
+      for (const entry of checkEntries) {
+        const installed = stateAfter.nativeSubmissions.get(entry.clientMessageId);
+        if (
+          installed?.commandId === entry.commandId &&
+          installed.text === entry.text
+        ) {
+          this.nativeQueueReconcileMisses.delete(entry.checkKey);
+          continue;
+        }
+        const prev = this.nativeQueueReconcileMisses.get(entry.checkKey);
+        const misses = (prev?.misses ?? 0) + 1;
+        const backoffMs = Math.min(30_000, 1_500 * 2 ** Math.min(misses - 1, 4));
+        if (
+          !this.nativeQueueReconcileMisses.has(entry.checkKey) &&
+          this.nativeQueueReconcileMisses.size >= 1024
+        ) {
+          const oldest = this.nativeQueueReconcileMisses.keys().next().value;
+          if (typeof oldest === "string") {
+            this.nativeQueueReconcileMisses.delete(oldest);
+          }
+        }
+        this.nativeQueueReconcileMisses.set(entry.checkKey, {
+          witness: witnessAtStart,
+          nextEligibleAt: completedAt + backoffMs,
+          misses,
+        });
+      }
     } catch {
-      // Transient reconciliation failure leaves rows unresolved and unchecked so
+      // Transient reconciliation failure leaves rows unresolved and unrecorded so
       // a subsequent snapshot or reconnect retries without hiding genuinely queued input.
     } finally {
-      for (const checkKey of checkKeys) {
-        this.nativeQueueReconcileInFlight.delete(checkKey);
+      for (const entry of checkEntries) {
+        this.nativeQueueReconcileInFlight.delete(entry.checkKey);
       }
     }
   }

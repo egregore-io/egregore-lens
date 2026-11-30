@@ -2589,7 +2589,10 @@ export class NexusUi {
         this.sessionStream.setFollowingHistory(key, true);
       return;
     }
-    const caughtUp = !down && !savedSupersededLive && (hasSavedTool ? hasNewest : live === true);
+    const caughtUp =
+      !down &&
+      !savedSupersededLive &&
+      (liveHasUnrecordedAnchor || (hasSavedTool ? hasNewest : live === true));
     if (caughtUp) this.stopFollowingSavedHistory(key);
   }
 
@@ -3052,21 +3055,44 @@ export class NexusUi {
               livePrefix.some(
                 (row) => row.settled === false || state.openRowIds.has(rowIdentity(row)),
               );
-            const livePrefixUnsettledAfterPrompt =
-              anchorKind === "user_input" &&
-              livePrefix.some(
-                (row) =>
-                  isLiveVisibleTurnRow(row) &&
-                  row.settled !== true &&
-                  !isRowMarkdownSettled(state, rowIdentity(row)),
-              );
+            const savedTurnTextCount = (() => {
+              if (turnEndAt < 0) return 0;
+              const seenItemIds = new Set<string>();
+              let count = 0;
+              for (let i = scanSaved; i < turnEndAt; i++) {
+                const doc = savedHookDocument(saved[i]!);
+                if (doc?.kind !== "text" || typeof doc.data.text !== "string" || !doc.data.text.trim()) {
+                  continue;
+                }
+                const rawItemId =
+                  typeof doc.data.itemId === "string" && doc.data.itemId.trim()
+                    ? doc.data.itemId
+                    : typeof doc.data.item_id === "string" && doc.data.item_id.trim()
+                      ? doc.data.item_id
+                      : null;
+                if (rawItemId !== null) {
+                  if (seenItemIds.has(rawItemId)) continue;
+                  seenItemIds.add(rawItemId);
+                }
+                count += 1;
+              }
+              return count;
+            })();
+            const livePrefixTextCount = livePrefix.filter(isLiveVisibleTurnRow).length;
+            const savedTurnHasExtraStructure =
+              turnEndAt >= 0 &&
+              (saved.slice(scanSaved, turnEndAt).some(isDistinctNewSavedTool) ||
+                savedTurnTextCount > livePrefixTextCount);
             if (
               hasSavedTurnContent &&
               livePrefixEnd > 0 &&
-              (livePrefixExplicitlyIncomplete || livePrefixUnsettledAfterPrompt)
+              (anchorKind === "user_input" ||
+                livePrefixExplicitlyIncomplete ||
+                savedTurnHasExtraStructure)
             ) {
-              // Completed saved turn structurally repairs an incomplete live text
-              // turn without comparing or interpolating text.
+              // Completed saved turn (positive turn_end boundary) structurally
+              // repairs the overlapping live text prefix without comparing text
+              // or mistaking a single settled message bracket for turn completion.
               overlapStart = scanSaved;
               overlapEnd = scanSaved;
               replaceLivePrefixEnd = livePrefixEnd;

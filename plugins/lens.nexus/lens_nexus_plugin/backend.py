@@ -2638,10 +2638,18 @@ class NexusBackend:
         """Read exact-bound Gateway history through the generic SDK."""
         if not body.sync_latest:
             if not body.anchor_row_id or body.direction != "before":
-                return await self._gateway_session_transcript(body)
+                page = await self._gateway_session_transcript(body)
+                try:
+                    return lane_history.fit_ipc_window(page, None)
+                except lane_history.IpcPayloadTooLargeError as exc:
+                    raise PluginCommandError(str(exc), kind="user") from exc
             viewer = self._channel_history_viewer(body.expected_gateway_url)
             generation = self._session_source_generation
             page = await self._gateway_session_transcript(body)
+            try:
+                fitted = lane_history.fit_ipc_window(page, None)
+            except lane_history.IpcPayloadTooLargeError as exc:
+                raise PluginCommandError(str(exc), kind="user") from exc
             if viewer and body.agent_id and body.session_id:
                 def current():
                     return generation == self._session_source_generation and viewer == self._channel_history_viewer(body.expected_gateway_url)
@@ -2654,13 +2662,16 @@ class NexusBackend:
                 gateway, _source = await self._resolve_gateway()
                 if gateway != body.expected_gateway_url or not current():
                     raise PluginCommandError("Gateway or operator changed; discard stale earlier page", kind="user")
-            return page
+            return fitted
         source = await self._transcript_copy_source(body)
         async def read(cursor, limit):
             return await self._gateway_session_transcript(body.model_copy(update={
                 "direction": "before", "anchor_row_id": cursor, "limit": limit}))
         if source is None:
-            return {**await read(None, body.limit), "mode": "replace"}
+            try:
+                return lane_history.fit_ipc_window(await read(None, body.limit), "replace")
+            except lane_history.IpcPayloadTooLargeError as exc:
+                raise PluginCommandError(str(exc), kind="user") from exc
         store, lane, current, check_source = source
         try:
             header = await asyncio.to_thread(store.read, lane, "saved", header=True)
@@ -2689,9 +2700,9 @@ class NexusBackend:
                         "cursors": {**old["cursors"], "after": page["cursors"]["after"]}}
             else:
                 kept = await asyncio.to_thread(lane_history.join_pages, old, page, append)
-            if not append or page["events"] or lane_history.page_header(kept) != header:
-                await asyncio.to_thread(store.write, lane, "saved", header,
-                                        lane_history.page_header(kept), kept, current)
+            # Fit and verify the actual wire reply BEFORE publishing a newer
+            # head/cursor into SQLite; if even the newest real cut cannot pass
+            # Electron stdio whole, abort before mutating kept state.
             if append and held:
                 delta_events = [row for row in page["events"]
                                 if lane_history.position(row)[0] > header["head"]["revision"]]
@@ -2699,16 +2710,50 @@ class NexusBackend:
                     {**page, "events": delta_events},
                     "append",
                 )
+                if result.get("mode") != "append":
+                    kept_ids = {row["id"] for row in result["events"]}
+                    kept_cuts = {
+                        row_id: cut
+                        for row_id, cut in (page.get("_cuts") or {}).items()
+                        if row_id in kept_ids
+                    }
+                    kept = await asyncio.to_thread(
+                        lane_history.join_pages,
+                        None,
+                        {**result, **({"_cuts": kept_cuts} if kept_cuts else {})},
+                        False,
+                    )
             else:
                 result = lane_history.fit_ipc_window(
                     {**page, **kept},
                     "replace",
                 )
+                if len(result["events"]) < len(kept.get("events") or ()):
+                    kept_ids = {row["id"] for row in result["events"]}
+                    kept_cuts = {
+                        row_id: cut
+                        for row_id, cut in {**(page.get("_cuts") or {}), **(kept.get("_cuts") or {})}.items()
+                        if row_id in kept_ids
+                    }
+                    kept = await asyncio.to_thread(
+                        lane_history.join_pages,
+                        None,
+                        {**result, **({"_cuts": kept_cuts} if kept_cuts else {})},
+                        False,
+                    )
+            if not append or page["events"] or lane_history.page_header(kept) != header:
+                await asyncio.to_thread(store.write, lane, "saved", header,
+                                        lane_history.page_header(kept), kept, current)
+        except lane_history.IpcPayloadTooLargeError as exc:
+            raise PluginCommandError(str(exc), kind="user") from exc
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
             logger.exception("lane copy update failed")
             if append:
                 page = await read(None, body.limit)
-            result = lane_history.fit_ipc_window(page, "replace")
+            try:
+                result = lane_history.fit_ipc_window(page, "replace")
+            except lane_history.IpcPayloadTooLargeError as exc:
+                raise PluginCommandError(str(exc), kind="user") from exc
         await check_source()
         if not current():
             raise PluginCommandError("Gateway or operator changed; discard stale lane read", kind="user")
@@ -2743,7 +2788,7 @@ class NexusBackend:
         await check_source()
         if not current():
             return None
-        page = {k: v for k, v in saved.items() if k != "_cuts"} if saved else {
+        page = dict(saved) if saved else {
             "events": [], "head": None, "has_before": False, "has_after": False,
             "cursors": {"before": None, "after": None}}
         if live:
@@ -2754,7 +2799,12 @@ class NexusBackend:
             return None
         page["viewer"] = {"gatewayUrl": gateway, "localOperatorName": identity[0],
                           "localOperatorProject": identity[1]}
-        return page
+        try:
+            return lane_history.fit_ipc_window(page, None)
+        except lane_history.IpcPayloadTooLargeError:
+            # Display cache is optional; defer to a fresh Gateway read rather
+            # than publishing an oversized or bridge-truncated cached window.
+            return None
 
     async def _recording_auth_scope(self) -> RecordingAuthScope:
         gateway, source = await self._resolve_gateway()

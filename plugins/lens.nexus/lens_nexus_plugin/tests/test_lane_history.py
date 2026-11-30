@@ -1657,3 +1657,188 @@ async def test_t616_r2_same_revision_repeated_ordinal_burst_ramps_without_oversh
     assert suffix["events"][-1]["id"] == "r-11-179"
     # Exponential ramp fetches 180 same-revision hooks in <= 10 reads, never 180!
     assert len(reads) <= 10
+
+
+@pytest.mark.asyncio
+async def test_t616_r3_unicode_ipc_wire_budget_fits_electron_bridge_and_cache(tmp_path, monkeypatch):
+    """Exact Bob R2 #1 repro: 150 fresh rows of 8,500 astral non-ASCII chars each
+    (~5.1 MiB UTF-8, ~15.3M ASCII-escaped chars in json.dumps). Both live sync and
+    session_transcript_cached must fit electron_bridge whole with zero truncation."""
+    import json
+    from types import SimpleNamespace
+    from lens import electron_bridge
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend
+
+    class UnicodeRecording(Recording):
+        def __init__(self, count, char="\U0001f680", width=8_500):
+            super().__init__(count)
+            self.payload = char * width
+
+        async def read(self, cursor, limit):
+            page = await super().read(cursor, limit)
+            for row in page["events"]:
+                row["evidence"]["entry"]["record"] = {"text": self.payload}
+            assert len(lanes.encoded(page)) < 8 * 1024 * 1024
+            return page
+
+    recording = UnicodeRecording(10)
+    identity = ("earl", "default")
+    gateway = "http://127.0.0.1:4100"
+    auth = NexusAuth(gateway=gateway, bearer="test")
+
+    be = NexusBackend.__new__(NexusBackend)
+    be._host = SimpleNamespace(storage_dir=tmp_path)
+    be._session_source_generation = "g"
+    be._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    be._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    be._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+    monkeypatch.setattr(be, "_has_explicit_credentials", lambda: False)
+
+    async def captured(expected):
+        assert expected == gateway
+        return None, gateway, auth
+
+    monkeypatch.setattr(be, "_captured_source", captured)
+    monkeypatch.setattr(be, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(
+        be,
+        "_gateway_session_transcript",
+        lambda body: recording.read(body.anchor_row_id, body.limit),
+    )
+
+    args = NexusSessionTranscriptArgs(
+        name="neon",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        limit=80,
+    )
+    first = await be.session_transcript(args, None)
+    assert len(first["events"]) == 10
+
+    # Add 150 fresh Unicode rows (each expands to ~102k ASCII-escaped chars -> >15M total).
+    recording.n = 160
+    held = args.model_copy(update={"direction": "after", "anchor_row_id": "10:10", "anchor_seq": 10})
+    reply = await be.session_transcript(held, None)
+
+    assert reply["mode"] == "replace"
+    assert reply["head"]["revision"] == 160
+    assert reply["events"][-1]["id"] == "first-file-160"
+    assert reply["has_before"] is True
+    first_rev = lanes.position(reply["events"][0])[0]
+    assert reply["cursors"]["before"] == {"row_id": f"160:{first_rev}"}
+
+    wire = electron_bridge._encode_compacted({"type": "response", "id": "t616-u", "ok": True, "result": reply})
+    decoded = json.loads(wire)
+    assert decoded["ok"] is True
+    assert "lens_truncated" not in wire
+    assert len(wire) <= electron_bridge.MAX_BRIDGE_LINE_CHARS
+    assert len(decoded["result"]["events"]) == len(reply["events"])
+    assert decoded["result"]["events"][-1]["evidence"]["entry"]["record"]["text"] == "\U0001f680" * 8_500
+
+    # Cached read must also fit electron_bridge whole without truncation.
+    cached = await be.session_transcript_cached(args, None)
+    assert cached is not None
+    cached_wire = electron_bridge._encode_compacted({"type": "response", "id": "t616-c", "ok": True, "result": cached})
+    cached_decoded = json.loads(cached_wire)
+    assert cached_decoded["ok"] is True
+    assert "lens_truncated" not in cached_wire
+    assert len(cached_wire) <= electron_bridge.MAX_BRIDGE_LINE_CHARS
+
+
+@pytest.mark.asyncio
+async def test_t616_r3_refuses_oversized_last_cut_before_publishing_sqlite_head(tmp_path, monkeypatch):
+    """Per-field bridge clipping (string > 500k chars) must be refused BEFORE
+    SQLite publishes the newer head/cursor."""
+    from types import SimpleNamespace
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend, PluginCommandError
+
+    class HugeNewestRecording(Recording):
+        def __init__(self, count):
+            super().__init__(count)
+            self.huge_rev = None
+
+        async def read(self, cursor, limit):
+            page = await super().read(cursor, limit)
+            for row in page["events"]:
+                if lanes.position(row)[0] == self.huge_rev:
+                    row["evidence"]["entry"]["record"] = {"text": "x" * 600_000}
+            return page
+
+    recording = HugeNewestRecording(10)
+    identity = ("earl", "default")
+    gateway = "http://127.0.0.1:4100"
+    auth = NexusAuth(gateway=gateway, bearer="test")
+
+    be = NexusBackend.__new__(NexusBackend)
+    be._host = SimpleNamespace(storage_dir=tmp_path)
+    be._session_source_generation = "g"
+    be._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    be._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    be._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+    monkeypatch.setattr(be, "_has_explicit_credentials", lambda: False)
+
+    async def captured(expected):
+        assert expected == gateway
+        return None, gateway, auth
+
+    monkeypatch.setattr(be, "_captured_source", captured)
+    monkeypatch.setattr(be, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(
+        be,
+        "_gateway_session_transcript",
+        lambda body: recording.read(body.anchor_row_id, body.limit),
+    )
+
+    args = NexusSessionTranscriptArgs(
+        name="neon",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        limit=80,
+    )
+    await be.session_transcript(args, None)
+
+    recording.n = 11
+    recording.huge_rev = 11
+    held = args.model_copy(update={"direction": "after", "anchor_row_id": "10:10", "anchor_seq": 10})
+    with pytest.raises(PluginCommandError):
+        await be.session_transcript(held, None)
+
+    # SQLite kept copy MUST still be at rev 10, never certified at rev 11.
+    store = lanes.LaneHistoryStore(tmp_path, gateway)
+    viewer = be._channel_history_viewer(gateway)
+    header = store.read((viewer, LANE[1], LANE[2]), "saved", header=True)
+    assert header["head"]["revision"] == 10
+
+
+@pytest.mark.asyncio
+async def test_t616_r3_adaptive_sdk_retry_when_narrow_newest_precedes_wide_rows():
+    """Narrow newest row followed by wide rows that exceed Gateway's 8 MiB SDK cap
+    must halve the read limit and retry cleanly at a smaller real cursor page."""
+    recording = Recording(30)
+    requested_limits = []
+
+    async def read(cursor, limit):
+        requested_limits.append((cursor, limit))
+        page = await recording.read(cursor, limit)
+        # Rows 1..29 are wide (250k each), row 30 (newest) is narrow (50 bytes).
+        for row in page["events"]:
+            rev = lanes.position(row)[0]
+            row["evidence"]["entry"]["record"] = {"text": "w" * (50 if rev == 30 else 250_000)}
+        if len(lanes.encoded(page)) > 1_200_000:
+            raise RuntimeError("Gateway hook recorder page exceeds 8 MiB limit")
+        return page
+
+    old = lanes.page_header(await Recording(10).read(None, 10))
+    suffix, contiguous = await lanes.latest_window(read, old, 80, max_catchup=lanes.MAX_RECORDS)
+    assert contiguous is True
+    assert len(suffix["events"]) == 20
+    assert lanes.position(suffix["events"][0])[0] == 11
+    assert lanes.position(suffix["events"][-1])[0] == 30
+    # Must have retried with smaller real cursor limits after the oversized read failed.
+    assert any(limit < 19 for cursor, limit in requested_limits if cursor is not None)

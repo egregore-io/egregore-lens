@@ -209,16 +209,31 @@ describe("a click never opens a split", () => {
     }
   });
 
-  it("outside an Action Board, clicking a ticket pins its peek open with a visible Go to Action Board button (T-510)", async () => {
+  it("outside an Action Board, clicking a ticket opens the 340px pop-out card with Go to Action Board, Close X, and toggle-close (T-510)", async () => {
     render(<View text="see T-242 in the channel" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
-    fireEvent.click(chip("ticket"));
+    const trigger = chip("ticket");
+    fireEvent.click(trigger);
     const dialog = await screen.findByRole("dialog", { name: "T-242 preview" });
     expect(dialog.getAttribute("data-pinned")).toBe("true");
-    expect(dialog.getAttribute("data-expanded")).toBe("true");
+    expect(dialog.getAttribute("data-popout")).toBe("true");
+    expect(dialog.getAttribute("data-expanded")).toBe("false");
+    expect(trigger.getAttribute("data-state")).toBe("open");
     expect(calls.popup).toEqual([]);
     expect(calls.layout).toEqual([]);
 
+    // Clicking the same chip again toggles the pop-out closed.
+    fireEvent.click(trigger);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "T-242 preview" })).toBeNull());
+
+    // Re-open and test Close X button.
+    fireEvent.click(trigger);
+    await screen.findByRole("dialog", { name: "T-242 preview" });
+    fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "T-242 preview" })).toBeNull());
+
+    // Re-open and click Go to Action Board -> navigates and closes pop-out.
+    fireEvent.click(trigger);
     const goBtn = await screen.findByRole("button", { name: "Go to Action Board" });
     expect(goBtn.textContent).toContain("Go to Action Board");
     fireEvent.click(goBtn);
@@ -255,21 +270,15 @@ describe("a click never opens a split", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("a channel goes to the channel, an agent opens expanded peek (and header opens right rail), a file to Files: no overlay, no split", async () => {
+  it("a channel goes to the channel, an agent goes to its session, a file to Files: no overlay, no split", async () => {
     render(<View text="in &Nexus ask @neon about /home/u/proj/app.ts" />);
     await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
     fireEvent.click(chip("channel"));
     fireEvent.click(chip("file"));
-    expect(scopedOpened).toEqual([{ target: "Nexus" }]);
+    fireEvent.click(chip("agent"));
+    expect(scopedOpened).toEqual([{ target: "Nexus" }, { target: "neon" }]);
     expect(calls.files).toEqual(["/home/u/proj/app.ts"]);
     expect(screen.queryByRole("dialog")).toBeNull();
-
-    // v4: clicking an agent mention chip opens the expanded peek card in place.
-    fireEvent.click(chip("agent"));
-    const dialog = await screen.findByRole("dialog", { name: "@neon preview" });
-    expect(dialog.getAttribute("data-expanded")).toBe("true");
-    fireEvent.click(await screen.findByRole("button", { name: "Open in right rail" }));
-    expect(scopedOpened).toEqual([{ target: "Nexus" }, { target: "neon" }]);
     expect(calls.layout).toEqual([]);
   });
 
@@ -393,4 +402,117 @@ it("uses board navigation when a chat ticket host has neither layout nor overlay
     expect(calls.to[0]).toMatchObject({extensionId:"lens.projects",params:{projectId:"p1",tab:"action-board",taskId:"task-242"}});
     expect(calls.layout).toEqual([]);
   }finally{noLayout.current=false;}
+});
+
+describe("T-510 task pop-out card mockup fidelity", () => {
+  it("renders priority, Now/Left cap with overflow + Expand, latest non-status update, closed omission, and missing card without Discuss/Expand", async () => {
+    installLensRuntime(createTestRuntime({
+      projects: {
+        lookupRef: async (ref: string) => {
+          if (ref === "T-510") {
+            return {
+              ref,
+              kind: "task",
+              task: {
+                ...task,
+                id: "task-510",
+                ref: "T-510",
+                title: "Clicking a task chip outside Action Board should pop out its card",
+                status: "in_progress",
+                priority: "urgent",
+                description: [
+                  "**Now:** Implementing 1:1 pop-out card layout",
+                  "**Left:**",
+                  "- Wire click toggle and data-state open",
+                  "- Render priority badge and label",
+                  "- Parse Now and Left sections",
+                  "- Render latest non-status update row",
+                  "- Add Close X button to footer",
+                  "- Verify live Electron build",
+                ].join("\n"),
+                latestUpdate: {
+                  id: "u1",
+                  kind: "started",
+                  author: "vega",
+                  body: "Wired pop-out card and latest update row",
+                  auto: false,
+                  createdAt: Date.now() - 120_000,
+                },
+                updateCount: 1,
+              },
+            };
+          }
+          if (ref === "T-511") {
+            return {
+              ref,
+              kind: "task",
+              task: {
+                ...task,
+                id: "task-511",
+                ref: "T-511",
+                title: "Closed task omits Now and Left",
+                status: "done",
+                priority: "low",
+                description: "**Now:** Done\n**Left:**\n- Nothing",
+                latestUpdate: {
+                  id: "u2",
+                  kind: "shipped",
+                  author: "paul",
+                  body: "Merged to main",
+                  auto: false,
+                  createdAt: Date.now() - 60_000,
+                },
+                updateCount: 1,
+              },
+            };
+          }
+          throw new Error("reference not found");
+        },
+        list: async () => ({ projects: [{ id: "p1", name: "Nexus" }] }),
+        get: async () => ({ resources: [] }),
+      },
+    } as never));
+
+    const { rerender } = render(<View text="Open T-510" />);
+    await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
+    fireEvent.click(chip("ticket"));
+    const dialog = await screen.findByRole("dialog", { name: "T-510 preview" });
+    expect(dialog.getAttribute("data-popout")).toBe("true");
+    expect(dialog.querySelector(".lens-peek-prio")?.getAttribute("data-priority")).toBe("urgent");
+    expect(dialog.querySelector(".lens-peek-prio")?.textContent).toContain("Urgent");
+    expect(dialog.querySelector(".lens-peek-parts")?.textContent).toContain("Implementing 1:1 pop-out card layout");
+    expect(dialog.querySelectorAll(".lens-peek-part ul li:not(.lens-peek-part-more)")).toHaveLength(4);
+    expect(dialog.querySelector(".lens-peek-part-more")?.textContent).toBe("and 2 more");
+    expect(dialog.querySelector(".lens-peek-latest .lens-upd-mark")).toBeTruthy();
+    expect(dialog.querySelector(".lens-peek-latest")?.textContent).toContain("vega");
+    expect(dialog.querySelector(".lens-peek-latest")?.textContent).toContain("Wired pop-out card");
+
+    // Expand reveals all 6 Left items and removes overflow line.
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    expect(dialog.querySelectorAll(".lens-peek-part ul li:not(.lens-peek-part-more)")).toHaveLength(6);
+    expect(dialog.querySelector(".lens-peek-part-more")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // Closed ticket omits Now/Left when not expanded, keeps latest shipped update.
+    rerender(<View text="Closed T-511" />);
+    await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("done"));
+    fireEvent.click(chip("ticket"));
+    const closedDialog = await screen.findByRole("dialog", { name: "T-511 preview" });
+    expect(closedDialog.querySelector(".lens-peek-parts")).toBeNull();
+    expect(closedDialog.querySelector(".lens-peek-latest")?.textContent).toContain("Merged to main");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // Missing ticket shows Not found, Go to Action Board + Close X, no Discuss or Expand.
+    rerender(<View text="Missing T-999" />);
+    await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("missing"));
+    fireEvent.click(chip("ticket"));
+    const missingDialog = await screen.findByRole("dialog", { name: "T-999 preview" });
+    expect(missingDialog.textContent).toContain("Not found");
+    expect(screen.getByRole("button", { name: "Go to Action Board" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Expand" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Discussion/i })).toBeNull();
+  });
 });

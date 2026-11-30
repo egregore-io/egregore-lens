@@ -44,22 +44,8 @@ import {
   subscribeAgentPeekDraft,
 } from "./agentPeekDrafts";
 import { AgentMark } from "./ReferenceChip";
+import { HarnessIcon } from "./HarnessIcon";
 import type { PeekActions, PeekTarget } from "./ReferencePeek";
-
-const HARNESS_LABELS: Readonly<Record<string, string>> = {
-  agy: "Antigravity",
-  antigravity: "Antigravity",
-  claude: "Claude Code",
-  codex: "Codex",
-  opencode: "OpenCode",
-  hermes: "Hermes",
-};
-
-function formatHarnessLabel(harness: string | null | undefined): string | null {
-  const raw = harness?.trim();
-  if (!raw) return null;
-  return HARNESS_LABELS[raw.toLowerCase()] ?? raw;
-}
 
 function clock(when: number | null | undefined): string {
   if (!when) return "";
@@ -326,7 +312,6 @@ export function AgentPeekCard({
   }
 
   const visualState = resolveVisualState(data.state, waitingRequest);
-  const harnessLabel = formatHarnessLabel(data.harness);
   const isOffline = visualState?.kind === "offline";
   const hasSendFn = typeof data.send === "function";
   const composerDisabled = isOffline || data.canSend === false || !hasSendFn;
@@ -435,7 +420,7 @@ export function AgentPeekCard({
             ) : (
               <span className="lens-peek-who">{name}</span>
             )}
-            {harnessLabel ? <span className="lens-peek-scope">{harnessLabel}</span> : null}
+            <HarnessIcon harness={data.harness} />
             {visualState ? <StateBadge state={visualState} /> : null}
           </div>
           {visualState?.kind === "working" && data.liveTool ? (

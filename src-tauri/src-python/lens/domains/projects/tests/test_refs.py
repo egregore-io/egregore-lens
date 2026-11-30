@@ -304,3 +304,29 @@ def test_both_lookup_result_shapes_carry_a_decision() -> None:
 
     assert "decision" in RefLookupResult.model_fields
     assert RefLookupResult(ref="D-1", kind="decision").decision is None
+
+
+def test_lookup_attaches_latest_update_and_count(store) -> None:
+    from lens.domains.projects.action_item_updates import action_item_update_add_impl
+    from lens.schemas import ActionItemUpdateAddArgs
+
+    task = _task("Pop-out task with update")
+    _run(
+        action_item_update_add_impl(
+            ActionItemUpdateAddArgs(
+                item_id=task.id,
+                kind="started",
+                body="Started implementing T-510 pop-out card",
+                author="vega",
+            ),
+            _FakeHandle(),
+        )
+    )
+    found = _lookup("T-1")
+    assert found.task is not None
+    assert found.task.updateCount == 1
+    assert found.task.latestUpdate is not None
+    assert found.task.latestUpdate.kind == "started"
+    assert found.task.latestUpdate.author == "vega"
+    assert found.task.latestUpdate.body == "Started implementing T-510 pop-out card"
+    assert found.task.latestUpdate.auto is False

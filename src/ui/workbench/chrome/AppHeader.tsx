@@ -28,6 +28,7 @@ import {
 import { useProfilePort } from "@/stores/ai/profiles";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import { setRailShellMode, useRailShell } from "@/stores/workbench/railShell";
 import {
   appHeaderStyleVars,
   buildChromeContract,
@@ -204,7 +205,16 @@ export function AppHeader() {
     }
     setSlotOpen("right", false);
   };
-  const onToggleRail = () => setSlotOpen("left", !railOpen);
+  const railShell = useRailShell();
+  const railPanelExpanded = railOpen && railShell.mode === "expanded";
+  const onToggleRail = () => {
+    if (!railOpen) {
+      setRailShellMode("expanded");
+      setSlotOpen("left", true);
+      return;
+    }
+    setRailShellMode(railShell.mode === "expanded" ? "spine" : "expanded");
+  };
   const activeSessionIdentity = activeSessionId ?? activeSessionMeta?.id ?? null;
   const sessionInspectTarget = resolveSessionInspectTarget({
     activeSessionId: activeSessionIdentity,
@@ -424,7 +434,7 @@ export function AppHeader() {
               onBack={back}
               onForward={forward}
               onToggleRail={onToggleRail}
-              railOpen={railOpen}
+              railOpen={railPanelExpanded}
             />
           </div>
 
@@ -469,7 +479,7 @@ export function AppHeader() {
             onBack={back}
             onForward={forward}
             onToggleRail={onToggleRail}
-            railOpen={railOpen}
+            railOpen={railPanelExpanded}
           />
         </div>
       </div>
@@ -588,7 +598,7 @@ export function AppHeader() {
             onBack={back}
             onForward={forward}
             onToggleRail={onToggleRail}
-            railOpen={railOpen}
+            railOpen={railPanelExpanded}
           />
         </div>
 

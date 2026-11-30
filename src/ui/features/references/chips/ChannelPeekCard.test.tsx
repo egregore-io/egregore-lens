@@ -93,6 +93,7 @@ describe("ChannelPeekCard (T-481 reply in place)", () => {
     hover(chip);
 
     const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
+    expect(dialog.getAttribute("data-expanded")).toBe("true");
     expect(dialog.textContent).toContain("Nexus");
     expect(dialog.textContent).toContain("2 members");
     expect(dialog.textContent).toContain("Noted: no detach key.");

@@ -115,7 +115,7 @@ afterEach(async () => {
 });
 
 describe("T-481 agent peek card with chat in place", () => {
-  it("hover opens small card without message box; chevron expands & focuses composer; chevron collapses", async () => {
+  it("hover opens full peek immediately with conversation and composer; chevron collapses and re-expands", async () => {
     createAgentHarness();
     render(
       <ReferenceScope value={GATEWAY}>
@@ -128,17 +128,8 @@ describe("T-481 agent peek card with chat in place", () => {
     await waitFor(() => expect(dialog.textContent).toContain("Will do. Running the interaction tests now."));
 
     expect(dialog.getAttribute("data-peek")).toBe("agent");
-    expect(dialog.getAttribute("data-expanded")).toBe("false");
-    expect(within(dialog).queryByRole("textbox", { name: "Message Bob" })).toBeNull();
-    expect(within(dialog).queryByRole("log")).toBeNull();
-
-    const expandChevron = within(dialog).getByRole("button", { name: "Expand chat" });
-    expect(expandChevron.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(expandChevron);
-
-    const input = await within(dialog).findByRole("textbox", { name: "Message Bob" });
     expect(dialog.getAttribute("data-expanded")).toBe("true");
-    await waitFor(() => expect(document.activeElement).toBe(input));
+    expect(within(dialog).getByRole("textbox", { name: "Message Bob" })).toBeTruthy();
     expect(within(dialog).getByRole("log", { name: "Conversation with Bob" })).toBeTruthy();
 
     const collapseChevron = within(dialog).getByRole("button", { name: "Collapse" });
@@ -147,9 +138,17 @@ describe("T-481 agent peek card with chat in place", () => {
 
     await waitFor(() => expect(dialog.getAttribute("data-expanded")).toBe("false"));
     expect(within(dialog).queryByRole("textbox", { name: "Message Bob" })).toBeNull();
+
+    const expandChevron = within(dialog).getByRole("button", { name: "Expand chat" });
+    expect(expandChevron.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(expandChevron);
+
+    const input = await within(dialog).findByRole("textbox", { name: "Message Bob" });
+    expect(dialog.getAttribute("data-expanded")).toBe("true");
+    await waitFor(() => expect(document.activeElement).toBe(input));
   });
 
-  it("clicking the latest message preview expands in place and focuses the message box", async () => {
+  it("when collapsed, clicking the latest message preview expands in place and focuses the message box", async () => {
     createAgentHarness();
     render(
       <ReferenceScope value={GATEWAY}>
@@ -159,6 +158,7 @@ describe("T-481 agent peek card with chat in place", () => {
 
     hover(agentChip());
     const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Collapse" }));
     const latest = await within(dialog).findByRole("button", {
       name: /Will do\. Running the interaction tests now\./,
     });
@@ -169,7 +169,7 @@ describe("T-481 agent peek card with chat in place", () => {
     await waitFor(() => expect(document.activeElement).toBe(input));
   });
 
-  it("clicking an agent mention chip opens the card already expanded with message box focused", async () => {
+  it("clicking an agent mention chip always navigates to the agent session instead of opening a peek", async () => {
     const harness = createAgentHarness();
     render(
       <ReferenceScope value={GATEWAY}>
@@ -178,16 +178,11 @@ describe("T-481 agent peek card with chat in place", () => {
     );
 
     fireEvent.click(agentChip());
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog.getAttribute("data-expanded")).toBe("true");
-    const input = await within(dialog).findByRole("textbox", { name: "Message Bob" });
-    await waitFor(() => expect(document.activeElement).toBe(input));
-    // Clicking the chip must NOT immediately jump away to right rail or main area.
-    expect(harness.openRailSpy).not.toHaveBeenCalled();
-    expect(harness.openMainSpy).not.toHaveBeenCalled();
+    expect(harness.openRailSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("small card closes on pointer leave and scroll; expanded card stays open on leave & scroll and closes on Escape or outside click even with draft", async () => {
+  it("hover full peek closes on pointer leave and scroll when idle; stays open while typing and closes on Escape or outside click even with draft", async () => {
     createAgentHarness();
     render(
       <>
@@ -200,37 +195,38 @@ describe("T-481 agent peek card with chat in place", () => {
       </>,
     );
 
-    // Small card closes on pointer leave.
+    // Unfocused hover peek closes on pointer leave.
     hover(agentChip());
-    const smallDialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
-    await waitFor(() => expect(smallDialog.textContent).toContain("Bob"));
+    const hoveredDialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
+    await waitFor(() => expect(hoveredDialog.textContent).toContain("Bob"));
     leave(agentChip());
     await waitMs(PEEK_CLOSE_DELAY_MS + 80);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    // Small card closes on scroll.
+    // Unfocused hover peek closes on scroll.
     hover(agentChip());
     await screen.findByRole("dialog", {}, { timeout: 2000 });
     fireEvent.scroll(screen.getByTestId("feed"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    // Expanded card stays open on pointer leave and scroll.
-    fireEvent.click(agentChip());
-    const expanded = await screen.findByRole("dialog");
+    // Focused composer stays open on pointer leave and scroll.
+    hover(agentChip());
+    const expanded = await screen.findByRole("dialog", {}, { timeout: 2000 });
     const input = await within(expanded).findByRole("textbox", { name: "Message Bob" });
+    act(() => input.focus());
     fireEvent.change(input, { target: { value: "Unsent note for Bob" } });
     leave(expanded);
     fireEvent.scroll(screen.getByTestId("feed"));
     await waitMs(PEEK_CLOSE_DELAY_MS + 80);
     expect(screen.getByRole("dialog")).toBe(expanded);
 
-    // Escape closes expanded card EVEN with unsent draft.
+    // Escape closes peek EVEN with unsent draft.
     fireEvent.keyDown(input, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    // Reopen restores draft; click elsewhere closes EVEN with unsent draft.
-    fireEvent.click(agentChip());
-    const reopened = await screen.findByRole("dialog");
+    // Re-hover restores draft; click elsewhere closes EVEN with unsent draft.
+    hover(agentChip());
+    const reopened = await screen.findByRole("dialog", {}, { timeout: 2000 });
     const restoredInput = (await within(reopened).findByRole("textbox", { name: "Message Bob" })) as HTMLTextAreaElement;
     expect(restoredInput.value).toBe("Unsent note for Bob");
     fireEvent.pointerDown(screen.getByRole("button", { name: "Outside target" }));
@@ -248,8 +244,8 @@ describe("T-481 agent peek card with chat in place", () => {
     const chip = agentChip();
     expect(chip.getAttribute("data-has-draft")).toBeNull();
 
-    fireEvent.click(chip);
-    const dialog = await screen.findByRole("dialog");
+    hover(chip);
+    const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
     const input = (await within(dialog).findByRole("textbox", { name: "Message Bob" })) as HTMLTextAreaElement;
 
     // Shift+Enter inserts newline and does not send.
@@ -263,9 +259,9 @@ describe("T-481 agent peek card with chat in place", () => {
     expect(chip.getAttribute("data-has-draft")).toBe("true");
     expect(chip.querySelector(".lens-refchip-draft")).not.toBeNull();
 
-    // Reopen restores draft and Enter sends.
-    fireEvent.click(chip);
-    const dialog2 = await screen.findByRole("dialog");
+    // Re-hover restores draft and Enter sends.
+    hover(chip);
+    const dialog2 = await screen.findByRole("dialog", {}, { timeout: 2000 });
     const input2 = (await within(dialog2).findByRole("textbox", { name: "Message Bob" })) as HTMLTextAreaElement;
     expect(input2.value).toBe("Line 1");
 
@@ -299,7 +295,7 @@ describe("T-481 agent peek card with chat in place", () => {
     expect(dialog2.querySelector(".lens-agent-peek-caret")).toBeNull();
   });
 
-  it("handles permission allow/deny on small card and question expand-to-answer", async () => {
+  it("handles permission allow/deny and question answering immediately on hover full peek", async () => {
     const allowOnce = vi.fn(async () => undefined);
     const deny = vi.fn(async () => undefined);
     const answerQuestion = vi.fn(async () => undefined);
@@ -336,14 +332,14 @@ describe("T-481 agent peek card with chat in place", () => {
     expect(stateEl?.getAttribute("data-tone")).toBe("warn");
     expect(stateEl?.textContent).toContain("Needs you");
 
-    // Tick and cross buttons right on the small card.
+    // Full permission controls are immediately actionable on hover.
     fireEvent.click(within(dialog).getByRole("button", { name: "Allow once" }));
     await waitFor(() => expect(allowOnce).toHaveBeenCalledTimes(1));
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Deny" }));
     await waitFor(() => expect(deny).toHaveBeenCalledTimes(1));
 
-    // Switch to a question request: clicking it on small card expands to answer.
+    // Switch to a question request: options are directly clickable in the full hover peek.
     act(() => {
       harness.emit({
         waitingRequest: {
@@ -361,18 +357,12 @@ describe("T-481 agent peek card with chat in place", () => {
       });
     });
 
-    const compactQuestion = await within(dialog).findByRole("button", {
-      name: /How should the peek chat be tested\?/,
-    });
-    fireEvent.click(compactQuestion);
-    expect(dialog.getAttribute("data-expanded")).toBe("true");
-
     const optionBtn = await within(dialog).findByRole("button", { name: /Run the real app/ });
     fireEvent.click(optionBtn);
     await waitFor(() => expect(answerQuestion).toHaveBeenCalledWith("a", false));
   });
 
-  it("header icons open in main area and right rail; working uses green tone and offline disables composer honestly", async () => {
+  it("renders harness icon instead of text word in header; header icons open main/rail and offline disables composer", async () => {
     const harness = createAgentHarness({
       name: "Bob",
       harness: "claude",
@@ -387,7 +377,10 @@ describe("T-481 agent peek card with chat in place", () => {
 
     hover(agentChip());
     const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
-    await waitFor(() => expect(dialog.textContent).toContain("Claude Code"));
+    const harnessIcon = within(dialog).getByRole("img", { name: "Claude Code" });
+    expect(harnessIcon.getAttribute("data-harness")).toBe("claude");
+    expect(harnessIcon.querySelector("svg")).not.toBeNull();
+    expect(dialog.textContent).not.toContain("Claude Code");
 
     const stateEl = dialog.querySelector(".lens-agent-peek-state");
     expect(stateEl?.getAttribute("data-tone")).toBe("good");
@@ -397,8 +390,8 @@ describe("T-481 agent peek card with chat in place", () => {
     expect(harness.openMainSpy).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    fireEvent.click(agentChip());
-    const dialog2 = await screen.findByRole("dialog");
+    hover(agentChip());
+    const dialog2 = await screen.findByRole("dialog", {}, { timeout: 2000 });
     fireEvent.click(within(dialog2).getByRole("button", { name: "Open in right rail" }));
     expect(harness.openRailSpy).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -407,8 +400,8 @@ describe("T-481 agent peek card with chat in place", () => {
     act(() => {
       harness.emit({ state: "offline", canSend: false, cannotSendReason: "Offline" });
     });
-    fireEvent.click(agentChip());
-    const offlineDialog = await screen.findByRole("dialog");
+    hover(agentChip());
+    const offlineDialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
     const offlineState = offlineDialog.querySelector(".lens-agent-peek-state");
     expect(offlineState?.getAttribute("data-tone")).toBe("off");
     expect(offlineState?.textContent).toContain("Offline");

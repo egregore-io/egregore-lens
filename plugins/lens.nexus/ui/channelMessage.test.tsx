@@ -124,7 +124,10 @@ describe("ChannelMessageTurn social layer", () => {
       const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
       await waitFor(() => expect(dialog.querySelector(".lens-agent-peek")).toBeTruthy());
       expect(dialog.textContent).toContain("hugo");
-      expect(dialog.textContent).toContain("Claude Code");
+      const harnessIcon = dialog.querySelector(".lens-peek-harness");
+      expect(harnessIcon?.getAttribute("aria-label")).toBe("Claude Code");
+      expect(harnessIcon?.querySelector("svg")).not.toBeNull();
+      expect(dialog.textContent).not.toContain("Claude Code");
       expect(dialog.textContent).toContain("Working");
       expect(dialog.textContent).toContain("reviewing gateway");
       expect(document.querySelector(".nx-hovercard")).toBeNull();

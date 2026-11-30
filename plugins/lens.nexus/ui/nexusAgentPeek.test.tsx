@@ -203,9 +203,10 @@ describe("Nexus agent peek session wiring", () => {
     );
 
     const chip = screen.getByRole("button", { name: /@Bob/ });
-    fireEvent.click(chip);
+    fireEvent.pointerEnter(chip, { pointerType: "mouse" });
+    fireEvent.pointerMove(chip, { pointerType: "mouse" });
 
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
     await waitFor(() => expect(dialog.textContent).toContain("Working"));
     expect(dialog.textContent).toContain("bash vitest run");
     expect(within(dialog).getByRole("log").textContent).toContain("Reading peekCards.tsx now.");
@@ -242,11 +243,10 @@ describe("Nexus agent peek session wiring", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Open in main area" }));
     expect(ctx.openAgentSession).toHaveBeenCalledWith("Bob", { agentId: "a_bob", sessionId: "s_bob" });
 
-    // Reopen and click "Open in right rail" -> calls openSideChat via scoped confirm/open.
+    // Clicking the chip directly navigates to the agent lane (side chat) without opening a peek.
     fireEvent.click(chip);
-    const dialog2 = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog2).getByRole("button", { name: "Open in right rail" }));
     expect(ctx.openSideChat).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("wires real HookRequestStore pending permission request allowOnce/deny from the peek card", async () => {
@@ -1416,6 +1416,72 @@ describe("Nexus agent peek session wiring", () => {
       await winPromise;
     });
     expect(session.getSnapshot()?.settledNotice?.text).toBe("Allowed once · answered in Lens");
+    unsub();
+  });
+
+  it("retains agent replies and does not let completed queueCommands, raw evidence, or bus deliveries drop them (T-481)", () => {
+    const ctx = setupNexusScope(makeSnapshot());
+    cleanupScope = ctx.dispose;
+    const laneKey = ctx.runtime.sessionLaneKey("Bob", { agentId: "a_bob", sessionId: "s_bob" });
+    ctx.sessionStream.bindRuntimeSession(laneKey, "s_bob");
+
+    // Seed real conversation with both Earl's prompt and Bob's reply, plus a bus delivery envelope.
+    ctx.sessionStream.seed(
+      laneKey,
+      [
+        { id: "r1", role: "operator", when: 1000, text: "Check the patch" },
+        { id: "r2", role: "assistant", when: 2000, text: "Patch looks clean; PASS.", settled: true },
+        {
+          id: "r3",
+          role: "operator",
+          when: 2500,
+          text: '<nexus-batch><nexus id="m_1" from="paul" kind="agent" scope="dm" target="dm:s_bob">Ping</nexus></nexus-batch>',
+        },
+      ],
+      false,
+    );
+
+    // Populate 35 historical completed queueCommands + 1 active queued command.
+    ctx.sessionStream.apply({
+      session: "Bob",
+      laneKey,
+      runtimeSessionId: "s_bob",
+      op: "queue_snapshot",
+      queueRevision: 40,
+      queueSequence: 40,
+      commands: [
+        ...Array.from({ length: 35 }, (_, idx) => ({
+          commandId: `cmd-done-${idx}`,
+          clientMessageId: `cid-done-${idx}`,
+          sessionId: "s_bob",
+          text: `Old completed prompt ${idx}`,
+          state: "completed" as const,
+          createdAt: 100 + idx,
+        })),
+        {
+          commandId: "cmd-queued-1",
+          clientMessageId: "cid-queued-1",
+          sessionId: "s_bob",
+          text: "Follow up question",
+          state: "queued" as const,
+          createdAt: 3000,
+        },
+      ],
+    });
+
+    const session = createNexusAgentPeekSession(
+      ctx.runtime,
+      "Bob",
+      { gatewayUrl: GATEWAY, agentId: "a_bob", sessionId: "s_bob" },
+      (snapshot) => snapshot.members.find((m) => m.name === "Bob") ?? null,
+    );
+    const unsub = session.subscribe(() => undefined);
+    const snap = session.getSnapshot()!;
+    expect(snap.messages.map((m) => ({ mine: m.mine, body: m.body }))).toEqual([
+      { mine: true, body: "Check the patch" },
+      { mine: false, body: "Patch looks clean; PASS." },
+      { mine: true, body: "Follow up question" },
+    ]);
     unsub();
   });
 });

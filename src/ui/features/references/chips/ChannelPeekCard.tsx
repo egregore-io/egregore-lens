@@ -75,7 +75,9 @@ export function ChannelPeekCard({
 
   useEffect(() => {
     const opened = openScopedChannelPeekSession(target.reference, target.entry, target.scope);
+    opened?.setExpanded?.(expanded);
     setSession(opened);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target.reference, target.entry, target.scope, peekKey]);
 
   useEffect(() => {

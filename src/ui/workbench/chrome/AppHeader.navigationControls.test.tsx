@@ -15,12 +15,14 @@ import { LayoutMaxProvider, LayoutStoreProvider, useLayoutPort } from "@/stores/
 import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
+import { getRailShellState, resetRailShellForTests } from "@/stores/workbench/railShell";
 import { AppHeader } from "./AppHeader";
 
 const runtime = createTestRuntime();
 
 afterEach(() => {
   cleanup();
+  resetRailShellForTests();
   document.documentElement.style.removeProperty("--rail-panel-width-px");
   vi.restoreAllMocks();
 });
@@ -124,7 +126,16 @@ describe("AppHeader top-left navigation controls across rail modes (T-599)", () 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(current().navigation.canGoForward).toBe(true);
 
-    // 3. Closed left rail
+    // 3. Clicking rail-toggle collapses to spine while keeping left region open (T-613)
+    expect(getRailShellState().mode).toBe("expanded");
+    fireEvent.click(screen.getByTestId("rail-toggle"));
+    expect(getRailShellState().mode).toBe("spine");
+    expect(current().layout.state.regions.left.mode).toBe("open");
+    assertAllThreeControlsUsable("true");
+    fireEvent.click(screen.getByTestId("rail-toggle"));
+    expect(getRailShellState().mode).toBe("expanded");
+
+    // 4. Closed left rail fallback
     act(() => {
       current().layout.closeRegion("left");
     });
@@ -154,6 +165,7 @@ describe("AppHeader top-left navigation controls across rail modes (T-599)", () 
     expect(appHeader.get("--lens-header-rail-width")).toMatch(
       /max\(\s*var\(--lens-header-rail-closed-width\)/,
     );
+    expect(appHeader.get("--lens-header-rail-closed-width")).toContain("+ 2rem");
 
     const edgeSlot = declsFor(".lens-header-edge-slot");
     expect(edgeSlot.get("flex")).toBe("0 0 var(--lens-header-rail-width)");

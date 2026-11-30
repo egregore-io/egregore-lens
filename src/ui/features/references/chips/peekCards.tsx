@@ -10,12 +10,17 @@
 // nothing more than the chip already says.
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
 import { Check, MessageSquareWarning } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
 import { TaskDescription } from "@/ui/extensions/action-board/ActionBoardTaskOpen";
+import { PriorityGlyph } from "@/ui/extensions/action-board/ActionBoardShared";
+import { PRIORITY_LABEL } from "@/ui/extensions/action-board/actionBoardModel";
+import { updateKindSpec } from "@/ui/extensions/action-board/ActionBoardLatestUpdateMark";
 import { useLensRuntimeOptional, type ActionDecision, type PersistedActionItem } from "@/runtime";
+import type { ActionItemLatestUpdate } from "@/runtime/types/projects";
 import { useReferenceProjectName } from "../useProjectReferenceScope";
 import { ProjectReferenceScope, ReferenceText } from "../ReferenceLink";
 import {
@@ -33,6 +38,7 @@ import {
   type FilePeek,
 } from "./referenceLoaders";
 import { AgentMark, ChannelMark, DecisionMark, FileMark, fileMarkType, MessageMark, TicketMark } from "./ReferenceChip";
+import { HarnessIcon } from "./HarnessIcon";
 import { PersonChip } from "./kindChips";
 import { loadDiscussionLatest, type DiscussionLatest, type DiscussionReference } from "./discussionReference";
 import { DecisionPeekOptions, DecisionReopen } from "./DecisionPeekOptions";
@@ -153,7 +159,7 @@ function Loading() {
   return <div className="lens-peek-loading" aria-hidden="true" />;
 }
 
-function Missing({ lead, title, note, ...foot }: Omit<CardProps, "target"> & { lead: JSX.Element; title: string; note: string }) {
+function Missing({ lead, title, note, hideExpand, showClose, ...foot }: Omit<CardProps, "target"> & { lead: JSX.Element; title: string; note: string; hideExpand?: boolean; showClose?: boolean }) {
   return (
     <>
       <div className="lens-peek-row">
@@ -166,7 +172,7 @@ function Missing({ lead, title, note, ...foot }: Omit<CardProps, "target"> & { l
         </div>
       </div>
       <div className="lens-peek-note">{note}</div>
-      <Foot {...foot} />
+      <Foot {...foot} hideExpand={hideExpand} showClose={showClose} />
     </>
   );
 }
@@ -198,20 +204,182 @@ const STAGE_CLASS: Record<string, string> = {
   cancelled: "lens-peek-st-cancel",
 };
 
+const LEFT_COMPACT_LIMIT = 4;
+const SECTION_LABEL_RE = /^(?:\*\*|__)?(now|left|done|scope|why|verified|next|refs|notes|context|criteria|acceptance|blocked)(?:\*\*|__)?\s*:(?:\*\*|__)?\s*(.*)$/i;
+const DATE_STAMP_RE = /^\d{4}-\d{2}-\d{2}(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?(?:\s*[A-Z]{2,5})?\s*(?:[—–:-]\s*)?/;
+
+function cleanInlineText(raw: string): string {
+  return raw
+    .replace(/^\s*(?:#{1,6}\s*|>\s*|[-*+•]\s+|\d+[.)]\s+)+/, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__|`+|~~)/g, "")
+    .replace(/(^|\s)[*_](\S[^*_]*\S|\S)[*_](?=\s|$|[.,;:!?)])/g, "$1$2")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseTicketPopoutParts(description: string): { now: string | null; left: string[] } {
+  let now: string | null = null;
+  const left: string[] = [];
+  let section: "now" | "left" | "other" | null = null;
+  let hasUnstructuredBulletUnderNow = false;
+  for (const raw of description.split(/\r?\n/)) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      if (section === "now") section = null;
+      continue;
+    }
+    const header = SECTION_LABEL_RE.exec(trimmed);
+    if (header) {
+      const key = header[1]!.toLowerCase();
+      const rest = cleanInlineText(header[2] ?? "");
+      if (key === "now") {
+        section = "now";
+        if (rest) now = now ? `${now} ${rest}` : rest;
+      } else if (key === "left") {
+        section = "left";
+        if (rest) left.push(rest);
+      } else {
+        section = "other";
+      }
+      continue;
+    }
+    if (/^#{1,6}\s+/.test(trimmed)) {
+      const heading = cleanInlineText(trimmed).toLowerCase();
+      if (heading === "now") section = "now";
+      else if (heading === "left") section = "left";
+      else section = "other";
+      continue;
+    }
+    if (section === "now") {
+      if (/^(?:[-*+•]|\d+[.)])\s+/.test(trimmed)) {
+        hasUnstructuredBulletUnderNow = true;
+        section = null;
+        continue;
+      }
+      const text = cleanInlineText(trimmed);
+      if (text) now = now ? `${now} ${text}` : text;
+    } else if (section === "left") {
+      if (/^(?:[-*+•]|\d+[.)])\s+/.test(trimmed)) {
+        const text = cleanInlineText(trimmed);
+        if (text) left.push(text);
+      } else if (left.length === 0) {
+        const text = cleanInlineText(trimmed);
+        if (text) left.push(text);
+      } else {
+        section = null;
+      }
+    }
+  }
+  if (hasUnstructuredBulletUnderNow && left.length === 0) {
+    return { now: null, left: [] };
+  }
+  return { now, left };
+}
+
+function cleanUpdateBody(raw: string): string {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => cleanInlineText(line).replace(DATE_STAMP_RE, "").trim())
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function TicketLatestUpdate({ task }: { task: PersistedActionItem }) {
+  const runtime = useLensRuntimeOptional();
+  const direct = task.latestUpdate && !task.latestUpdate.auto ? task.latestUpdate : null;
+  const shouldFetchManual = !direct && Boolean(task.latestUpdate?.auto) && (task.updateCount ?? 0) > 1;
+  const [fetched, setFetched] = useState<{ taskId: string; entry: ActionItemLatestUpdate | null } | null>(null);
+
+  useEffect(() => {
+    const listUpdates = runtime?.actionItems?.listUpdates;
+    if (!shouldFetchManual || typeof listUpdates !== "function") return;
+    let cancelled = false;
+    void listUpdates(task.id)
+      .then((result) => {
+        if (cancelled) return;
+        const manual = result.updates.find((entry) => !entry.auto) ?? null;
+        setFetched({
+          taskId: task.id,
+          entry: manual
+            ? {
+                id: manual.id,
+                kind: manual.kind,
+                body: manual.body,
+                author: manual.author,
+                auto: manual.auto,
+                createdAt: manual.createdAt,
+              }
+            : null,
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [runtime, shouldFetchManual, task.id]);
+
+  const latest = direct ?? (fetched?.taskId === task.id ? fetched.entry : null);
+  if (!latest) return null;
+  const body = cleanUpdateBody(latest.body);
+  if (!body) return null;
+  const spec = updateKindSpec(latest.kind);
+  const Icon = spec.Icon;
+  const author = latest.author?.trim();
+
+  return (
+    <div className="lens-peek-latest">
+      <span
+        className={cn("lens-upd-mark lens-upd-mark-mini", spec.className)}
+        title={spec.label}
+        aria-label={spec.label}
+      >
+        <Icon aria-hidden="true" className="lens-upd-icon" />
+      </span>
+      <div className="lens-peek-latest-txt">
+        {author ? <><b>{author}</b> </> : null}
+        {body}
+      </div>
+      <span className="lens-peek-when">{formatRelativeTime(latest.createdAt)}</span>
+    </div>
+  );
+}
+
 function TicketPeek({ alias, ...props }: CardProps & { alias: string }) {
   const state = useAliasData(alias, "task");
   if (!state || state.status === "loading") return <Loading />;
   if (state.status === "missing") {
-    return <Missing {...props} lead={<TicketMark status={null} />} title={alias} note={`No ticket ${alias} on this board now.`} />;
+    return (
+      <Missing
+        {...props}
+        hideExpand
+        showClose
+        lead={<TicketMark status={null} />}
+        title={alias}
+        note={`No ticket ${alias} on this board now.`}
+      />
+    );
   }
-  if (state.status !== "ready" || state.data.kind !== "task") return <Plain {...props} lead={<TicketMark status={null} />} title={alias} />;
+  if (state.status !== "ready" || state.data.kind !== "task") {
+    return <Plain {...props} lead={<TicketMark status={null} />} title={alias} />;
+  }
   return <TicketBody {...props} alias={alias} task={state.data.task} />;
 }
 
 function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task: PersistedActionItem }) {
   const scope = task.egregoreProjectId ?? "";
   const stage = ticketStage(task);
+  const closed = stage === "done" || stage === "cancelled";
   const owner = task.assignee?.id?.trim() ?? "";
+  const priority = task.priority && task.priority !== "none" ? task.priority : null;
+  const parts = !closed && task.description.trim() ? parseTicketPopoutParts(task.description) : { now: null, left: [] };
+  const hasParts = Boolean(parts.now || parts.left.length > 0);
+  const visibleLeft = props.expanded ? parts.left : parts.left.slice(0, LEFT_COMPACT_LIMIT);
+  const overflowLeft = props.expanded ? 0 : Math.max(0, parts.left.length - LEFT_COMPACT_LIMIT);
+  const showDesc = closed
+    ? props.expanded && Boolean(task.description.trim())
+    : hasParts || Boolean(task.description.trim());
+
   return (
     <>
       <div className="lens-peek-row">
@@ -222,22 +390,63 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
             <span className={`lens-peek-state ${STAGE_CLASS[stage] ?? ""}`}>{ticketStatusLabel(task)}</span>
             <span className="lens-peek-when">{formatRelativeTime(task.updatedAt)}</span>
           </div>
-          <div className="lens-peek-title">{task.title}</div>
+          <div className={props.expanded ? "lens-peek-title" : "lens-peek-title lens-peek-title-clamp"}>
+            {task.title}
+          </div>
           <div className="lens-peek-meta">
-            {owner ? <PersonChip name={owner} projectId={scope} agent={task.assignee.type === "profile"} /> : <span>no one assigned</span>}
+            {owner ? (
+              <PersonChip name={owner} projectId={scope} agent={task.assignee.type === "profile"} />
+            ) : (
+              <span>Unassigned</span>
+            )}
+            {priority ? (
+              <span className="lens-peek-prio" data-priority={priority}>
+                <PriorityGlyph priority={priority} />
+                <span>{PRIORITY_LABEL[priority]}</span>
+              </span>
+            ) : null}
             {task.project ? <span>{task.project}</span> : null}
           </div>
         </div>
       </div>
-      <div className="lens-peek-desc" data-full={props.expanded ? "true" : "false"}>
-        {task.description.trim() ? (
-          <ProjectReferenceScope projectId={task.egregoreProjectId || null}>
-            <TaskDescription text={task.description} />
-          </ProjectReferenceScope>
-        ) : <p>No description.</p>}
-      </div>
-      <PeekDiscussion key={task.id} subject={{ kind: "task", taskId: task.id, alias: task.ref || alias, title: task.title }}
-        alias={task.ref || alias} renderFooter={toggle => <Foot {...props} controls={toggle} />} />
+      {showDesc ? (
+        <div className="lens-peek-desc" data-full={props.expanded ? "true" : "false"} data-structured={hasParts ? "true" : undefined}>
+          {hasParts ? (
+            <div className="lens-peek-parts">
+              {parts.now ? (
+                <div className="lens-peek-part">
+                  <span className="lens-peek-part-label">Now</span>
+                  <p>{parts.now}</p>
+                </div>
+              ) : null}
+              {visibleLeft.length > 0 ? (
+                <div className="lens-peek-part">
+                  <span className="lens-peek-part-label">Left</span>
+                  <ul>
+                    {visibleLeft.map((item, index) => (
+                      <li key={index}>{item}</li>
+                    ))}
+                    {overflowLeft > 0 ? (
+                      <li className="lens-peek-part-more">and {overflowLeft} more</li>
+                    ) : null}
+                  </ul>
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <ProjectReferenceScope projectId={task.egregoreProjectId || null}>
+              <TaskDescription text={task.description} />
+            </ProjectReferenceScope>
+          )}
+        </div>
+      ) : null}
+      <TicketLatestUpdate task={task} />
+      <PeekDiscussion
+        key={task.id}
+        subject={{ kind: "task", taskId: task.id, alias: task.ref || alias, title: task.title }}
+        alias={task.ref || alias}
+        renderFooter={toggle => <Foot {...props} controls={toggle} showClose />}
+      />
     </>
   );
 }
@@ -528,7 +737,7 @@ function ScopedPeek(props: CardProps) {
           <div className="lens-peek-main">
             <div className="lens-peek-l1">
               <button type="button" className="lens-peek-who lens-agent-lane-trigger" onClick={props.actions.open}>{data.name}</button>
-              {data.harness ? <span className="lens-peek-scope">{data.harness}</span> : null}
+              <HarnessIcon harness={data.harness} />
               <AgentPresence state={presence} />
             </div>
             {data.work ? (

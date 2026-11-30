@@ -56,8 +56,12 @@ export function TitleBar({
   const layout = useLayoutPort();
   const toggleRail = (targetOpen: boolean) => {
     if (!targetOpen) {
-      layout.closeRegion("left");
-      setSlotOpen("left", false);
+      // Collapse to the 46px icon spine rather than hiding the rail completely.
+      setRailShellMode("spine");
+      if (layout.state.regions.left.mode !== "open") {
+        layout.restoreRegion("left");
+        setSlotOpen("left", true);
+      }
       return;
     }
     // Restoring the rail always lands on the full panel, not a bare spine.

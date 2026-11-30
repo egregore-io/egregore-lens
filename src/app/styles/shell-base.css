@@ -198,8 +198,8 @@
 
   .lens-app-header {
     --lens-header-rail-closed-width: max(
-      7.25rem,
-      calc(var(--lens-header-control-size) * 3 + 1.75rem)
+      8rem,
+      calc(var(--lens-header-control-size) * 3 + 2rem)
     );
     --lens-header-side-closed-width: calc(
       var(--lens-header-control-size) + 0.5rem
@@ -247,6 +247,7 @@
   .lens-app-header-rail-only {
     inset-inline-end: auto;
     inline-size: var(--lens-header-rail-width);
+    min-inline-size: var(--lens-header-rail-closed-width);
     max-inline-size: min(100%, var(--lens-header-rail-width));
   }
 

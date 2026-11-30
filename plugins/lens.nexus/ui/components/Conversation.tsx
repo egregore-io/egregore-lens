@@ -808,14 +808,25 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     };
     const modelReportRevision = runtimeSnapshot?.runtime?.modelReport?.reportRevision;
     const modelReportPhase = runtimeSnapshot?.phase;
+    const lastModelReportRevisionRef = useRef<unknown>(modelReportRevision);
     useEffect(() => {
       if (linkedSourceBlocked || !catalogAgentId || !catalogSessionId || !catalogGateway || !runtimeSessionId) return;
-      // Eagerly read once for the mounted exact lane; picker opens can refresh
-      // it. Focus can belong to the adjacent brief while this composer stays
-      // visible. The runtime stores errors and fences stale completions.
-      void ui.refreshSessionModelCatalog(target, {
-        agentId: catalogAgentId, sessionId: catalogSessionId, gatewayUrl: catalogGateway,
-      }).catch(() => {});
+      const revisionChanged =
+        modelReportRevision !== undefined &&
+        modelReportRevision !== lastModelReportRevisionRef.current;
+      lastModelReportRevisionRef.current = modelReportRevision;
+      // Eagerly read once for the mounted exact lane; picker opens and telemetry
+      // revision bumps force a fresh read, while phase churn and warm switches
+      // reuse an in-flight or recently fetched catalog.
+      void ui.refreshSessionModelCatalog(
+        target,
+        {
+          agentId: catalogAgentId,
+          sessionId: catalogSessionId,
+          gatewayUrl: catalogGateway,
+        },
+        { reuseWarm: !revisionChanged },
+      ).catch(() => {});
     }, [catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, modelReportPhase, modelReportRevision, runtimeSessionId, target, ui]);
     // A bounded read-only confirmation pass. Reconnect/telemetry also refresh
     // the catalog; no timer ever resubmits a model mutation.

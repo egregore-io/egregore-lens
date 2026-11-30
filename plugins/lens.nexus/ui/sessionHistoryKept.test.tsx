@@ -96,7 +96,7 @@ it("opens from the saved head and reconciles only the new occurrence once", asyn
   expect(ui.sessionStream.getSnapshot(ui.sessionLaneKey(target, authority)).beforeCursor?.rowId).toBe("oldest");
 });
 
-it("on a first visit draws readable recorded hook text and keeps an unresolved record inspectable", async () => {
+it("on a first visit draws readable recorded hook text and keeps an unresolved record inspectable without a gap divider above live tail", async () => {
   const text = fixture.transcript.events.find(event => event.evidence.kind === "text")!;
   const unknown = structuredClone(fixture.transcript.events[0]!);
   unknown.evidence.entry.record.schema = "nexus.recording.evidence.v1";
@@ -110,10 +110,11 @@ it("on a first visit draws readable recorded hook text and keeps an unresolved r
   const rows = ui.sessionConversationRows(target, "me", authority);
   expect(rows[0]?.evidence?.entry.record).toEqual(unknown.evidence.entry.record);
   expect(rows[1]?.body).toBe(text.evidence.entry.record.payload.event.document.data.text);
-  expect(rows[2]).toMatchObject({ key: "new-answer", gapBefore: true });
+  expect(rows[2]).toMatchObject({ key: "new-answer" });
+  expect(rows[2]?.gapBefore).toBeFalsy();
 });
 
-it("joins native and live rows at a shared tool, keeps uncertain overlap inspectable, and shows newer saved turns across a gap", async () => {
+it("joins native and live rows at a shared tool and resets cleanly to a disjoint newest tail without a gap divider", async () => {
   const history = fixture.transcript.events;
   const [uncertain, anchor, afterAnchor] = history;
   const latest = history[27]!;
@@ -122,20 +123,42 @@ it("joins native and live rows at a shared tool, keeps uncertain overlap inspect
     live("before-observed-tool", "Earlier live observation"),
     { ...live("observed-tool", ""), role: "tool", tool: { id, name: "tool", status: "completed", args: "", result: "" } },
   ];
+  let mode: "overlap" | "disjoint" = "overlap";
   const { ui } = setup(verb => {
     if (verb === "session_transcript_cached") return { viewer: verifiedViewer, ...fixture.transcript,
       events: [uncertain, anchor, afterAnchor], liveEvents: heldLive, tailRevision: "old-tail" };
-    if (verb === "session_transcript") return { ...fixture.transcript, mode: "replace", events: [latest] };
+    if (verb === "session_transcript") {
+      return mode === "overlap"
+        ? { ...fixture.transcript, mode: "replace", events: [uncertain, anchor, afterAnchor] }
+        : {
+            ...fixture.transcript,
+            mode: "replace",
+            events: [latest],
+            has_before: true,
+            cursors: { before: { row_id: "before-latest" }, after: { row_id: "after-latest" } },
+          };
+    }
     if (verb === "observe_tail") return { events: [], tailUnchanged: true, tailRevision: "old-tail", live: true };
   });
   await ui.store.refresh();
   await ui.bootstrapSession(target, authority.sessionId, true, authority);
-  const rows = ui.sessionConversationRows(target, "me", authority);
-  expect(rows.map(row => row.key)).toEqual([uncertain!.id, "before-observed-tool", "observed-tool", afterAnchor!.id, latest.id]);
-  expect(rows[0]?.evidence?.entry.record).toEqual(uncertain!.evidence.entry.record);
-  expect(rows[3]?.body).toBe(afterAnchor!.evidence.entry.record.payload.event.document.data.text);
-  expect(rows[4]).toMatchObject({ body: latest.evidence.entry.record.payload.event.document.data.text, gapBefore: true });
-  expect(rows.filter(row => row.tool?.id === id)).toHaveLength(1);
+  const overlapRows = ui.sessionConversationRows(target, "me", authority);
+  expect(overlapRows.map(row => row.key)).toEqual([uncertain!.id, "before-observed-tool", "observed-tool", afterAnchor!.id]);
+  expect(overlapRows[0]?.evidence?.entry.record).toEqual(uncertain!.evidence.entry.record);
+  expect(overlapRows[3]?.body).toBe(afterAnchor!.evidence.entry.record.payload.event.document.data.text);
+  expect(overlapRows.filter(row => row.tool?.id === id)).toHaveLength(1);
+
+  // When a disjoint newest page arrives, tail-first reset replaces the stale
+  // older window (and stale cached live rows) with only the newest page, with
+  // no "Earlier history not loaded here" divider and a valid beforeCursor.
+  mode = "disjoint";
+  await ui.refreshSessionDelta(target, authority);
+  const tailRows = ui.sessionConversationRows(target, "me", authority);
+  expect(tailRows.map(row => row.key)).toEqual([latest.id]);
+  expect(tailRows[0]?.body).toBe(latest.evidence.entry.record.payload.event.document.data.text);
+  expect(tailRows[0]?.gapBefore).toBeFalsy();
+  expect(ui.sessionStream.getSnapshot(ui.sessionLaneKey(target, authority)).beforeCursor?.rowId).toBe("before-latest");
+  expect(ui.sessionStream.getSnapshot(ui.sessionLaneKey(target, authority)).hasBefore).toBe(true);
 });
 
 it("drops an in-flight cache read even after the original Gateway becomes current again", async () => {
@@ -407,4 +430,134 @@ it("retries a mismatched pre-status response just once under the confirmed viewe
   await Promise.all([ui.restoreKeptSession(target, authority), ui.restoreKeptSession(target, authority)]);
   expect(reads).toBe(2);
   expect(ui.sessionConversationRows(target, "", authority)).toEqual([]);
+});
+
+it("T-604: fast-path bootstrap paints progressively without blocking on store.refresh or queue_snapshot", async () => {
+  const queueGate = deferred<unknown>();
+  const historyGate = deferred<unknown>();
+  const { ui, invoke } = setup(verb => {
+    if (verb === "session_transcript_cached") return null;
+    if (verb === "queue_snapshot") return queueGate.promise;
+    if (verb === "session_transcript") return historyGate.promise;
+    if (verb === "observe_tail") return { live: true, events: [live("live-fast", "Instant latest reply")] };
+  });
+  await ui.store.refresh();
+  invoke.mockClear();
+
+  const booting = ui.bootstrapSession(target, authority.sessionId, true, authority);
+  // Even while queue_snapshot AND session_transcript are still pending,
+  // observe_tail paints the latest message progressively and store.refresh is skipped.
+  await vi.waitFor(() => {
+    expect(ui.sessionConversationRows(target, "me", authority).map(r => r.body)).toContain("Instant latest reply");
+  });
+  expect(invoke.mock.calls.some(([verb]) => verb === "status")).toBe(false);
+  expect(invoke.mock.calls.some(([verb]) => verb === "session_transcript")).toBe(true);
+
+  const text = fixture.transcript.events.find(event => event.evidence.kind === "text")!;
+  historyGate.resolve({ ...fixture.transcript, events: [text] });
+  queueGate.resolve({ sessionId: authority.sessionId, commands: [] });
+  await booting;
+  const rows = ui.sessionConversationRows(target, "me", authority);
+  expect(rows.some(r => r.body === "Instant latest reply")).toBe(true);
+  expect(rows.every(r => !r.gapBefore)).toBe(true);
+});
+
+it("T-604: keeps recently opened exact session observers warm (LRU bounded, flushed on TTL or gateway switch)", async () => {
+  vi.useFakeTimers();
+  let currentGateway = gateway;
+  const members = Array.from({ length: 8 }, (_, i) => ({
+    name: `agent-${i}`,
+    agentId: `a_${i}`,
+    sessionId: `s_${i}`,
+    presence: "online",
+  }));
+  const { ui, invoke } = setup(verb => {
+    if (verb === "status") return { ...status, gatewayUrl: currentGateway };
+    if (verb === "members") return { members };
+    if (verb === "observe_stop") return { ok: true };
+  });
+  try {
+    await ui.store.refresh();
+    invoke.mockClear();
+
+    // Release 6 exact observers -> all stay warm (0 observe_stop calls).
+    for (let i = 0; i < 6; i += 1) {
+      const rel = ui.retainSessionObserver(`agent-${i}`, `s_${i}`, {
+        agentId: `a_${i}`,
+        sessionId: `s_${i}`,
+        gatewayUrl: gateway,
+      });
+      rel();
+      await Promise.resolve();
+    }
+    expect(invoke.mock.calls.filter(([verb]) => verb === "observe_stop")).toHaveLength(0);
+
+    // Reopening agent-0 cancels its warm timer and keeps it live.
+    const hold0 = ui.retainSessionObserver("agent-0", "s_0", {
+      agentId: "a_0",
+      sessionId: "s_0",
+      gatewayUrl: gateway,
+    });
+    // Opening & releasing agent-6 + agent-7 exceeds cap (6) -> evicts oldest warm (agent-1).
+    for (const i of [6, 7]) {
+      const rel = ui.retainSessionObserver(`agent-${i}`, `s_${i}`, {
+        agentId: `a_${i}`,
+        sessionId: `s_${i}`,
+        gatewayUrl: gateway,
+      });
+      rel();
+      await Promise.resolve();
+    }
+    expect(invoke.mock.calls.filter(([verb]) => verb === "observe_stop")).toContainEqual([
+      "observe_stop",
+      expect.objectContaining({ name: "agent-1", agentId: "a_1", sessionId: "s_1" }),
+    ]);
+
+    // Switching Gateway flushes all remaining warm observers immediately.
+    invoke.mockClear();
+    currentGateway = "http://other-gw";
+    await ui.store.refresh();
+    const stopped = invoke.mock.calls
+      .filter(([verb]) => verb === "observe_stop")
+      .map(([, args]) => (args as { name?: string }).name);
+    expect(stopped.length).toBeGreaterThanOrEqual(5);
+    hold0();
+    await Promise.resolve();
+  } finally {
+    ui.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("T-604: deduplicates eager warm /models calls while keeping explicit refreshes fresh", async () => {
+  let calls = 0;
+  const { ui } = setup(verb => {
+    if (verb === "models") {
+      calls += 1;
+      return {
+        agentId: authority.agentId,
+        sessionId: authority.sessionId,
+        runtimeId: authority.sessionId,
+        adapterGeneration: "gen-1",
+        catalogRevision: `rev-${calls}`,
+        availability: "selectable",
+        models: [{ id: "model-1", displayName: "Model 1" }],
+      };
+    }
+  });
+  await ui.store.refresh();
+  const [a, b] = await Promise.all([
+    ui.refreshSessionModelCatalog(target, authority, { reuseWarm: true }),
+    ui.refreshSessionModelCatalog(target, authority, { reuseWarm: true }),
+  ]);
+  const c = await ui.refreshSessionModelCatalog(target, authority, { reuseWarm: true });
+  expect(calls).toBe(1);
+  expect(a.catalog?.catalogRevision).toBe("rev-1");
+  expect(b.catalog?.catalogRevision).toBe("rev-1");
+  expect(c.catalog?.catalogRevision).toBe("rev-1");
+
+  // Explicit refresh (without reuseWarm) still fetches fresh.
+  const fresh = await ui.refreshSessionModelCatalog(target, authority);
+  expect(calls).toBe(2);
+  expect(fresh.catalog?.catalogRevision).toBe("rev-2");
 });

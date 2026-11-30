@@ -2886,6 +2886,32 @@ class NexusBackend:
             return NexusConfigureModelResult(status="unknown", method=result.method)
         return NexusConfigureModelResult.model_validate(result.model_dump(by_alias=True, exclude_unset=True))
 
+    async def _cached_live_stream_id(
+        self,
+        url: str,
+        agent_id: str | None,
+        session_id: str | None,
+    ) -> str | None:
+        if not agent_id or not session_id:
+            return None
+        viewer = self._channel_history_viewer(url)
+        if not viewer:
+            return None
+        lookup = getattr(self._observers, "lookup", None)
+        if callable(lookup) and lookup(url, agent_id, session_id) is not None:
+            return None
+        storage_dir = getattr(getattr(self, "_host", None), "storage_dir", None)
+        if storage_dir is None:
+            return None
+        try:
+            return await asyncio.to_thread(
+                lane_history.LaneHistoryStore(storage_dir, url).live_stream_id,
+                (viewer, agent_id, session_id),
+            )
+        except (OSError, sqlite3.Error, ValueError, TypeError):
+            logger.exception("observed stream id read unavailable")
+            return None
+
     async def _session_reader(
         self,
         name: str,
@@ -2939,13 +2965,21 @@ class NexusBackend:
                 kind="user",
             )
         if expected_session_id or expected_agent_id:
+            ensure_kwargs: dict[str, Any] = {
+                "protocols": protocols,
+                "expected_agent_id": expected_agent_id,
+            }
+            initial_last_stream_id = await self._cached_live_stream_id(
+                url, expected_agent_id, expected_session_id
+            )
+            if initial_last_stream_id is not None:
+                ensure_kwargs["initial_last_stream_id"] = initial_last_stream_id
             return self._observers.ensure(
                 url,
                 headers,
                 name,
                 expected_session_id,
-                protocols=protocols,
-                expected_agent_id=expected_agent_id,
+                **ensure_kwargs,
             )
         return self._observers.ensure(url, headers, name, protocols=protocols)
 
@@ -4079,14 +4113,27 @@ class NexusBackend:
             protocols = (f"nexus-csrf.{csrf}",)
         elif cookie and not bearer:
             headers["Cookie"] = f"nexus_human={cookie}"
+        viewer = (
+            self._channel_history_viewer(url)
+            if body.agent_id and body.session_id
+            else None
+        )
+        initial_last_stream_id = await self._cached_live_stream_id(
+            url, body.agent_id, body.session_id
+        )
+        ensure_kwargs: dict[str, Any] = {
+            "protocols": protocols,
+            "expected_agent_id": body.agent_id,
+        }
+        if initial_last_stream_id is not None:
+            ensure_kwargs["initial_last_stream_id"] = initial_last_stream_id
         reader = (
             self._observers.ensure(
                 url,
                 headers,
                 body.name,
                 body.session_id,
-                protocols=protocols,
-                expected_agent_id=body.agent_id,
+                **ensure_kwargs,
             )
             if body.session_id or body.agent_id
             else self._observers.ensure(url, headers, body.name, protocols=protocols)
@@ -4099,26 +4146,27 @@ class NexusBackend:
             live_proof.update(probedToolId=body.probe_tool_id,
                               tailHasProbedTool=any(event.tool and event.tool.id == body.probe_tool_id for event in events))
         meta = {}
-        if body.expected_gateway_url and body.agent_id and body.session_id:
-            viewer = self._channel_history_viewer(url)
-            if viewer:
-                generation = self._session_source_generation
-                def current():
-                    return generation == self._session_source_generation and self._channel_history_viewer(url) == viewer
-                try:
-                    # Keep observation-only rows. Queue state, command authority and
-                    # turn activity always come from the current observer.
-                    rows, meta = await asyncio.to_thread(lane_history.keep_live,
-                        lane_history.LaneHistoryStore(self._host.storage_dir, url),
-                        (viewer, body.agent_id, body.session_id),
-                        [event.model_dump(by_alias=True) for event in events], body.if_tail_unchanged, current)
-                    events = [NexusObserveEvent.model_validate(row) for row in rows]
-                except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
-                    logger.exception("observed lane copy unavailable")
-                await self._check_captured_source(url, NexusAuth(
-                    gateway=url, bearer=bearer, human_cookie=cookie, csrf_token=csrf))
-                if not current():
-                    raise PluginCommandError("Gateway or operator changed; discard stale tail", kind="user")
+        if body.expected_gateway_url and body.agent_id and body.session_id and viewer:
+            generation = self._session_source_generation
+            def current():
+                return generation == self._session_source_generation and self._channel_history_viewer(url) == viewer
+            try:
+                # Keep observation-only rows. Queue state, command authority and
+                # turn activity always come from the current observer.
+                rows, meta = await asyncio.to_thread(lane_history.keep_live,
+                    lane_history.LaneHistoryStore(self._host.storage_dir, url),
+                    (viewer, body.agent_id, body.session_id),
+                    [event.model_dump(by_alias=True) for event in events],
+                    body.if_tail_unchanged,
+                    current,
+                    last_stream_id=getattr(reader, "last_stream_id", None))
+                events = [NexusObserveEvent.model_validate(row) for row in rows]
+            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                logger.exception("observed lane copy unavailable")
+            await self._check_captured_source(url, NexusAuth(
+                gateway=url, bearer=bearer, human_cookie=cookie, csrf_token=csrf))
+            if not current():
+                raise PluginCommandError("Gateway or operator changed; discard stale tail", kind="user")
         return NexusObserveTailResult(
             events=events, **meta, **live_proof,
             live=reader.live,
@@ -4269,6 +4317,46 @@ class NexusBackend:
         self, body: NexusObserveArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
         """Stop observing a target.  wire: nexus.observe_stop"""
+        stop_gateway = body.gateway or body.expected_gateway_url
+        if body.session_id and body.agent_id and stop_gateway:
+            lookup = getattr(self._observers, "lookup", None)
+            reader = (
+                lookup(stop_gateway, body.agent_id, body.session_id)
+                if callable(lookup)
+                else None
+            )
+            stream_id = (
+                getattr(reader, "last_stream_id", None) if reader is not None else None
+            )
+            storage_dir = getattr(getattr(self, "_host", None), "storage_dir", None)
+            if (
+                isinstance(stream_id, str)
+                and stream_id.strip()
+                and storage_dir is not None
+            ):
+                viewer = self._channel_history_viewer(stop_gateway)
+                if viewer:
+                    generation = self._session_source_generation
+                    agent_id = body.agent_id
+                    session_id = body.session_id
+
+                    def current():
+                        return (
+                            generation == self._session_source_generation
+                            and self._channel_history_viewer(stop_gateway) == viewer
+                        )
+
+                    try:
+                        await asyncio.to_thread(
+                            lane_history.LaneHistoryStore(
+                                storage_dir, stop_gateway
+                            ).save_live_stream_id,
+                            (viewer, agent_id, session_id),
+                            stream_id,
+                            current,
+                        )
+                    except (OSError, sqlite3.Error, ValueError, TypeError):
+                        logger.exception("observed stream id save unavailable")
         if body.session_id:
             self._observers.stop(
                 body.name,

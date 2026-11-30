@@ -327,3 +327,160 @@ def test_replayed_blank_opener_keeps_same_sequence_content_on_disk_and_on_the_wi
     latest, _ = lanes.keep_live(restarted, LANE, [newer], advanced["tailRevision"], current)
     assert latest == [newer]
     assert restarted.live_snapshot(LANE)[1] == [newer]
+
+
+def test_live_stream_id_persists_per_lane_and_survives_unchanged_polls(tmp_path):
+    store = lanes.LaneHistoryStore(tmp_path)
+    current = lambda: True
+    row = {"id": "msg-1", "occurrenceId": "msg-1", "role": "agent", "when": 1, "text": "hi"}
+
+    assert store.live_stream_id(LANE) is None
+    assert store.save_live_stream_id(LANE, "12", lambda: False) is False
+    assert store.live_stream_id(LANE) is None
+
+    # save_live_stream_id works even before keep_live writes any events.
+    assert store.save_live_stream_id(LANE, "12", current) is True
+    assert store.live_stream_id(LANE) == "12"
+    assert store.live_snapshot(LANE) == (store.read(LANE, "live", header=True), [])
+
+    # keep_live preserves stored lastStreamId when last_stream_id=None.
+    _, meta = lanes.keep_live(store, LANE, [row], None, current, last_stream_id=None)
+    assert store.live_stream_id(LANE) == "12"
+
+    # Unchanged poll updates lastStreamId while keeping tailUnchanged semantics.
+    unchanged_rows, same = lanes.keep_live(store, LANE, [row], meta["tailRevision"], current, last_stream_id="19")
+    assert unchanged_rows == [] and same == {"tailRevision": meta["tailRevision"], "tailUnchanged": True}
+    assert store.live_stream_id(LANE) == "19"
+
+    # Unchanged poll with last_stream_id=None never erases stored lastStreamId.
+    unchanged_rows, still_same = lanes.keep_live(store, LANE, [row], meta["tailRevision"], current, last_stream_id=None)
+    assert unchanged_rows == [] and still_same == {"tailRevision": meta["tailRevision"], "tailUnchanged": True}
+    assert store.live_stream_id(LANE) == "19"
+
+    # Exact-viewer/agent/session isolation & invalid values rejected.
+    for foreign in [("viewer2", *LANE[1:]), (LANE[0], "other", LANE[2]), (*LANE[:2], "another")]:
+        assert store.live_stream_id(foreign) is None
+    for invalid in ("", "   ", "bad\nid", " 19", None, 19):
+        assert store.save_live_stream_id(LANE, invalid, current) is False
+    assert store.live_stream_id(LANE) == "19"
+
+
+@pytest.mark.asyncio
+async def test_observe_reader_initial_last_stream_id_and_stale_fallback(monkeypatch):
+    import json
+    from urllib.parse import parse_qs, urlparse
+    import aiohttp
+    from lens_nexus_plugin.projections.observe import ObserveReader
+
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader(
+        "http://127.0.0.1:4100",
+        {},
+        "otto",
+        recorder=object(),
+        expected_session_id="s_otto",
+        expected_agent_id="a_otto",
+        initial_last_stream_id="42",
+    )
+    assert reader.last_stream_id == "42"
+    assert parse_qs(urlparse(reader._display_ws_url()).query)["afterId"] == ["42"]
+
+    # Handshake/connect error before any valid message clears stale unconfirmed stream id.
+    class _FailClientSession:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        def ws_connect(self, *_args, **_kwargs):
+            raise aiohttp.ClientConnectionError("rejected stale cursor")
+
+    monkeypatch.setattr(aiohttp, "ClientSession", _FailClientSession)
+    with pytest.raises(aiohttp.ClientConnectionError):
+        await reader._run_ws_once()
+    assert reader.last_stream_id is None
+    fallback_query = parse_qs(urlparse(reader._display_ws_url()).query)
+    assert "afterId" not in fallback_query and "historyTurns" in fallback_query
+
+    # Resync frame while unconfirmed also clears stale stream id.
+    resync_reader = ObserveReader(
+        "http://127.0.0.1:4100",
+        {},
+        "otto",
+        recorder=object(),
+        expected_session_id="s_otto",
+        expected_agent_id="a_otto",
+        initial_last_stream_id="55",
+    )
+    resync_reader._consume_message(json.dumps({"type": "CUSTOM", "name": "nexus.session.resync", "value": {"reason": "stale_cursor"}}))
+    assert resync_reader.last_stream_id is None
+
+    # Valid session.bound confirms initial_last_stream_id so disconnect preserves it.
+    confirmed = ObserveReader(
+        "http://127.0.0.1:4100",
+        {},
+        "otto",
+        recorder=object(),
+        expected_session_id="s_otto",
+        expected_agent_id="a_otto",
+        initial_last_stream_id="77",
+    )
+    confirmed._consume_message(json.dumps({"t": "session.bound", "agentId": "a_otto", "sessionId": "s_otto"}))
+    assert confirmed._initial_stream_id_unconfirmed is False
+    with pytest.raises(aiohttp.ClientConnectionError):
+        await confirmed._run_ws_once()
+    assert confirmed.last_stream_id == "77"
+    assert parse_qs(urlparse(confirmed._display_ws_url()).query)["afterId"] == ["77"]
+
+
+@pytest.mark.asyncio
+async def test_observe_tail_and_observe_stop_round_trip_resumes_after_id(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from urllib.parse import parse_qs, urlparse
+    from lens_nexus_plugin.backend import NexusBackend
+    from lens_nexus_plugin.bridge_models import NexusObserveArgs
+    from lens_nexus_plugin.projections.observe import ObserveReader, ObserveRegistry
+
+    gateway = "http://127.0.0.1:4100"
+    instance = NexusBackend.__new__(NexusBackend)
+    instance._host = SimpleNamespace(storage_dir=tmp_path)
+    instance._session_source_generation = "epoch"
+    instance._observers = ObserveRegistry()
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    session = SimpleNamespace(configured_gateway=gateway, sessions=SimpleNamespace(source_generation="epoch"))
+    monkeypatch.setattr(instance, "_nexus", lambda: asyncio.sleep(0, result=session))
+    monkeypatch.setattr(instance, "_channel_history_viewer", lambda _url: LANE[0])
+    monkeypatch.setattr(instance, "_scoped_bearer", lambda _url: None)
+    monkeypatch.setattr(instance, "_scoped_pair", lambda _url: (None, None))
+    monkeypatch.setattr(instance, "_check_captured_source", lambda *_: asyncio.sleep(0))
+    monkeypatch.setattr(instance, "_bind_session_stream_emitter", lambda _handle: None)
+
+    args = NexusObserveArgs(
+        name="Paul",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        gateway=gateway,
+    )
+    await instance.observe_tail(args, None)
+    reader = instance._observers.lookup(gateway, LANE[1], LANE[2])
+    assert reader is not None
+    assert "historyTurns" in parse_qs(urlparse(reader._ws_url()).query)
+
+    # Simulate received stream event ID before observe_stop without a second observe_tail.
+    reader._last_stream_id = "88"
+    await instance.observe_stop(args, None)
+    assert instance._observers.lookup(gateway, LANE[1], LANE[2]) is None
+    assert lanes.LaneHistoryStore(tmp_path, gateway).live_stream_id(LANE) == "88"
+
+    # Reopen via observe_tail -> seeded with initial_last_stream_id="88" -> uses afterId=88.
+    await instance.observe_tail(args, None)
+    reopened = instance._observers.lookup(gateway, LANE[1], LANE[2])
+    assert reopened is not None and reopened is not reader
+    assert reopened.last_stream_id == "88"
+    assert parse_qs(urlparse(reopened._ws_url()).query)["afterId"] == ["88"]
+    instance._observers.stop_all()

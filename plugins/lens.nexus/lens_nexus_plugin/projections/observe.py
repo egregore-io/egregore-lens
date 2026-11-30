@@ -392,6 +392,7 @@ class ObserveReader:
         expected_session_id: str | None = None,
         expected_agent_id: str | None = None,
         protocols: tuple[str, ...] = (),
+        initial_last_stream_id: str | None = None,
     ):
         self._base_url = base_url
         self._headers = headers
@@ -539,6 +540,12 @@ class ObserveReader:
         self._deferred_reasoning: dict[
             tuple[str, str | None], list[tuple[dict[str, Any], str | None]]
         ] = {}
+        if isinstance(initial_last_stream_id, str) and initial_last_stream_id.strip():
+            self._last_stream_id: str | None = initial_last_stream_id.strip()
+            self._initial_stream_id_unconfirmed = True
+        else:
+            self._last_stream_id = None
+            self._initial_stream_id_unconfirmed = False
         self._thread = threading.Thread(
             target=self._run, daemon=True, name=f"nexus-observe:{name}",
         )
@@ -547,6 +554,38 @@ class ObserveReader:
     @property
     def gateway(self) -> str:
         return self._base_url
+
+    @property
+    def last_stream_id(self) -> str | None:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return getattr(self, "_last_stream_id", None)
+        with lock:
+            return getattr(self, "_last_stream_id", None)
+
+    def _confirm_initial_stream_id(self) -> None:
+        if not getattr(self, "_initial_stream_id_unconfirmed", False):
+            return
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            self._initial_stream_id_unconfirmed = False
+        else:
+            with lock:
+                self._initial_stream_id_unconfirmed = False
+
+    def _clear_unconfirmed_stream_id(self) -> None:
+        if not getattr(self, "_initial_stream_id_unconfirmed", False):
+            return
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            if getattr(self, "_initial_stream_id_unconfirmed", False):
+                self._last_stream_id = None
+                self._initial_stream_id_unconfirmed = False
+            return
+        with lock:
+            if getattr(self, "_initial_stream_id_unconfirmed", False):
+                self._last_stream_id = None
+                self._initial_stream_id_unconfirmed = False
 
     def set_on_mutation(self, callback) -> None:
         self._on_mutation = callback
@@ -930,46 +969,49 @@ class ObserveReader:
     async def _run_ws_once(self) -> None:
         self._live_source_bound = None
         url = self._display_ws_url()
-        async with aiohttp.ClientSession(headers=self._headers) as session:
-            async with session.ws_connect(
-                url,
-                heartbeat=_HEARTBEAT_S,
-                protocols=self._protocols,
-            ) as ws:
-                self.live = True
-                # Fresh socket -> fresh subscribe: hydration must be
-                # re-proven before queue.err becomes recoverable.
-                self._queue_hydrated = False
-                # The typed flag is per-socket (Bob's review,
-                # m_efc2d45610c54895933f64b544bf03be): a stale typed=true
-                # from a dropped socket must not suppress snapshot-restore
-                # on this fresh peer, which may be a healthy Gateway that
-                # never emits queue.restored. Authority stays degraded
-                # until the fresh session-matching snapshot restores it.
-                self._queue_err_typed = False
-                sender = asyncio.create_task(self._send_inputs(ws))
-                heartbeat = asyncio.create_task(self._send_heartbeats(ws))
-                receiver = asyncio.create_task(self._receive_messages(ws))
-                tasks = {sender, heartbeat, receiver}
-                try:
-                    done, _pending = await asyncio.wait(
-                        tasks,
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                    for task in done:
-                        if task.cancelled():
-                            continue
-                        error = task.exception()
-                        if error is not None:
-                            raise error
-                finally:
-                    self.live = False
-                    self._clear_live_compaction("disconnect")
-                    for task in tasks:
-                        task.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
-                    self._requeue_pending_inputs()
-                    self._requeue_pending_mutations()
+        try:
+            async with aiohttp.ClientSession(headers=self._headers) as session:
+                async with session.ws_connect(
+                    url,
+                    heartbeat=_HEARTBEAT_S,
+                    protocols=self._protocols,
+                ) as ws:
+                    self.live = True
+                    # Fresh socket -> fresh subscribe: hydration must be
+                    # re-proven before queue.err becomes recoverable.
+                    self._queue_hydrated = False
+                    # The typed flag is per-socket (Bob's review,
+                    # m_efc2d45610c54895933f64b544bf03be): a stale typed=true
+                    # from a dropped socket must not suppress snapshot-restore
+                    # on this fresh peer, which may be a healthy Gateway that
+                    # never emits queue.restored. Authority stays degraded
+                    # until the fresh session-matching snapshot restores it.
+                    self._queue_err_typed = False
+                    sender = asyncio.create_task(self._send_inputs(ws))
+                    heartbeat = asyncio.create_task(self._send_heartbeats(ws))
+                    receiver = asyncio.create_task(self._receive_messages(ws))
+                    tasks = {sender, heartbeat, receiver}
+                    try:
+                        done, _pending = await asyncio.wait(
+                            tasks,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        for task in done:
+                            if task.cancelled():
+                                continue
+                            error = task.exception()
+                            if error is not None:
+                                raise error
+                    finally:
+                        self.live = False
+                        self._clear_live_compaction("disconnect")
+                        for task in tasks:
+                            task.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
+                        self._requeue_pending_inputs()
+                        self._requeue_pending_mutations()
+        finally:
+            self._clear_unconfirmed_stream_id()
 
     async def _receive_messages(
         self, ws: aiohttp.ClientWebSocketResponse
@@ -1851,6 +1893,7 @@ class ObserveReader:
                     self._clear_live_compaction("resync")
             else:
                 self._clear_live_compaction("resync")
+            self._clear_unconfirmed_stream_id()
             return  # A suggested resync cursor is never a durable checkpoint.
         if (
             isinstance(event, dict)
@@ -1878,6 +1921,7 @@ class ObserveReader:
             parsed = _parse_compaction_value(value, event_ts=event.get("timestamp"))
             if parsed is not None:
                 self._apply_compaction_parsed(parsed, event, event_key=event_key)
+            self._confirm_initial_stream_id()
             return
         if isinstance(event, dict) and not getattr(self, "_separate_recording", False):
             self._capture_recording_cursor(event)
@@ -1911,6 +1955,7 @@ class ObserveReader:
                 )
                 self.observed_agent_id = agent_id
                 self.observed_session_id = session_id
+                self._confirm_initial_stream_id()
                 bound_compaction = event.get("compaction") or event.get("activeCompaction")
                 if isinstance(bound_compaction, dict):
                     if self._compaction_has_foreign_binding(
@@ -2031,6 +2076,7 @@ class ObserveReader:
                 # hydrated on this socket; later queue.err frames are
                 # recoverable. Restore queue authority if it was degraded.
                 self._queue_hydrated = True
+                self._confirm_initial_stream_id()
                 # Bob's correction: in typed mode a snapshot hydrates queue
                 # contents but must NOT clear queue-authority degradation —
                 # only explicit queue.restored does. Snapshot-restore is
@@ -2520,12 +2566,14 @@ class ObserveReader:
             if event_key is not None:
                 with self._lock:
                     if event_key in self._seen_event_keys:
+                        self._initial_stream_id_unconfirmed = False
                         return
                     _bounded_add(
                         self._seen_event_keys, event_key, _SEEN_EVENT_LIMIT
                     )
                 if stream_id is not None:
                     self._last_stream_id = str(stream_id)
+            self._confirm_initial_stream_id()
             # Control/bracket frames such as RUN_FINISHED and
             # TEXT_MESSAGE_END legitimately omit streamEventId. They do not
             # invalidate the last durable cursor; clearing it here made every
@@ -4311,6 +4359,7 @@ class ObserveRegistry:
         expected_session_id: str | None = None,
         protocols: tuple[str, ...] = (),
         expected_agent_id: str | None = None,
+        initial_last_stream_id: str | None = None,
     ) -> ObserveReader:
         with self._lock:
             exact = bool(expected_agent_id and expected_session_id)
@@ -4357,17 +4406,22 @@ class ObserveRegistry:
             active = threading.Event()
             active.set()
             generation = self.source_generation
+            reader_kwargs: dict[str, Any] = {
+                # Name-only observers remain display/control lanes. They must
+                # not latch a recording failure for a later exact-bound lane.
+                "recorder": self._recorder if exact else None,
+                "on_mutation": self._source_callback(active, generation),
+                "expected_session_id": expected_session_id,
+                "expected_agent_id": expected_agent_id,
+                "protocols": tuple(protocols),
+            }
+            if initial_last_stream_id is not None:
+                reader_kwargs["initial_last_stream_id"] = initial_last_stream_id
             reader = ObserveReader(
                 base_url,
                 headers,
                 name,
-                # Name-only observers remain display/control lanes. They must
-                # not latch a recording failure for a later exact-bound lane.
-                recorder=self._recorder if exact else None,
-                on_mutation=self._source_callback(active, generation),
-                expected_session_id=expected_session_id,
-                expected_agent_id=expected_agent_id,
-                protocols=tuple(protocols),
+                **reader_kwargs,
             )
             reader._source_active = active
             reader.source_generation = generation

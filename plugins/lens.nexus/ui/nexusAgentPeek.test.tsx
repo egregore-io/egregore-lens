@@ -684,4 +684,489 @@ describe("Nexus agent peek session wiring", () => {
 
     unsub();
   });
+
+  it("fences captured alwaysAllow, question answer/decline, stoppedAt runtime, and sign-out while allowing recovery", async () => {
+    const ctx = setupNexusScope(
+      makeSnapshot({
+        members: [makeMember({ presence: "busy", currentWork: "Running checks" })],
+        runtimes: [{ agentId: "a_bob", runtimeId: "s_bob", active: true, presence: "online", harness: "codex" }],
+      }),
+    );
+    cleanupScope = ctx.dispose;
+    ctx.invoke.mockImplementation(async (verb: string) => {
+      if (verb === "hook_request_try_rule") return { status: "no_match", ruleSaved: false };
+      return { ok: true };
+    });
+
+    const session = createNexusAgentPeekSession(
+      ctx.runtime,
+      "Bob",
+      { gatewayUrl: GATEWAY, agentId: "a_bob", sessionId: "s_bob" },
+      (snap) => snap.members[0] ?? null,
+    );
+    const unsub = session.subscribe(() => undefined);
+    await waitFor(() => expect(ctx.invoke).toHaveBeenCalledWith("hook_requests_watch", expect.any(Object)));
+    const watchArgs = ctx.invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")?.[1] as { watchId: string };
+
+    // Capture permission callbacks (including alwaysAllow via real lensRuleContext)
+    act(() => {
+      ctx.emitHook({
+        kind: "frame",
+        gatewayUrl: GATEWAY,
+        agentId: "a_bob",
+        sessionId: "s_bob",
+        watchId: watchArgs.watchId,
+        frame: {
+          t: "acp.requests.snapshot",
+          agentId: "a_bob",
+          sessionId: "s_bob",
+          streamIncarnation: "inc-stop",
+          runtimeId: "s_bob",
+          seq: 0,
+          items: [
+            {
+              requestId: "req-perm-stop",
+              agentId: "a_bob",
+              sessionId: "s_bob",
+              runtimeId: "s_bob",
+              harness: "codex",
+              createdAtMs: 1000,
+              method: "session/request_permission",
+              params: {
+                sessionId: "s_bob",
+                toolCall: { toolCallId: "tc-stop", title: "git status" },
+                options: [
+                  { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+                  { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+                ],
+              },
+              lensRuleContext: {
+                projectId: "proj-1",
+                toolId: "bash",
+                commandLabel: "git status",
+                actionDigest: "a".repeat(64),
+              },
+            },
+          ],
+        },
+      });
+    });
+    const permSnap = session.getSnapshot()!;
+    expect(permSnap.waitingRequest?.kind).toBe("permission");
+    if (permSnap.waitingRequest?.kind === "permission") {
+      expect(typeof permSnap.waitingRequest.alwaysAllow).toBe("function");
+    }
+
+    // Capture question callbacks on a second request
+    act(() => {
+      ctx.emitHook({
+        kind: "frame",
+        gatewayUrl: GATEWAY,
+        agentId: "a_bob",
+        sessionId: "s_bob",
+        watchId: watchArgs.watchId,
+        frame: {
+          t: "acp.request",
+          agentId: "a_bob",
+          sessionId: "s_bob",
+          streamIncarnation: "inc-stop",
+          runtimeId: "s_bob",
+          seq: 1,
+          requestId: "req-q-stop",
+          harness: "codex",
+          createdAtMs: 1100,
+          method: "elicitation/create",
+          params: {
+            sessionId: "s_bob",
+            mode: "form",
+            message: "Ship?",
+            requestedSchema: {
+              type: "object",
+              properties: { choice: { type: "string", enum: ["yes", "no"] } },
+            },
+          },
+        },
+      });
+    });
+    const qSnap = session.getSnapshot()!;
+    expect(qSnap.waitingRequest?.kind).toBe("question");
+
+    // Explicit stoppedAt timestamp alone (even while active: true, presence: "online", roster busy)
+    // must veto every previously captured mutating callback.
+    act(() => {
+      ctx.setSnapshot(
+        makeSnapshot({
+          members: [makeMember({ presence: "busy", currentWork: "Running checks" })],
+          runtimes: [
+            {
+              agentId: "a_bob",
+              runtimeId: "s_bob",
+              active: true,
+              presence: "online",
+              harness: "codex",
+              stoppedAt: 1700000000000,
+            } as never,
+          ],
+        }),
+      );
+    });
+    expect(session.getSnapshot()?.state).toBe("offline");
+    expect(session.getSnapshot()?.canSend).toBe(false);
+    await expect(permSnap.send?.("stale")).rejects.toThrow(/stopped|offline/i);
+    if (permSnap.waitingRequest?.kind === "permission") {
+      await expect(permSnap.waitingRequest.allowOnce?.()).rejects.toThrow(/stopped|offline/i);
+      await expect(permSnap.waitingRequest.alwaysAllow?.()).rejects.toThrow(/stopped|offline/i);
+      await expect(permSnap.waitingRequest.deny?.()).rejects.toThrow(/stopped|offline/i);
+    }
+    if (qSnap.waitingRequest?.kind === "question") {
+      await expect(qSnap.waitingRequest.answer?.("yes", false)).rejects.toThrow(/stopped|offline/i);
+      await expect(qSnap.waitingRequest.decline?.()).rejects.toThrow(/stopped|offline/i);
+    }
+    expect(ctx.send).not.toHaveBeenCalled();
+    expect(ctx.invoke).not.toHaveBeenCalledWith("hook_request_reply", expect.anything());
+    expect(ctx.invoke).not.toHaveBeenCalledWith("hook_request_always_allow", expect.anything());
+
+    // Signed-out status (writeAuthenticated: false) also fences captured callbacks even when runtime is active.
+    act(() => {
+      ctx.setSnapshot(
+        makeSnapshot({
+          status: {
+            configured: true,
+            connected: true,
+            gatewayUrl: GATEWAY,
+            writeAuthenticated: false,
+          },
+          members: [makeMember({ presence: "online" })],
+          runtimes: [{ agentId: "a_bob", runtimeId: "s_bob", active: true, presence: "online", harness: "codex" }],
+        }),
+      );
+    });
+    expect(session.getSnapshot()?.canSend).toBe(false);
+    await expect(permSnap.send?.("while signed out")).rejects.toThrow(/sign in/i);
+    if (qSnap.waitingRequest?.kind === "question") {
+      await expect(qSnap.waitingRequest.decline?.()).rejects.toThrow(/sign in/i);
+    }
+
+    // Legitimate recovery (active runtime + authenticated) restores live question & permission replies.
+    act(() => {
+      ctx.setSnapshot(
+        makeSnapshot({
+          members: [makeMember({ presence: "online" })],
+          runtimes: [{ agentId: "a_bob", runtimeId: "s_bob", active: true, presence: "online", harness: "codex" }],
+        }),
+      );
+    });
+    ctx.invoke.mockResolvedValueOnce({
+      requestId: "req-q-stop",
+      state: "settled",
+      resolvedBy: "lens",
+      selectedOptionId: "decline",
+      settledAtMs: 2000,
+    });
+    const recoveredQ = session.getSnapshot()!.waitingRequest!;
+    expect(recoveredQ.kind).toBe("question");
+    if (recoveredQ.kind === "question") {
+      await act(async () => {
+        await recoveredQ.decline?.();
+      });
+    }
+    // After declining req-q-stop, req-perm-stop is now the active pending request.
+    const recoveredPerm = session.getSnapshot()!.waitingRequest!;
+    expect(recoveredPerm.id).toBe("req-perm-stop");
+    ctx.invoke.mockResolvedValueOnce({
+      requestId: "req-perm-stop",
+      state: "settled",
+      resolvedBy: "lens",
+      selectedOptionId: "allow_once",
+      settledAtMs: 2100,
+    });
+    if (recoveredPerm.kind === "permission") {
+      await act(async () => {
+        await recoveredPerm.allowOnce?.();
+      });
+    }
+    expect(session.getSnapshot()?.waitingRequest).toBeNull();
+    expect(session.getSnapshot()?.settledNotice?.text).toBe("Allowed once · answered in Lens");
+    unsub();
+  });
+
+  it("rejects mismatched-option Lens settlements, alwaysAllow already_settled, and post-unmount notices", async () => {
+    const ctx = setupNexusScope();
+    cleanupScope = ctx.dispose;
+    const replyResponses = new Map<string, unknown>();
+    const alwaysAllowResponses = new Map<string, unknown>();
+    ctx.invoke.mockImplementation(async (verb: string, args?: Record<string, unknown>) => {
+      if (verb === "hook_request_try_rule") return { status: "no_match", ruleSaved: false };
+      if (verb === "hook_request_reply") {
+        const reqId = String(args?.requestId ?? "");
+        const next = replyResponses.get(reqId);
+        if (typeof next === "function") return await (next as () => Promise<unknown>)();
+        return next;
+      }
+      if (verb === "hook_request_always_allow") {
+        return alwaysAllowResponses.get(String(args?.requestId ?? ""));
+      }
+      return { ok: true };
+    });
+
+    const session = createNexusAgentPeekSession(
+      ctx.runtime,
+      "Bob",
+      { gatewayUrl: GATEWAY, agentId: "a_bob", sessionId: "s_bob" },
+      (snap) => snap.members[0] ?? null,
+    );
+    const unsub = session.subscribe(() => undefined);
+    await waitFor(() => expect(ctx.invoke).toHaveBeenCalledWith("hook_requests_watch", expect.any(Object)));
+    const watchArgs = ctx.invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")?.[1] as { watchId: string };
+
+    // 1. Concurrent opposite-option Lens receipt (allowOnce called, receipt reports reject_once) -> no false "Allowed once"
+    act(() => {
+      ctx.emitHook({
+        kind: "frame",
+        gatewayUrl: GATEWAY,
+        agentId: "a_bob",
+        sessionId: "s_bob",
+        watchId: watchArgs.watchId,
+        frame: {
+          t: "acp.requests.snapshot",
+          agentId: "a_bob",
+          sessionId: "s_bob",
+          streamIncarnation: "inc-opt",
+          runtimeId: "s_bob",
+          seq: 0,
+          items: [
+            {
+              requestId: "req-mismatch-1",
+              agentId: "a_bob",
+              sessionId: "s_bob",
+              runtimeId: "s_bob",
+              harness: "codex",
+              createdAtMs: 1000,
+              method: "session/request_permission",
+              params: {
+                sessionId: "s_bob",
+                toolCall: { toolCallId: "tc-m1", title: "git push" },
+                options: [
+                  { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+                  { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+                ],
+              },
+            },
+          ],
+        },
+      });
+    });
+    replyResponses.set("req-mismatch-1", {
+      requestId: "req-mismatch-1",
+      state: "settled",
+      resolvedBy: "lens",
+      selectedOptionId: "reject_once",
+      settledAtMs: 1200,
+    });
+    const req1 = session.getSnapshot()!.waitingRequest!;
+    if (req1.kind === "permission") {
+      await act(async () => {
+        await req1.allowOnce?.();
+      });
+    }
+    expect(session.getSnapshot()?.settledNotice).toBeNull();
+
+    // 2. alwaysAllow returning already_settled (terminal won race) -> must NOT emit "answered in Lens"
+    act(() => {
+      ctx.emitHook({
+        kind: "frame",
+        gatewayUrl: GATEWAY,
+        agentId: "a_bob",
+        sessionId: "s_bob",
+        watchId: watchArgs.watchId,
+        frame: {
+          t: "acp.request",
+          agentId: "a_bob",
+          sessionId: "s_bob",
+          streamIncarnation: "inc-opt",
+          runtimeId: "s_bob",
+          seq: 1,
+          requestId: "req-rule-race",
+          harness: "codex",
+          createdAtMs: 1300,
+          method: "session/request_permission",
+          params: {
+            sessionId: "s_bob",
+            toolCall: { toolCallId: "tc-r1", title: "git status" },
+            options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+          },
+          lensRuleContext: {
+            projectId: "proj-1",
+            toolId: "bash",
+            commandLabel: "git status",
+            actionDigest: "b".repeat(64),
+          },
+        },
+      });
+    });
+    alwaysAllowResponses.set("req-rule-race", {
+      status: "already_settled",
+      ruleSaved: false,
+      receipt: {
+        requestId: "req-rule-race",
+        state: "dismissed",
+        resolvedBy: "tui",
+        settledAtMs: 1350,
+      },
+    });
+    const req2 = session.getSnapshot()!.waitingRequest!;
+    expect(req2.kind).toBe("permission");
+    if (req2.kind === "permission") {
+      expect(typeof req2.alwaysAllow).toBe("function");
+      await act(async () => {
+        await req2.alwaysAllow?.();
+      });
+    }
+    expect(session.getSnapshot()?.settledNotice).toBeNull();
+
+    // 3. Genuine Lens-settled alwaysAllow emits "Always allowed for ... · answered in Lens"
+    act(() => {
+      ctx.emitHook({
+        kind: "frame",
+        gatewayUrl: GATEWAY,
+        agentId: "a_bob",
+        sessionId: "s_bob",
+        watchId: watchArgs.watchId,
+        frame: {
+          t: "acp.request",
+          agentId: "a_bob",
+          sessionId: "s_bob",
+          streamIncarnation: "inc-opt",
+          runtimeId: "s_bob",
+          seq: 2,
+          requestId: "req-rule-lens",
+          harness: "codex",
+          createdAtMs: 1360,
+          method: "session/request_permission",
+          params: {
+            sessionId: "s_bob",
+            toolCall: { toolCallId: "tc-r2", title: "git status" },
+            options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+          },
+          lensRuleContext: {
+            projectId: "proj-1",
+            toolId: "bash",
+            commandLabel: "git status",
+            actionDigest: "c".repeat(64),
+          },
+        },
+      });
+    });
+    alwaysAllowResponses.set("req-rule-lens", {
+      status: "answered",
+      ruleSaved: true,
+      ruleId: "rule-1",
+      receipt: {
+        requestId: "req-rule-lens",
+        state: "settled",
+        resolvedBy: "lens",
+        selectedOptionId: "allow_once",
+        settledAtMs: 1380,
+      },
+    });
+    const req2b = session.getSnapshot()!.waitingRequest!;
+    if (req2b.kind === "permission") {
+      await act(async () => {
+        await req2b.alwaysAllow?.();
+      });
+    }
+    expect(session.getSnapshot()?.settledNotice?.text).toBe("Always allowed for git status · answered in Lens");
+
+    // 4. Genuine Lens-settled permission allowOnce emits "Allowed once · answered in Lens"
+    act(() => {
+      ctx.emitHook({
+        kind: "frame",
+        gatewayUrl: GATEWAY,
+        agentId: "a_bob",
+        sessionId: "s_bob",
+        watchId: watchArgs.watchId,
+        frame: {
+          t: "acp.request",
+          agentId: "a_bob",
+          sessionId: "s_bob",
+          streamIncarnation: "inc-opt",
+          runtimeId: "s_bob",
+          seq: 3,
+          requestId: "req-perm-lens",
+          harness: "codex",
+          createdAtMs: 1400,
+          method: "session/request_permission",
+          params: {
+            sessionId: "s_bob",
+            toolCall: { toolCallId: "tc-p1", title: "git diff" },
+            options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+          },
+        },
+      });
+    });
+    replyResponses.set("req-perm-lens", {
+      requestId: "req-perm-lens",
+      state: "settled",
+      resolvedBy: "lens",
+      selectedOptionId: "allow_once",
+      settledAtMs: 1450,
+    });
+    const req3 = session.getSnapshot()!.waitingRequest!;
+    if (req3.kind === "permission") {
+      await act(async () => {
+        await req3.allowOnce?.();
+      });
+    }
+    expect(session.getSnapshot()?.settledNotice?.text).toBe("Allowed once · answered in Lens");
+
+    // 5. Unmount mid-RPC must not leak a settledNotice after teardown
+    act(() => {
+      ctx.emitHook({
+        kind: "frame",
+        gatewayUrl: GATEWAY,
+        agentId: "a_bob",
+        sessionId: "s_bob",
+        watchId: watchArgs.watchId,
+        frame: {
+          t: "acp.request",
+          agentId: "a_bob",
+          sessionId: "s_bob",
+          streamIncarnation: "inc-opt",
+          runtimeId: "s_bob",
+          seq: 4,
+          requestId: "req-unmount",
+          harness: "codex",
+          createdAtMs: 1500,
+          method: "session/request_permission",
+          params: {
+            sessionId: "s_bob",
+            toolCall: { toolCallId: "tc-u1", title: "git log" },
+            options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+          },
+        },
+      });
+    });
+    let resolveLate!: (value: unknown) => void;
+    replyResponses.set(
+      "req-unmount",
+      () =>
+        new Promise((resolve) => {
+          resolveLate = resolve;
+        }),
+    );
+    const req4 = session.getSnapshot()!.waitingRequest!;
+    const latePromise = req4.kind === "permission" ? req4.allowOnce?.() : undefined;
+    unsub();
+    resolveLate({
+      requestId: "req-unmount",
+      state: "settled",
+      resolvedBy: "lens",
+      selectedOptionId: "allow_once",
+      settledAtMs: 1600,
+    });
+    await act(async () => {
+      await latePromise;
+    });
+    expect(session.getSnapshot()?.settledNotice).toBeNull();
+  });
 });

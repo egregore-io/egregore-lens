@@ -135,12 +135,23 @@ function isExactRuntimeStopped(
   );
 }
 
-function isLensConfirmedSettlement(receipt: HookSettlement | null | undefined): boolean {
-  return Boolean(
-    receipt &&
-      receipt.state === "settled" &&
-      receipt.resolvedBy === "lens",
-  );
+function isLensConfirmedSettlement(
+  receipt: HookSettlement | null | undefined,
+  expectedRequestId: string,
+  expectedOptionId: string | null,
+): boolean {
+  if (
+    !receipt ||
+    receipt.requestId !== expectedRequestId ||
+    receipt.state !== "settled" ||
+    receipt.resolvedBy !== "lens"
+  ) {
+    return false;
+  }
+  if (expectedOptionId === null) {
+    return receipt.selectedOptionId === undefined;
+  }
+  return receipt.selectedOptionId === undefined || receipt.selectedOptionId === expectedOptionId;
 }
 
 function buildWaitingRequest(
@@ -171,7 +182,7 @@ function buildWaitingRequest(
               const receipt = await hookRequests.reply(row, {
                 outcome: { outcome: "selected", optionId: once.optionId },
               });
-              if (isLensConfirmedSettlement(receipt)) {
+              if (isLensConfirmedSettlement(receipt, row.requestId, once.optionId)) {
                 setSettled("Allowed once · answered in Lens");
               }
             },
@@ -201,7 +212,7 @@ function buildWaitingRequest(
           ? { outcome: { outcome: "selected", optionId: denyOption.optionId } }
           : { outcome: { outcome: "cancelled" } };
         const receipt = await hookRequests.reply(row, answer);
-        if (isLensConfirmedSettlement(receipt)) {
+        if (isLensConfirmedSettlement(receipt, row.requestId, denyOption ? denyOption.optionId : null)) {
           setSettled("Denied · answered in Lens");
         }
       },
@@ -244,7 +255,7 @@ function buildWaitingRequest(
           content = { answer: choiceOrText };
         }
         const receipt = await hookRequests.reply(row, { action: "accept", content });
-        if (isLensConfirmedSettlement(receipt)) {
+        if (isLensConfirmedSettlement(receipt, row.requestId, "accept")) {
           const matchedLabel = !isCustom ? options.find((opt) => opt.key === choiceOrText)?.label : null;
           setSettled(`${matchedLabel ?? choiceOrText} · answered in Lens`);
         }
@@ -252,7 +263,7 @@ function buildWaitingRequest(
       decline: async () => {
         assertLiveBinding();
         const receipt = await hookRequests.reply(row, { action: "decline" });
-        if (isLensConfirmedSettlement(receipt)) {
+        if (isLensConfirmedSettlement(receipt, row.requestId, "decline")) {
           setSettled("Declined · answered in Lens");
         }
       },
@@ -294,16 +305,14 @@ export function createNexusAgentPeekSession(
   let settledNotice: AgentPeekSettledNotice | null = null;
   let settledTimer: ReturnType<typeof setTimeout> | null = null;
   let currentSnapshot: AgentPeekLiveState | null = null;
+  let stopped = false;
 
-  const setSettled = (text: string) => {
-    if (settledTimer) clearTimeout(settledTimer);
-    settledNotice = { text, at: Date.now() };
-    recompute();
-    settledTimer = setTimeout(() => {
+  const clearSettled = () => {
+    if (settledTimer) {
+      clearTimeout(settledTimer);
       settledTimer = null;
-      settledNotice = null;
-      recompute();
-    }, SETTLED_NOTICE_TTL_MS);
+    }
+    settledNotice = null;
   };
 
   const assertLiveBinding = (): NexusMember => {
@@ -314,6 +323,9 @@ export function createNexusAgentPeekSession(
       latest.status.gatewayUrl !== authority.gatewayUrl
     ) {
       throw new Error("Agent peek no longer matches the connected Gateway.");
+    }
+    if (latest.status.writeAuthenticated !== true) {
+      throw new Error("Sign in to message.");
     }
     const currentMember = findMember(latest);
     if (
@@ -327,6 +339,27 @@ export function createNexusAgentPeekSession(
       throw new Error("Agent runtime is offline or stopped.");
     }
     return currentMember;
+  };
+
+  const setSettled = (text: string) => {
+    if (stopped) {
+      clearSettled();
+      return;
+    }
+    try {
+      assertLiveBinding();
+    } catch {
+      clearSettled();
+      return;
+    }
+    if (settledTimer) clearTimeout(settledTimer);
+    settledNotice = { text, at: Date.now() };
+    recompute();
+    settledTimer = setTimeout(() => {
+      settledTimer = null;
+      settledNotice = null;
+      recompute();
+    }, SETTLED_NOTICE_TTL_MS);
   };
 
   const buildSnapshot = (): AgentPeekLiveState | null => {
@@ -423,7 +456,7 @@ export function createNexusAgentPeekSession(
       liveTool,
       messages: bounded,
       waitingRequest,
-      settledNotice: waitingRequest ? null : settledNotice,
+      settledNotice: sourceLive && !waitingRequest ? settledNotice : null,
       canSend,
       cannotSendReason,
       send: async (text: string) => {
@@ -462,6 +495,7 @@ export function createNexusAgentPeekSession(
 
   const start = () => {
     if (cleanupFns.length > 0) return;
+    stopped = false;
     const laneKey = runtime.sessionLaneKey(memberName, authority);
     let lastStream = runtime.sessionStream.getSnapshot(laneKey);
     void runtime.restoreKeptSession?.(memberName, authority)?.catch(() => undefined);
@@ -487,10 +521,8 @@ export function createNexusAgentPeekSession(
   };
 
   const stop = () => {
-    if (settledTimer) {
-      clearTimeout(settledTimer);
-      settledTimer = null;
-    }
+    stopped = true;
+    clearSettled();
     const fns = cleanupFns.splice(0);
     for (const fn of fns) {
       try {

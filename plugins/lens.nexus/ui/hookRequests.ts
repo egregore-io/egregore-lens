@@ -572,12 +572,12 @@ export class HookRequestStore {
       if (!isSameLiveOffer()) return null;
       const receipt = readSettlement(response);
       if (!receipt || receipt.requestId !== row.requestId) throw new Error("Unconfirmed reply.");
-      this.settle(watch, receipt, {
+      const corroborated = this.settle(watch, receipt, {
         offerSeq: row.offerSeq,
         streamIncarnation: row.streamIncarnation,
         offerInstance: row.offerInstance,
       });
-      return receipt;
+      return corroborated ? receipt : null;
     } catch {
       if (!isSameLiveOffer()) return null;
       this.reset(watch);

@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useLensRuntime } from "@/runtime";
 import { subscribeBusKind } from "@/stores/bus/busRouter";
+import { registerSessionCacheEvictor } from "@/stores/session/sessions/runtime/session";
 import {
   acquireReader,
   hasReader,
@@ -17,6 +18,30 @@ import {
   releaseReader,
   type ReaderRefs,
 } from "./scaffoldReaderRefs";
+
+export const MAX_UNWATCHED_SCAFFOLD_RECORDS = 16;
+
+/** Drop unwatched scaffold records beyond `maxUnwatched`, evicting oldest first. */
+export function pruneUnwatchedScaffoldRecords(
+  records: Record<string, ScaffoldStateRecord>,
+  readerRefs: ReaderRefs,
+  maxUnwatched: number = MAX_UNWATCHED_SCAFFOLD_RECORDS,
+): Record<string, ScaffoldStateRecord> {
+  const unwatched: Array<[string, number]> = [];
+  for (const [key, record] of Object.entries(records)) {
+    if (!hasReader(readerRefs, record.sessionId, record.scaffoldKey)) {
+      unwatched.push([key, record.updatedAt ?? 0]);
+    }
+  }
+  if (unwatched.length <= maxUnwatched) return records;
+  unwatched.sort((a, b) => a[1] - b[1]);
+  const toDrop = unwatched.length - maxUnwatched;
+  const next = { ...records };
+  for (let i = 0; i < toDrop; i += 1) {
+    delete next[unwatched[i]![0]];
+  }
+  return next;
+}
 
 export interface ScaffoldStateFactDeps {
   hasReader: (sessionId: string, scaffoldKey: string) => boolean;
@@ -155,10 +180,15 @@ export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
   }, [records]);
 
   const apply = useCallback((record: ScaffoldStateRecord) => {
-    setRecords((current) => ({
-      ...current,
-      [stateKey(record.appspace, record.sessionId, record.scaffoldKey)]: record,
-    }));
+    setRecords((current) =>
+      pruneUnwatchedScaffoldRecords(
+        {
+          ...current,
+          [stateKey(record.appspace, record.sessionId, record.scaffoldKey)]: record,
+        },
+        readerRefsRef.current,
+      ),
+    );
   }, []);
 
   const markStale = useCallback(
@@ -253,7 +283,7 @@ export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
           delete next[previousKey];
         }
         next[key] = record;
-        return next;
+        return pruneUnwatchedScaffoldRecords(next, readerRefsRef.current);
       });
       return record;
     } catch (error) {
@@ -292,7 +322,7 @@ export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
             updatedAt: Date.now(),
           };
         }
-        return next;
+        return pruneUnwatchedScaffoldRecords(next, readerRefsRef.current);
       });
     } catch {
       // The scaffold panel can render without backend state in browser preview.
@@ -311,11 +341,32 @@ export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
         else void load(sessionId, scaffoldKey);
       }
       return () => {
-        releaseReader(readerRefsRef.current, key);
+        const becameEmpty = releaseReader(readerRefsRef.current, key);
+        if (becameEmpty) {
+          setRecords((current) =>
+            pruneUnwatchedScaffoldRecords(current, readerRefsRef.current),
+          );
+        }
       };
     },
     [load, loadAll],
   );
+
+  useEffect(() => {
+    return registerSessionCacheEvictor((evictedSessionId) => {
+      setRecords((current) => {
+        let changed = false;
+        const next = { ...current };
+        for (const [key, record] of Object.entries(current)) {
+          if (record.sessionId === evictedSessionId) {
+            delete next[key];
+            changed = true;
+          }
+        }
+        return changed ? next : current;
+      });
+    });
+  }, []);
 
   useEffect(() => {
     // Subscription gate lives in the pure handler: only watched scaffolds with an

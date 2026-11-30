@@ -13,7 +13,7 @@ export interface AguiRowSinkDeps {
   upsertLiveResponseSegment: (input: LiveResponseSegmentInput) => void;
   liveResponseSegmentRef: (baseDisplayRef: string) => string;
   updateToolCalls: (updater: (prev: ToolCallChip[]) => ToolCallChip[]) => void;
-  addComponent: (dto: ComponentDTO) => void;
+  addComponent: (dto: ComponentDTO, sessionId?: string) => void;
   // Commit the real turn from PACT. Resolves false when the read was raced/abandoned.
   refreshFromPact: (source: string) => Promise<boolean> | boolean;
   // Refresh mutable session metadata (usage counters, running state) after PACT commit lands.
@@ -52,12 +52,29 @@ function parseToolArgs(raw: string | undefined): Record<string, unknown> {
 //
 // Pure factory (no React) so it is unit-testable by feeding recorded frames through
 // `applyAguiEvent` with spy setters.
+const MAX_PENDING_TOOL_CALLS = 256;
+
 export function buildAguiRowSink(deps: AguiRowSinkDeps): RowSink {
   const now = deps.now ?? (() => Date.now());
   const noop = () => {};
   const toolNames = new Map<string, string>();
   const toolArgs = new Map<string, string>();
   let runId = "";
+
+  const evictOldestTool = () => {
+    while (toolNames.size > MAX_PENDING_TOOL_CALLS) {
+      const oldest = toolNames.keys().next().value;
+      if (oldest === undefined) break;
+      toolNames.delete(oldest);
+      toolArgs.delete(oldest);
+    }
+    while (toolArgs.size > MAX_PENDING_TOOL_CALLS) {
+      const oldest = toolArgs.keys().next().value;
+      if (oldest === undefined) break;
+      toolArgs.delete(oldest);
+      toolNames.delete(oldest);
+    }
+  };
 
   const emitToolEvent = (event: ToolEvent) => {
     deps.updateToolCalls((prev) => mergeToolEvent(prev, event));
@@ -74,6 +91,8 @@ export function buildAguiRowSink(deps: AguiRowSinkDeps): RowSink {
       runId = r;
     },
     onRunFinish: (terminal, errorMessage) => {
+      toolNames.clear();
+      toolArgs.clear();
       deps.finalizeTurn(terminal);
       if (terminal === "error") {
         const marked = deps.markLiveRowsErrored?.(errorMessage) ?? false;
@@ -116,14 +135,18 @@ export function buildAguiRowSink(deps: AguiRowSinkDeps): RowSink {
     },
     onTextEnd: noop,
     onToolStart: (toolCallId, name) => {
+      toolNames.delete(toolCallId);
+      toolArgs.delete(toolCallId);
       toolNames.set(toolCallId, name);
       toolArgs.set(toolCallId, "");
+      evictOldestTool();
       emitToolEvent({ ...toolBase(toolCallId), phase: "start", name, params: {} });
     },
     onToolArgs: (toolCallId, delta) => {
       // Accumulate the streamed JSON; there is no partial-args ToolEvent phase, so the chip's
       // params commit on END (mirrors how the StreamChunk path coalesced tool args).
       toolArgs.set(toolCallId, (toolArgs.get(toolCallId) ?? "") + delta);
+      evictOldestTool();
     },
     onToolEnd: (toolCallId) => {
       emitToolEvent({
@@ -139,11 +162,15 @@ export function buildAguiRowSink(deps: AguiRowSinkDeps): RowSink {
     onToolResult: (toolCallId, content) => {
       // A separate end carrying the result; mergeToolEvent matches the existing chip by
       // tool_call_id and back-fills `result` (the running-status fallback handles double-end).
+      const name = toolNames.get(toolCallId) ?? "tool";
+      const params = parseToolArgs(toolArgs.get(toolCallId));
+      toolNames.delete(toolCallId);
+      toolArgs.delete(toolCallId);
       emitToolEvent({
         ...toolBase(toolCallId),
         phase: "end",
-        name: toolNames.get(toolCallId) ?? "tool",
-        params: parseToolArgs(toolArgs.get(toolCallId)),
+        name,
+        params,
         result: content,
         duration_ms: null,
         ok: true,
@@ -151,6 +178,6 @@ export function buildAguiRowSink(deps: AguiRowSinkDeps): RowSink {
     },
     // Typed ComponentDTOs (the `lens.component` CUSTOM) — stash by pact_id so the turn renderer
     // can render them under the message of the same id (PACT commits don't carry them).
-    onComponent: (dto) => deps.addComponent(dto),
+    onComponent: (dto) => deps.addComponent(dto, deps.sessionId),
   };
 }

@@ -105,7 +105,10 @@ export function useSurfaceFrameHotkeys(port: LayoutPort): void {
         armedUntil = 0;
         return;
       }
-      const focusedSurfaceId = shortcutSurfaceId(event.target, port.state.activeSurfaceId);
+      const focusedSurfaceId = shortcutSurfaceId(
+        event.target,
+        port.state.maximized?.surfaceId ?? port.state.activeSurfaceId,
+      );
       if (!focusedSurfaceId) {
         armedUntil = 0;
         return;

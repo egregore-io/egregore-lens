@@ -98,13 +98,19 @@
   border-bottom: var(--lens-border-width) solid var(--lens-border-subtle);
 }
 
-.browser-new-tab {
+.browser-new-tab,
+.browser-suspend-tabs {
   flex: 0 0 auto;
   width: var(--lens-space-6);
   min-width: var(--lens-space-6);
   height: var(--lens-space-6);
   min-height: var(--lens-space-6);
   color: var(--lens-text-muted);
+}
+
+.browser-web-tab-suspended {
+  opacity: 0.6;
+  font-style: italic;
 }
 
 .browser-web-tab-shell > .file-preview-web-tab {

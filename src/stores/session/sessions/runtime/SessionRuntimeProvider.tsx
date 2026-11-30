@@ -48,9 +48,11 @@ import {
   ensureActiveProfileMeta,
   normalizeReasoningEffort,
   readRememberedActiveSessionId,
+  registerSessionCacheEvictor,
   rememberActiveSessionId,
   sessionTerminalIsAssistant,
 } from "./session";
+import { pinAguiSession } from "./aguiComponentStore";
 import { useSessionToolCalls } from "./useSessionToolCalls";
 import { useSessionChatStream } from "./useSessionChatStream";
 import {
@@ -217,6 +219,14 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const pactViewportStore = useMemo(
     () => pactViewportStoreFor(runtime),
     [runtime],
+  );
+  useEffect(() => pinAguiSession(sessionId), [sessionId]);
+  useEffect(
+    () =>
+      registerSessionCacheEvictor((evictedSessionId) => {
+        pactViewportStore.evictSession(evictedSessionId);
+      }),
+    [pactViewportStore],
   );
   const primaryViewportIdentity = useMemo<PactViewportIdentity | null>(
     () =>

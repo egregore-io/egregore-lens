@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
@@ -140,7 +141,7 @@ it("expands the pane whose More button received keyboard focus when starting a c
   expect(panes.state.maximized?.surfaceId).toBe(panes.terminal);
 });
 
-it("focuses and highlights only the visible copy when revealing the maximized pane", () => {
+it("focuses and highlights the single expanded copy when revealing the maximized pane", () => {
   const panes = mountPanes("split");
   const input = screen.getByRole("textbox", { name: "Terminal B" });
   act(() => input.focus());
@@ -151,17 +152,244 @@ it("focuses and highlights only the visible copy when revealing the maximized pa
   const frames = Array.from(document.querySelectorAll(
     `[data-surface-frame][data-surface-id="${panes.terminal}"]`,
   ));
-  expect(frames).toHaveLength(2);
-  const expanded = frames.find(frame => frame.closest(".lens-tile-maximized-layer"));
-  const covered = frames.find(frame => frame !== expanded);
-  expect(expanded).toBeDefined();
+  expect(frames).toHaveLength(1);
+  const expanded = frames[0];
+  expect(expanded?.closest(".lens-tile-maximized-layer")).not.toBeNull();
+  expect(screen.getAllByRole("textbox", { name: "Terminal B" })).toHaveLength(1);
 
   act(() => notifySurfaceRevealed(panes.terminal));
 
   expect(document.activeElement).toBe(expanded);
   expect(expanded?.hasAttribute("data-surface-revealed")).toBe(true);
-  expect(covered?.hasAttribute("data-surface-revealed")).toBe(false);
   expect(panes.state.maximized?.surfaceId).toBe(panes.terminal);
+});
+
+it("preserves local pane draft state without remounting across Expand and Restore", () => {
+  const panes = mountPanes("split");
+  const input = screen.getByRole("textbox", { name: "Terminal B" }) as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "unsaved draft" } });
+  expect(input.value).toBe("unsaved draft");
+
+  act(() => input.focus());
+  fireEvent.keyDown(input, { key: "k", ctrlKey: true });
+  fireEvent.keyDown(input, { key: "m", ctrlKey: true });
+  expect(panes.state.maximized?.surfaceId).toBe(panes.terminal);
+
+  const expandedInput = screen.getByRole("textbox", { name: "Terminal B" }) as HTMLInputElement;
+  expect(expandedInput).toBe(input);
+  expect(expandedInput.value).toBe("unsaved draft");
+  fireEvent.change(expandedInput, { target: { value: "unsaved draft + more" } });
+
+  act(() => expandedInput.focus());
+  fireEvent.keyDown(expandedInput, { key: "k", ctrlKey: true });
+  fireEvent.keyDown(expandedInput, { key: "m", ctrlKey: true });
+  expect(panes.state.maximized).toBeNull();
+
+  const restoredInput = screen.getByRole("textbox", { name: "Terminal B" }) as HTMLInputElement;
+  expect(restoredInput).toBe(input);
+  expect(restoredInput.value).toBe("unsaved draft + more");
+});
+
+it("keeps an expanded right-rail draft mounted across real rail tab switches and closeRegion/restoreRegion", () => {
+  const ids = createIdFactory();
+  const first = openSurface(createDefaultLayout(ids), {
+    kind: "logs",
+    title: "Editor Draft",
+    regionAffinity: "right",
+    placement: "tab",
+  }, ids);
+  const second = openSurface(first.state, {
+    kind: "terminal",
+    title: "Right Logs",
+    regionAffinity: "right",
+    placement: "tab",
+  }, ids);
+  const initialLayout = {
+    ...second.state,
+    activeRegionId: "right" as const,
+    activeSurfaceId: first.surfaceId,
+    regions: {
+      ...second.state.regions,
+      right: { ...second.state.regions.right, activeSurfaceId: first.surfaceId },
+    },
+  };
+  let layout!: ReturnType<typeof useLayoutPort>;
+  let mountCount = 0;
+  function EditorStub({ title }: { title: string }) {
+    useState(() => {
+      if (title === "Editor Draft") mountCount += 1;
+      return true;
+    });
+    return <input aria-label={title} defaultValue="" />;
+  }
+  function Host() {
+    layout = useLayoutPort();
+    return (
+      <TiledLayout
+        port={layout}
+        renderSurface={(surface) => <EditorStub title={surface.title} />}
+      />
+    );
+  }
+  render(
+    <LensRuntimeProvider runtime={createTestRuntime()}>
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral initialLayout={initialLayout}>
+          <Host />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>
+    </LensRuntimeProvider>,
+  );
+
+  const editorInput = screen.getByRole("textbox", { name: "Editor Draft" }) as HTMLInputElement;
+  fireEvent.change(editorInput, { target: { value: "rail draft" } });
+  expect(editorInput.value).toBe("rail draft");
+  expect(mountCount).toBe(1);
+
+  // Expand the right-rail editor through the real layout port.
+  act(() => {
+    layout.maximizeSurface(first.surfaceId);
+  });
+  expect(layout.state.maximized?.surfaceId).toBe(first.surfaceId);
+  expect(screen.getByRole("textbox", { name: "Editor Draft" })).toBe(editorInput);
+  expect(editorInput.value).toBe("rail draft");
+  expect(mountCount).toBe(1);
+
+  // Switch the right-rail active tab to the sibling while expanded: draft must survive.
+  act(() => {
+    layout.focusSurface(second.surfaceId);
+  });
+  expect(screen.getByRole("textbox", { name: "Editor Draft" })).toBe(editorInput);
+  expect(editorInput.value).toBe("rail draft");
+  expect(mountCount).toBe(1);
+
+  // Real Hide Right Rail action (`layout.closeRegion("right")`), which moves
+  // `right.tree` to `right.previousTree` and sets `right.tree = null`: draft
+  // must stay mounted on the exact same DOM node without falling back to a fresh mount.
+  act(() => {
+    layout.closeRegion("right");
+  });
+  expect(layout.state.regions.right.mode).toBe("closed");
+  expect(layout.state.regions.right.tree).toBeNull();
+  expect(layout.state.regions.right.previousTree).not.toBeNull();
+  expect(layout.state.maximized?.surfaceId).toBe(first.surfaceId);
+  expect(screen.getByRole("textbox", { name: "Editor Draft" })).toBe(editorInput);
+  expect(editorInput.value).toBe("rail draft");
+  expect(mountCount).toBe(1);
+
+  // Re-opening the right rail while still expanded also keeps the exact same fiber.
+  act(() => {
+    layout.restoreRegion("right");
+  });
+  expect(layout.state.regions.right.mode).toBe("open");
+  expect(layout.state.regions.right.tree).not.toBeNull();
+  expect(screen.getByRole("textbox", { name: "Editor Draft" })).toBe(editorInput);
+  expect(editorInput.value).toBe("rail draft");
+  expect(mountCount).toBe(1);
+
+  // Restoring from expanded keeps the draft intact as well.
+  act(() => {
+    layout.focusSurface(first.surfaceId);
+    layout.restoreMaximizedSurface();
+  });
+  expect(layout.state.maximized).toBeNull();
+  expect(screen.getByRole("textbox", { name: "Editor Draft" })).toBe(editorInput);
+  expect(editorInput.value).toBe("rail draft");
+  expect(mountCount).toBe(1);
+});
+
+it("preserves draft when clicking visible Restore before reopening a hidden right rail, and routes Close/shortcuts to the visible expanded pane", () => {
+  const ids = createIdFactory();
+  const first = openSurface(createDefaultLayout(ids), {
+    kind: "logs",
+    title: "Editor Draft",
+    regionAffinity: "right",
+    placement: "tab",
+  }, ids);
+  const second = openSurface(first.state, {
+    kind: "terminal",
+    title: "Right Logs",
+    regionAffinity: "right",
+    placement: "tab",
+  }, ids);
+  const initialLayout = {
+    ...second.state,
+    activeRegionId: "right" as const,
+    activeSurfaceId: first.surfaceId,
+    regions: {
+      ...second.state.regions,
+      right: { ...second.state.regions.right, activeSurfaceId: first.surfaceId },
+    },
+  };
+  let layout!: ReturnType<typeof useLayoutPort>;
+  let mountCount = 0;
+  function EditorStub({ title }: { title: string }) {
+    useState(() => {
+      if (title === "Editor Draft") mountCount += 1;
+      return true;
+    });
+    return <input aria-label={title} defaultValue="" />;
+  }
+  function Host() {
+    layout = useLayoutPort();
+    useSurfaceFrameHotkeys(layout);
+    return (
+      <TiledLayout
+        port={layout}
+        renderSurface={(surface) => <EditorStub title={surface.title} />}
+      />
+    );
+  }
+  render(
+    <LensRuntimeProvider runtime={createTestRuntime()}>
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral initialLayout={initialLayout}>
+          <Host />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>
+    </LensRuntimeProvider>,
+  );
+
+  const editorInput = screen.getByRole("textbox", { name: "Editor Draft" }) as HTMLInputElement;
+  fireEvent.change(editorInput, { target: { value: "draft before Restore" } });
+  expect(mountCount).toBe(1);
+
+  // Expand editor, then hide the right rail (`closeRegion("right")`).
+  act(() => {
+    layout.maximizeSurface(first.surfaceId);
+  });
+  act(() => {
+    layout.closeRegion("right");
+  });
+  expect(layout.state.regions.right.mode).toBe("closed");
+  expect(layout.state.regions.right.tree).toBeNull();
+  expect(screen.getByRole("textbox", { name: "Editor Draft" })).toBe(editorInput);
+  expect(editorInput.value).toBe("draft before Restore");
+
+  // Click the actual visible Restore button BEFORE reopening the right rail.
+  const restoreBtn = screen.getByRole("button", { name: /restore/i });
+  fireEvent.click(restoreBtn);
+  expect(layout.state.maximized).toBeNull();
+  expect(layout.state.regions.right.mode).toBe("open");
+  expect(layout.state.regions.right.tree).not.toBeNull();
+  expect(layout.state.regions.right.activeSurfaceId).toBe(first.surfaceId);
+  expect(screen.getByRole("textbox", { name: "Editor Draft" })).toBe(editorInput);
+  expect(editorInput.value).toBe("draft before Restore");
+  expect(mountCount).toBe(1);
+
+  // Re-expand, hide the right rail again, and verify Ctrl+W closes the visible expanded editor
+  // (not the occluded main pane) even when focus sits outside the frame.
+  act(() => {
+    layout.maximizeSurface(first.surfaceId);
+  });
+  act(() => {
+    layout.closeRegion("right");
+  });
+  expect(layout.state.regions.right.tree).toBeNull();
+  fireEvent.keyDown(document.body, { key: "w", ctrlKey: true });
+  expect(layout.state.maximized).toBeNull();
+  expect(layout.state.surfaces[first.surfaceId]).toBeUndefined();
+  expect(layout.state.surfaces[second.surfaceId]).toBeDefined();
 });
 
 it.each([

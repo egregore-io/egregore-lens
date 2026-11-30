@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Hash, UserPlus, Users } from "lucide-react";
 import {
   DropdownMenu,
@@ -88,22 +88,84 @@ function membersItem(thread: NexusThread, openDialog: (dialog: MemberDialog) => 
 /** The channel owns its membership dialog across row/menu transitions. */
 type HeaderProps = Pick<SurfaceRenderProps, "params" | "chatBinding"> & { ui: NexusUi; target: string; framed: boolean };
 
+const noDeletedSubscription = () => () => undefined;
+const noDeletedVersion = () => 0;
+
 export function ChannelMembersHeader({ ui, target, params, chatBinding, framed }: HeaderProps) {
   const snapshot = useNexusSnapshot(ui.store);
+  useSyncExternalStore(
+    ui.onDeletedThreadChange ?? noDeletedSubscription,
+    ui.deletedThreadVersionSnapshot ?? noDeletedVersion,
+    ui.deletedThreadVersionSnapshot ?? noDeletedVersion,
+  );
   const binding = classifySideChatBinding(chatBinding);
   const agrees = binding.kind === "exact-thread" ? exactThreadParamsAgree(binding.identity, params)
     : binding.kind === "other" && (chatBinding?.resolverId !== NEXUS_CONVERSATION_RESOLVER_ID ||
         (chatBinding.target.mode === "thread" && chatBinding.target.target === target));
   const gatewayUrl = params.gatewayUrl === undefined ? snapshot.status?.gatewayUrl : params.gatewayUrl;
   const sourceEpoch = snapshot.sourceEpoch ?? 0;
-  const source = useMemo(() => agrees && typeof gatewayUrl === "string" && gatewayUrl.trim()
-    ? { gatewayUrl, sourceEpoch } : undefined, [agrees, gatewayUrl, sourceEpoch]);
-  const thread = source && membershipThread(snapshot, target, source);
+  const explicitThreadId =
+    typeof params.threadId === "string" && params.threadId.trim()
+      ? params.threadId.trim()
+      : binding.kind === "exact-thread" && binding.identity.threadId
+        ? binding.identity.threadId
+        : null;
+  const baseSource = useMemo(
+    () =>
+      agrees && typeof gatewayUrl === "string" && gatewayUrl.trim()
+        ? { gatewayUrl, sourceEpoch }
+        : undefined,
+    [agrees, gatewayUrl, sourceEpoch],
+  );
+  const currentThread = baseSource ? membershipThread(snapshot, target, baseSource) : undefined;
+  const mountKey = `${baseSource?.gatewayUrl ?? ""}\0${target}\0${sourceEpoch}\0${explicitThreadId ?? ""}`;
+  const capturedIncarnationRef = useRef<{ key: string; threadId: string | null } | null>(null);
+  const observedThreadId = currentThread?.threadId?.trim() || null;
+  if (!capturedIncarnationRef.current || capturedIncarnationRef.current.key !== mountKey) {
+    capturedIncarnationRef.current = {
+      key: mountKey,
+      threadId: explicitThreadId ?? observedThreadId,
+    };
+  } else if (!capturedIncarnationRef.current.threadId && observedThreadId) {
+    capturedIncarnationRef.current.threadId = observedThreadId;
+  }
+  const capturedThreadId = capturedIncarnationRef.current.threadId;
+  const source = useMemo<ChannelMembershipSource | undefined>(
+    () =>
+      baseSource
+        ? {
+            ...baseSource,
+            ...(capturedThreadId ? { threadId: capturedThreadId } : {}),
+          }
+        : undefined,
+    [baseSource, capturedThreadId],
+  );
+  const incarnationDeleted = Boolean(
+    source &&
+      capturedThreadId &&
+      ui.isThreadIncarnationDeleted?.(source.gatewayUrl, capturedThreadId),
+  );
+  const thread = !incarnationDeleted && source ? membershipThread(snapshot, target, source) : undefined;
   useEffect(() => {
     if (!snapshot.status) void ui.store.refresh();
   }, [snapshot.status, ui.store]);
-  return <ChannelHeaderContents key={JSON.stringify([target, source?.gatewayUrl, sourceEpoch, Boolean(thread)])}
-    ui={ui} target={target} framed={framed} thread={thread} source={source} />;
+  return (
+    <ChannelHeaderContents
+      key={JSON.stringify([
+        target,
+        source?.gatewayUrl,
+        sourceEpoch,
+        capturedThreadId ?? null,
+        thread?.threadId ?? null,
+        Boolean(thread),
+      ])}
+      ui={ui}
+      target={target}
+      framed={framed}
+      thread={thread}
+      source={source}
+    />
+  );
 }
 
 function ChannelHeaderContents({ ui, target, framed, thread, source }: {

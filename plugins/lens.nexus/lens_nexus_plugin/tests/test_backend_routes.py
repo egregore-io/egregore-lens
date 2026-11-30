@@ -2237,6 +2237,61 @@ def test_delete_thread_uses_thread_delete_route(monkeypatch):
     }
 
 
+def test_delete_thread_forwards_expected_thread_id_query_param(monkeypatch):
+    backend = _backend(monkeypatch)
+    seen = {}
+
+    def handler(request):
+        seen["method"] = request.method
+        seen["path"] = request.url.raw_path.decode()
+        return httpx.Response(200, json={"ok": True})
+
+    _mock_async_client(monkeypatch, handler)
+    result = _run(
+        backend.delete_thread(
+            NexusDeleteThreadArgs(name="smoke thread", expectedThreadId="th_abc_123"),
+            object(),
+        )
+    )
+    assert result.model_dump()["ok"] is True
+    assert seen == {
+        "method": "DELETE",
+        "path": "/api/v1/threads/smoke%20thread?expectedThreadId=th_abc_123",
+    }
+
+
+def test_threads_exposes_durable_thread_id(monkeypatch):
+    backend = _backend(monkeypatch)
+
+    def handler(request):
+        assert request.url.path == "/api/v1/threads"
+        return httpx.Response(
+            200,
+            json={
+                "threads": [
+                    {
+                        "name": "sprint-sync",
+                        "threadId": "th_sprint_1",
+                        "members": ["ada"],
+                        "lastAt": 1000,
+                    }
+                ]
+            },
+        )
+
+    _mock_async_client(monkeypatch, handler)
+    result = _run(backend.threads(NexusEmptyArgs(), object()))
+    dumped = result.model_dump(by_alias=True)
+    assert dumped["threads"] == [
+        {
+            "name": "sprint-sync",
+            "threadId": "th_sprint_1",
+            "members": ["ada"],
+            "lastAt": 1000,
+        }
+    ]
+
+
 def test_add_thread_member_posts_the_member_route(monkeypatch):
     backend = _backend(monkeypatch)
     seen = {}

@@ -125,6 +125,7 @@ class NexusSubmissionRecoveryResult(NexusQueueDismissResult):
 
 class NexusThread(_Camel):
     name: str
+    thread_id: str | None = Field(default=None, alias="threadId")
     members: list[str]
     last_at: int | None = Field(default=None, alias="lastAt")
 
@@ -1173,6 +1174,7 @@ class NexusRenameAgentResult(_Camel):
 
 class NexusDeleteThreadArgs(_GatewaySelectorArgs):
     name: str
+    expected_thread_id: str | None = Field(default=None, alias="expectedThreadId")
 
 
 class NexusThreadMemberArgs(_GatewaySelectorArgs):

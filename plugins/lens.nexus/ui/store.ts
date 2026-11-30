@@ -54,7 +54,11 @@ export type RecoveryProbe = {
   read: () => Promise<void>;
 };
 
-export type ChannelMembershipSource = Readonly<{ gatewayUrl: string; sourceEpoch: number }>;
+export type ChannelMembershipSource = Readonly<{
+  gatewayUrl: string;
+  sourceEpoch: number;
+  threadId?: string;
+}>;
 
 /**
  * True when the snapshot's connected authority has a current members roster
@@ -77,11 +81,34 @@ export function isRosterCurrentForAuthority(snapshot: NexusSnapshot): boolean {
   return true;
 }
 
+/**
+ * True when the snapshot's connected authority has a current threads list for
+ * its `sourceEpoch` (with no threads read error). Separate from members so a
+ * failed threads read never authorizes channel mutations from retained rows.
+ */
+export function isThreadsCurrentForAuthority(snapshot: NexusSnapshot): boolean {
+  if (snapshot.gatewayOffline || snapshot.status?.connected !== true) return false;
+  if (snapshot.errors.threads !== undefined) return false;
+  if (
+    (snapshot.sourceEpoch !== undefined || snapshot.rosterEpoch !== undefined) &&
+    snapshot.rosterEpoch !== (snapshot.sourceEpoch ?? 0)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function membershipThread(snapshot: NexusSnapshot, name: string, source: ChannelMembershipSource) {
   if (!snapshot.status?.connected || snapshot.status.gatewayUrl !== source.gatewayUrl ||
       (snapshot.sourceEpoch ?? 0) !== source.sourceEpoch || snapshot.rosterEpoch !== snapshot.sourceEpoch ||
       snapshot.errors.threads !== undefined) return undefined;
-  return snapshot.threads.find(thread => thread.name === name);
+  const thread = snapshot.threads.find(candidate => candidate.name === name);
+  if (!thread) return undefined;
+  if (source.threadId !== undefined) {
+    const currentId = thread.threadId?.trim() || "";
+    if (!currentId || currentId !== source.threadId) return undefined;
+  }
+  return thread;
 }
 
 /** The Gateway's fleet read returns active runtimes only; this caps one refresh's rows. */

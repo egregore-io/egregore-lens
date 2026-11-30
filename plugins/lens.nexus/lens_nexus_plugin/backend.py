@@ -2565,7 +2565,10 @@ class NexusBackend:
         """Delete a channel through the live gateway command route.
         wire: nexus.delete_thread -> DELETE /api/v1/threads/:name"""
         client = await self._source_client(body.expected_gateway_url)
-        await client.threads.delete(body.name)
+        await client.threads.delete(
+            body.name,
+            expected_thread_id=body.expected_thread_id,
+        )
         return NexusOkResult()
 
     async def add_thread_member(

@@ -36,7 +36,7 @@ import {
   exactThreadParamsAgree,
 } from "../exactAgentSideChat";
 import { useNexusSnapshot } from "../hooks";
-import type { NexusSnapshot } from "../store";
+import { isThreadsCurrentForAuthority, type NexusSnapshot } from "../store";
 import { isLivePresence, resolveAgentLiveSubagents, runtimeForMember, type NexusStatus } from "../model";
 import {
   buildNexusChatContract,
@@ -85,6 +85,8 @@ import { anchorFor, inboxItemsFromRows, isGatewayMessageId, type InboxItem } fro
 const INBOX_ANCHOR_SETTLE_MS = 2_000;
 const EMPTY_SKILLS: readonly AgentSkillEntry[] = [];
 const EMPTY_RECENTS: readonly string[] = [];
+const NO_DELETED_SUB = () => () => undefined;
+const NO_DELETED_VERSION = () => 0;
 import { LaneInbox, useLaneInboxState } from "../LaneInbox";
 
 /** The Lens window is visible and focused: what is on screen is being seen. */
@@ -624,11 +626,64 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     const rows = laneRows ?? fetchedRows;
     // The stamp the shown rows carry, for an incremental read to keep.
     const stampRef = useRef<{ gateway: string; visit: number } | null>(null);
+    useSyncExternalStore(
+      ui.onDeletedThreadChange ?? NO_DELETED_SUB,
+      ui.deletedThreadVersionSnapshot ?? NO_DELETED_VERSION,
+      ui.deletedThreadVersionSnapshot ?? NO_DELETED_VERSION,
+    );
     const thread =
       mode === "thread"
         ? (snapshot.threads.find((candidate) => candidate.name === target) ??
           null)
         : null;
+    const explicitThreadId =
+      mode === "thread" && typeof params.threadId === "string" && params.threadId.trim()
+        ? params.threadId.trim()
+        : null;
+    const capturedThreadIncarnationRef = useRef<{
+      key: string;
+      threadId: string | null;
+    } | null>(null);
+    const threadMountKey =
+      mode === "thread"
+        ? `${capturedRuntimeGateway}\0${target}\0${snapshot.sourceEpoch ?? 0}\0${explicitThreadId ?? ""}`
+        : "";
+    if (mode === "thread") {
+      const observedThreadId = thread?.threadId?.trim() || null;
+      const prev = capturedThreadIncarnationRef.current;
+      if (!prev || prev.key !== threadMountKey) {
+        capturedThreadIncarnationRef.current = {
+          key: threadMountKey,
+          threadId: explicitThreadId ?? observedThreadId,
+        };
+      } else if (!prev.threadId && observedThreadId) {
+        prev.threadId = observedThreadId;
+      }
+    } else {
+      capturedThreadIncarnationRef.current = null;
+    }
+    const capturedThreadId =
+      mode === "thread" && capturedThreadIncarnationRef.current?.key === threadMountKey
+        ? capturedThreadIncarnationRef.current.threadId
+        : null;
+    const threadReplaced =
+      mode === "thread" &&
+      !linkedSourceBlocked &&
+      Boolean(capturedThreadId) &&
+      Boolean(thread?.threadId?.trim()) &&
+      thread!.threadId!.trim() !== capturedThreadId;
+    const threadCommittedDeleted =
+      mode === "thread" &&
+      !linkedSourceBlocked &&
+      Boolean(capturedThreadId) &&
+      Boolean(ui.isThreadIncarnationDeleted?.(capturedRuntimeGateway, capturedThreadId));
+    const threadDeleted =
+      mode === "thread" &&
+      !linkedSourceBlocked &&
+      !ui.store.replacingPublishedAuthority &&
+      (threadCommittedDeleted ||
+        threadReplaced ||
+        (isThreadsCurrentForAuthority(snapshot) && thread === null));
     const runtimeSessionId =
       mode === "session" && !linkedSourceBlocked
         ? ui.sessionForAgent(target, sessionAuthority)
@@ -1514,6 +1569,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
           ...(contractIdentity ? { identity: contractIdentity } : {}),
           operatorName: operator,
           rows: provedRows,
+          ...(threadDeleted ? { readOnly: true } : {}),
           interactive,
           membersCount: thread?.members.length,
           // Pushed activity controls the empty composer's Stop affordance,
@@ -1702,6 +1758,20 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
             : {}),
           onSubmit: async (text, preparedClientMessageId, answersSource) => {
             requireSendReady();
+            if (mode === "thread") {
+              const live = ui.store.getSnapshot();
+              const liveGateway = linkedGatewayUrl ?? live.status?.gatewayUrl ?? "";
+              const liveThread = live.threads.find((candidate) => candidate.name === target);
+              const liveThreadId = liveThread?.threadId?.trim() || null;
+              if (
+                (capturedThreadId &&
+                  (ui.isThreadIncarnationDeleted(liveGateway, capturedThreadId) ||
+                    (liveThreadId !== null && liveThreadId !== capturedThreadId))) ||
+                (isThreadsCurrentForAuthority(live) && !liveThread)
+              ) {
+                throw new Error(`#${target} is no longer on this Gateway.`);
+              }
+            }
             // Answers to list items go only to the source visit they were
             // written in: the store's epoch NOW must still be it. A channel
             // post or a DM is fenced to its Gateway on the wire; a session
@@ -1792,6 +1862,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         operator,
         provedRows,
         transcriptRows,
+        threadDeleted,
         interactive,
         thread,
         queueProjection,
@@ -1948,6 +2019,11 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         {signInOpen ? (
           <Wizard ui={ui} onDismiss={() => setSignInOpen(false)} />
         ) : null}
+        {threadDeleted ? (
+          <div className="nx-banner" role="status" data-testid="nexus-thread-deleted">
+            #{target} is no longer on this Gateway.
+          </div>
+        ) : null}
         {status?.connected && !writeAuthenticated && !signInOpen ? (
           <div className="nx-banner" role="status" data-testid="nexus-signin">
             <span>
@@ -2086,8 +2162,9 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                   }}
                 />
               ) : undefined}
-              // A synthetic agent-viewpoint DM has no authenticated human composer.
-              composer={mode === "dm" && viewAs ? undefined : (
+              // A synthetic agent-viewpoint DM or a positively-deleted channel
+              // has no writable human composer.
+              composer={(mode === "dm" && viewAs) || threadDeleted ? undefined : (
                 <>
                   {/* Any conversation with a composer: an ask-user card can come from a channel or DM too. */}
                   <InteractiveElementDock />

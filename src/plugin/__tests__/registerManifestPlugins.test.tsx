@@ -3805,7 +3805,7 @@ describe("project integration open admission (C35)", () => {
     expectOneLoudRefusal();
   });
 
-  it("refuses rather than duplicates a tab the user moved out of the right panel", async () => {
+  it("silently drops a right-panel request for the same tab the user floated", async () => {
     const side = await mountedSide();
     providerOpen = () => sideTarget();
     const first = side.open() as { surfaceId: string };
@@ -3814,9 +3814,30 @@ describe("project integration open admission (C35)", () => {
     await waitFor(() => expect(side.rightIds()).toEqual([]));
 
     expect(side.open()).toBeNull();
-    expectOneLoudRefusal();
+    expect(openReports()).toHaveLength(0);
     expect(side.rightIds()).toEqual([]);
     expect(side.layout().floating.map((overlay) => overlay.ref.surfaceId)).toEqual([first.surfaceId]);
+  });
+
+  it("still reports a foreign binding occupying the derived side-tab ID", async () => {
+    const side = await mountedSide();
+    providerOpen = () => sideTarget();
+    const { surfaceId } = side.open() as { surfaceId: string };
+    await waitFor(() => expect(side.rightIds()).toEqual([surfaceId]));
+    act(() => side.mounted.current().layout.moveSurface(surfaceId, "main"));
+    const moved = side.layout();
+    act(() => side.mounted.current().layout.restoreLayout({
+      ...moved,
+      surfaces: {
+        ...moved.surfaces,
+        [surfaceId]: { ...moved.surfaces[surfaceId]!, chatBinding: sideBinding("a_other") },
+      },
+    }));
+    const before = side.layout();
+
+    expect(side.open()).toBeNull();
+    expectOneLoudRefusal();
+    expect(side.layout()).toBe(before);
   });
 
   it("Bento: Open on a side target opens the tab and navigates nowhere", async () => {

@@ -12,12 +12,13 @@
 // tab the second time. The project dashboard stays in the main area, and the
 // pick never reaches navigation, so history does not grow. A linked thread
 // opened through the same seat (the panel row) behaves the same way.
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ReactNode } from "react";
 import type { RegisteredExtension } from "@/ports";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
-import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
+import { createTestRuntime, installLensRuntime } from "@/runtime";
+import { invokeBackend } from "@/runtime/transports/nativeBackend";
 import {
   listRegisteredExtensions,
   registerBundledExtension,
@@ -30,6 +31,7 @@ import { SessionStoreProvider } from "@/stores/session/sessions";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { dismissToast, useToasts } from "@/stores/toasts";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { Owner } from "@/ui/extensions/action-board/ActionBoardList";
 import { normalizeActionItem } from "@/ui/extensions/action-board/actionBoardModel";
@@ -37,6 +39,7 @@ import { ProjectActivityPanel } from "@/ui/extensions/projects-dashboard/Project
 import { ProjectReferenceScope } from "@/ui/features/references/ReferenceScope";
 import { PersonChip } from "@/ui/features/references/chips/kindChips";
 import { ProjectIntegrationBento } from "@/ui/extensions/projects-dashboard/ProjectIntegrationBento";
+import { useProjectRailAgentsChannels } from "@/ui/extensions/projects-dashboard/ProjectRailAgentsChannels";
 import { openScopedReference, referenceFor, resolveScopedReference } from "@/ui/features/references/references";
 import {
   useProjectLinkedFleet,
@@ -110,7 +113,10 @@ const THREAD_LINK: ProjectRuntimeLink = {
 const LINKS = [LINK, THREAD_LINK];
 
 const getProject = vi.fn<ReturnType<typeof createTestRuntime>["projects"]["get"]>();
-const runtime = createTestRuntime({ projects: { ...createTestRuntime().projects, get: getProject } });
+const runtime = createTestRuntime({
+  projects: { ...createTestRuntime().projects, get: getProject },
+  plugins: { invokeInterop: (verb, args) => invokeBackend(verb, args) },
+});
 const dashboards: RegisteredExtension[] = [];
 const Icon: ComponentType<{ className?: string }> = ({ className }) => <svg className={className} />;
 
@@ -130,25 +136,23 @@ function Shell({ children, links, onProbe }: { children?: ReactNode; links: Proj
     return null;
   }
   return (
-    <LensRuntimeProvider runtime={runtime}>
-      <WorkbenchEngineProvider>
-        <WindowStoreProvider>
-          <SessionStoreProvider>
-            <LayoutStoreProvider ephemeral>
-              <LayoutMaxProvider>
-                <SettingsProvider>
-                  <NavigationProvider>
-                    <PluginNavBridge />
-                    <ProbeReader />
-                    {children}
-                  </NavigationProvider>
-                </SettingsProvider>
-              </LayoutMaxProvider>
-            </LayoutStoreProvider>
-          </SessionStoreProvider>
-        </WindowStoreProvider>
-      </WorkbenchEngineProvider>
-    </LensRuntimeProvider>
+    <WorkbenchEngineProvider>
+      <WindowStoreProvider>
+        <SessionStoreProvider>
+          <LayoutStoreProvider ephemeral>
+            <LayoutMaxProvider>
+              <SettingsProvider>
+                <NavigationProvider>
+                  <PluginNavBridge />
+                  <ProbeReader />
+                  {children}
+                </NavigationProvider>
+              </SettingsProvider>
+            </LayoutMaxProvider>
+          </LayoutStoreProvider>
+        </SessionStoreProvider>
+      </WindowStoreProvider>
+    </WorkbenchEngineProvider>
   );
 }
 
@@ -249,6 +253,9 @@ function rightSideChats(current: () => Probe) {
 beforeEach(async () => {
   __resetPluginActivations();
   await unregisterExtension("lens.nexus");
+  // Activation and its interop leases precede mounting the workbench probe.
+  // Keep both on the same installed runtime visit.
+  installLensRuntime(runtime);
   fake.members = [
     { name: "ada", agentId: "a_ada", sessionId: "s_1", identity: "identity-ada", agent: "claude", presence: "online" },
   ];
@@ -515,6 +522,55 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       extensionSurfaceId: "projects-dashboard",
       params: { projectId: "p0" },
     });
+  });
+
+  it("drops Fleet and Projects bar side-opens after the exact tab moved to main without a toast", async () => {
+    await registerAndActivateNexus();
+    registerDashboard();
+    function ProjectRail() {
+      const rail = useProjectRailAgentsChannels({
+        projectId: PROJECT,
+        links: LINKS,
+        refreshLinks: () => undefined,
+        isCurrent: () => true,
+        home: { visibleLinkIds: [LINK.id], managerLinkId: null },
+      });
+      return <>{rail.header}{rail.body}</>;
+    }
+    const { current, spies, dashboardId } = await mountOnDashboard(<ProjectRail />);
+    const toasts = renderHook(useToasts);
+    try {
+      await waitFor(() =>
+        expect(current().fleet.members.find((member) => member.label === "ada")).toMatchObject({ openable: true }),
+      );
+      pickAda(current);
+      await waitFor(() => expect(rightSideChats(current)).toHaveLength(1));
+      const [chatId] = rightSideChats(current);
+      act(() => current().layout.moveSurface(chatId!, "main"));
+      act(() => current().layout.focusSurface(dashboardId));
+      expect(rightSideChats(current)).toEqual([]);
+      const before = current().layout.state;
+      expect(surfaceIdsInTree(before.regions.main.tree)).toContain(chatId);
+      spies.to.mockClear();
+      spies.record.mockClear();
+
+      pickAda(current);
+      fireEvent.click(screen.getByRole("button", { name: /^ada,/ }));
+
+      expect(toasts.result.current.filter((toast) =>
+        toast.message.includes("could not open Agents and channels"),
+      )).toEqual([]);
+      expect(current().layout.state).toBe(before);
+      expect(spies.to).not.toHaveBeenCalled();
+      expect(spies.record).not.toHaveBeenCalled();
+    } finally {
+      act(() => {
+        for (const entry of toasts.result.current) {
+          if (entry.message.includes("could not open Agents and channels")) dismissToast(entry.id);
+        }
+      });
+      toasts.unmount();
+    }
   });
 
   it("opens a linked thread from its row as its own right-panel tab, then refocuses it", async () => {

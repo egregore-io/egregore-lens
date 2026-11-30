@@ -363,9 +363,11 @@ it in the right panel itself and acknowledges; nothing else is admitted.
   Opened versus refocused is read from the last rendered layout. Refusal
   stays `null` with the one host-owned report, for a fixed reason: no
   workbench mounted, a surface the workbench cannot place in the right
-  panel, a tab of the same binding that the user moved out of the right
-  panel (floated or elsewhere: refused rather than duplicated, since
-  cross-region reopen is not designed), or a layout that did not open it.
+  panel, or a layout that did not open it. If the exact declared surface
+  with the same binding was moved out of the right panel, the old
+  right-panel request returns `null` silently: no new tab, no placement
+  change, and no navigation. A different surface or binding occupying the
+  derived ID is still refused and reported, not treated as a stale request.
 - **Callers.** The dashboard Bento's Go-to button and the Fleet click treat
   an acknowledgement as done and navigate nothing; a main target still
   navigates exactly as before; `null` still opens and reports nothing more.

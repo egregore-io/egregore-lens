@@ -322,7 +322,8 @@ function bindReferenceKinds(
             const target = request.sideChat;
             if (target.extensionId !== manifest.id || target.surfaceId !== kind.surface) return false;
             const surface = manifest.contributes.surfaces?.find(item => item.id === kind.surface && item.slot === "right");
-            return admitSideChat(target, surface && (surface.restorableParams ?? [])).status !== "refused";
+            const outcome = admitSideChat(target, surface && (surface.restorableParams ?? []));
+            return outcome.status === "opened" || outcome.status === "refocused";
           }
           const title = typeof entry.label === "string" ? entry.label.trim().slice(0, 120) : "";
           return dispatchPluginNavOpenSurface({
@@ -1965,6 +1966,7 @@ function makeLazyProjectIntegration(
       // Side target: the host opens it in the right panel and acknowledges.
       const restorable = declaredRightSurfaceParams.get(target.surfaceId);
       const outcome = admitSideChat({ ...openTarget, chatBinding }, restorable);
+      if (outcome.status === "stale-placement") return null;
       if (outcome.status === "refused") return refuseOpen(outcome.reason);
       return outcome;
     }

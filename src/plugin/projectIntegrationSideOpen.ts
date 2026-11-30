@@ -12,6 +12,7 @@ import type { ProjectIntegrationSideOpenAck } from "@/ports";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
 import {
+  chatPaneBindingEquals,
   isChatPaneBinding,
   type ChatPaneBinding,
 } from "@/ui/workbench/protocol/chatPaneBinding";
@@ -34,7 +35,10 @@ export type ProjectSideOpenRequest = Readonly<{
 }>;
 
 export type ProjectSideOpenRefusal = Readonly<{ status: "refused"; reason: string }>;
-export type ProjectSideOpenOutcome = ProjectIntegrationSideOpenAck | ProjectSideOpenRefusal;
+export type ProjectSideOpenOutcome =
+  | ProjectIntegrationSideOpenAck
+  | ProjectSideOpenRefusal
+  | Readonly<{ status: "stale-placement" }>;
 
 type SideOpener = (request: ProjectSideOpenRequest) => ProjectSideOpenOutcome;
 
@@ -167,9 +171,10 @@ function sidePlacement(state: WorkbenchLayoutState, surfaceId: string): SidePlac
  * Opens the admitted side target as its own tab in the right panel, or
  * refocuses the existing tab of the same binding (the reducer's binding
  * dedupe). A surface of the same binding that the user moved out of the
- * right panel (floated, or elsewhere) is refused rather than duplicated:
- * cross-region reopen is not designed yet. Opened versus refocused is read
- * from the last rendered layout.
+ * right panel (floated, or elsewhere) retires the right-panel request. Do
+ * not duplicate or move it, and don't report a provider failure for a
+ * placement the user changed. Opened versus refocused is read from the last
+ * rendered layout.
  */
 export function openDeclaredSideSurface(
   layout: Pick<LayoutPort, "state" | "openSurface">,
@@ -187,7 +192,18 @@ export function openDeclaredSideSurface(
     return refused("named a surface the workbench cannot open in the right panel");
   }
   const placement = sidePlacement(layout.state, input.surfaceId);
-  if (placement === "elsewhere") return refused("is already open outside the right panel");
+  if (placement === "elsewhere") {
+    const existing = layout.state.surfaces[input.surfaceId];
+    if (
+      existing?.kind === "extension" &&
+      existing.extensionId === request.extensionId &&
+      existing.extensionSurfaceId === request.surfaceId &&
+      chatPaneBindingEquals(existing.chatBinding, request.chatBinding)
+    ) {
+      return { status: "stale-placement" };
+    }
+    return refused("is already open outside the right panel");
+  }
   const openedId = layout.openSurface(input);
   if (openedId !== input.surfaceId) return refused("was not opened by the workbench");
   return Object.freeze({

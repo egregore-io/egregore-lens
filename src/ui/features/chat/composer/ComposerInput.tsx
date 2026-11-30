@@ -93,6 +93,16 @@ import { fireUserAction, surfaceUserActionError } from "@/stores/userActions";
 import type { ReasoningEffort } from "@/ports";
 import type { ChatMediaAttachment } from "@/runtime/types/chat";
 import {
+  createComposerInstanceId,
+  extractComposerEventTargetDetail,
+  isComposerElementDisplayed,
+  isResolvedComposerEventOwner,
+  nextComposerInteractionSequence,
+  registerComposerInstance,
+  useChatComposerOwner,
+  type ComposerEventTargetDetail,
+} from "./composerRouting";
+import {
   MODEL_CANNOT_READ_IMAGES,
   SUPPORTED_IMAGE_ACCEPT,
   SUPPORTED_IMAGE_TOOLTIP,
@@ -190,37 +200,11 @@ function filterAndOrderCommands(
   return [...prefixMatches, ...nameMatches, ...descriptionMatches];
 }
 
-export interface ComposerEventTargetDetail {
-  chatId?: string | null;
-  sessionId?: string | null;
-}
-
-function matchesComposerEventTarget(
-  detail: ComposerEventTargetDetail | null | undefined,
-  identity: { chatId?: string | null; sessionId?: string | null },
-): boolean {
-  const targetChatId =
-    typeof detail?.chatId === "string" && detail.chatId.length > 0
-      ? detail.chatId
-      : undefined;
-  const targetSessionId =
-    typeof detail?.sessionId === "string" && detail.sessionId.length > 0
-      ? detail.sessionId
-      : undefined;
-  if (targetChatId === undefined && targetSessionId === undefined) {
-    return true;
-  }
-  if (targetChatId !== undefined && identity.chatId !== targetChatId) {
-    return false;
-  }
-  if (targetSessionId !== undefined && identity.sessionId !== targetSessionId) {
-    return false;
-  }
-  return true;
-}
+export type { ComposerEventTargetDetail };
 
 export function ComposerInput({
   autoFocus = false,
+  composerInstanceId,
   disabled = false,
   value,
   defaultValue = "",
@@ -232,6 +216,7 @@ export function ComposerInput({
   submitLabel = "Send",
 }: {
   autoFocus?: boolean;
+  composerInstanceId?: string;
   disabled?: boolean;
   value?: string;
   defaultValue?: string;
@@ -450,34 +435,75 @@ export function ComposerInput({
     draftRef.current = draft;
   }, [draft]);
 
+  const inheritedComposerOwnerId = useChatComposerOwner();
+  const [fallbackComposerOwnerId] = useState(createComposerInstanceId);
+  const composerOwnerId =
+    composerInstanceId ?? inheritedComposerOwnerId ?? fallbackComposerOwnerId;
+  const [registrationId] = useState(createComposerInstanceId);
+  const lastInteractedAtRef = useRef(0);
+  const markInteracted = useCallback(() => {
+    lastInteractedAtRef.current = nextComposerInteractionSequence();
+  }, []);
+
   useEffect(() => {
     if (!autoFocus) return;
-    window.requestAnimationFrame(() => {
+    const frame = window.requestAnimationFrame(() => {
       const textarea = textareaRef.current;
-      if (!textarea) return;
+      if (!textarea || !isComposerElementDisplayed(textarea)) return;
       textarea.focus();
       textarea.setSelectionRange(textarea.value.length, textarea.value.length);
     });
+    return () => window.cancelAnimationFrame(frame);
   }, [autoFocus]);
 
   const identityRef = useRef(contract.core.identity);
   identityRef.current = contract.core.identity;
 
+  useLayoutEffect(() => {
+    return registerComposerInstance({
+      registrationId,
+      ownerId: composerOwnerId,
+      getElement: () => textareaRef.current,
+      getIdentity: () => identityRef.current,
+      getLastInteractedAt: () => lastInteractedAtRef.current,
+    });
+  }, [composerOwnerId, registrationId]);
+
   useEffect(() => {
+    let pendingFocusFrame: number | null = null;
+    let pendingDraftFrame: number | null = null;
+
     const focusComposer = (event: Event) => {
-      const detail = event instanceof CustomEvent ? event.detail : undefined;
-      if (!matchesComposerEventTarget(detail, identityRef.current)) return;
-      window.requestAnimationFrame(() => textareaRef.current?.focus());
+      const targetDetail = extractComposerEventTargetDetail(
+        event instanceof CustomEvent ? event.detail : undefined,
+      );
+      if (!isResolvedComposerEventOwner(registrationId, targetDetail)) return;
+      if (pendingFocusFrame !== null) {
+        window.cancelAnimationFrame(pendingFocusFrame);
+      }
+      pendingFocusFrame = window.requestAnimationFrame(() => {
+        pendingFocusFrame = null;
+        if (!isResolvedComposerEventOwner(registrationId, targetDetail)) return;
+        const textarea = textareaRef.current;
+        if (!textarea || !isComposerElementDisplayed(textarea)) return;
+        textarea.focus();
+      });
     };
     const setComposerDraft = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
-      if (!matchesComposerEventTarget(event.detail, identityRef.current)) return;
+      const targetDetail = extractComposerEventTargetDetail(event.detail);
+      if (!isResolvedComposerEventOwner(registrationId, targetDetail)) return;
       const text = event.detail?.text;
       if (typeof text !== "string") return;
       setDraft(text);
-      window.requestAnimationFrame(() => {
+      if (pendingDraftFrame !== null) {
+        window.cancelAnimationFrame(pendingDraftFrame);
+      }
+      pendingDraftFrame = window.requestAnimationFrame(() => {
+        pendingDraftFrame = null;
+        if (!isResolvedComposerEventOwner(registrationId, targetDetail)) return;
         const textarea = textareaRef.current;
-        if (!textarea) return;
+        if (!textarea || !isComposerElementDisplayed(textarea)) return;
         textarea.focus();
         textarea.setSelectionRange(text.length, text.length);
       });
@@ -485,10 +511,16 @@ export function ComposerInput({
     window.addEventListener("lens:composer-focus", focusComposer);
     window.addEventListener("lens:composer-set-draft", setComposerDraft);
     return () => {
+      if (pendingFocusFrame !== null) {
+        window.cancelAnimationFrame(pendingFocusFrame);
+      }
+      if (pendingDraftFrame !== null) {
+        window.cancelAnimationFrame(pendingDraftFrame);
+      }
       window.removeEventListener("lens:composer-focus", focusComposer);
       window.removeEventListener("lens:composer-set-draft", setComposerDraft);
     };
-  }, [setDraft]);
+  }, [registrationId, setDraft]);
 
   const handlePickImage = useCallback(() => {
     if (!canAttachImages) {
@@ -729,9 +761,12 @@ export function ComposerInput({
   const textarea = (
     <Textarea
       ref={textareaRef}
+      data-composer-instance-id={composerOwnerId}
       rows={slim ? 1 : 2}
       value={draft}
       onChange={(e) => editDraft(e.target.value)}
+      onFocus={markInteracted}
+      onPointerDown={markInteracted}
       onBlur={() => setCommandMenuMode(null)}
       onDragOver={handleDragOver}
       onDrop={handleDrop}

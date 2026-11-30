@@ -171,6 +171,64 @@ describe("chatContractToViewModel", () => {
       },
     ]);
   });
+
+  it("forwards originating composerInstanceId to history editMessage and branchFromMessage", async () => {
+    const editCalls: unknown[][] = [];
+    const branchCalls: unknown[][] = [];
+    const contract = buildChatContract({
+      core: {
+        identity: { chatId: "chat-1", scope: "primary", sessionId: "s1" },
+        transcript: {
+          hydrationStatus: "idle",
+          projectionMode: "current_surface",
+          viewport: null,
+          messages: [],
+          rows: [],
+          toolCalls: [],
+          snapshot: null,
+        },
+        composer: {
+          mode: "stream",
+          readonly: false,
+          submit() {},
+        },
+        lifecycle: {
+          status: "ready",
+          ready: true,
+          inFlight: false,
+          bootError: null,
+          activeSessionMeta: null,
+        },
+      },
+      addOns: {
+        ...createUnavailableChatAddOns("test"),
+        history: {
+          available: true,
+          branchFromMessage(...args) {
+            branchCalls.push(args);
+          },
+          editMessage(...args) {
+            editCalls.push(args);
+          },
+          listRewindSnapshots: async () => [],
+          rewindTo() {},
+        },
+      },
+    });
+
+    const vm = chatContractToViewModel(contract, {
+      composerInstanceId: "composer-pane-main",
+    });
+    await vm.editMessage(1, "u1", "Edit on main");
+    await vm.branchFromMessage(2, "a1");
+
+    expect(editCalls).toEqual([
+      [1, "u1", "Edit on main", { composerInstanceId: "composer-pane-main" }],
+    ]);
+    expect(branchCalls).toEqual([
+      [2, { messageId: "a1", mode: "at", composerInstanceId: "composer-pane-main" }],
+    ]);
+  });
 });
 
 describe("presentation-agnostic row adaptation", () => {

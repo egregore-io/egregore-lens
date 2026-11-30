@@ -109,4 +109,33 @@ describe("ExtensionAssistantComposer", () => {
     expect(onSubmit).toHaveBeenCalledTimes(2);
     expect(onSubmit).toHaveBeenLastCalledWith("Follow-up prompt");
   });
+
+  it("preserves newer typed text when a late successful send resolves", async () => {
+    let resolveSubmit!: () => void;
+    const onSubmit = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSubmit = resolve;
+        }),
+    );
+
+    render(<ExtensionAssistantComposer onSubmit={onSubmit} placeholder="Ask assistant" />);
+    const textarea = screen.getByPlaceholderText("Ask assistant") as HTMLTextAreaElement;
+
+    fireEvent.change(textarea, { target: { value: "First question" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(onSubmit).toHaveBeenCalledWith("First question");
+
+    // User begins typing a follow-up while the first send is still in flight.
+    fireEvent.change(textarea, { target: { value: "Newer follow-up text" } });
+
+    await act(async () => {
+      resolveSubmit();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", false);
+    });
+    expect(textarea.value).toBe("Newer follow-up text");
+  });
 });

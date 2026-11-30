@@ -42,6 +42,8 @@ export function ExtensionAssistantComposer({
 }: ExtensionAssistantComposerProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [draft, setDraft] = useState("");
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const submitInFlightRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   const historyProps = { [historyAttribute]: true };
@@ -56,7 +58,8 @@ export function ExtensionAssistantComposer({
   const resolvedPlaceholder =
     placeholder ?? chat?.core.composer.placeholder ?? "Ask assistant...";
   const submit = async () => {
-    const text = draft.trim();
+    const submittedDraft = draftRef.current;
+    const text = submittedDraft.trim();
     if (!text || resolvedDisabled || submitInFlightRef.current) return;
     submitInFlightRef.current = true;
     setSubmitting(true);
@@ -69,7 +72,7 @@ export function ExtensionAssistantComposer({
           text,
         });
       }
-      setDraft("");
+      setDraft((current) => (current === submittedDraft ? "" : current));
     } catch (submitError) {
       surfaceUserActionError(submitError, {
         action: "extension.composer.submit",

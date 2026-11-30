@@ -30,6 +30,11 @@ import {
   useChatRowReveal,
 } from "./lens-copilot/revealChatRow";
 import { ChatContractProvider } from "./chatContractContext";
+import {
+  ChatComposerOwnerProvider,
+  createComposerInstanceId,
+  isComposerElementDisplayed,
+} from "./composer/composerRouting";
 import { FooterStatusBar } from "./FooterStatusBar";
 import { ChatQuoteMenu } from "./quotes/ChatQuoteMenu";
 import {
@@ -103,6 +108,7 @@ export function ChatPanel({
   // above (interactive elements), else one owned by this panel.
   const inheritedReveal = useChatRowReveal();
   const [ownReveal] = useState(createChatRowReveal);
+  const [composerOwnerId] = useState(createComposerInstanceId);
   const rowReveal =
     inheritedReveal === INERT_CHAT_ROW_REVEAL ? ownReveal : inheritedReveal;
   // Quotes taken from this transcript wait above this panel's chat bar and
@@ -114,6 +120,7 @@ export function ChatPanel({
         bottomChromeRef.current?.querySelectorAll<HTMLTextAreaElement>("textarea:not([disabled])") ?? [];
       for (const box of boxes) {
         if (box.closest(".lens-chat-quote-tray-seat")) continue;
+        if (!isComposerElementDisplayed(box)) continue;
         box.focus();
         return;
       }
@@ -206,6 +213,7 @@ export function ChatPanel({
     <TicketReferenceTarget.Provider value={ticketTarget}>
     <ChatRowRevealContext.Provider value={rowReveal}>
     <ChatQuoteNavigationContext.Provider value={chatQuotes.navigation}>
+    <ChatComposerOwnerProvider ownerId={composerOwnerId}>
     <ChatContractProvider contract={chatQuotes.quotedContract}>
     <PanelSurface
       className={`lens-chat-shell-root u-relative ${className}`.trim()}
@@ -290,6 +298,7 @@ export function ChatPanel({
       ) : null}
     </PanelSurface>
     </ChatContractProvider>
+    </ChatComposerOwnerProvider>
     </ChatQuoteNavigationContext.Provider>
     </ChatRowRevealContext.Provider>
     </TicketReferenceTarget.Provider>

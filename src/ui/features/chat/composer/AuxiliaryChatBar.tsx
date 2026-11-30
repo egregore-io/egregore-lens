@@ -638,6 +638,9 @@ function DurableQueueRow({
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [dismissing, setDismissing] = useState(false);
   const pendingActionRef = useRef(false);
+  const editInputRef = useRef<HTMLInputElement>(null);
+  const editButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreEditFocusRef = useRef(false);
   const onDismissRef = useRef(onDismiss);
   onDismissRef.current = onDismiss;
   const state = message.state ?? "queued";
@@ -674,6 +677,14 @@ function DurableQueueRow({
   useEffect(() => {
     if (!canEdit) setEditing(false);
   }, [canEdit]);
+  useEffect(() => {
+    if (effectiveEditing) {
+      editInputRef.current?.focus();
+    } else if (restoreEditFocusRef.current && pendingAction === null) {
+      restoreEditFocusRef.current = false;
+      editButtonRef.current?.focus();
+    }
+  }, [effectiveEditing, pendingAction]);
   const redirectLabel =
     redirectMode === "interrupt_and_send" ? "Interrupt & send" : "Steer now";
   useEffect(() => {
@@ -716,6 +727,7 @@ function DurableQueueRow({
     if (!canEdit || pendingActionRef.current || !content || !onEdit) return;
     invoke(async () => {
       await onEdit(content);
+      restoreEditFocusRef.current = true;
       setEditing(false);
     }, "edit");
   };
@@ -723,6 +735,7 @@ function DurableQueueRow({
   const discardEdit = () => {
     if (pendingActionRef.current) return;
     setDraft(message.content);
+    restoreEditFocusRef.current = true;
     setEditing(false);
   };
 
@@ -735,6 +748,7 @@ function DurableQueueRow({
       <Forward className="lens-composer-icon-sm lens-composer-muted u-shrink-0" />
       {effectiveEditing ? (
         <input
+          ref={editInputRef}
           aria-label="Edit queued message"
           className="lens-composer-queue-text u-min-w-0 u-flex-1"
           disabled={pendingAction !== null}
@@ -825,6 +839,7 @@ function DurableQueueRow({
           ) : null}
           {onEdit ? (
             <IconButton
+              ref={editButtonRef}
               aria-label="Edit queued message"
               disabled={pendingAction !== null}
               onClick={() => {

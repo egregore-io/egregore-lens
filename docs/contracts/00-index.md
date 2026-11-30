@@ -2480,3 +2480,12 @@ record-free transcript policy.
   select and briefly highlight an exact existing chat in its current tab or
   floating pane instead of opening a duplicate. Actual failures still report once.
   If the target is expanded, focus and highlight go to its visible expanded frame.
+
+- 2026-11-30 — C13: [composer event routing](./chat-pane-binding.md#composer-event-routing)
+  routes `lens:composer-set-draft` and `lens:composer-focus` to the exact
+  originating, displayed composer instance (isolating same-session splits and
+  occluded panes beneath `.lens-tile-maximized-layer`), revalidates ownership
+  and visibility inside deferred `requestAnimationFrame` focus callbacks, and
+  revalidates originating session, navigation epoch, and target turn across
+  async `editMessage` / `edit_rerun` boundaries without ever degrading a lost
+  target into an unscoped broadcast.

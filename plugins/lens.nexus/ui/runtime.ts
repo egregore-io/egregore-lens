@@ -375,6 +375,10 @@ export class NexusUi {
   private readonly retiredColdViewers = new Set<string>();
   private readonly keptSessionLoads = new Map<string, { viewer: string | null | undefined; promise: Promise<void> }>();
   private readonly observedTailRevisions = new Map<string, string>();
+  private readonly observedLiveAnchors = new Map<
+    string,
+    { tailRevision: string; toolIds: ReadonlySet<string>; userIds: ReadonlySet<string> }
+  >();
   private readonly callerOwnedHistoryFailures = new WeakSet<Promise<void>>();
   private sessionPactGenerations = new Map<string, number>();
   private sessionHistoryListeners = new Map<
@@ -822,6 +826,7 @@ export class NexusUi {
     this.keptViewer = null;
     this.keptSessionLoads.clear();
     this.observedTailRevisions.clear();
+    this.observedLiveAnchors.clear();
     this.sessionBootstraps.clear();
     this.sessionPactGenerations.clear();
     this.sessionHistoryListeners.clear();
@@ -1921,6 +1926,7 @@ export class NexusUi {
     this.keptViewer = null;
     this.keptSessionLoads.clear();
     this.observedTailRevisions.clear();
+    this.observedLiveAnchors.clear();
     this.sessionBootstraps.clear();
     this.nativeQueueReconcileMisses.clear();
     this.sessionStream.clearTranscriptRows();
@@ -2013,7 +2019,7 @@ export class NexusUi {
     // observes nothing (never by name); its exact history read below stands.
     const observeArgs = this.sessionReadArgs(target, authority);
     const tailRevision = this.observedTailRevisions.get(key);
-    const probeToolId = gatewayHistory ? this.newestSavedTool(key) : null;
+    const probeToolId = gatewayHistory ? (this.newestSavedTool(key)?.id ?? null) : null;
     const observe = observeArgs
       ? this.readSessionSource<{
           events: NexusStreamRow[];
@@ -2021,6 +2027,8 @@ export class NexusUi {
           queue?: unknown;
           live?: boolean;
           tailRevision?: string;
+          tailUnchanged?: boolean;
+          tailDelta?: boolean;
           tailOrder?: string[];
           tailAgentSeen?: boolean;
           probedToolId?: string;
@@ -2287,15 +2295,109 @@ export class NexusUi {
         if (shouldReconcileNativeQueued) {
           void this.reconcileNativeQueued(target, authority);
         }
-        // Stopgap (2026-11-25): a live stream stuck behind the saved history.
+        // Stopgap (2026-11-25, updated T-616): a live stream stuck behind the saved history.
         if (gatewayHistory && pactResult.status === "fulfilled") {
           const tail = observeResult.status === "fulfilled" ? observeResult.value : null;
+          let liveToolIds: ReadonlySet<string> = new Set();
+          let liveUserIds: ReadonlySet<string> = new Set();
+          if (tail) {
+            const observedToolIds = new Set(
+              tailRows
+                .filter((row) => typeof row.tool?.id === "string" && row.tool.id)
+                .map((row) => row.tool!.id),
+            );
+            const observedUserIds = new Set(
+              tailRows
+                .filter((row) => row.role === "operator" && typeof row.messageId === "string" && row.messageId)
+                .map((row) => row.messageId as string),
+            );
+            const prev = this.observedLiveAnchors.get(key);
+            if (tail.tailUnchanged && tail.tailRevision && prev?.tailRevision === tail.tailRevision) {
+              liveToolIds = prev.toolIds;
+              liveUserIds = prev.userIds;
+            } else if (tail.tailDelta && tail.tailRevision && prev) {
+              const cleared =
+                tail.tailAgentSeen === false &&
+                observedToolIds.size === 0 &&
+                observedUserIds.size === 0;
+              liveToolIds = cleared ? observedToolIds : new Set([...prev.toolIds, ...observedToolIds]);
+              liveUserIds = cleared ? observedUserIds : new Set([...prev.userIds, ...observedUserIds]);
+              this.observedLiveAnchors.set(key, {
+                tailRevision: tail.tailRevision,
+                toolIds: liveToolIds,
+                userIds: liveUserIds,
+              });
+            } else {
+              liveToolIds = observedToolIds;
+              liveUserIds = observedUserIds;
+              if (tail.tailRevision) {
+                this.observedLiveAnchors.set(key, {
+                  tailRevision: tail.tailRevision,
+                  toolIds: liveToolIds,
+                  userIds: liveUserIds,
+                });
+              } else {
+                this.observedLiveAnchors.delete(key);
+              }
+            }
+          } else {
+            this.observedLiveAnchors.delete(key);
+          }
           const newest = this.newestSavedTool(key);
-          const hasNewest = newest !== null && (tail?.probedToolId === newest
+          const hasNewestTool = newest !== null && (tail?.probedToolId === newest.id
             ? tail.tailHasProbedTool === true
-            : tailRows.some(row => row.tool?.id === newest));
-          this.followSavedHistory(key, tail ? tail.live : false, newest !== null, hasNewest,
-            tail?.tailAgentSeen ?? tailRows.some(row => row.role !== "operator"));
+            : liveToolIds.has(newest.id));
+          const savedToolRevs = new Map<string, number>();
+          const savedInputRevs = new Map<string, number>();
+          let maxSavedInputRev: number | null = null;
+          for (const row of this.sessionStream.getSnapshot(key).rows.values()) {
+            if (!row.evidence) continue;
+            const doc = savedHookDocument(row);
+            const rev = row.evidence.entry.revision;
+            if (doc?.kind === "tool_call" && typeof doc.data.id === "string" && doc.data.id) {
+              const prevRev = savedToolRevs.get(doc.data.id);
+              if (prevRev === undefined || rev > prevRev) savedToolRevs.set(doc.data.id, rev);
+            } else if (doc?.kind === "user_input" && typeof doc.data.clientMessageId === "string" && doc.data.clientMessageId) {
+              const prevRev = savedInputRevs.get(doc.data.clientMessageId);
+              if (prevRev === undefined || rev > prevRev) savedInputRevs.set(doc.data.clientMessageId, rev);
+              if (maxSavedInputRev === null || rev > maxSavedInputRev) maxSavedInputRev = rev;
+            }
+          }
+          let liveHasUnrecordedAnchor = false;
+          let maxLiveSavedRev: number | null = null;
+          for (const id of liveToolIds) {
+            const rev = savedToolRevs.get(id);
+            if (rev === undefined) liveHasUnrecordedAnchor = true;
+            else if (maxLiveSavedRev === null || rev > maxLiveSavedRev) maxLiveSavedRev = rev;
+          }
+          for (const id of liveUserIds) {
+            const rev = savedInputRevs.get(id);
+            if (rev === undefined) liveHasUnrecordedAnchor = true;
+            else if (maxLiveSavedRev === null || rev > maxLiveSavedRev) maxLiveSavedRev = rev;
+          }
+          const livePassedNewest =
+            newest !== null &&
+            !hasNewestTool &&
+            maxLiveSavedRev !== null &&
+            maxLiveSavedRev > newest.revision;
+          // Positive comparable progress evidence: only treat a connected live
+          // stream as superseded when live shares a comparable saved anchor,
+          // holds no newer unrecorded anchor, and saved has advanced strictly
+          // past live's newest comparable anchor.
+          const savedSupersededLive =
+            !liveHasUnrecordedAnchor &&
+            maxLiveSavedRev !== null &&
+            ((newest !== null && !hasNewestTool && newest.revision > maxLiveSavedRev) ||
+              (maxSavedInputRev !== null && maxSavedInputRev > maxLiveSavedRev));
+          this.followSavedHistory(
+            key,
+            tail ? tail.live : false,
+            newest !== null,
+            hasNewestTool || livePassedNewest,
+            tail?.tailAgentSeen ?? tailRows.some(row => row.role !== "operator"),
+            savedSupersededLive,
+            liveHasUnrecordedAnchor,
+          );
         }
         // Live observation is usable even when durable history is unavailable,
         // but it is not a successful history read. Keep the retained viewport
@@ -2485,7 +2587,7 @@ export class NexusUi {
     this.sessionStream.setFollowingHistory(key, false);
   }
 
-  private newestSavedTool(key: string): string | null {
+  private newestSavedTool(key: string): { id: string; revision: number; ordinal: number } | null {
     let newest: { id: string; revision: number; ordinal: number } | null = null;
     for (const row of this.sessionStream.getSnapshot(key).rows.values()) {
       if (!row.evidence) continue;
@@ -2496,26 +2598,36 @@ export class NexusUi {
       if (!newest || revision > newest.revision || (revision === newest.revision && ordinal > newest.ordinal))
         newest = { id, revision, ordinal };
     }
-    return newest?.id ?? null;
+    return newest;
   }
 
   /**
-   * Stopgap (2026-11-25): a lane whose live observe stream is stuck behind its
-   * saved Gateway history draws that history itself, and returns to live once
-   * the stream has passed the history's position.
+   * Stopgap (2026-11-25, updated T-616): a lane whose live observe stream is
+   * stuck behind its saved Gateway history draws that history itself, and
+   * returns to live once the stream has reached or passed the history's
+   * position.
    *
    * Position: the newest saved tool call (its id is the live toolCallId).
-   * Behind: the live rows do not show it, and the stream is down or has shown
-   * no agent row at all; without a saved tool call, only a down stream counts.
-   * Following starts after HISTORY_FOLLOW_AFTER_MS behind. It ends only when
-   * the stream shows the newest saved tool call and is not down (without one,
-   * only an explicitly live stream counts): never a claim of live unproved.
+   * Behind: the live rows do not show it (even if the stream is still
+   * connected and saw earlier agent rows) or the stream is down; without a
+   * saved tool call, only a down stream counts. Following starts after
+   * HISTORY_FOLLOW_AFTER_MS behind and ends only when the stream shows (or has
+   * passed) the newest saved tool call and is not down.
    */
-  private followSavedHistory(key: string, live: boolean | undefined, hasSavedTool: boolean,
-    hasNewest: boolean, liveAgent: boolean): void {
+  private followSavedHistory(
+    key: string,
+    live: boolean | undefined,
+    hasSavedTool: boolean,
+    hasNewest: boolean,
+    liveAgent: boolean,
+    savedSupersededLive: boolean,
+    liveHasUnrecordedAnchor: boolean,
+  ): void {
     const state = this.sessionStream.getSnapshot(key);
     const down = live === false;
-    const lagging = hasSavedTool ? !hasNewest && (down || !liveAgent) : down;
+    const lagging = hasSavedTool
+      ? (!hasNewest && (down || (!liveAgent && !liveHasUnrecordedAnchor))) || savedSupersededLive
+      : down || savedSupersededLive;
     const now = Date.now();
     const recorded = this.historyBehindSince.get(key);
     // Another runtime session's clock never counts for this one.
@@ -2528,7 +2640,10 @@ export class NexusUi {
         this.sessionStream.setFollowingHistory(key, true);
       return;
     }
-    const caughtUp = hasSavedTool ? hasNewest && !down : live === true;
+    const caughtUp =
+      !down &&
+      !savedSupersededLive &&
+      (liveHasUnrecordedAnchor || (hasSavedTool ? hasNewest : live === true));
     if (caughtUp) this.stopFollowingSavedHistory(key);
   }
 
@@ -2886,18 +3001,266 @@ export class NexusUi {
       if (at !== undefined && at > (anchors.at(-1)?.saved ?? -1))
         anchors.push({ saved: at, live: index });
     });
+    const anchoredToolIds = new Set<string>();
+    for (const anchor of anchors) {
+      const toolId = live[anchor.live]?.tool?.id;
+      if (typeof toolId === "string" && toolId) anchoredToolIds.add(toolId);
+    }
     const raw = (event: NexusStreamRow) =>
       this.conversationRow(target, me, authority, state, event, breaks.has(rowIdentity(event)));
+    const isLiveVisibleTurnRow = (row: NexusStreamRow): boolean =>
+      row.channel !== "reasoning" &&
+      row.channel !== "compaction" &&
+      (Boolean(row.tool) || Boolean(row.text.trim()));
+    const findSavedTurnEnd = (from: number, to: number): number => {
+      for (let i = from; i < to; i++) {
+        const event = saved[i]!;
+        if (breaks.has(rowIdentity(event))) return -1;
+        const kind = savedHookDocument(event)?.kind;
+        if (kind === "user_input") return -1;
+        if (kind === "turn_end") return i;
+      }
+      return -1;
+    };
+    const isDistinctNewSavedTool = (event: NexusStreamRow): boolean => {
+      const doc = savedHookDocument(event);
+      if (doc?.kind !== "tool_call") return false;
+      const id = doc.data.id;
+      return typeof id === "string" && Boolean(id) && !anchoredToolIds.has(id);
+    };
+    const intervals = [...anchors, { saved: saved.length, live: live.length }];
+    // Compute per-interval overlap and completed-turn repair ranges:
+    // - Unanchored live reasoning/compaction rows never suppress saved rows.
+    // - In the prefix before anchors[0], saved turns before the last turn_end /
+    //   user_input boundary are earlier history and remain projected visibly.
+    // - After a shared anchor (interior or suffix), if the saved turn starting
+    //   at scanSaved is completed (has turn_end before any user_input, with
+    //   saved text or a distinct unanchored tool), project the completed saved
+    //   turn visibly and supersede only the leading live text rows (preserving
+    //   any subsequent unrecorded live operator/tool turns and any separate
+    //   saved-only turns).
+    // - Otherwise, bound raw overlap to the single open turn before the first
+    //   turn_end / user_input (or distinct unanchored tool_call when live has
+    //   no tools), excluding completions/updates of anchored tools so they
+    //   never split the turn or duplicate replies.
+    const intervalRanges: Array<{
+      savedStart: number;
+      savedEnd: number;
+      liveStart: number;
+      liveEnd: number;
+      overlapStart: number;
+      overlapEnd: number;
+      mergeTurnEnd: number;
+      mergeLivePrefixEnd: number;
+      keyedMergeAnchors: Array<{ saved: number; live: number }> | null;
+    }> = [];
     const rawOverlapKeys = new Set<string>();
-    if (anchors.length > 0) {
+    {
       let scanSaved = 0;
       let scanLive = 0;
-      for (const end of [...anchors, { saved: saved.length, live: live.length }]) {
-        if (scanLive < end.live && scanSaved < end.saved) {
-          for (const event of saved.slice(scanSaved, end.saved)) {
-            rawOverlapKeys.add(observeEventKey(event));
+      for (let idx = 0; idx < intervals.length; idx++) {
+        const end = intervals[idx]!;
+        const liveSlice = live.slice(scanLive, end.live);
+        const hasVisibleLive = liveSlice.some(isLiveVisibleTurnRow);
+        const isSuffix = anchors.length > 0 && idx === anchors.length;
+        let overlapStart = end.saved;
+        let overlapEnd = end.saved;
+        let mergeTurnEnd = -1;
+        let mergeLivePrefixEnd = 0;
+        let keyedMergeAnchors: Array<{ saved: number; live: number }> | null = null;
+        if (anchors.length > 0 && scanSaved < end.saved) {
+          if (!hasVisibleLive) {
+            if (isSuffix && scanLive < end.live) {
+              // Live trailing reasoning precedes newer saved replies.
+              overlapStart = scanSaved;
+              overlapEnd = scanSaved;
+            }
+          } else if (idx === 0) {
+            let cut = -1;
+            for (let i = end.saved - 1; i >= scanSaved; i--) {
+              const kind = savedHookDocument(saved[i]!)?.kind;
+              if (kind === "turn_end" || kind === "user_input") {
+                cut = i;
+                break;
+              }
+            }
+            overlapStart = cut >= 0 ? cut + 1 : scanSaved;
+            overlapEnd = end.saved;
+          } else {
+            const turnEndAt = findSavedTurnEnd(scanSaved, end.saved);
+            let livePrefixEnd = 0;
+            while (
+              livePrefixEnd < liveSlice.length &&
+              liveSlice[livePrefixEnd]!.role !== "operator" &&
+              !liveSlice[livePrefixEnd]!.tool
+            ) {
+              livePrefixEnd += 1;
+            }
+            const anchorKind = savedHookDocument(saved[anchors[idx - 1]!.saved]!)?.kind ?? null;
+            const livePrefix = liveSlice.slice(0, livePrefixEnd);
+            const isLiveRowIncomplete = (row: NexusStreamRow): boolean =>
+              row.settled === false || state.openRowIds.has(rowIdentity(row));
+            const livePrefixExplicitlyIncomplete =
+              (isSuffix && state.turnActive) || livePrefix.some(isLiveRowIncomplete);
+            const savedTurnTextStats = (() => {
+              const itemIds = new Set<string>();
+              const firstIndexByItemId = new Map<string, number>();
+              let count = 0;
+              let allKeyed = true;
+              if (turnEndAt < 0) {
+                return { count: 0, itemIds, firstIndexByItemId, allKeyed: false };
+              }
+              for (let i = scanSaved; i < turnEndAt; i++) {
+                const doc = savedHookDocument(saved[i]!);
+                if (doc?.kind !== "text" || typeof doc.data.text !== "string") {
+                  continue;
+                }
+                const rawItemId =
+                  typeof doc.data.itemId === "string" && doc.data.itemId.trim()
+                    ? doc.data.itemId.trim()
+                    : typeof doc.data.item_id === "string" && doc.data.item_id.trim()
+                      ? doc.data.item_id.trim()
+                      : null;
+                if (rawItemId !== null && !firstIndexByItemId.has(rawItemId)) {
+                  firstIndexByItemId.set(rawItemId, i);
+                }
+                if (!doc.data.text.trim()) {
+                  continue;
+                }
+                if (rawItemId !== null) {
+                  if (itemIds.has(rawItemId)) continue;
+                  itemIds.add(rawItemId);
+                } else {
+                  allKeyed = false;
+                }
+                count += 1;
+              }
+              return {
+                count,
+                itemIds,
+                firstIndexByItemId,
+                allKeyed: allKeyed && itemIds.size > 0,
+              };
+            })();
+            const savedTurnTextCount = savedTurnTextStats.count;
+            const livePrefixTextCount = livePrefix.filter(isLiveVisibleTurnRow).length;
+            const savedHasExtraTool =
+              turnEndAt >= 0 &&
+              saved.slice(scanSaved, turnEndAt).some(isDistinctNewSavedTool);
+            const savedCoversLiveTexts =
+              savedTurnTextCount > 0 && savedTurnTextCount >= livePrefixTextCount;
+            const liveKeyOf = (row: NexusStreamRow): string | null =>
+              typeof row.messageId === "string" && row.messageId.trim()
+                ? row.messageId.trim()
+                : null;
+            const livePrefixHasKeyedRow = livePrefix.some(
+              (row) => isLiveVisibleTurnRow(row) && liveKeyOf(row) !== null,
+            );
+            if (turnEndAt >= 0 && savedTurnTextCount > 0 && livePrefixEnd > 0) {
+              if (livePrefixHasKeyedRow) {
+                // Unified keyed-row monotone-anchor merge: confirmed native IDs
+                // act as individual monotone anchors delimiting [scanSaved, turnEndAt)
+                // and livePrefix. Each sub-interval merges without replacing
+                // unaccounted live rows or moving them past later matched rows.
+                const keyedAnchors: Array<{ saved: number; live: number }> = [];
+                const matchedKeys = new Set<string>();
+                let matchedHasIncomplete = false;
+                let matchedOrderMonotone = true;
+                if (savedTurnTextStats.allKeyed) {
+                  let lastSavedPos = -1;
+                  for (let j = 0; j < livePrefixEnd; j++) {
+                    const row = livePrefix[j]!;
+                    if (!isLiveVisibleTurnRow(row)) continue;
+                    const key = liveKeyOf(row);
+                    if (key === null || !savedTurnTextStats.itemIds.has(key)) continue;
+                    const savedPos = savedTurnTextStats.firstIndexByItemId.get(key);
+                    if (savedPos === undefined) continue;
+                    if (savedPos <= lastSavedPos) {
+                      matchedOrderMonotone = false;
+                      break;
+                    }
+                    keyedAnchors.push({ saved: savedPos, live: j });
+                    matchedKeys.add(key);
+                    lastSavedPos = savedPos;
+                    if (isLiveRowIncomplete(row)) matchedHasIncomplete = true;
+                  }
+                }
+                const hasExtraSavedItem =
+                  savedTurnTextStats.allKeyed &&
+                  savedTurnTextStats.itemIds.size > matchedKeys.size;
+                const allLiveMatched = keyedAnchors.length === livePrefixTextCount;
+                if (
+                  matchedOrderMonotone &&
+                  keyedAnchors.length > 0 &&
+                  (hasExtraSavedItem ||
+                    matchedHasIncomplete ||
+                    savedHasExtraTool ||
+                    (allLiveMatched && anchorKind === "user_input"))
+                ) {
+                  overlapStart = scanSaved;
+                  overlapEnd = scanSaved;
+                  mergeTurnEnd = turnEndAt;
+                  mergeLivePrefixEnd = livePrefixEnd;
+                  keyedMergeAnchors = keyedAnchors;
+                }
+              } else if (
+                savedCoversLiveTexts &&
+                (livePrefixExplicitlyIncomplete ||
+                  savedTurnTextCount > livePrefixTextCount ||
+                  anchorKind === "user_input" ||
+                  savedHasExtraTool)
+              ) {
+                // Unkeyed live prefix: whole-prefix repair requires full text
+                // count coverage by the gap-free completed saved turn.
+                overlapStart = scanSaved;
+                overlapEnd = scanSaved;
+                mergeTurnEnd = turnEndAt;
+                mergeLivePrefixEnd = livePrefixEnd;
+              }
+            }
+            if (mergeLivePrefixEnd === 0) {
+              const liveHasTool = liveSlice.some((row) => Boolean(row.tool));
+              const hasTurnBoundaryInRange = (from: number, to: number): boolean => {
+                for (let j = from; j < to; j++) {
+                  const k = savedHookDocument(saved[j]!)?.kind;
+                  if (k === "turn_end" || k === "user_input") return true;
+                }
+                return false;
+              };
+              let cut = -1;
+              for (let i = scanSaved; i < end.saved; i++) {
+                const event = saved[i]!;
+                const kind = savedHookDocument(event)?.kind;
+                if (
+                  (breaks.has(rowIdentity(event)) &&
+                    (isSuffix || hasTurnBoundaryInRange(i, end.saved))) ||
+                  kind === "turn_end" ||
+                  kind === "user_input" ||
+                  (!liveHasTool && isDistinctNewSavedTool(event))
+                ) {
+                  cut = i;
+                  break;
+                }
+              }
+              overlapStart = scanSaved;
+              overlapEnd = cut >= 0 ? cut : end.saved;
+            }
+          }
+          for (let i = overlapStart; i < overlapEnd; i++) {
+            rawOverlapKeys.add(observeEventKey(saved[i]!));
           }
         }
+        intervalRanges.push({
+          savedStart: scanSaved,
+          savedEnd: end.saved,
+          liveStart: scanLive,
+          liveEnd: end.live,
+          overlapStart,
+          overlapEnd,
+          mergeTurnEnd,
+          mergeLivePrefixEnd,
+          keyedMergeAnchors,
+        });
         scanSaved = end.saved + 1;
         scanLive = end.live + 1;
       }
@@ -2913,26 +3276,94 @@ export class NexusUi {
     );
     const byKey = new Map(projection.map(row => [row.key, row]));
     const result: HistoryRow[] = [];
-    let nextSaved = 0;
-    let nextLive = 0;
-    // Between two shared positions either source can have additional turns.
-    // When both have rows with incomparable identities, keep the native JSON
-    // available alongside the observed bubbles instead of equating their text.
-    for (const end of [...anchors, { saved: saved.length, live: live.length }]) {
-      const overlap = anchors.length > 0 && nextLive < end.live && nextSaved < end.saved;
-      for (const event of saved.slice(nextSaved, end.saved)) {
-        const row = overlap ? raw(event) : byKey.get(observeEventKey(event));
-        if (row) result.push(row);
+    // Emit each interval in chronological order.
+    for (const range of intervalRanges) {
+      if (range.keyedMergeAnchors !== null) {
+        const liveSlice = live.slice(range.liveStart, range.liveEnd);
+        const turnSplit =
+          range.mergeTurnEnd >= range.savedStart && range.mergeTurnEnd <= range.savedEnd
+            ? range.mergeTurnEnd
+            : range.savedEnd;
+        const emitSavedRange = (from: number, to: number): void => {
+          for (let i = from; i < to; i++) {
+            const row = byKey.get(observeEventKey(saved[i]!));
+            if (row) result.push(row);
+          }
+        };
+        let subSaved = range.savedStart;
+        let subLive = 0;
+        for (let k = 0; k < range.keyedMergeAnchors.length; k++) {
+          const anchor = range.keyedMergeAnchors[k]!;
+          if (k === 0) {
+            emitSavedRange(subSaved, anchor.saved);
+            for (let j = subLive; j < anchor.live; j++) {
+              result.push(raw(liveSlice[j]!));
+            }
+          } else {
+            for (let j = subLive; j < anchor.live; j++) {
+              result.push(raw(liveSlice[j]!));
+            }
+            emitSavedRange(subSaved, anchor.saved);
+          }
+          const anchorRow = byKey.get(observeEventKey(saved[anchor.saved]!));
+          if (anchorRow) result.push(anchorRow);
+          else result.push(raw(liveSlice[anchor.live]!));
+          subSaved = anchor.saved + 1;
+          subLive = anchor.live + 1;
+        }
+        for (let j = subLive; j < range.mergeLivePrefixEnd; j++) {
+          result.push(raw(liveSlice[j]!));
+        }
+        emitSavedRange(subSaved, turnSplit);
+        emitSavedRange(turnSplit, range.savedEnd);
+        for (const liveRow of liveSlice.slice(range.mergeLivePrefixEnd)) {
+          result.push(raw(liveRow));
+        }
+      } else if (range.mergeLivePrefixEnd > 0) {
+        const liveSlice = live.slice(range.liveStart, range.liveEnd);
+        const turnSplit =
+          range.mergeTurnEnd >= range.savedStart && range.mergeTurnEnd <= range.savedEnd
+            ? range.mergeTurnEnd
+            : range.savedEnd;
+        let savedTurnEmitted = false;
+        for (let j = 0; j < range.mergeLivePrefixEnd; j++) {
+          const liveRow = liveSlice[j]!;
+          if (liveRow.channel === "compaction") result.push(raw(liveRow));
+          if (!savedTurnEmitted) {
+            for (let i = range.savedStart; i < turnSplit; i++) {
+              const row = byKey.get(observeEventKey(saved[i]!));
+              if (row) result.push(row);
+            }
+            savedTurnEmitted = true;
+          }
+        }
+        for (let i = turnSplit; i < range.savedEnd; i++) {
+          const row = byKey.get(observeEventKey(saved[i]!));
+          if (row) result.push(row);
+        }
+        for (const liveRow of liveSlice.slice(range.mergeLivePrefixEnd)) {
+          result.push(raw(liveRow));
+        }
+      } else {
+        for (let i = range.savedStart; i < range.overlapStart; i++) {
+          const row = byKey.get(observeEventKey(saved[i]!));
+          if (row) result.push(row);
+        }
+        for (let i = range.overlapStart; i < range.overlapEnd; i++) {
+          result.push(raw(saved[i]!));
+        }
+        const observed = live.slice(range.liveStart, range.liveEnd).map(raw);
+        result.push(...observed);
+        for (let i = range.overlapEnd; i < range.savedEnd; i++) {
+          const row = byKey.get(observeEventKey(saved[i]!));
+          if (row) result.push(row);
+        }
       }
-      const observed = live.slice(nextLive, end.live).map(raw);
-      result.push(...observed);
-      if (end.live < live.length) {
-        const shared = raw(live[end.live]!);
-        if (breaks.has(rowIdentity(saved[end.saved]!))) shared.gapBefore = true;
+      if (range.liveEnd < live.length) {
+        const shared = raw(live[range.liveEnd]!);
+        if (breaks.has(rowIdentity(saved[range.savedEnd]!))) shared.gapBefore = true;
         result.push(shared);
       }
-      nextSaved = end.saved + 1;
-      nextLive = end.live + 1;
     }
     return result;
   }
@@ -6019,6 +6450,7 @@ export class NexusUi {
     if (oldSession && oldSession !== runtimeSessionId) this.sessionStream.discard(target);
     this.keptSessionLoads.delete(target);
     this.observedTailRevisions.delete(target);
+    this.observedLiveAnchors.delete(target);
     this.sessionBindings.set(target, runtimeSessionId);
     this.reconcileSessionModelBinding(target, runtimeSessionId);
     this.sessionPactGenerations.set(

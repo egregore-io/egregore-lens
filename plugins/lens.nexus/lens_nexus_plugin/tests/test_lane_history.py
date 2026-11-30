@@ -1429,3 +1429,711 @@ def test_cursor_only_commit_during_stale_stop_cannot_lose_newest_row(tmp_path, m
     assert len(saved_ids) == lanes.MAX_LIVE
     assert "m-300" in saved_ids
     assert saved_ids[-1] == "m-300"
+
+
+@pytest.mark.asyncio
+async def test_t616_same_file_burst_over_80_revisions_appends_without_wiping_cache(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend
+
+    recording = Recording(120)
+    identity = ("earl", "default")
+    gateway = "http://127.0.0.1:4100"
+    auth = NexusAuth(gateway=gateway, bearer="test")
+
+    def make_backend():
+        instance = NexusBackend.__new__(NexusBackend)
+        instance._host = SimpleNamespace(storage_dir=tmp_path)
+        instance._session_source_generation = "g"
+        instance._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+        instance._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+        instance._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+        monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: False)
+
+        async def captured(expected):
+            assert expected == gateway
+            return None, gateway, auth
+
+        monkeypatch.setattr(instance, "_captured_source", captured)
+        monkeypatch.setattr(instance, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+        monkeypatch.setattr(
+            instance,
+            "_gateway_session_transcript",
+            lambda body: recording.read(body.anchor_row_id, body.limit),
+        )
+        return instance
+
+    be = make_backend()
+    args = NexusSessionTranscriptArgs(
+        name="neon",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        limit=80,
+    )
+    first = await be.session_transcript(args, None)
+    assert len(first["events"]) == 80
+    assert first["events"][0]["id"] == "first-file-41"
+    assert first["events"][-1]["id"] == "first-file-120"
+
+    # Advance 155 revisions (>80 limit!) on the same file.
+    recording.n = 275
+    held = args.model_copy(update={"direction": "after", "anchor_row_id": "120:120", "anchor_seq": 120})
+    delta = await be.session_transcript(held, None)
+    assert delta["mode"] == "append"
+    assert "_cuts" not in delta
+    assert [r["id"] for r in delta["events"]] == [f"first-file-{i}" for i in range(121, 276)]
+
+    # Disk SQLite cache retained all 80 original + 155 new = 235 rows without wiping!
+    cached = await be.session_transcript_cached(args, None)
+    assert [r["id"] for r in cached["events"]] == [f"first-file-{i}" for i in range(41, 276)]
+    assert cached["cursors"] == {"before": {"row_id": "120:41"}, "after": {"row_id": "275:275"}}
+
+
+@pytest.mark.asyncio
+async def test_t616_latest_window_catchup_respects_page_limit_cuts_and_root_replacement():
+    recording = Recording(10)
+    old = lanes.page_header(await recording.read(None, 10))
+    recording.reads.clear()
+
+    # 250 new revisions on the same file: fetched in <= MAX_PAGE_LIMIT (200) pages with _cuts.
+    recording.n = 260
+    suffix, contiguous = await lanes.latest_window(recording.read, old, 80, max_catchup=lanes.MAX_RECORDS)
+    assert contiguous is True
+    assert len(suffix["events"]) == 250
+    assert suffix["events"][0]["id"] == "first-file-11"
+    assert suffix["events"][-1]["id"] == "first-file-260"
+    assert all(limit <= lanes.MAX_PAGE_LIMIT for _cursor, limit, _indices in recording.reads)
+    assert len(suffix.get("_cuts", {})) >= 2
+
+    # Root replacement still stays bounded to caller's limit (80), never walks max_catchup.
+    recording.reads.clear()
+    recording.root = "replaced-file"
+    replaced, contiguous = await lanes.latest_window(recording.read, old, 80, max_catchup=lanes.MAX_RECORDS)
+    assert contiguous is False
+    assert len(replaced["events"]) == 80
+    assert replaced["events"][0]["id"] == "replaced-file-181"
+    assert replaced["events"][-1]["id"] == "replaced-file-260"
+
+
+@pytest.mark.asyncio
+async def test_t616_r2_wide_burst_never_certifies_append_past_ipc_wire_budget(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from lens import electron_bridge
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend
+
+    class WideRecording(Recording):
+        def __init__(self, count, payload_bytes=35_000):
+            super().__init__(count)
+            self.payload = "x" * payload_bytes
+
+        async def read(self, cursor, limit):
+            page = await super().read(cursor, limit)
+            for row in page["events"]:
+                row["evidence"]["entry"]["record"] = {"text": self.payload}
+            # Every individual mock SDK page stays under Gateway's 8 MiB page limit.
+            assert len(lanes.encoded(page)) < 8 * 1024 * 1024
+            return page
+
+    recording = WideRecording(49, payload_bytes=35_000)
+    identity = ("earl", "default")
+    gateway = "http://127.0.0.1:4100"
+    auth = NexusAuth(gateway=gateway, bearer="test")
+
+    be = NexusBackend.__new__(NexusBackend)
+    be._host = SimpleNamespace(storage_dir=tmp_path)
+    be._session_source_generation = "g"
+    be._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    be._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    be._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+    monkeypatch.setattr(be, "_has_explicit_credentials", lambda: False)
+
+    async def captured(expected):
+        assert expected == gateway
+        return None, gateway, auth
+
+    monkeypatch.setattr(be, "_captured_source", captured)
+    monkeypatch.setattr(be, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(
+        be,
+        "_gateway_session_transcript",
+        lambda body: recording.read(body.anchor_row_id, body.limit),
+    )
+
+    args = NexusSessionTranscriptArgs(
+        name="neon",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        limit=80,
+    )
+    first = await be.session_transcript(args, None)
+    assert len(first["events"]) == 49
+
+    # Bob's exact repro: 401 new 35 kB rows (14+ MB total > 12 MB Electron bridge line limit).
+    recording.n = 450
+    held = args.model_copy(update={"direction": "after", "anchor_row_id": "49:49", "anchor_seq": 49})
+    reply = await be.session_transcript(held, None)
+
+    # Must NEVER certify mode="append" when records were omitted, and must fit
+    # cleanly through electron_bridge without truncation or shortening.
+    assert reply["mode"] == "replace"
+    assert reply["head"]["revision"] == 450
+    assert reply["events"][-1]["id"] == "first-file-450"
+    assert reply["has_before"] is True
+    first_delivered_rev = lanes.position(reply["events"][0])[0]
+    assert reply["cursors"]["before"] == {"row_id": f"450:{first_delivered_rev}"}
+    # Contiguous delivered tail with zero gaps.
+    delivered_revs = [lanes.position(row)[0] for row in reply["events"]]
+    assert delivered_revs == list(range(first_delivered_rev, 451))
+
+    # Passing through real Electron bridge encoder must keep every row intact with zero truncation.
+    wire = electron_bridge._encode_compacted({"type": "response", "id": "t616", "ok": True, "result": reply})
+    decoded = json.loads(wire)
+    assert decoded["ok"] is True
+    assert "lens_truncated" not in wire
+    assert len(decoded["result"]["events"]) == len(reply["events"])
+    assert decoded["result"]["events"][-1]["id"] == "first-file-450"
+    assert len(decoded["result"]["events"][-1]["evidence"]["entry"]["record"]["text"]) == 35_000
+
+
+@pytest.mark.asyncio
+async def test_t616_r2_same_revision_repeated_ordinal_burst_ramps_without_overshoot():
+    # 180 visible hooks batched into ONE revision (revision 11, ordinals 0..179).
+    records = [(i, 0) for i in range(1, 11)] + [(11, o) for o in range(180)]
+    reads = []
+
+    async def read(cursor, limit):
+        end = len(records) if cursor is None else int(cursor)
+        start = max(0, end - limit)
+        chunk = records[start:end]
+        reads.append((cursor, limit, len(chunk)))
+        events = [
+            {
+                "id": f"r-{rev}-{ord_}",
+                "evidence": {
+                    "binding": {"agentId": LANE[1], "sessionId": LANE[2], "gateway": "http://127.0.0.1:4100"},
+                    "nativeVersion": {"fileIdentity": "same-file", "branchId": "main"},
+                    "entry": {"revision": rev, "ordinal": ord_, "branch_id": "main"},
+                },
+            }
+            for rev, ord_ in chunk
+        ]
+        return {
+            "events": events,
+            "head": {"root_id": "same-file", "revision": 11},
+            "has_before": start > 0,
+            "has_after": end < len(records),
+            "cursors": {
+                "before": {"row_id": str(start)} if events else None,
+                "after": {"row_id": str(end)} if events else None,
+            },
+        }
+
+    old = lanes.page_header({
+        "events": [{
+            "id": "r-10-0",
+            "evidence": {
+                "binding": {"agentId": LANE[1], "sessionId": LANE[2], "gateway": "http://127.0.0.1:4100"},
+                "nativeVersion": {"fileIdentity": "same-file", "branchId": "main"},
+                "entry": {"revision": 10, "ordinal": 0, "branch_id": "main"},
+            },
+        }],
+        "head": {"root_id": "same-file", "revision": 10},
+        "has_before": True,
+        "has_after": False,
+        "cursors": {"before": {"row_id": "9"}, "after": {"row_id": "10"}},
+    })
+
+    suffix, contiguous = await lanes.latest_window(read, old, 80, max_catchup=lanes.MAX_RECORDS)
+    assert contiguous is True
+    assert len(suffix["events"]) == 180
+    assert suffix["events"][0]["id"] == "r-11-0"
+    assert suffix["events"][-1]["id"] == "r-11-179"
+    # Exponential ramp fetches 180 same-revision hooks in <= 10 reads, never 180!
+    assert len(reads) <= 10
+
+
+@pytest.mark.asyncio
+async def test_t616_r3_unicode_ipc_wire_budget_fits_electron_bridge_and_cache(tmp_path, monkeypatch):
+    """Exact Bob R2 #1 repro: 150 fresh rows of 8,500 astral non-ASCII chars each
+    (~5.1 MiB UTF-8, ~15.3M ASCII-escaped chars in json.dumps). Both live sync and
+    session_transcript_cached must fit electron_bridge whole with zero truncation."""
+    import json
+    from types import SimpleNamespace
+    from lens import electron_bridge
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend
+
+    class UnicodeRecording(Recording):
+        def __init__(self, count, char="\U0001f680", width=8_500):
+            super().__init__(count)
+            self.payload = char * width
+
+        async def read(self, cursor, limit):
+            page = await super().read(cursor, limit)
+            for row in page["events"]:
+                row["evidence"]["entry"]["record"] = {"text": self.payload}
+            assert len(lanes.encoded(page)) < 8 * 1024 * 1024
+            return page
+
+    recording = UnicodeRecording(10)
+    identity = ("earl", "default")
+    gateway = "http://127.0.0.1:4100"
+    auth = NexusAuth(gateway=gateway, bearer="test")
+
+    be = NexusBackend.__new__(NexusBackend)
+    be._host = SimpleNamespace(storage_dir=tmp_path)
+    be._session_source_generation = "g"
+    be._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    be._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    be._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+    monkeypatch.setattr(be, "_has_explicit_credentials", lambda: False)
+
+    async def captured(expected):
+        assert expected == gateway
+        return None, gateway, auth
+
+    monkeypatch.setattr(be, "_captured_source", captured)
+    monkeypatch.setattr(be, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(
+        be,
+        "_gateway_session_transcript",
+        lambda body: recording.read(body.anchor_row_id, body.limit),
+    )
+
+    args = NexusSessionTranscriptArgs(
+        name="neon",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        limit=80,
+    )
+    first = await be.session_transcript(args, None)
+    assert len(first["events"]) == 10
+
+    # Add 150 fresh Unicode rows (each expands to ~102k ASCII-escaped chars -> >15M total).
+    recording.n = 160
+    held = args.model_copy(update={"direction": "after", "anchor_row_id": "10:10", "anchor_seq": 10})
+    reply = await be.session_transcript(held, None)
+
+    assert reply["mode"] == "replace"
+    assert reply["head"]["revision"] == 160
+    assert reply["events"][-1]["id"] == "first-file-160"
+    assert reply["has_before"] is True
+    first_rev = lanes.position(reply["events"][0])[0]
+    assert reply["cursors"]["before"] == {"row_id": f"160:{first_rev}"}
+
+    wire = electron_bridge._encode_compacted({"type": "response", "id": "t616-u", "ok": True, "result": reply})
+    decoded = json.loads(wire)
+    assert decoded["ok"] is True
+    assert "lens_truncated" not in wire
+    assert len(wire) <= electron_bridge.MAX_BRIDGE_LINE_CHARS
+    assert len(decoded["result"]["events"]) == len(reply["events"])
+    assert decoded["result"]["events"][-1]["evidence"]["entry"]["record"]["text"] == "\U0001f680" * 8_500
+
+    # Cached read must also fit electron_bridge whole without truncation.
+    cached = await be.session_transcript_cached(args, None)
+    assert cached is not None
+    cached_wire = electron_bridge._encode_compacted({"type": "response", "id": "t616-c", "ok": True, "result": cached})
+    cached_decoded = json.loads(cached_wire)
+    assert cached_decoded["ok"] is True
+    assert "lens_truncated" not in cached_wire
+    assert len(cached_wire) <= electron_bridge.MAX_BRIDGE_LINE_CHARS
+
+
+@pytest.mark.asyncio
+async def test_t616_r3_refuses_oversized_last_cut_before_publishing_sqlite_head(tmp_path, monkeypatch):
+    """Per-field bridge clipping (string > 500k chars) must be refused BEFORE
+    SQLite publishes the newer head/cursor."""
+    from types import SimpleNamespace
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend, PluginCommandError
+
+    class HugeNewestRecording(Recording):
+        def __init__(self, count):
+            super().__init__(count)
+            self.huge_rev = None
+
+        async def read(self, cursor, limit):
+            page = await super().read(cursor, limit)
+            for row in page["events"]:
+                if lanes.position(row)[0] == self.huge_rev:
+                    row["evidence"]["entry"]["record"] = {"text": "x" * 600_000}
+            return page
+
+    recording = HugeNewestRecording(10)
+    identity = ("earl", "default")
+    gateway = "http://127.0.0.1:4100"
+    auth = NexusAuth(gateway=gateway, bearer="test")
+
+    be = NexusBackend.__new__(NexusBackend)
+    be._host = SimpleNamespace(storage_dir=tmp_path)
+    be._session_source_generation = "g"
+    be._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    be._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    be._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+    monkeypatch.setattr(be, "_has_explicit_credentials", lambda: False)
+
+    async def captured(expected):
+        assert expected == gateway
+        return None, gateway, auth
+
+    monkeypatch.setattr(be, "_captured_source", captured)
+    monkeypatch.setattr(be, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(
+        be,
+        "_gateway_session_transcript",
+        lambda body: recording.read(body.anchor_row_id, body.limit),
+    )
+
+    args = NexusSessionTranscriptArgs(
+        name="neon",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        limit=80,
+    )
+    await be.session_transcript(args, None)
+
+    recording.n = 11
+    recording.huge_rev = 11
+    held = args.model_copy(update={"direction": "after", "anchor_row_id": "10:10", "anchor_seq": 10})
+    with pytest.raises(PluginCommandError):
+        await be.session_transcript(held, None)
+
+    # SQLite kept copy MUST still be at rev 10, never certified at rev 11.
+    store = lanes.LaneHistoryStore(tmp_path, gateway)
+    viewer = be._channel_history_viewer(gateway)
+    header = store.read((viewer, LANE[1], LANE[2]), "saved", header=True)
+    assert header["head"]["revision"] == 10
+
+
+@pytest.mark.asyncio
+async def test_t616_r3_adaptive_sdk_retry_when_narrow_newest_precedes_wide_rows():
+    """Narrow newest row followed by wide rows that exceed Gateway's 8 MiB SDK cap
+    must halve the read limit and retry cleanly at a smaller real cursor page."""
+    recording = Recording(30)
+    requested_limits = []
+
+    async def read(cursor, limit):
+        requested_limits.append((cursor, limit))
+        page = await recording.read(cursor, limit)
+        # Rows 1..29 are wide (250k each), row 30 (newest) is narrow (50 bytes).
+        for row in page["events"]:
+            rev = lanes.position(row)[0]
+            row["evidence"]["entry"]["record"] = {"text": "w" * (50 if rev == 30 else 250_000)}
+        if len(lanes.encoded(page)) > 1_200_000:
+            from lens_nexus_plugin.gateway_recording import RecordingPageTooLargeError
+
+            raise RecordingPageTooLargeError(
+                "Gateway hook recorder page exceeds 8 MiB limit",
+                status_code=503,
+                code="frame_too_large",
+            )
+        return page
+
+    old = lanes.page_header(await Recording(10).read(None, 10))
+    suffix, contiguous = await lanes.latest_window(read, old, 80, max_catchup=lanes.MAX_RECORDS)
+    assert contiguous is True
+    assert len(suffix["events"]) == 20
+    assert lanes.position(suffix["events"][0])[0] == 11
+    assert lanes.position(suffix["events"][-1])[0] == 30
+    # Must have retried with smaller real cursor limits after the oversized read failed.
+    assert any(limit < 19 for cursor, limit in requested_limits if cursor is not None)
+
+
+@pytest.mark.asyncio
+async def test_t616_r4_real_sdk_http_503_frame_too_large_retries_catchup_and_load_earlier(tmp_path, monkeypatch):
+    """Exact Bob R3 #1 repro: real gateway_recording.read_history -> real egregore_nexus.Client ->
+    real NexusBackend._gateway_session_transcript -> session_transcript.
+    Gateway returns HTTP 503 {"error": "frame_too_large"} whenever limit > 20.
+    Both cold/catch-up sync AND direct Load Earlier (sync_latest=False, direction='before')
+    must halve limit at the same opaque cursor and succeed."""
+    import json
+    from types import SimpleNamespace
+    import httpx
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin import gateway_recording
+    from lens_nexus_plugin.backend import NexusBackend
+
+    gateway = "http://127.0.0.1:4100"
+    identity = ("earl", "default")
+    auth = NexusAuth(gateway=gateway, bearer="test")
+    binding = {"gateway": gateway, "agentId": LANE[1], "sessionId": LANE[2]}
+    file_id = "a" * 64
+
+    total_rows = 40
+    history_calls: list[tuple[str | None, str, int]] = []
+
+    def make_sdk_record(rev: int) -> dict:
+        doc = {"kind": "text", "data": {"itemId": f"item-{rev}", "text": f"row {rev}"}}
+        event = {
+            "protocol": "nexus.agent-hook/v1",
+            "invocationId": f"inv-{rev}",
+            "binding": {"agentId": LANE[1], "runtimeId": LANE[2], "sessionId": LANE[2]},
+            "document": doc,
+        }
+        return {
+            "revision": rev,
+            "ordinal": 0,
+            "branch_id": "main",
+            "transaction_id": f"tx_main_{rev}",
+            "record": {
+                "record_id": f"hook_{rev:016x}",
+                "kind": "nexus.recording.hook.v1",
+                "schema": "nexus.recording.hook.v1",
+                "index_keys": [f"nexus-hook:{'0' * 64}"],
+                "content_refs": [],
+                "external_refs": [],
+                "payload": {
+                    "version": 1,
+                    "generation": "nexus-pact-hook-v1",
+                    "binding": binding,
+                    "event": event,
+                },
+            },
+        }
+
+    resp_headers = {"x-nexus-agent-id": LANE[1], "x-nexus-session-id": LANE[2]}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.rstrip("/")
+        if path.endswith("/recording"):
+            return httpx.Response(200, json={
+                "version": 1,
+                "mode": "hook",
+                "binding": binding,
+                "state": "active",
+                "error": None,
+            }, headers=resp_headers)
+        if path.endswith("/history"):
+            cursor = request.url.params.get("cursor")
+            direction = request.url.params.get("direction", "before")
+            limit = int(request.url.params.get("limit", "80"))
+            history_calls.append((cursor, direction, limit))
+            if limit > 20:
+                return httpx.Response(503, json={"error": "frame_too_large"}, headers=resp_headers)
+            end = total_rows if cursor is None else int(cursor.split(":")[1]) - 1
+            start = max(1, end - limit + 1)
+            records = [make_sdk_record(rev) for rev in range(start, end + 1)]
+            return httpx.Response(200, json={
+                "version": 1,
+                "binding": binding,
+                "recordingId": "nexus_hook_" + "1" * 64,
+                "nativeVersion": {"fileIdentity": file_id, "branchId": "main", "revision": total_rows},
+                "records": records,
+                "has_before": start > 1,
+                "has_after": end < total_rows,
+                "before": f"{total_rows}:{start}" if records else None,
+                "after": f"{total_rows}:{end}" if records else None,
+            }, headers=resp_headers)
+        return httpx.Response(404, json={"error": "not_found"})
+
+    real_async_client = httpx.AsyncClient
+
+    def patched_async_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(gateway_recording.httpx, "AsyncClient", patched_async_client)
+
+    be = NexusBackend.__new__(NexusBackend)
+    be._host = SimpleNamespace(storage_dir=tmp_path)
+    be._session_source_generation = "g"
+    be._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    be._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    be._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+    be._recording_auth = SimpleNamespace(
+        acquire=lambda _scope, _is_current=None: asyncio.sleep(0, result=SimpleNamespace(access_token="tok-1")),
+        invalidate_family=lambda *_a: None,
+    )
+    monkeypatch.setattr(be, "_has_explicit_credentials", lambda: False)
+
+    async def captured(expected):
+        assert expected == gateway
+        return None, gateway, auth
+
+    async def recording_scope():
+        return SimpleNamespace(gateway=gateway, generation="g")
+
+    async def resolve_gateway():
+        return gateway, "test"
+
+    monkeypatch.setattr(be, "_captured_source", captured)
+    monkeypatch.setattr(be, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(be, "_recording_auth_scope", recording_scope)
+    monkeypatch.setattr(be, "_resolve_gateway", resolve_gateway)
+
+    # 1) Cold sync_latest=True starts at limit=80 -> HTTP 503 frame_too_large -> 40 -> 20 -> succeeds!
+    cold_args = NexusSessionTranscriptArgs(
+        name="neon",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        limit=80,
+    )
+    cold = await be.session_transcript(cold_args, None)
+    assert len(cold["events"]) == 20
+    assert lanes.position(cold["events"][0])[0] == 21
+    assert lanes.position(cold["events"][-1])[0] == 40
+    assert [c[2] for c in history_calls] == [80, 40, 20]
+
+    # 2) Direct Load Earlier (sync_latest=False, direction='before') at the exact opaque before cursor!
+    history_calls.clear()
+    before_cursor = cold["cursors"]["before"]["row_id"]
+    earlier_args = NexusSessionTranscriptArgs(
+        name="neon",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=False,
+        direction="before",
+        anchorRowId=before_cursor,
+        limit=80,
+    )
+    earlier = await be.session_transcript(earlier_args, None)
+    assert len(earlier["events"]) == 20
+    assert lanes.position(earlier["events"][0])[0] == 1
+    assert lanes.position(earlier["events"][-1])[0] == 20
+    assert all(c[0] == before_cursor and c[1] == "before" for c in history_calls)
+    assert [c[2] for c in history_calls] == [80, 40, 20]
+
+
+@pytest.mark.asyncio
+async def test_t616_r5_http_error_hook_bounds_read_and_never_retries_429(monkeypatch):
+    """Exact Bob R4 #3 + #4 repros:
+    - 503 streaming body reads only a bounded prefix (<= 5 KiB), never drains 32 KiB.
+    - 413 classifies immediately without reading any body bytes.
+    - 429 {"message": "rate limit exceeded"} is NOT classified as a size error and is never retried.
+    """
+    import httpx
+    from lens_nexus_plugin import gateway_recording
+
+    consumed_503: list[int] = []
+
+    class Stream503(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"error":"frame_too_large"}'
+            for _ in range(32):
+                consumed_503.append(1024)
+                yield b" " * 1024
+
+    consumed_413: list[int] = []
+
+    class Stream413(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(32):
+                consumed_413.append(1024)
+                yield b"x" * 1024
+
+    consumed_503_other: list[int] = []
+
+    class Stream503Other(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"error":"upstream_down","detail":"'
+            for _ in range(32):
+                consumed_503_other.append(1024)
+                yield b"y" * 1024
+
+    real_async_client = httpx.AsyncClient
+    binding = {"gateway": "http://gateway.invalid", "agentId": "a", "sessionId": "s"}
+
+    # 1) 503 frame_too_large streaming body -> bounded read.
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *a, **kw: real_async_client(*a, transport=httpx.MockTransport(lambda _: httpx.Response(503, stream=Stream503())), **kw),
+    )
+    with pytest.raises(gateway_recording.RecordingPageTooLargeError):
+        await gateway_recording.read_history(binding, "tok", cursor="c", direction="before", limit=80, with_status=False)
+    assert sum(consumed_503) <= 5 * 1024
+
+    # 2) 503 unrelated large body -> also stops at 4 KiB cap and raises plain RuntimeError, not size error.
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *a, **kw: real_async_client(*a, transport=httpx.MockTransport(lambda _: httpx.Response(503, stream=Stream503Other())), **kw),
+    )
+    with pytest.raises(RuntimeError) as other_err:
+        await gateway_recording.read_history(binding, "tok", cursor="c", direction="before", limit=80, with_status=False)
+    assert not isinstance(other_err.value, gateway_recording.RecordingPageTooLargeError)
+    assert sum(consumed_503_other) <= 5 * 1024
+
+    # 3) 413 -> zero body bytes consumed, classified immediately as RecordingPageTooLargeError.
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *a, **kw: real_async_client(*a, transport=httpx.MockTransport(lambda _: httpx.Response(413, stream=Stream413())), **kw),
+    )
+    with pytest.raises(gateway_recording.RecordingPageTooLargeError):
+        await gateway_recording.read_history(binding, "tok", cursor="c", direction="before", limit=80, with_status=False)
+    assert sum(consumed_413) == 0
+
+    # 4) 429 rate limit exceeded -> NEVER classified as size error, NEVER retried (1 call total).
+    calls_429: list[int] = []
+
+    def handler_429(request):
+        calls_429.append(int(request.url.params.get("limit", "80")))
+        return httpx.Response(429, json={"message": "rate limit exceeded"})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *a, **kw: real_async_client(*a, transport=httpx.MockTransport(handler_429), **kw),
+    )
+    with pytest.raises(RuntimeError) as err_429:
+        await lanes.read_page_adaptive(
+            lambda cursor, limit: gateway_recording.read_history(
+                binding, "tok", cursor=cursor, direction="before", limit=limit, with_status=False
+            ),
+            "opaque",
+            80,
+        )
+    assert calls_429 == [80]
+    assert not isinstance(err_429.value, gateway_recording.RecordingPageTooLargeError)
+
+
+@pytest.mark.asyncio
+async def test_t616_r5_oversized_older_row_keeps_valid_newest_suffix_without_claiming_continuity():
+    """Bob R4 adjacent source finding: if a narrow newest suffix fits but an older row
+    fails with a typed SDK size error even at count=1, latest_window keeps the valid newest
+    suffix with its real before cursor and contiguous=False (mode='replace'). Auth and
+    unrelated failures must still abort immediately."""
+    from lens_nexus_plugin.gateway_recording import RecordingPageTooLargeError, RecordingReadAuthError
+
+    recording = Recording(30)
+    old = lanes.page_header(await Recording(10).read(None, 10))
+
+    async def read_oversized_row_28(cursor, limit):
+        page = await recording.read(cursor, limit)
+        if any(lanes.position(row)[0] <= 28 for row in page["events"]):
+            raise RecordingPageTooLargeError("row 28 too large", status_code=503, code="frame_too_large")
+        return page
+
+    suffix, contiguous = await lanes.latest_window(read_oversized_row_28, old, 80, max_catchup=lanes.MAX_RECORDS)
+    assert contiguous is False
+    assert [lanes.position(row)[0] for row in suffix["events"]] == [29, 30]
+    assert suffix["has_before"] is True
+    assert suffix["cursors"]["before"]["row_id"] == "30:29"
+
+    # Direct Load Earlier at that exact before cursor surfaces the typed size refusal.
+    with pytest.raises(RecordingPageTooLargeError):
+        await lanes.read_page_adaptive(read_oversized_row_28, suffix["cursors"]["before"]["row_id"], 80)
+
+    # Auth failures on older pages must NEVER fall back to partial suffix.
+    async def read_auth_fail_on_older(cursor, limit):
+        if cursor is not None:
+            raise RecordingReadAuthError("HTTP 401")
+        return await recording.read(cursor, limit)
+
+    with pytest.raises(RecordingReadAuthError):
+        await lanes.latest_window(read_auth_fail_on_older, old, 80, max_catchup=lanes.MAX_RECORDS)

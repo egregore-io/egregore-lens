@@ -9,7 +9,9 @@
 // history's position. Fixture: a real capture (redacted) of her history page
 // and of the lane reader's stuck tail (tests/support/stuck_lane_fixture.py).
 import { afterEach, expect, it, vi } from "vitest";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
 import type { PluginContext } from "./plugin-api";
+import { buildNexusChatContract } from "./chatContract";
 import { NexusUi } from "./runtime";
 import fixture from "../tests/fixtures/stuck-lane.json";
 
@@ -693,4 +695,1000 @@ it("keeps a compacting Claude session live when observe_tail returns channel=com
     },
   });
   release();
+});
+
+it("T-616: unanchored live[0]/live[last] reasoning rows never drop saved history prefix or newer saved replies in chatContract", async () => {
+  const anchorTool = { id: "tool-anchor", name: "Bash", status: "completed", args: "{}", result: "ok" };
+  const savedEvents = [
+    savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-old", text: "Earlier prompt" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "old-reply", text: "Earlier saved reply that must stay visible" } }, 11),
+    savedHookEvent(3, { kind: "turn_end", data: {} }, 12),
+    savedHookEvent(4, { kind: "tool_call", data: anchorTool }, 20),
+    savedHookEvent(5, { kind: "text", data: { itemId: "new-reply", text: "Newest saved reply after reasoning" } }, 22),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      events: [
+        { id: "live-reason-0", role: "agent", channel: "reasoning", when: 19, text: "Thinking before tool" },
+        { id: "tool:tool-anchor", role: "tool", when: 20, text: "", tool: anchorTool },
+        { id: "live-reason-last", role: "agent", channel: "reasoning", when: 21, text: "Thinking after tool" },
+      ],
+    },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-neon", revision: 5 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    expect(following(ui, key)).toBe(false);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const contract = buildNexusChatContract({
+      chatPlane: createChatPlaneContract(),
+      mode: "session",
+      target: "trisha",
+      operatorName: "Earl",
+      inFlight: false,
+      onSubmit: async () => undefined,
+      rows,
+    });
+    const visibleTexts = contract.core.transcript.rows.flatMap((row) =>
+      row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+        ? [row.content]
+        : [],
+    );
+    expect(visibleTexts).toEqual([
+      "Earlier prompt",
+      "Earlier saved reply that must stay visible",
+      "Newest saved reply after reasoning",
+    ]);
+  } finally {
+    release();
+  }
+});
+
+it("T-616: multi-turn prefix and suffix keep earlier and newer saved turns visible around visible live rows", async () => {
+  const anchorTool = { id: "tool-mid", name: "Read", status: "completed", args: "{}", result: "ok" };
+  const savedEvents = [
+    savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-1", text: "Turn 1 prompt" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "r-1", text: "Turn 1 reply" } }, 11),
+    savedHookEvent(3, { kind: "turn_end", data: {} }, 12),
+    savedHookEvent(4, { kind: "text", data: { itemId: "r-pre", text: "Immediate pre-anchor saved" } }, 19),
+    savedHookEvent(5, { kind: "tool_call", data: anchorTool }, 20),
+    savedHookEvent(6, { kind: "text", data: { itemId: "r-post", text: "Immediate post-anchor saved" } }, 21),
+    savedHookEvent(7, { kind: "turn_end", data: {} }, 22),
+    savedHookEvent(8, { kind: "user_input", data: { clientMessageId: "u-2", text: "Turn 3 prompt" } }, 30),
+    savedHookEvent(9, { kind: "text", data: { itemId: "r-3", text: "Turn 3 saved reply" } }, 31),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      events: [
+        { id: "live-pre", role: "agent", when: 19, text: "Observed pre-anchor" },
+        { id: "tool:tool-mid", role: "tool", when: 20, text: "", tool: anchorTool },
+        { id: "live-post", role: "agent", when: 21, text: "Observed post-anchor" },
+      ],
+    },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-neon", revision: 9 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const contract = buildNexusChatContract({
+      chatPlane: createChatPlaneContract(),
+      mode: "session",
+      target: "trisha",
+      operatorName: "Earl",
+      inFlight: false,
+      onSubmit: async () => undefined,
+      rows,
+    });
+    const visibleTexts = contract.core.transcript.rows.flatMap((row) =>
+      row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+        ? [row.content]
+        : [],
+    );
+    expect(visibleTexts).toEqual([
+      "Turn 1 prompt",
+      "Turn 1 reply",
+      "Observed pre-anchor",
+      "Observed post-anchor",
+      "Turn 3 prompt",
+      "Turn 3 saved reply",
+    ]);
+  } finally {
+    release();
+  }
+});
+
+it("T-616: followSavedHistory activates when live=true and liveAgent=true but saved has a newer tool call", async () => {
+  vi.useFakeTimers();
+  const oldTool = { id: "tool-1", name: "Read", status: "completed", args: "{}", result: "ok" };
+  const newTool = { id: "tool-2", name: "Bash", status: "completed", args: "{}", result: "done" };
+  const savedEvents = [
+    savedHookEvent(1, { kind: "tool_call", data: oldTool }, 10),
+    savedHookEvent(2, { kind: "tool_call", data: newTool }, 20),
+    savedHookEvent(3, { kind: "text", data: { itemId: "r-new", text: "Saved reply ahead of live" } }, 21),
+  ];
+  const { ui, setTail } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      tailAgentSeen: true,
+      probedToolId: "tool-2",
+      tailHasProbedTool: false,
+      events: [
+        { id: "tool:tool-1", role: "tool", when: 10, text: "", tool: oldTool },
+        { id: "live-old-msg", role: "agent", when: 11, text: "Earlier live message" },
+      ],
+    },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-neon", revision: 3 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(following(ui, key)).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(following(ui, key)).toBe(true);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    expect(rows.some((row) => row.body === "Saved reply ahead of live")).toBe(true);
+
+    // Once the connected live stream catches up to tool-2, it returns to live.
+    setTail({
+      live: true,
+      turnActive: false,
+      tailAgentSeen: true,
+      probedToolId: "tool-2",
+      tailHasProbedTool: true,
+      events: [{ id: "tool:tool-2", role: "tool", when: 20, text: "", tool: newTool }],
+    });
+    await vi.advanceTimersByTimeAsync(2_200);
+    expect(following(ui, key)).toBe(false);
+  } finally {
+    release();
+  }
+});
+
+it("T-616: followSavedHistory stays live when live already passed the newest saved tool via a later user input", async () => {
+  vi.useFakeTimers();
+  const oldTool = { id: "tool-old", name: "Read", status: "completed", args: "{}", result: "ok" };
+  const savedEvents = [
+    savedHookEvent(1, { kind: "tool_call", data: oldTool }, 10),
+    savedHookEvent(2, { kind: "user_input", data: { clientMessageId: "u-later", text: "Later prompt" } }, 20),
+    savedHookEvent(3, { kind: "text", data: { itemId: "r-later", text: "Later reply" } }, 21),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      tailRevision: "rev-later",
+      tailAgentSeen: true,
+      probedToolId: "tool-old",
+      tailHasProbedTool: false,
+      events: [
+        { id: "op-later", messageId: "u-later", role: "operator", when: 20, text: "Later prompt" },
+        { id: "ag-later", role: "agent", when: 21, text: "Later reply" },
+      ],
+    },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-neon", revision: 3 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(following(ui, key)).toBe(false);
+  } finally {
+    release();
+  }
+});
+
+it("T-616 R2 (Bob #2): healthy connected stream keeps fresh unrecorded live prompt/reply when old saved tool fell off replay", async () => {
+  vi.useFakeTimers();
+  const oldTool = { id: "tool-old-1", name: "Read", status: "completed", args: "{}", result: "ok" };
+  const savedEvents = [
+    savedHookEvent(1, { kind: "tool_call", data: oldTool }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "old-r", text: "Old saved answer" } }, 11),
+    savedHookEvent(3, { kind: "turn_end", data: {} }, 12),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      tailRevision: "rev-fresh",
+      tailAgentSeen: true,
+      probedToolId: "tool-old-1",
+      tailHasProbedTool: false,
+      events: [
+        { id: "live-prompt-fresh", messageId: "u-fresh-unrecorded", role: "operator", when: 500, text: "Fresh live prompt" },
+        { id: "live-reply-fresh", role: "agent", when: 501, text: "Fresh live reply", settled: true },
+      ],
+    },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-neon", revision: 3 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(following(ui, key)).toBe(false);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const contract = buildNexusChatContract({
+      chatPlane: createChatPlaneContract(),
+      mode: "session",
+      target: "trisha",
+      operatorName: "Earl",
+      inFlight: false,
+      onSubmit: async () => undefined,
+      rows,
+    });
+    const visibleTexts = contract.core.transcript.rows.flatMap((row) =>
+      row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+        ? [row.content]
+        : [],
+    );
+    expect(visibleTexts).toEqual(["Old saved answer", "Fresh live prompt", "Fresh live reply"]);
+  } finally {
+    release();
+  }
+});
+
+it("T-616 R2 (Bob #3A): preserves separate saved-only turns inside a bounded interior overlap between shared prompts", async () => {
+  const savedEvents = [
+    savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-a", text: "Prompt A" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "r-a", text: "Reply A" } }, 11),
+    savedHookEvent(3, { kind: "turn_end", data: {} }, 12),
+    savedHookEvent(4, { kind: "user_input", data: { clientMessageId: "u-b", text: "Prompt B" } }, 20),
+    savedHookEvent(5, { kind: "text", data: { itemId: "r-b", text: "Reply B" } }, 21),
+    savedHookEvent(6, { kind: "turn_end", data: {} }, 22),
+    savedHookEvent(7, { kind: "user_input", data: { clientMessageId: "u-c", text: "Prompt C" } }, 30),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      events: [
+        { id: "live-a", messageId: "u-a", role: "operator", when: 10, text: "Prompt A" },
+        { id: "live-ra", role: "agent", when: 11, text: "Reply A" },
+        { id: "live-c", messageId: "u-c", role: "operator", when: 30, text: "Prompt C" },
+      ],
+    },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-neon", revision: 7 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const contract = buildNexusChatContract({
+      chatPlane: createChatPlaneContract(),
+      mode: "session",
+      target: "trisha",
+      operatorName: "Earl",
+      inFlight: false,
+      onSubmit: async () => undefined,
+      rows,
+    });
+    const visibleTexts = contract.core.transcript.rows.flatMap((row) =>
+      row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+        ? [row.content]
+        : [],
+    );
+    expect(visibleTexts).toEqual(["Prompt A", "Reply A", "Prompt B", "Reply B", "Prompt C"]);
+  } finally {
+    release();
+  }
+});
+
+it("T-616 R2 (Bob #3B): completed tool-free saved turn repairs a partial live reply without duplicating or hiding the final answer", async () => {
+  vi.useFakeTimers();
+  const savedEvents = [
+    savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-final", text: "Explain fix" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "r-final", text: "Complete final saved answer." } }, 11),
+    savedHookEvent(3, { kind: "turn_end", data: {} }, 12),
+  ];
+  const variants: Array<{ turnActive: boolean; settled?: boolean }> = [
+    { turnActive: false, settled: false },
+    { turnActive: true },
+    { turnActive: false },
+  ];
+  for (const variant of variants) {
+    const { ui } = setupCustom({
+      memberAgent: "codex",
+      initialTail: {
+        live: true,
+        turnActive: variant.turnActive,
+        events: [
+          { id: "live-u", messageId: "u-final", role: "operator", when: 10, text: "Explain fix" },
+          {
+            id: "live-partial",
+            role: "agent",
+            when: 11,
+            text: "Complete final",
+            ...(variant.settled !== undefined ? { settled: variant.settled } : {}),
+          },
+        ],
+      },
+      initialTranscript: {
+        events: savedEvents,
+        head: { root_id: "file-neon", revision: 3 },
+        cursors: { before: null, after: null },
+        has_before: false,
+        has_after: false,
+      },
+    });
+    await ui.store.refresh();
+    const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+    try {
+      await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+      for (const advanceMs of [0, 14_000]) {
+        if (advanceMs > 0) await vi.advanceTimersByTimeAsync(advanceMs);
+        const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+        const contract = buildNexusChatContract({
+          chatPlane: createChatPlaneContract(),
+          mode: "session",
+          target: "trisha",
+          operatorName: "Earl",
+          inFlight: false,
+          onSubmit: async () => undefined,
+          rows,
+        });
+        const visibleTexts = contract.core.transcript.rows.flatMap((row) =>
+          row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+            ? [row.content]
+            : [],
+        );
+        expect(visibleTexts).toEqual(["Explain fix", "Complete final saved answer."]);
+      }
+    } finally {
+      release();
+    }
+  }
+});
+
+it("T-616 R2 (Bob #4): shared tool completion never splits the suffix or duplicates the final reply", async () => {
+  const toolStart = { id: "tool-x", name: "Bash", status: "running", args: "ls", result: "" };
+  const toolDone = { id: "tool-x", name: "Bash", status: "completed", args: "ls", result: "ok" };
+  for (const withTurnEnd of [true, false]) {
+    const savedEvents = [
+      savedHookEvent(1, { kind: "tool_call", data: toolStart }, 10),
+      savedHookEvent(2, { kind: "tool_call", data: toolDone }, 11),
+      savedHookEvent(3, { kind: "text", data: { itemId: "r-x", text: "Final reply once." } }, 12),
+      ...(withTurnEnd ? [savedHookEvent(4, { kind: "turn_end", data: {} }, 13)] : []),
+    ];
+    const { ui } = setupCustom({
+      memberAgent: "codex",
+      initialTail: {
+        live: true,
+        turnActive: false,
+        events: [
+          { id: "live-tool-x", role: "tool", when: 11, text: "", tool: toolDone },
+          { id: "live-reply-x", role: "agent", when: 12, text: "Final reply once.", settled: true },
+        ],
+      },
+      initialTranscript: {
+        events: savedEvents,
+        head: { root_id: "file-neon", revision: savedEvents.length },
+        cursors: { before: null, after: null },
+        has_before: false,
+        has_after: false,
+      },
+    });
+    await ui.store.refresh();
+    const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+    try {
+      await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+      const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+      const contract = buildNexusChatContract({
+        chatPlane: createChatPlaneContract(),
+        mode: "session",
+        target: "trisha",
+        operatorName: "Earl",
+        inFlight: false,
+        onSubmit: async () => undefined,
+        rows,
+      });
+      const visibleTexts = contract.core.transcript.rows.flatMap((row) =>
+        row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+          ? [row.content]
+          : [],
+      );
+      expect(visibleTexts).toEqual(["Final reply once."]);
+      expect(rows.filter((r) => r.tool?.id === "tool-x")).toHaveLength(1);
+    } finally {
+      release();
+    }
+  }
+});
+
+it("T-616 R3 (Bob R2 #2): exits saved-history fallback as soon as a connected live tail delivers fresh unrecorded prompt/reply without the old saved tool", async () => {
+  vi.useFakeTimers();
+  const oldTool = { id: "tool-old-fallback", name: "Read", status: "completed", args: "{}", result: "ok" };
+  const savedEvents = [
+    savedHookEvent(1, { kind: "tool_call", data: oldTool }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "old-r", text: "Old saved answer" } }, 11),
+    savedHookEvent(3, { kind: "turn_end", data: {} }, 12),
+  ];
+  const { ui, setTail } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: false,
+      turnActive: false,
+      tailAgentSeen: false,
+      events: [],
+    },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-neon", revision: 3 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(following(ui, key)).toBe(true);
+
+    // Live stream recovers with a fresh unrecorded prompt & reply (old tool fell off bounded replay).
+    setTail({
+      live: true,
+      turnActive: false,
+      tailRevision: "rev-resumed-fresh",
+      tailAgentSeen: true,
+      probedToolId: oldTool.id,
+      tailHasProbedTool: false,
+      events: [
+        { id: "live-u-resumed", messageId: "u-resumed-fresh", role: "operator", when: 500, text: "Fresh resumed prompt" },
+        { id: "live-a-resumed", role: "agent", when: 501, text: "Fresh resumed reply", settled: true },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(2_200);
+    expect(following(ui, key)).toBe(false);
+
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const contract = buildNexusChatContract({
+      chatPlane: createChatPlaneContract(),
+      mode: "session",
+      target: "trisha",
+      operatorName: "Earl",
+      inFlight: false,
+      onSubmit: async () => undefined,
+      rows,
+    });
+    const visibleTexts = contract.core.transcript.rows.flatMap((row) =>
+      row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+        ? [row.content]
+        : [],
+    );
+    expect(visibleTexts).toEqual(["Old saved answer", "Fresh resumed prompt", "Fresh resumed reply"]);
+  } finally {
+    release();
+  }
+});
+
+it("T-616 R3 (Bob R2 #3): a settled live message bracket never hides a second saved response before turn_end", async () => {
+  vi.useFakeTimers();
+  const savedAfterPrompt = [
+    savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-two", text: "Do both parts" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "m-1", text: "First response" } }, 11),
+    savedHookEvent(3, { kind: "text", data: { itemId: "m-2", text: "Second response" } }, 12),
+    savedHookEvent(4, { kind: "turn_end", data: {} }, 13),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      events: [
+        { id: "live-u-two", messageId: "u-two", role: "operator", when: 10, text: "Do both parts" },
+        { id: "live-m-1", role: "agent", when: 11, text: "First response", settled: true },
+      ],
+    },
+    initialTranscript: {
+      events: savedAfterPrompt,
+      head: { root_id: "file-neon", revision: 4 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    for (const advanceMs of [0, 14_000]) {
+      if (advanceMs > 0) await vi.advanceTimersByTimeAsync(advanceMs);
+      const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+      const contract = buildNexusChatContract({
+        chatPlane: createChatPlaneContract(),
+        mode: "session",
+        target: "trisha",
+        operatorName: "Earl",
+        inFlight: false,
+        onSubmit: async () => undefined,
+        rows,
+      });
+      const visibleTexts = contract.core.transcript.rows.flatMap((row) =>
+        row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+          ? [row.content]
+          : [],
+      );
+      expect(visibleTexts).toEqual(["Do both parts", "First response", "Second response"]);
+    }
+  } finally {
+    release();
+  }
+
+  // Also verify multi-message turn completion after a shared tool_call anchor.
+  const tool = { id: "tool-two", name: "Bash", status: "completed", args: "ls", result: "ok" };
+  const savedAfterTool = [
+    savedHookEvent(1, { kind: "tool_call", data: tool }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "t-1", text: "First after tool" } }, 11),
+    savedHookEvent(3, { kind: "text", data: { itemId: "t-2", text: "Second after tool" } }, 12),
+    savedHookEvent(4, { kind: "turn_end", data: {} }, 13),
+  ];
+  const { ui: ui2 } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      events: [
+        { id: "live-tool-two", role: "tool", when: 10, text: "", tool },
+        { id: "live-t-1", role: "agent", when: 11, text: "First after tool", settled: true },
+      ],
+    },
+    initialTranscript: {
+      events: savedAfterTool,
+      head: { root_id: "file-neon", revision: 4 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui2.store.refresh();
+  const release2 = ui2.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui2.bootstrapSession("trisha", authority.sessionId, true, authority);
+    const rows = ui2.sessionConversationRows("trisha", "Earl", authority);
+    const contract = buildNexusChatContract({
+      chatPlane: createChatPlaneContract(),
+      mode: "session",
+      target: "trisha",
+      operatorName: "Earl",
+      inFlight: false,
+      onSubmit: async () => undefined,
+      rows,
+    });
+    const visibleTexts = contract.core.transcript.rows.flatMap((row) =>
+      row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+        ? [row.content]
+        : [],
+    );
+    expect(visibleTexts).toEqual(["First after tool", "Second after tool"]);
+  } finally {
+    release2();
+  }
+});
+
+it("T-616 R4 (Bob R3 #2): a saved turn_end across an unread gap never erases a witnessed settled live response", async () => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const window1 = [
+    savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "r-1", text: "First response" } }, 11),
+  ];
+  ui.sessionStream.seed(key, window1 as never, false, 0, {
+    canonicalRowIds: window1.map((e) => e.id),
+    canonicalContent: window1 as never,
+    hasBefore: false,
+    hasAfter: false,
+    beforeCursor: null,
+    headRootId: "file-gap",
+    headRevision: 2,
+  });
+  const window2 = [
+    savedHookEvent(20, { kind: "turn_end", data: {} }, 20),
+  ];
+  const live = [
+    { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+    { id: "live-r-1", role: "agent", when: 11, text: "First response", settled: true },
+    { id: "live-r-2", role: "agent", when: 12, text: "Complete live response", settled: true },
+  ];
+  ui.sessionStream.seed(
+    key,
+    [...window2, ...live] as never,
+    false,
+    ui.sessionStream.getSnapshot(key).revision,
+    {
+      canonicalRowIds: window2.map((e) => e.id),
+      canonicalContent: window2 as never,
+      liveRowIds: live.map((e) => e.id),
+      hasBefore: true,
+      hasAfter: false,
+      beforeCursor: { rowId: "20:20" },
+      headRootId: "file-gap",
+      headRevision: 20,
+    },
+  );
+  // Confirm the store recorded the unread gap on the saved turn_end itself.
+  expect(ui.sessionStream.historyBreaks(key).has(window2[0]!.id)).toBe(true);
+
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  const contract = buildNexusChatContract({
+    chatPlane: createChatPlaneContract(),
+    mode: "session",
+    target: "trisha",
+    operatorName: "Earl",
+    inFlight: false,
+    onSubmit: async () => undefined,
+    rows,
+  });
+  const visibleTexts = contract.core.transcript.rows.flatMap((row) =>
+    row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+      ? [row.content]
+      : [],
+  );
+  expect(visibleTexts).toEqual(["Shared question", "First response", "Complete live response"]);
+});
+
+it("T-616 R5 (Bob R4 #1): keeps a saved reply at the start of an unread gap after live responses and preserves divider placement", async () => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const window1 = [
+    savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "r-1", text: "First response" } }, 11),
+  ];
+  ui.sessionStream.seed(key, window1 as never, false, 0, {
+    canonicalRowIds: window1.map((e) => e.id),
+    canonicalContent: window1 as never,
+    hasBefore: false,
+    hasAfter: false,
+    beforeCursor: null,
+    headRootId: "file-gap",
+    headRevision: 2,
+  });
+  const window2 = [
+    savedHookEvent(19, { kind: "text", data: { itemId: "new-saved", text: "Saved-only after gap" } }, 19),
+    savedHookEvent(20, { kind: "turn_end", data: {} }, 20),
+  ];
+  const live = [
+    { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+    { id: "live-r-1", role: "agent", when: 11, text: "First response", settled: true },
+    { id: "live-r-2", role: "agent", when: 12, text: "Complete live response", settled: true },
+  ];
+  ui.sessionStream.seed(
+    key,
+    [...window2, ...live] as never,
+    false,
+    ui.sessionStream.getSnapshot(key).revision,
+    {
+      canonicalRowIds: window2.map((e) => e.id),
+      canonicalContent: window2 as never,
+      liveRowIds: live.map((e) => e.id),
+      hasBefore: true,
+      hasAfter: false,
+      beforeCursor: { rowId: "20:20" },
+      headRootId: "file-gap",
+      headRevision: 20,
+    },
+  );
+  expect(ui.sessionStream.historyBreaks(key).has(window2[0]!.id)).toBe(true);
+
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  const contract = buildNexusChatContract({
+    chatPlane: createChatPlaneContract(),
+    mode: "session",
+    target: "trisha",
+    operatorName: "Earl",
+    inFlight: false,
+    onSubmit: async () => undefined,
+    rows,
+  });
+  const transcriptRows = contract.core.transcript.rows.flatMap((row) =>
+    row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+      ? [{ renderKind: row.renderKind ?? null, content: row.content }]
+      : [],
+  );
+  expect(transcriptRows).toEqual([
+    { renderKind: null, content: "Shared question" },
+    { renderKind: null, content: "First response" },
+    { renderKind: null, content: "Complete live response" },
+    { renderKind: "nexus_history_gap", content: "" },
+    { renderKind: null, content: "Saved-only after gap" },
+  ]);
+  // Divider must attach to the post-gap saved reply (after the live responses), not before them.
+  const gapRows = rows.filter((row) => row.gapBefore);
+  expect(gapRows).toHaveLength(1);
+  expect(gapRows[0]!.body).toBe("Saved-only after gap");
+  const liveIdx = rows.findIndex((row) => row.body === "Complete live response");
+  const postGapIdx = rows.findIndex((row) => row.body === "Saved-only after gap");
+  expect(liveIdx).toBeGreaterThanOrEqual(0);
+  expect(postGapIdx).toBeGreaterThan(liveIdx);
+});
+
+it("T-616 R5 (Bob R4 #2): a tool-only saved turn never erases witnessed settled live replies and still projects the saved tool", async () => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const saved = [
+    savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+    savedHookEvent(2, { kind: "tool_call", data: { id: "exec-only", tool: "shell", status: "completed" } }, 11),
+    savedHookEvent(3, { kind: "turn_end", data: {} }, 12),
+  ];
+  const live = [
+    { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+    { id: "live-r-1", role: "agent", when: 11, text: "First response", settled: true },
+    { id: "live-r-2", role: "agent", when: 12, text: "Complete live response", settled: true },
+  ];
+  ui.sessionStream.seed(key, [...saved, ...live] as never, false, 0, {
+    canonicalRowIds: saved.map((e) => e.id),
+    canonicalContent: saved as never,
+    liveRowIds: live.map((e) => e.id),
+    hasBefore: false,
+    hasAfter: false,
+    beforeCursor: null,
+    headRootId: "file-gap",
+    headRevision: 3,
+  });
+
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  const contract = buildNexusChatContract({
+    chatPlane: createChatPlaneContract(),
+    mode: "session",
+    target: "trisha",
+    operatorName: "Earl",
+    inFlight: false,
+    onSubmit: async () => undefined,
+    rows,
+  });
+  const visibleTexts = contract.core.transcript.rows.flatMap((row) =>
+    row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+      ? [row.content]
+      : [],
+  );
+  expect(visibleTexts).toEqual(["Shared question", "First response", "Complete live response"]);
+  expect(rows.some((row) => row.tool?.id === "exec-only")).toBe(true);
+});
+
+it("T-616 R7 (Bob R5 + R6): partial repair requires positive same-item ID correlation and never substitutes or duplicates a settled first reply for an open second reply", async () => {
+  const projectVisible = async (saved: unknown[], live: unknown[]) => {
+    const { ui } = setupCustom({ memberAgent: "codex" });
+    await ui.store.refresh();
+    const key = ui.sessionLaneKey("trisha", authority);
+    ui.sessionStream.seed(key, [...saved, ...live] as never, false, 0, {
+      canonicalRowIds: (saved as Array<{ id: string }>).map((e) => e.id),
+      canonicalContent: saved as never,
+      liveRowIds: (live as Array<{ id: string }>).map((e) => e.id),
+      hasBefore: false,
+      hasAfter: false,
+      beforeCursor: null,
+      headRootId: "file-gap",
+      headRevision: 3,
+    });
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const contract = buildNexusChatContract({
+      chatPlane: createChatPlaneContract(),
+      mode: "session",
+      target: "trisha",
+      operatorName: "Earl",
+      inFlight: false,
+      onSubmit: async () => undefined,
+      rows,
+    });
+    return contract.core.transcript.rows.flatMap((row) =>
+      row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+        ? [row.content]
+        : [],
+    );
+  };
+
+  // 1) Saved only has native-first (same item as settled first reply); open second reply (native-second)
+  // must stay preserved without duplicating First response.
+  const mismatchTexts = await projectVisible(
+    [
+      savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+      savedHookEvent(2, { kind: "text", data: { itemId: "native-first", text: "First response" } }, 12),
+      savedHookEvent(3, { kind: "turn_end", data: {} }, 12),
+    ],
+    [
+      { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+      { id: "live-r-1", messageId: "native-first", role: "agent", when: 11, text: "First response", settled: true },
+      { id: "live-r-2", messageId: "native-second", role: "agent", when: 12, text: "Partial live response", settled: false },
+    ],
+  );
+  expect(mismatchTexts).toEqual(["Shared question", "First response", "Partial live response"]);
+
+  // 2) Uncorrelated saved itemId (no messageId on live rows) preserves both live replies.
+  const unprovedTexts = await projectVisible(
+    [
+      savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+      savedHookEvent(2, { kind: "text", data: { itemId: "saved-final", text: "Completed from recorder" } }, 12),
+      savedHookEvent(3, { kind: "turn_end", data: {} }, 12),
+    ],
+    [
+      { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+      { id: "live-r-1", role: "agent", when: 11, text: "First response", settled: true },
+      { id: "live-r-2", role: "agent", when: 12, text: "Partial live response", settled: false },
+    ],
+  );
+  expect(unprovedTexts).toEqual(["Shared question", "First response", "Partial live response"]);
+
+  // 3) Positive same-item correlation (saved itemId === open live row's messageId) repairs ONLY the open row.
+  const provedTexts = await projectVisible(
+    [
+      savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+      savedHookEvent(2, { kind: "text", data: { itemId: "native-second", text: "Completed second response" } }, 12),
+      savedHookEvent(3, { kind: "turn_end", data: {} }, 12),
+    ],
+    [
+      { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+      { id: "live-r-1", messageId: "native-first", role: "agent", when: 11, text: "First response", settled: true },
+      { id: "live-r-2", messageId: "native-second", role: "agent", when: 12, text: "Partial live response", settled: false },
+    ],
+  );
+  expect(provedTexts).toEqual(["Shared question", "First response", "Completed second response"]);
+
+  // 4) Bob R7 counterexample: equal counts (2 == 2) with overlapping/disjoint native IDs
+  // (live has A/B settled, saved has B/C + turn_end) must preserve A, deduplicate B, and show C.
+  const subsetOverlapTexts = await projectVisible(
+    [
+      savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+      savedHookEvent(2, { kind: "text", data: { itemId: "native-second", text: "Second response" } }, 12),
+      savedHookEvent(3, { kind: "text", data: { itemId: "native-third", text: "Third response" } }, 13),
+      savedHookEvent(4, { kind: "turn_end", data: {} }, 14),
+    ],
+    [
+      { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+      { id: "live-r-1", messageId: "native-first", role: "agent", when: 11, text: "First response", settled: true },
+      { id: "live-r-2", messageId: "native-second", role: "agent", when: 12, text: "Second response", settled: true },
+    ],
+  );
+  expect(subsetOverlapTexts).toEqual([
+    "Shared question",
+    "First response",
+    "Second response",
+    "Third response",
+  ]);
+
+  // 5) Completely disjoint keyed IDs (live has A/B, saved has C/D) never erase settled A/B.
+  const disjointTexts = await projectVisible(
+    [
+      savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+      savedHookEvent(2, { kind: "text", data: { itemId: "native-third", text: "Third response" } }, 13),
+      savedHookEvent(3, { kind: "text", data: { itemId: "native-fourth", text: "Fourth response" } }, 14),
+      savedHookEvent(4, { kind: "turn_end", data: {} }, 15),
+    ],
+    [
+      { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+      { id: "live-r-1", messageId: "native-first", role: "agent", when: 11, text: "First response", settled: true },
+      { id: "live-r-2", messageId: "native-second", role: "agent", when: 12, text: "Second response", settled: true },
+    ],
+  );
+  expect(disjointTexts).toEqual(["Shared question", "First response", "Second response"]);
+
+  // 6) Bob R8 counterexample: confirmed native IDs act as monotone anchors so an
+  // intermediate live-only reply B between matched A and C is never moved past C.
+  const monotoneAnchorTexts = await projectVisible(
+    [
+      savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+      savedHookEvent(2, { kind: "text", data: { itemId: "native-a", text: "First reply" } }, 11),
+      savedHookEvent(3, { kind: "text", data: { itemId: "native-c", text: "Final reply" } }, 13),
+      savedHookEvent(4, { kind: "text", data: { itemId: "native-d", text: "Saved-only after final reply" } }, 14),
+      savedHookEvent(5, { kind: "turn_end", data: {} }, 15),
+    ],
+    [
+      { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+      { id: "live-a", messageId: "native-a", role: "agent", when: 11, text: "First reply", settled: true },
+      { id: "live-b", messageId: "native-b", role: "agent", when: 12, text: "Middle live-only reply", settled: true },
+      { id: "live-c", messageId: "native-c", role: "agent", when: 13, text: "Final reply", settled: true },
+    ],
+  );
+  expect(monotoneAnchorTexts).toEqual([
+    "Shared question",
+    "First reply",
+    "Middle live-only reply",
+    "Final reply",
+    "Saved-only after final reply",
+  ]);
+
+  // 7) Multi-chunk saved text (including an empty leading chunk) still anchors on the
+  // canonical first saved event for each itemId while repairing an open later live reply.
+  const multiChunkTexts = await projectVisible(
+    [
+      savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+      savedHookEvent(2, { kind: "text", data: { itemId: "native-a", text: "" } }, 11),
+      savedHookEvent(3, { kind: "text", data: { itemId: "native-a", text: "First " } }, 11),
+      savedHookEvent(4, { kind: "text", data: { itemId: "native-a", text: "reply" } }, 11),
+      savedHookEvent(5, { kind: "text", data: { itemId: "native-c", text: "Completed final reply" } }, 13),
+      savedHookEvent(6, { kind: "turn_end", data: {} }, 14),
+    ],
+    [
+      { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+      { id: "live-a", messageId: "native-a", role: "agent", when: 11, text: "First reply", settled: true },
+      { id: "live-b", messageId: "native-b", role: "agent", when: 12, text: "Middle live-only reply", settled: true },
+      { id: "live-c", messageId: "native-c", role: "agent", when: 13, text: "Partial final", settled: false },
+    ],
+  );
+  expect(multiChunkTexts).toEqual([
+    "Shared question",
+    "First reply",
+    "Middle live-only reply",
+    "Completed final reply",
+  ]);
+
+  // 8) Non-monotone matched IDs fail closed instead of duplicating or reordering witnessed live replies.
+  const outOfOrderTexts = await projectVisible(
+    [
+      savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+      savedHookEvent(2, { kind: "text", data: { itemId: "native-a", text: "Reply A" } }, 11),
+      savedHookEvent(3, { kind: "text", data: { itemId: "native-c", text: "Reply C" } }, 12),
+      savedHookEvent(4, { kind: "text", data: { itemId: "native-d", text: "Reply D" } }, 13),
+      savedHookEvent(5, { kind: "turn_end", data: {} }, 14),
+    ],
+    [
+      { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+      { id: "live-c", messageId: "native-c", role: "agent", when: 12, text: "Reply C", settled: true },
+      { id: "live-a", messageId: "native-a", role: "agent", when: 11, text: "Reply A", settled: true },
+    ],
+  );
+  expect(outOfOrderTexts).toEqual(["Shared question", "Reply C", "Reply A"]);
 });

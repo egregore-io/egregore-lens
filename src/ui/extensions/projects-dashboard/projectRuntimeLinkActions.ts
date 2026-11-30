@@ -294,14 +294,12 @@ export function useProjectRuntimeLinkActions({
   projectId,
   visit,
   currentVisit,
-  isCurrent: isParentCurrent,
   refreshDetail,
 }: {
   owned: OwnedProjectIntegration | undefined;
   projectId: string;
   visit: object;
   currentVisit: { readonly current: object | null };
-  isCurrent?: () => boolean;
   refreshDetail(projectId: string): Promise<unknown>;
 }): ProjectRuntimeLinkActions | undefined {
   const storage = useLensRuntime().projects;
@@ -312,12 +310,10 @@ export function useProjectRuntimeLinkActions({
             owned,
             projectId,
             storage,
-            isCurrent: () =>
-              currentVisit.current === visit &&
-              (isParentCurrent ? isParentCurrent() : true),
+            isCurrent: () => currentVisit.current === visit,
             refreshDetail,
           })
         : undefined,
-    [currentVisit, isParentCurrent, owned, projectId, refreshDetail, storage, visit],
+    [currentVisit, owned, projectId, refreshDetail, storage, visit],
   );
 }

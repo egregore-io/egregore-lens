@@ -198,10 +198,11 @@ it("retires the captured runtime link writer on unmount so deferred link writes 
   const { unmount } = render(<HomeFleet />);
   const captured = writerInputs.at(-1)!;
   expect(captured.currentVisit.current).toBe(captured.visit);
-  expect(captured.isCurrent?.()).toBe(true);
+
+  // Flipping data freshness while mounted does NOT retire the visit token.
+  current = false;
+  expect(captured.currentVisit.current).toBe(captured.visit);
 
   unmount();
   expect(captured.currentVisit.current).toBeNull();
-  current = false;
-  expect(captured.isCurrent?.()).toBe(false);
 });

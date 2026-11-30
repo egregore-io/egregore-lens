@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowUpRight } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
 import { ProjectWidgetHeaderContext, ProjectWidgetManagerContext } from "@/ui/design/primitives/projectWidgetSlots";
@@ -50,14 +50,13 @@ export function useProjectRailAgentsChannels({
   const integrations = useMemo(() => listRegisteredProjectIntegrations(), [registryRevision]);
   const state = useProjectDependency(integrations, "nexus");
   const navigation = useNavigation();
-  // A write fence like the dashboard's: a write started for one project is
-  // never applied after the bar moved to another or after this rail row
-  // collapsed/unmounted.
+  // A write fence like the dashboard's: visit lifetime tracks whether this
+  // rail row is still mounted on the same project (retired on project switch
+  // or collapse/unmount), separate from `isCurrent` data freshness so the
+  // writer's own read-back refresh never marks an open view as closed.
   const visit = useMemo(() => ({ projectId }), [projectId]);
   const currentVisit = useRef<object | null>(visit);
   currentVisit.current = visit;
-  const isCurrentRef = useRef(isCurrent);
-  isCurrentRef.current = isCurrent;
   useEffect(() => {
     currentVisit.current = visit;
     return () => {
@@ -66,13 +65,11 @@ export function useProjectRailAgentsChannels({
       }
     };
   }, [visit]);
-  const isVisitCurrent = useCallback(() => isCurrentRef.current(), []);
   const writer = useProjectRuntimeLinkActions({
     owned: officialProjectIntegration(integrations, "nexus"),
     projectId,
     visit,
     currentVisit,
-    isCurrent: isVisitCurrent,
     refreshDetail: async () => refreshLinks(),
   });
   const [headerSlot, setHeaderSlot] = useState<HTMLSpanElement | null>(null);

@@ -482,6 +482,8 @@ class LaneHistoryStore:
                             written_value["writerId"] = stored_writer_id
             payload = encoded(written_value)
             if len(payload) > MAX_COPY_BYTES:
+                if kind == "live" and isinstance(value, dict) and cursor_fenced:
+                    return False
                 db.execute("DELETE FROM lane_copy WHERE viewer=? AND agent=? AND session=? AND kind=?", key)
                 return False
             db.execute("INSERT OR REPLACE INTO lane_copy VALUES (?,?,?,?,?,?,?)",
@@ -743,16 +745,16 @@ def keep_live(
             writer_id, write_epoch, stored_writer_id, stored_write_epoch
         )
         stored_stream_id = store.live_stream_id(lane)
-        if stale_writer:
-            effective_stream_id = stored_stream_id
-        elif strip_stream_id:
-            effective_stream_id = None
-        elif incoming_stream_id is not None and (
-            incoming_stream_id not in stored_retired or newer_writer
-        ):
-            effective_stream_id = incoming_stream_id
-        else:
-            effective_stream_id = stored_stream_id
+        committed_stream_id = (
+            incoming_stream_id
+            if (
+                not stale_writer
+                and not strip_stream_id
+                and incoming_stream_id is not None
+                and (incoming_stream_id not in stored_retired or newer_writer)
+            )
+            else None
+        )
         prior = {live_key(row): row for row in old}
         observed = {}
         for row in events:
@@ -773,13 +775,11 @@ def keep_live(
                             writer_id=writer_id,
                             write_epoch=write_epoch,
                         )
-                elif incoming_stream_id is not None and (
-                    incoming_stream_id not in stored_retired or newer_writer
-                ) and stored_stream_id != incoming_stream_id:
+                elif committed_stream_id is not None and stored_stream_id != committed_stream_id:
                     store._update_live_stream_id_for_header(
                         lane,
                         previous,
-                        incoming_stream_id,
+                        committed_stream_id,
                         current,
                         expected_cursor_epoch=stored_cursor_epoch,
                         writer_id=writer_id,
@@ -787,10 +787,26 @@ def keep_live(
                     )
             return list(observed.values()), {"tailRevision": previous, "tailOrder": list(prior)}
 
-        ids = list(dict.fromkeys([*prior, *observed]))
-        order, edges = merge_live_order(ids, witnessed, list(observed))
-        kept_keys = order[-MAX_LIVE:]
-        kept = [observed[key] if key in observed else prior[key] for key in kept_keys]
+        if stale_writer and prior:
+            # A delayed older stop supplements missing unique rows only within the
+            # remaining retention budget and never evicts or regresses successor rows.
+            remaining = max(0, MAX_LIVE - len(prior))
+            older_only = [key for key in observed if key not in prior]
+            supplement = older_only[-remaining:] if remaining > 0 else []
+            if not supplement:
+                return list(observed.values()), {}
+            ids = list(dict.fromkeys([*supplement, *prior]))
+            observed_for_merge = [
+                key for key in observed if key in supplement or key in prior
+            ]
+            order, edges = merge_live_order(ids, witnessed, observed_for_merge)
+            kept_keys = order[-MAX_LIVE:]
+            kept = [prior[key] if key in prior else observed[key] for key in kept_keys]
+        else:
+            ids = list(dict.fromkeys([*prior, *observed]))
+            order, edges = merge_live_order(ids, witnessed, list(observed))
+            kept_keys = order[-MAX_LIVE:]
+            kept = [observed[key] if key in observed else prior[key] for key in kept_keys]
         if previous is None and not kept and strip_stream_id:
             return [], {}
         indexes = {key: i for i, key in enumerate(kept_keys)}
@@ -799,7 +815,7 @@ def keep_live(
         # between remaining occurrences.
         core_copy = {"events": kept, "edges": sorted((indexes[a], indexes[b]) for a, b in edges if a in indexes and b in indexes)}
         revision = prefix + hashlib.sha256(encoded(core_copy)).hexdigest()
-        copy = {**core_copy, "lastStreamId": effective_stream_id} if effective_stream_id is not None else core_copy
+        copy = {**core_copy, "lastStreamId": committed_stream_id} if committed_stream_id is not None else core_copy
         if store.write(
             lane,
             "live",

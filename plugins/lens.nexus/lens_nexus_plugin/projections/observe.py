@@ -547,6 +547,8 @@ class ObserveReader:
         self._stream_id_cleared = False
         self._ws_sent_after_id = False
         self._last_stream_id: str | None = None
+        self._legacy_stream_tracking = False
+        self._committed_legacy_stream_id: str | None = None
         self._last_cursor: str | None = None
         self._pending_item_cursor: str | None = None
         self._completed_prev_cursor: str | None = None
@@ -562,6 +564,7 @@ class ObserveReader:
         # Tentative seed hint for the initial WS handshake only; never exported
         # to SQLite until this reader observes a complete live boundary.
         self._seed_resume_cursor: str | None = seeded_cursor
+        self._saw_opaque_cursor = seeded_cursor is not None
         self._initial_stream_id_unconfirmed = seeded_cursor is not None
         self._thread = threading.Thread(
             target=self._run, daemon=True, name=f"nexus-observe:{name}",
@@ -588,6 +591,15 @@ class ObserveReader:
             return committed
         return getattr(self, "_seed_resume_cursor", None)
 
+    def _handshake_legacy_after_id_locked(self) -> str | None:
+        if getattr(self, "_saw_opaque_cursor", False):
+            return None
+        if self._has_open_items_locked():
+            return None
+        if getattr(self, "_legacy_stream_tracking", False):
+            return getattr(self, "_committed_legacy_stream_id", None)
+        return getattr(self, "_last_stream_id", None)
+
     def _committed_resume_cursor_locked(self) -> str | None:
         return getattr(self, "_committed_resume_cursor", None)
 
@@ -610,12 +622,15 @@ class ObserveReader:
                 self._initial_stream_id_unconfirmed = False
 
     def _note_incoming_stream_id_locked(self, stream_id: Any) -> None:
+        self._legacy_stream_tracking = True
         self._last_stream_id = str(stream_id)
         self._initial_stream_id_unconfirmed = False
 
     def _note_incoming_cursor_locked(self, cursor: Any) -> str | None:
         if _recording_cursor_identity(cursor) is None:
             return None
+        self._saw_opaque_cursor = True
+        self._committed_legacy_stream_id = None
         prev = getattr(self, "_last_cursor", None)
         if prev is not None and prev != cursor:
             self._completed_prev_cursor = prev
@@ -633,6 +648,7 @@ class ObserveReader:
         lock = getattr(self, "_lock", None)
         if lock is None:
             self._last_stream_id = None
+            self._committed_legacy_stream_id = None
             self._seed_resume_cursor = None
             self._committed_resume_cursor = None
             self._last_cursor = None
@@ -645,6 +661,7 @@ class ObserveReader:
             return
         with lock:
             self._last_stream_id = None
+            self._committed_legacy_stream_id = None
             self._seed_resume_cursor = None
             self._committed_resume_cursor = None
             self._last_cursor = None
@@ -662,6 +679,7 @@ class ObserveReader:
         if lock is None:
             if getattr(self, "_initial_stream_id_unconfirmed", False):
                 self._last_stream_id = None
+                self._committed_legacy_stream_id = None
                 self._seed_resume_cursor = None
                 self._committed_resume_cursor = None
                 self._last_cursor = None
@@ -675,6 +693,7 @@ class ObserveReader:
         with lock:
             if getattr(self, "_initial_stream_id_unconfirmed", False):
                 self._last_stream_id = None
+                self._committed_legacy_stream_id = None
                 self._seed_resume_cursor = None
                 self._committed_resume_cursor = None
                 self._last_cursor = None
@@ -1747,10 +1766,11 @@ class ObserveReader:
         if self.expected_session_id:
             params["expectedSessionId"] = self.expected_session_id
         resume_cursor = self._handshake_resume_cursor_locked()
+        legacy_after_id = self._handshake_legacy_after_id_locked()
         if resume_cursor:
             params["after"] = resume_cursor
-        elif getattr(self, "_last_stream_id", None):
-            params["afterId"] = str(self._last_stream_id)
+        elif legacy_after_id:
+            params["afterId"] = str(legacy_after_id)
         else:
             params["historyTurns"] = str(_INITIAL_HISTORY_TURNS)
         return str(base.copy_with(
@@ -1826,13 +1846,13 @@ class ObserveReader:
                         params["after"] = checkpoint
                         self._recording_epoch = identity[0]
         resume_cursor = self._handshake_resume_cursor_locked()
-        last_stream_id = getattr(self, "_last_stream_id", None)
+        legacy_after_id = self._handshake_legacy_after_id_locked()
         if "after" in params:
             pass  # Preserve the server-owned opaque value exactly.
         elif resume_cursor and (recorder is None or self._recording_stalled):
             params["after"] = resume_cursor
-        elif last_stream_id and (recorder is None or self._recording_stalled):
-            params["afterId"] = str(last_stream_id)
+        elif legacy_after_id and (recorder is None or self._recording_stalled):
+            params["afterId"] = str(legacy_after_id)
         else:
             params["historyTurns"] = str(_INITIAL_HISTORY_TURNS)
         return str(
@@ -2820,6 +2840,14 @@ class ObserveReader:
                         elif projected_type in ("RUN_FINISHED", "RUN_ERROR"):
                             self._pending_item_cursor = None
                             self._completed_prev_cursor = None
+                    elif not getattr(self, "_saw_opaque_cursor", False):
+                        if projected_type in ("RUN_FINISHED", "RUN_ERROR", "TOOL_CALL_RESULT") or (
+                            projected_type in ("TEXT_MESSAGE_END", "REASONING_MESSAGE_END")
+                            and event.get("streamEventId") is None
+                        ):
+                            legacy_id = getattr(self, "_last_stream_id", None)
+                            if legacy_id is not None:
+                                self._committed_legacy_stream_id = legacy_id
 
     def _replay_guard(self, event: dict[str, Any], event_key: str | None) -> bool:
         """True when ``event`` belongs to a re-emitted old user input: drop it.

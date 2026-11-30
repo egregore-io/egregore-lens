@@ -1290,3 +1290,95 @@ async def test_open_socket_resync_reattaches_cursorless_without_looping(monkeypa
     rows, cursor, _ = reader.tail_with_stream_id()
     assert [r["text"] for r in rows] == ["boot2-40", "boot2-44"]
     assert cursor == c_b2_44
+
+
+def test_warm_reconnect_urls_never_send_bare_after_id_on_incomplete_start(monkeypatch):
+    import json
+    from urllib.parse import parse_qs, urlsplit
+    from lens_nexus_plugin.projections.observe import ObserveReader
+
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    c42 = _boot_cursor("boot-1", 42)
+
+    for separate_recording, extra in (
+        (True, {"cursor": c42}),
+        (False, {"cursor": c42}),
+        (True, {}),
+        (False, {}),
+    ):
+        reader = ObserveReader(
+            "http://127.0.0.1:4100",
+            {},
+            "otto",
+            recorder=None,
+            expected_session_id="s_otto",
+            expected_agent_id="a_otto",
+        )
+        reader._separate_recording = separate_recording
+        reader._consume_message(json.dumps({
+            "type": "TEXT_MESSAGE_START",
+            "messageId": "m-42",
+            "role": "assistant",
+            "timestamp": 100,
+            "streamEventId": 42,
+            **extra,
+        }))
+        display_q = parse_qs(urlsplit(reader._display_ws_url()).query)
+        ws_q = parse_qs(urlsplit(reader._ws_url()).query)
+        assert "afterId" not in display_q and "after" not in display_q
+        assert "afterId" not in ws_q and "after" not in ws_q
+        assert "historyTurns" in display_q and "historyTurns" in ws_q
+
+
+def test_cursorless_reopen_flush_does_not_block_pending_retirement(tmp_path):
+    store = lanes.LaneHistoryStore(tmp_path)
+    current = lambda: True
+    c42 = _boot_cursor("boot-1", 42)
+    row_a = [{"id": "m-a", "occurrenceId": "m-a", "role": "agent", "when": 1, "text": "a"}]
+
+    # Initial token c42 persisted at writer epoch 1.
+    lanes.keep_live(store, LANE, row_a, None, current, last_stream_id=c42, writer_id="proc-1", write_epoch=1)
+    assert store.live_stream_id(LANE) == c42
+
+    # Unconfirmed cursorless R2 flush at epoch 3 (changed revision with empty/row-only input)
+    # must NOT claim cursor ownership or bump writeEpoch/cursorEpoch.
+    lanes.keep_live(store, LANE, [], None, current, last_stream_id=None, clear_stream_id=False, writer_id="proc-1", write_epoch=3)
+    assert store.live_stream_id(LANE) == c42
+
+    # R1's pending retirement at epoch 2 MUST still retire c42 -> None.
+    lanes.keep_live(store, LANE, [], None, current, last_stream_id=None, clear_stream_id=True, writer_id="proc-1", write_epoch=2)
+    assert store.live_stream_id(LANE) is None
+
+
+def test_delayed_old_stop_preserves_successor_rows_under_cap_and_byte_budget(tmp_path, monkeypatch):
+    store = lanes.LaneHistoryStore(tmp_path)
+    current = lambda: True
+    c300 = _boot_cursor("boot-1", 300)
+    c200 = _boot_cursor("boot-1", 200)
+
+    # Successor writes row 300 at cursor c300 (epoch 2).
+    row_300 = [{"id": "m-300", "occurrenceId": "m-300", "role": "agent", "when": 300, "text": "newest-300"}]
+    lanes.keep_live(store, LANE, row_300, None, current, last_stream_id=c300, writer_id="proc-1", write_epoch=2)
+    assert store.live_stream_id(LANE) == c300
+
+    # Delayed old stop (epoch 1) flushes 200 disjoint old rows 1..200: row 300 MUST survive under MAX_LIVE=200
+    # and cursor MUST remain c300.
+    old_200 = [
+        {"id": f"m-{i}", "occurrenceId": f"m-{i}", "role": "agent", "when": i, "text": f"old-{i}"}
+        for i in range(1, 201)
+    ]
+    lanes.keep_live(store, LANE, old_200, None, current, last_stream_id=c200, writer_id="proc-1", write_epoch=1)
+    assert store.live_stream_id(LANE) == c300
+    saved_ids = [row["id"] for row in store.live_snapshot(LANE)[1]]
+    assert len(saved_ids) == lanes.MAX_LIVE
+    assert "m-300" in saved_ids
+    assert saved_ids[-1] == "m-300"
+
+    # If a delayed old stop's supplemental rows overflow MAX_COPY_BYTES, never delete the trusted copy.
+    store2 = lanes.LaneHistoryStore(tmp_path / "budget")
+    lanes.keep_live(store2, LANE, row_300, None, current, last_stream_id=c300, writer_id="proc-1", write_epoch=2)
+    monkeypatch.setattr(lanes, "MAX_COPY_BYTES", 2048)
+    huge_old = [{"id": "m-huge", "occurrenceId": "m-huge", "role": "agent", "when": 1, "text": "x" * 4096}]
+    lanes.keep_live(store2, LANE, huge_old, None, current, last_stream_id=c200, writer_id="proc-1", write_epoch=1)
+    assert store2.live_stream_id(LANE) == c300
+    assert [row["id"] for row in store2.live_snapshot(LANE)[1]] == ["m-300"]

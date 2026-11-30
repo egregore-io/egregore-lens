@@ -66,6 +66,11 @@ type BrowserContentTab = Readonly<{
   current website tab.
 - Revealing Files or Browser for a link preserves the existing surface's
   context binding and instance state; it does not reopen it with a new context.
+- An explicit “Open external” action accepts HTTP(S) URLs only. On Linux the
+  desktop opener starts with the account's home and desktop XDG settings,
+  excluding XDG directories supplied for a private Lens profile. The opener
+  owns default-browser and `BROWSER` resolution. Lens keeps its own profile
+  and environment.
 
 Earlier "top = capability selector" wording is dead — Earl corrected it: the
 top strip is the open documents themselves; websites are the only nested level.

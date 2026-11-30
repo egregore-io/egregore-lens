@@ -15,6 +15,7 @@ const { createBrowserGuestHost } = require("./browserGuestHost.cjs");
 const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
 const { createTerminalPtyHost } = require("./terminalPtyHost.cjs");
 const { PendingInvokeRegistry } = require("./pendingInvokes.cjs");
+const { openExternalWebUrl } = require("./openExternal.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -395,13 +396,7 @@ ipcMain.handle("lens:write-image-attachment", async (_event, input) => {
 });
 
 ipcMain.handle("lens:open-external", async (_event, url) => {
-  // Markdown web links: default opens the in-app browser; this is the
-  // explicit "Open external" affordance. http(s) only — no shell schemes.
-  const parsed = new URL(String(url));
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error(`Refusing to open non-http(s) URL externally: ${parsed.protocol}`);
-  }
-  await shell.openExternal(parsed.href);
+  await openExternalWebUrl(url, shell);
   return { ok: true };
 });
 

@@ -74,13 +74,56 @@ export function removeLane(
 
 // ---- module store (thin glue over the pure reducers) ----------------------
 
+export const MAX_AGENT_LANE_SESSIONS = 32;
+
 type LanesBySession = Record<string, SessionLaneMap>;
 
 let lanesBySession: LanesBySession = {};
+const laneSessionOrder: string[] = [];
 const listeners = new Set<() => void>();
 
 function notify(): void {
   for (const listener of listeners) listener();
+}
+
+function touchLaneSession(sessionId: string): void {
+  const idx = laneSessionOrder.indexOf(sessionId);
+  if (idx !== -1) laneSessionOrder.splice(idx, 1);
+  laneSessionOrder.push(sessionId);
+}
+
+function dropLaneSessionFromOrder(sessionId: string): void {
+  const idx = laneSessionOrder.indexOf(sessionId);
+  if (idx !== -1) laneSessionOrder.splice(idx, 1);
+}
+
+function pruneLaneSessions(
+  map: LanesBySession,
+  protectedSessionId: string,
+): LanesBySession {
+  const keys = Object.keys(map);
+  if (keys.length <= MAX_AGENT_LANE_SESSIONS) return map;
+  const next = { ...map };
+  let count = keys.length;
+  for (let i = 0; i < laneSessionOrder.length && count > MAX_AGENT_LANE_SESSIONS; ) {
+    const candidate = laneSessionOrder[i]!;
+    if (candidate === protectedSessionId) {
+      i += 1;
+      continue;
+    }
+    const lanes = next[candidate];
+    const hasRunning =
+      lanes !== undefined &&
+      Object.values(lanes).some((lane) => lane.status === "running");
+    if (hasRunning) {
+      i += 1;
+      continue;
+    }
+    delete next[candidate];
+    laneSessionOrder.splice(i, 1);
+    count -= 1;
+  }
+  return next;
 }
 
 export function ingestAgentLaneFact(
@@ -102,7 +145,29 @@ export function ingestAgentLaneFact(
     return;
   }
   if (next === current) return;
-  lanesBySession = { ...lanesBySession, [sessionId]: next };
+  if (Object.keys(next).length === 0) {
+    if (!(sessionId in lanesBySession)) return;
+    const updated = { ...lanesBySession };
+    delete updated[sessionId];
+    dropLaneSessionFromOrder(sessionId);
+    lanesBySession = updated;
+    notify();
+    return;
+  }
+  touchLaneSession(sessionId);
+  lanesBySession = pruneLaneSessions(
+    { ...lanesBySession, [sessionId]: next },
+    sessionId,
+  );
+  notify();
+}
+
+export function removeAgentLanesForSession(sessionId: string): void {
+  if (!sessionId || !(sessionId in lanesBySession)) return;
+  const next = { ...lanesBySession };
+  delete next[sessionId];
+  dropLaneSessionFromOrder(sessionId);
+  lanesBySession = next;
   notify();
 }
 
@@ -124,5 +189,6 @@ export function useSessionAgentLanes(sessionId: string): SessionLaneMap {
 
 export function resetAgentLanesForTests(): void {
   lanesBySession = {};
+  laneSessionOrder.length = 0;
   notify();
 }

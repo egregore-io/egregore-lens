@@ -16,6 +16,9 @@ import {
   type ChatUiRow,
 } from "@/stores/session/sessions/displayShape/chatRowCache";
 import type { SessionUiState } from "@/lib/sessionEvents";
+import { useSessionStore } from "@/stores/session/store/sessionStore";
+import { removeAgentLanesForSession } from "@/stores/session/agentLanes";
+import { clearAguiComponentsForSession } from "./aguiComponentStore";
 import type { ReasoningEffort } from "./types";
 import { isRecord, numberFromUnknown, stringFromUnknown } from "./trace";
 
@@ -280,8 +283,30 @@ export function forgetRememberedActiveSessionId(sessionId?: string | null): void
   }
 }
 
+type SessionCacheEvictor = (sessionId: string) => void;
+const sessionCacheEvictors = new Set<SessionCacheEvictor>();
+
+export function registerSessionCacheEvictor(
+  evictor: SessionCacheEvictor,
+): () => void {
+  sessionCacheEvictors.add(evictor);
+  return () => {
+    sessionCacheEvictors.delete(evictor);
+  };
+}
+
 export function removeLocalSessionCaches(sessionId: string): void {
-  void sessionId;
+  if (!sessionId) return;
+  useSessionStore.getState().removeSlice(sessionId);
+  removeAgentLanesForSession(sessionId);
+  clearAguiComponentsForSession(sessionId);
+  for (const evictor of [...sessionCacheEvictors]) {
+    try {
+      evictor(sessionId);
+    } catch {
+      // Cache eviction must never throw during session cleanup.
+    }
+  }
 }
 
 // Bootstrap fallback for the default profile: list providers, pick the

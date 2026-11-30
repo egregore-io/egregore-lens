@@ -48,6 +48,7 @@ import {
   ensureActiveProfileMeta,
   normalizeReasoningEffort,
   readRememberedActiveSessionId,
+  registerSessionCacheEvictor,
   rememberActiveSessionId,
   sessionTerminalIsAssistant,
 } from "./session";
@@ -217,6 +218,13 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const pactViewportStore = useMemo(
     () => pactViewportStoreFor(runtime),
     [runtime],
+  );
+  useEffect(
+    () =>
+      registerSessionCacheEvictor((evictedSessionId) => {
+        pactViewportStore.evictSession(evictedSessionId);
+      }),
+    [pactViewportStore],
   );
   const primaryViewportIdentity = useMemo<PactViewportIdentity | null>(
     () =>

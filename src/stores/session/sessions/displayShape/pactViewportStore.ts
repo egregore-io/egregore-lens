@@ -89,6 +89,21 @@ export class PactViewportStore {
     return () => this.listeners.delete(listener);
   };
 
+  evictSession(sessionId: string): void {
+    if (!sessionId) return;
+    let changed = false;
+    for (const [key, entry] of [...this.entries.entries()]) {
+      if (entry.identity.sessionId !== sessionId) continue;
+      entry.cursorGeneration += 1;
+      this.entries.delete(key);
+      this.initialLoads.delete(key);
+      this.afterLoads.delete(key);
+      this.beforeLoads.delete(key);
+      changed = true;
+    }
+    if (changed) this.notify();
+  }
+
   getSnapshot(identity: PactViewportIdentity): PactViewportSnapshot {
     return this.ensure(identity).snapshot;
   }

@@ -139,8 +139,12 @@ class _Upload:
 
 @dataclass(frozen=True)
 class _Receipt:
+    kind: str  # "text_save" | "binary_save" | "binary_copy"
+    owner: str | None
     request_key: str
-    result: WorkspaceFileEditSaveResult
+    result: WorkspaceFileEditSaveResult | WorkspaceBinaryFileCopyResult
+    payload_sha256: str | None = None
+    upload_id: str | None = None
 
 
 @dataclass
@@ -762,7 +766,12 @@ def save_file_edit(
     with _lock:
         prior = _state.ledger.get(action_id)
         if prior is not None:
-            if prior.request_key != request_key:
+            if (
+                prior.kind != "text_save"
+                or prior.owner != visit_id
+                or prior.request_key != request_key
+                or not isinstance(prior.result, WorkspaceFileEditSaveResult)
+            ):
                 return _refused(requested, "action_reused", f"This save id was already used for a different edit. {_unchanged(name)}")
             return prior.result.model_copy(update={"replayed": True})
         grant = _state.grants.get(grant_id)
@@ -800,7 +809,7 @@ def save_file_edit(
                 # The bytes are already in place (a retry after a lost reply).
                 # Presence is not durability: confirm it with a sync, never a rename.
                 durable = _confirm_durable(grant.path)
-                return _record(action_id, request_key, WorkspaceFileEditSaveResult(
+                return _record_save(action_id, request_key, WorkspaceFileEditSaveResult(
                     path=grant.path,
                     status="saved" if durable else "uncertain",
                     written=False,
@@ -809,7 +818,7 @@ def save_file_edit(
                         f"{name} already holds your text, but the system could not confirm it "
                         "reached the disk. Check the file before you edit it again."
                     ),
-                ))
+                ), kind="text_save", owner=visit_id)
             assert source_stat is not None
             staged, staged_fd = _stage(grant, source_stat, new_bytes)
             _after_staging(grant)
@@ -845,20 +854,58 @@ def save_file_edit(
         try:
             _sync_directory(os.path.dirname(grant.path))
         except OSError:
-            return _record(action_id, request_key, WorkspaceFileEditSaveResult(
+            return _record_save(action_id, request_key, WorkspaceFileEditSaveResult(
                 path=grant.path, status="uncertain", written=True, size_bytes=len(new_bytes),
                 message=(
                     f"{name} was replaced with your text, but the system could not confirm it "
                     "reached the disk. Check the file before you edit it again."
                 ),
-            ))
-        return _record(action_id, request_key, WorkspaceFileEditSaveResult(
+            ), kind="text_save", owner=visit_id)
+        return _record_save(action_id, request_key, WorkspaceFileEditSaveResult(
             path=grant.path, status="saved", written=True, size_bytes=len(new_bytes),
-        ))
+        ), kind="text_save", owner=visit_id)
 
 
-def _record(action_id: str, request_key: str, result: WorkspaceFileEditSaveResult) -> WorkspaceFileEditSaveResult:
-    _state.ledger[action_id] = _Receipt(request_key=request_key, result=result)
+def _record_save(
+    action_id: str,
+    request_key: str,
+    result: WorkspaceFileEditSaveResult,
+    *,
+    kind: str,
+    owner: str | None,
+    payload_sha256: str | None = None,
+    upload_id: str | None = None,
+) -> WorkspaceFileEditSaveResult:
+    _state.ledger[action_id] = _Receipt(
+        kind=kind,
+        owner=owner,
+        request_key=request_key,
+        result=result,
+        payload_sha256=payload_sha256,
+        upload_id=upload_id,
+    )
+    while len(_state.ledger) > _MAX_LEDGER:
+        _state.ledger.popitem(last=False)
+    return result
+
+
+def _record_copy(
+    action_id: str,
+    request_key: str,
+    result: WorkspaceBinaryFileCopyResult,
+    *,
+    owner: str | None,
+    payload_sha256: str,
+    upload_id: str | None = None,
+) -> WorkspaceBinaryFileCopyResult:
+    _state.ledger[action_id] = _Receipt(
+        kind="binary_copy",
+        owner=owner,
+        request_key=request_key,
+        result=result,
+        payload_sha256=payload_sha256,
+        upload_id=upload_id,
+    )
     while len(_state.ledger) > _MAX_LEDGER:
         _state.ledger.popitem(last=False)
     return result
@@ -1087,9 +1134,24 @@ def stage_binary_edit_chunk(
         return WorkspaceBinaryStageResult(upload_id=upload.upload_id, received_bytes=upload.received_bytes)
 
 
+def _process_umask() -> int:
+    """Read current process umask without mutating global umask on Linux."""
+    try:
+        with open("/proc/self/status", "r", encoding="ascii", errors="ignore") as status_file:
+            for line in status_file:
+                if line.startswith("Umask:"):
+                    return int(line.split(":", 1)[1].strip(), 8)
+    except (OSError, ValueError):
+        pass
+    current = os.umask(0o077)
+    os.umask(current)
+    return current
+
+
 def _consume_binary_payload(
     *,
     grant_id: str | None,
+    visit_id: str | None,
     content_base64: str | None,
     upload_id: str | None,
     expected_sha256: str | None,
@@ -1097,9 +1159,13 @@ def _consume_binary_payload(
     """Decode/load binary bytes and check size + optional SHA-256. Returns (bytes, refusal, message)."""
     raw_bytes: bytes | None = None
     if upload_id is not None:
-        upload = _state.uploads.pop(upload_id, None)
+        upload = _state.uploads.get(upload_id)
         if upload is None or (grant_id is not None and upload.grant_id != grant_id):
             return None, "incomplete", "The staged binary upload could not be found."
+        upload_grant = _state.grants.get(upload.grant_id)
+        if upload_grant is not None and upload_grant.visit_id is not None and visit_id != upload_grant.visit_id:
+            return None, "retired", "The staged binary upload belongs to an earlier visit."
+        _state.uploads.pop(upload_id, None)
         try:
             with open(upload.path, "rb") as f:
                 raw_bytes = f.read(MAX_BINARY_EDIT_BYTES + 1)
@@ -1123,12 +1189,47 @@ def _consume_binary_payload(
     return raw_bytes, None, None
 
 
-def _binary_request_key(grant_id: str, path: str, digest: str) -> str:
+def _binary_save_meta_key(grant_id: str, path: str) -> str:
     h = hashlib.sha256()
-    for part in ("binary", grant_id, path, digest):
+    for part in ("binary_save", grant_id, path):
         h.update(part.encode("utf-8", "surrogatepass"))
         h.update(b"\x00")
     return h.hexdigest()
+
+
+def _binary_copy_meta_key(requested_src: str, src_canonical: str, dest_spec: str) -> str:
+    h = hashlib.sha256()
+    for part in ("binary_copy", requested_src, src_canonical, dest_spec):
+        h.update(part.encode("utf-8", "surrogatepass"))
+        h.update(b"\x00")
+    return h.hexdigest()
+
+
+def _binary_payload_matches_receipt(
+    prior: _Receipt,
+    *,
+    content_base64: str | None,
+    upload_id: str | None,
+    expected_sha256: str | None,
+) -> bool:
+    """Verify whether a repeated binary request matches a committed receipt without consuming any upload."""
+    if prior.payload_sha256 is None:
+        return False
+    if content_base64 is not None:
+        raw = _decode_base64(content_base64)
+        if raw is None:
+            return False
+        digest = hashlib.sha256(raw).hexdigest()
+        if expected_sha256 is not None and expected_sha256.lower() != digest:
+            return False
+        return digest == prior.payload_sha256
+    if upload_id is not None:
+        if prior.upload_id is None or upload_id != prior.upload_id:
+            return False
+        if expected_sha256 is not None and expected_sha256.lower() != prior.payload_sha256:
+            return False
+        return True
+    return False
 
 
 def save_binary_file_edit(
@@ -1151,9 +1252,35 @@ def save_binary_file_edit(
         raise ValueError("a workspace file save requires an action id")
     requested = _absolute(raw_path, cwd, default_cwd)
     name = _name(requested)
+    meta_key = _binary_save_meta_key(grant_id, requested)
     with _lock:
+        # Check idempotency ledger BEFORE consuming any staged upload or mutating disk.
+        prior = _state.ledger.get(action_id)
+        if prior is not None:
+            if (
+                prior.kind == "binary_save"
+                and prior.owner == visit_id
+                and prior.request_key == meta_key
+                and isinstance(prior.result, WorkspaceFileEditSaveResult)
+                and _binary_payload_matches_receipt(
+                    prior,
+                    content_base64=content_base64,
+                    upload_id=upload_id,
+                    expected_sha256=expected_sha256,
+                )
+            ):
+                return prior.result.model_copy(update={"replayed": True})
+            return _refused(requested, "action_reused", f"This save id was already used for a different edit. {_unchanged(name)}")
+
+        grant = _state.grants.get(grant_id)
+        if grant is None or not grant.binary:
+            return _refused(requested, "retired", f"This edit is no longer linked to {name}. Re-open Edit mode and try again.")
+        if grant.visit_id is not None and visit_id != grant.visit_id:
+            return _refused(requested, "retired", f"This edit belongs to an earlier visit of {name}. Re-open Edit mode and try again.")
+
         new_bytes, pay_refusal, pay_msg = _consume_binary_payload(
             grant_id=grant_id,
+            visit_id=visit_id,
             content_base64=content_base64,
             upload_id=upload_id,
             expected_sha256=expected_sha256,
@@ -1161,17 +1288,6 @@ def save_binary_file_edit(
         if pay_refusal is not None or new_bytes is None:
             return _refused(requested, pay_refusal or "incomplete", f"{pay_msg} {_unchanged(name)}")
         new_digest = hashlib.sha256(new_bytes).hexdigest()
-        request_key = _binary_request_key(grant_id, requested, new_digest)
-        prior = _state.ledger.get(action_id)
-        if prior is not None:
-            if prior.request_key != request_key:
-                return _refused(requested, "action_reused", f"This save id was already used for a different edit. {_unchanged(name)}")
-            return prior.result.model_copy(update={"replayed": True})
-        grant = _state.grants.get(grant_id)
-        if grant is None or not grant.binary:
-            return _refused(requested, "retired", f"This edit is no longer linked to {name}. Re-open Edit mode and try again.")
-        if grant.visit_id is not None and visit_id != grant.visit_id:
-            return _refused(requested, "retired", f"This edit belongs to an earlier visit of {name}. Re-open Edit mode and try again.")
 
         staged: str | None = None
         staged_fd: int | None = None
@@ -1182,15 +1298,23 @@ def save_binary_file_edit(
                 return refusal
             if state == "already":
                 durable = _confirm_durable(grant.path)
-                return _record(action_id, request_key, WorkspaceFileEditSaveResult(
-                    path=grant.path,
-                    status="saved" if durable else "uncertain",
-                    written=False,
-                    size_bytes=len(new_bytes),
-                    message=None if durable else (
-                        f"{name} already holds your changes, but the system could not confirm it reached disk."
+                return _record_save(
+                    action_id,
+                    meta_key,
+                    WorkspaceFileEditSaveResult(
+                        path=grant.path,
+                        status="saved" if durable else "uncertain",
+                        written=False,
+                        size_bytes=len(new_bytes),
+                        message=None if durable else (
+                            f"{name} already holds your changes, but the system could not confirm it reached disk."
+                        ),
                     ),
-                ))
+                    kind="binary_save",
+                    owner=visit_id,
+                    payload_sha256=new_digest,
+                    upload_id=upload_id,
+                )
             assert source_stat is not None
             staged, staged_fd = _stage(grant, source_stat, new_bytes)
             _after_staging(grant)
@@ -1220,13 +1344,29 @@ def save_binary_file_edit(
         try:
             _sync_directory(os.path.dirname(grant.path))
         except OSError:
-            return _record(action_id, request_key, WorkspaceFileEditSaveResult(
-                path=grant.path, status="uncertain", written=True, size_bytes=len(new_bytes),
-                message=f"{name} was replaced, but the system could not confirm it reached disk.",
-            ))
-        return _record(action_id, request_key, WorkspaceFileEditSaveResult(
-            path=grant.path, status="saved", written=True, size_bytes=len(new_bytes),
-        ))
+            return _record_save(
+                action_id,
+                meta_key,
+                WorkspaceFileEditSaveResult(
+                    path=grant.path, status="uncertain", written=True, size_bytes=len(new_bytes),
+                    message=f"{name} was replaced, but the system could not confirm it reached disk.",
+                ),
+                kind="binary_save",
+                owner=visit_id,
+                payload_sha256=new_digest,
+                upload_id=upload_id,
+            )
+        return _record_save(
+            action_id,
+            meta_key,
+            WorkspaceFileEditSaveResult(
+                path=grant.path, status="saved", written=True, size_bytes=len(new_bytes),
+            ),
+            kind="binary_save",
+            owner=visit_id,
+            payload_sha256=new_digest,
+            upload_id=upload_id,
+        )
 
 
 def _next_copy_path(source_canonical: str) -> str:
@@ -1241,6 +1381,42 @@ def _next_copy_path(source_canonical: str) -> str:
         if not os.path.lexists(candidate):
             return candidate
     raise OSError(errno.EEXIST, "Too many copy files already exist in this folder")
+
+
+def _publish_private_copy(folder: str, dest: str, new_bytes: bytes, target_mode: int) -> None:
+    """Create ``dest`` exclusively with ``target_mode`` (never wider than source, never world-readable mid-write)."""
+    staged_fd, staged = tempfile.mkstemp(prefix=_STAGING_PREFIX, dir=folder)
+    linked = False
+    try:
+        try:
+            _write_all(staged_fd, new_bytes)
+            os.fchmod(staged_fd, target_mode)
+            os.fsync(staged_fd)
+        finally:
+            os.close(staged_fd)
+        try:
+            os.link(staged, dest)
+            linked = True
+        except OSError as error:
+            if error.errno not in {errno.EPERM, errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP), errno.EXDEV}:
+                raise
+            # Filesystem without hard-link support: create destination exclusively at 0o600, then fchmod to target_mode.
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC
+            fd = os.open(dest, flags, 0o600)
+            try:
+                _write_all(fd, new_bytes)
+                os.fchmod(fd, target_mode)
+                os.fsync(fd)
+            except BaseException:
+                os.close(fd)
+                _discard(dest)
+                raise
+            os.close(fd)
+            linked = True
+    finally:
+        _discard(staged)
+        if not linked:
+            pass
 
 
 def save_binary_file_copy(
@@ -1264,28 +1440,81 @@ def save_binary_file_copy(
     requested_src = _absolute(source_path, cwd, default_cwd)
     src_canonical = os.path.realpath(requested_src)
     folder = os.path.dirname(src_canonical)
+    dest_spec = _absolute(copy_path, folder, default_cwd) if copy_path else ""
+    meta_key = _binary_copy_meta_key(requested_src, src_canonical, dest_spec)
 
     from lens.domains.workspace.project_documents import PolicyUnavailable
 
-    try:
-        reason = _link_reason(src_canonical, selected=requested_src)
-    except PolicyUnavailable:
-        return WorkspaceBinaryFileCopyResult(
-            path=src_canonical, status="refused", refusal="policy_unavailable", message=_POLICY_UNAVAILABLE
-        )
-    if reason:
-        return WorkspaceBinaryFileCopyResult(
-            path=src_canonical, status="refused", refusal="not_admitted", message=reason
-        )
-    if not os.access(folder, os.W_OK | os.X_OK):
-        return WorkspaceBinaryFileCopyResult(
-            path=src_canonical, status="refused", refusal="read_only",
-            message="The folder is not writable, so Lens cannot create a copy here.",
-        )
-
     with _lock:
+        # Check idempotency ledger BEFORE consuming any upload or creating any sibling file.
+        prior = _state.ledger.get(action_id)
+        if prior is not None:
+            if (
+                prior.kind == "binary_copy"
+                and prior.owner == visit_id
+                and prior.request_key == meta_key
+                and isinstance(prior.result, WorkspaceBinaryFileCopyResult)
+                and _binary_payload_matches_receipt(
+                    prior,
+                    content_base64=content_base64,
+                    upload_id=upload_id,
+                    expected_sha256=expected_sha256,
+                )
+            ):
+                return prior.result.model_copy(update={"replayed": True})
+            return WorkspaceBinaryFileCopyResult(
+                path=src_canonical,
+                status="refused",
+                refusal="action_reused",
+                message="This save id was already used for a different copy.",
+            )
+
+        try:
+            reason = _link_reason(src_canonical, selected=requested_src)
+        except PolicyUnavailable:
+            return WorkspaceBinaryFileCopyResult(
+                path=src_canonical, status="refused", refusal="policy_unavailable", message=_POLICY_UNAVAILABLE
+            )
+        if reason:
+            return WorkspaceBinaryFileCopyResult(
+                path=src_canonical, status="refused", refusal="not_admitted", message=reason
+            )
+        if not os.access(folder, os.W_OK | os.X_OK):
+            return WorkspaceBinaryFileCopyResult(
+                path=src_canonical, status="refused", refusal="read_only",
+                message="The folder is not writable, so Lens cannot create a copy here.",
+            )
+        try:
+            src_stat = os.lstat(src_canonical)
+        except FileNotFoundError:
+            return WorkspaceBinaryFileCopyResult(
+                path=src_canonical, status="refused", refusal="target_missing",
+                message=f"{_name(src_canonical)} no longer exists.",
+            )
+        except OSError as error:
+            return WorkspaceBinaryFileCopyResult(
+                path=src_canonical, status="failed",
+                message=f"Could not inspect {_name(src_canonical)}: {_os_error_reason(error)}.",
+            )
+        if not stat.S_ISREG(src_stat.st_mode):
+            return WorkspaceBinaryFileCopyResult(
+                path=src_canonical, status="refused", refusal="target_changed",
+                message=f"{_name(src_canonical)} is not a regular file.",
+            )
+
+        if copy_path:
+            dest = dest_spec
+            if os.path.realpath(os.path.dirname(dest)) != folder:
+                return WorkspaceBinaryFileCopyResult(
+                    path=dest, status="refused", refusal="target_changed",
+                    message="Save a copy can only write into the same folder as the original file.",
+                )
+        else:
+            dest = ""
+
         new_bytes, pay_refusal, pay_msg = _consume_binary_payload(
             grant_id=None,
+            visit_id=visit_id,
             content_base64=content_base64,
             upload_id=upload_id,
             expected_sha256=expected_sha256,
@@ -1294,23 +1523,20 @@ def save_binary_file_copy(
             return WorkspaceBinaryFileCopyResult(
                 path=src_canonical, status="refused", refusal=pay_refusal or "incomplete", message=pay_msg  # type: ignore[arg-type]
             )
-        if copy_path:
-            dest = _absolute(copy_path, folder, default_cwd)
-            if os.path.realpath(os.path.dirname(dest)) != folder:
-                return WorkspaceBinaryFileCopyResult(
-                    path=dest, status="refused", refusal="target_changed",
-                    message="Save a copy can only write into the same folder as the original file.",
-                )
-        else:
+        new_digest = hashlib.sha256(new_bytes).hexdigest()
+
+        if not dest:
             try:
                 dest = _next_copy_path(src_canonical)
             except OSError as error:
                 return WorkspaceBinaryFileCopyResult(
                     path=src_canonical, status="failed", message=str(error)
                 )
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC
+
+        # Never widen permissions beyond the source file or process umask (and never add execute/special bits).
+        target_mode = (stat.S_IMODE(src_stat.st_mode) & 0o666) & ~_process_umask()
         try:
-            fd = os.open(dest, flags, 0o644)
+            _publish_private_copy(folder, dest, new_bytes, target_mode)
         except FileExistsError:
             return WorkspaceBinaryFileCopyResult(
                 path=dest, status="refused", refusal="target_changed",
@@ -1321,24 +1547,28 @@ def save_binary_file_copy(
                 path=dest, status="failed", message=f"Could not create {_name(dest)}: {_os_error_reason(error)}."
             )
         try:
-            _write_all(fd, new_bytes)
-            os.fsync(fd)
-        except OSError as error:
-            os.close(fd)
-            _discard(dest)
-            return WorkspaceBinaryFileCopyResult(
-                path=dest, status="failed", message=f"Could not write {_name(dest)}: {_os_error_reason(error)}."
-            )
-        os.close(fd)
-        try:
             _sync_directory(folder)
         except OSError:
-            return WorkspaceBinaryFileCopyResult(
-                path=dest, status="uncertain", size_bytes=len(new_bytes),
-                message=f"Created {_name(dest)}, but could not confirm directory sync.",
+            return _record_copy(
+                action_id,
+                meta_key,
+                WorkspaceBinaryFileCopyResult(
+                    path=dest, status="uncertain", size_bytes=len(new_bytes),
+                    message=f"Created {_name(dest)}, but could not confirm directory sync.",
+                ),
+                owner=visit_id,
+                payload_sha256=new_digest,
+                upload_id=upload_id,
             )
         if visit_id:
             record_visit_read(visit_id, dest, shown=dest)
-        return WorkspaceBinaryFileCopyResult(
-            path=dest, status="saved", size_bytes=len(new_bytes),
+        return _record_copy(
+            action_id,
+            meta_key,
+            WorkspaceBinaryFileCopyResult(
+                path=dest, status="saved", size_bytes=len(new_bytes),
+            ),
+            owner=visit_id,
+            payload_sha256=new_digest,
+            upload_id=upload_id,
         )

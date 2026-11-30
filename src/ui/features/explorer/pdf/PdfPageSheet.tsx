@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import type * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
-import type {
-  HighlightSwatch,
-  PdfAnnotation,
-  PdfFormFieldMeta,
-  PdfPageItem,
-  PdfPoint,
-  PdfTool,
+import {
+  normalizePageRotation,
+  type HighlightSwatch,
+  type PdfAnnotation,
+  type PdfFormFieldMeta,
+  type PdfPageItem,
+  type PdfPageViewportGeometry,
+  type PdfPoint,
+  type PdfTool,
 } from "./pdfDocumentModel";
 
 export interface PdfSearchHit {
@@ -66,7 +68,7 @@ export function PdfPageThumb({
       .getPage(item.sourceIndex + 1)
       .then(async (page) => {
         if (cancelled) return;
-        const rot = (page.rotate + item.rotationDelta) % 360;
+        const rot = normalizePageRotation(page.rotate + item.rotationDelta);
         const baseVp = page.getViewport({ scale: 1, rotation: rot });
         const scale = Math.min(130 / Math.max(1, baseVp.width), 168 / Math.max(1, baseVp.height));
         const vp = page.getViewport({ scale, rotation: rot });
@@ -182,6 +184,7 @@ export function PdfPageSheet({
   onDeleteAnnotation,
   onSelectPage,
   registerPageEl,
+  onViewportGeometry,
 }: {
   pdfDoc: pdfjs.PDFDocumentProxy | null;
   title: string;
@@ -203,9 +206,12 @@ export function PdfPageSheet({
   onDeleteAnnotation: (id: string) => void;
   onSelectPage: () => void;
   registerPageEl: (pageId: string, el: HTMLDivElement | null) => void;
+  onViewportGeometry?: (pageId: string, geom: PdfPageViewportGeometry) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
+  const onViewportGeometryRef = useRef(onViewportGeometry);
+  onViewportGeometryRef.current = onViewportGeometry;
   const [dims, setDims] = useState<{ width: number; height: number }>({
     width: zoomWidthPx,
     height: Math.round(zoomWidthPx * (792 / 612)),
@@ -231,12 +237,29 @@ export function PdfPageSheet({
       .getPage(item.sourceIndex + 1)
       .then(async (page) => {
         if (cancelled) return;
-        const rot = (page.rotate + item.rotationDelta) % 360;
+        const rot = normalizePageRotation(page.rotate + item.rotationDelta);
         const baseVp = page.getViewport({ scale: 1, rotation: rot });
         const cssScale = zoomWidthPx / Math.max(1, baseVp.width);
         const cssWidth = Math.round(baseVp.width * cssScale);
         const cssHeight = Math.round(baseVp.height * cssScale);
         setDims({ width: cssWidth, height: cssHeight });
+        const reportViewportGeometry = onViewportGeometryRef.current;
+        if (reportViewportGeometry && Array.isArray(baseVp.viewBox) && baseVp.viewBox.length === 4 && Array.isArray(baseVp.transform) && baseVp.transform.length === 6) {
+          reportViewportGeometry(item.id, {
+            viewBox: [baseVp.viewBox[0], baseVp.viewBox[1], baseVp.viewBox[2], baseVp.viewBox[3]],
+            rotation: rot,
+            width: baseVp.width,
+            height: baseVp.height,
+            transform: [
+              baseVp.transform[0],
+              baseVp.transform[1],
+              baseVp.transform[2],
+              baseVp.transform[3],
+              baseVp.transform[4],
+              baseVp.transform[5],
+            ],
+          });
+        }
 
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         const renderVp = page.getViewport({ scale: cssScale * dpr, rotation: rot });

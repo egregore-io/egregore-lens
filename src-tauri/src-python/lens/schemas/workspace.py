@@ -255,4 +255,5 @@ class WorkspaceBinaryFileCopyResult(BaseModel):
     status: Literal["saved", "refused", "failed", "uncertain"]
     refusal: WorkspaceFileEditRefusal | None = None
     message: str | None = None
+    replayed: bool = False
     size_bytes: int | None = None

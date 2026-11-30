@@ -1,11 +1,14 @@
 import {
   PDFArray,
   PDFCheckBox,
+  PDFDict,
   PDFDocument,
   PDFDropdown,
   PDFName,
+  PDFNumber,
   PDFOptionList,
   PDFRadioGroup,
+  PDFRef,
   PDFSignature,
   PDFString,
   PDFTextField,
@@ -14,6 +17,10 @@ import {
   rgb as pdfRgb,
   type PDFPage,
 } from "@cantoo/pdf-lib";
+import {
+  loadPdfForEditWithEncryptionPreservation,
+  savePdfWithEncryptionPreservation,
+} from "./pdfEncryption";
 
 export type PdfTool =
   | "select"
@@ -283,18 +290,178 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array | null {
   }
 }
 
+export interface PdfPageViewportGeometry {
+  /** Visible PDF user-space box [x0, y0, x1, y1] (CropBox intersected with MediaBox). */
+  viewBox: [number, number, number, number];
+  /** Effective clockwise display rotation in degrees (0 | 90 | 180 | 270). */
+  rotation: 0 | 90 | 180 | 270;
+  /** Viewport width in PDF points at scale = 1. */
+  width: number;
+  /** Viewport height in PDF points at scale = 1. */
+  height: number;
+  /** PDF.js PageViewport 2D affine matrix [a, b, c, d, e, f] mapping PDF user space -> viewport space at scale = 1. */
+  transform: [number, number, number, number, number, number];
+}
+
+export function normalizePageRotation(angle: number): 0 | 90 | 180 | 270 {
+  const normalized = ((Math.round(angle / 90) * 90) % 360 + 360) % 360;
+  if (normalized === 90 || normalized === 180 || normalized === 270) return normalized;
+  return 0;
+}
+
+/**
+ * Compute the exact PDF.js PageViewport transform at scale = 1 for a given visible viewBox and rotation.
+ * Matches pdfjs-dist `PageViewport` constructor (rotation 0 | 90 | 180 | 270, dontFlip = false).
+ */
+export function buildPageViewportGeometry(
+  viewBox: [number, number, number, number],
+  rotationAngle: number,
+): PdfPageViewportGeometry {
+  const [x0, y0, x1, y1] = viewBox;
+  const rotation = normalizePageRotation(rotationAngle);
+  const centerX = (x0 + x1) / 2;
+  const centerY = (y0 + y1) / 2;
+
+  let rotateA: number;
+  let rotateB: number;
+  let rotateC: number;
+  let rotateD: number;
+  switch (rotation) {
+    case 90:
+      rotateA = 0;
+      rotateB = 1;
+      rotateC = 1;
+      rotateD = 0;
+      break;
+    case 180:
+      rotateA = -1;
+      rotateB = 0;
+      rotateC = 0;
+      rotateD = 1;
+      break;
+    case 270:
+      rotateA = 0;
+      rotateB = -1;
+      rotateC = -1;
+      rotateD = 0;
+      break;
+    default:
+      rotateA = 1;
+      rotateB = 0;
+      rotateC = 0;
+      rotateD = -1;
+      break;
+  }
+
+  let offsetCanvasX: number;
+  let offsetCanvasY: number;
+  let width: number;
+  let height: number;
+  if (rotateA === 0) {
+    offsetCanvasX = Math.abs(centerY - y0);
+    offsetCanvasY = Math.abs(centerX - x0);
+    width = Math.max(1, y1 - y0);
+    height = Math.max(1, x1 - x0);
+  } else {
+    offsetCanvasX = Math.abs(centerX - x0);
+    offsetCanvasY = Math.abs(centerY - y0);
+    width = Math.max(1, x1 - x0);
+    height = Math.max(1, y1 - y0);
+  }
+
+  const e = offsetCanvasX - rotateA * centerX - rotateC * centerY;
+  const f = offsetCanvasY - rotateB * centerX - rotateD * centerY;
+  return {
+    viewBox: [x0, y0, x1, y1],
+    rotation,
+    width,
+    height,
+    transform: [rotateA, rotateB, rotateC, rotateD, e, f],
+  };
+}
+
+/**
+ * Derive PDF.js-identical viewport geometry directly from a PDFPage's MediaBox, CropBox, and Rotation.
+ */
+export function getPageViewportGeometry(page: PDFPage): PdfPageViewportGeometry {
+  const media = page.getMediaBox();
+  const crop = page.getCropBox();
+  const mx0 = media.x;
+  const my0 = media.y;
+  const mx1 = media.x + media.width;
+  const my1 = media.y + media.height;
+  const ix0 = Math.max(mx0, crop.x);
+  const iy0 = Math.max(my0, crop.y);
+  const ix1 = Math.min(mx1, crop.x + crop.width);
+  const iy1 = Math.min(my1, crop.y + crop.height);
+  const viewBox: [number, number, number, number] =
+    ix1 > ix0 && iy1 > iy0 ? [ix0, iy0, ix1, iy1] : [mx0, my0, mx1, my1];
+  return buildPageViewportGeometry(viewBox, page.getRotation().angle);
+}
+
+/**
+ * Invert the 2D affine PDF.js PageViewport transform from viewport space (top-left origin, scale = 1)
+ * back into PDF user space.
+ */
+export function viewportPointToPdfPoint(
+  geom: PdfPageViewportGeometry,
+  vx: number,
+  vy: number,
+): { x: number; y: number } {
+  const [a, b, c, d, e, f] = geom.transform;
+  const det = a * d - b * c;
+  if (Math.abs(det) < 1e-12) {
+    return { x: geom.viewBox[0] + vx, y: geom.viewBox[3] - vy };
+  }
+  const dx = vx - e;
+  const dy = vy - f;
+  return {
+    x: (d * dx - c * dy) / det,
+    y: (-b * dx + a * dy) / det,
+  };
+}
+
+export function viewportNormToPdfPoint(
+  geom: PdfPageViewportGeometry,
+  nx: number,
+  ny: number,
+): { x: number; y: number } {
+  return viewportPointToPdfPoint(geom, nx * geom.width, ny * geom.height);
+}
+
+export function viewportNormRectToPdfRect(
+  geom: PdfPageViewportGeometry,
+  nx: number,
+  ny: number,
+  nw: number,
+  nh: number,
+  minViewportW = 0,
+  minViewportH = 0,
+): { x: number; y: number; width: number; height: number } {
+  const vx = nx * geom.width;
+  const vy = ny * geom.height;
+  const vw = Math.max(minViewportW, nw * geom.width);
+  const vh = Math.max(minViewportH, nh * geom.height);
+  const p1 = viewportPointToPdfPoint(geom, vx, vy);
+  const p2 = viewportPointToPdfPoint(geom, vx + vw, vy + vh);
+  return {
+    x: Math.min(p1.x, p2.x),
+    y: Math.min(p1.y, p2.y),
+    width: Math.abs(p2.x - p1.x),
+    height: Math.abs(p2.y - p1.y),
+  };
+}
+
 function addStickyNoteAnnotation(
   doc: PDFDocument,
   page: PDFPage,
-  x: number,
-  y: number,
+  rect: [number, number, number, number],
   text: string,
 ): void {
-  const annotSize = 18;
   const annotDict = doc.context.obj({
     Type: PDFName.of("Annot"),
     Subtype: PDFName.of("Text"),
-    Rect: [x, Math.max(0, y - annotSize), x + annotSize, y],
+    Rect: rect,
     Contents: PDFString.of(text),
     T: PDFString.of("Egregore Lens"),
     Name: PDFName.of("Comment"),
@@ -308,6 +475,74 @@ function addStickyNoteAnnotation(
   } else {
     page.node.set(PDFName.of("Annots"), doc.context.obj([annotRef]));
   }
+}
+
+function materializeInheritedPageAttributes(pages: PDFPage[]): void {
+  const inheritable = [
+    PDFName.MediaBox,
+    PDFName.CropBox,
+    PDFName.Resources,
+    PDFName.Rotate,
+  ];
+  for (const page of pages) {
+    for (const key of inheritable) {
+      if (!page.node.has(key)) {
+        const inherited = page.node.getInheritableAttribute(key);
+        if (inherited) {
+          page.node.set(key, inherited);
+        }
+      }
+    }
+  }
+}
+
+function pruneAcroFormFieldsForDeletedPages(
+  doc: PDFDocument,
+  deletedPages: PDFPage[],
+): void {
+  if (deletedPages.length === 0) return;
+  const acroFormDict = doc.catalog.lookupMaybe(PDFName.of("AcroForm"), PDFDict);
+  if (!acroFormDict) return;
+  const fields = acroFormDict.lookupMaybe(PDFName.of("Fields"), PDFArray);
+  if (!fields) return;
+
+  const deletedPageRefs = new Set<PDFRef>(deletedPages.map((p) => p.ref));
+  const deletedAnnotRefs = new Set<PDFRef>();
+  for (const page of deletedPages) {
+    const annots = page.node.Annots();
+    if (!annots) continue;
+    for (let i = 0; i < annots.size(); i += 1) {
+      const ref = annots.get(i);
+      if (ref instanceof PDFRef) deletedAnnotRefs.add(ref);
+    }
+  }
+
+  const isDeletedWidget = (ref: PDFRef | undefined, dict: PDFDict): boolean => {
+    if (ref && deletedAnnotRefs.has(ref)) return true;
+    const pRef = dict.get(PDFName.of("P"));
+    if (pRef instanceof PDFRef && deletedPageRefs.has(pRef)) return true;
+    return false;
+  };
+
+  const pruneFieldArray = (arr: PDFArray): void => {
+    for (let i = arr.size() - 1; i >= 0; i -= 1) {
+      const entry = arr.get(i);
+      const ref = entry instanceof PDFRef ? entry : undefined;
+      const dict = doc.context.lookupMaybe(entry, PDFDict);
+      if (!dict) continue;
+      const kids = dict.lookupMaybe(PDFName.of("Kids"), PDFArray);
+      if (kids) {
+        pruneFieldArray(kids);
+        if (kids.size() === 0) {
+          arr.remove(i);
+        }
+      } else if (isDeletedWidget(ref, dict)) {
+        arr.remove(i);
+      }
+    }
+  };
+
+  pruneFieldArray(fields);
 }
 
 function wrapLines(text: string, maxChars: number): string[] {
@@ -332,7 +567,8 @@ function wrapLines(text: string, maxChars: number): string[] {
 /**
  * Apply all user edits (page reorder/rotate/delete/insert, AcroForm values, highlights,
  * sticky notes, text overlays, freehand ink, visual signatures, whiteout boxes) to a PDF
- * and return real standard PDF bytes ready for atomic C30 save.
+ * in place — preserving the document catalog, AcroForm fields on retained pages, and
+ * original password protection — and return standard PDF bytes ready for atomic C30 save.
  */
 export async function applyPdfEditsToBytes(
   baseBytes: Uint8Array,
@@ -341,28 +577,30 @@ export async function applyPdfEditsToBytes(
     extraPdfSources?: ReadonlyMap<string, Uint8Array>;
     password?: string;
     initialFormValues?: Record<string, string | boolean>;
+    pageViewports?: ReadonlyMap<string, PdfPageViewportGeometry>;
   } = {},
 ): Promise<{ bytes: Uint8Array; usedStructuralPass: boolean }> {
-  const srcDoc = await PDFDocument.load(baseBytes, {
-    ignoreEncryption: !options.password,
-    ...(options.password ? { password: options.password } : {}),
-  });
-  const origCount = srcDoc.getPageCount();
+  const { doc, encryption } = await loadPdfForEditWithEncryptionPreservation(
+    baseBytes,
+    options.password,
+  );
+  const origPages = doc.getPages();
+  const origCount = origPages.length;
   const needsRebuild =
     snapshot.pages.length !== origCount ||
     snapshot.pages.some((p, idx) => p.origin !== "source" || p.sourceIndex !== idx);
   const hasAnyRotation = snapshot.pages.some((p) => p.rotationDelta !== 0);
   const usedStructuralPass = needsRebuild || hasAnyRotation;
 
-  // Apply AcroForm values on srcDoc BEFORE optional structural copy (and on in-place doc).
+  // Apply AcroForm values on doc BEFORE structural page mutations so widget page lookups stay intact.
   const initialForms = options.initialFormValues ?? {};
   const formDirty = Object.entries(snapshot.formValues).some(
     ([k, v]) => initialForms[k] !== v,
   );
   if (formDirty) {
     try {
-      const form = srcDoc.getForm();
-      const font = await srcDoc.embedFont(StandardFonts.Helvetica);
+      const form = doc.getForm();
+      const font = await doc.embedFont(StandardFonts.Helvetica);
       for (const [name, value] of Object.entries(snapshot.formValues)) {
         if (initialForms[name] === value) continue;
         const field = form.getFieldMaybe(name);
@@ -389,17 +627,30 @@ export async function applyPdfEditsToBytes(
     }
   }
 
-  let outDoc: PDFDocument;
   const pageById = new Map<string, PDFPage>();
 
   if (needsRebuild) {
-    outDoc = await PDFDocument.create();
+    // Materialize inherited boxes/resources/rotation before rewriting the page tree in place.
+    materializeInheritedPageAttributes(origPages);
+
+    const usedSourceIndices = new Set<number>();
     const loadedExtras = new Map<string, PDFDocument>();
+    const finalPages: Array<{ item: PdfPageItem; page: PDFPage }> = [];
+
     for (const item of snapshot.pages) {
-      let page: PDFPage;
+      let page: PDFPage | undefined;
       if (item.origin === "source") {
-        const [copied] = await outDoc.copyPages(srcDoc, [item.sourceIndex]);
-        page = outDoc.addPage(copied);
+        const orig = origPages[item.sourceIndex];
+        if (!orig) continue;
+        if (!usedSourceIndices.has(item.sourceIndex)) {
+          // Retain the exact original PDFPageLeaf ref so AcroForm widgets, bookmarks, and links stay valid.
+          page = orig;
+          usedSourceIndices.add(item.sourceIndex);
+        } else {
+          // Duplicated source page: create an independent copy inside the same document.
+          const [cloned] = await doc.copyPages(doc, [item.sourceIndex]);
+          page = cloned;
+        }
       } else if (item.origin === "inserted" && item.extraSourceId) {
         let extDoc = loadedExtras.get(item.extraSourceId);
         if (!extDoc) {
@@ -408,93 +659,128 @@ export async function applyPdfEditsToBytes(
           extDoc = await PDFDocument.load(extBytes, { ignoreEncryption: true });
           loadedExtras.set(item.extraSourceId, extDoc);
         }
-        const [copied] = await outDoc.copyPages(extDoc, [item.sourceIndex]);
-        page = outDoc.addPage(copied);
+        const [copied] = await doc.copyPages(extDoc, [item.sourceIndex]);
+        page = copied;
       } else {
-        page = outDoc.addPage([612, 792]);
+        page = doc.addPage([612, 792]);
       }
-      if (item.rotationDelta !== 0) {
-        const baseAngle = page.getRotation().angle;
-        page.setRotation(degrees((baseAngle + item.rotationDelta) % 360));
-      }
-      pageById.set(item.id, page);
-    }
-  } else {
-    outDoc = srcDoc;
-    const pages = outDoc.getPages();
-    for (let i = 0; i < snapshot.pages.length; i += 1) {
-      const item = snapshot.pages[i];
-      const page = pages[i];
+
       if (!page) continue;
       if (item.rotationDelta !== 0) {
         const baseAngle = page.getRotation().angle;
-        page.setRotation(degrees((baseAngle + item.rotationDelta) % 360));
+        page.setRotation(degrees(normalizePageRotation(baseAngle + item.rotationDelta)));
+      }
+      finalPages.push({ item, page });
+      pageById.set(item.id, page);
+    }
+
+    const deletedPages: PDFPage[] = [];
+    for (let i = 0; i < origCount; i += 1) {
+      if (!usedSourceIndices.has(i)) {
+        deletedPages.push(origPages[i]);
+      }
+    }
+    if (deletedPages.length > 0) {
+      pruneAcroFormFieldsForDeletedPages(doc, deletedPages);
+      for (const deleted of deletedPages) {
+        doc.context.delete(deleted.ref);
+      }
+    }
+
+    // Rewrite the root /Pages Kids & Count in place so Catalog, AcroForm, Outlines, Names, and encryption survive intact.
+    const pagesRef = doc.catalog.get(PDFName.of("Pages"));
+    const rootPages = doc.catalog.Pages();
+    rootPages.set(PDFName.of("Kids"), doc.context.obj(finalPages.map(({ page }) => page.ref)));
+    rootPages.set(PDFName.of("Count"), PDFNumber.of(finalPages.length));
+    if (pagesRef instanceof PDFRef) {
+      for (const { page } of finalPages) {
+        page.node.setParent(pagesRef);
+      }
+    }
+  } else {
+    for (let i = 0; i < snapshot.pages.length; i += 1) {
+      const item = snapshot.pages[i];
+      const page = origPages[i];
+      if (!page) continue;
+      if (item.rotationDelta !== 0) {
+        const baseAngle = page.getRotation().angle;
+        page.setRotation(degrees(normalizePageRotation(baseAngle + item.rotationDelta)));
       }
       pageById.set(item.id, page);
     }
   }
 
-  const helvetica = await outDoc.embedFont(StandardFonts.Helvetica);
+  const helvetica = await doc.embedFont(StandardFonts.Helvetica);
 
   for (const ann of snapshot.annotations) {
     const page = pageById.get(ann.pageId);
     if (!page) continue;
-    const { width: pw, height: ph } = page.getSize();
+    const geom = options.pageViewports?.get(ann.pageId) ?? getPageViewportGeometry(page);
+    const contentRotate = degrees(geom.rotation);
 
     if (ann.kind === "highlight") {
       const [r, g, b] = HIGHLIGHT_RGB[ann.swatch] ?? HIGHLIGHT_RGB.yellow;
-      const rw = Math.max(4, ann.width * pw);
-      const rh = Math.max(6, ann.height * ph);
+      const rect = viewportNormRectToPdfRect(geom, ann.x, ann.y, ann.width, ann.height, 4, 6);
       page.drawRectangle({
-        x: ann.x * pw,
-        y: Math.max(0, ph - (ann.y + ann.height) * ph),
-        width: rw,
-        height: rh,
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
         color: pdfRgb(r, g, b),
         opacity: 0.36,
       });
     } else if (ann.kind === "whiteout") {
-      const rw = Math.max(6, ann.width * pw);
-      const rh = Math.max(6, ann.height * ph);
+      const rect = viewportNormRectToPdfRect(geom, ann.x, ann.y, ann.width, ann.height, 6, 6);
       page.drawRectangle({
-        x: ann.x * pw,
-        y: Math.max(0, ph - (ann.y + ann.height) * ph),
-        width: rw,
-        height: rh,
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
         color: pdfRgb(1, 1, 1),
         opacity: 1,
       });
     } else if (ann.kind === "text" && ann.text.trim()) {
       const fontSize = Math.max(8, Math.min(36, ann.fontSize || 12));
-      const boxWidth = Math.max(60, ann.width * pw);
+      const boxWidth = Math.max(60, ann.width * geom.width);
       const approxChars = Math.max(12, Math.floor(boxWidth / (fontSize * 0.56)));
       const lines = wrapLines(ann.text, approxChars);
-      let cursorY = ph - ann.y * ph - fontSize;
+      const startVx = ann.x * geom.width + 2;
+      let cursorVy = ann.y * geom.height + fontSize;
       for (const line of lines) {
-        if (cursorY < 8) break;
+        if (cursorVy > geom.height - 8) break;
         if (line) {
+          const origin = viewportPointToPdfPoint(geom, startVx, cursorVy);
           page.drawText(line, {
-            x: ann.x * pw + 2,
-            y: cursorY,
+            x: origin.x,
+            y: origin.y,
             size: fontSize,
             font: helvetica,
             color: pdfRgb(0.08, 0.08, 0.12),
+            rotate: contentRotate,
           });
         }
-        cursorY -= fontSize * 1.3;
+        cursorVy += fontSize * 1.3;
       }
     } else if (ann.kind === "note" && ann.text.trim()) {
-      const nx = Math.max(4, Math.min(pw - 22, ann.x * pw));
-      const ny = Math.max(22, Math.min(ph - 4, ph - ann.y * ph));
-      addStickyNoteAnnotation(outDoc, page, nx, ny, ann.text.trim());
+      const annotSize = 18;
+      const vx = Math.max(4, Math.min(Math.max(4, geom.width - annotSize - 4), ann.x * geom.width));
+      const vy = Math.max(4, Math.min(Math.max(4, geom.height - annotSize - 4), ann.y * geom.height));
+      const p1 = viewportPointToPdfPoint(geom, vx, vy);
+      const p2 = viewportPointToPdfPoint(geom, vx + annotSize, vy + annotSize);
+      addStickyNoteAnnotation(
+        doc,
+        page,
+        [Math.min(p1.x, p2.x), Math.min(p1.y, p2.y), Math.max(p1.x, p2.x), Math.max(p1.y, p2.y)],
+        ann.text.trim(),
+      );
     } else if (ann.kind === "draw" && ann.points.length >= 2) {
       const thickness = Math.max(1, Math.min(8, ann.strokeWidth || 2));
       for (let i = 1; i < ann.points.length; i += 1) {
         const a = ann.points[i - 1];
         const b = ann.points[i];
         page.drawLine({
-          start: { x: a.x * pw, y: ph - a.y * ph },
-          end: { x: b.x * pw, y: ph - b.y * ph },
+          start: viewportNormToPdfPoint(geom, a.x, a.y),
+          end: viewportNormToPdfPoint(geom, b.x, b.y),
           thickness,
           color: pdfRgb(0.11, 0.24, 0.56),
           opacity: 0.92,
@@ -503,32 +789,38 @@ export async function applyPdfEditsToBytes(
     } else if (ann.kind === "signature" && ann.pngDataUrl) {
       const pngBytes = dataUrlToUint8Array(ann.pngDataUrl);
       if (!pngBytes) continue;
+      const vx = ann.x * geom.width;
+      const vy = ann.y * geom.height;
+      const vw = Math.max(30, ann.width * geom.width);
+      const vh = Math.max(14, ann.height * geom.height);
+      const anchor = viewportPointToPdfPoint(geom, vx, vy + vh);
       try {
-        const embedded = await outDoc.embedPng(pngBytes);
-        const rw = Math.max(30, ann.width * pw);
-        const rh = Math.max(14, ann.height * ph);
+        const embedded = await doc.embedPng(pngBytes);
         page.drawImage(embedded, {
-          x: ann.x * pw,
-          y: Math.max(0, ph - (ann.y + ann.height) * ph),
-          width: rw,
-          height: rh,
+          x: anchor.x,
+          y: anchor.y,
+          width: vw,
+          height: vh,
+          rotate: contentRotate,
         });
       } catch {
         // Fallback: render label text if PNG decode fails in headless test environments.
+        const labelOrigin = viewportPointToPdfPoint(geom, vx, vy + vh - 4);
         page.drawText(ann.label || "Signed", {
-          x: ann.x * pw,
-          y: Math.max(8, ph - (ann.y + ann.height) * ph + 4),
+          x: labelOrigin.x,
+          y: labelOrigin.y,
           size: 14,
           font: helvetica,
           color: pdfRgb(0.08, 0.16, 0.36),
+          rotate: contentRotate,
         });
       }
     }
   }
 
-  const savedBytes = await outDoc.save({ useObjectStreams: false });
+  const savedBytes = await savePdfWithEncryptionPreservation(doc, encryption);
   return {
-    bytes: new Uint8Array(savedBytes),
+    bytes: savedBytes,
     usedStructuralPass,
   };
 }

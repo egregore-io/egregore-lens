@@ -213,3 +213,141 @@ def test_binary_declines_symlink_and_oversize(tmp_path: Path, monkeypatch: pytes
     res_big = file_edit.begin_binary_file_edit(str(real), visit_id="v-4", admitted=False)
     assert res_big.editable is False
     assert "50 MiB" in (res_big.reason or "")
+
+
+def test_copy_keeps_private_permissions_and_never_widens(tmp_path: Path):
+    source_600 = tmp_path / "private.pdf"
+    original = _sample_pdf("private")
+    source_600.write_bytes(original)
+    source_600.chmod(0o600)
+
+    source_640 = tmp_path / "group-read.pdf"
+    source_640.write_bytes(original)
+    source_640.chmod(0o640)
+
+    old_umask = os.umask(0o022)
+    try:
+        res_600 = file_edit.save_binary_file_copy(
+            source_path=str(source_600),
+            action_id="private-copy-600",
+            confirmed=True,
+            content_base64=base64.b64encode(original).decode("ascii"),
+        )
+        assert res_600.status == "saved"
+        assert Path(res_600.path).read_bytes() == original
+        assert source_600.read_bytes() == original
+        assert Path(res_600.path).stat().st_mode & 0o077 == 0
+
+        res_640 = file_edit.save_binary_file_copy(
+            source_path=str(source_640),
+            action_id="private-copy-640",
+            confirmed=True,
+            content_base64=base64.b64encode(original).decode("ascii"),
+        )
+        assert res_640.status == "saved"
+        assert Path(res_640.path).stat().st_mode & 0o007 == 0
+        assert (Path(res_640.path).stat().st_mode & 0o777) == 0o640
+    finally:
+        os.umask(old_umask)
+
+
+def test_staged_binary_save_replays_committed_receipt_and_rejects_conflicts(tmp_path: Path):
+    source = tmp_path / "staged.pdf"
+    source.write_bytes(_sample_pdf("before"))
+    opened = file_edit.begin_binary_file_edit(str(source), visit_id="visit-a", admitted=False)
+    assert opened.grant_id
+
+    payload = _sample_pdf("after")
+    staged = file_edit.stage_binary_edit_chunk(
+        grant_id=opened.grant_id,
+        upload_id=None,
+        offset=0,
+        data_base64=base64.b64encode(payload).decode("ascii"),
+        total_bytes=len(payload),
+        visit_id="visit-a",
+    )
+    request = dict(
+        grant_id=opened.grant_id,
+        raw_path=str(source),
+        confirmed=True,
+        action_id="operation-1",
+        visit_id="visit-a",
+        upload_id=staged.upload_id,
+        expected_sha256=hashlib.sha256(payload).hexdigest(),
+    )
+    first = file_edit.save_binary_file_edit(**request)
+    assert first.status == "saved"
+    assert first.replayed is False
+
+    # Identical replay returns committed receipt even though staged upload was already consumed
+    second = file_edit.save_binary_file_edit(**request)
+    assert second.status == "saved", second
+    assert second.replayed is True
+    assert source.read_bytes() == payload
+
+    # Different owner reusing the same action_id is refused
+    wrong_owner = file_edit.save_binary_file_edit(**{**request, "visit_id": "visit-b"})
+    assert (wrong_owner.status, wrong_owner.refusal) == ("refused", "action_reused")
+
+    # Different payload / new upload reusing the same action_id is refused WITHOUT consuming the new upload
+    other_payload = _sample_pdf("other-edit")
+    other_staged = file_edit.stage_binary_edit_chunk(
+        grant_id=opened.grant_id,
+        upload_id=None,
+        offset=0,
+        data_base64=base64.b64encode(other_payload).decode("ascii"),
+        total_bytes=len(other_payload),
+        visit_id="visit-a",
+    )
+    conflict = file_edit.save_binary_file_edit(
+        grant_id=opened.grant_id,
+        raw_path=str(source),
+        confirmed=True,
+        action_id="operation-1",
+        visit_id="visit-a",
+        upload_id=other_staged.upload_id,
+        expected_sha256=hashlib.sha256(other_payload).hexdigest(),
+    )
+    assert (conflict.status, conflict.refusal) == ("refused", "action_reused")
+    assert source.read_bytes() == payload
+    # The unrelated upload was NOT consumed by the refused conflict
+    assert other_staged.upload_id in file_edit._state.uploads
+
+
+def test_copy_replay_is_idempotent_and_rejects_conflicts(tmp_path: Path):
+    source = tmp_path / "original.pdf"
+    payload = _sample_pdf("source")
+    source.write_bytes(payload)
+    request = dict(
+        source_path=str(source),
+        action_id="one-copy",
+        confirmed=True,
+        visit_id="visit-copy-1",
+        content_base64=base64.b64encode(payload).decode("ascii"),
+    )
+    first = file_edit.save_binary_file_copy(**request)
+    assert first.status == "saved"
+    assert first.replayed is False
+
+    second = file_edit.save_binary_file_copy(**request)
+    assert second.status == "saved"
+    assert second.replayed is True
+    assert first.path == second.path
+    assert len(list(tmp_path.glob("*.pdf"))) == 2
+
+    # Different payload reusing the same action_id is refused without creating a second file
+    diff_payload = _sample_pdf("different")
+    conflict_payload = file_edit.save_binary_file_copy(
+        source_path=str(source),
+        action_id="one-copy",
+        confirmed=True,
+        visit_id="visit-copy-1",
+        content_base64=base64.b64encode(diff_payload).decode("ascii"),
+    )
+    assert (conflict_payload.status, conflict_payload.refusal) == ("refused", "action_reused")
+    assert len(list(tmp_path.glob("*.pdf"))) == 2
+
+    # Different owner reusing the same action_id is refused without creating a second file
+    conflict_owner = file_edit.save_binary_file_copy(**{**request, "visit_id": "visit-copy-2"})
+    assert (conflict_owner.status, conflict_owner.refusal) == ("refused", "action_reused")
+    assert len(list(tmp_path.glob("*.pdf"))) == 2

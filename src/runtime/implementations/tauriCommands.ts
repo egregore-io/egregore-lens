@@ -871,6 +871,7 @@ export interface WorkspaceBinaryFileCopyResult {
   status: "saved" | "refused" | "failed" | "uncertain";
   refusal: WorkspaceFileEditRefusal | null;
   message: string | null;
+  replayed?: boolean;
   size_bytes: number | null;
 }
 

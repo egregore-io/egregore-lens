@@ -1,11 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { PDFDocument, PDFName, PDFArray, StandardFonts } from "@cantoo/pdf-lib";
+import {
+  PDFArray,
+  PDFDict,
+  PDFDocument,
+  PDFName,
+  PDFNumber,
+  StandardFonts,
+  degrees,
+} from "@cantoo/pdf-lib";
 import {
   applyPdfEditsToBytes,
+  buildPageViewportGeometry,
   createInitialSnapshot,
   detectDigitalSignatureBytes,
+  getPageViewportGeometry,
   hasStructuralPageChanges,
   inspectPdfMetadata,
+  viewportNormRectToPdfRect,
+  viewportNormToPdfPoint,
 } from "./pdfDocumentModel";
 
 async function makeFixturePdf(): Promise<Uint8Array> {
@@ -125,5 +137,225 @@ describe("pdfDocumentModel", () => {
     expect(reloaded.getPage(0).getRotation().angle).toBe(90);
     expect(reloaded.getPage(2).getSize()).toEqual({ width: 400, height: 600 });
     expect(reloaded.getPage(3).getSize()).toEqual({ width: 612, height: 792 });
+  });
+
+  it("preserves AcroForm fields and values on retained pages after page reorder and deletion", async () => {
+    const original = await PDFDocument.create();
+    const first = original.addPage([400, 600]);
+    const second = original.addPage([500, 700]);
+    const form = original.getForm();
+    const projectName = form.createTextField("project_name");
+    projectName.setText("Keep this value");
+    projectName.addToPage(first, { x: 20, y: 400, width: 220, height: 20 });
+    const pageTwoField = form.createTextField("second_page_note");
+    pageTwoField.setText("Page two note");
+    pageTwoField.addToPage(second, { x: 30, y: 500, width: 180, height: 20 });
+
+    const base = new Uint8Array(await original.save());
+    const snapshot = createInitialSnapshot(2, {
+      project_name: "Keep this value",
+      second_page_note: "Page two note",
+    });
+    snapshot.pages.reverse();
+
+    const saved = await applyPdfEditsToBytes(base, snapshot, {
+      initialFormValues: snapshot.formValues,
+    });
+    const parsed = await PDFDocument.load(saved.bytes);
+    expect(parsed.getPage(0).getSize()).toEqual({ width: 500, height: 700 });
+    expect(parsed.getPage(1).getSize()).toEqual({ width: 400, height: 600 });
+    expect(parsed.getForm().getFields().map((item) => item.getName())).toEqual([
+      "project_name",
+      "second_page_note",
+    ]);
+    expect(parsed.getForm().getTextField("project_name").getText()).toBe("Keep this value");
+    expect(parsed.getForm().getTextField("second_page_note").getText()).toBe("Page two note");
+
+    // Deleting page 1 (second_page_note) prunes only the deleted page's field while retaining project_name
+    const deletedSnap = createInitialSnapshot(2, {
+      project_name: "Keep this value",
+      second_page_note: "Page two note",
+    });
+    deletedSnap.pages = [deletedSnap.pages[0]];
+    const savedDeleted = await applyPdfEditsToBytes(base, deletedSnap, {
+      initialFormValues: deletedSnap.formValues,
+    });
+    const parsedDeleted = await PDFDocument.load(savedDeleted.bytes);
+    expect(parsedDeleted.getPageCount()).toBe(1);
+    expect(parsedDeleted.getForm().getFields().map((item) => item.getName())).toEqual([
+      "project_name",
+    ]);
+    expect(parsedDeleted.getForm().getTextField("project_name").getText()).toBe("Keep this value");
+  });
+
+  it("preserves password protection (both user and owner passwords) across page reorder and edits", async () => {
+    const input = await PDFDocument.create();
+    const p1 = input.addPage([450, 550]);
+    input.addPage([750, 850]);
+    const field = input.getForm().createTextField("secret_field");
+    field.setText("Confidential");
+    field.addToPage(p1, { x: 24, y: 400, width: 200, height: 22 });
+    input.encrypt({ ownerPassword: "test-owner", userPassword: "test-reader" });
+    const original = new Uint8Array(await input.save());
+    await expect(PDFDocument.load(original)).rejects.toThrow();
+
+    const snapshot = createInitialSnapshot(2, { secret_field: "Confidential" });
+    snapshot.pages.reverse();
+    snapshot.annotations.push({
+      id: "note-enc",
+      pageId: "src-0",
+      kind: "note",
+      x: 0.2,
+      y: 0.25,
+      text: "Encrypted note",
+    });
+
+    // Missing or wrong password must refuse instead of writing an unprotected copy
+    await expect(applyPdfEditsToBytes(original, snapshot)).rejects.toThrow(/password/i);
+    await expect(
+      applyPdfEditsToBytes(original, snapshot, { password: "wrong-password" }),
+    ).rejects.toThrow(/password/i);
+
+    const output = await applyPdfEditsToBytes(original, snapshot, {
+      password: "test-owner",
+      initialFormValues: snapshot.formValues,
+    });
+    await expect(PDFDocument.load(output.bytes)).rejects.toThrow();
+
+    // User password still unlocks with reordered pages and intact AcroForm field
+    const unlockedUser = await PDFDocument.load(output.bytes, { password: "test-reader" });
+    expect(unlockedUser.getPage(0).getSize()).toEqual({ width: 750, height: 850 });
+    expect(unlockedUser.getPage(1).getSize()).toEqual({ width: 450, height: 550 });
+    expect(unlockedUser.getForm().getTextField("secret_field").getText()).toBe("Confidential");
+
+    // Owner password also still unlocks
+    const unlockedOwner = await PDFDocument.load(output.bytes, { password: "test-owner" });
+    expect(unlockedOwner.getPageCount()).toBe(2);
+    expect(unlockedOwner.getPage(0).getSize()).toEqual({ width: 750, height: 850 });
+
+    // Also verify AES-128 (V=4/R=4) encryption preservation
+    const aes128Doc = await PDFDocument.create();
+    aes128Doc.addPage([300, 400]);
+    aes128Doc.addPage([500, 600]);
+    aes128Doc.encrypt({
+      ownerPassword: "aes128-owner",
+      userPassword: "aes128-user",
+      algorithm: "AES-128",
+    });
+    const aes128Original = new Uint8Array(await aes128Doc.save());
+    const aes128Snap = createInitialSnapshot(2);
+    aes128Snap.pages.reverse();
+    const aes128Out = await applyPdfEditsToBytes(aes128Original, aes128Snap, {
+      password: "aes128-owner",
+    });
+    await expect(PDFDocument.load(aes128Out.bytes)).rejects.toThrow();
+    const aes128Unlocked = await PDFDocument.load(aes128Out.bytes, { password: "aes128-user" });
+    expect(aes128Unlocked.getPage(0).getSize()).toEqual({ width: 500, height: 600 });
+  });
+
+  it("inverts the PDF.js viewport transform accurately for rotated (90/180/270) and cropped pages", async () => {
+    const doc = await PDFDocument.create();
+    // Page 0: MediaBox [0, 0, 612, 792] with non-zero CropBox [50, 80, 400, 500] (llx=50, lly=80, urx=400, ury=500 -> 350x420)
+    const cropped = doc.addPage([612, 792]);
+    cropped.setCropBox(50, 80, 350, 420);
+
+    // Page 1: 90° rotated page [0, 0, 400, 600] -> displayed viewport is 600w x 400h
+    const rot90 = doc.addPage([400, 600]);
+    rot90.setRotation(degrees(90));
+
+    // Page 2: 180° rotated page [0, 0, 400, 600]
+    const rot180 = doc.addPage([400, 600]);
+    rot180.setRotation(degrees(180));
+
+    // Page 3: 270° rotated + cropped page
+    const rot270Crop = doc.addPage([612, 792]);
+    rot270Crop.setCropBox(50, 80, 350, 420);
+    rot270Crop.setRotation(degrees(270));
+
+    // Verify pure affine inverse matches forward PDF.js PageViewport transform to < 1e-6 pt
+    const testCases: Array<{
+      viewBox: [number, number, number, number];
+      rotation: 0 | 90 | 180 | 270;
+      nx: number;
+      ny: number;
+      expected: { x: number; y: number };
+    }> = [
+      // Cropped 0°: viewBox [50, 80, 400, 500] (w=350, h=420)
+      { viewBox: [50, 80, 400, 500], rotation: 0, nx: 0.2, ny: 0.25, expected: { x: 120, y: 395 } },
+      // Rotated 90°: viewBox [0, 0, 400, 600] (vpW=600, vpH=400) -> px = vy, py = vx
+      { viewBox: [0, 0, 400, 600], rotation: 90, nx: 0.25, ny: 0.5, expected: { x: 200, y: 150 } },
+      // Rotated 180°: viewBox [0, 0, 400, 600] (vpW=400, vpH=600) -> px = 400 - vx, py = vy
+      { viewBox: [0, 0, 400, 600], rotation: 180, nx: 0.25, ny: 0.2, expected: { x: 300, y: 120 } },
+      // Rotated 270° + CropBox [50, 80, 400, 500] (vpW=420, vpH=350) -> px = 400 - vy, py = 500 - vx
+      { viewBox: [50, 80, 400, 500], rotation: 270, nx: 0.5, ny: 0.2, expected: { x: 330, y: 290 } },
+    ];
+
+    for (const tc of testCases) {
+      const geom = buildPageViewportGeometry(tc.viewBox, tc.rotation);
+      const pt = viewportNormToPdfPoint(geom, tc.nx, tc.ny);
+      expect(pt.x).toBeCloseTo(tc.expected.x, 5);
+      expect(pt.y).toBeCloseTo(tc.expected.y, 5);
+      // Forward project back through geom.transform to verify exact round-trip
+      const [a, b, c, d, e, f] = geom.transform;
+      const vx = a * pt.x + c * pt.y + e;
+      const vy = b * pt.x + d * pt.y + f;
+      expect(vx / geom.width).toBeCloseTo(tc.nx, 5);
+      expect(vy / geom.height).toBeCloseTo(tc.ny, 5);
+    }
+
+    // Verify rectangle inversion on 90° rotated page swaps width/height into PDF user space
+    const geom90 = getPageViewportGeometry(rot90);
+    const pdfRect90 = viewportNormRectToPdfRect(geom90, 0.1, 0.2, 0.5, 0.25);
+    // vx in [60, 360] -> py in [60, 360] (height=300); vy in [80, 180] -> px in [80, 180] (width=100)
+    expect(pdfRect90.x).toBeCloseTo(80, 5);
+    expect(pdfRect90.y).toBeCloseTo(60, 5);
+    expect(pdfRect90.width).toBeCloseTo(100, 5);
+    expect(pdfRect90.height).toBeCloseTo(300, 5);
+
+    // End-to-end save test: sticky note /Rect on cropped & rotated pages lands at exact inverted PDF coordinates
+    const base = new Uint8Array(await doc.save());
+    const snap = createInitialSnapshot(4);
+    snap.annotations.push(
+      { id: "n-crop", pageId: "src-0", kind: "note", x: 0.2, y: 0.25, text: "Cropped note" },
+      { id: "n-rot90", pageId: "src-1", kind: "note", x: 0.25, y: 0.5, text: "Rotated 90 note" },
+      { id: "n-rot270-crop", pageId: "src-3", kind: "note", x: 0.5, y: 0.2, text: "Rotated 270 crop note" },
+    );
+
+    const saved = await applyPdfEditsToBytes(base, snap);
+    const parsed = await PDFDocument.load(saved.bytes);
+
+    const readFirstAnnotRect = (pageIdx: number): [number, number, number, number] => {
+      const page = parsed.getPage(pageIdx);
+      const annots = page.node.lookupMaybe(PDFName.of("Annots"), PDFArray)!;
+      const annotDict = parsed.context.lookup(annots.get(0), PDFDict);
+      const rect = annotDict.lookup(PDFName.of("Rect"), PDFArray);
+      return [
+        rect.lookup(0, PDFNumber).asNumber(),
+        rect.lookup(1, PDFNumber).asNumber(),
+        rect.lookup(2, PDFNumber).asNumber(),
+        rect.lookup(3, PDFNumber).asNumber(),
+      ];
+    };
+
+    // Page 0 (CropBox [50, 80, 400, 500], 0°): vx=70..88, vy=105..123 -> px=[120, 138], py=[377, 395]
+    const r0 = readFirstAnnotRect(0);
+    expect(r0[0]).toBeCloseTo(120, 4);
+    expect(r0[1]).toBeCloseTo(377, 4);
+    expect(r0[2]).toBeCloseTo(138, 4);
+    expect(r0[3]).toBeCloseTo(395, 4);
+
+    // Page 1 (90°, [0, 0, 400, 600], vpW=600, vpH=400): vx=150..168, vy=200..218 -> px=[200, 218], py=[150, 168]
+    const r1 = readFirstAnnotRect(1);
+    expect(r1[0]).toBeCloseTo(200, 4);
+    expect(r1[1]).toBeCloseTo(150, 4);
+    expect(r1[2]).toBeCloseTo(218, 4);
+    expect(r1[3]).toBeCloseTo(168, 4);
+
+    // Page 3 (270° + CropBox [50, 80, 400, 500], vpW=420, vpH=350): vx=210..228, vy=70..88 -> px=[312, 330], py=[272, 290]
+    const r3 = readFirstAnnotRect(3);
+    expect(r3[0]).toBeCloseTo(312, 4);
+    expect(r3[1]).toBeCloseTo(272, 4);
+    expect(r3[2]).toBeCloseTo(330, 4);
+    expect(r3[3]).toBeCloseTo(290, 4);
   });
 });

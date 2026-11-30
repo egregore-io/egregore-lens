@@ -98,6 +98,13 @@
   border-color: var(--lens-tile-active-border);
 }
 
+/* Brief confirmation for a pane revealed by a workbench command. No
+   movement or layout shift, including with reduced motion. */
+.lens-tiled-root [data-surface-frame][data-surface-revealed] {
+  outline: 1px solid var(--lens-accent);
+  outline-offset: -1px;
+}
+
 /* The tile's header row is the surface frame's row (frame/surfaceFrame.css). */
 
 .lens-tile-frame-body {

@@ -3805,7 +3805,7 @@ describe("project integration open admission (C35)", () => {
     expectOneLoudRefusal();
   });
 
-  it("silently drops a right-panel request for the same tab the user floated", async () => {
+  it("raises the existing floating chat without docking it or adding a tab", async () => {
     const side = await mountedSide();
     providerOpen = () => sideTarget();
     const first = side.open() as { surfaceId: string };
@@ -3813,10 +3813,28 @@ describe("project integration open admission (C35)", () => {
     act(() => side.mounted.current().layout.floatSurface(first.surfaceId));
     await waitFor(() => expect(side.rightIds()).toEqual([]));
 
-    expect(side.open()).toBeNull();
+    const before = side.layout().floating[0]!;
+    expect(side.open()).toEqual({ status: "refocused", surfaceId: first.surfaceId });
     expect(openReports()).toHaveLength(0);
     expect(side.rightIds()).toEqual([]);
     expect(side.layout().floating.map((overlay) => overlay.ref.surfaceId)).toEqual([first.surfaceId]);
+    expect(side.layout().floating[0]!.zIndex).toBeGreaterThan(before.zIndex);
+    expect(side.layout().activeSurfaceId).toBe(first.surfaceId);
+  });
+
+  it("restores a closed bottom region and focuses the exact existing chat", async () => {
+    const side = await mountedSide();
+    providerOpen = () => sideTarget();
+    const { surfaceId } = side.open() as { surfaceId: string };
+    act(() => side.mounted.current().layout.moveSurface(surfaceId, "bottom"));
+    act(() => side.mounted.current().layout.closeRegion("bottom"));
+    expect(side.layout().regions.bottom.mode).toBe("closed");
+
+    expect(side.open()).toEqual({ status: "refocused", surfaceId });
+    expect(side.layout().regions.bottom.mode).toBe("open");
+    expect(side.layout().regions.bottom.activeSurfaceId).toBe(surfaceId);
+    expect(side.rightIds()).toEqual([]);
+    expect(openReports()).toHaveLength(0);
   });
 
   it("still reports a foreign binding occupying the derived side-tab ID", async () => {

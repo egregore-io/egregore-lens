@@ -33,6 +33,7 @@ import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { dismissToast, useToasts } from "@/stores/toasts";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol";
+import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
 import { Owner } from "@/ui/extensions/action-board/ActionBoardList";
 import { normalizeActionItem } from "@/ui/extensions/action-board/actionBoardModel";
 import { ProjectActivityPanel } from "@/ui/extensions/projects-dashboard/ProjectActivityPanel";
@@ -524,10 +525,11 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     });
   });
 
-  it("drops Fleet and Projects bar side-opens after the exact tab moved to main without a toast", async () => {
+  it("reveals and briefly highlights a moved main chat from Fleet and the Projects bar", async () => {
     await registerAndActivateNexus();
     registerDashboard();
     function ProjectRail() {
+      const layout = useLayoutPort();
       const rail = useProjectRailAgentsChannels({
         projectId: PROJECT,
         links: LINKS,
@@ -535,8 +537,12 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
         isCurrent: () => true,
         home: { visibleLinkIds: [LINK.id], managerLinkId: null },
       });
-      return <>{rail.header}{rail.body}</>;
+      return <>
+        {rail.header}{rail.body}
+        <TiledLayout port={layout} renderSurface={(surface) => <div>{surface.title}</div>} />
+      </>;
     }
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     const { current, spies, dashboardId } = await mountOnDashboard(<ProjectRail />);
     const toasts = renderHook(useToasts);
     try {
@@ -554,15 +560,24 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       spies.to.mockClear();
       spies.record.mockClear();
 
-      pickAda(current);
-      fireEvent.click(screen.getByRole("button", { name: /^ada,/ }));
+      for (const reopen of [() => pickAda(current), () => fireEvent.click(screen.getByRole("button", { name: /^ada,/ }))]) {
+        act(() => current().layout.focusSurface(dashboardId));
+        reopen();
+        expect(current().layout.state.activeSurfaceId).toBe(chatId);
+        expect(current().layout.state.regions.main.activeSurfaceId).toBe(chatId);
+        const frame = document.querySelector<HTMLElement>(`[data-surface-frame][data-surface-id="${chatId}"]`)!;
+        expect(document.activeElement).toBe(frame);
+        expect(frame.hasAttribute("data-surface-revealed")).toBe(true);
+      }
 
       expect(toasts.result.current.filter((toast) =>
         toast.message.includes("could not open Agents and channels"),
       )).toEqual([]);
-      expect(current().layout.state).toBe(before);
+      expect(rightSideChats(current)).toEqual([]);
+      expect(Object.keys(current().layout.state.surfaces)).toEqual(Object.keys(before.surfaces));
+      expect(current().layout.state.surfaces[chatId!]).toEqual(before.surfaces[chatId!]);
       expect(spies.to).not.toHaveBeenCalled();
-      expect(spies.record).not.toHaveBeenCalled();
+      await waitFor(() => expect(document.querySelector("[data-surface-revealed]")).toBeNull(), { timeout: 1200 });
     } finally {
       act(() => {
         for (const entry of toasts.result.current) {
@@ -570,6 +585,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
         }
       });
       toasts.unmount();
+      vi.unstubAllGlobals();
     }
   });
 

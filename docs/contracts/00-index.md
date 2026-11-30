@@ -2464,5 +2464,5 @@ record-free transcript policy.
   and Tab still inserts the highlighted enabled command.
 
 - 2026-11-30 — T-602/C35: [project side opens](./project-runtime-link-port.md#side-targets-the-side-chat-unit)
-  quietly drop requests for the exact chat the user moved out of the right
-  panel. Invalid targets and actual workbench failures still report once.
+  select and briefly highlight an exact existing chat in its current tab or
+  floating pane instead of opening a duplicate. Actual failures still report once.

@@ -567,8 +567,8 @@ export function PluginNavBridge() {
   useLayoutEffect(() => {
     reviewTarget.current = { navigation, openPluginAccessReview };
   }, [navigation, openPluginAccessReview]);
-  // C35 side-chat unit: the adapter's admitted side targets open here, in
-  // the right panel, and never reach navigation.
+  // C35: new side targets open in the right panel; an exact existing tab
+  // is revealed through the layout wherever the user placed it.
   const sideLayout = useRef(layout);
   useLayoutEffect(() => {
     sideLayout.current = layout;
@@ -1966,7 +1966,6 @@ function makeLazyProjectIntegration(
       // Side target: the host opens it in the right panel and acknowledges.
       const restorable = declaredRightSurfaceParams.get(target.surfaceId);
       const outcome = admitSideChat({ ...openTarget, chatBinding }, restorable);
-      if (outcome.status === "stale-placement") return null;
       if (outcome.status === "refused") return refuseOpen(outcome.reason);
       return outcome;
     }

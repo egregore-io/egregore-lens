@@ -11,12 +11,13 @@
 import type { ProjectIntegrationSideOpenAck } from "@/ports";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
+import { notifySurfaceRevealed } from "@/stores/workbench/layout/surfaceReveal";
 import {
   chatPaneBindingEquals,
   isChatPaneBinding,
   type ChatPaneBinding,
 } from "@/ui/workbench/protocol/chatPaneBinding";
-import { surfaceIdsInTree } from "@/ui/workbench/protocol/layoutReducer";
+import { findSurfaceRegion, surfaceIdsInTree } from "@/ui/workbench/protocol/layoutReducer";
 import type { WorkbenchLayoutState } from "@/ui/workbench/protocol";
 
 /** The complete new-ingress binding, serialized, in UTF-8 bytes. */
@@ -35,10 +36,7 @@ export type ProjectSideOpenRequest = Readonly<{
 }>;
 
 export type ProjectSideOpenRefusal = Readonly<{ status: "refused"; reason: string }>;
-export type ProjectSideOpenOutcome =
-  | ProjectIntegrationSideOpenAck
-  | ProjectSideOpenRefusal
-  | Readonly<{ status: "stale-placement" }>;
+export type ProjectSideOpenOutcome = ProjectIntegrationSideOpenAck | ProjectSideOpenRefusal;
 
 type SideOpener = (request: ProjectSideOpenRequest) => ProjectSideOpenOutcome;
 
@@ -153,31 +151,37 @@ export function openProjectIntegrationSide(request: ProjectSideOpenRequest): Pro
   }
 }
 
-type SidePlacement = "absent" | "right" | "elsewhere";
+type SideLayout = Pick<LayoutPort, "state" | "openSurface" | "focusSurface" |
+  "focusFloatingSurface" | "restoreRegion" | "restoreMaximizedSurface">;
 
-function sidePlacement(state: WorkbenchLayoutState, surfaceId: string): SidePlacement {
-  if (!state.surfaces[surfaceId]) return "absent";
-  // Floating (a closed right panel can still list it in its previous tree).
-  if (state.floating.some((overlay) => overlay.ref.surfaceId === surfaceId)) return "elsewhere";
-  const right = state.regions.right;
-  if (surfaceIdsInTree(right.tree).includes(surfaceId)) return "right";
-  if (!right.tree && surfaceIdsInTree(right.previousTree ?? null).includes(surfaceId)) {
-    return "right";
-  }
-  return "elsewhere";
+function exactSurface(
+  surface: WorkbenchLayoutState["surfaces"][string] | undefined,
+  request: ProjectSideOpenRequest,
+): boolean {
+  return surface?.kind === "extension" &&
+    surface.extensionId === request.extensionId &&
+    surface.extensionSurfaceId === request.surfaceId &&
+    isChatPaneBinding(surface.chatBinding) &&
+    chatPaneBindingEquals(surface.chatBinding, request.chatBinding);
+}
+
+function tiledPlacement(state: WorkbenchLayoutState, surfaceId: string) {
+  const current = findSurfaceRegion(state, surfaceId);
+  if (current) return current;
+  return (["right", "bottom"] as const).find((id) => {
+    const region = state.regions[id];
+    return region.mode !== "open" &&
+      state.surfaces[surfaceId]?.regionAffinity === id &&
+      surfaceIdsInTree(region.previousTree ?? null).includes(surfaceId);
+  });
 }
 
 /**
- * Opens the admitted side target as its own tab in the right panel, or
- * refocuses the existing tab of the same binding (the reducer's binding
- * dedupe). A surface of the same binding that the user moved out of the
- * right panel (floated, or elsewhere) retires the right-panel request. Do
- * not duplicate or move it, and don't report a provider failure for a
- * placement the user changed. Opened versus refocused is read from the last
- * rendered layout.
+ * New targets open in the right panel. A matching live tab or float is
+ * revealed where it already is; never reopen it into a different region.
  */
 export function openDeclaredSideSurface(
-  layout: Pick<LayoutPort, "state" | "openSurface">,
+  layout: SideLayout,
   request: ProjectSideOpenRequest,
 ): ProjectSideOpenOutcome {
   const inputs = buildExtensionSurfaceOpenInputs({
@@ -191,23 +195,45 @@ export function openDeclaredSideSurface(
   if (inputs.length !== 1 || !input || input.regionAffinity !== "right" || !input.surfaceId) {
     return refused("named a surface the workbench cannot open in the right panel");
   }
-  const placement = sidePlacement(layout.state, input.surfaceId);
-  if (placement === "elsewhere") {
-    const existing = layout.state.surfaces[input.surfaceId];
-    if (
-      existing?.kind === "extension" &&
-      existing.extensionId === request.extensionId &&
-      existing.extensionSurfaceId === request.surfaceId &&
-      chatPaneBindingEquals(existing.chatBinding, request.chatBinding)
-    ) {
-      return { status: "stale-placement" };
+  const state = layout.state;
+  const canonical = state.surfaces[input.surfaceId];
+  if (canonical && !exactSurface(canonical, request)) {
+    return refused("found a different pane at the requested identity");
+  }
+  // Older restored tabs can have a different ID. Resolver + target, not the
+  // generated ID or the title, identify the chat. Never accept another surface.
+  const existing = canonical ?? Object.values(state.surfaces).find((surface) =>
+    exactSurface(surface, request) &&
+    (state.floating.some((overlay) => overlay.ref.surfaceId === surface.id) ||
+      tiledPlacement(state, surface.id) !== undefined),
+  );
+  if (existing) {
+    const id = existing.id;
+    const floating = state.floating.find((overlay) => overlay.ref.surfaceId === id);
+    if (floating) {
+      layout.focusFloatingSurface(floating.id);
+    } else {
+      const region = tiledPlacement(state, id);
+      if (!region || region === "left") return refused("could not reveal the existing pane");
+      if (state.maximized && state.maximized.surfaceId !== id) layout.restoreMaximizedSurface();
+      if (region === "right") {
+        // Preserve the regular right-tab refresh of title, params and binding
+        // reference. The tab de-dupe still uses the exact binding.
+        if (layout.openSurface({ ...input, surfaceId: id }) !== id) {
+          return refused("was not opened by the workbench");
+        }
+      } else {
+        if (region === "bottom" && state.regions.bottom.mode !== "open") layout.restoreRegion("bottom");
+        layout.focusSurface(id);
+      }
     }
-    return refused("is already open outside the right panel");
+    notifySurfaceRevealed(id);
+    return Object.freeze({ status: "refocused", surfaceId: id });
   }
   const openedId = layout.openSurface(input);
   if (openedId !== input.surfaceId) return refused("was not opened by the workbench");
   return Object.freeze({
-    status: placement === "right" ? "refocused" : "opened",
+    status: "opened",
     surfaceId: openedId,
   });
 }

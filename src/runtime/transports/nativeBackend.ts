@@ -1,5 +1,6 @@
 import { pyInvoke } from "tauri-plugin-pytauri-api";
 import {
+  BACKEND_TIMEOUT_CODE,
   BackendTimeoutError,
   isBackendTimeoutError,
 } from "@/lib/backendTimeout";
@@ -75,7 +76,31 @@ export async function invokeBackend<T>(
 ): Promise<T> {
   assertWireCommandId(command);
   if (hasElectronBridge()) {
-    return window.lensElectron!.invoke<T>(command, args);
+    const bridge = window.lensElectron!;
+    if (typeof bridge.invokeEnvelope === "function") {
+      const response = await bridge.invokeEnvelope<T>(command, args);
+      if (
+        response &&
+        typeof response === "object" &&
+        "__lensInvokeResult" in response
+      ) {
+        if (
+          response.__lensInvokeResult === false &&
+          response.code === BACKEND_TIMEOUT_CODE
+        ) {
+          throw new BackendTimeoutError(
+            response.label ?? command,
+            typeof response.timeoutMs === "number" ? response.timeoutMs : 0,
+            response.message,
+          );
+        }
+        if (response.__lensInvokeResult === true) {
+          return response.value;
+        }
+      }
+      return response as unknown as T;
+    }
+    return bridge.invoke<T>(command, args);
   }
   if (!hasBackendBridge()) {
     throw new Error(`Lens backend bridge is not available for ${command}.`);

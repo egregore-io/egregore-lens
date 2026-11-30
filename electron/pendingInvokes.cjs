@@ -24,10 +24,13 @@ class PendingInvokeRegistry {
       const pending = this.entries.get(id);
       if (!pending) return;
       this.entries.delete(id);
+      const label = command || "Python bridge invoke";
       const timeoutError = new Error(
-        `${command || "Python bridge invoke"} timed out after ${this.timeoutMs}ms`,
+        `${label} timed out after ${this.timeoutMs}ms`,
       );
       timeoutError.code = "BACKEND_TIMEOUT";
+      timeoutError.label = label;
+      timeoutError.timeoutMs = this.timeoutMs;
       pending.reject(timeoutError);
     }, this.timeoutMs);
     timer.unref?.();

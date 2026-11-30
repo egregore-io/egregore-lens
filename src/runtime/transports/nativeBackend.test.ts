@@ -6,6 +6,7 @@ vi.mock("tauri-plugin-pytauri-api", () => ({
 
 import {
   BackendTimeoutError,
+  invokeBackend,
   invokeBackendWithDevFallback,
   isBackendTimeoutError,
   isDevFallbackRuntime,
@@ -203,5 +204,58 @@ describe("invokeBackendWithDevFallback", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("unwraps plain-data invokeEnvelope results and reconstructs BackendTimeoutError inside the renderer world", async () => {
+    const invokeEnvelope = vi
+      .fn()
+      .mockResolvedValueOnce({
+        __lensInvokeResult: true as const,
+        value: { projects: [{ id: "p1", name: "Alpha" }] },
+      })
+      .mockResolvedValueOnce({
+        __lensInvokeResult: false as const,
+        code: "BACKEND_TIMEOUT" as const,
+        label: "projects.list_projects",
+        timeoutMs: 800,
+        message: "projects.list_projects timed out after 800ms",
+      })
+      .mockRejectedValueOnce(
+        new Error(
+          "Error invoking remote method 'lens:invoke': Error: downstream provider timed out after 500ms",
+        ),
+      );
+
+    setWindow({
+      lensElectron: {
+        invoke: vi.fn() as ElectronInvoke,
+        invokeEnvelope,
+      },
+    });
+
+    // 1. Normal success unwraps value.
+    await expect(
+      invokeBackend("projects.list_projects", {}),
+    ).resolves.toEqual({ projects: [{ id: "p1", name: "Alpha" }] });
+
+    // 2. Host timeout envelope reconstructs a typed BackendTimeoutError inside renderer.
+    const hostTimeoutErr = await invokeBackend("projects.list_projects", {}).catch(
+      (err) => err,
+    );
+    expect(hostTimeoutErr).toBeInstanceOf(BackendTimeoutError);
+    if (!(hostTimeoutErr instanceof BackendTimeoutError)) {
+      throw new Error("Expected BackendTimeoutError");
+    }
+    expect(hostTimeoutErr.code).toBe("BACKEND_TIMEOUT");
+    expect(hostTimeoutErr.label).toBe("projects.list_projects");
+    expect(hostTimeoutErr.timeoutMs).toBe(800);
+    expect(isBackendTimeoutError(hostTimeoutErr)).toBe(true);
+
+    // 3. Ordinary IPC error (even with timeout wording) is NOT classified as a bridge timeout.
+    const ordinaryErr = await invokeBackend("projects.list_projects", {}).catch(
+      (err) => err,
+    );
+    expect(ordinaryErr).toBeInstanceOf(Error);
+    expect(isBackendTimeoutError(ordinaryErr)).toBe(false);
   });
 });

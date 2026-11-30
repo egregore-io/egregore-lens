@@ -297,6 +297,8 @@ ipcMain.handle("lens:invoke", async (_event, command, args) => {
       return {
         __lensInvokeResult: false,
         code: "BACKEND_TIMEOUT",
+        label: error.label || command || "Python bridge invoke",
+        timeoutMs: typeof error.timeoutMs === "number" ? error.timeoutMs : bridge.pending.timeoutMs,
         message: error.message || `${command || "Python bridge invoke"} timed out`,
       };
     }

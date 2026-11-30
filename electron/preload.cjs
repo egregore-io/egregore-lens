@@ -4,6 +4,13 @@ ipcRenderer.setMaxListeners(100);
 
 contextBridge.exposeInMainWorld("lensElectron", {
   nativePaneStateTransferVersion: 1,
+  // Plain-data transport envelope: Electron's contextBridge strips custom
+  // Error properties (such as `.code`) when copying rejected promises across
+  // contextIsolation boundaries, so renderer transport unwraps the envelope
+  // and constructs `BackendTimeoutError` inside the renderer world.
+  invokeEnvelope(command, args) {
+    return ipcRenderer.invoke("lens:invoke", command, args || {});
+  },
   async invoke(command, args) {
     const response = await ipcRenderer.invoke("lens:invoke", command, args || {});
     if (
@@ -12,10 +19,7 @@ contextBridge.exposeInMainWorld("lensElectron", {
       response.__lensInvokeResult === false &&
       response.code === "BACKEND_TIMEOUT"
     ) {
-      const error = new Error(response.message);
-      error.name = "BackendTimeoutError";
-      error.code = "BACKEND_TIMEOUT";
-      throw error;
+      throw new Error(response.message);
     }
     if (response && typeof response === "object" && response.__lensInvokeResult === true) {
       return response.value;

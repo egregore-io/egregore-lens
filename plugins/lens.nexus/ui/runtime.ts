@@ -2999,7 +2999,8 @@ export class NexusUi {
       liveEnd: number;
       overlapStart: number;
       overlapEnd: number;
-      replaceLivePrefixEnd: number;
+      replaceLiveStart: number;
+      replaceLiveEnd: number;
     }> = [];
     const rawOverlapKeys = new Set<string>();
     {
@@ -3012,7 +3013,8 @@ export class NexusUi {
         const isSuffix = anchors.length > 0 && idx === anchors.length;
         let overlapStart = end.saved;
         let overlapEnd = end.saved;
-        let replaceLivePrefixEnd = 0;
+        let replaceLiveStart = 0;
+        let replaceLiveEnd = 0;
         if (anchors.length > 0 && scanSaved < end.saved) {
           if (!hasVisibleLive) {
             if (isSuffix && scanLive < end.live) {
@@ -3043,11 +3045,10 @@ export class NexusUi {
             }
             const anchorKind = savedHookDocument(saved[anchors[idx - 1]!.saved]!)?.kind ?? null;
             const livePrefix = liveSlice.slice(0, livePrefixEnd);
+            const isLiveRowIncomplete = (row: NexusStreamRow): boolean =>
+              row.settled === false || state.openRowIds.has(rowIdentity(row));
             const livePrefixExplicitlyIncomplete =
-              (isSuffix && state.turnActive) ||
-              livePrefix.some(
-                (row) => row.settled === false || state.openRowIds.has(rowIdentity(row)),
-              );
+              (isSuffix && state.turnActive) || livePrefix.some(isLiveRowIncomplete);
             const savedTurnTextCount = (() => {
               if (turnEndAt < 0) return 0;
               const seenItemIds = new Set<string>();
@@ -3077,23 +3078,48 @@ export class NexusUi {
               saved.slice(scanSaved, turnEndAt).some(isDistinctNewSavedTool);
             const savedCoversLiveTexts =
               savedTurnTextCount > 0 && savedTurnTextCount >= livePrefixTextCount;
+            // When the saved turn has fewer distinct texts than the live prefix,
+            // never erase settled live rows: at most repair a trailing run of
+            // individually incomplete live rows that the saved text count covers.
+            let trailingIncompleteStart = livePrefixEnd;
+            while (trailingIncompleteStart > 0) {
+              const candidate = livePrefix[trailingIncompleteStart - 1]!;
+              if (isLiveVisibleTurnRow(candidate) && !isLiveRowIncomplete(candidate)) {
+                break;
+              }
+              trailingIncompleteStart -= 1;
+            }
+            const trailingIncompleteTextCount = livePrefix
+              .slice(trailingIncompleteStart)
+              .filter(isLiveVisibleTurnRow).length;
             if (
               turnEndAt >= 0 &&
-              savedTurnTextCount > 0 &&
               livePrefixEnd > 0 &&
+              savedCoversLiveTexts &&
               (livePrefixExplicitlyIncomplete ||
                 savedTurnTextCount > livePrefixTextCount ||
-                (savedCoversLiveTexts &&
-                  (anchorKind === "user_input" || savedHasExtraTool)))
+                anchorKind === "user_input" ||
+                savedHasExtraTool)
             ) {
               // Completed saved turn (gap-free positive turn_end boundary with
-              // assistant text coverage) structurally repairs the overlapping
-              // live text prefix without comparing text, erasing witnessed
-              // settled live messages for a tool-only saved turn or across a
-              // gap, or mistaking a single settled bracket for turn completion.
+              // assistant text coverage for the full live prefix) structurally
+              // repairs the overlapping live text prefix.
               overlapStart = scanSaved;
               overlapEnd = scanSaved;
-              replaceLivePrefixEnd = livePrefixEnd;
+              replaceLiveStart = 0;
+              replaceLiveEnd = livePrefixEnd;
+            } else if (
+              turnEndAt >= 0 &&
+              savedTurnTextCount > 0 &&
+              trailingIncompleteTextCount > 0 &&
+              savedTurnTextCount >= trailingIncompleteTextCount
+            ) {
+              // Keep leading witnessed settled live responses intact and apply
+              // completed saved-turn repair only to the trailing incomplete rows.
+              overlapStart = scanSaved;
+              overlapEnd = scanSaved;
+              replaceLiveStart = trailingIncompleteStart;
+              replaceLiveEnd = livePrefixEnd;
             } else {
               const liveHasTool = liveSlice.some((row) => Boolean(row.tool));
               const hasTurnBoundaryInRange = (from: number, to: number): boolean => {
@@ -3133,7 +3159,8 @@ export class NexusUi {
           liveEnd: end.live,
           overlapStart,
           overlapEnd,
-          replaceLivePrefixEnd,
+          replaceLiveStart,
+          replaceLiveEnd,
         });
         scanSaved = end.saved + 1;
         scanLive = end.live + 1;
@@ -3152,16 +3179,19 @@ export class NexusUi {
     const result: HistoryRow[] = [];
     // Emit each interval in chronological order.
     for (const range of intervalRanges) {
-      if (range.replaceLivePrefixEnd > 0) {
+      if (range.replaceLiveEnd > range.replaceLiveStart) {
         const liveSlice = live.slice(range.liveStart, range.liveEnd);
-        for (const liveRow of liveSlice.slice(0, range.replaceLivePrefixEnd)) {
+        for (const liveRow of liveSlice.slice(0, range.replaceLiveStart)) {
+          result.push(raw(liveRow));
+        }
+        for (const liveRow of liveSlice.slice(range.replaceLiveStart, range.replaceLiveEnd)) {
           if (liveRow.channel === "compaction") result.push(raw(liveRow));
         }
         for (let i = range.savedStart; i < range.savedEnd; i++) {
           const row = byKey.get(observeEventKey(saved[i]!));
           if (row) result.push(row);
         }
-        for (const liveRow of liveSlice.slice(range.replaceLivePrefixEnd)) {
+        for (const liveRow of liveSlice.slice(range.replaceLiveEnd)) {
           result.push(raw(liveRow));
         }
       } else {

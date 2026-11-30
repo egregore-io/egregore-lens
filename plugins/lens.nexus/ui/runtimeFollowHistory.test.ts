@@ -1508,3 +1508,50 @@ it("T-616 R5 (Bob R4 #2): a tool-only saved turn never erases witnessed settled 
   expect(visibleTexts).toEqual(["Shared question", "First response", "Complete live response"]);
   expect(rows.some((row) => row.tool?.id === "exec-only")).toBe(true);
 });
+
+it("T-616 R6 (Bob R5): an open second live message repairs only the open row and never erases a witnessed settled first reply", async () => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const saved = [
+    savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "saved-final", text: "Completed from recorder" } }, 12),
+    savedHookEvent(3, { kind: "turn_end", data: {} }, 12),
+  ];
+  const live = [
+    { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
+    { id: "live-r-1", role: "agent", when: 11, text: "First response", settled: true },
+    { id: "live-r-2", role: "agent", when: 12, text: "Partial live response", settled: false },
+  ];
+  ui.sessionStream.seed(key, [...saved, ...live] as never, false, 0, {
+    canonicalRowIds: saved.map((e) => e.id),
+    canonicalContent: saved as never,
+    liveRowIds: live.map((e) => e.id),
+    hasBefore: false,
+    hasAfter: false,
+    beforeCursor: null,
+    headRootId: "file-gap",
+    headRevision: 3,
+  });
+
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  const contract = buildNexusChatContract({
+    chatPlane: createChatPlaneContract(),
+    mode: "session",
+    target: "trisha",
+    operatorName: "Earl",
+    inFlight: false,
+    onSubmit: async () => undefined,
+    rows,
+  });
+  const visibleTexts = contract.core.transcript.rows.flatMap((row) =>
+    row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+      ? [row.content]
+      : [],
+  );
+  expect(visibleTexts).toEqual([
+    "Shared question",
+    "First response",
+    "Completed from recorder",
+  ]);
+});

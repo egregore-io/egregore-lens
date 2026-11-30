@@ -4,8 +4,23 @@ ipcRenderer.setMaxListeners(100);
 
 contextBridge.exposeInMainWorld("lensElectron", {
   nativePaneStateTransferVersion: 1,
-  invoke(command, args) {
-    return ipcRenderer.invoke("lens:invoke", command, args || {});
+  async invoke(command, args) {
+    const response = await ipcRenderer.invoke("lens:invoke", command, args || {});
+    if (
+      response &&
+      typeof response === "object" &&
+      response.__lensInvokeResult === false &&
+      response.code === "BACKEND_TIMEOUT"
+    ) {
+      const error = new Error(response.message);
+      error.name = "BackendTimeoutError";
+      error.code = "BACKEND_TIMEOUT";
+      throw error;
+    }
+    if (response && typeof response === "object" && response.__lensInvokeResult === true) {
+      return response.value;
+    }
+    return response;
   },
   on(event, handler) {
     const wrapped = (_ipcEvent, message) => {

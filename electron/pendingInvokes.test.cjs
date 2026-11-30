@@ -24,7 +24,11 @@ test("expired invokes reject and are removed", async () => {
     registry.register(2, "nexus.observe_tail", resolve, reject);
   });
 
-  await assert.rejects(result, /nexus\.observe_tail timed out after 10ms/);
+  await assert.rejects(result, (err) => {
+    assert.match(err.message, /nexus\.observe_tail timed out after 10ms/);
+    assert.equal(err.code, "BACKEND_TIMEOUT");
+    return true;
+  });
   assert.equal(registry.size, 0);
   assert.equal(registry.resolve(2, "late"), false);
 });

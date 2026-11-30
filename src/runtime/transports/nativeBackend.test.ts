@@ -164,7 +164,13 @@ describe("invokeBackendWithDevFallback", () => {
       const err = await caught;
       expect(err).toBeInstanceOf(BackendTimeoutError);
       expect(isBackendTimeoutError(err)).toBe(true);
+      expect(isBackendTimeoutError({ code: "BACKEND_TIMEOUT" })).toBe(true);
       expect(isBackendTimeoutError(new Error("Python bridge stopped"))).toBe(false);
+      // Arbitrary backend errors whose message happens to mention a timeout must
+      // NOT be misclassified as a transport-owned bridge timeout.
+      expect(
+        isBackendTimeoutError(new Error("downstream provider timed out after 500ms")),
+      ).toBe(false);
     } finally {
       vi.useRealTimers();
     }

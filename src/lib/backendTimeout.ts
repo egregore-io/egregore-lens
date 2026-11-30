@@ -1,5 +1,7 @@
+export const BACKEND_TIMEOUT_CODE = "BACKEND_TIMEOUT" as const;
+
 export class BackendTimeoutError extends Error {
-  readonly code = "BACKEND_TIMEOUT" as const;
+  readonly code = BACKEND_TIMEOUT_CODE;
   readonly label: string;
   readonly timeoutMs: number;
 
@@ -11,21 +13,17 @@ export class BackendTimeoutError extends Error {
   }
 }
 
+/**
+ * Recognizes ONLY transport-owned bridge timeout errors (`BackendTimeoutError`
+ * or objects stamped with `code: "BACKEND_TIMEOUT"`), never arbitrary backend
+ * error messages that happen to contain timeout wording.
+ */
 export function isBackendTimeoutError(error: unknown): boolean {
   if (error instanceof BackendTimeoutError) return true;
-  if (
+  return (
     typeof error === "object" &&
     error !== null &&
     "code" in error &&
-    (error as { code?: unknown }).code === "BACKEND_TIMEOUT"
-  ) {
-    return true;
-  }
-  const message =
-    error instanceof Error
-      ? error.message
-      : typeof error === "string"
-        ? error
-        : "";
-  return /\btimed out after \d+ms\b/i.test(message);
+    (error as { code?: unknown }).code === BACKEND_TIMEOUT_CODE
+  );
 }

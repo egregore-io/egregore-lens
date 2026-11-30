@@ -112,3 +112,83 @@ it("keeps a quiet loading state and retries automatically on bridge timeout, sur
     vi.useRealTimers();
   }
 });
+
+it("does not reread Projects or retire a healthy inventory witness during Sessions-only timeout retries", async () => {
+  vi.useFakeTimers();
+  try {
+    port.listProjects.mockReset();
+    port.listSessions.mockReset();
+    port.listProjects.mockResolvedValueOnce([{ id: "p-healthy", name: "Healthy", status: "active" }]);
+    port.listSessions
+      .mockRejectedValueOnce(new BackendTimeoutError("list_sessions", 3000))
+      .mockRejectedValueOnce(new BackendTimeoutError("list_sessions", 3000))
+      .mockResolvedValueOnce([]);
+
+    const { result } = renderHook(() => useProjectRailData(true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(port.listProjects).toHaveBeenCalledTimes(1);
+    expect(result.current.projects).toHaveLength(1);
+    expect(result.current.projectsLoading).toBe(false);
+    expect(result.current.projectsInventoryWitness.current).toBe(true);
+    expect(result.current.projectsInventoryWitness.isCurrent?.()).toBe(true);
+    expect(result.current.sessionsLoading).toBe(true);
+    expect(result.current.sessionsError).toBeNull();
+
+    const witnessBeforeRetry = result.current.projectsInventoryWitness;
+
+    // First and second Sessions retries must NOT re-invoke listProjects or retire Projects inventory.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+    });
+    expect(port.listProjects).toHaveBeenCalledTimes(1);
+    expect(witnessBeforeRetry.isCurrent?.()).toBe(true);
+    expect(result.current.projectsInventoryWitness.current).toBe(true);
+    expect(result.current.projectsLoading).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+    expect(port.listProjects).toHaveBeenCalledTimes(1);
+    expect(witnessBeforeRetry.isCurrent?.()).toBe(true);
+    expect(result.current.sessionsLoading).toBe(false);
+    expect(result.current.sessionsError).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("preserves a genuine Projects error while unrelated Sessions retries run", async () => {
+  vi.useFakeTimers();
+  try {
+    port.listProjects.mockReset();
+    port.listSessions.mockReset();
+    port.listProjects.mockRejectedValueOnce(new Error("Projects database unavailable"));
+    port.listSessions
+      .mockRejectedValueOnce(new BackendTimeoutError("list_sessions", 3000))
+      .mockResolvedValueOnce([]);
+
+    const { result } = renderHook(() => useProjectRailData(true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(port.listProjects).toHaveBeenCalledTimes(1);
+    expect(result.current.projectsError).toContain("Projects database unavailable");
+    expect(result.current.projectsLoading).toBe(false);
+    expect(result.current.sessionsLoading).toBe(true);
+
+    // Sessions retry runs, resolves Sessions, and leaves the genuine Projects error untouched.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+    });
+    expect(port.listProjects).toHaveBeenCalledTimes(1);
+    expect(result.current.projectsError).toContain("Projects database unavailable");
+    expect(result.current.projectsLoading).toBe(false);
+    expect(result.current.sessionsLoading).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});

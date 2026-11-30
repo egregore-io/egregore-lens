@@ -31,11 +31,28 @@ type FramePort = Pick<
   | "dockFloatingSurface"
 >;
 
+function effectiveRegionTree(
+  state: LayoutPort["state"],
+  regionId: Exclude<RegionId, "left">,
+  surfaceId: string,
+) {
+  const region = state.regions[regionId];
+  if (region.tree) return region.tree;
+  if (
+    state.maximized?.surfaceId === surfaceId &&
+    region.previousTree &&
+    surfaceIdsInTree(region.previousTree).includes(surfaceId)
+  ) {
+    return region.previousTree;
+  }
+  return null;
+}
+
 /** Where a tiled surface is drawn now: main alone, a split pane, or a rail tab. */
 export function placementOfTiledSurface(port: Pick<LayoutPort, "state">, surfaceId: string): SurfacePlacement | null {
   const state = port.state;
   for (const regionId of ["main", "right", "bottom"] as const) {
-    const tree = state.regions[regionId].tree;
+    const tree = effectiveRegionTree(state, regionId, surfaceId);
     if (!tree || !surfaceIdsInTree(tree).includes(surfaceId)) continue;
     if (regionId === "right") return "rail";
     if (regionId === "main" && isTileLeaf(tree)) return "main";
@@ -47,7 +64,7 @@ export function placementOfTiledSurface(port: Pick<LayoutPort, "state">, surface
 
 function regionOf(port: Pick<LayoutPort, "state">, surfaceId: string): Exclude<RegionId, "left"> | null {
   for (const regionId of ["main", "right", "bottom"] as const) {
-    const tree = port.state.regions[regionId].tree;
+    const tree = effectiveRegionTree(port.state, regionId, surfaceId);
     if (tree && surfaceIdsInTree(tree).includes(surfaceId)) return regionId;
   }
   return null;
@@ -71,7 +88,7 @@ export function surfaceFramePolicyFor({
   expanded?: boolean;
 }): SurfaceFramePolicyInput {
   const regionId = regionOf(port, surface.id) ?? (surface.regionAffinity === "left" ? "main" : surface.regionAffinity);
-  const regionTree = port.state.regions[regionId].tree;
+  const regionTree = effectiveRegionTree(port.state, regionId, surface.id);
   const siblings = regionTree
     ? surfaceIdsInTree(regionTree).filter((id) => id !== surface.id)
     : [];
@@ -79,6 +96,11 @@ export function surfaceFramePolicyFor({
   const inspector = surface.presentation === "inspector";
   const isExpanded = expanded ?? port.state.maximized?.surfaceId === surface.id;
   const overlay = port.state.floating.find((candidate) => candidate.ref.surfaceId === surface.id);
+  const restoreHiddenOwner = () => {
+    if (isExpanded && !port.state.regions[regionId].tree) {
+      port.restoreMaximizedSurface();
+    }
+  };
 
   const returnConflict = overlay && singletonReturnConflict(port.state, regionId, surface);
   const closesExtraPane = returnConflict && !returnConflict.spare
@@ -89,10 +111,22 @@ export function surfaceFramePolicyFor({
       if (isExpanded) port.restoreMaximizedSurface();
       else port.maximizeSurface(surface.id);
     },
-    "split-right": () => port.splitSurface(surface.id, "row", surfaceOpenInputFromInstance(surface)),
-    "split-down": () => port.splitSurface(surface.id, "column", surfaceOpenInputFromInstance(surface)),
-    "move-to-main": () => port.moveSurface(surface.id, "main"),
-    "move-to-right": () => port.moveSurface(surface.id, "right"),
+    "split-right": () => {
+      restoreHiddenOwner();
+      port.splitSurface(surface.id, "row", surfaceOpenInputFromInstance(surface));
+    },
+    "split-down": () => {
+      restoreHiddenOwner();
+      port.splitSurface(surface.id, "column", surfaceOpenInputFromInstance(surface));
+    },
+    "move-to-main": () => {
+      restoreHiddenOwner();
+      port.moveSurface(surface.id, "main");
+    },
+    "move-to-right": () => {
+      restoreHiddenOwner();
+      port.moveSurface(surface.id, "right");
+    },
     "pop-out": decl?.popOut
       ? decl.popOut
       : () => {
@@ -111,6 +145,7 @@ export function surfaceFramePolicyFor({
           }
         : () => port.closeSurface(surface.id),
     "close-others": () => {
+      restoreHiddenOwner();
       for (const id of siblings) {
         if (port.state.surfaces[id]?.closePolicy !== "locked") port.closeSurface(id);
       }

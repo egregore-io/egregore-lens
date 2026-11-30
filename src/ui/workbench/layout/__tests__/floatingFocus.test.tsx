@@ -298,6 +298,100 @@ it("keeps an expanded right-rail draft mounted across real rail tab switches and
   expect(mountCount).toBe(1);
 });
 
+it("preserves draft when clicking visible Restore before reopening a hidden right rail, and routes Close/shortcuts to the visible expanded pane", () => {
+  const ids = createIdFactory();
+  const first = openSurface(createDefaultLayout(ids), {
+    kind: "logs",
+    title: "Editor Draft",
+    regionAffinity: "right",
+    placement: "tab",
+  }, ids);
+  const second = openSurface(first.state, {
+    kind: "terminal",
+    title: "Right Logs",
+    regionAffinity: "right",
+    placement: "tab",
+  }, ids);
+  const initialLayout = {
+    ...second.state,
+    activeRegionId: "right" as const,
+    activeSurfaceId: first.surfaceId,
+    regions: {
+      ...second.state.regions,
+      right: { ...second.state.regions.right, activeSurfaceId: first.surfaceId },
+    },
+  };
+  let layout!: ReturnType<typeof useLayoutPort>;
+  let mountCount = 0;
+  function EditorStub({ title }: { title: string }) {
+    useState(() => {
+      if (title === "Editor Draft") mountCount += 1;
+      return true;
+    });
+    return <input aria-label={title} defaultValue="" />;
+  }
+  function Host() {
+    layout = useLayoutPort();
+    useSurfaceFrameHotkeys(layout);
+    return (
+      <TiledLayout
+        port={layout}
+        renderSurface={(surface) => <EditorStub title={surface.title} />}
+      />
+    );
+  }
+  render(
+    <LensRuntimeProvider runtime={createTestRuntime()}>
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral initialLayout={initialLayout}>
+          <Host />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>
+    </LensRuntimeProvider>,
+  );
+
+  const editorInput = screen.getByRole("textbox", { name: "Editor Draft" }) as HTMLInputElement;
+  fireEvent.change(editorInput, { target: { value: "draft before Restore" } });
+  expect(mountCount).toBe(1);
+
+  // Expand editor, then hide the right rail (`closeRegion("right")`).
+  act(() => {
+    layout.maximizeSurface(first.surfaceId);
+  });
+  act(() => {
+    layout.closeRegion("right");
+  });
+  expect(layout.state.regions.right.mode).toBe("closed");
+  expect(layout.state.regions.right.tree).toBeNull();
+  expect(screen.getByRole("textbox", { name: "Editor Draft" })).toBe(editorInput);
+  expect(editorInput.value).toBe("draft before Restore");
+
+  // Click the actual visible Restore button BEFORE reopening the right rail.
+  const restoreBtn = screen.getByRole("button", { name: /restore/i });
+  fireEvent.click(restoreBtn);
+  expect(layout.state.maximized).toBeNull();
+  expect(layout.state.regions.right.mode).toBe("open");
+  expect(layout.state.regions.right.tree).not.toBeNull();
+  expect(layout.state.regions.right.activeSurfaceId).toBe(first.surfaceId);
+  expect(screen.getByRole("textbox", { name: "Editor Draft" })).toBe(editorInput);
+  expect(editorInput.value).toBe("draft before Restore");
+  expect(mountCount).toBe(1);
+
+  // Re-expand, hide the right rail again, and verify Ctrl+W closes the visible expanded editor
+  // (not the occluded main pane) even when focus sits outside the frame.
+  act(() => {
+    layout.maximizeSurface(first.surfaceId);
+  });
+  act(() => {
+    layout.closeRegion("right");
+  });
+  expect(layout.state.regions.right.tree).toBeNull();
+  fireEvent.keyDown(document.body, { key: "w", ctrlKey: true });
+  expect(layout.state.maximized).toBeNull();
+  expect(layout.state.surfaces[first.surfaceId]).toBeUndefined();
+  expect(layout.state.surfaces[second.surfaceId]).toBeDefined();
+});
+
 it.each([
   ["Logs A", "Terminal B"],
   ["Terminal B", "Logs A"],

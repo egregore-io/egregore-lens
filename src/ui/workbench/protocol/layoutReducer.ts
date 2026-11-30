@@ -905,7 +905,7 @@ export function openSurface(
       next.maximized?.regionId === regionId &&
       next.maximized.surfaceId !== existing.id
     ) {
-      next = restoreMaximizedSurface(next);
+      next = clearMaximizedState(next);
     }
     return {
       state: refreshOpenedSurface(focusSurface(next, existing.id), existing.id, input),
@@ -914,7 +914,7 @@ export function openSurface(
   }
 
   if (next.maximized?.regionId === regionId) {
-    next = restoreMaximizedSurface(next);
+    next = clearMaximizedState(next);
   }
 
   // Region-claim contract: exclusive surfaces own the whole region, and any
@@ -1167,7 +1167,7 @@ function focusExistingSurface(
 ): OpenResult {
   let next = state;
   if (next.maximized && next.maximized.surfaceId !== surface.id) {
-    next = restoreMaximizedSurface(next);
+    next = clearMaximizedState(next);
   }
   const overlay = next.floating.find(
     (candidate) => candidate.ref.surfaceId === surface.id,
@@ -1399,7 +1399,7 @@ export function splitSurface(
     activeRegionId: regionId,
     activeSurfaceId: surface.id,
   };
-  if (next.maximized) next = restoreMaximizedSurface(next);
+  if (next.maximized) next = clearMaximizedState(next);
   next = ensureMainInvariant(next, ids);
   return { state: next, surfaceId: surface.id };
 }
@@ -1708,13 +1708,67 @@ export function maximizeSurface(
   };
 }
 
+function clearMaximizedState(
+  state: WorkbenchLayoutState,
+): WorkbenchLayoutState {
+  if (!state.maximized) return state;
+  return removeUnreferencedSurfaces({ ...state, maximized: null });
+}
+
 export function restoreMaximizedSurface(
   state: WorkbenchLayoutState,
 ): WorkbenchLayoutState {
   if (!state.maximized) return state;
+  const { regionId, surfaceId } = state.maximized;
+  let next: WorkbenchLayoutState = { ...state, maximized: null };
+  const region = next.regions[regionId];
+  if (region?.tree && surfaceIdsInTree(region.tree).includes(surfaceId)) {
+    next = withRegion(next, regionId, {
+      ...cloneRegion(region),
+      mode: "open",
+      tree: activateSurfaceInTree(region.tree, surfaceId),
+      activeSurfaceId: surfaceId,
+    });
+    next = {
+      ...next,
+      activeRegionId: regionId,
+      activeSurfaceId: surfaceId,
+    };
+  } else if (
+    region &&
+    !region.tree &&
+    region.previousTree &&
+    surfaceIdsInTree(region.previousTree).includes(surfaceId)
+  ) {
+    // Reopen the owning region onto its preserved tree so restoring an
+    // expanded surface whose rail/dock was hidden un-maximizes in place
+    // without unmounting the live surface or discarding local drafts.
+    let tree: TileNode | null = region.previousTree;
+    const floating = new Set(next.floating.map((overlay) => overlay.ref.surfaceId));
+    for (const id of surfaceIdsInTree(tree)) {
+      if (tree && (floating.has(id) || next.surfaces[id]?.regionAffinity !== regionId)) {
+        tree = closeLeaf(tree, id);
+      }
+    }
+    if (tree && surfaceIdsInTree(tree).includes(surfaceId)) {
+      next = withRegion(next, regionId, {
+        ...cloneRegion(region),
+        mode: "open",
+        tree: activateSurfaceInTree(tree, surfaceId),
+        previousTree: null,
+        activeSurfaceId: surfaceId,
+      });
+      next = {
+        ...next,
+        activeRegionId: regionId,
+        activeSurfaceId: surfaceId,
+      };
+    }
+  }
   // GC: the maximize snapshot may have been the last reference to a surface
-  // (e.g. its region was closed while maximized). Drop orphans on restore.
-  return removeUnreferencedSurfaces({ ...state, maximized: null });
+  // (e.g. its region was closed while maximized after the surface was closed).
+  // Drop orphans on restore.
+  return removeUnreferencedSurfaces(next);
 }
 
 // --- Floating overlays -----------------------------------------------------

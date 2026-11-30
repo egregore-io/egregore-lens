@@ -85,6 +85,8 @@ import { anchorFor, inboxItemsFromRows, isGatewayMessageId, type InboxItem } fro
 const INBOX_ANCHOR_SETTLE_MS = 2_000;
 const EMPTY_SKILLS: readonly AgentSkillEntry[] = [];
 const EMPTY_RECENTS: readonly string[] = [];
+const NO_DELETED_SUB = () => () => undefined;
+const NO_DELETED_VERSION = () => 0;
 import { LaneInbox, useLaneInboxState } from "../LaneInbox";
 
 /** The Lens window is visible and focused: what is on screen is being seen. */
@@ -625,14 +627,18 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     // The stamp the shown rows carry, for an incremental read to keep.
     const stampRef = useRef<{ gateway: string; visit: number } | null>(null);
     useSyncExternalStore(
-      ui.onDeletedThreadChange,
-      ui.deletedThreadVersionSnapshot,
-      ui.deletedThreadVersionSnapshot,
+      ui.onDeletedThreadChange ?? NO_DELETED_SUB,
+      ui.deletedThreadVersionSnapshot ?? NO_DELETED_VERSION,
+      ui.deletedThreadVersionSnapshot ?? NO_DELETED_VERSION,
     );
     const thread =
       mode === "thread"
         ? (snapshot.threads.find((candidate) => candidate.name === target) ??
           null)
+        : null;
+    const explicitThreadId =
+      mode === "thread" && typeof params.threadId === "string" && params.threadId.trim()
+        ? params.threadId.trim()
         : null;
     const capturedThreadIncarnationRef = useRef<{
       key: string;
@@ -640,7 +646,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     } | null>(null);
     const threadMountKey =
       mode === "thread"
-        ? `${capturedRuntimeGateway}\0${target}\0${snapshot.sourceEpoch ?? 0}`
+        ? `${capturedRuntimeGateway}\0${target}\0${snapshot.sourceEpoch ?? 0}\0${explicitThreadId ?? ""}`
         : "";
     if (mode === "thread") {
       const observedThreadId = thread?.threadId?.trim() || null;
@@ -648,7 +654,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       if (!prev || prev.key !== threadMountKey) {
         capturedThreadIncarnationRef.current = {
           key: threadMountKey,
-          threadId: observedThreadId,
+          threadId: explicitThreadId ?? observedThreadId,
         };
       } else if (!prev.threadId && observedThreadId) {
         prev.threadId = observedThreadId;
@@ -670,7 +676,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       mode === "thread" &&
       !linkedSourceBlocked &&
       Boolean(capturedThreadId) &&
-      ui.isThreadIncarnationDeleted(capturedRuntimeGateway, capturedThreadId);
+      Boolean(ui.isThreadIncarnationDeleted?.(capturedRuntimeGateway, capturedThreadId));
     const threadDeleted =
       mode === "thread" &&
       !linkedSourceBlocked &&

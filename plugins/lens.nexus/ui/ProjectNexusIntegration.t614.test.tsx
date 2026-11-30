@@ -2,6 +2,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProjectWidgetManagerContext } from "@/ui/design/primitives/projectWidgetSlots";
+import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
+import {
+  createDefaultLayout,
+  createIdFactory,
+  openSurface,
+} from "@/ui/workbench/protocol/layoutReducer";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import type {
   PluginContext,
@@ -12,8 +18,10 @@ import type { NexusThread } from "./model";
 import type { NexusSnapshot } from "./store";
 import { NexusUi } from "./runtime";
 import { makeConversation } from "./components/Conversation";
+import { makeFramedConversation } from "./laneHeader";
 import {
   NEXUS_THREAD_LINK_KIND,
+  openProjectNexusLink,
   ProjectNexusIntegrationView,
   type ProjectNexusUi,
 } from "./ProjectNexusIntegration";
@@ -833,5 +841,209 @@ describe("T-614 project rail channel deletion with confirmation", () => {
     });
     expect(harness.deleteThread).toHaveBeenCalledTimes(1);
     expect(actions.remove).not.toHaveBeenCalled();
+  });
+
+  it("retires the mounted framed channel header and blocks stale membership mutations when replaced by a new threadId", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    let threads: NexusThread[] = [
+      { name: "sprint-sync", threadId: "t_original", members: ["ada"], lastAt: 1000 },
+    ];
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "status") {
+        return { configured: true, connected: true, gatewayUrl: GATEWAY, writeAuthenticated: true };
+      }
+      if (verb === "members") {
+        return {
+          members: [
+            { name: "ada", agentId: "a_1", sessionId: "s_1", presence: "online" },
+            { name: "eve", agentId: "a_2", sessionId: "s_2", presence: "online" },
+          ],
+        };
+      }
+      if (verb === "channel_roster") {
+        return {
+          members: [
+            { name: "ada", agentId: "a_1", sessionId: "s_1", presence: "online", kind: "agent" },
+            { name: "eve", agentId: "a_2", sessionId: "s_2", presence: "online", kind: "agent" },
+          ],
+        };
+      }
+      if (verb === "threads") return { threads };
+      if (verb === "thread_history") {
+        return { entries: [{ from: "ada", when: 1000, summary: null, body: "Framed original message" }] };
+      }
+      if (verb === "thread_metadata") return { metadata: {} };
+      if (verb === "delete_thread") {
+        threads = [{ name: "sprint-sync", threadId: "t_replacement", members: ["bob"], lastAt: 2000 }];
+        return { ok: true };
+      }
+      if (verb === "add_thread_member" || verb === "remove_thread_member") return { ok: true };
+      return {};
+    });
+    const ctx = {
+      backend: { invoke },
+      events: { on: () => () => undefined },
+      storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => undefined },
+      nav: { openSurface: vi.fn() },
+      fail: vi.fn(),
+      chatPlane: createChatPlaneContract(),
+    } as unknown as PluginContext;
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const Framed = makeFramedConversation(ui, makeConversation(ui));
+      const openA = openProjectNexusLink(ui.store.getSnapshot(), {
+        projectId: "proj-1",
+        selectedId: "link-thread-sprint-sync",
+        runtimeLinks: [makeThreadLink("sprint-sync")],
+      });
+      render(
+        <SurfaceFrame
+          frameKey="thread-a"
+          placement="split"
+          title="# sprint-sync"
+          policy={() => ({ placement: "split", title: "# sprint-sync", handlers: {} })}
+        >
+          <Framed
+            params={openA.params ?? {}}
+            chatBinding={openA.chatBinding}
+            active
+            updateParams={() => {}}
+          />
+        </SurfaceFrame>,
+      );
+
+      await screen.findByText("Framed original message");
+      expect(screen.getByPlaceholderText("Message # sprint-sync…")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Members (1)" })).toBeTruthy();
+
+      // Open Add members dialog on A before deleting A & recreating B.
+      const membersBtn = screen.getByRole("button", { name: "Members (1)" });
+      fireEvent.pointerDown(membersBtn, { button: 0, ctrlKey: false });
+      fireEvent.click(membersBtn);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Add member" }));
+      await screen.findByRole("dialog", { name: "Add members" });
+
+      await act(async () => {
+        await ui.deleteThread("sprint-sync", {
+          expectedGatewayUrl: GATEWAY,
+          expectedThreadId: "t_original",
+          navigate: false,
+        });
+      });
+
+      // Retired A frame must close the held Members dialog, hide Members controls,
+      // and retire the composer even though replacement B now owns #sprint-sync.
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add members" })).toBeNull());
+      expect(screen.queryByRole("button", { name: /^Members \(/ })).toBeNull();
+      expect(screen.queryByPlaceholderText("Message # sprint-sync…")).toBeNull();
+
+      // Direct membership write carrying A's stale incarnation refuses at dispatch.
+      await expect(
+        ui.addThreadMember("sprint-sync", "eve", {
+          gatewayUrl: GATEWAY,
+          sourceEpoch: 1,
+          threadId: "t_original",
+        }),
+      ).rejects.toThrow(/membership source has changed/i);
+      await expect(
+        ui.removeThreadMember("sprint-sync", "bob", {
+          gatewayUrl: GATEWAY,
+          sourceEpoch: 1,
+          threadId: "t_original",
+        }),
+      ).rejects.toThrow(/membership source has changed/i);
+      expect(invoke).not.toHaveBeenCalledWith("add_thread_member", expect.anything());
+      expect(invoke).not.toHaveBeenCalledWith("remove_thread_member", expect.anything());
+    } finally {
+      ui.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("opens a distinct side-chat pane for a replacement channel while deduping same-incarnation clicks", () => {
+    const link = makeThreadLink("sprint-sync");
+    const snapA: NexusSnapshot = {
+      status: { configured: true, connected: true, gatewayUrl: GATEWAY },
+      gatewayOffline: false,
+      loading: false,
+      members: [],
+      threads: [{ name: "sprint-sync", threadId: "t_original", members: ["ada"], lastAt: 1000 }],
+      runtimes: [],
+      avatars: new Map(),
+      conversationRevisions: {},
+      errors: {},
+      sourceEpoch: 1,
+      rosterEpoch: 1,
+    };
+    const snapB: NexusSnapshot = {
+      ...snapA,
+      threads: [{ name: "sprint-sync", threadId: "t_replacement", members: ["bob"], lastAt: 2000 }],
+    };
+
+    const targetA = openProjectNexusLink(snapA, {
+      projectId: "proj-1",
+      selectedId: link.id,
+      runtimeLinks: [link],
+    });
+    const targetA2 = openProjectNexusLink(snapA, {
+      projectId: "proj-1",
+      selectedId: link.id,
+      runtimeLinks: [link],
+    });
+    const targetB = openProjectNexusLink(snapB, {
+      projectId: "proj-1",
+      selectedId: link.id,
+      runtimeLinks: [link],
+    });
+
+    expect(targetA.params).toMatchObject({ mode: "thread", target: "sprint-sync", threadId: "t_original" });
+    expect(targetB.params).toMatchObject({ mode: "thread", target: "sprint-sync", threadId: "t_replacement" });
+
+    const ids = createIdFactory(1);
+    let layout = createDefaultLayout(ids);
+    const openSide = (t: typeof targetA) => {
+      const opened = openSurface(
+        layout,
+        {
+          kind: "extension",
+          extensionId: t.extensionId,
+          extensionSurfaceId: t.surfaceId,
+          params: t.params,
+          title: t.title,
+          chatBinding: t.chatBinding,
+          regionAffinity: "right",
+        },
+        ids,
+      );
+      layout = opened.state;
+      return opened.surfaceId;
+    };
+
+    const paneAId = openSide(targetA);
+    expect(
+      Object.values(layout.surfaces).filter((s) => s.extensionSurfaceId === "nexus-side-chat"),
+    ).toHaveLength(1);
+
+    // Clicking the same incarnation A again dedupes and refocuses pane A.
+    expect(openSide(targetA2)).toBe(paneAId);
+    expect(
+      Object.values(layout.surfaces).filter((s) => s.extensionSurfaceId === "nexus-side-chat"),
+    ).toHaveLength(1);
+
+    // Clicking replacement B opens a NEW pane without closing or refocusing retired pane A.
+    const paneBId = openSide(targetB);
+    expect(paneBId).not.toBe(paneAId);
+    const sidePanes = Object.values(layout.surfaces).filter(
+      (s) => s.extensionSurfaceId === "nexus-side-chat",
+    );
+    expect(sidePanes).toHaveLength(2);
+    expect(layout.surfaces[paneBId]?.params).toMatchObject({ threadId: "t_replacement" });
+
+    // Clicking replacement B again dedupes onto pane B.
+    expect(openSide(targetB)).toBe(paneBId);
+    expect(
+      Object.values(layout.surfaces).filter((s) => s.extensionSurfaceId === "nexus-side-chat"),
+    ).toHaveLength(2);
   });
 });

@@ -42,7 +42,8 @@
           "projectId",
           "agentId",
           "sessionId",
-          "gatewayUrl"
+          "gatewayUrl",
+          "threadId"
         ]
       },
       {
@@ -84,6 +85,7 @@
           "agentId",
           "sessionId",
           "gatewayUrl",
+          "threadId",
           "projectId"
         ]
       },

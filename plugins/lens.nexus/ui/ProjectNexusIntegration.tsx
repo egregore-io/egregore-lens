@@ -289,8 +289,13 @@ export function openProjectNexusLink(
   // A thread opens as its own RIGHT-panel tab, one per exact Gateway + name;
   // the dashboard stays in the centre.
   if (resolution.kind === NEXUS_THREAD_LINK_KIND) {
+    const threadId = resolution.thread.threadId?.trim() || undefined;
     return exactThreadSideChatTarget(
-      { gatewayUrl: resolution.gatewayUrl, thread: resolution.thread.name },
+      {
+        gatewayUrl: resolution.gatewayUrl,
+        thread: resolution.thread.name,
+        ...(threadId ? { threadId } : {}),
+      },
       input.projectId,
     );
   }

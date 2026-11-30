@@ -4457,6 +4457,9 @@ export class NexusUi {
   private membershipTarget(name: string, source?: ChannelMembershipSource) {
     const snapshot = this.store.getSnapshot();
     if (!source) return snapshot.threads.find(thread => thread.name === name);
+    if (source.threadId && this.isThreadIncarnationDeleted(source.gatewayUrl, source.threadId)) {
+      throw new Error("Channel membership source has changed. Reopen Members.");
+    }
     const thread = membershipThread(snapshot, name, source);
     if (!thread) throw new Error("Channel membership source has changed. Reopen Members.");
     return thread;

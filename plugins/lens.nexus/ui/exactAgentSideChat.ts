@@ -27,7 +27,60 @@ const NEXUS_PLUGIN_ID = "lens.nexus";
 const NEXUS_AGENT_BINDING_KIND = "lens.plugins.nexus.agent";
 const NEXUS_THREAD_BINDING_KIND = "lens.plugins.nexus.thread";
 const EXACT_TARGET_KEYS = ["agentId", "gatewayUrl", "mode", "sessionId"];
+const LEGACY_EXACT_TARGET_KEYS = new Set([
+  "mode",
+  "target",
+  "agentId",
+  "sessionId",
+  "gatewayUrl",
+]);
 const EXACT_THREAD_TARGET_KEYS = ["gatewayUrl", "mode", "target"];
+
+/**
+ * Normalize a pre-upgrade Nexus exact-session target (which also carried the
+ * display-name `target` key alongside `gatewayUrl`, `agentId`, and `sessionId`)
+ * to the canonical name-free tuple. Name-only targets, missing IDs, or targets
+ * carrying extra selectors (such as `me`) are left untouched.
+ */
+export function normalizeNexusChatBindingTarget(
+  target: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  if (target.mode !== "session") return target;
+  for (const key of Object.keys(target)) {
+    if (!LEGACY_EXACT_TARGET_KEYS.has(key)) return target;
+  }
+  if (
+    target.target !== undefined &&
+    (typeof target.target !== "string" || target.target.trim().length === 0)
+  ) {
+    return target;
+  }
+  const gatewayUrl =
+    typeof target.gatewayUrl === "string" && target.gatewayUrl.trim() === target.gatewayUrl
+      ? target.gatewayUrl
+      : "";
+  const agentId =
+    typeof target.agentId === "string" && target.agentId.trim() === target.agentId
+      ? target.agentId
+      : "";
+  const sessionId =
+    typeof target.sessionId === "string" && target.sessionId.trim() === target.sessionId
+      ? target.sessionId
+      : "";
+  if (!gatewayUrl || !agentId || !sessionId) return target;
+  if (
+    target.target === undefined &&
+    Object.keys(target).length === EXACT_TARGET_KEYS.length
+  ) {
+    return target;
+  }
+  return {
+    mode: "session",
+    gatewayUrl,
+    agentId,
+    sessionId,
+  };
+}
 
 export type ExactAgentIdentity = Readonly<{
   gatewayUrl: string;

@@ -133,6 +133,9 @@ export function deriveViewState(input: DeriveViewStateInput): ViewState {
         // is not identity and must not enter the history ref (6 viewState
         // tests). Real plugin/session titles are non-empty and still flow.
         ...(surface.title ? { title: surface.title } : {}),
+        ...(surface.chatBinding
+          ? { surfaceId: surface.id, chatBinding: surface.chatBinding }
+          : {}),
       },
       surfaceIds: mainSurfaceIds,
     };

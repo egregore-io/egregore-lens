@@ -34,6 +34,9 @@ export type ResolvedChatPaneBinding = Readonly<{
 export type ChatPaneBindingResolver = Readonly<{
   id: string;
   resolve(binding: ChatPaneBinding): ResolvedChatPaneBinding | null;
+  normalizeTarget?(
+    target: Readonly<Record<string, unknown>>,
+  ): Readonly<Record<string, unknown>>;
 }>;
 
 /**
@@ -80,10 +83,33 @@ type ResolverEntry = Readonly<{
   owner: ChatPaneBindingResolverOwner | null;
   lifetime: LifetimeRecord | null;
   resolve(binding: ChatPaneBinding): ResolvedChatPaneBinding | null;
+  normalizeTarget?(
+    target: Readonly<Record<string, unknown>>,
+  ): Readonly<Record<string, unknown>>;
 }>;
 
 const resolvers = new Map<string, ResolverEntry>();
 const lifetimeRecords = new WeakMap<object, LifetimeRecord>();
+const normalizerReadyListeners = new Set<() => void>();
+
+function notifyNormalizerReady(): void {
+  for (const listener of [...normalizerReadyListeners]) {
+    try {
+      listener();
+    } catch {
+      // Keep registry notifications isolated from listener failures.
+    }
+  }
+}
+
+export function subscribeChatPaneBindingNormalizers(
+  listener: () => void,
+): () => void {
+  normalizerReadyListeners.add(listener);
+  return () => {
+    normalizerReadyListeners.delete(listener);
+  };
+}
 
 export function createChatPaneBindingResolverLifetime(
   pluginId: string,
@@ -97,7 +123,17 @@ export function createChatPaneBindingResolverLifetime(
   const lifetime: ChatPaneBindingResolverLifetime = Object.freeze({
     owner: record.owner,
     markReady() {
-      if (record.state === "activating") record.state = "ready";
+      if (record.state === "activating") {
+        record.state = "ready";
+        let hasNormalizer = false;
+        for (const entry of record.entries) {
+          if (entry.normalizeTarget && resolvers.get(entry.id) === entry) {
+            hasNormalizer = true;
+            break;
+          }
+        }
+        if (hasNormalizer) notifyNormalizerReady();
+      }
     },
     revoke() {
       record.state = "revoked";
@@ -131,11 +167,18 @@ export function registerChatPaneBindingResolver(
   }
 
   const registeredResolver = id === resolver.id ? resolver : { ...resolver, id };
+  const normalizeTarget = registeredResolver.normalizeTarget;
   return insertResolverEntry({
     id,
     owner: null,
     lifetime: null,
     resolve: (binding) => registeredResolver.resolve(binding),
+    ...(typeof normalizeTarget === "function"
+      ? {
+          normalizeTarget: (target) =>
+            Reflect.apply(normalizeTarget, registeredResolver, [target]),
+        }
+      : {}),
   });
 }
 
@@ -160,10 +203,16 @@ export function registerOwnedChatPaneBindingResolver(
     new Error(`[plugin-gate] ${pluginId}: chat pane binding resolver ${message}`);
   let rawId: unknown;
   let resolve: unknown;
+  let normalizeTarget: unknown;
   try {
-    const candidate = resolver as { id?: unknown; resolve?: unknown };
+    const candidate = resolver as {
+      id?: unknown;
+      resolve?: unknown;
+      normalizeTarget?: unknown;
+    };
     rawId = candidate.id;
     resolve = candidate.resolve;
+    normalizeTarget = candidate.normalizeTarget;
   } catch {
     throw gate("could not be read.");
   }
@@ -178,6 +227,9 @@ export function registerOwnedChatPaneBindingResolver(
     throw gate(`${JSON.stringify(id)} must be "${pluginId}.<name>".`);
   }
   if (typeof resolve !== "function") throw gate(`${JSON.stringify(id)}: resolve must be a function.`);
+  if (normalizeTarget !== undefined && typeof normalizeTarget !== "function") {
+    throw gate(`${JSON.stringify(id)}: normalizeTarget must be a function.`);
+  }
 
   const existing = resolvers.get(id);
   if (existing) {
@@ -198,6 +250,16 @@ export function registerOwnedChatPaneBindingResolver(
     lifetime: record,
     resolve: (binding) =>
       Reflect.apply(resolve as ChatPaneBindingResolver["resolve"], resolver, [binding]),
+    ...(typeof normalizeTarget === "function"
+      ? {
+          normalizeTarget: (target: Readonly<Record<string, unknown>>) =>
+            Reflect.apply(
+              normalizeTarget as NonNullable<ChatPaneBindingResolver["normalizeTarget"]>,
+              resolver,
+              [target],
+            ),
+        }
+      : {}),
   });
 }
 
@@ -224,6 +286,12 @@ function insertResolverEntry(fields: ResolverEntry): () => void {
   replaced?.lifetime?.entries.delete(replaced);
   resolvers.set(entry.id, entry);
   entry.lifetime?.entries.add(entry);
+  if (
+    entry.normalizeTarget &&
+    (!entry.lifetime || entry.lifetime.state === "ready")
+  ) {
+    notifyNormalizerReady();
+  }
   let disposed = false;
   return () => {
     if (disposed) return;
@@ -289,12 +357,47 @@ export function chatPaneBindingEquals(
   return chatPaneBindingKey(left) === chatPaneBindingKey(right);
 }
 
+function normalizedTargetForBinding(
+  binding: ChatPaneBinding,
+): Readonly<Record<string, unknown>> {
+  const entry = resolvers.get(binding.resolverId);
+  if (!entry?.normalizeTarget) return binding.target;
+  if (entry.lifetime && entry.lifetime.state !== "ready") return binding.target;
+  let normalized: unknown;
+  try {
+    normalized = entry.normalizeTarget(binding.target);
+  } catch {
+    return binding.target;
+  }
+  if (
+    entry.lifetime &&
+    (entry.lifetime.state !== "ready" || resolvers.get(binding.resolverId) !== entry)
+  ) {
+    return binding.target;
+  }
+  return isDurableTarget(normalized) ? normalized : binding.target;
+}
+
+export function normalizeChatPaneBinding(
+  binding: ChatPaneBinding,
+): ChatPaneBinding {
+  if (!isChatPaneBinding(binding)) return binding;
+  const normalized = normalizedTargetForBinding(binding);
+  if (
+    normalized === binding.target ||
+    stableStringify(normalized) === stableStringify(binding.target)
+  ) {
+    return binding;
+  }
+  return { ...binding, target: normalized };
+}
+
 export function chatPaneBindingKey(binding: ChatPaneBinding): string {
   if (!isChatPaneBinding(binding)) {
     throw new Error("Invalid chat pane binding cannot produce a stable key.");
   }
 
-  return `${binding.resolverId}:${stableStringify(binding.target)}`;
+  return `${binding.resolverId}:${stableStringify(normalizedTargetForBinding(binding))}`;
 }
 
 export function chatPaneBindingSurfaceId(

@@ -46,6 +46,7 @@ import { makeNexusPane } from "./components/NexusPane";
 import { makeNexusContextPane } from "./components/NexusContextPane";
 import { makeRailSection } from "./components/RailSection";
 import { conversationTitle, NexusUi } from "./runtime";
+import { normalizeNexusChatBindingTarget } from "./exactAgentSideChat";
 import { createNexusTerminalProvider } from "./terminalProvider";
 import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
 import { bindNexusChat } from "./interop";
@@ -120,6 +121,7 @@ const plugin: LensPlugin = {
     unregisterConversationResolver?.();
     unregisterConversationResolver = ctx.chatPlane.registerResolver({
       id: "lens.nexus.conversation",
+      normalizeTarget: normalizeNexusChatBindingTarget,
       resolve(binding) {
         const mode = binding.target.mode;
         const explicitAgentId =

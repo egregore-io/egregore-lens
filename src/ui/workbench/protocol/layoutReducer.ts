@@ -36,7 +36,11 @@ import {
 } from "../contracts/conformanceGate";
 import { buildRegionVacancyContract } from "../contracts/buildRegionVacancyContract";
 import { defaultDetachableForSurface } from "../surfaces/surfacePaneIds";
-import { chatPaneBindingEquals } from "./chatPaneBinding";
+import {
+  chatPaneBindingEquals,
+  chatPaneBindingKey,
+  normalizeChatPaneBinding,
+} from "./chatPaneBinding";
 import { enforceSurfaceOpenInputPolicy } from "./surfaceOpenInputContract";
 import {
   assertRegionHasCapacity,
@@ -2013,4 +2017,160 @@ export function resizeRegion(
   const region = cloneRegion(state.regions[regionId]);
   if (region.size === clamped) return state;
   return withRegion(state, regionId, { ...region, size: clamped });
+}
+
+/**
+ * Normalize legacy `chatBinding` targets through their registered resolver
+ * normalizers and deduplicate any surfaces that resolve to the same chat
+ * identity across regions, floating overlays, and preserved rail trees so one
+ * chat always occupies at most one surface.
+ */
+export function normalizeLayoutChatBindings(
+  state: WorkbenchLayoutState,
+): WorkbenchLayoutState {
+  const orderedIds: string[] = [];
+  const visited = new Set<string>();
+  const pushId = (id: string | null | undefined) => {
+    if (!id || visited.has(id)) return;
+    visited.add(id);
+    orderedIds.push(id);
+  };
+
+  // Priority: main (active first) -> floating (topmost first) -> open optional
+  // regions (active first) -> closed optional regions' preserved trees.
+  const mainIds = surfaceIdsInTree(state.regions.main.tree);
+  if (
+    state.regions.main.activeSurfaceId &&
+    mainIds.includes(state.regions.main.activeSurfaceId)
+  ) {
+    pushId(state.regions.main.activeSurfaceId);
+  }
+  for (const id of mainIds) pushId(id);
+
+  for (const overlay of [...state.floating].sort((a, b) => b.zIndex - a.zIndex)) {
+    pushId(overlay.ref.surfaceId);
+  }
+
+  for (const regionId of ["right", "bottom", "left"] as const) {
+    const region = state.regions[regionId];
+    const ids = surfaceIdsInTree(region.tree);
+    if (region.activeSurfaceId && ids.includes(region.activeSurfaceId)) {
+      pushId(region.activeSurfaceId);
+    }
+    for (const id of ids) pushId(id);
+  }
+
+  for (const regionId of ["right", "bottom", "left"] as const) {
+    const region = state.regions[regionId];
+    for (const id of surfaceIdsInTree(region.previousTree ?? null)) {
+      pushId(id);
+    }
+  }
+
+  const seen = new Map<string, string>();
+  const duplicates = new Set<string>();
+  let normalizedSurfaces: Record<string, SurfaceInstance> | null = null;
+
+  for (const surfaceId of orderedIds) {
+    const surface = state.surfaces[surfaceId];
+    if (!surface?.chatBinding) continue;
+    let normalizedBinding;
+    let bindingKey: string;
+    try {
+      normalizedBinding = normalizeChatPaneBinding(surface.chatBinding);
+      bindingKey = chatPaneBindingKey(normalizedBinding);
+    } catch {
+      continue;
+    }
+    const identityKey =
+      surface.kind === "extension"
+        ? `ext:${surface.extensionId ?? ""}:${surface.extensionSurfaceId ?? ""}:${bindingKey}`
+        : `${surface.kind}:${bindingKey}`;
+    const winner = seen.get(identityKey);
+    if (winner === undefined) {
+      seen.set(identityKey, surfaceId);
+      if (normalizedBinding !== surface.chatBinding) {
+        normalizedSurfaces ??= { ...state.surfaces };
+        normalizedSurfaces[surfaceId] = {
+          ...surface,
+          chatBinding: normalizedBinding,
+        };
+      }
+    } else if (winner !== surfaceId) {
+      duplicates.add(surfaceId);
+    }
+  }
+
+  if (!normalizedSurfaces && duplicates.size === 0) return state;
+
+  let next: WorkbenchLayoutState = normalizedSurfaces
+    ? { ...state, surfaces: normalizedSurfaces }
+    : state;
+
+  if (duplicates.size === 0) return next;
+
+  const nextFloating = next.floating.filter(
+    (overlay) => !duplicates.has(overlay.ref.surfaceId),
+  );
+  if (nextFloating.length !== next.floating.length) {
+    next = { ...next, floating: nextFloating };
+  }
+
+  for (const region of Object.values(next.regions)) {
+    let cleanedTree = region.tree;
+    let cleanedPrevious = region.previousTree ?? null;
+    for (const dupId of duplicates) {
+      if (cleanedTree) cleanedTree = closeLeaf(cleanedTree, dupId);
+      if (cleanedPrevious) cleanedPrevious = closeLeaf(cleanedPrevious, dupId);
+    }
+    if (
+      cleanedTree === region.tree &&
+      cleanedPrevious === (region.previousTree ?? null)
+    ) {
+      continue;
+    }
+    if (cleanedTree === null && isOptionalRegion(region.id)) {
+      next = withRegion(next, region.id, {
+        ...cloneRegion(region),
+        mode: "closed",
+        tree: null,
+        previousTree: cleanedPrevious,
+        activeSurfaceId: null,
+      });
+    } else {
+      next = withRegion(next, region.id, {
+        ...cloneRegion(region),
+        tree: cleanedTree,
+        previousTree: cleanedPrevious,
+        activeSurfaceId: survivingSelection(cleanedTree, region.activeSurfaceId),
+      });
+    }
+  }
+
+  if (next.maximized && duplicates.has(next.maximized.surfaceId)) {
+    next = { ...next, maximized: null };
+  }
+
+  if (next.activeSurfaceId && duplicates.has(next.activeSurfaceId)) {
+    const activeRegion = next.regions[next.activeRegionId];
+    const survivingInRegion =
+      activeRegion && activeRegion.mode === "open"
+        ? activeRegion.activeSurfaceId
+        : null;
+    if (survivingInRegion) {
+      next = { ...next, activeSurfaceId: survivingInRegion };
+    } else {
+      const mainFallback =
+        next.regions.main.activeSurfaceId ??
+        firstSurfaceId(next.regions.main.tree) ??
+        next.activeSurfaceId;
+      next = {
+        ...next,
+        activeRegionId: "main",
+        activeSurfaceId: mainFallback,
+      };
+    }
+  }
+
+  return removeUnreferencedSurfaces(next);
 }

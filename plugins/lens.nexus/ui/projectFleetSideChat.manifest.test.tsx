@@ -26,13 +26,14 @@ import {
 } from "@/stores/extensions/extensionHost";
 import "@/stores/extensions/extensionPaneContributions";
 import { LayoutMaxProvider, LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { deserializeLayout, serializeLayout } from "@/stores/workbench/layout/persistence";
 import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { dismissToast, useToasts } from "@/stores/toasts";
-import { surfaceIdsInTree } from "@/ui/workbench/protocol";
+import { chatPaneBindingSurfaceId, surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
 import { Owner } from "@/ui/extensions/action-board/ActionBoardList";
 import { normalizeActionItem } from "@/ui/extensions/action-board/actionBoardModel";
@@ -522,6 +523,308 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(afterBack.surfaces[afterBack.regions.main.activeSurfaceId!]).toMatchObject({
       extensionSurfaceId: "projects-dashboard",
       params: { projectId: "p0" },
+    });
+  });
+
+  it("T-598 reviewer: Forward restores the moved center chat without opening a right copy", async () => {
+    await registerAndActivateNexus();
+    registerDashboard();
+    const { current, dashboardId } = await mountOnDashboard();
+    await waitFor(() =>
+      expect(current().fleet.members.find((member) => member.label === "ada")).toMatchObject({ openable: true }),
+    );
+    pickAda(current);
+    await waitFor(() => expect(rightSideChats(current)).toHaveLength(1));
+    const [chatId] = rightSideChats(current);
+    const binding = current().layout.state.surfaces[chatId!]?.chatBinding;
+    expect(binding).toBeDefined();
+
+    await act(async () => {
+      current().layout.moveSurface(chatId!, "main");
+    });
+    await act(async () => {
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(chatId);
+    expect(rightSideChats(current)).toEqual([]);
+
+    act(() => current().navigation.back());
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+    expect(current().navigation.canGoForward).toBe(true);
+    act(() => current().navigation.forward());
+    expect({
+      main: current().layout.state.regions.main.activeSurfaceId,
+      right: rightSideChats(current),
+      binding: current().layout.state.surfaces[chatId!]?.chatBinding,
+    }).toEqual({ main: chatId, right: [], binding });
+  });
+
+  it("T-598: Forward after closing a moved center chat reopens it in center with exact binding", async () => {
+    await registerAndActivateNexus();
+    registerDashboard();
+    const { current, dashboardId } = await mountOnDashboard();
+    await waitFor(() =>
+      expect(current().fleet.members.find((member) => member.label === "ada")).toMatchObject({ openable: true }),
+    );
+    pickAda(current);
+    await waitFor(() => expect(rightSideChats(current)).toHaveLength(1));
+    const [chatId] = rightSideChats(current);
+    const binding = current().layout.state.surfaces[chatId!]?.chatBinding;
+    expect(binding).toBeDefined();
+
+    await act(async () => {
+      current().layout.moveSurface(chatId!, "main");
+    });
+    await act(async () => {
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+    });
+    act(() => current().navigation.back());
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+    act(() => current().layout.closeSurface(chatId!));
+    expect(current().layout.state.surfaces[chatId!]).toBeUndefined();
+
+    act(() => current().navigation.forward());
+    const afterForward = current().layout.state;
+    const activeMain = afterForward.surfaces[afterForward.regions.main.activeSurfaceId!];
+    expect(rightSideChats(current)).toEqual([]);
+    expect(activeMain).toMatchObject({
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-side-chat",
+      regionAffinity: "main",
+      chatBinding: binding,
+    });
+  });
+
+  it("T-598: restores a pre-upgrade side-chat tab with target in chatBinding, moves it center, and reopens from Fleet or Nexus without duplicating", async () => {
+    const legacyBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "session", target: "ada", agentId: "a_ada", sessionId: "s_1", gatewayUrl: A },
+      bindingRef: {
+        subject: { kind: "lens.plugins.nexus.agent", id: "ada", label: "ada" },
+        title: "ada",
+      },
+      metadata: { mode: "session", source: "nexus" },
+    } as const;
+    const baseSurfaceId = "extension:lens.nexus:nexus-side-chat:right";
+    // Compute pre-upgrade ID before the resolver's normalizeTarget is registered.
+    const legacyId = chatPaneBindingSurfaceId(baseSurfaceId, {
+      resolverId: legacyBinding.resolverId,
+      target: legacyBinding.target,
+    });
+
+    await registerAndActivateNexus();
+    registerDashboard();
+    const { current, dashboardId } = await mountOnDashboard();
+    await waitFor(() =>
+      expect(current().fleet.members.find((member) => member.label === "ada")).toMatchObject({ openable: true }),
+    );
+
+    const currentId = chatPaneBindingSurfaceId(baseSurfaceId, {
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "session", gatewayUrl: A, agentId: "a_ada", sessionId: "s_1" },
+    });
+    expect(legacyId).not.toBe(currentId);
+
+    const baseState = current().layout.state;
+    const restoredSnapshot = deserializeLayout(
+      serializeLayout({
+        ...baseState,
+        regions: {
+          ...baseState.regions,
+          right: {
+            ...baseState.regions.right,
+            mode: "open",
+            tree: { id: "legacy-right-leaf", type: "leaf", surfaceId: legacyId },
+            previousTree: null,
+            activeSurfaceId: legacyId,
+          },
+        },
+        surfaces: {
+          ...baseState.surfaces,
+          [legacyId]: {
+            id: legacyId,
+            kind: "extension",
+            title: "ada",
+            closePolicy: "close-region-if-last",
+            regionAffinity: "right",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus-side-chat",
+            params: { mode: "session", target: "ada", agentId: "a_ada", sessionId: "s_1", gatewayUrl: A },
+            chatBinding: legacyBinding,
+          },
+        },
+      }),
+    );
+    expect(restoredSnapshot).not.toBeNull();
+
+    act(() => current().layout.restoreLayout(restoredSnapshot!));
+    act(() => current().layout.restoreRegion("right"));
+    expect(rightSideChats(current)).toEqual([legacyId]);
+    expect(current().layout.state.surfaces[legacyId]?.chatBinding?.target).toEqual({
+      mode: "session",
+      gatewayUrl: A,
+      agentId: "a_ada",
+      sessionId: "s_1",
+    });
+
+    await act(async () => {
+      current().layout.moveSurface(legacyId, "main");
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(legacyId);
+    expect(rightSideChats(current)).toEqual([]);
+
+    act(() => current().layout.focusSurface(dashboardId));
+    pickAda(current);
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(legacyId);
+    expect(rightSideChats(current)).toEqual([]);
+
+    act(() => current().layout.focusSurface(dashboardId));
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("lens:nexus-open-lane", {
+          detail: { mode: "session", target: "ada" },
+        }),
+      );
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(legacyId);
+    expect(rightSideChats(current)).toEqual([]);
+    expect(current().layout.state.surfaces[currentId]).toBeUndefined();
+  });
+
+  it("T-598: normalizes and deduplicates a pre-upgrade saved layout on load (including after late plugin activation) without collapsing distinct or name-only chats", async () => {
+    const baseSurfaceId = "extension:lens.nexus:nexus-side-chat:right";
+    const legacyBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "session", target: "ada", agentId: "a_ada", sessionId: "s_1", gatewayUrl: A },
+    };
+    const canonicalBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "session", gatewayUrl: A, agentId: "a_ada", sessionId: "s_1" },
+    };
+    const nameOnlyBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "session", target: "ada" },
+    };
+    const otherGateway = "http://127.0.0.1:4200";
+    const otherGatewayBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "session", target: "ada", agentId: "a_ada", sessionId: "s_1", gatewayUrl: otherGateway },
+    };
+    const legacyId = chatPaneBindingSurfaceId(baseSurfaceId, legacyBinding);
+    const canonicalId = chatPaneBindingSurfaceId(baseSurfaceId, canonicalBinding);
+    const nameOnlyId = chatPaneBindingSurfaceId(baseSurfaceId, nameOnlyBinding);
+    const otherGatewayId = chatPaneBindingSurfaceId(baseSurfaceId, otherGatewayBinding);
+    expect(legacyId).not.toBe(canonicalId);
+
+    // Mount BEFORE Nexus activates (simulating real boot where localStorage
+    // layout hydrates before plugins finish activating).
+    registerDashboard();
+    const { current, dashboardId } = await mountOnDashboard();
+    const baseState = current().layout.state;
+    const preBootRestored = deserializeLayout(
+      serializeLayout({
+        ...baseState,
+        regions: {
+          ...baseState.regions,
+          main: {
+            ...baseState.regions.main,
+            tree: {
+              id: "main-leaf-preboot",
+              type: "leaf",
+              surfaceId: legacyId,
+              tabSurfaceIds: [dashboardId, legacyId],
+            },
+            activeSurfaceId: legacyId,
+          },
+          right: {
+            ...baseState.regions.right,
+            mode: "open",
+            tree: {
+              id: "right-leaf-preboot",
+              type: "leaf",
+              surfaceId: canonicalId,
+              tabSurfaceIds: [canonicalId, nameOnlyId, otherGatewayId],
+            },
+            previousTree: null,
+            activeSurfaceId: canonicalId,
+          },
+        },
+        surfaces: {
+          ...baseState.surfaces,
+          [legacyId]: {
+            id: legacyId,
+            kind: "extension",
+            title: "ada",
+            closePolicy: "close-region-if-last",
+            regionAffinity: "main",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus-side-chat",
+            params: { mode: "session", target: "ada", agentId: "a_ada", sessionId: "s_1", gatewayUrl: A },
+            chatBinding: legacyBinding,
+          },
+          [canonicalId]: {
+            id: canonicalId,
+            kind: "extension",
+            title: "ada",
+            closePolicy: "close-region-if-last",
+            regionAffinity: "right",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus-side-chat",
+            params: { mode: "session", target: "ada", agentId: "a_ada", sessionId: "s_1", gatewayUrl: A },
+            chatBinding: canonicalBinding,
+          },
+          [nameOnlyId]: {
+            id: nameOnlyId,
+            kind: "extension",
+            title: "ada (legacy name-only)",
+            closePolicy: "close-region-if-last",
+            regionAffinity: "right",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus-side-chat",
+            params: { mode: "session", target: "ada" },
+            chatBinding: nameOnlyBinding,
+          },
+          [otherGatewayId]: {
+            id: otherGatewayId,
+            kind: "extension",
+            title: "ada (gateway B)",
+            closePolicy: "close-region-if-last",
+            regionAffinity: "right",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus-side-chat",
+            params: { mode: "session", target: "ada", agentId: "a_ada", sessionId: "s_1", gatewayUrl: otherGateway },
+            chatBinding: otherGatewayBinding,
+          },
+        },
+      }),
+    );
+    expect(preBootRestored).not.toBeNull();
+    act(() => current().layout.restoreLayout(preBootRestored!));
+
+    // Before Nexus activates, the legacy binding is not yet normalized.
+    expect(current().layout.state.surfaces[legacyId]?.chatBinding?.target).toEqual(legacyBinding.target);
+    expect(current().layout.state.surfaces[canonicalId]).toBeDefined();
+
+    // Once Nexus activates and marks its resolver ready, the layout automatically
+    // normalizes legacy bindings and collapses the duplicate in right.previousTree,
+    // while keeping the name-only and gateway-B surfaces intact.
+    await registerAndActivateNexus();
+    await waitFor(() =>
+      expect(current().layout.state.surfaces[legacyId]?.chatBinding?.target).toEqual(canonicalBinding.target),
+    );
+    expect(current().layout.state.surfaces[canonicalId]).toBeUndefined();
+    expect(surfaceIdsInTree(current().layout.state.regions.main.tree)).toContain(legacyId);
+    act(() => current().layout.restoreRegion("right"));
+    expect(rightSideChats(current).sort()).toEqual([nameOnlyId, otherGatewayId].sort());
+    expect(current().layout.state.surfaces[otherGatewayId]?.chatBinding?.target).toEqual({
+      mode: "session",
+      gatewayUrl: otherGateway,
+      agentId: "a_ada",
+      sessionId: "s_1",
+    });
+    expect(current().layout.state.surfaces[nameOnlyId]?.chatBinding?.target).toEqual({
+      mode: "session",
+      target: "ada",
     });
   });
 

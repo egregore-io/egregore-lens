@@ -2,13 +2,23 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntime } from "@/runtime";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
-import * as host from "@/ui/extensions/host";
+import {
+  listRegisteredProjectIntegrations,
+  registeredExtensionsRevision,
+  subscribeRegisteredExtensions,
+  useNavigation,
+} from "@/ui/extensions/host";
 import type { ProjectFleetLinkMember } from "./projectFleet";
 import { useProjectFleetSeats } from "./projectFleetSeats";
 import { projectIntegrationViewRef } from "./projectIntegrationNavigation";
 
 const NO_MEMBERS: ProjectFleetLinkMember[] = [];
 const NO_LINKS: readonly ProjectRuntimeLink[] = Object.freeze([]);
+const fleetRegistry = {
+  listRegisteredProjectIntegrations: () => listRegisteredProjectIntegrations(),
+  registeredExtensionsRevision: () => registeredExtensionsRevision(),
+  subscribeRegisteredExtensions: (listener: () => void) => subscribeRegisteredExtensions(listener),
+};
 
 /**
  * True when a project refresh event concerns `projectId`: its payload names
@@ -99,8 +109,8 @@ export type ProjectLinkedFleet = {
 
 /** The rail also accepts the integration's ordinary navigation fallback. */
 export function useProjectLinkedFleet(input: Parameters<typeof useProjectFleetSeats>[0]): ProjectLinkedFleet {
-  const navigation = host.useNavigation();
-  const { members, open: openSeat, hasFleetProvider } = useProjectFleetSeats(input, host);
+  const navigation = useNavigation();
+  const { members, open: openSeat, hasFleetProvider } = useProjectFleetSeats(input, fleetRegistry);
   const open = useCallback((member: ProjectFleetLinkMember) => {
     const result = openSeat(member);
     if (result && !("status" in result)) navigation.to(projectIntegrationViewRef(result));

@@ -22,7 +22,8 @@ import type {
 import type { NexusRuntime } from "./model";
 import type { WaitingAgentSource } from "@/ports/attention";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
-import { resolveChatPaneBinding } from "@/ui/workbench/protocol";
+import { chatPaneBindingSurfaceId, resolveChatPaneBinding } from "@/ui/workbench/protocol";
+import { exactAgentSideChatTarget } from "./exactAgentSideChat";
 import promptDispositions from "../tests/fixtures/prompt_dispositions.json";
 import telemetryFixture from "../tests/fixtures/runtime.telemetry.json";
 import recordingGapFixture from "../tests/fixtures/recording_gap.json";
@@ -543,11 +544,11 @@ describe("activate", () => {
           title: "hugo",
           chatBinding: {
             resolverId: "lens.nexus.conversation",
-            target: { mode: "session", target: "hugo", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
+            target: { mode: "session", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
             bindingRef: {
               subject: {
                 kind: "lens.plugins.nexus.agent",
-                id: "hugo",
+                id: "a1",
                 label: "hugo",
               },
               title: "hugo",
@@ -564,7 +565,7 @@ describe("activate", () => {
           placement: "split",
           chatBinding: expect.objectContaining({
             resolverId: "lens.nexus.conversation",
-            target: { mode: "session", target: "atlas", gatewayUrl: "http://g", agentId: "a2", sessionId: "e_51" },
+            target: { mode: "session", gatewayUrl: "http://g", agentId: "a2", sessionId: "e_51" },
           }),
         }),
       );
@@ -609,10 +610,51 @@ describe("activate", () => {
         placement: "split",
         chatBinding: expect.objectContaining({
           resolverId: "lens.nexus.conversation",
-          target: { mode: "session", target: "hugo", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
+          target: { mode: "session", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
         }),
       }),
     );
+  });
+
+  it("openSideChat and exactAgentSideChatTarget produce identical chatPaneBindingSurfaceIds", async () => {
+    const { ctx } = fakeCtx({ responses: CONNECTED });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+
+    ui.openSideChat("session", "hugo");
+    const openCall = (ctx.nav.openSurface as ReturnType<typeof vi.fn>).mock.calls.find(
+      ([surfaceId]) => surfaceId === "nexus-side-chat",
+    );
+    expect(openCall).toBeTruthy();
+    const openBinding = (openCall![2] as { chatBinding: Parameters<typeof chatPaneBindingSurfaceId>[1] }).chatBinding;
+    const projectTarget = exactAgentSideChatTarget(
+      { gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
+      "hugo",
+    );
+    const baseSurfaceId = "extension:lens.nexus:nexus-side-chat:right";
+    expect(chatPaneBindingSurfaceId(baseSurfaceId, openBinding)).toBe(
+      chatPaneBindingSurfaceId(baseSurfaceId, projectTarget.chatBinding!),
+    );
+    ui.dispose();
+  });
+
+  it("resolves exact agent bindings without target on lens.nexus.conversation", async () => {
+    const { ctx, bound } = fakeCtx({ responses: CONNECTED });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
+    await screen.findByText("Gateway: http://g");
+
+    const projectTarget = exactAgentSideChatTarget(
+      { gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
+      "hugo",
+    );
+    expect(resolveChatPaneBinding(projectTarget.chatBinding)).toMatchObject({
+      chatId: expectedExactConversationIdentity("http://g", "a1", "s_475").chatId,
+      agentId: "a1",
+      sessionId: "s_475",
+      title: "hugo",
+    });
   });
 });
 

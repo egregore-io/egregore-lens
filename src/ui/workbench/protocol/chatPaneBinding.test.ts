@@ -745,4 +745,35 @@ describe("chat pane binding resolver ownership and lifetime (C13 §1)", () => {
       expect(resolveChatPaneBinding(restored)).toBeNull();
     }
   });
+
+  it("applies owned resolver normalizeTarget only while its lifetime is ready", () => {
+    const owned = lifetime("lens.alpha", {}, false);
+    track(
+      registerOwnedChatPaneBindingResolver(owned, {
+        id: "lens.alpha.conversation",
+        normalizeTarget(target: Readonly<Record<string, unknown>>) {
+          if (target.mode === "session" && typeof target.agentId === "string" && typeof target.sessionId === "string") {
+            return { mode: "session", agentId: target.agentId, sessionId: target.sessionId };
+          }
+          return target;
+        },
+        resolve: () => null,
+      }),
+    );
+    const legacy: ChatPaneBinding = {
+      resolverId: "lens.alpha.conversation",
+      target: { mode: "session", target: "ada", agentId: "a_ada", sessionId: "s_1" },
+    };
+    const canonical: ChatPaneBinding = {
+      resolverId: "lens.alpha.conversation",
+      target: { mode: "session", agentId: "a_ada", sessionId: "s_1" },
+    };
+    // Before markReady(), plugin normalizeTarget must not run.
+    expect(chatPaneBindingEquals(legacy, canonical)).toBe(false);
+    owned.markReady();
+    expect(chatPaneBindingEquals(legacy, canonical)).toBe(true);
+    // After revoke(), resolver is removed and unnormalized key returns.
+    owned.revoke();
+    expect(chatPaneBindingEquals(legacy, canonical)).toBe(false);
+  });
 });

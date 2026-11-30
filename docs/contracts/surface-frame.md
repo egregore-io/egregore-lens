@@ -43,7 +43,7 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    | --- | --- | --- | --- | --- | --- |
    | Expand (Restore while expanded) | row | row | row | – | OS |
    | Split right / down | menu | menu | menu | – | – |
-   | Move to main | – | menu | menu | – | – |
+   | Move to center | – | menu | menu | – | – |
    | Pop out | menu | menu | row | here | – |
    | Pop out to its own window | disabled | disabled | disabled | – | here |
    | Copy link | menu | menu | menu | – | – |
@@ -94,7 +94,7 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    started in a frame keeps that surface when the palette takes focus. Outside
    a surface, workbench shortcuts use the active pane.
    Ctrl+K Ctrl+M expand, Ctrl+\ split right, Ctrl+Shift+\ split down,
-   Ctrl+K Ctrl+T move to main, Ctrl+K Ctrl+F pop out, Ctrl+K Ctrl+O own window, Ctrl+K Ctrl+L
+   Ctrl+K Ctrl+T move to center, Ctrl+K Ctrl+F pop out, Ctrl+K Ctrl+O own window, Ctrl+K Ctrl+L
    copy link, Ctrl+W close. Holding Ctrl+W or Cmd+W closes at most one
    tab, pane or ticket popup until W is released. Ctrl+K alone still toggles the command
    palette. Both chord strokes require Ctrl (or Cmd). Within 1.5 s the second

@@ -49,7 +49,7 @@ import {
   useWorkbenchViewSlotLocks,
 } from "@/ui/workbench/routing";
 import { SurfaceFrameHeaderSeat } from "@/ui/workbench/frame/SurfaceFrameHeaderSeat";
-import { SurfaceTabMenu } from "@/ui/workbench/frame/SurfaceTabMenu";
+import { SurfaceTabStripMenu, useRailTabKeepOpen } from "@/ui/workbench/frame/SurfaceTabMenu";
 import { runSurfaceFrameAction } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import { paneTabShortcutTarget, paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
 import type { LayoutPort } from "@/ports";
@@ -715,67 +715,106 @@ function HeaderEditorTabs({
       ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activeId, panes.length]);
   return (
-    <div ref={strip} className="lens-header-side-tabs" role={exclusive ? undefined : "tablist"}
-      {...paneTabStripShortcuts(sessionActive ? sessionSurfaceId : activeId, (id) => {
-        if (port) runSurfaceFrameAction(port, "close", id);
-      })}
+    <SurfaceTabStripMenu
+      surfaces={surfaces}
+      port={port}
+      disabled={exclusive}
+      stripRef={strip}
     >
-      <Button
-        {...paneTabShortcutTarget(sessionSurfaceId)}
-        data-frame-shortcut-owner={sessionSurfaceId ?? ""}
-        aria-selected={exclusive ? undefined : sessionActive}
-        aria-label="Session"
-        disabled={!sessionAvailable}
-        onClick={onOpenSession}
-        role={exclusive ? undefined : "tab"}
-        title={
-          sessionAvailable
-            ? "Session brief"
-            : "Session brief — open a session first"
-        }
-        variant={sessionActive ? "primary" : "ghost"}
+      <div
+        ref={strip}
+        className="lens-header-side-tabs"
+        role={exclusive ? undefined : "tablist"}
+        {...paneTabStripShortcuts(sessionActive ? sessionSurfaceId : activeId, (id) => {
+          if (port) runSurfaceFrameAction(port, "close", id);
+        })}
       >
-        <span className="lens-header-pane-tab-label">
-          <Info aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0" />
-        </span>
-      </Button>
-      {panes.map((pane) => {
-        const tab = (
-          <Button
-            {...paneTabShortcutTarget(pane.surfaceId ?? pane.id)}
-            aria-selected={exclusive ? undefined : pane.id === activeId}
-            key={pane.id}
-            onClick={() => onSelect(pane.id)}
-            role={exclusive ? undefined : "tab"}
-            variant={pane.id === activeId ? "primary" : "ghost"}
-          >
-            <HeaderPaneTabLabel pane={pane} onClose={onClosePane} />
-          </Button>
-        );
-        const surface = surfaces.find((candidate) => candidate.id === (pane.surfaceId ?? pane.id));
-        // Right-click: the same rows as the frame's ⋯ (one list, two doors).
-        return surface && port ? (
-          <SurfaceTabMenu key={pane.id} surface={surface} port={port}>
-            {tab}
-          </SurfaceTabMenu>
-        ) : (
-          tab
-        );
-      })}
-      {exclusive ? null : (
-        <IconButton
-          aria-label="New pane"
-          title="New pane"
-          variant="ghost"
-          size="icon-xs"
-          className="lens-header-add-pane"
-          data-testid="header-add-pane"
-          onClick={onAddPane}
+        <Button
+          {...paneTabShortcutTarget(sessionSurfaceId)}
+          data-frame-shortcut-owner={sessionSurfaceId ?? ""}
+          aria-selected={exclusive ? undefined : sessionActive}
+          aria-label="Session"
+          disabled={!sessionAvailable}
+          onClick={onOpenSession}
+          role={exclusive ? undefined : "tab"}
+          title={
+            sessionAvailable
+              ? "Session brief"
+              : "Session brief — open a session first"
+          }
+          variant={sessionActive ? "primary" : "ghost"}
         >
-          <Plus className="lens-shell-glyph-sm" />
-        </IconButton>
-      )}
-    </div>
+          <span className="lens-header-pane-tab-label">
+            <Info aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0" />
+          </span>
+        </Button>
+        {panes.map((pane) => {
+          const surface = surfaces.find(
+            (candidate) => candidate.id === (pane.surfaceId ?? pane.id),
+          );
+          return (
+            <HeaderPaneTab
+              key={pane.id}
+              pane={pane}
+              surface={surface}
+              port={port}
+              exclusive={exclusive}
+              isActive={pane.id === activeId}
+              onClose={onClosePane}
+              onSelect={onSelect}
+            />
+          );
+        })}
+        {exclusive ? null : (
+          <IconButton
+            aria-label="New pane"
+            title="New pane"
+            variant="ghost"
+            size="icon-xs"
+            className="lens-header-add-pane"
+            data-testid="header-add-pane"
+            onClick={onAddPane}
+          >
+            <Plus className="lens-shell-glyph-sm" />
+          </IconButton>
+        )}
+      </div>
+    </SurfaceTabStripMenu>
+  );
+}
+
+function HeaderPaneTab({
+  pane,
+  surface,
+  port,
+  exclusive,
+  isActive,
+  onClose,
+  onSelect,
+}: {
+  pane: WorkbenchPane;
+  surface: SurfaceInstance | undefined;
+  port?: LayoutPort;
+  exclusive: boolean;
+  isActive: boolean;
+  onClose: (pane: WorkbenchPane) => void;
+  onSelect: (id: string) => void;
+}) {
+  const keepOpen = useRailTabKeepOpen(surface, port);
+  return (
+    <Button
+      {...paneTabShortcutTarget(pane.surfaceId ?? pane.id)}
+      data-frame-shortcut-owner={surface?.id ?? pane.surfaceId ?? pane.id}
+      aria-selected={exclusive ? undefined : isActive}
+      onClick={() => onSelect(pane.id)}
+      onDoubleClick={() => {
+        if (keepOpen?.enabled) keepOpen.run();
+      }}
+      role={exclusive ? undefined : "tab"}
+      variant={isActive ? "primary" : "ghost"}
+    >
+      <HeaderPaneTabLabel pane={pane} onClose={onClose} />
+    </Button>
   );
 }
 

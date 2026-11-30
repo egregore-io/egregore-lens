@@ -152,7 +152,7 @@ function describe(
       };
     case "move-to-main":
       return {
-        label: "Move to main",
+        label: "Move to center",
         icon: ArrowUpToLine,
         reason: input.locked ? "locked here" : input.moveToMainReason,
       };

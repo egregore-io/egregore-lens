@@ -26,6 +26,7 @@ import {
   maximizeSurface as maximizeSurfaceOp,
   moveFloatingOverlay as moveFloatingOverlayOp,
   moveSurface as moveSurfaceOp,
+  normalizeLayoutChatBindings,
   openRegion as openRegionOp,
   replaceRegionSurface as replaceRegionSurfaceOp,
   openSurface as openSurfaceOp,
@@ -34,6 +35,7 @@ import {
   restoreMaximizedSurface as restoreMaximizedSurfaceOp,
   restoreRegion as restoreRegionOp,
   splitSurface as splitSurfaceOp,
+  subscribeChatPaneBindingNormalizers,
   updateSurfaceParams as updateSurfaceParamsOp,
   type IdFactory,
   type OptionalRegionId,
@@ -212,6 +214,19 @@ export function LayoutStoreProvider({
     [reconcileThenCommit],
   );
 
+  // When a plugin resolver registers a chatBinding normalizer after initial
+  // layout restore, normalize legacy persisted bindings and collapse any
+  // pre-upgrade duplicates so one chat always maps to one surface.
+  useEffect(() => {
+    const reconcileBindings = () => {
+      const prev = stateRef.current;
+      const next = normalizeLayoutChatBindings(prev);
+      if (next !== prev) reconcileThenCommit(next);
+    };
+    reconcileBindings();
+    return subscribeChatPaneBindingNormalizers(reconcileBindings);
+  }, [reconcileThenCommit]);
+
   const focusSurface = useCallback(
     (surfaceId: string) => {
       const before = stateRef.current;
@@ -224,7 +239,7 @@ export function LayoutStoreProvider({
   const restoreLayout = useCallback(
     (next: WorkbenchLayoutState) => {
       uiDebug("layout", "restoreLayout (full snapshot)");
-      commit(() => next);
+      commit(() => normalizeLayoutChatBindings(next));
     },
     [commit],
   );
@@ -325,11 +340,13 @@ export function LayoutStoreProvider({
       targetSurfaceId?: string,
     ) => {
       uiDebug("layout", `moveSurface ${surfaceId} -> ${targetRegion}`);
-      commit((prev) =>
-        moveSurfaceOp(prev, surfaceId, targetRegion, layoutIds, targetSurfaceId),
+      const before = stateRef.current;
+      const next = commitSync(
+        moveSurfaceOp(before, surfaceId, targetRegion, layoutIds, targetSurfaceId),
       );
+      dispatchMainSurfaceFocused(before, next, surfaceId);
     },
-    [commit],
+    [commitSync],
   );
 
   const resizeSplit = useCallback(

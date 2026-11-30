@@ -595,6 +595,54 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     });
   });
 
+  it("T-599: Back after moving a center chat back to the right rail restores the exact instance to center and Forward returns to dashboard", async () => {
+    await registerAndActivateNexus();
+    registerDashboard();
+    const { current, dashboardId } = await mountOnDashboard();
+    await waitFor(() =>
+      expect(current().fleet.members.find((member) => member.label === "ada")).toMatchObject({ openable: true }),
+    );
+    pickAda(current);
+    await waitFor(() => expect(rightSideChats(current)).toHaveLength(1));
+    const [chatId] = rightSideChats(current);
+    const binding = current().layout.state.surfaces[chatId!]?.chatBinding;
+    expect(binding).toBeDefined();
+
+    // Move chat to center and let navigation record it as the main head.
+    await act(async () => {
+      current().layout.moveSurface(chatId!, "main");
+    });
+    await act(async () => {
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(chatId);
+
+    // Move chat back to the right rail; fallback dashboard becomes main head and reconciles navigation.
+    await act(async () => {
+      current().layout.moveSurface(chatId!, "right");
+    });
+    await act(async () => {
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+    expect(rightSideChats(current)).toEqual([chatId]);
+
+    // Back MUST restore the exact chat instance to center (no rail duplicate).
+    await act(async () => {
+      current().navigation.back();
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(chatId);
+    expect(current().layout.state.surfaces[chatId!]?.regionAffinity).toBe("main");
+    expect(current().layout.state.surfaces[chatId!]?.chatBinding).toEqual(binding);
+    expect(rightSideChats(current)).toEqual([]);
+
+    // Forward returns to the dashboard cleanly.
+    await act(async () => {
+      current().navigation.forward();
+    });
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+  });
+
   it("T-598: restores a pre-upgrade side-chat tab with target in chatBinding, moves it center, and reopens from Fleet or Nexus without duplicating", async () => {
     const legacyBinding = {
       resolverId: "lens.nexus.conversation",

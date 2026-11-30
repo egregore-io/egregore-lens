@@ -358,9 +358,17 @@
 }
 
 .lens-surface-frame-menu-text {
-  flex: 1 0 auto;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+[data-frame-action] > .lens-surface-frame-menu-text {
+  flex: 1 0 auto;
+  overflow: visible;
+  text-overflow: clip;
 }
 
 .lens-surface-frame-menu-key {

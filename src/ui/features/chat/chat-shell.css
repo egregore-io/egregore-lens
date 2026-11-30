@@ -144,7 +144,7 @@
     align-items: center;
     /* Keep the hero above both centered and bottom-clamped empty composers
        so short split panes never overlap the hero over the composer. */
-    bottom: max(calc(var(--lens-space-6) + 8rem), 50%);
+    bottom: max(calc(var(--lens-space-6) + 11.5rem), 50%);
     justify-content: flex-end;
     padding-bottom: var(--lens-space-6);
   }
@@ -232,7 +232,7 @@
      split panes never collide with READY / TOKENS. */
   .lens-chat-shell-root[data-chat-empty="true"] .lens-chat-shell-bottom-chrome {
     top: auto;
-    bottom: max(var(--lens-space-6), calc(50% - 6.5rem));
+    bottom: max(var(--lens-space-6), calc(50% - 10.5rem));
     transform: none;
     max-height: calc(100% - var(--lens-space-6));
     overflow-y: auto;
@@ -316,7 +316,7 @@
     display: grid;
     height: var(--lens-space-6);
     flex-shrink: 0;
-    grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     gap: var(--lens-space-3);
     padding-inline: var(--lens-space-4);
@@ -414,6 +414,8 @@
   }
 
   .lens-chat-shell-status-end {
+    grid-column: 3;
+    justify-self: end;
     min-width: 0;
     justify-content: flex-end;
     white-space: nowrap;

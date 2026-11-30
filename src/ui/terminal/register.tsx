@@ -20,6 +20,7 @@ export const terminalPaneContribution: PaneContribution = {
   title: "Terminal",
   Icon: SquareTerminal,
   headerInset: "offset",
+  detachable: true,
   Render: ({ pane }) => <TerminalPane pane={pane} />,
 };
 

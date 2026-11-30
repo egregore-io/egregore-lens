@@ -99,7 +99,7 @@ describe("composer baseline across chat adapters", () => {
     });
 
     expect(containerType).toBe("inline-size");
-    expect(statusGridCols).toBe("minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr)");
+    expect(statusGridCols).toBe("auto minmax(0, 1fr) auto");
     expect(summaryMaxWidth).toBe("100%");
     expect(summaryContainerRule).toBe("(min-width: 36rem)");
     expect(summaryMediaCount).toBe(0);

@@ -460,12 +460,16 @@ describe("general controls: hidden at rest, shown on hover or keyboard focus", (
     }
   });
 
-  it("menu layout keeps action labels legible while truncating long right-side reasons", () => {
+  it("menu layout keeps fixed action labels legible while ellipsising dynamic folded items and long reasons", () => {
     const menu = rules().find((r) => r.media === null && r.selectors.includes(".lens-surface-frame-menu"))!;
     const text = rules().find((r) => r.media === null && r.selectors.includes(".lens-surface-frame-menu-text"))!;
+    const actionText = rules().find((r) => r.media === null && r.selectors.includes("[data-frame-action] > .lens-surface-frame-menu-text"))!;
     const key = rules().find((r) => r.media === null && r.selectors.includes(".lens-surface-frame-menu-key"))!;
     expect(menu.decls.get("max-width")).toBe("min(30rem, calc(100vw - 16px))");
-    expect(text.decls.get("flex")).toBe("1 0 auto");
+    expect(text.decls.get("flex")).toBe("1 1 auto");
+    expect(text.decls.get("text-overflow")).toBe("ellipsis");
+    expect(text.decls.get("overflow")).toBe("hidden");
+    expect(actionText.decls.get("flex")).toBe("1 0 auto");
     expect(key.decls.get("flex")).toBe("0 1 auto");
     expect(key.decls.get("text-overflow")).toBe("ellipsis");
   });

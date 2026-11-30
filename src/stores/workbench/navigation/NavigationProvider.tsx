@@ -35,8 +35,10 @@ import {
   getExtensionSurface,
 } from "@/stores/extensions/extensionStore";
 import {
+  cardinalOccupant,
   chatPaneBindingEquals,
   findSurfaceRegion,
+  regionHasExclusiveOccupant,
   surfaceIdsInTree,
   type ChatPaneBinding,
   type RegionId,
@@ -286,6 +288,26 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
               layout.state.regions[mounted.regionId].mode !== "open"
             ) {
               layout.restoreRegion(mounted.regionId);
+            }
+            const wantsMain =
+              Boolean(entry.chatBinding) ||
+              getExtensionSurface(entry.extensionId, entry.extensionSurfaceId)?.surface
+                .preferredSlot === "main";
+            if (mounted.regionId !== "main" && wantsMain) {
+              const canMoveToMain =
+                mounted.surface.closePolicy !== "locked" &&
+                mounted.surface.regionClaim !== "exclusive" &&
+                !regionHasExclusiveOccupant(layout.state, "main", mounted.surface.id) &&
+                !cardinalOccupant(
+                  layout.state,
+                  "main",
+                  mounted.surface,
+                  mounted.surface.id,
+                );
+              if (canMoveToMain) {
+                layout.moveSurface(mounted.surface.id, "main");
+                return;
+              }
             }
             layout.focusSurface(mounted.surface.id);
             return;

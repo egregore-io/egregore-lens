@@ -316,11 +316,14 @@ export function closeLeaf(
 ): TileNode | null {
   if (node.type === "leaf") {
     if (!leafHasSurface(node, surfaceId)) return node;
-    const remaining = leafSurfaceIds(node).filter((id) => id !== surfaceId);
+    const tabs = leafSurfaceIds(node);
+    const removedIndex = tabs.indexOf(surfaceId);
+    const remaining = tabs.filter((id) => id !== surfaceId);
     if (remaining.length === 0) return null;
+    const fallbackId = remaining[Math.max(0, removedIndex - 1)] ?? remaining[0];
     return {
       ...node,
-      surfaceId: node.surfaceId === surfaceId ? remaining[0] : node.surfaceId,
+      surfaceId: node.surfaceId === surfaceId ? fallbackId : node.surfaceId,
       tabSurfaceIds: remaining.length > 1 ? remaining : undefined,
     };
   }

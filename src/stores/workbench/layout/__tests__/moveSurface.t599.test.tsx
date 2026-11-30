@@ -199,4 +199,11 @@ describe("T-599 Move to right rail admission, expand restoration, and navigation
     expect(port().state.regions.main.activeSurfaceId).toBe(initialMainId);
     expect(focusedEvents).toEqual([initialMainId]);
   });
+
+  it("declares detachable: true on terminalPaneContribution so splitting a Terminal pane does not fail conformance", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync("src/ui/terminal/register.tsx", "utf8");
+    expect(source).toMatch(/headerInset:\s*"offset"/);
+    expect(source).toMatch(/detachable:\s*true/);
+  });
 });

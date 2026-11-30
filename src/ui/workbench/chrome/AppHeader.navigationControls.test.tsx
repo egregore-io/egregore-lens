@@ -158,9 +158,21 @@ describe("AppHeader top-left navigation controls across rail modes (T-599)", () 
     const edgeSlot = declsFor(".lens-header-edge-slot");
     expect(edgeSlot.get("flex")).toBe("0 0 var(--lens-header-rail-width)");
     expect(edgeSlot.get("inline-size")).toBe("var(--lens-header-rail-width)");
-    expect(edgeSlot.get("min-inline-size")).toBe("min(100%, max-content)");
+    expect(edgeSlot.get("min-inline-size")).toBe("var(--lens-header-rail-closed-width)");
 
     const pillGroup = declsFor(".lens-header-pill-group");
     expect(pillGroup.get("flex-shrink")).toBe("0");
+
+    const sideTabs = declsFor(".lens-header-side-tabs");
+    expect(sideTabs.get("min-inline-size")).toBe("0");
+    expect(sideTabs.get("overflow-x")).toBe("auto");
+    expect(sideTabs.get("overflow-y")).toBe("hidden");
+    expect(sideTabs.get("scrollbar-width")).toBe("none");
+
+    const sideTabBtn = declsFor(".lens-header-side-tabs .lens-button");
+    expect(sideTabBtn.get("flex-shrink")).toBe("0");
+
+    const addPaneBtn = declsFor(".lens-header-add-pane");
+    expect(addPaneBtn.get("flex-shrink")).toBe("0");
   });
 });

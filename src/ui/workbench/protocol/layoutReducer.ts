@@ -46,6 +46,7 @@ import { enforceSurfaceOpenInputPolicy } from "./surfaceOpenInputContract";
 import {
   assertRegionHasCapacity,
   cardinalOccupant,
+  regionHasExclusiveOccupant,
   singletonReturnConflict,
 } from "./surfaceCardinality";
 import { FILES_SCAFFOLD_KEY, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
@@ -315,11 +316,14 @@ export function closeLeaf(
 ): TileNode | null {
   if (node.type === "leaf") {
     if (!leafHasSurface(node, surfaceId)) return node;
-    const remaining = leafSurfaceIds(node).filter((id) => id !== surfaceId);
+    const tabs = leafSurfaceIds(node);
+    const removedIndex = tabs.indexOf(surfaceId);
+    const remaining = tabs.filter((id) => id !== surfaceId);
     if (remaining.length === 0) return null;
+    const fallbackId = remaining[Math.max(0, removedIndex - 1)] ?? remaining[0];
     return {
       ...node,
-      surfaceId: node.surfaceId === surfaceId ? remaining[0] : node.surfaceId,
+      surfaceId: node.surfaceId === surfaceId ? fallbackId : node.surfaceId,
       tabSurfaceIds: remaining.length > 1 ? remaining : undefined,
     };
   }
@@ -1554,6 +1558,8 @@ export function moveSurface(
   const surface = state.surfaces[surfaceId];
   if (!surface) return state;
   if (surface.closePolicy === "locked") return state;
+  if (surface.regionClaim === "exclusive") return state;
+  if (regionHasExclusiveOccupant(state, targetRegion, surfaceId)) return state;
   assertRegionHasCapacity(state, targetRegion, surface, surfaceId);
 
   // Detach from source.
@@ -1646,6 +1652,9 @@ export function moveSurface(
     activeSurfaceId: surfaceId,
   });
   next = { ...next, activeRegionId: targetRegion, activeSurfaceId: surfaceId };
+  if (next.maximized?.surfaceId === surfaceId) {
+    next = { ...next, maximized: null };
+  }
   next = ensureMainInvariant(next, ids);
   return removeUnreferencedSurfaces(next);
 }

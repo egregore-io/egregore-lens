@@ -38,6 +38,7 @@ export const browserPaneContribution: PaneContribution = {
     slot: "right",
   },
   cardinality: 1,
+  headerInset: "offset",
   detachable: true,
   instanceState: browserSurfaceState,
   Render: BrowserSurface,

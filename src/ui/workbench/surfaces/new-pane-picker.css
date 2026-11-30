@@ -1,5 +1,8 @@
 @layer lens-features {
   .lens-new-pane {
+    box-sizing: border-box;
+    min-height: 100%;
+    align-items: center;
     background: var(--lens-bg-primary);
     padding: var(--lens-space-6);
   }
@@ -10,6 +13,9 @@
     gap: var(--lens-space-3);
     width: 100%;
     max-width: 44rem;
+    /* Vertical auto-margins center when the viewport has spare room and
+       collapse to 0 on overflow so row 1 stays reachable below the header. */
+    margin-block: auto;
   }
 
   .lens-new-pane-card {

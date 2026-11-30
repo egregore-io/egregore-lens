@@ -18,6 +18,7 @@ const ALL: SurfaceFrameActionId[] = [
   "split-right",
   "split-down",
   "move-to-main",
+  "move-to-right",
   "pop-out",
   "pop-out-window",
   "copy-link",
@@ -67,12 +68,22 @@ describe("one action list, placements differ only by policy", () => {
     }
     expect(menuIds("rail")).toContain("move-to-main");
     expect(menuIds("rail")).toContain("keep-open");
+    expect(menuIds("rail")).not.toContain("move-to-right");
     expect(menuIds("main")).not.toContain("move-to-main");
+    expect(menuIds("main")).toContain("move-to-right");
+    expect(menuIds("split")).toContain("move-to-main");
+    expect(menuIds("split")).toContain("move-to-right");
     expect(
       surfaceFrameMenuActions(input("rail")).find((action) => action.id === "move-to-main"),
     ).toMatchObject({
       label: "Move to center",
       shortcut: "Ctrl+K Ctrl+T",
+    });
+    expect(
+      surfaceFrameMenuActions(input("main")).find((action) => action.id === "move-to-right"),
+    ).toMatchObject({
+      label: "Move to right rail",
+      enabled: true,
     });
   });
 
@@ -118,6 +129,9 @@ describe("one action list, placements differ only by policy", () => {
     expect(close.enabled).toBe(false);
     expect(close.reason).toBe("main lane stays open");
     expect(close.inRow).toBe(false);
+    const moveToRight = locked.find((a) => a.id === "move-to-right")!;
+    expect(moveToRight.enabled).toBe(false);
+    expect(moveToRight.reason).toBe("main lane stays open");
     const exclusive = surfaceFrameMenuActions(input("rail", { exclusive: true }));
     expect(exclusive.find((a) => a.id === "split-right")).toMatchObject({ enabled: false, reason: "one ticket per rail" });
     const noLink = surfaceFrameMenuActions(input("main", { link: null }));

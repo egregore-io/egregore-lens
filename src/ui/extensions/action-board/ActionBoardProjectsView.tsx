@@ -61,6 +61,7 @@ export function ActionBoardProjectsView({
   selectedId,
   onMove,
   onSelect,
+  onOpenProject,
 }: {
   items: readonly ActionItem[];
   tracks: readonly ActionTrack[];
@@ -71,6 +72,7 @@ export function ActionBoardProjectsView({
   /** A move (the outline's Mark done, Reopen) with the row's displayed intent; a refusal rejects. */
   onMove: (id: string, status: ActionStatus, intent: BoardIntent) => void | Promise<void>;
   onSelect: (id: string) => void;
+  onOpenProject?: (project: ProjectsOutlineProject) => void;
 }) {
   const navigation = useNavigation();
   // Every scope it shows is read, so a row's "done" is its board's done-kind column.
@@ -115,13 +117,18 @@ export function ActionBoardProjectsView({
   );
   // The project's own board, exactly as its rail entry opens it.
   const openProject = useCallback(
-    (project: ProjectsOutlineProject) =>
+    (project: ProjectsOutlineProject) => {
+      if (onOpenProject) {
+        onOpenProject(project);
+        return;
+      }
       openActionBoardRailSurface({
         extensionId: ACTION_BOARD_EXTENSION_ID,
         navigate: (ref) => navigation.to(ref),
         params: { filter: "all", project: project.name, projectId: project.id, q: "", view: "list" },
-      }),
-    [navigation],
+      });
+    },
+    [navigation, onOpenProject],
   );
 
   // A row's move goes through the surface's dispatch; its refusal is said

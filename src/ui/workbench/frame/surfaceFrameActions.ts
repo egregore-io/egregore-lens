@@ -14,6 +14,7 @@ import {
   Link2,
   Maximize2,
   Minimize2,
+  PanelRight,
   Pin,
   PictureInPicture2,
   Rows2,
@@ -26,6 +27,7 @@ export type SurfaceFrameActionId =
   | "split-right"
   | "split-down"
   | "move-to-main"
+  | "move-to-right"
   | "pop-out"
   | "pop-out-window"
   | "copy-link"
@@ -73,6 +75,7 @@ export type SurfaceFramePolicyInput = Readonly<{
   exclusive?: boolean;
   singleton?: boolean;
   moveToMainReason?: string;
+  moveToRightReason?: string;
   /** May open in its own OS window. */
   detachable?: boolean;
   /** The session/agent brief: never pops out (Earl 2026-07-05). */
@@ -92,11 +95,11 @@ const POLICY: Readonly<Record<SurfacePlacement, Readonly<{
   row: readonly SurfaceFrameActionId[];
 }>>> = {
   main: {
-    menu: ["expand", "split-right", "split-down", "pop-out", "pop-out-window", "copy-link", "close", "close-others"],
+    menu: ["expand", "split-right", "split-down", "move-to-right", "pop-out", "pop-out-window", "copy-link", "close", "close-others"],
     row: ["expand", "close"],
   },
   split: {
-    menu: ["expand", "split-right", "split-down", "move-to-main", "pop-out", "pop-out-window", "copy-link", "close", "close-others"],
+    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "pop-out", "pop-out-window", "copy-link", "close", "close-others"],
     row: ["expand", "close"],
   },
   rail: {
@@ -118,6 +121,7 @@ const GROUP: Readonly<Record<SurfaceFrameActionId, SurfaceFrameAction["group"]>>
   "split-right": 1,
   "split-down": 1,
   "move-to-main": 1,
+  "move-to-right": 1,
   "pop-out": 1,
   "pop-out-window": 1,
   "copy-link": 2,
@@ -154,7 +158,21 @@ function describe(
       return {
         label: "Move to center",
         icon: ArrowUpToLine,
-        reason: input.locked ? "locked here" : input.moveToMainReason,
+        reason: input.locked
+          ? "locked here"
+          : input.exclusive
+            ? "fills the region"
+            : input.moveToMainReason,
+      };
+    case "move-to-right":
+      return {
+        label: "Move to right rail",
+        icon: PanelRight,
+        reason: input.locked
+          ? "main lane stays open"
+          : input.exclusive
+            ? "fills the region"
+            : input.moveToRightReason,
       };
     case "pop-out":
       return {

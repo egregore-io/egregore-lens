@@ -145,11 +145,21 @@ export function ProjectsDashboardSurface({
     },
     [contract, updateParams],
   );
+  const surfaceRegionId = contract.chrome?.regionId ?? pane?.slot ?? "main";
+  const inMain =
+    surfaceRegionId === "main" &&
+    contract.chrome?.frame !== "floating" &&
+    contract.chrome?.frame !== "native";
   const openDashboardScope = useCallback(
     (nextProjectId: string | null | undefined) => {
+      if (!inMain) {
+        const id = typeof nextProjectId === "string" ? nextProjectId.trim() : "";
+        updateSurfaceParams({ projectId: id || undefined, edit: undefined });
+        return;
+      }
       navigation.to(projectsDashboardViewRef(nextProjectId));
     },
-    [navigation],
+    [inMain, navigation, updateSurfaceParams],
   );
   // One project's page is its Control Center; without a project it is the Projects list.
   const surfaceTitle = projectId ? CONTROL_CENTER_TITLE : PROJECTS_CENTER_TITLE;

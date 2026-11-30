@@ -83,6 +83,7 @@ registerPaneContribution({
     pinned: false,
     slot: "right",
   },
+  headerInset: "offset",
   detachable: true,
   Render: AgentChatSurface,
 });
@@ -116,6 +117,7 @@ registerPaneContribution({
     slot: "right",
   },
   cardinality: 1,
+  headerInset: "offset",
   detachable: true,
   instanceState: filesSurfaceState,
   Render: FilesSurface,
@@ -131,6 +133,7 @@ registerPaneContribution({
     open: true,
     slot: "right",
   },
+  headerInset: "offset",
   detachable: true,
   Render: NewPanePicker,
 });
@@ -148,6 +151,7 @@ registerPaneContribution({
     pinned: true,
     slot: "bottom",
   },
+  headerInset: "offset",
   detachable: true,
   Render: LogsDockSurface,
 });
@@ -164,6 +168,7 @@ registerPaneContribution({
     order: 1,
     slot: "right",
   },
+  headerInset: "offset",
   detachable: true,
   Render: ContextExplorerSurface,
 });
@@ -176,6 +181,7 @@ registerPaneContribution({
   kind: "native",
   title: "Brief",
   Icon: Info,
+  headerInset: "offset",
   // Rail-anchored: never detachable, never floating (Earl). openSurface
   // passes detachable:false — the conformance gate requires them to match.
   detachable: false,
@@ -272,6 +278,7 @@ registerPaneContribution({
     order: 2,
     slot: "right",
   },
+  headerInset: "offset",
   detachable: true,
   Render: InternalNotesSurface,
 });
@@ -288,6 +295,7 @@ registerPaneContribution({
     pinned: true,
     slot: "bottom",
   },
+  headerInset: "offset",
   detachable: true,
   Render: ShellSurface,
 });
@@ -297,5 +305,6 @@ registerPaneContribution({
   kind: "native",
   title: "Tasks",
   Icon: ListTodo,
+  headerInset: "offset",
   Render: TaskListSurface,
 });

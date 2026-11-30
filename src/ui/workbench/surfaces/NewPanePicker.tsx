@@ -61,7 +61,7 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
   );
 
   return (
-    <div className="lens-new-pane u-stack u-center u-flex-1 u-min-h-0">
+    <div className="lens-new-pane u-stack">
       <div className="lens-new-pane-grid">
         {options.map((option) => {
           const Icon = option.Icon ?? ICONS[option.icon ?? ""] ?? MessageSquarePlus;

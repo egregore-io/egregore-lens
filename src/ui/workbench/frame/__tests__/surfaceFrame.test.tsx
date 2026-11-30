@@ -174,6 +174,39 @@ describe("the general header: same controls in every placement, by policy", () =
     expect(generalLabels(row)).toEqual(["pop-out", "expand", "more", "close"]);
   });
 
+  it("remounts the scrollable body when switching surfaces in the same leaf so scrollTop never leaks", () => {
+    const ids = createIdFactory();
+    let state = createDefaultLayout(ids);
+    const first = openSurface(state, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab" }, ids);
+    const second = openSurface(first.state, { kind: "picker", title: "New pane", regionAffinity: "right", placement: "tab" }, ids);
+    state = restoreRegion(second.state, "right", ids);
+    const port = mockPort(state);
+    const view = render(
+      <TiledRegion
+        renderContext={renderContext("right")}
+        node={state.regions.right.tree!}
+        port={port}
+        renderSurface={(s) => <DeclaringSurface id={s.id} />}
+        activeSurfaceId={first.surfaceId}
+      />,
+    );
+    const firstBody = view.container.querySelector<HTMLElement>(".lens-surface-frame-body")!;
+    firstBody.scrollTop = 140;
+
+    view.rerender(
+      <TiledRegion
+        renderContext={renderContext("right")}
+        node={state.regions.right.tree!}
+        port={port}
+        renderSurface={(s) => <DeclaringSurface id={s.id} />}
+        activeSurfaceId={second.surfaceId}
+      />,
+    );
+    const secondBody = view.container.querySelector<HTMLElement>(".lens-surface-frame-body")!;
+    expect(secondBody).not.toBe(firstBody);
+    expect(secondBody.scrollTop).toBe(0);
+  });
+
   it("expanded, the same frame offers Restore", () => {
     const ids = createIdFactory();
     let state = createDefaultLayout(ids);
@@ -425,5 +458,19 @@ describe("general controls: hidden at rest, shown on hover or keyboard focus", (
       if (!r.selectors.some((s) => /\.lens-surface-frame-item\b|\.lens-surface-frame-switch\b/.test(s))) continue;
       expect(r.decls.get("opacity") ?? "1", r.selectors.join(",")).not.toBe("0");
     }
+  });
+
+  it("menu layout keeps fixed action labels legible while ellipsising dynamic folded items and long reasons", () => {
+    const menu = rules().find((r) => r.media === null && r.selectors.includes(".lens-surface-frame-menu"))!;
+    const text = rules().find((r) => r.media === null && r.selectors.includes(".lens-surface-frame-menu-text"))!;
+    const actionText = rules().find((r) => r.media === null && r.selectors.includes("[data-frame-action] > .lens-surface-frame-menu-text"))!;
+    const key = rules().find((r) => r.media === null && r.selectors.includes(".lens-surface-frame-menu-key"))!;
+    expect(menu.decls.get("max-width")).toBe("min(30rem, calc(100vw - 16px))");
+    expect(text.decls.get("flex")).toBe("1 1 auto");
+    expect(text.decls.get("text-overflow")).toBe("ellipsis");
+    expect(text.decls.get("overflow")).toBe("hidden");
+    expect(actionText.decls.get("flex")).toBe("1 0 auto");
+    expect(key.decls.get("flex")).toBe("0 1 auto");
+    expect(key.decls.get("text-overflow")).toBe("ellipsis");
   });
 });

@@ -558,6 +558,77 @@ describe("useNavigation", () => {
       await extension.dispose();
     }
   });
+
+  it("restores a moved unbound main extension surface from the right rail via direct navigation.to and preserves requested params", async () => {
+    const extension = registerBundledExtension(
+      {
+        id: "lens.test.nav-rail-restore",
+        name: "Nav Rail Restore",
+        description: "Navigation rail restore test",
+        status: "installed",
+        Icon: () => null,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "cli-proxy",
+          label: "CLI Proxy",
+          description: "CLI Proxy",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          restorableParams: ["section"],
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+
+    try {
+      const { result } = renderHook(
+        () => ({ layout: useLayoutPort(), navigation: useNavigation() }),
+        { wrapper: FullProviderWrapper },
+      );
+
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.test.nav-rail-restore",
+          extensionSurfaceId: "cli-proxy",
+          params: { section: "usage" },
+        });
+      });
+
+      const cliProxyId = result.current.layout.state.regions.main.activeSurfaceId;
+      expect(cliProxyId).toBeTruthy();
+
+      act(() => {
+        result.current.layout.moveSurface(cliProxyId!, "right");
+      });
+      await act(async () => {
+        await nextAnimationFrame();
+      });
+      expect(result.current.layout.state.regions.right.activeSurfaceId).toBe(cliProxyId);
+      expect(result.current.layout.state.regions.main.activeSurfaceId).not.toBe(cliProxyId);
+
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.test.nav-rail-restore",
+          extensionSurfaceId: "cli-proxy",
+          params: { section: "accounts" },
+        });
+      });
+
+      expect(result.current.layout.state.regions.main.activeSurfaceId).toBe(cliProxyId);
+      expect(result.current.layout.state.surfaces[cliProxyId!]?.regionAffinity).toBe("main");
+      expect(activeMainParams(result.current.layout.state)).toEqual({
+        section: "accounts",
+      });
+      expect(result.current.layout.state.regions.right.activeSurfaceId).not.toBe(cliProxyId);
+    } finally {
+      await extension.dispose();
+    }
+  });
 });
 
 function activeMainParams(

@@ -15,6 +15,7 @@ import {
   getPaneContribution,
   listPaneContributions,
   resolvePaneContribution,
+  type PaneContribution,
 } from "./paneContributions";
 
 export type SurfaceHeaderInset = "offset" | "under";
@@ -32,23 +33,29 @@ export type SurfaceHeaderInset = "offset" | "under";
 export function resolveSurfaceHeaderInset(
   surface: SurfaceInstance,
 ): SurfaceHeaderInset | undefined {
-  return contributionHeaderInset(surface) ?? surface.headerInset;
+  return resolveContributionForSurface(surface)?.headerInset ?? surface.headerInset;
 }
 
 const warnedSurfaces = new Set<string>();
 
 /**
- * The inset a MAIN-region frame must apply. A main surface that resolves no
- * inset is a contract violation (the conformance gate requires main
+ * The inset a MAIN-region frame must apply. A main-slot surface that resolves
+ * no inset is a contract violation (the conformance gate requires main
  * contributions to declare one); it is reported loudly and defaults to
- * "offset" — the safe inset that can never paint the app header over surface
- * content.
+ * "offset". Non-main surfaces moved into main (e.g. right-rail extension
+ * panes, whose manifests cannot declare `headerInset`) default cleanly to
+ * "offset" without logging a violation.
  */
 export function mainSurfaceHeaderInset(
   surface: SurfaceInstance,
 ): SurfaceHeaderInset {
-  const inset = resolveSurfaceHeaderInset(surface);
+  const contribution = resolveContributionForSurface(surface);
+  const inset = contribution?.headerInset ?? surface.headerInset;
   if (inset) return inset;
+  const declaredSlot = contribution?.defaultPane?.slot ?? contribution?.defaultSlot;
+  if (contribution && declaredSlot !== undefined && declaredSlot !== "main") {
+    return "offset";
+  }
   if (!warnedSurfaces.has(surface.id)) {
     warnedSurfaces.add(surface.id);
     console.error(
@@ -63,9 +70,9 @@ export function mainSurfaceHeaderInset(
   return "offset";
 }
 
-function contributionHeaderInset(
+function resolveContributionForSurface(
   surface: SurfaceInstance,
-): SurfaceHeaderInset | undefined {
+): PaneContribution | undefined {
   // Extension surfaces: the id-keyed registry first, then the resolver bridge
   // (extension contributions are synthesized lazily via a resolver, not
   // registered under an id).
@@ -77,23 +84,20 @@ function contributionHeaderInset(
     const registered = getPaneContribution(
       extensionPaneContributionId(surface.extensionId, surface.extensionSurfaceId),
     );
-    if (registered?.headerInset) return registered.headerInset;
+    if (registered) return registered;
     const probe = {
       kind: surface.kind,
       surfaceId: surface.id,
       extensionId: surface.extensionId,
       extensionSurfaceId: surface.extensionSurfaceId,
     } as unknown as WorkbenchPane;
-    const synthesized = resolvePaneContribution(probe);
-    if (synthesized?.headerInset) return synthesized.headerInset;
-    return undefined;
+    return resolvePaneContribution(probe) ?? undefined;
   }
-  const byId = getPaneContribution(surface.id);
-  if (byId?.headerInset) return byId.headerInset;
-  const byKind = getPaneContribution(surface.kind);
-  if (byKind?.headerInset) return byKind.headerInset;
-  const byDefaultKind = listPaneContributions().find(
-    (contribution) => contribution.defaultPane?.kind === surface.kind,
+  return (
+    getPaneContribution(surface.id) ??
+    getPaneContribution(surface.kind) ??
+    listPaneContributions().find(
+      (contribution) => contribution.defaultPane?.kind === surface.kind,
+    )
   );
-  return byDefaultKind?.headerInset;
 }

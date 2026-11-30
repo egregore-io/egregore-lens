@@ -81,7 +81,11 @@ export function SurfaceFrame({
             {...rowProps}
           />
         ) : null}
-        <div className={cn("lens-surface-frame-body", bodyClassName)} style={bodyStyle}>
+        <div
+          key={frameKey}
+          className={cn("lens-surface-frame-body", bodyClassName)}
+          style={bodyStyle}
+        >
           {children}
         </div>
       </section>

@@ -764,3 +764,65 @@ describe("DurableQueueRow keyboard inline edit", () => {
     expect(editQueuedMessage).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("ComposerInput busy-lane queue capability gating", () => {
+  it("disables Send with an honest non-queue label and blocks Enter when busy without queue, steer, or submit-by-default", () => {
+    const submit = vi.fn();
+    const unavailable = createUnavailableChatAddOns("secondary pane has no queue");
+    const busyNoQueue = buildChatContract({
+      core: {
+        identity: {
+          chatId: "egregore.session:s-busy",
+          scope: "secondary",
+          sessionId: "s-busy",
+        },
+        transcript: {
+          hydrationStatus: "idle",
+          messages: [],
+          projectionMode: "activity_surface",
+          rows: [],
+          snapshot: null,
+          toolCalls: [],
+          viewport: null,
+        },
+        composer: {
+          mode: "stream",
+          readonly: false,
+          submit,
+          stop: vi.fn(),
+        },
+        lifecycle: {
+          activeSessionMeta: null,
+          bootError: null,
+          inFlight: true,
+          ready: true,
+          status: "running",
+        },
+      },
+      addOns: unavailable,
+    });
+
+    render(
+      <ChatContractProvider contract={busyNoQueue}>
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+
+    const textarea = screen.getByPlaceholderText(
+      "Wait for current turn to finish…",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "hold this draft" } });
+
+    expect(screen.queryByRole("button", { name: /queue/i })).toBeNull();
+    const sendButton = screen.getByRole("button", {
+      name: "Wait for current turn to finish",
+    }) as HTMLButtonElement;
+    expect(sendButton.disabled).toBe(true);
+    expect(sendButton.title).toBe("Wait for current turn to finish");
+
+    fireEvent.click(sendButton);
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(submit).not.toHaveBeenCalled();
+    expect(textarea.value).toBe("hold this draft");
+  });
+});

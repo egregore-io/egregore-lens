@@ -344,7 +344,7 @@ describe("FloatingChatWindow with real useEgregoreSessionChatPane", () => {
       }
     });
 
-    // Typing a draft switches ComposerInput's button to Queue/Steer, while AuxiliaryChatBar keeps Stop usable.
+    // Typing a draft switches ComposerInput's button to disabled busy Send, while AuxiliaryChatBar keeps Stop usable.
     const textarea = screen.getByPlaceholderText("Send to this session");
     fireEvent.change(textarea, { target: { value: "follow up note" } });
     const remainingStopButtons = screen.getAllByRole("button", { name: "Stop" });
@@ -364,5 +364,46 @@ describe("FloatingChatWindow with real useEgregoreSessionChatPane", () => {
         }),
       );
     });
+  });
+
+  it("never implies queuing or fires sendMessage on a busy floating pane with a draft, while keeping Working and Stop functional", async () => {
+    mockState.runtime.chat.sendMessage.mockRejectedValue(
+      new Error("session already has an active task"),
+    );
+
+    render(
+      <FloatingChatWindow
+        target={{ ...TARGET, running: true }}
+        onClose={vi.fn()}
+        onDockRight={vi.fn()}
+        onPromote={vi.fn()}
+      />,
+    );
+
+    const textarea = screen.getByPlaceholderText(
+      "Send to this session",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "draft while busy" } });
+
+    // Must never offer a Queue-labelled send on a secondary pane without queue support.
+    expect(screen.queryByRole("button", { name: /queue/i })).toBeNull();
+    const busySendButton = screen.getByRole("button", {
+      name: "Wait for current turn to finish",
+    }) as HTMLButtonElement;
+    expect(busySendButton.disabled).toBe(true);
+    expect(busySendButton.title).toBe("Wait for current turn to finish");
+
+    // Neither clicking Send nor pressing Enter may invoke sendMessage or clear the draft.
+    fireEvent.click(busySendButton);
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(mockState.runtime.chat.sendMessage).not.toHaveBeenCalled();
+    expect(textarea.value).toBe("draft while busy");
+
+    // Working row and Stop remain intact and functional.
+    expect(screen.getByText(/Working for /)).toBeTruthy();
+    const stopButton = screen.getByRole("button", { name: "Stop" });
+    fireEvent.click(stopButton);
+    expect(mockState.runtime.chat.stopSend).toHaveBeenCalledTimes(1);
+    expect(mockState.runtime.chat.stopSend).toHaveBeenCalledWith(TARGET.id);
   });
 });

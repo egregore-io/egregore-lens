@@ -1222,6 +1222,106 @@ describe("useEgregoreSessionChatPane", () => {
     expect(result.current.core.lifecycle.inFlight).toBe(true);
     expect(result.current.core.lifecycle.status).toBe("running");
   });
+
+  it("preserves verified already-running state when a busy send is rejected while still rolling back a rejected idle send", async () => {
+    let channelHandler: ((payload: string) => void) | null = null;
+    listenSessionAguiChannel.mockImplementation(
+      async (
+        _sessionId: string,
+        _agentId: string | null | undefined,
+        handler: (payload: string) => void,
+      ) => {
+        channelHandler = handler;
+        return () => {};
+      },
+    );
+    const sendMessage = vi.fn(async () => {
+      throw new Error("session already has an active task");
+    });
+    const listSessions = vi.fn(async () => ({
+      sessions: [
+        {
+          id: "session-busy",
+          title: "Busy Session",
+          created_at: 1,
+          updated_at: 2,
+          message_count: 2,
+          is_current: false,
+          is_running: true,
+        },
+      ],
+      current_session_id: "session-main",
+    }));
+    const runtime = createTestRuntime({
+      chat: {
+        sendMessage,
+        stopSend: vi.fn(),
+      } as unknown as LensRuntimeContract["chat"],
+      sessions: {
+        list: listSessions,
+        getPactStream: vi.fn(async () =>
+          pactMessagePage("session-busy", "main", [], false),
+        ),
+      } as unknown as LensRuntimeContract["sessions"],
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+
+    const { result } = renderHook(
+      () =>
+        useEgregoreSessionChatPane({
+          binding: {
+            resolverId: "egregore.session",
+            target: { sessionId: "session-busy" },
+          },
+          paneId: "pane-busy",
+          title: "Busy Session",
+          initialRunning: true,
+        }),
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.core.lifecycle.activeSessionMeta?.id).toBe(
+        "session-busy",
+      );
+      expect(channelHandler).not.toBeNull();
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(true);
+    expect(result.current.core.lifecycle.status).toBe("running");
+
+    // A rejected send against an already-running pane must NOT clear inFlight.
+    await act(async () => {
+      await expect(
+        result.current.core.composer.submit({
+          text: "busy follow-up",
+          mode: "stream",
+        }),
+      ).rejects.toThrow("session already has an active task");
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(true);
+    expect(result.current.core.lifecycle.status).toBe("running");
+
+    // Once the active turn finishes, a rejected send from the idle state still rolls back cleanly.
+    act(() => {
+      channelHandler?.(aguiFrame([{ type: "RUN_FINISHED", runId: "run-busy" }]));
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(false);
+    expect(result.current.core.lifecycle.status).toBe("ready");
+
+    sendMessage.mockRejectedValueOnce(new Error("transport error while idle"));
+    await act(async () => {
+      await expect(
+        result.current.core.composer.submit({
+          text: "idle send that fails",
+          mode: "stream",
+        }),
+      ).rejects.toThrow("transport error while idle");
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(false);
+    expect(result.current.core.lifecycle.status).toBe("ready");
+  });
 });
 
 function pactMessagePage(

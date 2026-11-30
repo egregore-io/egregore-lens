@@ -125,6 +125,11 @@ export function useEgregoreSessionChatPane(options: {
     () => initialHydration.toolCalls,
   );
   const [inFlight, setInFlight] = useState(() => initialRunning);
+  const inFlightRef = useRef(initialRunning);
+  const setInFlightState = useCallback((next: boolean) => {
+    inFlightRef.current = next;
+    setInFlight(next);
+  }, []);
   const [activeSessionMeta, setActiveSessionMeta] = useState<SessionMeta | null>(
     null,
   );
@@ -193,16 +198,16 @@ export function useEgregoreSessionChatPane(options: {
     lastPublishedRunningRosterSeqRef.current = 0;
     hasAuthoritativeRunningRef.current = false;
     setActiveSessionMeta(null);
-    setInFlight(initialRunningRef.current);
+    setInFlightState(initialRunningRef.current);
     return () => {
       visitEpochRef.current += 1;
     };
-  }, [agentId, sessionId]);
+  }, [agentId, sessionId, setInFlightState]);
 
   useEffect(() => {
     if (hasAuthoritativeRunningRef.current) return;
-    setInFlight(initialRunning);
-  }, [initialRunning]);
+    setInFlightState(initialRunning);
+  }, [initialRunning, setInFlightState]);
 
   useEffect(() => {
     const cached = readViewport();
@@ -248,7 +253,7 @@ export function useEgregoreSessionChatPane(options: {
             typeof matched.is_running === "boolean"
           ) {
             hasAuthoritativeRunningRef.current = true;
-            setInFlight(matched.is_running);
+            setInFlightState(matched.is_running);
             if (matched.is_running) {
               lastPublishedRunningRosterSeqRef.current = requestSeq;
             }
@@ -274,7 +279,7 @@ export function useEgregoreSessionChatPane(options: {
       if (eventSessionId === sessionId && typeof payload?.running === "boolean") {
         liveEpochRef.current += 1;
         hasAuthoritativeRunningRef.current = true;
-        setInFlight(payload.running);
+        setInFlightState(payload.running);
       }
       syncFromSessionList();
     };
@@ -316,7 +321,7 @@ export function useEgregoreSessionChatPane(options: {
       );
       unsubscribe?.();
     };
-  }, [agentId, runtime, sessionId]);
+  }, [agentId, runtime, sessionId, setInFlightState]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -371,7 +376,7 @@ export function useEgregoreSessionChatPane(options: {
         if (disposed || visitEpochRef.current !== capturedVisitEpoch) return;
         liveEpochRef.current += 1;
         hasAuthoritativeRunningRef.current = true;
-        setInFlight(false);
+        setInFlightState(false);
       },
     });
     const sink = {
@@ -380,7 +385,7 @@ export function useEgregoreSessionChatPane(options: {
         if (disposed || visitEpochRef.current !== capturedVisitEpoch) return;
         liveEpochRef.current += 1;
         hasAuthoritativeRunningRef.current = true;
-        setInFlight(true);
+        setInFlightState(true);
         baseSink.onRunStart(runId);
       },
     };
@@ -396,7 +401,7 @@ export function useEgregoreSessionChatPane(options: {
       disposed = true;
       unlisten?.();
     };
-  }, [agentId, hydrateFromPact, refresh, sessionId]);
+  }, [agentId, hydrateFromPact, refresh, sessionId, setInFlightState]);
 
   useEffect(() => {
     if (!sessionId || !agentId) return;
@@ -428,10 +433,14 @@ export function useEgregoreSessionChatPane(options: {
       const originSessionId = sessionId;
       const originAgentId = agentId;
       const originVisitEpoch = visitEpochRef.current;
-      const originSubmitEpoch = ++liveEpochRef.current;
       const originRosterSeq = rosterSeqRef.current;
-      hasAuthoritativeRunningRef.current = true;
-      setInFlight(true);
+      const wasAlreadyRunning = inFlightRef.current;
+      let originSubmitEpoch: number | null = null;
+      if (!wasAlreadyRunning) {
+        originSubmitEpoch = ++liveEpochRef.current;
+        hasAuthoritativeRunningRef.current = true;
+        setInFlightState(true);
+      }
       try {
         await runtime.chat.sendMessage(
           text,
@@ -443,6 +452,8 @@ export function useEgregoreSessionChatPane(options: {
         );
       } catch (error) {
         if (
+          !wasAlreadyRunning &&
+          originSubmitEpoch !== null &&
           activeSessionIdRef.current === originSessionId &&
           activeAgentIdRef.current === originAgentId &&
           visitEpochRef.current === originVisitEpoch &&
@@ -450,12 +461,12 @@ export function useEgregoreSessionChatPane(options: {
           lastPublishedRunningRosterSeqRef.current <= originRosterSeq
         ) {
           liveEpochRef.current += 1;
-          setInFlight(false);
+          setInFlightState(false);
         }
         throw error;
       }
     },
-    [agentId, runtime, sessionId],
+    [agentId, runtime, sessionId, setInFlightState],
   );
 
   const stop = useCallback(async () => {

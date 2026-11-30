@@ -241,6 +241,10 @@ export function ComposerInput({
   const submitByDefault = contract.core.composer.defaultSubmitMode === "submit";
   const interruptAndSend =
     contract.core.composer.redirectMode === "interrupt_and_send";
+  const queueAvailable = contract.addOns.queue.available;
+  const canSendWhileInFlight =
+    Boolean(onSubmit) || submitByDefault || Boolean(steer) || queueAvailable;
+  const busySendBlocked = !onSubmit && inFlight && !canSendWhileInFlight;
   const modelAcceptsAttachments = useImageAttachmentCapability(
     activeProviderFromContract(contract),
   );
@@ -555,6 +559,7 @@ export function ComposerInput({
     });
     if (
       submissionUnavailable ||
+      busySendBlocked ||
       draftStore?.getSnapshot().submitting ||
       submitInFlightRef.current ||
       stopCoordinator.isStopping()
@@ -716,14 +721,17 @@ export function ComposerInput({
     placeholder ??
     contract.core.composer.placeholder ??
     (inFlight
-      ? steer && !submitByDefault
-        ? interruptAndSend
-          ? "Type to interrupt this turn and send next…"
-          : "Type to steer the running turn…"
-        : "Type to queue for after current turn…"
+      ? busySendBlocked
+        ? "Wait for current turn to finish…"
+        : steer && !submitByDefault
+          ? interruptAndSend
+            ? "Type to interrupt this turn and send next…"
+            : "Type to steer the running turn…"
+          : "Type to queue for after current turn…"
       : "Message Lens…");
   const submitDisabled =
     submissionUnavailable ||
+    busySendBlocked ||
     submitting ||
     stopping ||
     !(hasDraftContent || hasPendingContent);
@@ -918,7 +926,9 @@ export function ComposerInput({
               ? interruptAndSend
                 ? "Interrupt & send (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
                 : "Steer (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
-              : "Queue after the current turn"
+              : busySendBlocked
+                ? "Wait for current turn to finish"
+                : "Queue after the current turn"
             : submitLabel
         }
         aria-label={
@@ -927,7 +937,9 @@ export function ComposerInput({
               ? interruptAndSend
                 ? "Interrupt & send message"
                 : "Steer message"
-              : "Queue message"
+              : busySendBlocked
+                ? "Wait for current turn to finish"
+                : "Queue message"
             : submitLabel
         }
         variant="primary"

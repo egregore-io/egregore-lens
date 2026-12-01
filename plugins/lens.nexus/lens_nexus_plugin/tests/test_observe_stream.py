@@ -3099,3 +3099,46 @@ def test_real_idle_topic_socket_disconnect_emits_loss_without_a_message():
             await runner.cleanup()
 
     asyncio.run(check())
+
+
+def test_input_ack_tags_terminal_receipt_only_when_completed() -> None:
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader.expected_agent_id = "a_otto"
+    reader.expected_session_id = "s_otto"
+    reader._pending_inputs = {
+        "client-queued": {"t": "input", "clientMessageId": "client-queued", "text": "queued text"},
+        "client-completed": {"t": "input", "clientMessageId": "client-completed", "text": "completed text"},
+    }
+
+    _feed(
+        reader,
+        {
+            "t": "input.ack",
+            "sessionId": "s_otto",
+            "clientMessageId": "client-queued",
+            "commandId": "cmd-queued",
+            "state": "queued",
+            "revision": 1,
+            "seq": 1,
+        },
+    )
+    _feed(
+        reader,
+        {
+            "t": "input.ack",
+            "sessionId": "s_otto",
+            "clientMessageId": "client-completed",
+            "commandId": "cmd-completed",
+            "state": "completed",
+            "revision": 2,
+            "seq": 2,
+        },
+    )
+
+    transitions = [m for m in mutations if m.get("op") == "queue_transition"]
+    assert len(transitions) == 2
+    assert transitions[0]["command"]["commandId"] == "cmd-queued"
+    assert "terminalReceiptOnly" not in transitions[0]
+    assert transitions[1]["command"]["commandId"] == "cmd-completed"
+    assert transitions[1]["terminalReceiptOnly"] is True

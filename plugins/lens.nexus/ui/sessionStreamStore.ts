@@ -174,6 +174,13 @@ export type NexusTranscriptPageMeta = {
   canonicalRowIds?: readonly string[];
   /** Actual saved content, not the latest page after live-tail overlay. */
   canonicalContent?: readonly NexusStreamRow[];
+  /** Raw Gateway-authenticated segment cut preceding THIS incoming page's
+   * first saved row (never overwritten by an inherited viewport edge). */
+  pageCut?: {
+    firstRowId: string;
+    beforeCursor: NexusStreamCursor | null;
+    hasBefore: boolean;
+  } | null;
   hasBefore: boolean;
   hasAfter?: boolean;
   beforeCursor: NexusStreamCursor | null;
@@ -472,9 +479,16 @@ export class NexusSessionStreamStore {
   private liveFragmentRows = new WeakSet<NexusStreamRow>();
   // Ordered, disposable membership only; bounded with rows in commit().
   private canonicalRows = new Map<string, Set<string>>();
-  // Last saved content is distinct from its ordered slot: a live redraw can
-  // advance a previously saved partial. References are pruned with the viewport.
-  private canonicalContent = new Map<string, Map<string, NexusStreamRow>>();
+  // Compact content digests (no evidence or duplicate text strings) so live
+  // redraws can detect uncommitted changes without pinning 2x transcript RAM.
+  private canonicalContent = new Map<string, Map<string, CanonicalRowDigest>>();
+  // Authentic opaque Gateway page boundaries (keyed by firstRowId of each real
+  // page) so closed lanes can trim to a bounded warm window without minting a
+  // synthetic cursor.
+  private pageBoundaries = new Map<
+    string,
+    Map<string, { beforeCursor: NexusStreamCursor | null; hasBefore: boolean }>
+  >();
   private terminalReceipts = new Map<string, NexusTerminalCommandReceipt>();
   private dismissedQueueCommands = new Map<
     string,
@@ -699,6 +713,7 @@ export class NexusSessionStreamStore {
   clearTranscriptRows(): void {
     this.canonicalRows.clear();
     this.canonicalContent.clear();
+    this.pageBoundaries.clear();
     this.historyGaps.clear();
     for (const [key, current] of this.sessions) {
       if (!current.rows.size && !current.pactRootId && current.compaction === EMPTY_COMPACTION_STATE && !current.turnEndRevision && !current.nativeTurnEvidence) continue;
@@ -777,10 +792,154 @@ export class NexusSessionStreamStore {
     this.historyGaps.delete(session);
     this.canonicalRows.delete(session);
     this.canonicalContent.delete(session);
+    this.pageBoundaries.delete(session);
     this.queueOrdering.delete(session);
     this.dismissedQueueCommands.delete(session);
     const artifactRemoved = this.artifactRevisions.delete(session);
     if (removed || artifactRemoved) this.notify();
+  }
+
+  /** Evict rebuildable transcript rows/evidence for an idle closed lane so
+   * closed chats do not pin multi-MB transcripts in V8 heap indefinitely
+   * (T-645). Preserves lightweight queue/submission control state if present. */
+  evictTranscriptCache(session: string): boolean {
+    const current = this.sessions.get(session);
+    const hadCanonicalRows = this.canonicalRows.delete(session);
+    const hadCanonicalContent = this.canonicalContent.delete(session);
+    const hadPageBoundaries = this.pageBoundaries.delete(session);
+    const hadHistoryGaps = this.historyGaps.delete(session);
+    if (!current) {
+      return hadCanonicalRows || hadCanonicalContent || hadPageBoundaries || hadHistoryGaps;
+    }
+    const hadTranscript =
+      current.rows.size > 0 ||
+      current.rowRevisions.size > 0 ||
+      current.settledRowRevisions.size > 0 ||
+      current.openRowIds.size > 0 ||
+      current.seenSourceEvents.size > 0 ||
+      current.hasBefore ||
+      current.hasAfter ||
+      current.beforeCursor !== null ||
+      current.afterCursor !== null ||
+      current.pactRootId !== null ||
+      current.pactRevision !== null ||
+      Boolean(current.followingHistory) ||
+      hadCanonicalRows ||
+      hadCanonicalContent ||
+      hadPageBoundaries ||
+      hadHistoryGaps;
+    const hasControlState =
+      current.turnActive ||
+      Boolean(current.observation?.owner) ||
+      Boolean(current.compaction) ||
+      current.queueCommands.size > 0 ||
+      current.nativeSubmissions.size > 0 ||
+      current.inputResults.size > 0 ||
+      current.commandReceipts.size > 0 ||
+      (this.dismissedQueueCommands.get(session)?.size ?? 0) > 0;
+    if (!hasControlState) {
+      this.sessions.delete(session);
+      this.queueOrdering.delete(session);
+      this.dismissedQueueCommands.delete(session);
+      const artifactRemoved = this.artifactRevisions.delete(session);
+      if (hadTranscript || artifactRemoved) this.notify();
+      return true;
+    }
+    if (!hadTranscript) return false;
+    this.sessions.set(session, {
+      ...current,
+      followingHistory: false,
+      rows: new Map(),
+      hasBefore: false,
+      hasAfter: false,
+      loadingBefore: false,
+      beforeCursor: null,
+      afterCursor: null,
+      pactRootId: null,
+      pactRevision: null,
+      rowRevisions: new Map(),
+      settledRowRevisions: new Map(),
+      openRowIds: new Set(),
+      seenSourceEvents: new Set(),
+      revision: current.revision + 1,
+    });
+    this.notify();
+    return true;
+  }
+
+  /** Trim a closed warm lane down to its newest page window (~100 rows) while
+   * preserving an authentic opaque Gateway beforeCursor (never minting a
+   * synthetic cursor and never inheriting a rewritten viewport edge).
+   * Returns:
+   * - "ok": already within maxRows
+   * - "trimmed": trimmed cleanly at an authentic Gateway cut leaving <= maxRows
+   * - "oversized": exceeds maxRows with no authentic cut fitting <= maxRows;
+   *   caller should skip warming and evict rather than keep an oversized lane
+   *   or forge a cursor (T-645). */
+  trimClosedLaneToWarmWindow(
+    session: string,
+    maxRows = 100,
+  ): "ok" | "trimmed" | "oversized" {
+    const current = this.sessions.get(session);
+    if (!current || current.rows.size <= maxRows) return "ok";
+    const orderedIds = [...current.rows.keys()];
+    const hasSavedEvidence = [...current.rows.values()].some((row) =>
+      Boolean(row.evidence),
+    );
+    let cutIndex = -1;
+    let nextBeforeCursor: NexusStreamCursor | null = current.beforeCursor;
+    let nextHasBefore = current.hasBefore;
+
+    if (!hasSavedEvidence) {
+      cutIndex = orderedIds.length - maxRows;
+    } else {
+      const boundaries = this.pageBoundaries.get(session);
+      if (!boundaries || boundaries.size === 0) return "oversized";
+      // Pick the oldest authentic cut (idx > 0) that strictly fits <= maxRows
+      // AND demonstrably carries a non-null Gateway beforeCursor with
+      // hasBefore === true so dropping earlier saved rows can never hide
+      // saved history or disable Load Earlier.
+      for (let idx = 1; idx < orderedIds.length; idx += 1) {
+        const boundary = boundaries.get(orderedIds[idx]!);
+        if (!boundary || !boundary.hasBefore || !boundary.beforeCursor?.rowId) {
+          continue;
+        }
+        if (orderedIds.length - idx <= maxRows) {
+          cutIndex = idx;
+          nextBeforeCursor = boundary.beforeCursor;
+          nextHasBefore = true;
+          break;
+        }
+      }
+      if (cutIndex <= 0) return "oversized";
+    }
+
+    if (cutIndex <= 0) return "oversized";
+    const keptRows = new Map<string, NexusStreamRow>();
+    const keptRowRevisions = new Map<string, number>();
+    const keptSettledRevisions = new Map<string, number>();
+    const keptOpenRowIds = new Set<string>();
+    for (let idx = cutIndex; idx < orderedIds.length; idx += 1) {
+      const id = orderedIds[idx]!;
+      const row = current.rows.get(id);
+      if (!row) continue;
+      keptRows.set(id, row);
+      const rev = current.rowRevisions.get(id);
+      if (rev !== undefined) keptRowRevisions.set(id, rev);
+      const settledRev = current.settledRowRevisions.get(id);
+      if (settledRev !== undefined) keptSettledRevisions.set(id, settledRev);
+      if (current.openRowIds.has(id)) keptOpenRowIds.add(id);
+    }
+    this.commit(session, {
+      ...current,
+      rows: keptRows,
+      rowRevisions: keptRowRevisions,
+      settledRowRevisions: keptSettledRevisions,
+      openRowIds: keptOpenRowIds,
+      hasBefore: nextHasBefore,
+      beforeCursor: nextBeforeCursor,
+    });
+    return "trimmed";
   }
 
   /** Bind rebuildable projection state to the daemon runtime lane. */
@@ -986,7 +1145,7 @@ export class NexusSessionStreamStore {
       }
       // Settled means native generation ended, not that recording committed.
       // Absence from a bounded/lagging page cannot delete a live-only fact.
-      const uncommitted = !sameCanonicalContent(
+      const uncommitted = !sameCanonicalDigest(
         row,
         this.canonicalContent.get(session)?.get(id),
       );
@@ -1048,6 +1207,19 @@ export class NexusSessionStreamStore {
         ),
         !sameLedger || resetSavedWindow,
       );
+      if (!sameLedger || resetSavedWindow) {
+        this.pageBoundaries.delete(session);
+      }
+      const cut = page.pageCut;
+      if (cut && cut.hasBefore && cut.beforeCursor?.rowId) {
+        this.rememberPageBoundary(
+          session,
+          cut.firstRowId,
+          cut.beforeCursor,
+          true,
+          false,
+        );
+      }
     }
     const retainedIds = [...current.rows.keys()].filter(id => nextRows.has(id));
     if (observedOrder) {
@@ -1156,6 +1328,16 @@ export class NexusSessionStreamStore {
     orderEvidenceIds(canonicalIds, combined);
     this.canonicalRows.set(session, canonicalIds);
     this.rememberCanonicalContent(session, rows);
+    const cut = page.pageCut;
+    if (cut && cut.hasBefore && cut.beforeCursor?.rowId) {
+      this.rememberPageBoundary(
+        session,
+        cut.firstRowId,
+        cut.beforeCursor,
+        true,
+        false,
+      );
+    }
     const orderedRows = orderRowsByIds(
       combined,
       mergeHistoryRowOrder([...canonicalIds], [...current.rows.keys()]),
@@ -1235,6 +1417,16 @@ export class NexusSessionStreamStore {
     orderEvidenceIds(canonicalIds, combined);
     this.canonicalRows.set(session, canonicalIds);
     this.rememberCanonicalContent(session, rows);
+    const cut = page.pageCut;
+    if (cut && cut.hasBefore && cut.beforeCursor?.rowId) {
+      this.rememberPageBoundary(
+        session,
+        cut.firstRowId,
+        cut.beforeCursor,
+        true,
+        false,
+      );
+    }
     const orderedRows = orderRowsByIds(
       combined,
       mergeHistoryRowOrder([...canonicalIds], [...current.rows.keys()]),
@@ -2265,10 +2457,25 @@ export class NexusSessionStreamStore {
     replace = false,
   ): void {
     const content = replace
-      ? new Map<string, NexusStreamRow>()
-      : (this.canonicalContent.get(session) ?? new Map<string, NexusStreamRow>());
-    for (const row of rows) content.set(rowIdentity(row), row);
+      ? new Map<string, CanonicalRowDigest>()
+      : (this.canonicalContent.get(session) ?? new Map<string, CanonicalRowDigest>());
+    for (const row of rows) content.set(rowIdentity(row), canonicalRowDigest(row));
     this.canonicalContent.set(session, content);
+  }
+
+  private rememberPageBoundary(
+    session: string,
+    firstRowId: string,
+    beforeCursor: NexusStreamCursor | null,
+    hasBefore: boolean,
+    replace: boolean,
+  ): void {
+    const boundaries = replace
+      ? new Map<string, { beforeCursor: NexusStreamCursor | null; hasBefore: boolean }>()
+      : (this.pageBoundaries.get(session) ??
+        new Map<string, { beforeCursor: NexusStreamCursor | null; hasBefore: boolean }>());
+    boundaries.set(firstRowId, { beforeCursor, hasBefore });
+    this.pageBoundaries.set(session, boundaries);
   }
 
   private writableMap<K, V>(source: ReadonlyMap<K, V>): Map<K, V> {
@@ -2406,6 +2613,10 @@ export class NexusSessionStreamStore {
       const content = this.canonicalContent.get(session);
       for (const id of content?.keys() ?? []) {
         if (!state.rows.has(id)) content!.delete(id);
+      }
+      const boundaries = this.pageBoundaries.get(session);
+      for (const id of boundaries?.keys() ?? []) {
+        if (!state.rows.has(id)) boundaries!.delete(id);
       }
     }
     this.sessions.set(session, { ...state, revision: state.revision + 1 });
@@ -2646,6 +2857,107 @@ function hasStreamContent(row: NexusStreamRow): boolean {
 
 function isOpeningPlaceholder(row: NexusStreamRow): boolean {
   return !row.settled && !hasStreamContent(row) && (!row.tool || row.tool.status === "running");
+}
+
+type CanonicalRowDigest = {
+  role: NexusStreamRow["role"];
+  channel: NexusStreamRow["channel"] | null;
+  compactionOpId: string | null;
+  compactionPhase: string | null;
+  from: string | null;
+  messageId: string | null;
+  toolId: string | null;
+  toolName: string | null;
+  toolStatus: string | null;
+  textLen: number;
+  textH1: number;
+  textH2: number;
+  argsLen: number;
+  argsH1: number;
+  argsH2: number;
+  resultLen: number;
+  resultH1: number;
+  resultH2: number;
+  recordingGap?: Record<string, unknown> | null;
+};
+
+function dualHashString(value: string): [number, number] {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 = Math.imul(h2 ^ c, 0x85ebca6b);
+  }
+  return [h1 >>> 0, h2 >>> 0];
+}
+
+function canonicalRowDigest(row: NexusStreamRow): CanonicalRowDigest {
+  const text = row.text ?? "";
+  const args = row.tool?.args ?? "";
+  const result = row.tool?.result ?? "";
+  const [textH1, textH2] = dualHashString(text);
+  const [argsH1, argsH2] = args ? dualHashString(args) : [0, 0];
+  const [resultH1, resultH2] = result ? dualHashString(result) : [0, 0];
+  return {
+    role: row.role,
+    channel: row.channel ?? null,
+    compactionOpId: row.compaction?.operationId ?? null,
+    compactionPhase: row.compaction?.phase ?? null,
+    from: row.from ?? null,
+    messageId: row.messageId ?? null,
+    toolId: row.tool?.id ?? null,
+    toolName: row.tool?.name ?? null,
+    toolStatus: row.tool?.status ?? null,
+    textLen: text.length,
+    textH1,
+    textH2,
+    argsLen: args.length,
+    argsH1,
+    argsH2,
+    resultLen: result.length,
+    resultH1,
+    resultH2,
+    ...(row.recordingGap !== undefined ? { recordingGap: row.recordingGap } : {}),
+  };
+}
+
+function sameCanonicalDigest(
+  row: NexusStreamRow,
+  saved: CanonicalRowDigest | undefined,
+): boolean {
+  if (!saved) return false;
+  if (
+    row.role !== saved.role ||
+    (row.channel ?? null) !== saved.channel ||
+    (row.compaction?.operationId ?? null) !== saved.compactionOpId ||
+    (row.compaction?.phase ?? null) !== saved.compactionPhase ||
+    (row.from ?? null) !== saved.from ||
+    (row.messageId ?? null) !== saved.messageId ||
+    (row.tool?.id ?? null) !== saved.toolId ||
+    (row.tool?.name ?? null) !== saved.toolName ||
+    (row.tool?.status ?? null) !== saved.toolStatus
+  ) {
+    return false;
+  }
+  const text = row.text ?? "";
+  if (text.length !== saved.textLen) return false;
+  const [textH1, textH2] = dualHashString(text);
+  if (textH1 !== saved.textH1 || textH2 !== saved.textH2) return false;
+  const args = row.tool?.args ?? "";
+  if (args.length !== saved.argsLen) return false;
+  if (args) {
+    const [argsH1, argsH2] = dualHashString(args);
+    if (argsH1 !== saved.argsH1 || argsH2 !== saved.argsH2) return false;
+  }
+  const result = row.tool?.result ?? "";
+  if (result.length !== saved.resultLen) return false;
+  if (result) {
+    const [resultH1, resultH2] = dualHashString(result);
+    if (resultH1 !== saved.resultH1 || resultH2 !== saved.resultH2) return false;
+  }
+  return true;
 }
 
 function sameCanonicalContent(

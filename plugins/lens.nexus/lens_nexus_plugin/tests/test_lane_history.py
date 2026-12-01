@@ -2137,3 +2137,207 @@ async def test_t616_r5_oversized_older_row_keeps_valid_newest_suffix_without_cla
 
     with pytest.raises(RecordingReadAuthError):
         await lanes.latest_window(read_auth_fail_on_older, old, 80, max_catchup=lanes.MAX_RECORDS)
+
+
+@pytest.mark.asyncio
+async def test_t645_large_same_file_burst_over_sqlite_copy_cap_appends_contiguously_while_bounding_disk_copy(
+    tmp_path, monkeypatch
+):
+    """Bob T-645 P2: bounding SQLite copy retention (MAX_RECORDS=300) must NOT
+    shrink live T-616 same-file catch-up below the transport budget. A burst of
+    325 narrow rows (>300) on a held cursor must append all 325 contiguously
+    while the persisted SQLite warm copy stays bounded <= MAX_RECORDS with a
+    valid authentic before cursor."""
+    from types import SimpleNamespace
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend
+
+    recording = Recording(80)
+    identity = ("earl", "default")
+    gateway = "http://127.0.0.1:4100"
+    auth = NexusAuth(gateway=gateway, bearer="test")
+
+    instance = NexusBackend.__new__(NexusBackend)
+    instance._host = SimpleNamespace(storage_dir=tmp_path)
+    instance._session_source_generation = "g"
+    instance._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    instance._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    instance._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+    monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: False)
+
+    async def captured(expected):
+        assert expected == gateway
+        return None, gateway, auth
+
+    monkeypatch.setattr(instance, "_captured_source", captured)
+    monkeypatch.setattr(instance, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(
+        instance,
+        "_gateway_session_transcript",
+        lambda body: recording.read(body.anchor_row_id, body.limit),
+    )
+
+    args = NexusSessionTranscriptArgs(
+        name="neon",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        limit=80,
+    )
+    first = await instance.session_transcript(args, None)
+    assert len(first["events"]) == 80
+    assert first["events"][-1]["id"] == "first-file-80"
+
+    # Advance 325 narrow revisions (> MAX_RECORDS=300, within MAX_CATCHUP_RECORDS/MAX_IPC_EVENTS).
+    recording.n = 405
+    held = args.model_copy(
+        update={"direction": "after", "anchor_row_id": "80:80", "anchor_seq": 80}
+    )
+    delta = await instance.session_transcript(held, None)
+    assert delta["mode"] == "append"
+    assert [r["id"] for r in delta["events"]] == [f"first-file-{i}" for i in range(81, 406)]
+
+    # Persisted SQLite copy remains bounded to <= MAX_RECORDS (300) with authentic before cursor.
+    cached = await instance.session_transcript_cached(args, None)
+    assert len(cached["events"]) <= lanes.MAX_RECORDS
+    assert cached["events"][-1]["id"] == "first-file-405"
+    assert cached["has_before"] is True
+    assert cached["cursors"]["before"] is not None
+    assert cached["cursors"]["before"]["row_id"] == f"405:{lanes.position(cached['events'][0])[0]}"
+
+
+@pytest.mark.asyncio
+async def test_t645_oversized_initial_page_preserves_anchor_for_held_burst_and_cold_viewer(
+    tmp_path, monkeypatch
+):
+    """Bob T-645 Round 2 P2: a valid initial page exceeding MAX_COPY_BYTES
+    (4 MiB) must preserve its validated anchor header in SQLite without pinning
+    the multi-MB body, so a subsequent narrow burst on the exact held cursor
+    still appends contiguously (155 rows) instead of falling back to an 80-row
+    cold replace, while an unheld cold viewer still receives a valid replace."""
+    from types import SimpleNamespace
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend
+    from lens_nexus_plugin.channel_history import channel_viewer
+
+    gateway = "http://127.0.0.1:4100"
+    identity = ("earl", "default")
+    auth = NexusAuth(gateway=gateway, bearer="test")
+
+    class WideThenNarrowRecording:
+        def __init__(self):
+            self.n = 120
+            self.wide_blob = "x" * 30_000  # 80 * ~60 KiB ≈ 4.8 MiB (> 4 MiB MAX_COPY_BYTES, < 6 MiB SDK)
+
+        def _row(self, rev: int):
+            text = self.wide_blob if rev <= 120 else f"narrow-{rev}"
+            return {
+                "id": f"first-file-{rev}",
+                "text": text,
+                "evidence": {
+                    "binding": {
+                        "agentId": LANE[1],
+                        "sessionId": LANE[2],
+                        "gateway": gateway,
+                    },
+                    "nativeVersion": {"fileIdentity": "first-file", "branchId": "main"},
+                    "entry": {
+                        "revision": rev,
+                        "ordinal": 0,
+                        "branch_id": "main",
+                        "record": {"payload": {"text": text}},
+                    },
+                },
+            }
+
+        async def read(self, cursor, limit):
+            end = int(cursor.split(":")[1]) - 1 if cursor else self.n
+            start = max(1, end - limit + 1)
+            rows = [self._row(i) for i in range(start, end + 1)]
+            return {
+                "events": rows,
+                "head": {"root_id": "first-file", "revision": self.n},
+                "has_before": start > 1,
+                "has_after": end < self.n,
+                "cursors": {
+                    "before": {"row_id": f"{self.n}:{start}", "seq": start} if rows else None,
+                    "after": {"row_id": f"{self.n}:{end}", "seq": end} if rows else None,
+                },
+            }
+
+    recording = WideThenNarrowRecording()
+    instance = NexusBackend.__new__(NexusBackend)
+    instance._host = SimpleNamespace(storage_dir=tmp_path)
+    instance._session_source_generation = "g"
+    instance._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    instance._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    instance._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+    monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: False)
+
+    async def captured(expected):
+        assert expected == gateway
+        return None, gateway, auth
+
+    monkeypatch.setattr(instance, "_captured_source", captured)
+    monkeypatch.setattr(instance, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(
+        instance,
+        "_gateway_session_transcript",
+        lambda body: recording.read(body.anchor_row_id, body.limit),
+    )
+
+    args = NexusSessionTranscriptArgs(
+        name="neon",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        limit=80,
+    )
+    first = await instance.session_transcript(args, None)
+    assert first["mode"] == "replace"
+    assert len(first["events"]) == 80
+    assert len(lanes.encoded(first)) > lanes.MAX_COPY_BYTES
+
+    store = lanes.LaneHistoryStore(tmp_path, gateway)
+    lane = (channel_viewer(gateway, *identity), LANE[1], LANE[2])
+    # Full 4.8 MiB body is NOT pinned in SQLite, but validated anchor header IS preserved.
+    assert store.read(lane, "saved") is None
+    saved_header = store.read(lane, "saved", header=True)
+    assert saved_header is not None
+    assert saved_header["head"] == {"root_id": "first-file", "revision": 120}
+    assert saved_header["after"] == "120:120"
+    assert saved_header["last"] == "first-file-120"
+    # Cold display cache stays empty (never paints a truncated/empty saved body).
+    assert (await instance.session_transcript_cached(args, None))["events"] == []
+
+    # Unchanged poll on the held cursor returns empty append without re-fetching 4.8 MiB.
+    held = args.model_copy(
+        update={"direction": "after", "anchor_row_id": "120:120", "anchor_seq": 120}
+    )
+    unchanged = await instance.session_transcript(held, None)
+    assert unchanged["mode"] == "append"
+    assert unchanged["events"] == []
+
+    # Cold unheld viewer while anchor-only still gets a complete fresh replace page.
+    cold = await instance.session_transcript(args, None)
+    assert cold["mode"] == "replace"
+    assert len(cold["events"]) == 80
+    assert cold["events"][0]["id"] == "first-file-41"
+    assert cold["events"][-1]["id"] == "first-file-120"
+
+    # Now advance 155 narrow same-file revisions (121..275): exact held cursor MUST
+    # append all 155 rows starting at 121, NOT fall back to an 80-row replace.
+    recording.n = 275
+    delta = await instance.session_transcript(held, None)
+    assert delta["mode"] == "append"
+    assert len(delta["events"]) == 155
+    assert delta["events"][0]["id"] == "first-file-121"
+    assert delta["events"][-1]["id"] == "first-file-275"
+
+    # SQLite copy now holds the bounded narrow suffix (<= MAX_RECORDS and <= MAX_COPY_BYTES).
+    persisted = store.read(lane, "saved")
+    assert persisted is not None
+    assert len(persisted["events"]) == 155
+    assert len(lanes.encoded(persisted)) <= lanes.MAX_COPY_BYTES

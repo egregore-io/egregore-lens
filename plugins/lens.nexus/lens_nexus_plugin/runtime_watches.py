@@ -1,5 +1,6 @@
 """Lens watch lifetime over the portable canonical runtime reader."""
 import asyncio
+from concurrent.futures import Future
 import threading
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -24,16 +25,57 @@ class _Watch:
     gateway: str
     agent_id: str
     emit: Callable[[dict[str, Any]], None]
+    future: Future | None = None
+    stopped: bool = False
 
 class RuntimeWatchRegistry:
     """Per-plugin bounded watches, independent of ephemeral IPC event loops.
 
     The registry lock serializes callback publication against stop/replacement.
     Authentication changes revoke all entries, never mutate a running reader.
+    Multiplexes all watches onto one lazy daemon event-loop thread (T-610).
     """
     def __init__(self):
         self._lock = threading.RLock()
         self._watches: dict[str, _Watch] = {}
+        self._loop_lock = threading.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop_thread: threading.Thread | None = None
+        self._loop_ready = threading.Event()
+
+    def _ensure_loop(self) -> asyncio.AbstractEventLoop | None:
+        with self._loop_lock:
+            if (
+                self._loop is not None
+                and self._loop_thread is not None
+                and self._loop_thread.is_alive()
+            ):
+                return self._loop
+            self._loop_ready.clear()
+            loop = asyncio.new_event_loop()
+            self._loop = loop
+
+            def serve() -> None:
+                asyncio.set_event_loop(loop)
+                self._loop_ready.set()
+                loop.run_forever()
+
+            thread = threading.Thread(target=serve, name="nexus-runtime-watch", daemon=True)
+            self._loop_thread = thread
+            try:
+                thread.start()
+            except Exception:
+                self._loop = None
+                self._loop_thread = None
+                loop.close()
+                raise
+            if not thread.is_alive():
+                self._loop = None
+                self._loop_thread = None
+                loop.close()
+                return None
+            self._loop_ready.wait(timeout=5.0)
+            return loop
 
     def start(self, watch_id: str, gateway: str, agent_id: str, auth: NexusAuth, emit) -> None:
         with self._lock:
@@ -45,9 +87,12 @@ class RuntimeWatchRegistry:
                 with self._lock:
                     if self._watches.get(watch_id) is watch:
                         emit({**event, "watchId": watch_id, "gatewayUrl": gateway, "agentId": agent_id})
-            def run():
+            async def run_watch():
                 try:
-                    asyncio.run(watch.stream.run(publish))
+                    with self._lock:
+                        if watch.stopped:
+                            return
+                    await watch.stream.run(publish)
                 except (Exception, asyncio.CancelledError):
                     # Public stream state contains no exception text/authentication details.
                     pass
@@ -57,9 +102,17 @@ class RuntimeWatchRegistry:
                             self._watches.pop(watch_id)
                             emit({"watchId": watch_id, "gatewayUrl": gateway, "agentId": agent_id, "kind": "closed"})
             try:
-                threading.Thread(target=run, name="nexus-runtime-watch", daemon=True).start()
+                loop = self._ensure_loop()
+                if loop is not None:
+                    coro = run_watch()
+                    try:
+                        watch.future = asyncio.run_coroutine_threadsafe(coro, loop)
+                    except Exception:
+                        coro.close()
+                        raise
             except Exception:
                 self._watches.pop(watch_id, None)
+                watch.stopped = True
                 watch.stream.invalidate()
                 raise
 
@@ -67,12 +120,14 @@ class RuntimeWatchRegistry:
         with self._lock:
             watch = self._watches.pop(watch_id, None)
             if watch is not None:
+                watch.stopped = True
                 watch.stream.invalidate()
 
     def invalidate_all(self) -> None:
         with self._lock:
             watches, self._watches = self._watches, {}
             for watch in watches.values():
+                watch.stopped = True
                 watch.stream.invalidate()
             for watch_id, watch in watches.items():
                 try:

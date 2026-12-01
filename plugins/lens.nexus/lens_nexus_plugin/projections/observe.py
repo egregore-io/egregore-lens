@@ -4888,6 +4888,9 @@ class TopicEventReader:
         self._emit = emit
         self._after_seq: dict[str, int] = {topic: 0 for topic in topics}
         self._stop = threading.Event()
+        self._loop_lock = threading.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._stop_async: asyncio.Event | None = None
         self.live = False
         # True between RUN_STARTED and RUN_FINISHED/RUN_ERROR — the agent is
         # mid-turn. Drives the composer's Queue/Steer fork (core generic).
@@ -4905,6 +4908,14 @@ class TopicEventReader:
 
     def stop(self) -> None:
         self._stop.set()
+        with self._loop_lock:
+            loop = self._loop
+            stop_async = self._stop_async
+        if loop is not None and stop_async is not None:
+            try:
+                loop.call_soon_threadsafe(stop_async.set)
+            except RuntimeError:
+                pass
 
     def _run(self) -> None:
         backoff = _BACKOFF_BASE_S
@@ -4914,6 +4925,8 @@ class TopicEventReader:
                 backoff = _BACKOFF_BASE_S
             except (aiohttp.ClientError, OSError, RuntimeError) as err:
                 self.live = False
+                if self._stop.is_set():
+                    return
                 logger.warning(
                     "topic event websocket dropped: %s (retry in %.0fs)",
                     err, backoff,
@@ -4924,35 +4937,38 @@ class TopicEventReader:
             backoff = min(backoff * 2, _BACKOFF_MAX_S)
 
     async def _run_ws_once(self) -> None:
+        stop_async = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        with self._loop_lock:
+            self._loop = loop
+            self._stop_async = stop_async
+            if self._stop.is_set():
+                stop_async.set()
+        runner = asyncio.create_task(self._connect_and_consume())
+        stopper = asyncio.create_task(stop_async.wait())
         try:
-            url = self._ws_url()
-            async with aiohttp.ClientSession(headers=self._headers) as session:
-                async with session.ws_connect(url, heartbeat=_HEARTBEAT_S) as ws:
-                    # Fresh socket -> subscribe from 0 (see fresh_socket_subscribe_frames:
-                    # boot-scoped seqs make stored cursors silently drop post-restart events).
-                    for frame in fresh_socket_subscribe_frames(self._after_seq):
-                        await ws.send_json(frame)
-                    self.live = True
-                    async for message in ws:
-                        if self._stop.is_set():
-                            return
-                        if message.type == aiohttp.WSMsgType.TEXT:
-                            await self._consume(message.data)
-                        elif message.type in (
-                            aiohttp.WSMsgType.CLOSED,
-                            aiohttp.WSMsgType.CLOSE,
-                            aiohttp.WSMsgType.ERROR,
-                        ):
-                            raise RuntimeError(
-                                "topic event websocket closed "
-                                f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
-                            )
-                    if not self._stop.is_set():
-                        raise RuntimeError(
-                            "topic event websocket ended "
-                            f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
-                        )
+            done, _pending = await asyncio.wait(
+                {runner, stopper}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if runner in done:
+                stopper.cancel()
+                await asyncio.gather(stopper, return_exceptions=True)
+                if not runner.cancelled():
+                    exc = runner.exception()
+                    if exc is not None:
+                        raise exc
+            else:
+                runner.cancel()
+                await asyncio.gather(runner, return_exceptions=True)
         finally:
+            for task in (runner, stopper):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(runner, stopper, return_exceptions=True)
+            with self._loop_lock:
+                if self._loop is loop:
+                    self._loop = None
+                    self._stop_async = None
             self.live = False
             if not self._stop.is_set():
                 # Transport evidence only: the UI confirms availability through
@@ -4963,6 +4979,35 @@ class TopicEventReader:
                                       "state": "disconnected"})
                 except Exception:  # noqa: BLE001 — preserve the connection failure
                     logger.exception("topic connection-loss emit failed")
+
+    async def _connect_and_consume(self) -> None:
+        url = self._ws_url()
+        async with aiohttp.ClientSession(headers=self._headers) as session:
+            async with session.ws_connect(url, heartbeat=_HEARTBEAT_S) as ws:
+                # Fresh socket -> subscribe from 0 (see fresh_socket_subscribe_frames:
+                # boot-scoped seqs make stored cursors silently drop post-restart events).
+                for frame in fresh_socket_subscribe_frames(self._after_seq):
+                    await ws.send_json(frame)
+                self.live = True
+                async for message in ws:
+                    if self._stop.is_set():
+                        return
+                    if message.type == aiohttp.WSMsgType.TEXT:
+                        await self._consume(message.data)
+                    elif message.type in (
+                        aiohttp.WSMsgType.CLOSED,
+                        aiohttp.WSMsgType.CLOSE,
+                        aiohttp.WSMsgType.ERROR,
+                    ):
+                        raise RuntimeError(
+                            "topic event websocket closed "
+                            f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
+                        )
+                if not self._stop.is_set():
+                    raise RuntimeError(
+                        "topic event websocket ended "
+                        f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
+                    )
 
     async def _consume(self, payload: str) -> None:
         try:

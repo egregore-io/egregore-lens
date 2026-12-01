@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from threading import Lock
 from typing import Any
 
@@ -35,6 +36,17 @@ except (ImportError, RuntimeError):
 
 # Capture all of these — adjust if Egregore renames namespaces.
 _TARGET_LOGGER_NAMES = ("", "egregore", "lens", "any_llm", "anyio")
+# Root is forced to DEBUG so lens.* / egregore.* diagnostics flow, which would
+# otherwise unlock 2,000+ lines/min of httpcore/httpx wire-frame chatter on
+# loopback polling. Keep third-party HTTP transport loggers at WARNING unless
+# explicitly enabled via LENS_DEBUG_HTTP=1.
+_QUIET_THIRD_PARTY_LOGGERS = (
+    "httpcore",
+    "httpx",
+    "hpack",
+    "urllib3",
+    "aiohttp.client",
+)
 _BUFFER_LIMIT = 5000
 
 
@@ -104,18 +116,27 @@ class _FrontendLogHandler(logging.Handler):
             pass
 
 
+def _default_log_level() -> int:
+    return logging.DEBUG if os.environ.get("LENS_DEBUG_LOGS") == "1" else logging.INFO
+
+
 # Singleton — installed exactly once at import time.
 _handler = _FrontendLogHandler()
-_handler.setLevel(logging.DEBUG)
+_handler.setLevel(_default_log_level())
 
 
 def _install() -> None:
     """Attach the singleton to root + each named logger."""
+    default_level = _default_log_level()
+    _handler.setLevel(default_level)
     for name in _TARGET_LOGGER_NAMES:
         lg = logging.getLogger(name)
-        # Make sure the level is permissive enough to actually emit DEBUG/INFO.
-        if lg.level == logging.NOTSET or lg.level > logging.DEBUG:
-            lg.setLevel(logging.DEBUG)
+        # Keep production at INFO (opt-in DEBUG via LENS_DEBUG_LOGS=1) so
+        # loopback polling does not flood lens.log or logs.sqlite3.
+        if lg.level == logging.NOTSET or lg.level > default_level or (
+            default_level == logging.INFO and lg.level == logging.DEBUG
+        ):
+            lg.setLevel(default_level)
         # Avoid duplicate attach if reloaded.
         if _handler not in lg.handlers:
             lg.addHandler(_handler)
@@ -123,15 +144,20 @@ def _install() -> None:
             lg.propagate = False
         # Belt and braces — even if propagation got disabled upstream, we
         # have a direct attachment on each named logger.
+    if os.environ.get("LENS_DEBUG_HTTP") != "1":
+        for name in _QUIET_THIRD_PARTY_LOGGERS:
+            lg = logging.getLogger(name)
+            if lg.level == logging.NOTSET:
+                lg.setLevel(logging.WARNING)
 
 
 _install()
 
 
-def install_frontend_log_handler(app_handle: Any, level: int = logging.DEBUG) -> None:
+def install_frontend_log_handler(app_handle: Any, level: int | None = None) -> None:
     """Idempotently bind the handler to a Tauri AppHandle. First call flushes
     every record buffered since module import."""
-    _handler.setLevel(level)
+    _handler.setLevel(_default_log_level() if level is None else level)
     flushed, should_log = _handler.attach(app_handle)
     if should_log:
         logging.getLogger(__name__).info(
@@ -148,7 +174,7 @@ def install_frontend_log_handler(app_handle: Any, level: int = logging.DEBUG) ->
 _FILE_HANDLER_INSTALLED = False
 
 
-def install_file_log_handler(log_dir: Any, level: int = logging.DEBUG) -> None:
+def install_file_log_handler(log_dir: Any, level: int | None = None) -> None:
     """Attach a RotatingFileHandler writing to log_dir/lens.log. Idempotent —
     safe to call multiple times. log_dir is created if missing."""
     global _FILE_HANDLER_INSTALLED
@@ -157,6 +183,7 @@ def install_file_log_handler(log_dir: Any, level: int = logging.DEBUG) -> None:
     from logging.handlers import RotatingFileHandler
     from pathlib import Path
 
+    effective_level = _default_log_level() if level is None else level
     log_dir = Path(log_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
     fh = RotatingFileHandler(
@@ -165,7 +192,7 @@ def install_file_log_handler(log_dir: Any, level: int = logging.DEBUG) -> None:
         backupCount=5,
         encoding="utf-8",
     )
-    fh.setLevel(level)
+    fh.setLevel(effective_level)
     fh.setFormatter(logging.Formatter(
         "%(asctime)s %(levelname)s %(name)s: %(message)s"
     ))

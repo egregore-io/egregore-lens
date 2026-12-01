@@ -14,7 +14,12 @@ import time
 
 # Keep real page boundaries so the oldest kept record always has a valid
 # Gateway cursor. Opaque cursors cannot be constructed for arbitrary rows.
-MAX_RECORDS = 2000
+# Disk copy retention (MAX_RECORDS / MAX_COPY_BYTES) is separated from live
+# T-616 catch-up fetch budgets (MAX_CATCHUP_RECORDS / MAX_CATCHUP_BYTES) so
+# bounded SQLite storage never shrinks live contiguous burst catch-up.
+MAX_RECORDS = 300
+MAX_CATCHUP_RECORDS = 2000
+MAX_CATCHUP_BYTES = 12 * 1024 * 1024
 MAX_PAGE_LIMIT = 80
 MAX_SDK_PAGE_BYTES = 6 * 1024 * 1024
 MAX_BRIDGE_LINE_CHARS = int(os.getenv("LENS_BRIDGE_MAX_LINE_CHARS", "12000000"))
@@ -29,8 +34,8 @@ MAX_IPC_EVENTS = min(1000, MAX_BRIDGE_LIST_ITEMS)
 MAX_CATCHUP_REQUESTS = 16
 MAX_CATCHUP_SECONDS = 5.0
 MAX_LIVE = 200
-MAX_COPY_BYTES = 12 * 1024 * 1024
-MAX_TOTAL_BYTES = 128 * 1024 * 1024
+MAX_COPY_BYTES = 4 * 1024 * 1024
+MAX_TOTAL_BYTES = 32 * 1024 * 1024
 MAX_COPIES = 256
 
 
@@ -227,6 +232,8 @@ class LaneHistoryStore:
             return None
         value = json.loads(row[0])
         if kind == "saved":
+            if not header and isinstance(value, dict) and value == {"anchorOnly": True}:
+                return None
             needed = {"head", "before", "after", "last", "digest"} if header else {
                 "head", "events", "cursors", "_cuts", "has_before", "has_after"}
             if not isinstance(value, dict) or not needed <= value.keys():
@@ -636,12 +643,30 @@ class LaneHistoryStore:
                         written_value["writeEpoch"] = stored_write_epoch
                         if stored_writer_id is not None:
                             written_value["writerId"] = stored_writer_id
-            payload = encoded(written_value)
-            if len(payload) > MAX_COPY_BYTES:
-                if kind == "live" and isinstance(value, dict) and cursor_fenced:
+            if kind == "saved" and value == {"anchorOnly": True}:
+                if not (
+                    isinstance(header, dict)
+                    and {"head", "before", "after", "last", "digest"} <= header.keys()
+                ):
                     return False
-                db.execute("DELETE FROM lane_copy WHERE viewer=? AND agent=? AND session=? AND kind=?", key)
-                return False
+                payload = encoded({"anchorOnly": True})
+            else:
+                payload = encoded(written_value)
+                if len(payload) > MAX_COPY_BYTES:
+                    if kind == "live" and isinstance(value, dict) and cursor_fenced:
+                        return False
+                    if (
+                        kind == "saved"
+                        and isinstance(header, dict)
+                        and {"head", "before", "after", "last", "digest"} <= header.keys()
+                    ):
+                        # Preserve the validated anchor header without pinning a
+                        # multi-MB body in SQLite so held incremental viewers
+                        # keep `after` catch-up instead of falling back to replace.
+                        payload = encoded({"anchorOnly": True})
+                    else:
+                        db.execute("DELETE FROM lane_copy WHERE viewer=? AND agent=? AND session=? AND kind=?", key)
+                        return False
             db.execute("INSERT OR REPLACE INTO lane_copy VALUES (?,?,?,?,?,?,?)",
                        (*key, time.time_ns(), encoded(header), payload))
             db.execute("""DELETE FROM lane_copy WHERE rowid IN (
@@ -1146,7 +1171,7 @@ async def latest_window(
     byte_budget = (
         max_bytes
         if max_bytes is not None
-        else (min(MAX_IPC_PAYLOAD_BYTES, MAX_COPY_BYTES - 65536) if catchup_enabled else None)
+        else (min(MAX_IPC_PAYLOAD_BYTES, MAX_CATCHUP_BYTES - 65536) if catchup_enabled else None)
     )
     # Cap individual SDK reads to the caller's page limit (<= MAX_PAGE_LIMIT)
     # and adapt downward when wide rows could approach Gateway's 8 MiB SDK cap.

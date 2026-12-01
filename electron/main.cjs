@@ -78,6 +78,10 @@ class PythonBridge {
     const python = resolvePython();
     const env = {
       ...process.env,
+      MALLOC_ARENA_MAX: process.env.MALLOC_ARENA_MAX || "2",
+      // Prevent multi-MB transcript/JSON buffers from raising glibc's dynamic
+      // mmap threshold to 32 MiB and pinning freed buffers on the main heap.
+      MALLOC_MMAP_THRESHOLD_: process.env.MALLOC_MMAP_THRESHOLD_ || "131072",
       PYTHONPATH: [
         path.join(rootDir, "src-tauri", "src-python"),
         process.env.PYTHONPATH || "",

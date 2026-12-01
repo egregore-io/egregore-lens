@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import OrderedDict
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 import json
 import logging
 import os
@@ -573,9 +573,8 @@ class _CommandIntentClient:
             await self._hrana_execute(sql, params)
             return
         path = self._sqlite_path()
-        with sqlite3.connect(path, timeout=10) as conn:
+        with closing(sqlite3.connect(path, timeout=10)) as conn, conn:
             conn.execute(sql, params)
-            conn.commit()
 
     async def _query_one(
         self, sql: str, params: list[object | None]
@@ -583,7 +582,7 @@ class _CommandIntentClient:
         if self.location.startswith(("http://", "https://")):
             return await self._hrana_query_one(sql, params)
         path = self._sqlite_path()
-        with sqlite3.connect(path, timeout=10) as conn:
+        with closing(sqlite3.connect(path, timeout=10)) as conn, conn:
             row = conn.execute(sql, params).fetchone()
         if row is None:
             return None
@@ -2704,7 +2703,7 @@ class NexusBackend:
             header = None
         try:
             page, append = await lane_history.latest_window(
-                read, header, body.limit, max_catchup=lane_history.MAX_RECORDS
+                read, header, body.limit, max_catchup=lane_history.MAX_CATCHUP_RECORDS
             )
         except RecordingPageTooLargeError as exc:
             raise PluginCommandError(str(exc), kind="unavailable") from exc
@@ -2720,13 +2719,28 @@ class NexusBackend:
             old = await asyncio.to_thread(store.read, lane, "saved") if append else None
             # Another read or window may have replaced the copy during I/O.
             # Never splice across snapshots or publish another viewer's rows.
-            if append and (old is None or lane_history.page_header(old) != header):
+            # An oversized initial page may persist only its validated anchor
+            # header (anchorOnly): allow a held incremental viewer to append
+            # directly when that stored header is unchanged; cold/unheld
+            # viewers or raced headers fall back to a fresh Gateway page.
+            if append and old is None:
+                current_header = await asyncio.to_thread(store.read, lane, "saved", header=True)
+                if not held or current_header != header:
+                    page, append = await lane_history.read_page_adaptive(read, None, body.limit), False
+            elif append and lane_history.page_header(old) != header:
                 page, append = await lane_history.read_page_adaptive(read, None, body.limit), False
             if append and not page["events"]:
-                kept = {**old, "head": page["head"],
-                        "cursors": {**old["cursors"], "after": page["cursors"]["after"]}}
+                if old is not None:
+                    kept = {**old, "head": page["head"],
+                            "cursors": {**old["cursors"], "after": page["cursors"]["after"]}}
+                    kept_header = lane_history.page_header(kept)
+                else:
+                    kept = {"anchorOnly": True}
+                    kept_header = {**header, "head": page["head"],
+                                   "after": lane_history.token(page, "after")}
             else:
                 kept = await asyncio.to_thread(lane_history.join_pages, old, page, append)
+                kept_header = lane_history.page_header(kept)
             # Fit and verify the actual wire reply BEFORE publishing a newer
             # head/cursor into SQLite; if even the newest real cut cannot pass
             # Electron stdio whole, abort before mutating kept state.
@@ -2750,6 +2764,7 @@ class NexusBackend:
                         {**result, **({"_cuts": kept_cuts} if kept_cuts else {})},
                         False,
                     )
+                    kept_header = lane_history.page_header(kept)
             else:
                 result = lane_history.fit_ipc_window(
                     {**page, **kept},
@@ -2768,9 +2783,10 @@ class NexusBackend:
                         {**result, **({"_cuts": kept_cuts} if kept_cuts else {})},
                         False,
                     )
-            if not append or page["events"] or lane_history.page_header(kept) != header:
+                    kept_header = lane_history.page_header(kept)
+            if not append or page["events"] or kept_header != header:
                 await asyncio.to_thread(store.write, lane, "saved", header,
-                                        lane_history.page_header(kept), kept, current)
+                                        kept_header, kept, current)
         except RecordingPageTooLargeError as exc:
             raise PluginCommandError(str(exc), kind="unavailable") from exc
         except lane_history.IpcPayloadTooLargeError as exc:

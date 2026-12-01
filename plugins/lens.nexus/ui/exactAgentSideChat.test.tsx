@@ -380,10 +380,10 @@ describe("exact agent side chat: render, restore and rename", () => {
 
     const view = render(
       <>
-        <SurfaceFrameContext.Provider key="main-split-1" value={{ key: "main-split-1", placement: "main" }}>
+        <SurfaceFrameContext.Provider key="main-split-1" value={{ key: "main-split-1", placement: "main", underAppHeader: true }}>
           <Conversation params={sharedParams} updateParams={() => {}} active />
         </SurfaceFrameContext.Provider>
-        <SurfaceFrameContext.Provider key="main-split-2" value={{ key: "main-split-2", placement: "split" }}>
+        <SurfaceFrameContext.Provider key="main-split-2" value={{ key: "main-split-2", placement: "split", underAppHeader: false }}>
           <Conversation params={sharedParams} updateParams={() => {}} active={false} />
         </SurfaceFrameContext.Provider>
       </>,
@@ -398,10 +398,10 @@ describe("exact agent side chat: render, restore and rename", () => {
     ui.markDraftTransferForSession(ADA);
     view.rerender(
       <>
-        <SurfaceFrameContext.Provider key="main-split-2" value={{ key: "main-split-2", placement: "split" }}>
+        <SurfaceFrameContext.Provider key="main-split-2" value={{ key: "main-split-2", placement: "split", underAppHeader: false }}>
           <Conversation params={sharedParams} updateParams={() => {}} active />
         </SurfaceFrameContext.Provider>
-        <SurfaceFrameContext.Provider key="right-tab-ada" value={{ key: "right-tab-ada", placement: "rail" }}>
+        <SurfaceFrameContext.Provider key="right-tab-ada" value={{ key: "right-tab-ada", placement: "rail", underAppHeader: false }}>
           <SideChat
             params={{ ...sharedParams, sourceSurfaceId: "main-split-1" }}
             chatBinding={exactAgentSideChatBinding(ADA, "ada")}

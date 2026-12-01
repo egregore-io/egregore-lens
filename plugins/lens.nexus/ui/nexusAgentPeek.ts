@@ -53,7 +53,7 @@ export type NexusAgentPeekRuntime = {
     mine: boolean;
     when: number;
     body: string;
-    channel?: "reasoning" | "compaction" | null;
+    channel?: "reasoning" | "compaction" | "command" | null;
     tool?: unknown;
     evidence?: unknown;
     markdownSettled?: boolean;
@@ -422,7 +422,7 @@ export function createNexusAgentPeekSession(
     const messages: AgentPeekMessage[] = [];
     for (const row of rows) {
       if (row.evidence || row.authorKind === "evidence") continue;
-      if (row.channel === "reasoning" || row.channel === "compaction") continue;
+      if (row.channel === "reasoning" || row.channel === "compaction" || row.channel === "command") continue;
       if (row.tool) continue;
       let text = row.body;
       if (row.mine) {

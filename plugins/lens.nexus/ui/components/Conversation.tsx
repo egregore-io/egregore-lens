@@ -207,7 +207,7 @@ type HeldDraft = ReturnType<typeof newDraft>;
  * visible, and any `gapBefore` divider on a suppressed row carries forward.
  */
 function filterActiveCompactionTranscriptRows<
-  T extends { channel?: "reasoning" | "compaction" | null; compaction?: { phase?: string } | null; gapBefore?: boolean },
+  T extends { channel?: "reasoning" | "compaction" | "command" | null; compaction?: { phase?: string } | null; gapBefore?: boolean },
 >(rows: readonly T[]): T[] {
   let hasStartedCompaction = false;
   for (const row of rows) {
@@ -1822,6 +1822,7 @@ function makeLiveConversation(ui: NexusUi) {
           !row.evidence &&
           row.channel !== "reasoning" &&
           row.channel !== "compaction" &&
+          row.channel !== "command" &&
           row.messageId
             ? { ...row, boundAgent: true }
             : row,

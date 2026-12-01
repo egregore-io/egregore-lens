@@ -28,6 +28,10 @@ import {
   CompactionTranscriptMarker,
   NEXUS_COMPACTION_KIND,
 } from "./components/CompactionTranscriptMarker";
+import {
+  NEXUS_SLASH_COMMAND_KIND,
+  SlashCommandMarker,
+} from "./components/SlashCommandMarker";
 import { provideSessionBrief } from "@/ui/features/sessionBrief";
 import { AgentBrief } from "./agentBrief";
 import {
@@ -61,6 +65,7 @@ let unregisterChannelIntro: (() => void) | null = null;
 let unregisterSignalTile: (() => void) | null = null;
 let unregisterHarnessNotice: (() => void) | null = null;
 let unregisterCompactionMarker: (() => void) | null = null;
+let unregisterSlashCommandMarker: (() => void) | null = null;
 let unregisterRecordingEvidence: (() => void) | null = null;
 let interactiveDisposers: Array<() => void> = [];
 let unlistenOpenLane: (() => void) | null = null;
@@ -175,6 +180,11 @@ const plugin: LensPlugin = {
     unregisterCompactionMarker = registerChatRowRenderer(
       NEXUS_COMPACTION_KIND,
       CompactionTranscriptMarker,
+    );
+    unregisterSlashCommandMarker?.();
+    unregisterSlashCommandMarker = registerChatRowRenderer(
+      NEXUS_SLASH_COMMAND_KIND,
+      SlashCommandMarker,
     );
     unregisterSignalTile?.();
     unregisterSignalTile = registerChatRowRenderer(
@@ -362,6 +372,8 @@ const plugin: LensPlugin = {
     unregisterHarnessNotice = null;
     unregisterCompactionMarker?.();
     unregisterCompactionMarker = null;
+    unregisterSlashCommandMarker?.();
+    unregisterSlashCommandMarker = null;
     unregisterConversationResolver?.();
     unregisterConversationResolver = null;
     unlistenOpenLane?.();

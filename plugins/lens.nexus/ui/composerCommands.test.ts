@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  HIDDEN_READONLY_COMMANDS,
+  RECENT_COMMANDS_STORAGE_KEY,
   buildComposerCommands,
   formatHarnessLabel,
+  isHiddenReadonlyCommand,
   readRecentCommands,
   recentScopeKey,
   recordRecentCommand,
@@ -230,7 +233,7 @@ describe("composerCommands", () => {
     const claudeKey = recentScopeKey("a_claude", "claude");
     const codexKey = recentScopeKey("a_codex", "codex");
 
-    for (const name of ["init", "status", "clear", "review", "nexus-bus", "model"]) {
+    for (const name of ["init", "mcp", "clear", "review", "nexus-bus", "model"]) {
       recordRecentCommand(storage, claudeKey, name);
     }
     recordRecentCommand(storage, codexKey, "nexus-bus");
@@ -241,7 +244,7 @@ describe("composerCommands", () => {
       "nexus-bus",
       "review",
       "clear",
-      "status",
+      "mcp",
     ]);
     // Per-agent isolation
     expect(readRecentCommands(storage, codexKey)).toEqual(["nexus-bus"]);
@@ -258,8 +261,79 @@ describe("composerCommands", () => {
       ["nexus-bus", true],
       ["review", true],
       ["clear", true],
-      ["status", true],
+      ["mcp", true],
     ]);
     expect(merged.items.slice(5).every((item) => !item.recent)).toBe(true);
+  });
+
+  it("filters HIDDEN_READONLY_COMMANDS from Gateway catalog, PTY built-ins, and recents while keeping non-readonly items", () => {
+    const hidden = [...HIDDEN_READONLY_COMMANDS];
+    expect(hidden).toEqual([
+      "usage",
+      "status",
+      "context",
+      "cost",
+      "stats",
+      "doctor",
+      "version",
+      "memory",
+      "config",
+      "help",
+    ]);
+    for (const cmd of hidden) {
+      expect(isHiddenReadonlyCommand(cmd)).toBe(true);
+      expect(isHiddenReadonlyCommand(` ${cmd.toUpperCase()} `)).toBe(true);
+    }
+    expect(isHiddenReadonlyCommand("compact")).toBe(false);
+    expect(isHiddenReadonlyCommand("model")).toBe(false);
+
+    const claudeKey = recentScopeKey("a_claude", "claude");
+    const storage = memoryStorage({
+      [RECENT_COMMANDS_STORAGE_KEY]: {
+        [claudeKey]: ["status", "help", "model", "cost", "review", "clear"],
+      },
+    });
+    expect(readRecentCommands(storage, claudeKey)).toEqual(["model", "review", "clear"]);
+
+    const catalog: NexusCommandCatalog = {
+      harness: "claude",
+      catalogVersion: "v1",
+      commands: [
+        ...hidden.map((name) => ({
+          name,
+          class: "harness" as const,
+          invocation: "structured" as const,
+          description: `Readonly ${name}`,
+          args: [],
+        })),
+        {
+          name: "custom-cmd",
+          class: "gateway",
+          invocation: "structured",
+          description: "Custom command",
+          args: [],
+        },
+      ],
+    };
+
+    const result = buildComposerCommands({
+      harness: "claude",
+      transport: "pty",
+      commandCatalog: catalog,
+      recentNames: ["status", "usage", "model", "clear"],
+      skills: [{ name: "nexus-bus", description: "Bus skill", source: "project" }],
+    });
+
+    const names = result.items.map((item) => item.name);
+    for (const cmd of hidden) {
+      expect(names).not.toContain(cmd);
+    }
+    expect(names).toEqual(
+      expect.arrayContaining(["compact", "model", "clear", "review", "init", "mcp", "custom-cmd", "nexus-bus"]),
+    );
+    expect(result.items.slice(0, 2).map((item) => [item.name, item.recent])).toEqual([
+      ["model", true],
+      ["clear", true],
+    ]);
   });
 });

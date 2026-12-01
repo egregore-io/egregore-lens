@@ -2,6 +2,7 @@ import {
   parseTerminalCommandReceipt,
   type NexusTerminalCommandReceipt,
 } from "./sessionModelState";
+import type { NexusSlashCommandPayload } from "./components/SlashCommandMarker";
 import type { RecordingEvidence } from "./recordingEvidence";
 
 export type NexusStreamTool = {
@@ -76,8 +77,9 @@ export type NexusStreamRow = {
   messageId?: string | null;
   streamEventId?: string | number | null;
   role: string;
-  channel?: "reasoning" | "compaction" | null;
+  channel?: "reasoning" | "compaction" | "command" | null;
   compaction?: NexusCompactionEpisode | null;
+  slashCommand?: NexusSlashCommandPayload | null;
   from?: string | null;
   when: number;
   text: string;

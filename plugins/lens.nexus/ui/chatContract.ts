@@ -39,6 +39,11 @@ import type { NexusSessionRuntimeMode } from "./sessionRuntimeMode";
 import { NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import { NEXUS_COMPACTION_KIND } from "./components/CompactionTranscriptMarker";
+import {
+  NEXUS_SLASH_COMMAND_KIND,
+  parseControlSlashCommand,
+  type NexusSlashCommandPayload,
+} from "./components/SlashCommandMarker";
 import type { NexusCompactionEpisode } from "./sessionStreamStore";
 import { isDecisionDiscussion, parseTaskDiscussion } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
@@ -60,8 +65,9 @@ export type NexusConversationRow = {
   gapBefore?: boolean;
   projection?: "live-aggregate";
   key: string;
-  channel?: "reasoning" | "compaction" | null;
+  channel?: "reasoning" | "compaction" | "command" | null;
   compaction?: NexusCompactionEpisode | null;
+  slashCommand?: NexusSlashCommandPayload | null;
   /** Presentation identity for a marked source occurrence, never native provenance. */
   occurrenceId?: string | null;
   /** Stable upstream message identity, separate from the render key's stream
@@ -275,6 +281,26 @@ export function toChatMessage(
     timestamp: row.when,
     metadata: { source: "nexus-compaction", compaction: row.compaction ?? null },
   };
+  if (row.channel === "command") {
+    const parsed = row.slashCommand ?? parseControlSlashCommand(row.body);
+    const command = parsed?.command?.trim().replace(/^\/+/, "").toLowerCase()
+      || row.body.trim().replace(/^\/+/, "").split(/\s+/)[0]?.toLowerCase()
+      || "command";
+    const slashCommand: NexusSlashCommandPayload = {
+      command,
+      ...(parsed && "args" in parsed && parsed.args ? { args: parsed.args } : {}),
+      ...(row.slashCommand?.phase ? { phase: row.slashCommand.phase } : { phase: "done" }),
+      ...(row.slashCommand?.detail ? { detail: row.slashCommand.detail } : {}),
+    };
+    return {
+      id: row.key,
+      role: "system",
+      content: row.body,
+      renderKind: NEXUS_SLASH_COMMAND_KIND,
+      timestamp: row.when,
+      metadata: { source: "nexus-slash-command", slashCommand },
+    };
+  }
   const summary = row.summary ?? summarizeBody(row.body);
   const authorKind = row.authorKind === "human" ? "human" : "agent";
   const harness = row.authorKind === "human" ? "human" : row.authorKind;
@@ -490,12 +516,36 @@ export function buildNexusChatContract(options: {
       continue;
     }
     openGroup = null;
+    const controlCommand =
+      options.mode === "session" &&
+      row.mine &&
+      !row.tool &&
+      !row.evidence &&
+      !row.channel
+        ? parseControlSlashCommand(row.body)
+        : null;
+    const effectiveRow: NexusConversationRow = controlCommand
+      ? {
+          ...row,
+          channel: "command",
+          slashCommand: {
+            command: controlCommand.command,
+            ...(controlCommand.args ? { args: controlCommand.args } : {}),
+            phase: "done",
+          },
+        }
+      : row;
     const discussion =
-      !row.evidence && row.channel !== "reasoning" && row.channel !== "compaction"
-        ? parseTaskDiscussion(row.body)
+      !effectiveRow.evidence &&
+      effectiveRow.channel !== "reasoning" &&
+      effectiveRow.channel !== "compaction" &&
+      effectiveRow.channel !== "command"
+        ? parseTaskDiscussion(effectiveRow.body)
         : null;
     const message = toChatMessage(
-      discussion ? { ...row, body: discussion.content, summary: summarizeBody(discussion.content) } : row,
+      discussion
+        ? { ...effectiveRow, body: discussion.content, summary: summarizeBody(discussion.content) }
+        : effectiveRow,
       options.mode,
       options.target,
       options.surfaceRole ?? "main",
@@ -522,17 +572,19 @@ export function buildNexusChatContract(options: {
     // supported harness notice get the notice tile (presentation only, never
     // authority).
     const renderKind =
-      row.evidence
+      effectiveRow.evidence
         ? NEXUS_RECORDING_EVIDENCE_KIND
-        : row.channel === "compaction"
+        : effectiveRow.channel === "compaction"
           ? NEXUS_COMPACTION_KIND
-          : row.channel === "reasoning" && !row.mine
-            ? "provider_reasoning"
-            : options.mode === "thread" || options.mode === "dm"
-              ? NEXUS_CHANNEL_MESSAGE_KIND
-              : row.mine && parseHarnessNotice(row.body)
-                ? NEXUS_HARNESS_NOTICE_KIND
-                : null;
+          : effectiveRow.channel === "command"
+            ? NEXUS_SLASH_COMMAND_KIND
+            : effectiveRow.channel === "reasoning" && !effectiveRow.mine
+              ? "provider_reasoning"
+              : options.mode === "thread" || options.mode === "dm"
+                ? NEXUS_CHANNEL_MESSAGE_KIND
+                : effectiveRow.mine && parseHarnessNotice(effectiveRow.body)
+                  ? NEXUS_HARNESS_NOTICE_KIND
+                  : null;
     rows.push({
       ...message,
       kind: "message" as const,

@@ -13,6 +13,61 @@ import {
   ContextMenuSeparator,
 } from "@/ui/design/primitives/overlays";
 import type { NexusMember } from "../model";
+import { isRosterCurrentForAuthority, type NexusSnapshot } from "../store";
+
+export type ValidatedAgentOpenTarget = {
+  name: string;
+  authority: {
+    agentId: string;
+    sessionId: string;
+    gatewayUrl: string;
+  };
+};
+
+/**
+ * Revalidates a rail menu / row open action at activation time against the
+ * current Nexus store snapshot. Rejects actions when offline, when the roster
+ * is stale/transitional, when the Gateway or sourceEpoch changed since the menu
+ * rendered, or when the exact (agentId, sessionId) is no longer in the roster.
+ */
+export function resolveCurrentAgentOpenAuthority(args: {
+  snapshot: NexusSnapshot;
+  capturedGatewayUrl: string | null | undefined;
+  capturedSourceEpoch: number | undefined;
+  member: NexusMember;
+}): ValidatedAgentOpenTarget | null {
+  const { snapshot, capturedGatewayUrl, capturedSourceEpoch, member } = args;
+  const expectedGateway = capturedGatewayUrl?.trim() ?? "";
+  if (!expectedGateway) return null;
+  if (snapshot.gatewayOffline || snapshot.status?.connected !== true) {
+    return null;
+  }
+  if (!isRosterCurrentForAuthority(snapshot)) return null;
+  const currentGateway = snapshot.status.gatewayUrl?.trim() ?? "";
+  if (currentGateway !== expectedGateway) return null;
+  if (
+    capturedSourceEpoch !== undefined &&
+    (snapshot.sourceEpoch ?? 0) !== capturedSourceEpoch
+  ) {
+    return null;
+  }
+  const agentId = member.agentId?.trim() ?? "";
+  const sessionId = member.sessionId?.trim() ?? "";
+  if (!agentId || !sessionId) return null;
+  const currentMember = snapshot.members.find(
+    (candidate) =>
+      candidate.agentId === agentId && candidate.sessionId === sessionId,
+  );
+  if (!currentMember) return null;
+  return {
+    name: currentMember.name,
+    authority: {
+      agentId,
+      sessionId,
+      gatewayUrl: expectedGateway,
+    },
+  };
+}
 
 export type AgentRenameState = {
   source: string;

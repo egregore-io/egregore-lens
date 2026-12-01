@@ -11,6 +11,7 @@ import {
   openSurface,
   restoreMaximizedSurface,
   restoreRegion,
+  splitSurface,
   surfaceIdsInTree,
   updateSurfaceParams,
   type SurfaceOpenInput,
@@ -54,6 +55,11 @@ function makeLayoutHarness() {
     },
     float(surfaceId: string) {
       state = floatSurface(state, surfaceId, ids, { x: 40, y: 40, width: 420, height: 320 });
+    },
+    split(surfaceId: string, input: SurfaceOpenInput) {
+      const res = splitSurface(state, surfaceId, "row", input, ids);
+      state = res.state;
+      return res.surfaceId;
     },
   };
 }
@@ -221,5 +227,129 @@ describe("T-638 openOrMoveBoundChatSurface", () => {
         openInputs: [sideChatInput],
       }),
     ).toBe(false);
+  });
+
+  it("refuses moving into an exclusive right rail without closing other splits or main singletons (T-638 R2)", () => {
+    const layout = makeLayoutHarness();
+    const exclusiveId = layout.openSurface({
+      kind: "extension",
+      extensionId: "lens.other",
+      extensionSurfaceId: "exclusive-inspector",
+      surfaceId: "extension:lens.other:exclusive-inspector:right",
+      title: "Exclusive",
+      placement: "tab",
+      regionAffinity: "right",
+      regionClaim: "exclusive",
+      exit: {
+        kind: "close-surface",
+        surfaceId: "extension:lens.other:exclusive-inspector:right",
+      },
+    });
+    expect(findSurfaceRegion(layout.state, exclusiveId)).toBe("right");
+
+    const splitA = layout.openSurface({
+      ...sideChatInput,
+      surfaceId: "extension:lens.nexus:nexus-side-chat:main:split-a",
+      regionAffinity: "main",
+      navProvenance: markNavDriven("to"),
+    });
+    const splitB = layout.split(splitA, {
+      ...sideChatInput,
+      surfaceId: "extension:lens.nexus:nexus-side-chat:main:split-b",
+      regionAffinity: "main",
+    });
+    expect(splitB).not.toBe(splitA);
+    expect(findSurfaceRegion(layout.state, splitA)).toBe("main");
+    expect(findSurfaceRegion(layout.state, splitB)).toBe("main");
+
+    const moved = openOrMoveBoundChatSurface({
+      layout,
+      extensionId: "lens.nexus",
+      targetRegion: "right",
+      params: { ...sideChatInput.params },
+      chatBinding: binding,
+      title: "ada",
+      openInputs: [sideChatInput],
+    });
+    expect(moved).toBe(false);
+    expect(findSurfaceRegion(layout.state, splitA)).toBe("main");
+    expect(findSurfaceRegion(layout.state, splitB)).toBe("main");
+    expect(findSurfaceRegion(layout.state, exclusiveId)).toBe("right");
+  });
+
+  it("preserves an intentional second bound split when moving one bound pane to right rail (T-638 R2)", () => {
+    const layout = makeLayoutHarness();
+    const splitA = layout.openSurface({
+      ...sideChatInput,
+      surfaceId: "extension:lens.nexus:nexus-side-chat:main:split-a",
+      regionAffinity: "main",
+      navProvenance: markNavDriven("to"),
+    });
+    const splitB = layout.split(splitA, {
+      ...sideChatInput,
+      surfaceId: "extension:lens.nexus:nexus-side-chat:main:split-b",
+      regionAffinity: "main",
+    });
+    expect(splitB).not.toBe(splitA);
+
+    const moved = openOrMoveBoundChatSurface({
+      layout,
+      extensionId: "lens.nexus",
+      targetRegion: "right",
+      params: { ...sideChatInput.params },
+      chatBinding: binding,
+      title: "ada",
+      openInputs: [sideChatInput],
+    });
+    expect(moved).toBe(true);
+    expect(findSurfaceRegion(layout.state, splitA)).toBe("right");
+    expect(findSurfaceRegion(layout.state, splitB)).toBe("main");
+  });
+
+  it("refuses moving an unbound main singleton into an exclusive right rail without closing main (T-638 R2)", () => {
+    const layout = makeLayoutHarness();
+    layout.openSurface({
+      kind: "extension",
+      extensionId: "lens.other",
+      extensionSurfaceId: "exclusive-inspector",
+      surfaceId: "extension:lens.other:exclusive-inspector:right",
+      title: "Exclusive",
+      placement: "tab",
+      regionAffinity: "right",
+      regionClaim: "exclusive",
+      exit: {
+        kind: "close-surface",
+        surfaceId: "extension:lens.other:exclusive-inspector:right",
+      },
+    });
+    const mainConvId = layout.openSurface({
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: "extension:lens.nexus:nexus-conversation:main",
+      title: "ada",
+      placement: "tab",
+      regionAffinity: "main",
+      navProvenance: markNavDriven("to"),
+      params: {
+        mode: "session",
+        target: "ada",
+        agentId: "a_ada",
+        sessionId: "s_ada",
+        gatewayUrl: "http://127.0.0.1:4100",
+      },
+    });
+
+    const moved = openOrMoveBoundChatSurface({
+      layout,
+      extensionId: "lens.nexus",
+      targetRegion: "right",
+      params: { ...sideChatInput.params },
+      chatBinding: binding,
+      title: "ada",
+      openInputs: [sideChatInput],
+    });
+    expect(moved).toBe(false);
+    expect(findSurfaceRegion(layout.state, mainConvId)).toBe("main");
   });
 });

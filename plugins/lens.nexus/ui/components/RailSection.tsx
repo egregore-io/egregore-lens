@@ -26,6 +26,7 @@ import {
   AgentContextMenuContent,
   AgentLifecycleDialog,
   isRenamingMember,
+  resolveCurrentAgentOpenAuthority,
   useAgentMenuActions,
   type AgentRenameState,
 } from "./AgentContextMenu";
@@ -44,7 +45,6 @@ import {
   groupUnlinkedThreads,
   isLivePresence,
   resolveAgentLiveSubagents,
-  runtimeForMember,
   shortSession,
   visibleMembers,
   type AgentRailFilter,
@@ -119,13 +119,21 @@ export function makeRailSection(ui: NexusUi) {
     const agentMenuSourceKey = !agentActionsDisabled
       ? `${snapshot.status?.gatewayUrl ?? ""}\0${snapshot.sourceEpoch ?? 0}\0${snapshot.rosterEpoch ?? ""}`
       : null;
+    const capturedSourceEpoch = snapshot.sourceEpoch ?? 0;
     const agentMenu = useAgentMenuActions(
       ui,
       agentActionsDisabled,
       agentMenuSourceKey,
       () => {
         const current = ui.store.getSnapshot();
-        return !current.gatewayOffline && isRosterCurrentForAuthority(current);
+        const currentGateway =
+          current.status?.connected === true ? current.status.gatewayUrl ?? null : null;
+        return (
+          !current.gatewayOffline &&
+          isRosterCurrentForAuthority(current) &&
+          currentGateway === peekGateway &&
+          (current.sourceEpoch ?? 0) === capturedSourceEpoch
+        );
       },
     );
     const [filter, setFilter] = useState<AgentRailFilter>(() => ({
@@ -420,22 +428,28 @@ export function makeRailSection(ui: NexusUi) {
                 offline || !isLivePresence(member.presence)
                   ? []
                   : resolveAgentLiveSubagents({
-                      runtime: runtimeForMember(member, snapshot.runtimes),
+                      runtime: runtime ?? undefined,
                       member,
                     });
               const exactAuthority = {
                 agentId: member.agentId ?? "",
                 sessionId: member.sessionId,
+                ...(peekGateway ? { gatewayUrl: peekGateway } : {}),
               };
-              const resolvedRuntime =
-                runtime ?? runtimeForMember(member, snapshot.runtimes);
+              const resolveMenuOpenTarget = () =>
+                resolveCurrentAgentOpenAuthority({
+                  snapshot: ui.store.getSnapshot(),
+                  capturedGatewayUrl: peekGateway,
+                  capturedSourceEpoch,
+                  member,
+                });
               return (
               <AgentRow
                 key={`${member.agentId ?? "agent"}:${member.sessionId}`}
                 member={member}
-                runtime={resolvedRuntime}
+                runtime={runtime}
                 avatarSeed={avatarForMember(member, snapshot.avatars).seed}
-                gatewayUrl={snapshot.status?.gatewayUrl ?? null}
+                gatewayUrl={peekGateway}
                 sourceEpoch={snapshot.sourceEpoch}
                 ctx={ui.ctx}
                 peekScope={peekScope}
@@ -444,14 +458,28 @@ export function makeRailSection(ui: NexusUi) {
                 waitingCount={waitingCount}
                 subagents={subagents}
                 renaming={agentActionsDisabled ? null : agentMenu.agentRenaming}
-                onOpen={() => ui.openAgentSession(member.name, exactAuthority)}
-                onOpenInMain={() => ui.openAgentSession(member.name, exactAuthority)}
+                onOpen={() => {
+                  if (offline) {
+                    ui.openAgentSession(member.name, exactAuthority);
+                    return;
+                  }
+                  const target = resolveMenuOpenTarget();
+                  if (!target) return;
+                  ui.openAgentSession(target.name, target.authority);
+                }}
+                onOpenInMain={() => {
+                  const target = resolveMenuOpenTarget();
+                  if (!target) return;
+                  ui.openAgentSession(target.name, target.authority);
+                }}
                 onOpenInRail={() => {
+                  const target = resolveMenuOpenTarget();
+                  if (!target) return;
                   if (typeof ui.openAgentSessionInRail === "function") {
-                    ui.openAgentSessionInRail(member.name, exactAuthority);
+                    ui.openAgentSessionInRail(target.name, target.authority);
                   } else {
-                    ui.openSideChat?.("session", member.name, undefined, undefined, {
-                      authority: exactAuthority,
+                    ui.openSideChat?.("session", target.name, undefined, undefined, {
+                      authority: target.authority,
                       moveToRegion: true,
                     });
                   }

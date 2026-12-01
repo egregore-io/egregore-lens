@@ -14,6 +14,7 @@ import {
   type ProjectNexusUi,
 } from "../ProjectNexusIntegration";
 import type { ProjectIntegrationRuntimeLink } from "../plugin-api";
+import telemetryFixture from "../../tests/fixtures/runtime.telemetry.json";
 
 const GATEWAY = "http://127.0.0.1:4100";
 
@@ -131,6 +132,7 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
     expect(openAgentSession).toHaveBeenCalledWith("rook", {
       agentId: "a_rook",
       sessionId: "s_rook0001",
+      gatewayUrl: GATEWAY,
     });
 
     fireEvent.contextMenu(row);
@@ -138,6 +140,7 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
     expect(openAgentSessionInRail).toHaveBeenCalledWith("rook", {
       agentId: "a_rook",
       sessionId: "s_rook0001",
+      gatewayUrl: GATEWAY,
     });
   });
 
@@ -213,5 +216,281 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
       sessionId: "s_rook0001",
       gatewayUrl: GATEWAY,
     });
+  });
+
+  it("rejects retained rail menu open actions after Gateway or sourceEpoch change in both rails (T-638 R2)", async () => {
+    let currentSnapshot = makeSnapshot(Date.now());
+    const openAgentSession = vi.fn();
+    const openAgentSessionInRail = vi.fn();
+    const onSelect = vi.fn();
+
+    // 1) Nexus rail: open menu under Gateway A, switch store to Gateway B before clicking.
+    const railUi = {
+      store: {
+        getSnapshot: () => currentSnapshot,
+        subscribe: () => () => {},
+        refresh: vi.fn(),
+      },
+      ctx: {
+        storage: { get: (_k: string, f: unknown) => f, set: vi.fn() },
+        fail: vi.fn(),
+      },
+      onArchiveChange: () => () => {},
+      archivedThreadNames: () => new Set<string>(),
+      openConversation: vi.fn(),
+      openAgentSession,
+      openAgentSessionInRail,
+      renameAgent: vi.fn(),
+      killAgent: vi.fn(),
+      deleteAgent: vi.fn(),
+    } as unknown as NexusUi;
+    const Rail = makeRailSection(railUi);
+    render(<Rail />);
+
+    const railRow = screen.getByRole("button", { name: /rook/i });
+    fireEvent.contextMenu(railRow);
+    const railOpenMain = await screen.findByRole("menuitem", { name: "Open agent session in main" });
+
+    // Switch store to Gateway B WITHOUT unmounting the open context menu.
+    currentSnapshot = {
+      ...currentSnapshot,
+      status: { configured: true, connected: true, gatewayUrl: "http://127.0.0.1:4200" },
+      sourceEpoch: 2,
+      rosterEpoch: 2,
+    };
+    fireEvent.click(railOpenMain);
+    expect(openAgentSession).not.toHaveBeenCalled();
+
+    cleanup();
+
+    // 2) Project rail (T-600): open menu under sourceEpoch 1, bump sourceEpoch to 2 before clicking.
+    currentSnapshot = makeSnapshot(Date.now());
+    const projUi: ProjectNexusUi = {
+      store: {
+        getSnapshot: () => currentSnapshot,
+        subscribe: () => () => {},
+        refresh: vi.fn(async () => undefined),
+      },
+      conversationRows: async () => [],
+      openAgentSession,
+      openAgentSessionInRail,
+      renameAgent: vi.fn(),
+      killAgent: vi.fn(),
+      deleteAgent: vi.fn(),
+    };
+    const link: ProjectIntegrationRuntimeLink = {
+      id: "link-rook",
+      project_id: "proj-1",
+      kind: NEXUS_AGENT_LINK_KIND,
+      source: GATEWAY,
+      target_id: "a_rook",
+      role: "member",
+      created_at: 1,
+      updated_at: 1,
+      metadata: { label: "rook" },
+      provider_id: "lens.nexus",
+      integration_id: "nexus",
+    };
+    render(
+      <ProjectNexusIntegrationView
+        mode="summary"
+        projectId="proj-1"
+        runtimeLinks={[link]}
+        selectedId={null}
+        onSelect={onSelect}
+        ui={projUi}
+      />,
+    );
+    const projRow = screen.getByRole("button", { name: /^rook,/i });
+    fireEvent.contextMenu(projRow);
+    const projOpenRail = await screen.findByRole("menuitem", { name: "Open agent session in rail" });
+
+    currentSnapshot = {
+      ...currentSnapshot,
+      sourceEpoch: 2,
+      rosterEpoch: 2,
+    };
+    fireEvent.click(projOpenRail);
+    expect(openAgentSessionInRail).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("never attributes another runtime's model or subagents to the selected session and distinguishes disconnected telemetry (T-638 R2)", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    // Member has sessionId s_rook_selected, while snapshot.runtimes ONLY has a DIFFERENT runtime s_rook_other.
+    const mismatchedSnapshot: NexusSnapshot = {
+      ...makeSnapshot(now),
+      members: [
+        {
+          agentId: "a_rook",
+          name: "rook",
+          sessionId: "s_rook_selected",
+          agent: "claude",
+          role: "design",
+          project: "egregore-lens",
+          presence: "online",
+          currentWork: "Working on selected session",
+        },
+      ],
+      runtimes: [
+        {
+          agentId: "a_rook",
+          runtimeId: "s_rook_other",
+          active: true,
+          harness: "claude",
+          presence: "busy",
+          model: "claude-other-session-model",
+          cwd: "/home/earl/Projects/wrong-project",
+          lastHeartbeat: now - 30_000,
+          subagents: [
+            { id: "sub-other", who: "foreign-subagent", task: "Wrong session", startedAt: now - 5_000, live: true },
+          ],
+        },
+      ],
+    };
+
+    const railUi = {
+      store: {
+        getSnapshot: () => mismatchedSnapshot,
+        subscribe: () => () => {},
+        refresh: vi.fn(),
+      },
+      ctx: {
+        storage: { get: (_k: string, f: unknown) => f, set: vi.fn() },
+        fail: vi.fn(),
+      },
+      onArchiveChange: () => () => {},
+      archivedThreadNames: () => new Set<string>(),
+      openConversation: vi.fn(),
+      openAgentSession: vi.fn(),
+      openAgentSessionInRail: vi.fn(),
+      renameAgent: vi.fn(),
+      killAgent: vi.fn(),
+      deleteAgent: vi.fn(),
+    } as unknown as NexusUi;
+    const Rail = makeRailSection(railUi);
+    render(<Rail />);
+
+    const row = screen.getByRole("button", { name: /rook/i });
+    fireEvent.pointerEnter(row, { pointerType: "mouse" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+
+    const peek = screen.getByTestId("nexus-agent-details-peek");
+    expect(peek.textContent).not.toContain("claude-other-session-model");
+    expect(peek.textContent).not.toContain("foreign-subagent");
+    expect(peek.textContent).toContain("None");
+
+    cleanup();
+
+    // Live runtime-snapshot disconnect MUST stop presenting stale pre-disconnect model/usage as live.
+    let listener: ((event: unknown) => void) | null = null;
+    let watchIdCaptured = "";
+    const liveSnapshot = makeSnapshot(now);
+    const liveUi = {
+      store: {
+        getSnapshot: () => liveSnapshot,
+        subscribe: () => () => {},
+        refresh: vi.fn(),
+      },
+      ctx: {
+        storage: { get: (_k: string, f: unknown) => f, set: vi.fn() },
+        events: {
+          on: (_name: string, fn: (event: unknown) => void) => {
+            listener = fn;
+            const unsub = (() => {
+              listener = null;
+            }) as (() => void) & { ready: Promise<void> };
+            unsub.ready = Promise.resolve();
+            return unsub;
+          },
+        },
+        backend: {
+          invoke: vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+            if (cmd === "runtime_watch" && typeof args?.watchId === "string") {
+              watchIdCaptured = args.watchId;
+            }
+            return undefined;
+          }),
+        },
+        fail: vi.fn(),
+      },
+      onArchiveChange: () => () => {},
+      archivedThreadNames: () => new Set<string>(),
+      openConversation: vi.fn(),
+      openAgentSession: vi.fn(),
+      openAgentSessionInRail: vi.fn(),
+      renameAgent: vi.fn(),
+      killAgent: vi.fn(),
+      deleteAgent: vi.fn(),
+    } as unknown as NexusUi;
+
+    const LiveRail = makeRailSection(liveUi);
+    render(<LiveRail />);
+    fireEvent.pointerEnter(screen.getByRole("button", { name: /rook/i }), { pointerType: "mouse" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(watchIdCaptured).not.toBe("");
+
+    await act(async () => {
+      listener?.({
+        watchId: watchIdCaptured,
+        gatewayUrl: GATEWAY,
+        agentId: "a_rook",
+        kind: "connecting",
+        connectionGeneration: 1,
+        subscriptionId: "sub-1",
+      });
+      listener?.({
+        watchId: watchIdCaptured,
+        gatewayUrl: GATEWAY,
+        agentId: "a_rook",
+        kind: "frame",
+        connectionGeneration: 1,
+        subscriptionId: "sub-1",
+        frame: {
+          t: "runtime.snapshot",
+          subscriptionId: "sub-1",
+          agentId: "a_rook",
+          sequence: 1,
+          runtimes: [
+            {
+              ...telemetryFixture,
+              agentId: "a_rook",
+              runtimeId: "s_rook0001",
+              active: true,
+              presence: "busy",
+              modelReport: {
+                ...telemetryFixture.modelReport,
+                reportRevision: 10,
+              },
+            },
+          ],
+        },
+      });
+    });
+    const readyPeek = screen.getByTestId("nexus-agent-details-peek");
+    expect(readyPeek.textContent).toContain("75% remaining");
+    expect(readyPeek.textContent).toContain("120 tokens");
+
+    // Disconnect the watch: retained model/telemetry MUST NOT stay presented as live.
+    await act(async () => {
+      listener?.({
+        watchId: watchIdCaptured,
+        gatewayUrl: GATEWAY,
+        agentId: "a_rook",
+        kind: "disconnected",
+        connectionGeneration: 1,
+        subscriptionId: "sub-1",
+      });
+    });
+    const degradedPeek = screen.getByTestId("nexus-agent-details-peek");
+    expect(degradedPeek.textContent).not.toContain("75% remaining");
+    expect(degradedPeek.textContent).not.toContain("120 tokens");
+    expect(degradedPeek.textContent).not.toContain("claude-opus-4-6");
+    expect(degradedPeek.textContent).toContain("Live telemetry unavailable");
   });
 });

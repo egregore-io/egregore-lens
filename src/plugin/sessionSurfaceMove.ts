@@ -9,7 +9,10 @@ import {
   findSurfaceRegion,
   surfaceIdsInTree,
 } from "@/ui/workbench/protocol/layoutReducer";
-import { regionHasExclusiveOccupant } from "@/ui/workbench/protocol/surfaceCardinality";
+import {
+  cardinalOccupant,
+  regionHasExclusiveOccupant,
+} from "@/ui/workbench/protocol/surfaceCardinality";
 import type {
   RegionId,
   SurfaceInstance,
@@ -123,11 +126,48 @@ function pickPrimary(
   );
 }
 
+function canAdmitMove(
+  state: WorkbenchLayoutState,
+  primary: LocatedSurface,
+  targetRegion: "main" | "right",
+): boolean {
+  if (primary.placement === "tiled" && primary.regionId === targetRegion) {
+    return true;
+  }
+  if (regionHasExclusiveOccupant(state, targetRegion, primary.surface.id)) {
+    return false;
+  }
+  if (primary.placement === "tiled") {
+    if (
+      primary.surface.closePolicy === "locked" ||
+      primary.surface.regionClaim === "exclusive"
+    ) {
+      return false;
+    }
+    if (cardinalOccupant(state, targetRegion, primary.surface, primary.surface.id)) {
+      return false;
+    }
+    return true;
+  }
+  // Floating dock into targetRegion.
+  if (
+    primary.surface.regionAffinity !== targetRegion &&
+    cardinalOccupant(state, targetRegion, primary.surface, primary.surface.id)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Moves an already-open session surface (main, right rail, bottom, or floating)
- * into `targetRegion` without leaving duplicate tabs. Returns `true` when the
- * move/focus was handled directly, or `false` when the caller should proceed
- * with a normal fresh open.
+ * into `targetRegion` without leaving duplicate tabs. Verifies destination
+ * admission before any layout/focus/close side effects, never closes other
+ * independently created bound splits, and only replaces an unbound main
+ * singleton after confirming the destination surface was admitted.
+ *
+ * Returns `true` when the move/focus was handled directly, or `false` when the
+ * caller should proceed with a normal fresh open (or when refused).
  */
 export function openOrMoveBoundChatSurface(args: {
   layout: SessionMoveLayout;
@@ -165,6 +205,12 @@ export function openOrMoveBoundChatSurface(args: {
       return false;
     }
     const primary = pickPrimary(bound, "main");
+    if (!canAdmitMove(layout.state, primary, "main")) {
+      return false;
+    }
+    const stateBefore = layout.state;
+    const needsRelocation =
+      primary.placement === "floating" || primary.regionId !== "main";
     if (
       layout.state.maximized &&
       layout.state.maximized.surfaceId !== primary.surface.id
@@ -180,17 +226,30 @@ export function openOrMoveBoundChatSurface(args: {
       ) {
         layout.restoreRegion(primary.regionId);
       }
-      if (regionHasExclusiveOccupant(layout.state, "main", primary.surface.id)) {
-        return false;
-      }
       layout.moveSurface(primary.surface.id, "main");
     } else {
       layout.focusSurface(primary.surface.id);
     }
+    if (
+      needsRelocation &&
+      layout.state !== stateBefore &&
+      findSurfaceRegion(layout.state, primary.surface.id) !== "main"
+    ) {
+      return false;
+    }
     layout.updateSurfaceParams(primary.surface.id, params, updateOptions);
-    for (const duplicate of [...bound, ...unbound]) {
-      if (duplicate.surface.id !== primary.surface.id) {
-        layout.closeSurface(duplicate.surface.id);
+    // Only close an unbound main singleton copy of the same session when we
+    // actually relocated a bound pane into main; never close other bound splits.
+    if (needsRelocation) {
+      for (const copy of unbound) {
+        if (
+          copy.surface.id !== primary.surface.id &&
+          copy.surface.closePolicy !== "locked" &&
+          copy.placement === "tiled" &&
+          copy.regionId === "main"
+        ) {
+          layout.closeSurface(copy.surface.id);
+        }
       }
     }
     layout.focusSurface(primary.surface.id);
@@ -200,6 +259,12 @@ export function openOrMoveBoundChatSurface(args: {
   // targetRegion === "right"
   if (bound.length > 0) {
     const primary = pickPrimary(bound, "right");
+    if (!canAdmitMove(layout.state, primary, "right")) {
+      return false;
+    }
+    const stateBefore = layout.state;
+    const needsRelocation =
+      primary.placement === "floating" || primary.regionId !== "right";
     if (
       layout.state.maximized &&
       layout.state.maximized.surfaceId !== primary.surface.id
@@ -223,10 +288,24 @@ export function openOrMoveBoundChatSurface(args: {
       }
       layout.focusSurface(primary.surface.id);
     }
+    if (
+      needsRelocation &&
+      layout.state !== stateBefore &&
+      findSurfaceRegion(layout.state, primary.surface.id) !== "right"
+    ) {
+      return false;
+    }
     layout.updateSurfaceParams(primary.surface.id, params, updateOptions);
-    for (const duplicate of [...bound, ...unbound]) {
-      if (duplicate.surface.id !== primary.surface.id) {
-        layout.closeSurface(duplicate.surface.id);
+    // Never close other bound splits (intentional views); only close an unbound
+    // main singleton if it was a redundant source copy and relocation succeeded.
+    if (needsRelocation) {
+      for (const copy of unbound) {
+        if (
+          copy.surface.id !== primary.surface.id &&
+          copy.surface.closePolicy !== "locked"
+        ) {
+          layout.closeSurface(copy.surface.id);
+        }
       }
     }
     layout.focusSurface(primary.surface.id);
@@ -234,26 +313,38 @@ export function openOrMoveBoundChatSurface(args: {
   }
 
   // Moving an unbound main conversation surface (e.g. singleton
-  // nexus-conversation) into the right rail: open the dedicated bound
-  // right-rail surface so subsequent main channel navigation cannot hijack it,
-  // and close the old main copy so zero duplicates remain.
+  // nexus-conversation) into the right rail: verify right-rail admission before
+  // any side effects, open the dedicated bound right-rail surface, confirm it
+  // landed in right, and only then close the replaceable main copy.
   if (!openInputs || openInputs.length === 0) {
+    return false;
+  }
+  if (regionHasExclusiveOccupant(layout.state, "right")) {
     return false;
   }
   if (layout.state.maximized) {
     layout.restoreMaximizedSurface();
   }
+  const stateBeforeOpen = layout.state;
   const openedId = layout.openSurface(openInputs[0]!);
+  if (
+    !openedId ||
+    (layout.state !== stateBeforeOpen &&
+      findSurfaceRegion(layout.state, openedId) !== "right")
+  ) {
+    return false;
+  }
   for (const extra of openInputs.slice(1)) {
     layout.openSurface(extra);
   }
   for (const duplicate of unbound) {
-    if (duplicate.surface.id !== openedId) {
+    if (
+      duplicate.surface.id !== openedId &&
+      duplicate.surface.closePolicy !== "locked"
+    ) {
       layout.closeSurface(duplicate.surface.id);
     }
   }
-  if (openedId) {
-    layout.focusSurface(openedId);
-  }
+  layout.focusSurface(openedId);
   return true;
 }

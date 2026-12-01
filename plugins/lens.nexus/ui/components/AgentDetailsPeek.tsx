@@ -65,20 +65,26 @@ function projectFromCwd(cwd: string | null | undefined): string | null {
   return segments.length > 0 ? segments[segments.length - 1]! : null;
 }
 
+function isExactRuntimeForMember(
+  member: NexusMember,
+  runtime: NexusRuntime | null | undefined,
+): runtime is NexusRuntime {
+  if (!runtime) return false;
+  const memberAgentId = member.agentId?.trim() ?? "";
+  const memberSessionId = member.sessionId?.trim() ?? "";
+  if (!memberAgentId || !memberSessionId) return false;
+  return (
+    runtime.agentId === memberAgentId &&
+    runtime.runtimeId === memberSessionId
+  );
+}
+
 function reportedModelFromRuntime(
   member: NexusMember,
   runtime: NexusRuntime | null | undefined,
 ): string | null {
-  if (!runtime) return null;
+  if (!isExactRuntimeForMember(member, runtime)) return null;
   if (runtime.modelReport != null) {
-    if (
-      !member.agentId ||
-      !member.sessionId ||
-      runtime.agentId !== member.agentId ||
-      runtime.runtimeId !== member.sessionId
-    ) {
-      return null;
-    }
     try {
       const report = parseRuntimeModelReport(runtime.modelReport);
       const observed = selectObservedModelSlot(report);
@@ -140,6 +146,7 @@ function AgentDetailsPeekBody({
   ctx = null,
   sourceEpoch,
 }: Omit<AgentDetailsPeekProps, "children" | "suppressOpen">) {
+  const exactRuntime = isExactRuntimeForMember(member, runtime) ? runtime : null;
   const binding =
     !offline &&
     ctx &&
@@ -157,27 +164,60 @@ function AgentDetailsPeekBody({
     ctx ? binding : undefined,
     sourceEpoch,
   );
-  const liveRuntime = runtimeSnapshot?.runtime ?? null;
-  const modelReport = runtimeSnapshot?.report.report ?? null;
+  const liveSnapshotReady = Boolean(
+    !offline &&
+      runtimeSnapshot &&
+      runtimeSnapshot.phase === "ready" &&
+      !runtimeSnapshot.closed &&
+      !runtimeSnapshot.awaitingRecovery,
+  );
+  const snapshotDegraded = Boolean(
+    !offline &&
+      runtimeSnapshot &&
+      (runtimeSnapshot.closed ||
+        runtimeSnapshot.phase === "disconnected" ||
+        runtimeSnapshot.phase === "unavailable" ||
+        runtimeSnapshot.awaitingRecovery),
+  );
+  const liveSnapshotObserved = Boolean(
+    liveSnapshotReady &&
+      (runtimeSnapshot?.runtime !== undefined ||
+        runtimeSnapshot?.runtimes !== undefined),
+  );
+  const liveRuntime =
+    liveSnapshotReady &&
+    runtimeSnapshot?.runtime &&
+    runtimeSnapshot.runtime.agentId === member.agentId?.trim() &&
+    runtimeSnapshot.runtime.runtimeId === member.sessionId?.trim()
+      ? runtimeSnapshot.runtime
+      : null;
+  const modelReport =
+    liveSnapshotReady && liveRuntime ? runtimeSnapshot?.report.report ?? null : null;
 
   const liveObservedModel = modelReport
     ? selectObservedModelSlot(modelReport)?.modelId ?? null
     : null;
-  const model = liveObservedModel ?? reportedModelFromRuntime(member, runtime);
+  const model = snapshotDegraded
+    ? null
+    : liveSnapshotObserved
+      ? liveObservedModel
+      : reportedModelFromRuntime(member, exactRuntime);
 
   const harnessRaw = member.agent?.trim() ?? "";
   const harnessText =
     harnessRaw && harnessRaw !== "human" ? harnessLabel(harnessRaw) : harnessRaw || null;
 
   const stopped = Boolean(
-    liveRuntime
-      ? liveRuntime.active === false ||
+    liveSnapshotObserved
+      ? !liveRuntime ||
+          liveRuntime.active === false ||
           liveRuntime.stoppedAt != null ||
           liveRuntime.presence === "offline"
-      : runtime &&
-          (runtime.active === false ||
-            runtime.stoppedAt != null ||
-            runtime.presence === "offline"),
+      : !snapshotDegraded &&
+          exactRuntime &&
+          (exactRuntime.active === false ||
+            exactRuntime.stoppedAt != null ||
+            exactRuntime.presence === "offline"),
   );
   const effectivePresence = liveRuntime?.presence ?? member.presence;
   const state = deriveState({
@@ -192,28 +232,26 @@ function AgentDetailsPeekBody({
   const lastSeenTs =
     liveRuntime?.lastHeartbeat ??
     liveRuntime?.startedAt ??
-    runtime?.lastHeartbeat ??
-    runtime?.startedAt ??
-    null;
+    (!snapshotDegraded ? exactRuntime?.lastHeartbeat ?? exactRuntime?.startedAt ?? null : null);
   const lastSeenLabel = formatLastSeen(lastSeenTs);
 
   const currentTask = !offline ? member.currentWork?.trim() || null : null;
   const project =
     member.project?.trim() ||
-    projectFromCwd(liveRuntime?.cwd ?? runtime?.cwd) ||
+    projectFromCwd(liveRuntime?.cwd ?? (!snapshotDegraded ? exactRuntime?.cwd : null)) ||
     null;
 
   const effectiveSubagents =
     subagents ??
-    (offline || !isLivePresence(effectivePresence)
+    (offline || snapshotDegraded || !isLivePresence(effectivePresence)
       ? []
       : resolveAgentLiveSubagents({
-          runtime: runtime ?? undefined,
+          runtime: exactRuntime ?? undefined,
           member,
         }));
 
   const telemetry =
-    !offline && modelReport?.telemetry
+    !offline && liveSnapshotReady && modelReport?.telemetry
       ? buildTelemetrySummary(modelReport.telemetry)
       : null;
   const usageHighlights = (telemetry?.rows ?? [])
@@ -297,7 +335,12 @@ function AgentDetailsPeekBody({
         ) : (
           <div className="nx-adp-meta-row">
             <dt className="nx-adp-label">Usage</dt>
-            <dd className="nx-adp-value nx-adp-muted">Not reported</dd>
+            <dd
+              className="nx-adp-value nx-adp-muted"
+              data-telemetry-status={snapshotDegraded ? "unavailable" : "not-reported"}
+            >
+              {snapshotDegraded ? "Live telemetry unavailable" : "Not reported"}
+            </dd>
           </div>
         )}
       </dl>

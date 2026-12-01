@@ -4589,6 +4589,9 @@ export class NexusUi {
     const member = this.memberForAgent(target, authority);
     const exact = normalizeSessionLaneAuthority(authority ?? (member?.agentId && member.sessionId
       ? { agentId: member.agentId, sessionId: member.sessionId } : undefined)) ?? undefined;
+    if (exact) {
+      this.markDraftTransferForSession(exact);
+    }
     this.openConversation("session", target, exact, { moveToRegion: true });
     if (!this.store.getSnapshot().gatewayOffline) this.openAgentBrief(target, exact);
   }
@@ -4603,10 +4606,33 @@ export class NexusUi {
     const member = this.memberForAgent(target, authority);
     const exact = normalizeSessionLaneAuthority(authority ?? (member?.agentId && member.sessionId
       ? { agentId: member.agentId, sessionId: member.sessionId } : undefined)) ?? undefined;
+    if (exact) {
+      this.markDraftTransferForSession(exact);
+    }
     this.openSideChat("session", target, undefined, undefined, {
       authority: exact,
       moveToRegion: true,
     });
+  }
+
+  private readonly pendingDraftTransfers = new Map<string, number>();
+
+  markDraftTransferForSession(authority: NexusSessionLaneAuthority): void {
+    const gatewayUrl =
+      authority.gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl ?? "";
+    if (!gatewayUrl || !authority.agentId || !authority.sessionId) return;
+    const key = JSON.stringify([
+      gatewayUrl.trim(),
+      authority.agentId.trim(),
+      authority.sessionId.trim(),
+    ]);
+    this.pendingDraftTransfers.set(key, Date.now() + 2_000);
+  }
+
+  consumeDraftTransferForSession(key: string): boolean {
+    const deadline = this.pendingDraftTransfers.get(key) ?? 0;
+    this.pendingDraftTransfers.delete(key);
+    return deadline > Date.now();
   }
 
   /** Open an agent's SESSION BRIEF in the right rail. The brief surface has

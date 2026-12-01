@@ -180,6 +180,23 @@ function newDraft() {
 }
 type HeldDraft = ReturnType<typeof newDraft>;
 
+const activeSessionDrafts = new WeakMap<
+  NexusUi,
+  Map<string, { draft: HeldDraft; viewer: string | null; gateway: string | null }>
+>();
+
+function sessionDraftTransferKey(input: {
+  gatewayUrl?: string | null;
+  agentId?: string | null;
+  sessionId?: string | null;
+}): string | null {
+  const gatewayUrl = typeof input.gatewayUrl === "string" ? input.gatewayUrl.trim() : "";
+  const agentId = typeof input.agentId === "string" ? input.agentId.trim() : "";
+  const sessionId = typeof input.sessionId === "string" ? input.sessionId.trim() : "";
+  if (!gatewayUrl || !agentId || !sessionId) return null;
+  return JSON.stringify([gatewayUrl, agentId, sessionId]);
+}
+
 export function makeConversation(
   ui: NexusUi,
   surfaceRole: NexusSurfaceRole = "main",
@@ -191,14 +208,48 @@ export function makeConversation(
     const { mode, gatewayUrl, target, agentId, sessionId, me } = props.params;
     const member = mode === "session" && !agentId && !sessionId && typeof target === "string"
       ? ui.memberForAgent(target) : null;
-    const drafts = useMemo(() => ({
-      viewer: null as string | null,
-      gateway: null as string | null,
-      current: newDraft(),
-    }), [mode, gatewayUrl, target, agentId, sessionId, me, member?.agentId, member?.sessionId]);
+    const gateway = snapshot.status?.gatewayUrl;
+    const resolvedGateway =
+      typeof gatewayUrl === "string" && gatewayUrl.trim()
+        ? gatewayUrl.trim()
+        : (gateway ?? "");
+    const resolvedAgentId =
+      typeof agentId === "string" && agentId.trim()
+        ? agentId.trim()
+        : (member?.agentId ?? "");
+    const resolvedSessionId =
+      typeof sessionId === "string" && sessionId.trim()
+        ? sessionId.trim()
+        : (member?.sessionId ?? "");
+    const transferKey =
+      mode === "session"
+        ? sessionDraftTransferKey({
+            gatewayUrl: resolvedGateway,
+            agentId: resolvedAgentId,
+            sessionId: resolvedSessionId,
+          })
+        : null;
+    const drafts = useMemo(() => {
+      if (transferKey && ui.consumeDraftTransferForSession?.(transferKey)) {
+        const held = activeSessionDrafts.get(ui)?.get(transferKey);
+        const sameViewer = !held?.viewer || held.viewer === viewer;
+        const sameGateway = !held?.gateway || !gateway || held.gateway === gateway;
+        if (held && sameViewer && sameGateway) {
+          return {
+            viewer: held.viewer,
+            gateway: held.gateway,
+            current: held.draft,
+          };
+        }
+      }
+      return {
+        viewer: null as string | null,
+        gateway: null as string | null,
+        current: newDraft(),
+      };
+    }, [mode, gatewayUrl, target, agentId, sessionId, me, member?.agentId, member?.sessionId]);
     // Typing before first sign-in belongs to the open editor. Only replacing
     // a previously verified viewer retires that editor and its held text.
-    const gateway = snapshot.status?.gatewayUrl;
     if ((drafts.viewer && viewer !== drafts.viewer) || (drafts.gateway && gateway && gateway !== drafts.gateway)) {
       drafts.current = newDraft();
       drafts.viewer = null;
@@ -209,12 +260,34 @@ export function makeConversation(
     const draft = drafts.current;
     useEffect(() => {
       draft.mounts++;
+      if (transferKey) {
+        let activeMap = activeSessionDrafts.get(ui);
+        if (!activeMap) {
+          activeMap = new Map();
+          activeSessionDrafts.set(ui, activeMap);
+        }
+        activeMap.set(transferKey, {
+          draft,
+          viewer: drafts.viewer,
+          gateway: drafts.gateway,
+        });
+      }
       return () => {
         draft.mounts--;
-        // A StrictMode effect remount immediately reacquires the same pane.
-        queueMicrotask(() => { if (!draft.mounts) draft.store.dispose(); });
+        // A StrictMode effect remount or move handoff immediately reacquires the same draft.
+        queueMicrotask(() => {
+          if (!draft.mounts) {
+            if (transferKey) {
+              const activeMap = activeSessionDrafts.get(ui);
+              if (activeMap?.get(transferKey)?.draft === draft) {
+                activeMap.delete(transferKey);
+              }
+            }
+            draft.store.dispose();
+          }
+        });
       };
-    }, [draft]);
+    }, [draft, transferKey]);
     if (snapshot.gatewayOffline) {
       return <OfflineConversation ui={ui} params={props.params} snapshot={snapshot} surfaceRole={surfaceRole} />;
     }

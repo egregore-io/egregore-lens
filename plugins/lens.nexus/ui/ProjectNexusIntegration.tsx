@@ -12,6 +12,7 @@ import {
   AgentContextMenuContent,
   AgentLifecycleDialog,
   isRenamingMember,
+  resolveCurrentAgentOpenAuthority,
   useAgentMenuActions,
   type AgentRenameState,
 } from "./components/AgentContextMenu";
@@ -1491,28 +1492,30 @@ function ProjectNexusLinksView({
                 agentMenuEnabled={!agentActionsDisabled && hasAgentActions}
                 renaming={agentActionsDisabled ? null : agentMenu.agentRenaming}
                 onOpenAgentInMain={(member, gateway) => {
-                  const authority = {
-                    agentId: member.agentId ?? "",
-                    sessionId: member.sessionId,
-                    ...(gateway ? { gatewayUrl: gateway } : {}),
-                  };
-                  ui.openAgentSession?.(member.name, authority);
+                  const target = resolveCurrentAgentOpenAuthority({
+                    snapshot: ui.store.getSnapshot(),
+                    capturedGatewayUrl: gateway,
+                    capturedSourceEpoch: sourceEpoch,
+                    member,
+                  });
+                  if (!target) return;
+                  ui.openAgentSession?.(target.name, target.authority);
                 }}
                 onOpenAgentInRail={(member, gateway) => {
-                  const authority = {
-                    agentId: member.agentId ?? "",
-                    sessionId: member.sessionId,
-                    ...(gateway ? { gatewayUrl: gateway } : {}),
-                  };
+                  const target = resolveCurrentAgentOpenAuthority({
+                    snapshot: ui.store.getSnapshot(),
+                    capturedGatewayUrl: gateway,
+                    capturedSourceEpoch: sourceEpoch,
+                    member,
+                  });
+                  if (!target) return;
                   if (typeof ui.openAgentSessionInRail === "function") {
-                    ui.openAgentSessionInRail(member.name, authority);
+                    ui.openAgentSessionInRail(target.name, target.authority);
                   } else if (typeof ui.openSideChat === "function") {
-                    ui.openSideChat("session", member.name, undefined, undefined, {
-                      authority,
+                    ui.openSideChat("session", target.name, undefined, undefined, {
+                      authority: target.authority,
                       moveToRegion: true,
                     });
-                  } else {
-                    onSelect(entry.link.id);
                   }
                 }}
                 onRenameAgent={agentMenu.startRename}
@@ -1714,8 +1717,7 @@ function LinkedAgentRow({
     ) : undefined;
 
   const exactRuntime = member
-    ? (findExactRuntimeForMember(snapshot.runtimes, member) ??
-        runtimeForMember(member, snapshot.runtimes))
+    ? findExactRuntimeForMember(snapshot.runtimes, member)
     : null;
   const liveSubagents =
     member && !cached && isLivePresence(member.presence)

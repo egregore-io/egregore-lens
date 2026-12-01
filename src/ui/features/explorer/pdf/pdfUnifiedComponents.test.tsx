@@ -232,6 +232,25 @@ describe("T-652 Slice 2 unified PDF components", () => {
         kind: "return",
         summary: "Raw return blob",
       },
+      {
+        number: 4,
+        hash: "h4",
+        source_hash: "h4",
+        author: "Earl",
+        created_at: 4000,
+        edits: [
+          {
+            key: "pdf:0.0",
+            page: 1,
+            before: "Old",
+            after: "New",
+            anchor: { x: 0.1, y: 0.1, width: 0.3, height: 0.05, page: 1 },
+          },
+        ],
+        texts: {},
+        kind: "manual",
+        summary: "Legacy overlay snapshot",
+      },
     ];
 
     render(
@@ -260,6 +279,11 @@ describe("T-652 Slice 2 unified PDF components", () => {
     expect(screen.getByText("3 quick saves merged")).toBeTruthy();
     expect(screen.getByText("2 AI pending")).toBeTruthy();
     expect(screen.queryByText("Raw return blob")).toBeNull();
+    expect(screen.getByText("Legacy overlays")).toBeTruthy();
+
+    const legacyRestoreBtn = screen.getByRole("button", { name: "Restore v4" }) as HTMLButtonElement;
+    expect(legacyRestoreBtn.disabled).toBe(true);
+    expect(legacyRestoreBtn.title).toContain("Legacy overlay version");
 
     fireEvent.click(screen.getByRole("button", { name: "Undo last action" }));
     expect(onUndo).toHaveBeenCalledTimes(1);

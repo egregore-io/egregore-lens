@@ -214,6 +214,7 @@ export function PdfHistoryDrawer({
                   const summary = ver.summary?.trim() || defaultVersionSummary(kind);
                   const timestamp = ver.updated_at ?? ver.created_at;
                   const isRestoring = restoringVersion === ver.number;
+                  const hasLegacyEdits = (ver.edits?.length ?? 0) > 0;
 
                   return (
                     <article
@@ -236,6 +237,9 @@ export function PdfHistoryDrawer({
                               {mergedCount} quick saves merged
                             </span>
                           ) : null}
+                          {hasLegacyEdits ? (
+                            <span className="pdf-kind-badge">Legacy overlays</span>
+                          ) : null}
                           {isCurrent && pendingSuggestionsCount > 0 ? (
                             <span className="pdf-kind-badge is-pending">
                               {pendingSuggestionsCount} AI pending
@@ -247,7 +251,12 @@ export function PdfHistoryDrawer({
                           <button
                             type="button"
                             className="pdf-history-mini-btn"
-                            disabled={busy || restoringVersion !== null}
+                            disabled={busy || restoringVersion !== null || hasLegacyEdits}
+                            title={
+                              hasLegacyEdits
+                                ? "Legacy overlay version — cannot restore as raw PDF bytes"
+                                : undefined
+                            }
                             aria-label={`Restore v${ver.number}`}
                             onClick={() => onRestoreVersion(ver.number)}
                           >

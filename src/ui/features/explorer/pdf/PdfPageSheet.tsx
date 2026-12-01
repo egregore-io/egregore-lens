@@ -219,6 +219,7 @@ export function PdfPageSheet({
   registerPageEl,
   onViewportGeometry,
   suggestions = [],
+  currentBaseHash = null,
   suggestionsBusy = false,
   activeSuggestionId = null,
   onAcceptSuggestion,
@@ -256,6 +257,7 @@ export function PdfPageSheet({
   registerPageEl: (pageId: string, el: HTMLDivElement | null) => void;
   onViewportGeometry?: (pageId: string, geom: PdfPageViewportGeometry) => void;
   suggestions?: readonly ReviewSuggestion[];
+  currentBaseHash?: string | null;
   suggestionsBusy?: boolean;
   activeSuggestionId?: string | null;
   onAcceptSuggestion?: (suggestion: ReviewSuggestion) => void;
@@ -757,10 +759,11 @@ export function PdfPageSheet({
           onSelectMark={onSelectMark ?? noop}
         />
 
-        {/* Tracked AI suggestions (always visible, never gated behind editable) */}
+        {/* Tracked AI suggestions (always visible, bound to stable original page identity) */}
         <PdfTrackedSuggestionsOverlay
-          pageNumber={displayNumber}
+          pageNumber={item.origin === "source" ? item.sourceIndex + 1 : null}
           suggestions={suggestions}
+          currentBaseHash={currentBaseHash}
           busy={suggestionsBusy}
           activeSuggestionId={activeSuggestionId}
           onAccept={onAcceptSuggestion ?? noop}

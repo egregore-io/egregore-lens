@@ -235,11 +235,14 @@ def verb_history(conn: sqlite3.Connection, args: argparse.Namespace, home: Path)
                     "summary": "...",
                 }
             ]
-            location["submit_suggestions"] = f"{reply_cmd} --suggestions '<json-array-or-@file>'"
+            base_flags = f"--base-version {latest}{entry_flag}"
+            location["submit_suggestions"] = (
+                f"{reply_cmd} --suggestions '<json-array-or-@file>' {base_flags}"
+            )
             location["suggestions_example"] = example
             location["instructions"] = (
                 "Submit on-document tracked suggestions instead of returning a separate thread PDF file: "
-                f"{reply_cmd} --suggestions '{json.dumps(example, separators=(',', ':'))}'"
+                f"{reply_cmd} --suggestions '{json.dumps(example, separators=(',', ':'))}' {base_flags}"
             )
         else:
             location["return_version"] = (commands(args.id,home)["reply"] +
@@ -384,9 +387,17 @@ def verb_reply(conn: sqlite3.Connection, args: argparse.Namespace, home: Path) -
                 payload=payload,
             )
     if parsed_suggestions and target_path is not None:
-        file_reviews.ensure(conn)
-        file_reviews.observe(conn, home, target_path)
-        _, _, base_blob, _ = file_reviews.version(conn, target_path)
+        base_blob = file_reviews.resolve_suggestion_base(
+            conn,
+            home,
+            thread_id,
+            str(kind),
+            raw_subject,
+            target_path,
+            args.who,
+            base_version=args.base_version,
+            for_entry=args.for_entry,
+        )
         for item in parsed_suggestions:
             file_reviews.create_suggestion(
                 conn,
@@ -476,14 +487,29 @@ def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, _Parser]:
     parser.add_argument("id", help="T-n or D-n (list, open); T-n/TH-m, D-n/TH-m or TH-m (history, reply)")
     parser.add_argument("text", nargs="?", help="reply text (default: UTF-8 stdin); the title for open")
     args = parser.parse_intermixed_args(argv)
-    if args.review_file is not None or args.base_version is not None:
-        if args.command != "reply" or not args.review_file or not args.base_version or args.base_version < 1:
-            parser.error("--review-file and a positive --base-version belong together on a reply")
-    if args.for_entry is not None:
-        if args.command != "reply" or not args.review_file or args.for_entry < 1:
-            parser.error("--for-entry requires a positive entry number with --review-file on a reply")
     if args.suggestions is not None and args.command != "reply":
         parser.error("--suggestions is for reply only")
+    if args.review_file is not None:
+        if args.command != "reply" or not args.base_version or args.base_version < 1:
+            parser.error("--review-file and a positive --base-version belong together on a reply")
+    if args.base_version is not None:
+        if (
+            args.command != "reply"
+            or (args.review_file is None and args.suggestions is None)
+            or args.base_version < 1
+        ):
+            parser.error(
+                "--base-version must be positive and paired with --review-file or --suggestions on a reply"
+            )
+    if args.for_entry is not None:
+        if (
+            args.command != "reply"
+            or (args.review_file is None and args.suggestions is None)
+            or args.for_entry < 1
+        ):
+            parser.error(
+                "--for-entry requires a positive entry number with --review-file or --suggestions on a reply"
+            )
     if args.command != "reply" and args.who is not None:
         parser.error("--who is for reply only")
     if args.command not in ("reply", "open") and args.text is not None:

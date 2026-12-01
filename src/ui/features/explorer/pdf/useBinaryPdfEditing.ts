@@ -27,7 +27,9 @@ export interface PdfSerializedSave {
 }
 
 export interface PdfEditorBridge {
-  serializeForSave: () => Promise<PdfSerializedSave | null>;
+  serializeForSave: (options?: {
+    allowEncryptionDowngrade?: boolean;
+  }) => Promise<PdfSerializedSave | null>;
   commitSavedBaseline: (
     savedBytes: Uint8Array,
     options?: PdfCommitBaselineOptions,
@@ -867,7 +869,9 @@ export function useBinaryPdfEditing({
     setError(null);
     let dispatchedActionId: string | null = null;
     try {
-      const built = await dispatchedBridge.serializeForSave();
+      const built = await dispatchedBridge.serializeForSave({
+        allowEncryptionDowngrade: true,
+      });
       if (!built) {
         if (ownsUi()) setError("Could not build PDF copy.");
         return;

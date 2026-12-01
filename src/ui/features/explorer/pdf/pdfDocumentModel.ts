@@ -533,12 +533,22 @@ export function detectDigitalSignatureBytes(bytes: Uint8Array): boolean {
   );
 }
 
+export async function detectPdfEncrypted(bytes: Uint8Array): Promise<boolean> {
+  try {
+    const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+    return doc.isEncrypted;
+  } catch {
+    return false;
+  }
+}
+
 export async function inspectPdfMetadata(
   bytes: Uint8Array,
   password?: string,
 ): Promise<{
   pageCount: number;
   hasDigitalSignature: boolean;
+  isEncrypted: boolean;
   formFields: PdfFormFieldMeta[];
 }> {
   let hasDigitalSignature = detectDigitalSignatureBytes(bytes);
@@ -546,6 +556,8 @@ export async function inspectPdfMetadata(
     ignoreEncryption: !password,
     ...(password ? { password } : {}),
   });
+  // `@cantoo/pdf-lib` clears `doc.isEncrypted` when decrypted with a password; probe raw bytes too.
+  const isEncrypted = doc.isEncrypted || (password ? await detectPdfEncrypted(bytes) : false);
   const formFields: PdfFormFieldMeta[] = [];
   try {
     const form = doc.getForm();
@@ -604,6 +616,7 @@ export async function inspectPdfMetadata(
   return {
     pageCount: doc.getPageCount(),
     hasDigitalSignature,
+    isEncrypted,
     formFields,
   };
 }

@@ -36,6 +36,8 @@ MEDIA = {
 }
 # The bridge transports base64 in a 32 MB JSON message.
 MAX_BYTES = 16 * 1024 * 1024
+# History save receipts match C30's 50 MiB binary PDF cap via streaming hash + blob storage.
+MAX_HISTORY_BLOB_BYTES = 50 * 1024 * 1024
 
 VERSION_KINDS = frozenset({"initial", "manual", "ai_accepted", "auto_before_send", "restore", "return"})
 SUGGESTION_KINDS = frozenset(
@@ -121,6 +123,35 @@ def canonical(path: str) -> str:
 
 def _stamp(info: os.stat_result) -> str:
     return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+
+
+def _hash_and_maybe_read(
+    path: str, max_blob_bytes: int = MAX_HISTORY_BLOB_BYTES
+) -> tuple[str, str, bytes | None]:
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_blob_bytes:
+            raise ValueError("Review history requires a regular file up to 50 MiB")
+        digest = hashlib.sha256()
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_blob_bytes:
+                raise ValueError("Review history requires a regular file up to 50 MiB")
+            digest.update(chunk)
+            chunks.append(chunk)
+        if (
+            total != info.st_size
+            or _stamp(info) != _stamp(os.fstat(fd))
+            or _stamp(info) != _stamp(os.stat(path))
+        ):
+            raise ValueError("File changed while reading its review")
+    return digest.hexdigest(), _stamp(info), b"".join(chunks)
 
 
 def read_bytes(path: str) -> tuple[bytes, str]:
@@ -223,8 +254,13 @@ def observe(conn, home: Path, path: str) -> None:
         raise
     if row and row[1] == _stamp(info):
         return
-    data, stamp = read_bytes(path)
-    blob = publish_blob(home, path, data)
+    if Path(path).suffix.lower() == ".pdf":
+        blob, stamp, data = _hash_and_maybe_read(path, max_blob_bytes=MAX_HISTORY_BLOB_BYTES)
+        if data is not None:
+            publish_blob(home, path, data)
+    else:
+        data, stamp = read_bytes(path)
+        blob = publish_blob(home, path, data)
     if not row or row[0] != blob:
         revision(conn, path, blob, "File", [], kind="initial" if not row else "manual")
     conn.execute(
@@ -504,6 +540,8 @@ def record_save(
     summary: str = "Manual edit",
     kind: str = "manual",
     merge_window_sec: float = 120.0,
+    expected_sha256: str | None = None,
+    accepted_suggestion_ids: list[str] | tuple[str, ...] | None = None,
     now: float | None = None,
 ) -> int:
     if kind not in VERSION_KINDS:
@@ -511,8 +549,15 @@ def record_save(
     if isinstance(merge_window_sec, bool) or not math.isfinite(float(merge_window_sec)) or merge_window_sec < 0:
         raise ValueError("merge_window_sec must be a non-negative finite number")
     ensure(conn)
-    data, stamp = read_bytes(path)
-    blob = publish_blob(home, path, data)
+    blob, stamp, data = _hash_and_maybe_read(path, max_blob_bytes=MAX_HISTORY_BLOB_BYTES)
+    if expected_sha256 is not None:
+        normalized_expected = expected_sha256.strip().lower()
+        if blob != normalized_expected:
+            raise ValueError(
+                "Saved file changed on disk before history could record the save receipt."
+            )
+    if data is not None:
+        publish_blob(home, path, data)
     ts = time.time() if now is None else float(now)
     latest = conn.execute(
         """SELECT number, blob, author, created_at, edits, kind, updated_at
@@ -522,7 +567,7 @@ def record_save(
         (path,),
     ).fetchone()
     can_merge = False
-    if kind == "manual" and latest is not None:
+    if kind == "manual" and not accepted_suggestion_ids and latest is not None:
         latest_number, latest_blob, latest_author, latest_created, latest_edits, latest_kind, latest_updated = latest
         last_ts = float(latest_updated if latest_updated is not None else latest_created)
         within_window = (ts - last_ts) <= float(merge_window_sec)
@@ -569,6 +614,19 @@ def record_save(
         ON CONFLICT(path) DO UPDATE SET disk_hash=excluded.disk_hash,disk_stamp=excluded.disk_stamp""",
         (path, blob, stamp),
     )
+    if accepted_suggestion_ids:
+        seen_ids: set[str] = set()
+        for raw_sid in accepted_suggestion_ids:
+            sid = str(raw_sid).strip()
+            if not sid or sid in seen_ids:
+                continue
+            seen_ids.add(sid)
+            conn.execute(
+                """UPDATE review_suggestions
+                   SET status='accepted', updated_at=?
+                   WHERE id=? AND path=? AND status='pending'""",
+                (ts, sid, path),
+            )
     return version_number
 
 
@@ -685,6 +743,57 @@ def _pending_send_entry(
     if not matched:
         raise ValueError("This review send was addressed to a different recipient")
     raise ValueError("Multiple pending sends are open on this note; fetch history and specify --for-entry")
+
+
+def resolve_suggestion_base(
+    conn: sqlite3.Connection,
+    home: Path,
+    thread_id: str,
+    kind: str,
+    raw_subject: str,
+    path: str,
+    author: str,
+    *,
+    base_version: int | None = None,
+    for_entry: int | None = None,
+) -> str:
+    ensure(conn)
+    observe(conn, home, path)
+    if kind == "file_mark":
+        row = conn.execute(
+            """SELECT m.hidden, m.kept_version, m.addressed_version, m.addressed_entry, COALESCE(r.through_entry, 0)
+               FROM review_marks m
+               LEFT JOIN review_repeat r ON r.thread_id = m.thread_id
+               WHERE m.thread_id = ?""",
+            (thread_id,),
+        ).fetchone()
+        if not row or row[0]:
+            raise ValueError("This discussion has no active review mark")
+        _, kept_version, addressed_version, addressed_entry, repeat = row
+        if base_version is not None or for_entry is not None:
+            _pending_send_entry(
+                conn,
+                thread_id,
+                repeat,
+                addressed_version,
+                addressed_entry,
+                author,
+                for_entry=for_entry,
+            )
+            if base_version is not None:
+                return str(version(conn, path, base_version)[2])
+        subject_obj = json.loads(raw_subject) if raw_subject else {}
+        anchored_version = kept_version or addressed_version or (
+            subject_obj.get("version") if isinstance(subject_obj, dict) else None
+        )
+        if isinstance(anchored_version, int) and not isinstance(anchored_version, bool):
+            return str(version(conn, path, anchored_version)[2])
+        return str(version(conn, path)[2])
+    if for_entry is not None:
+        raise ValueError("--for-entry requires a file review mark")
+    if base_version is not None:
+        return str(version(conn, path, base_version)[2])
+    return str(version(conn, path)[2])
 
 
 def return_file(conn, home, thread_id, reply_id, candidate, base, author, for_entry=None):

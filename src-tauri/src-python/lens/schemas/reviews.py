@@ -122,6 +122,8 @@ class ReviewRecordSaveArgs(ReviewOpenArgs):
     summary: str = "Manual edit"
     kind: ReviewVersionKind = "manual"
     merge_window_sec: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 120.0
+    expected_sha256: str | None = Field(default=None, min_length=1, max_length=128)
+    accepted_suggestion_ids: list[str] = Field(default_factory=list, max_length=512)
 
 
 class ReviewSuggestionCreateArgs(ReviewOpenArgs):

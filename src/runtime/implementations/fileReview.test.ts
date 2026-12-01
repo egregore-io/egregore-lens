@@ -31,6 +31,8 @@ it("uses the version and thread selected by the Files review for every wire comm
     summary: "Quick save",
     kind: "manual",
     mergeWindowSec: 120,
+    expectedSha256: "abc123",
+    acceptedSuggestionIds: ["SUG-1234abcd"],
   });
   await review.suggestionCreate({
     path,
@@ -67,6 +69,8 @@ it("uses the version and thread selected by the Files review for every wire comm
         summary: "Quick save",
         kind: "manual",
         merge_window_sec: 120,
+        expected_sha256: "abc123",
+        accepted_suggestion_ids: ["SUG-1234abcd"],
       },
     ],
     [

@@ -968,6 +968,18 @@
   margin-right: 2px;
 }
 
+.pdf-sug-stale-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: var(--lens-text-micro);
+  font-weight: 600;
+  background: var(--pdf-sug-del-bg);
+  color: var(--pdf-sug-del-ink);
+  white-space: nowrap;
+}
+
 .pdf-sug-btn {
   appearance: none;
   display: inline-flex;

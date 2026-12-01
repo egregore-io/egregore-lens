@@ -289,6 +289,8 @@ def record_save(body):
             summary=summary,
             kind=body.kind,
             merge_window_sec=body.merge_window_sec,
+            expected_sha256=body.expected_sha256,
+            accepted_suggestion_ids=body.accepted_suggestion_ids,
         )
     return _view_export(path)
 
@@ -340,7 +342,11 @@ def suggestion_set_status(body):
 def restore_version(body):
     path = files.canonical(body.path)
     with threads._comment_read() as conn:
-        ver_num, _, blob, _ = files.version(conn, path, body.version)
+        ver_num, _, blob, raw_edits = files.version(conn, path, body.version)
+    if json.loads(raw_edits):
+        raise ValueError(
+            "This legacy review version contains unbaked text overlays that cannot be restored as raw PDF bytes."
+        )
     data, _ = files.read_bytes(str(files.blob_path(appspace.LENS_DATA_HOME, path, blob)))
     if hashlib.sha256(data).hexdigest() != blob:
         raise ValueError("Stored rendition failed its integrity check")

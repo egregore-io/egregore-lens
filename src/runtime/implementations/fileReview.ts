@@ -26,6 +26,12 @@ export const fileReview: FileReviewRuntime = {
       ...(input.mergeWindowSec !== undefined
         ? { merge_window_sec: input.mergeWindowSec }
         : {}),
+      ...(input.expectedSha256 !== undefined
+        ? { expected_sha256: input.expectedSha256 }
+        : {}),
+      ...(input.acceptedSuggestionIds !== undefined
+        ? { accepted_suggestion_ids: input.acceptedSuggestionIds }
+        : {}),
     }),
   suggestionCreate: (input) =>
     invokeBackend("comments.review_suggestion_create", {

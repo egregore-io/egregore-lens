@@ -1283,3 +1283,208 @@ def test_legacy_review_file_for_pdf_records_pending_pdf_patch_suggestion(store):
     assert patch.base_hash == state.versions[0].source_hash
     assert patch.payload["returnedVersion"] == 2
     assert patch.payload["replacementHash"] == hashlib.sha256(revised_bytes).hexdigest()
+
+
+def test_record_save_receipt_atomic_acceptance_and_large_pdf(store):
+    import hashlib
+
+    doc = store["tmp"] / "receipt.pdf"
+    v1_bytes = b"%PDF-1.4\n%v1\n"
+    doc.write_bytes(v1_bytes)
+    opened = _dispatch("comments.review_open", {"path": str(doc)})
+    v1_sha = opened.versions[0].source_hash
+
+    s1 = _dispatch(
+        "comments.review_suggestion_create",
+        {
+            "path": str(doc),
+            "author": "Trisha",
+            "summary": "Accepted change",
+            "kind": "text_replace",
+            "page": 1,
+            "before_text": "Old",
+            "after_text": "New",
+        },
+    ).suggestions[-1].id
+    s2 = _dispatch(
+        "comments.review_suggestion_create",
+        {
+            "path": str(doc),
+            "author": "Peeta",
+            "summary": "Still pending",
+            "kind": "note",
+            "page": 1,
+            "after_text": "Keep pending",
+        },
+    ).suggestions[-1].id
+
+    # Mismatched expected_sha256 (foreign write raced on disk) MUST refuse without touching versions or suggestions.
+    v2_bytes = b"%PDF-1.4\n%v2-saved\n"
+    doc.write_bytes(v2_bytes)
+    v2_sha = hashlib.sha256(v2_bytes).hexdigest()
+    with pytest.raises((ValueError, RuntimeError), match="changed on disk"):
+        _dispatch(
+            "comments.review_record_save",
+            {
+                "path": str(doc),
+                "author": "You",
+                "summary": "Stale receipt",
+                "kind": "ai_accepted",
+                "expected_sha256": v1_sha,
+                "accepted_suggestion_ids": [s1],
+            },
+        )
+    after_mismatch = _dispatch("comments.review_open", {"path": str(doc)})
+    assert {s.id: s.status for s in after_mismatch.suggestions} == {s1: "pending", s2: "pending"}
+
+    # Matching expected_sha256 commits v3 AND atomically marks ONLY s1 accepted while leaving s2 pending.
+    doc.write_bytes(v2_bytes)
+    committed = _dispatch(
+        "comments.review_record_save",
+        {
+            "path": str(doc),
+            "author": "You",
+            "summary": "Accepted @Trisha",
+            "kind": "ai_accepted",
+            "expected_sha256": v2_sha,
+            "accepted_suggestion_ids": [s1],
+        },
+    )
+    assert committed.versions[-1].source_hash == v2_sha
+    assert {s.id: s.status for s in committed.suggestions} == {s1: "accepted", s2: "pending"}
+
+    # >16 MiB PDF (17 MiB, within C30's 50 MiB cap) records history cleanly via streaming hash/blob.
+    large_bytes = b"%PDF-1.4\n" + (b"0" * (17 * 1024 * 1024)) + b"\n%%EOF\n"
+    large_sha = hashlib.sha256(large_bytes).hexdigest()
+    doc.write_bytes(large_bytes)
+    large_saved = _dispatch(
+        "comments.review_record_save",
+        {
+            "path": str(doc),
+            "author": "You",
+            "summary": "Large PDF save",
+            "kind": "manual",
+            "expected_sha256": large_sha,
+        },
+    )
+    assert large_saved.versions[-1].source_hash == large_sha
+
+
+def test_restore_version_refuses_legacy_unbaked_edits(store):
+    doc = store["tmp"] / "legacy_edits.pdf"
+    doc.write_bytes(b"%PDF-1.4\n%v1\n")
+    call("open", path=str(doc))
+    edit = {
+        "key": "pdf:0.0",
+        "page": 1,
+        "before": "Old",
+        "after": "New",
+        "anchor": {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.1, "page": 1},
+    }
+    state = call("edit", path=str(doc), version=1, edits=[edit], author={"id": "user", "label": "Earl"})
+    assert len(state.versions) == 2 and len(state.versions[1].edits) == 1
+
+    with pytest.raises((ValueError, RuntimeError), match="unbaked text overlays"):
+        _dispatch("comments.review_restore_version", {"path": str(doc), "version": 2})
+
+    # Base unedited v1 remains restorable.
+    restored = _dispatch("comments.review_restore_version", {"path": str(doc), "version": 1})
+    assert restored.version == 1
+
+
+def test_cli_suggestions_bind_base_version_and_for_entry(store):
+    import hashlib
+    from lens.domains.comments.tests.test_comment_admission import project, link, append
+
+    owner = project("Review")
+    link(owner.id, "a_bea")
+    link(owner.id, "a_trisha")
+    doc = store["tmp"] / "bound_suggestions.pdf"
+    v1_bytes = b"%PDF-1.4\n%v1\n"
+    doc.write_bytes(v1_bytes)
+    v1_sha = hashlib.sha256(v1_bytes).hexdigest()
+    mark = note(doc, project_id=owner.id).marks[0]
+    _send_mark(mark, owner.id, agent_id="a_bea", label="Bea")
+
+    # Entry 2 sent to Trisha
+    append(mark.thread.id, "Check v1 clause", kind="note")
+    _send_mark(call("open", path=str(doc)).marks[0], owner.id, agent_id="a_trisha", label="Trisha")
+
+    # Disk advances to v2 while Trisha prepares suggestions against v1
+    v2_bytes = b"%PDF-1.4\n%v2-newer\n"
+    doc.write_bytes(v2_bytes)
+    _dispatch(
+        "comments.review_record_save",
+        {"path": str(doc), "author": "You", "summary": "Newer v2", "kind": "manual"},
+    )
+
+    home = store["home"]
+    history = json.loads(cli(home, "history", mark.thread.ref).stdout.splitlines()[0])
+    assert "--base-version 2 --for-entry 2" in history["submit_suggestions"]
+
+    payload = json.dumps(
+        [
+            {
+                "kind": "text_replace",
+                "page": 1,
+                "rect": {"x": 0.1, "y": 0.2, "width": 0.5, "height": 0.05},
+                "before": "v1 old",
+                "after": "v1 new",
+                "summary": "Fix v1",
+            }
+        ]
+    )
+
+    # Wrong recipient / superseded entry refuses cleanly
+    wrong_entry = cli(
+        home,
+        "--who",
+        "Bea",
+        "reply",
+        mark.thread.ref,
+        "Old reply",
+        "--suggestions",
+        payload,
+        "--base-version",
+        "1",
+        "--for-entry",
+        "1",
+    )
+    assert wrong_entry.returncode != 0
+
+    # Out-of-range --base-version refuses cleanly
+    bad_ver = cli(
+        home,
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Bad version",
+        "--suggestions",
+        payload,
+        "--base-version",
+        "99",
+        "--for-entry",
+        "2",
+    )
+    assert bad_ver.returncode != 0
+
+    # Exact --base-version 1 --for-entry 2 stamps v1's exact blob (NOT v2's disk blob!)
+    ok = cli(
+        home,
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Suggestions on v1",
+        "--suggestions",
+        payload,
+        "--base-version",
+        "1",
+        "--for-entry",
+        "2",
+    )
+    assert ok.returncode == 0, ok.stderr
+    final = call("open", path=str(doc))
+    assert len(final.suggestions) == 1
+    assert final.suggestions[0].base_hash == v1_sha

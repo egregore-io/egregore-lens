@@ -122,6 +122,8 @@ export interface ReviewRecordSaveInput {
   summary?: string;
   kind?: ReviewVersionKind;
   mergeWindowSec?: number;
+  expectedSha256?: string;
+  acceptedSuggestionIds?: string[];
 }
 
 export interface ReviewSuggestionCreateInput {

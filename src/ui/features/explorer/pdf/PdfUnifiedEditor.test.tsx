@@ -78,9 +78,20 @@ vi.mock("pdfjs-dist/legacy/build/pdf.mjs", async () => {
         m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
       ],
     },
-    getDocument: ({ data }: { data: Uint8Array }) => {
+    getDocument: ({ data, password }: { data: Uint8Array; password?: string }) => {
       const promise = (async () => {
-        const doc = await PdfLibDoc.load(data);
+        let doc: Awaited<ReturnType<typeof PdfLibDoc.load>>;
+        try {
+          doc = await PdfLibDoc.load(data, {
+            ...(password ? { password } : {}),
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/encrypt|password/i.test(msg)) {
+            throw Object.assign(new Error("Password required"), { name: "PasswordException" });
+          }
+          throw err;
+        }
         const pages = doc.getPages();
         return {
           numPages: pages.length,
@@ -152,6 +163,17 @@ async function makePdfBytes(pageCount = 1, label = "Initial clause"): Promise<Ui
   return new Uint8Array(await doc.save());
 }
 
+async function makeEncryptedPdfBytes(pageCount = 1, password = "secret"): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (let i = 1; i <= pageCount; i += 1) {
+    const p = doc.addPage([612, 792]);
+    p.drawText(`Encrypted Page ${i}`, { x: 48, y: 700, size: 14, font });
+  }
+  doc.encrypt({ ownerPassword: `${password}-owner`, userPassword: password });
+  return new Uint8Array(await doc.save({ useObjectStreams: false }));
+}
+
 function bytesToDataUrl(bytes: Uint8Array): string {
   let bin = "";
   for (let i = 0; i < bytes.length; i += 1) {
@@ -186,6 +208,7 @@ async function createUnifiedHarness(options: {
   initialPages?: number;
   suggestions?: ReviewSuggestion[];
   failNextSave?: boolean;
+  failNextRecordSave?: boolean;
   extraVersions?: Array<{
     version: number;
     bytes: Uint8Array;
@@ -230,11 +253,16 @@ async function createUnifiedHarness(options: {
       diskBytes = extra.bytes.slice();
     }
   }
+  const initialDiskSha = await sha256Hex(diskBytes);
   const marks: ReviewMark[] = [];
-  const suggestions: ReviewSuggestion[] = (options.suggestions ?? []).map((s) => ({ ...s }));
+  const suggestions: ReviewSuggestion[] = (options.suggestions ?? []).map((s) => ({
+    ...s,
+    base_hash: s.base_hash === "h1" ? initialDiskSha : s.base_hash,
+  }));
   let nextThreadSeq = 1;
   let nextGrantSeq = 1;
   let failSave = Boolean(options.failNextSave);
+  let failRecordSave = Boolean(options.failNextRecordSave);
 
   const snapshotReview = (createdId: string | null = null): ReviewFile => ({
     path,
@@ -315,9 +343,21 @@ async function createUnifiedHarness(options: {
     }),
     recordSave: vi.fn(async (input: ReviewRecordSaveInput) => {
       callOrder.push(`recordSave:${input.kind ?? "manual"}`);
+      if (failRecordSave) {
+        throw new Error("History database is locked");
+      }
+      if (input.expectedSha256) {
+        const currentDiskSha = await sha256Hex(diskBytes);
+        if (currentDiskSha !== input.expectedSha256) {
+          throw new Error(
+            "Saved file changed on disk before history could record the save receipt.",
+          );
+        }
+      }
       const last = versions.at(-1)!;
       if (
         input.kind === "manual" &&
+        !(input.acceptedSuggestionIds?.length) &&
         last.kind === "manual"
       ) {
         last.merged_count = (last.merged_count ?? 1) + 1;
@@ -340,6 +380,14 @@ async function createUnifiedHarness(options: {
           updated_at: Date.now(),
         });
         versionBytes.set(num, diskBytes.slice());
+      }
+      if (input.acceptedSuggestionIds?.length) {
+        const acceptedSet = new Set(input.acceptedSuggestionIds);
+        for (const s of suggestions) {
+          if (acceptedSet.has(s.id) && s.status === "pending") {
+            s.status = "accepted";
+          }
+        }
       }
       return snapshotReview();
     }),
@@ -424,6 +472,16 @@ async function createUnifiedHarness(options: {
     callOrder.push("sendReviewNote");
   });
 
+  const saveBinaryFileCopy = vi.fn(async ({ bytes }: { bytes: Uint8Array }) => ({
+    path: "/repo/brief copy.pdf",
+    status: "saved" as const,
+    refusal: null,
+    message: null,
+    replayed: false,
+    written: true,
+    size_bytes: bytes.byteLength,
+  }));
+
   const baseTestRuntime = createTestRuntime();
   const runtime = createTestRuntime({
     workspace: {
@@ -431,6 +489,7 @@ async function createUnifiedHarness(options: {
       readBinaryFile: vi.fn(async () => diskBytes.slice()),
       beginBinaryFileEdit,
       saveBinaryFileEdit,
+      saveBinaryFileCopy,
     },
     comments: {
       ...baseTestRuntime.comments,
@@ -475,9 +534,13 @@ async function createUnifiedHarness(options: {
     reviewApi,
     beginBinaryFileEdit,
     saveBinaryFileEdit,
+    saveBinaryFileCopy,
     callOrder,
     setFailSave: (next: boolean) => {
       failSave = next;
+    },
+    setFailRecordSave: (next: boolean) => {
+      failRecordSave = next;
     },
     getDiskBytes: () => diskBytes,
     renderViewer,
@@ -608,16 +671,13 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
       expect(screen.getByText("3.1x under peak load")).toBeTruthy();
     });
 
-    // 1. Accept SUG-A -> adds overlay text + whiteout, hides pending card, syncs SQLite
+    // 1. Accept SUG-A -> adds overlay text + whiteout locally, hides pending card, does NOT touch SQLite before Save
     fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
     await waitFor(() => {
-      expect(h.reviewApi.suggestionSetStatus).toHaveBeenCalledWith({
-        path: h.path,
-        suggestionId: "SUG-A",
-        status: "accepted",
-      });
       expect(screen.getByText("1 AI pending")).toBeTruthy();
+      expect(screen.getByDisplayValue("3.1x under peak load")).toBeTruthy();
     });
+    expect(h.reviewApi.suggestionSetStatus).not.toHaveBeenCalled();
 
     // 2. Make a manual edit (insert blank page)
     fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
@@ -625,7 +685,7 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
       expect(screen.getByText("Pages · 2")).toBeTruthy();
     });
 
-    // 3. Reject SUG-B
+    // 3. Reject SUG-B -> syncs rejection to SQLite
     fireEvent.click(screen.getByRole("button", { name: "Reject @peeta suggestion" }));
     await waitFor(() => {
       expect(h.reviewApi.suggestionSetStatus).toHaveBeenCalledWith({
@@ -656,26 +716,18 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
       expect(screen.getByText("Pages · 1")).toBeTruthy();
     });
 
-    // Undo #3 (Cmd+Z) -> reverts Accept SUG-A back to pending!
+    // Undo #3 (Cmd+Z) -> reverts Accept SUG-A locally back to pending!
     fireEvent.keyDown(viewer, { key: "z", metaKey: true });
     await waitFor(() => {
-      expect(h.reviewApi.suggestionSetStatus).toHaveBeenLastCalledWith({
-        path: h.path,
-        suggestionId: "SUG-A",
-        status: "pending",
-      });
       expect(screen.getByText("2 AI pending")).toBeTruthy();
+      expect(screen.queryByDisplayValue("3.1x under peak load")).toBeNull();
     });
 
-    // Redo #1 (Shift+Cmd+Z) -> re-applies Accept SUG-A and syncs accepted!
+    // Redo #1 (Shift+Cmd+Z) -> re-applies Accept SUG-A locally!
     fireEvent.keyDown(viewer, { key: "z", metaKey: true, shiftKey: true });
     await waitFor(() => {
-      expect(h.reviewApi.suggestionSetStatus).toHaveBeenLastCalledWith({
-        path: h.path,
-        suggestionId: "SUG-A",
-        status: "accepted",
-      });
       expect(screen.getByText("1 AI pending")).toBeTruthy();
+      expect(screen.getByDisplayValue("3.1x under peak load")).toBeTruthy();
     });
   });
 
@@ -732,24 +784,32 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
       expect(screen.getByText("1 AI pending")).toBeTruthy();
     });
 
-    // Two quick manual saves -> merge into v2 with merged_count = 2
-    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
-    await waitFor(() => expect(screen.getByText("Pages · 2")).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1));
-
-    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
-    await waitFor(() => expect(screen.getByText("Pages · 3")).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(2));
-
-    // Accept AI suggestion and save -> creates v3 with kind: "ai_accepted"
+    // Accept AI suggestion on v1 and save -> creates v2 with kind: "ai_accepted"
     fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
     await waitFor(() => expect(screen.queryByText(/AI pending/)).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
-      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(3);
+      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+      expect(h.reviewApi.recordSave).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("v2")).toBeTruthy();
+    });
+
+    // Two quick manual saves -> merge into v3 with merged_count = 2
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    await waitFor(() => expect(screen.getByText("Pages · 2")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(2);
+      expect(h.reviewApi.recordSave).toHaveBeenCalledTimes(2);
       expect(screen.getByText("v3")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    await waitFor(() => expect(screen.getByText("Pages · 3")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(3);
+      expect(h.reviewApi.recordSave).toHaveBeenCalledTimes(3);
     });
 
     // Open History drawer -> verifies merged count + AI accepted badge + v1 Restore
@@ -869,40 +929,41 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
       expect(screen.getByText("Replace table layout")).toBeTruthy();
     });
 
-    // Accept pdf_patch -> loads replacement 2-page PDF bytes as dirty + syncs accepted
+    // Accept pdf_patch -> loads replacement 2-page PDF bytes as dirty WITHOUT calling suggestionSetStatus yet
     fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
     await waitFor(() => {
       expect(screen.getByText("Pages · 2")).toBeTruthy();
-      expect(h.reviewApi.suggestionSetStatus).toHaveBeenLastCalledWith({
-        path: h.path,
-        suggestionId: "SUG-PATCH",
-        status: "accepted",
-      });
     });
+    expect(h.reviewApi.suggestionSetStatus).not.toHaveBeenCalled();
 
     const viewer = screen.getByRole("region", { name: "brief.pdf PDF viewer" });
     viewer.focus();
 
-    // Undo restores original 1-page PDF bytes AND syncs suggestion back to pending!
+    // Undo restores original 1-page PDF bytes AND keeps suggestion pending!
     fireEvent.keyDown(viewer, { key: "z", metaKey: true });
     await waitFor(() => {
       expect(screen.getByText("Pages · 1")).toBeTruthy();
-      expect(h.reviewApi.suggestionSetStatus).toHaveBeenLastCalledWith({
-        path: h.path,
-        suggestionId: "SUG-PATCH",
-        status: "pending",
-      });
+      expect(screen.getByText("1 AI pending")).toBeTruthy();
     });
 
-    // Redo re-applies patched 2-page bytes AND syncs accepted!
+    // Redo re-applies patched 2-page bytes, then Save commits SUG-PATCH atomically via recordSave!
     fireEvent.keyDown(viewer, { key: "z", metaKey: true, shiftKey: true });
     await waitFor(() => {
       expect(screen.getByText("Pages · 2")).toBeTruthy();
-      expect(h.reviewApi.suggestionSetStatus).toHaveBeenLastCalledWith({
-        path: h.path,
-        suggestionId: "SUG-PATCH",
-        status: "accepted",
-      });
+      expect(screen.queryByText("1 AI pending")).toBeNull();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+      expect(h.reviewApi.recordSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: h.path,
+          kind: "ai_accepted",
+          expectedSha256: expect.any(String),
+          acceptedSuggestionIds: ["SUG-PATCH"],
+        }),
+      );
     });
   });
 
@@ -953,12 +1014,15 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save & close" }));
     await waitFor(() => {
       expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
-      expect(h.reviewApi.recordSave).toHaveBeenCalledWith({
-        path: h.path,
-        author: "You",
-        summary: "Manual edit",
-        kind: "manual",
-      });
+      expect(h.reviewApi.recordSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: h.path,
+          author: "You",
+          summary: "Manual edit",
+          kind: "manual",
+          expectedSha256: expect.any(String),
+        }),
+      );
       expect(onCloseFile).toHaveBeenCalledWith(h.path);
     });
   });
@@ -998,15 +1062,19 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
       expect(screen.getByDisplayValue("Second accepted update")).toBeTruthy();
     });
     expect(screen.queryByText("2 AI pending")).toBeNull();
-    expect(h.reviewApi.suggestionSetStatus).toHaveBeenCalledWith({
-      path: h.path,
-      suggestionId: "SUG-L1",
-      status: "accepted",
-    });
-    expect(h.reviewApi.suggestionSetStatus).toHaveBeenCalledWith({
-      path: h.path,
-      suggestionId: "SUG-L2",
-      status: "accepted",
+    expect(h.reviewApi.suggestionSetStatus).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+      expect(h.reviewApi.recordSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: h.path,
+          kind: "ai_accepted",
+          expectedSha256: expect.any(String),
+          acceptedSuggestionIds: ["SUG-L1", "SUG-L2"],
+        }),
+      );
     });
   });
 
@@ -1036,7 +1104,26 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
       expect(screen.getByText("Patch to 3 pages")).toBeTruthy();
     });
 
-    // Restore v1 (1-page PDF while disk has 2-page v2) and Save cleanly
+    // Accept pdf_patch (3-page PDF differing from current 2-page disk baseline) and Save cleanly
+    fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 3")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+      expect(h.reviewApi.recordSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: h.path,
+          kind: "ai_accepted",
+          acceptedSuggestionIds: ["SUG-PATCH-SAVE"],
+        }),
+      );
+    });
+    expect(screen.queryByText(/Preview is out of date with the file on disk/i)).toBeNull();
+
+    // Now restore v1 (1-page PDF differing from current 3-page disk baseline) and Save cleanly
     fireEvent.click(screen.getByRole("button", { name: /History/i }));
     fireEvent.click(screen.getByRole("button", { name: "Restore v1" }));
 
@@ -1046,30 +1133,79 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
-      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(2);
       expect(h.reviewApi.recordSave).toHaveBeenCalledWith(
         expect.objectContaining({ path: h.path, kind: "restore" }),
       );
     });
     expect(screen.queryByText(/Preview is out of date with the file on disk/i)).toBeNull();
-
-    // Now accept pdf_patch (3-page PDF differing from current 1-page disk baseline) and Save cleanly
-    fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
-    await waitFor(() => {
-      expect(screen.getByText("Pages · 3")).toBeTruthy();
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => {
-      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(2);
-      expect(h.reviewApi.recordSave).toHaveBeenCalledWith(
-        expect.objectContaining({ path: h.path, kind: "ai_accepted" }),
-      );
-    });
-    expect(screen.queryByText(/Preview is out of date with the file on disk/i)).toBeNull();
   });
 
-  it("12. Discard reverts un-saved accepted/rejected suggestion statuses back to pending in SQLite", async () => {
+  it("keeps the signed disk baseline gated after restoring unsigned bytes", async () => {
+    const pdf = await makePdfBytes(2, "Signed original");
+    const sigMarker = new TextEncoder().encode("\n% /Type /Sig /ByteRange [0 8 16 32]\n");
+    const signedDisk = new Uint8Array(pdf.length + sigMarker.length);
+    signedDisk.set(pdf);
+    signedDisk.set(sigMarker, pdf.length);
+    const h = await createUnifiedHarness({
+      extraVersions: [{ version: 2, bytes: signedDisk, isCurrentDisk: true }],
+    });
+    h.renderViewer();
+    await screen.findByText(/X\.509 signed/);
+    fireEvent.click(screen.getByRole("button", { name: /History/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore v1" }));
+    await screen.findByText("Pages · 1");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(
+      h.saveBinaryFileEdit.mock.calls.length > 0 ||
+        !!screen.queryByText(/Choose Save a copy or Edit original anyway/),
+    ).toBe(true));
+    expect(h.saveBinaryFileEdit).not.toHaveBeenCalled();
+  });
+
+  it("does not silently erase existing unsaved page edits when accepting a replacement", async () => {
+    const h = await createUnifiedHarness({
+      suggestions: [makeSuggestion({
+        id: "SUG-PATCH-WITH-DRAFT",
+        kind: "pdf_patch",
+        rect: null,
+        summary: "Replacement with three pages",
+        payload: { data_url: bytesToDataUrl(await makePdfBytes(3, "Proposed replacement")) },
+      })],
+    });
+    h.renderViewer();
+    await screen.findByText("Replacement with three pages");
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    await screen.findByText("Pages · 2");
+    fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
+    await waitFor(() => expect(
+      h.reviewApi.suggestionSetStatus.mock.calls.length > 0 ||
+        !!screen.queryByText(/save or discard/i),
+    ).toBe(true));
+    expect(h.reviewApi.suggestionSetStatus).not.toHaveBeenCalled();
+    expect(screen.queryByText("Pages · 2")).not.toBeNull();
+  });
+
+  it("does not apply a stale missing-page suggestion to page one via Accept all", async () => {
+    const h = await createUnifiedHarness({
+      suggestions: [makeSuggestion({
+        id: "SUG-STALE-PAGE",
+        page: 3,
+        base_hash: "unrelated-old-version",
+        summary: "Replace text on a removed page",
+      })],
+    });
+    h.renderViewer();
+    await screen.findByText("Pages · 1");
+    fireEvent.click(await screen.findByRole("button", { name: "Accept all" }));
+    await waitFor(() => expect(
+      h.reviewApi.suggestionSetStatus.mock.calls.length > 0 ||
+        !!screen.queryByText(/stale|no longer exists|out of date/i),
+    ).toBe(true));
+    expect(h.reviewApi.suggestionSetStatus).not.toHaveBeenCalled();
+  });
+
+  it("12. Discard reverts un-saved accepted/rejected suggestion statuses without ever polluting SQLite with un-saved accepted", async () => {
     const h = await createUnifiedHarness({
       suggestions: [
         makeSuggestion({
@@ -1117,26 +1253,395 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
     fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
     await waitFor(() => {
       expect(screen.getByDisplayValue("Temporary accepted edit")).toBeTruthy();
-      expect(h.reviewApi.suggestionSetStatus).toHaveBeenLastCalledWith({
-        path: h.path,
-        suggestionId: "SUG-DISC",
-        status: "accepted",
-      });
     });
+    expect(h.reviewApi.suggestionSetStatus).not.toHaveBeenCalled();
 
-    // Attempt close without saving -> Discard & close -> suggestion status reverts to "pending" in SQLite
+    // Attempt close without saving -> Discard & close -> SQLite remained pending and UI reverts cleanly
     fireEvent.click(screen.getByRole("button", { name: "Close brief.pdf" }));
     expect(screen.getByText("Unsaved changes in brief.pdf")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Discard & close" }));
 
     await waitFor(() => {
-      expect(h.reviewApi.suggestionSetStatus).toHaveBeenLastCalledWith({
-        path: h.path,
-        suggestionId: "SUG-DISC",
-        status: "pending",
-      });
       expect(screen.queryByDisplayValue("Temporary accepted edit")).toBeNull();
       expect(screen.getByText("1 AI pending")).toBeTruthy();
+    });
+    expect(h.reviewApi.suggestionSetStatus).not.toHaveBeenCalled();
+  });
+
+  it("13. refuses unencrypted Restore and pdf_patch replacement on an encrypted disk baseline while keeping Save a copy available", async () => {
+    const encDisk = await makeEncryptedPdfBytes(2, "secret");
+    const plainPatch = await makePdfBytes(3, "Unencrypted patch");
+    const h = await createUnifiedHarness({
+      extraVersions: [{ version: 2, bytes: encDisk, isCurrentDisk: true }],
+      suggestions: [
+        makeSuggestion({
+          id: "SUG-PLAIN-PATCH",
+          kind: "pdf_patch",
+          rect: null,
+          base_hash: await sha256Hex(encDisk),
+          summary: "Plaintext replacement",
+          payload: { data_url: bytesToDataUrl(plainPatch) },
+        }),
+      ],
+    });
+    h.renderViewer();
+
+    const pwInput = await screen.findByLabelText("PDF password");
+    fireEvent.change(pwInput, { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+    await screen.findByText("Pages · 2");
+
+    // Restoring unencrypted v1 is refused
+    fireEvent.click(screen.getByRole("button", { name: /History/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore v1" }));
+    await screen.findByText(/Cannot replace a password-protected PDF with an unencrypted revision/i);
+    expect(screen.getByText("Pages · 2")).toBeTruthy();
+
+    // Accepting unencrypted pdf_patch is also refused
+    fireEvent.click(screen.getByRole("button", { name: "Close history drawer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
+    await screen.findByText(/Cannot replace a password-protected PDF with an unencrypted revision/i);
+    expect(h.saveBinaryFileEdit).not.toHaveBeenCalled();
+  });
+
+  it("14. preserves live PDF preview and snapshot when Restore or pdf_patch candidate bytes are corrupt", async () => {
+    const h = await createUnifiedHarness({
+      suggestions: [
+        makeSuggestion({
+          id: "SUG-CORRUPT-PATCH",
+          kind: "pdf_patch",
+          rect: null,
+          summary: "Corrupt patch",
+          payload: {
+            data_url: bytesToDataUrl(new TextEncoder().encode("not a valid pdf at all")),
+          },
+        }),
+      ],
+    });
+    h.renderViewer();
+    await screen.findByText("Pages · 1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toBeTruthy();
+    });
+    // Live viewer remains ready and on 1 page with pending suggestion intact
+    expect(screen.getByText("Pages · 1")).toBeTruthy();
+    expect(screen.getByText("1 AI pending")).toBeTruthy();
+    expect(screen.getByText("Corrupt patch")).toBeTruthy();
+  });
+
+  it("15. decouples post-save History failure from committed C30 save without reporting save failure", async () => {
+    const h = await createUnifiedHarness({ failNextRecordSave: true });
+    h.renderViewer();
+    await screen.findByText("Pages · 1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    await screen.findByText("Pages · 2");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+      expect(h.reviewApi.recordSave).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByText(/Saved PDF to disk, but version history could not be updated/i),
+      ).toBeTruthy();
+    });
+    // Post-save viewer state is clean ("Saved"), not falsely blocked/dirty
+    expect(screen.getByRole("button", { name: "Saved" })).toBeTruthy();
+  });
+
+  it("16. follows stable original page identity after reordering/inserting pages and flags out-of-date suggestions", async () => {
+    const h = await createUnifiedHarness({
+      initialPages: 2,
+      suggestions: [
+        makeSuggestion({
+          id: "SUG-PAGE2-VALID",
+          page: 2,
+          summary: "Page 2 edit",
+          after_text: "Updated page 2 clause",
+        }),
+        makeSuggestion({
+          id: "SUG-OLD-BASE",
+          page: 1,
+          base_hash: "stale-hash-v0",
+          after_text: "Old base edit",
+          summary: "Old base edit",
+        }),
+      ],
+    });
+    h.renderViewer();
+    await screen.findByText("Pages · 2");
+
+    // Stale base_hash suggestion shows Out of date badge and disabled Accept
+    expect(screen.getByText("Out of date")).toBeTruthy();
+    const staleCard = screen.getByText("Old base edit").closest("[data-suggestion-id='SUG-OLD-BASE']")!;
+    const staleAccept = within(staleCard as HTMLElement).getByRole("button", {
+      name: "Accept @trisha suggestion",
+    }) as HTMLButtonElement;
+    expect(staleAccept.disabled).toBe(true);
+
+    // Insert a blank page after page 1 -> original page 2 shifts to display page 3,
+    // and SUG-PAGE2-VALID must NOT appear on the blank page, only on original page 2!
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    await screen.findByText("Pages · 3");
+
+    const validCard = screen.getByText("Updated page 2 clause").closest("[data-pdf-page-number]")!;
+    expect(validCard.getAttribute("data-pdf-page-number")).toBe("3");
+
+    // Accept the page-2 suggestion -> places annotation on original page 2 (display page 3)
+    const validAcceptWrap = screen.getByText("Updated page 2 clause").closest("[data-suggestion-id='SUG-PAGE2-VALID']")!;
+    fireEvent.click(
+      within(validAcceptWrap as HTMLElement).getByRole("button", {
+        name: "Accept @trisha suggestion",
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.getByDisplayValue("Updated page 2 clause")).toBeTruthy();
+    });
+  });
+
+  it("17. blocks pdf_patch inside Accept all after a preceding non-patch suggestion and refuses dirty Restore", async () => {
+    const h = await createUnifiedHarness({
+      extraVersions: [
+        { version: 2, bytes: await makePdfBytes(2, "Current v2"), isCurrentDisk: true },
+      ],
+      suggestions: [
+        makeSuggestion({
+          id: "SUG-FIRST-TEXT",
+          kind: "text_replace",
+          after_text: "Kept non-patch draft",
+          summary: "First text edit",
+        }),
+        makeSuggestion({
+          id: "SUG-SECOND-PATCH",
+          kind: "pdf_patch",
+          rect: null,
+          summary: "Full replacement patch",
+          payload: { data_url: bytesToDataUrl(await makePdfBytes(3, "Three page patch")) },
+        }),
+      ],
+    });
+    h.renderViewer();
+    await screen.findByText("Pages · 2");
+
+    // Accept all applies SUG-FIRST-TEXT, then refuses SUG-SECOND-PATCH because the draft is now dirty
+    fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
+    await waitFor(() => {
+      expect(screen.getByDisplayValue("Kept non-patch draft")).toBeTruthy();
+      expect(screen.getByText(/Save or discard your unsaved edits/i)).toBeTruthy();
+    });
+    expect(screen.getByText("Pages · 2")).toBeTruthy();
+    expect(screen.getByText("1 AI pending")).toBeTruthy();
+    expect(h.reviewApi.suggestionSetStatus).not.toHaveBeenCalled();
+
+    // Dirty Restore is also refused cleanly without discarding edits
+    fireEvent.click(screen.getByRole("button", { name: /History/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore v1" }));
+    await waitFor(() => {
+      expect(screen.getAllByText(/Save or discard your unsaved edits/i).length).toBeGreaterThan(0);
+    });
+    expect(screen.getByDisplayValue("Kept non-patch draft")).toBeTruthy();
+  });
+
+  it("18. commits acceptedSuggestionIds atomically via FileEditBar Save & close", async () => {
+    const h = await createUnifiedHarness({
+      suggestions: [
+        makeSuggestion({
+          id: "SUG-LEAVE-SAVE",
+          after_text: "Accepted before Save & close",
+          summary: "Save & close suggestion",
+        }),
+      ],
+    });
+    const onCloseFile = vi.fn();
+    render(
+      <LensRuntimeProvider runtime={h.runtime}>
+        <FileViewer
+          file={{
+            path: h.path,
+            contents: "",
+            lines: 0,
+            tokens: 0,
+            size_bytes: h.getDiskBytes().byteLength,
+            truncated: false,
+            binary: true,
+          }}
+          projectRoot="/repo"
+          projectId="proj-1"
+          openPaths={[h.path]}
+          activePath={h.path}
+          loading={false}
+          error={null}
+          treeOpen={false}
+          onToggleTree={vi.fn()}
+          onSelectFile={vi.fn()}
+          onCloseFile={onCloseFile}
+          canEditFile={true}
+          fileVisit={1}
+          fileEditOwner="pane-save-leave-accept"
+        />
+      </LensRuntimeProvider>,
+    );
+
+    await screen.findByText("Pages · 1");
+    fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
+    await screen.findByDisplayValue("Accepted before Save & close");
+    expect(h.reviewApi.suggestionSetStatus).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close brief.pdf" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save & close" }));
+    await waitFor(() => {
+      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+      expect(h.reviewApi.recordSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: h.path,
+          kind: "ai_accepted",
+          expectedSha256: expect.any(String),
+          acceptedSuggestionIds: ["SUG-LEAVE-SAVE"],
+        }),
+      );
+      expect(onCloseFile).toHaveBeenCalledWith(h.path);
+    });
+    expect(h.reviewApi.suggestionSetStatus).not.toHaveBeenCalled();
+  });
+
+  it("19. leaves un-saved accepted suggestions pending on Discard and still commits on Save even after >50 undo steps", { timeout: 20000 }, async () => {
+    const h = await createUnifiedHarness({
+      suggestions: [
+        makeSuggestion({
+          id: "SUG-50-PLUS",
+          after_text: "Accepted beyond undo cap",
+          summary: "Beyond cap",
+        }),
+      ],
+    });
+    const onCloseFile = vi.fn();
+    render(
+      <LensRuntimeProvider runtime={h.runtime}>
+        <FileViewer
+          file={{
+            path: h.path,
+            contents: "",
+            lines: 0,
+            tokens: 0,
+            size_bytes: h.getDiskBytes().byteLength,
+            truncated: false,
+            binary: true,
+          }}
+          projectRoot="/repo"
+          projectId="proj-1"
+          openPaths={[h.path]}
+          activePath={h.path}
+          loading={false}
+          error={null}
+          treeOpen={false}
+          onToggleTree={vi.fn()}
+          onSelectFile={vi.fn()}
+          onCloseFile={onCloseFile}
+          canEditFile={true}
+          fileVisit={1}
+          fileEditOwner="pane-50-plus-discard"
+        />
+      </LensRuntimeProvider>,
+    );
+
+    await screen.findByText("Pages · 1");
+    fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
+    await screen.findByDisplayValue("Accepted beyond undo cap");
+
+    // Push >50 additional manual edits so SUG-50-PLUS falls off the bounded 50-entry undo stack
+    for (let i = 0; i < 52; i += 1) {
+      fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    }
+    await screen.findByText("Pages · 53");
+    expect(h.reviewApi.suggestionSetStatus).not.toHaveBeenCalled();
+
+    // Discard & close leaves SQLite completely untouched (suggestion stays pending)
+    fireEvent.click(screen.getByRole("button", { name: "Close brief.pdf" }));
+    fireEvent.click(screen.getByRole("button", { name: "Discard & close" }));
+    await waitFor(() => {
+      expect(onCloseFile).toHaveBeenCalledWith(h.path);
+    });
+    expect(h.reviewApi.suggestionSetStatus).not.toHaveBeenCalled();
+
+    // Re-open, accept, push >50 edits, and Save -> still commits SUG-50-PLUS with kind: "ai_accepted"!
+    cleanup();
+    h.renderViewer();
+    await screen.findByText("Pages · 1");
+    fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
+    await screen.findByDisplayValue("Accepted beyond undo cap");
+    for (let i = 0; i < 52; i += 1) {
+      fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    }
+    await screen.findByText("Pages · 53");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+      expect(h.reviewApi.recordSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: h.path,
+          kind: "ai_accepted",
+          expectedSha256: expect.any(String),
+          acceptedSuggestionIds: ["SUG-50-PLUS"],
+        }),
+      );
+    });
+  });
+
+  it("20. fences out-of-order suggestionSetStatus completions on Reject and Undo-of-Reject", async () => {
+    const h = await createUnifiedHarness({
+      suggestions: [
+        makeSuggestion({
+          id: "SUG-RACE",
+          after_text: "Race condition reject",
+          summary: "Race condition reject",
+        }),
+      ],
+    });
+    let resolveReject!: (val: ReviewFile) => void;
+    let resolveUndo!: (val: ReviewFile) => void;
+    const baseReview = await h.reviewApi.open();
+    h.reviewApi.suggestionSetStatus
+      .mockImplementationOnce(
+        () =>
+          new Promise<ReviewFile>((r) => {
+            resolveReject = r;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<ReviewFile>((r) => {
+            resolveUndo = r;
+          }),
+      );
+
+    h.renderViewer();
+    await screen.findByText("Race condition reject");
+
+    // 1. Reject (req 1 stays pending in flight)
+    fireEvent.click(screen.getByRole("button", { name: "Reject @trisha suggestion" }));
+    await waitFor(() => expect(h.reviewApi.suggestionSetStatus).toHaveBeenCalledTimes(1));
+
+    // 2. Immediately Undo (req 2 sets back to pending)
+    const viewer = screen.getByRole("region", { name: "brief.pdf PDF viewer" });
+    viewer.focus();
+    fireEvent.keyDown(viewer, { key: "z", metaKey: true });
+    await waitFor(() => expect(h.reviewApi.suggestionSetStatus).toHaveBeenCalledTimes(2));
+
+    // 3. Req 2 (pending) resolves FIRST, then stale Req 1 (rejected) resolves LAST -> must NOT clobber back to rejected!
+    resolveUndo({
+      ...baseReview,
+      suggestions: baseReview.suggestions.map((s) => ({ ...s, status: "pending" })),
+    });
+    await Promise.resolve();
+    resolveReject({
+      ...baseReview,
+      suggestions: baseReview.suggestions.map((s) => ({ ...s, status: "rejected" })),
+    });
+    await waitFor(() => {
+      expect(screen.getByText("1 AI pending")).toBeTruthy();
+      expect(screen.getByText("Race condition reject")).toBeTruthy();
     });
   });
 });

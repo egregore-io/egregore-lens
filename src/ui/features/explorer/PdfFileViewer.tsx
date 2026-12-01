@@ -50,6 +50,8 @@ import {
   applySuggestionToSnapshot,
   cloneSnapshot,
   createInitialSnapshot,
+  detectDigitalSignatureBytes,
+  detectPdfEncrypted,
   hasBinaryPdfSnapshotChanges,
   hasStructuralPageChanges,
   inspectPdfMetadata,
@@ -59,6 +61,7 @@ import {
   type PdfAnnotation,
   type PdfEditSnapshot,
   type PdfFormFieldMeta,
+  type PdfPageItem,
   type PdfPageViewportGeometry,
   type PdfTool,
   type PdfUndoEntry,
@@ -96,6 +99,63 @@ const ZOOM_FACTOR: Record<ZoomMode, number> = {
 };
 
 const MAX_UNDO_ENTRIES = 50;
+
+const ENCRYPTION_DOWNGRADE_ERR =
+  "Cannot replace a password-protected PDF with an unencrypted revision in place. Use Save a copy instead.";
+const UNSAVED_REPLACEMENT_CONFLICT_ERR =
+  "Save or discard your unsaved edits before applying a full-PDF replacement.";
+
+function validateSuggestionTarget(
+  suggestion: ReviewSuggestion,
+  snap: PdfEditSnapshot,
+  currentBaseSha: string | null,
+): { ok: true; targetPage?: PdfPageItem } | { ok: false; reason: string } {
+  if (currentBaseSha && suggestion.base_hash && suggestion.base_hash !== currentBaseSha) {
+    return {
+      ok: false,
+      reason: "This suggestion is stale (document version is out of date).",
+    };
+  }
+  if (suggestion.kind === "pdf_patch") {
+    return { ok: true };
+  }
+  const targetPage = snap.pages.find(
+    (p) => p.origin === "source" && p.sourceIndex === suggestion.page - 1,
+  );
+  if (!targetPage) {
+    return {
+      ok: false,
+      reason: "This suggestion is stale (target page no longer exists).",
+    };
+  }
+  return { ok: true, targetPage };
+}
+
+function collectAcceptedSuggestionIds(
+  snap: PdfEditSnapshot,
+  review: ReviewFile | null,
+): string[] {
+  const backendStatusById = new Map<string, ReviewSuggestionStatus>();
+  for (const s of review?.suggestions ?? []) {
+    backendStatusById.set(s.id, s.status);
+  }
+  const ids = new Set<string>();
+  for (const [id, status] of Object.entries(snap.suggestionStates ?? {})) {
+    if (status === "accepted") {
+      const backend = backendStatusById.get(id);
+      if (!backend || backend === "pending") {
+        ids.add(id);
+      }
+    }
+  }
+  for (const id of snap.acceptedSuggestionIds ?? []) {
+    const backend = backendStatusById.get(id);
+    if (!backend || backend === "pending") {
+      ids.add(id);
+    }
+  }
+  return [...ids];
+}
 
 interface PdfViewerUndoEntry extends PdfUndoEntry {
   beforeBytes?: Uint8Array;
@@ -239,6 +299,8 @@ export function PdfFileViewer({
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [unlockedPassword, setUnlockedPassword] = useState<string | undefined>(undefined);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [historyNotice, setHistoryNotice] = useState<string | null>(null);
+  const [currentBaseSha256, setCurrentBaseSha256] = useState<string | null>(null);
 
   const [pdfDoc, setPdfDoc] = useState<pdfjs.PDFDocumentProxy | null>(null);
   const [extraPdfDocs, setExtraPdfDocs] = useState<Map<string, pdfjs.PDFDocumentProxy>>(
@@ -248,6 +310,10 @@ export function PdfFileViewer({
   const baseSha256Ref = useRef<string | null>(null);
   const diskBytesRef = useRef<Uint8Array | null>(null);
   const diskSha256Ref = useRef<string | null>(null);
+  const diskSignedRef = useRef(false);
+  const diskEncryptedRef = useRef(false);
+  const lastSavedDiskShaRef = useRef<string | null>(null);
+  const lastSerializedAcceptedIdsRef = useRef<string[]>([]);
   const extraSourcesRef = useRef<Map<string, Uint8Array>>(new Map());
   const initialFormValuesRef = useRef<Record<string, string | boolean>>({});
   const originalNumPagesRef = useRef(0);
@@ -346,6 +412,7 @@ export function PdfFileViewer({
 
   const pathSessionRef = useRef(0);
   const inFlightSuggestionIdsRef = useRef<Set<string>>(new Set());
+  const suggestionSyncSeqRef = useRef<Map<string, number>>(new Map());
   const pendingSaveMetaRef = useRef<{ kind: ReviewVersionKind; summary: string } | null>(null);
   const reviewApiRef = useRef(reviewApi);
   reviewApiRef.current = reviewApi;
@@ -375,11 +442,29 @@ export function PdfFileViewer({
   reviewFileRef.current = reviewFile;
 
   const isDirty = useMemo(
-    () => bytesDirty || hasBinaryPdfSnapshotChanges(snapshot, savedBaseline),
-    [bytesDirty, snapshot, savedBaseline],
+    () =>
+      bytesDirty ||
+      hasBinaryPdfSnapshotChanges(snapshot, savedBaseline) ||
+      collectAcceptedSuggestionIds(snapshot, reviewFile).length > 0,
+    [bytesDirty, snapshot, savedBaseline, reviewFile],
   );
   const isDirtyRef = useRef(isDirty);
   isDirtyRef.current = isDirty;
+
+  const isCurrentlyDirty = useCallback(
+    () =>
+      bytesDirtyRef.current ||
+      hasBinaryPdfSnapshotChanges(snapshotRef.current, savedBaselineRef.current) ||
+      collectAcceptedSuggestionIds(snapshotRef.current, reviewFileRef.current).length > 0,
+    [],
+  );
+
+  const canStageFullPdfReplacement = useCallback((): { ok: boolean; reason?: string } => {
+    if (isCurrentlyDirty()) {
+      return { ok: false, reason: UNSAVED_REPLACEMENT_CONFLICT_ERR };
+    }
+    return { ok: true };
+  }, [isCurrentlyDirty]);
 
   const resolvedProjectId = fileCommentProjectId({
     fileProjectId: reviewFile?.project_id ?? null,
@@ -444,6 +529,9 @@ export function PdfFileViewer({
   useEffect(() => {
     pathSessionRef.current += 1;
     inFlightSuggestionIdsRef.current.clear();
+    suggestionSyncSeqRef.current.clear();
+    lastSavedDiskShaRef.current = null;
+    lastSerializedAcceptedIdsRef.current = [];
     pendingSaveMetaRef.current = null;
   }, [file.path]);
 
@@ -463,6 +551,7 @@ export function PdfFileViewer({
     setAiSendPhase("idle");
     setAiSendError(null);
     setActionError(null);
+    setHistoryNotice(null);
     setBytesDirty(false);
     bytesDirtyRef.current = false;
 
@@ -502,63 +591,33 @@ export function PdfFileViewer({
     ): Promise<{ loaded: boolean; hasDigitalSignature?: boolean; reason?: string }> => {
       const myGen = ++loadGenRef.current;
       const startEditRevision = editRevisionRef.current;
+      const isDiskBaseline = Boolean(options.recordAsDiskBaseline);
+      const passwordToUse = options.password ?? unlockedPasswordRef.current;
       reloadingBaselineRef.current = true;
       canMutateRef.current = false;
       setReloadingBaseline(true);
 
-      const prevDoc = activePdfDocRef.current as { destroy?: () => Promise<void> } | null;
-      activePdfDocRef.current = null;
-      if (prevDoc && typeof prevDoc.destroy === "function") {
-        void prevDoc.destroy().catch(() => {});
-      }
-      if (activeLoadingTaskRef.current) {
-        void activeLoadingTaskRef.current.destroy().catch(() => {});
-        activeLoadingTaskRef.current = null;
-      }
-      baseBytesRef.current = bytes;
-      baseSha256Ref.current = sha256;
-      if (options.recordAsDiskBaseline) {
-        diskBytesRef.current = bytes;
-        diskSha256Ref.current = sha256;
-      }
-      const passwordToUse = options.password ?? unlockedPasswordRef.current;
-
-      try {
-        const loadingTask = pdfjs.getDocument({
-          data: bytes.slice(),
-          ...(passwordToUse ? { password: passwordToUse } : {}),
-        });
+      const applyLoadedDocument = (
+        doc: pdfjs.PDFDocumentProxy,
+        loadingTask: pdfjs.PDFDocumentLoadingTask,
+        fields: PdfFormFieldMeta[],
+        signed: boolean,
+      ) => {
         activeLoadingTaskRef.current = loadingTask;
-        const doc = await loadingTask.promise;
-        if (loadGenRef.current !== myGen) {
-          const staleDoc = doc as unknown as { destroy?: () => Promise<void> };
-          if (typeof staleDoc.destroy === "function") {
-            void staleDoc.destroy().catch(() => {});
-          }
-          void loadingTask.destroy().catch(() => {});
-          return { loaded: false, reason: "Superseded by a newer PDF load." };
-        }
         activePdfDocRef.current = doc;
         setPdfDoc(doc);
         originalNumPagesRef.current = doc.numPages;
 
-        let fields: PdfFormFieldMeta[] = [];
-        let signed = false;
-        try {
-          const meta = await inspectPdfMetadata(bytes, passwordToUse);
-          fields = meta.formFields;
-          signed = meta.hasDigitalSignature;
-        } catch {
-          // Keep viewer functional even if pdf-lib metadata inspection declines exotic encryption.
-        }
-        if (loadGenRef.current !== myGen) {
-          return { loaded: false, reason: "Superseded by a newer PDF load." };
-        }
-
         const initialForms = Object.fromEntries(fields.map((f) => [f.name, f.value]));
         initialFormValuesRef.current = initialForms;
         setFormFields(fields);
-        onDigitalSignatureDetectedRef.current?.(signed);
+
+        if (isDiskBaseline) {
+          onDigitalSignatureDetectedRef.current?.(signed);
+        } else if (diskSignedRef.current) {
+          // Never downgrade disk-baseline signed protection when staging candidate bytes.
+          onDigitalSignatureDetectedRef.current?.(true);
+        }
 
         // Never overwrite a snapshot that received newer edits after this reload started.
         const noNewerEdits =
@@ -587,6 +646,133 @@ export function PdfFileViewer({
         setLoadState("ready");
         setPasswordError(null);
         setStatusMsg(`Page 1 of ${doc.numPages}`);
+      };
+
+      if (!isDiskBaseline) {
+        // Pre-validate candidate bytes (Restore / pdf_patch / Undo) BEFORE touching live viewer state.
+        let candidateTask: pdfjs.PDFDocumentLoadingTask | null = null;
+        let candidateDoc: pdfjs.PDFDocumentProxy | null = null;
+        const destroyCandidate = () => {
+          const d = candidateDoc as unknown as { destroy?: () => Promise<void> } | null;
+          if (d && typeof d.destroy === "function") {
+            void d.destroy().catch(() => {});
+          }
+          if (candidateTask) {
+            void candidateTask.destroy().catch(() => {});
+          }
+        };
+        try {
+          candidateTask = pdfjs.getDocument({
+            data: bytes.slice(),
+            ...(passwordToUse ? { password: passwordToUse } : {}),
+          });
+          candidateDoc = await candidateTask.promise;
+          if (loadGenRef.current !== myGen) {
+            destroyCandidate();
+            return { loaded: false, reason: "Superseded by a newer PDF load." };
+          }
+          const meta = await inspectPdfMetadata(bytes, passwordToUse);
+          if (loadGenRef.current !== myGen) {
+            destroyCandidate();
+            return { loaded: false, reason: "Superseded by a newer PDF load." };
+          }
+          if (diskEncryptedRef.current && !meta.isEncrypted) {
+            destroyCandidate();
+            return { loaded: false, reason: ENCRYPTION_DOWNGRADE_ERR };
+          }
+
+          const prevDoc = activePdfDocRef.current as { destroy?: () => Promise<void> } | null;
+          activePdfDocRef.current = null;
+          if (prevDoc && typeof prevDoc.destroy === "function") {
+            void prevDoc.destroy().catch(() => {});
+          }
+          if (activeLoadingTaskRef.current) {
+            void activeLoadingTaskRef.current.destroy().catch(() => {});
+            activeLoadingTaskRef.current = null;
+          }
+          baseBytesRef.current = bytes;
+          baseSha256Ref.current = sha256;
+          setCurrentBaseSha256(sha256);
+
+          applyLoadedDocument(candidateDoc, candidateTask, meta.formFields, meta.hasDigitalSignature);
+          return {
+            loaded: true,
+            hasDigitalSignature: diskSignedRef.current || meta.hasDigitalSignature,
+          };
+        } catch (err) {
+          destroyCandidate();
+          if (loadGenRef.current !== myGen) {
+            return { loaded: false, reason: "Superseded by a newer PDF load." };
+          }
+          const name = (err as { name?: string })?.name;
+          if (name === "PasswordException") {
+            return {
+              loaded: false,
+              reason: "Candidate PDF is password-protected with an unrecognized password.",
+            };
+          }
+          return {
+            loaded: false,
+            reason: err instanceof Error ? err.message : "Could not load candidate PDF.",
+          };
+        } finally {
+          if (loadGenRef.current === myGen) {
+            reloadingBaselineRef.current = false;
+            setReloadingBaseline(false);
+            syncCanMutateRef();
+          }
+        }
+      }
+
+      const prevDoc = activePdfDocRef.current as { destroy?: () => Promise<void> } | null;
+      activePdfDocRef.current = null;
+      if (prevDoc && typeof prevDoc.destroy === "function") {
+        void prevDoc.destroy().catch(() => {});
+      }
+      if (activeLoadingTaskRef.current) {
+        void activeLoadingTaskRef.current.destroy().catch(() => {});
+        activeLoadingTaskRef.current = null;
+      }
+      baseBytesRef.current = bytes;
+      baseSha256Ref.current = sha256;
+      setCurrentBaseSha256(sha256);
+      diskBytesRef.current = bytes;
+      diskSha256Ref.current = sha256;
+
+      try {
+        const loadingTask = pdfjs.getDocument({
+          data: bytes.slice(),
+          ...(passwordToUse ? { password: passwordToUse } : {}),
+        });
+        activeLoadingTaskRef.current = loadingTask;
+        const doc = await loadingTask.promise;
+        if (loadGenRef.current !== myGen) {
+          const staleDoc = doc as unknown as { destroy?: () => Promise<void> };
+          if (typeof staleDoc.destroy === "function") {
+            void staleDoc.destroy().catch(() => {});
+          }
+          void loadingTask.destroy().catch(() => {});
+          return { loaded: false, reason: "Superseded by a newer PDF load." };
+        }
+
+        let fields: PdfFormFieldMeta[] = [];
+        let signed = detectDigitalSignatureBytes(bytes);
+        let encrypted = false;
+        try {
+          const meta = await inspectPdfMetadata(bytes, passwordToUse);
+          fields = meta.formFields;
+          signed = meta.hasDigitalSignature;
+          encrypted = meta.isEncrypted;
+        } catch {
+          encrypted = await detectPdfEncrypted(bytes);
+        }
+        if (loadGenRef.current !== myGen) {
+          return { loaded: false, reason: "Superseded by a newer PDF load." };
+        }
+
+        diskSignedRef.current = signed;
+        diskEncryptedRef.current = encrypted;
+        applyLoadedDocument(doc, loadingTask, fields, signed);
         return { loaded: true, hasDigitalSignature: signed };
       } catch (err) {
         if (loadGenRef.current !== myGen) {
@@ -594,6 +780,7 @@ export function PdfFileViewer({
         }
         const name = (err as { name?: string })?.name;
         if (name === "PasswordException") {
+          diskEncryptedRef.current = true;
           loadStateRef.current = "encrypted";
           setLoadState("encrypted");
           setStatusMsg("Password-protected PDF");
@@ -634,6 +821,11 @@ export function PdfFileViewer({
     baseSha256Ref.current = null;
     diskBytesRef.current = null;
     diskSha256Ref.current = null;
+    diskSignedRef.current = false;
+    diskEncryptedRef.current = false;
+    lastSavedDiskShaRef.current = null;
+    lastSerializedAcceptedIdsRef.current = [];
+    setCurrentBaseSha256(null);
     pageViewportsRef.current.clear();
     loadStateRef.current = "loading";
     canMutateRef.current = false;
@@ -780,8 +972,16 @@ export function PdfFileViewer({
       externalMeta: { kind: ReviewVersionKind; summary: string } | null,
       targetPath: string,
       startPathSession: number,
+      savedSha256: string,
+      acceptedSuggestionIds: string[],
     ) => {
-      if (initiatedByPerformSave || !externalMeta || !reviewApiRef.current?.recordSave) return;
+      if (initiatedByPerformSave || !externalMeta) return;
+      if (!reviewApiRef.current?.recordSave) {
+        for (const sid of acceptedSuggestionIds) {
+          await syncSuggestionStatusToBackendRef.current(sid, "accepted");
+        }
+        return;
+      }
       reviewMutationInFlightRef.current += 1;
       try {
         const updated = await reviewApiRef.current.recordSave({
@@ -789,12 +989,20 @@ export function PdfFileViewer({
           author: "You",
           summary: externalMeta.summary,
           kind: externalMeta.kind,
+          expectedSha256: savedSha256,
+          ...(acceptedSuggestionIds.length > 0 ? { acceptedSuggestionIds } : {}),
         });
         if (filePathRef.current === targetPath && pathSessionRef.current === startPathSession) {
+          setHistoryNotice(null);
           publishReviewFileRef.current(updated);
         }
-      } catch {
-        // Never fail baseline commit if version metadata recording fails.
+      } catch (err) {
+        if (filePathRef.current === targetPath && pathSessionRef.current === startPathSession) {
+          const msg = err instanceof Error ? err.message : "Could not record saved version.";
+          setHistoryNotice(
+            `Saved PDF to disk, but version history could not be updated: ${msg}`,
+          );
+        }
       } finally {
         reviewMutationInFlightRef.current = Math.max(0, reviewMutationInFlightRef.current - 1);
       }
@@ -817,7 +1025,7 @@ export function PdfFileViewer({
           resetSnapshot: true,
           recordAsDiskBaseline: true,
         }),
-      serializeForSave: async () => {
+      serializeForSave: async (options?: { allowEncryptionDowngrade?: boolean }) => {
         const base = baseBytesRef.current;
         if (!base) return null;
         if (loadStateRef.current === "encrypted") {
@@ -833,6 +1041,16 @@ export function PdfFileViewer({
           initialFormValues: initialFormValuesRef.current,
           pageViewports: pageViewportsRef.current,
         });
+        if (diskEncryptedRef.current && !options?.allowEncryptionDowngrade) {
+          const stillEncrypted = await detectPdfEncrypted(built.bytes);
+          if (!stillEncrypted) {
+            throw new Error(ENCRYPTION_DOWNGRADE_ERR);
+          }
+        }
+        lastSerializedAcceptedIdsRef.current = collectAcceptedSuggestionIds(
+          snapshotRef.current,
+          reviewFileRef.current,
+        );
         const disk = diskBytesRef.current ?? base;
         const diskSha = diskSha256Ref.current ?? baseSha256Ref.current;
         return {
@@ -849,9 +1067,18 @@ export function PdfFileViewer({
         const targetPath = filePathRef.current;
         const startPathSession = pathSessionRef.current;
         const initiatedByPerformSave = Boolean(pendingSaveMetaRef.current);
-        const externalMeta = initiatedByPerformSave
+        const acceptedIds =
+          lastSerializedAcceptedIdsRef.current.length > 0
+            ? [...lastSerializedAcceptedIdsRef.current]
+            : collectAcceptedSuggestionIds(snapshotRef.current, reviewFileRef.current);
+        lastSerializedAcceptedIdsRef.current = [];
+        const rawExternalMeta = initiatedByPerformSave
           ? null
           : deriveSaveMeta(undoStackRef.current);
+        const externalMeta =
+          rawExternalMeta && acceptedIds.length > 0 && rawExternalMeta.kind === "manual"
+            ? { kind: "ai_accepted" as const, summary: "Accepted AI suggestions" }
+            : rawExternalMeta;
         const hasNewerEdits = () =>
           Boolean(
             options?.preserveNewerEdits ||
@@ -860,8 +1087,10 @@ export function PdfFileViewer({
           );
         if (hasNewerEdits()) {
           const sha256 = options?.sha256 ?? (await sha256Hex(savedBytes));
+          lastSavedDiskShaRef.current = sha256;
           baseBytesRef.current = savedBytes;
           baseSha256Ref.current = sha256;
+          setCurrentBaseSha256(sha256);
           diskBytesRef.current = savedBytes;
           diskSha256Ref.current = sha256;
           await recordExternalSaveIfNeeded(
@@ -869,6 +1098,8 @@ export function PdfFileViewer({
             externalMeta,
             targetPath,
             startPathSession,
+            sha256,
+            acceptedIds,
           );
           return { loaded: true };
         }
@@ -877,8 +1108,10 @@ export function PdfFileViewer({
         setReloadingBaseline(true);
         try {
           const sha256 = options?.sha256 ?? (await sha256Hex(savedBytes));
+          lastSavedDiskShaRef.current = sha256;
           baseBytesRef.current = savedBytes;
           baseSha256Ref.current = sha256;
+          setCurrentBaseSha256(sha256);
           diskBytesRef.current = savedBytes;
           diskSha256Ref.current = sha256;
           bytesDirtyRef.current = false;
@@ -892,6 +1125,8 @@ export function PdfFileViewer({
               externalMeta,
               targetPath,
               startPathSession,
+              sha256,
+              acceptedIds,
             );
             return { loaded: true };
           }
@@ -906,6 +1141,8 @@ export function PdfFileViewer({
               externalMeta,
               targetPath,
               startPathSession,
+              sha256,
+              acceptedIds,
             );
           }
           return loadedRes;
@@ -923,10 +1160,11 @@ export function PdfFileViewer({
         const reverts = new Map<string, ReviewSuggestionStatus>();
         for (let i = undoStackRef.current.length - 1; i >= 0; i -= 1) {
           const sc = undoStackRef.current[i]?.suggestionChange;
-          if (sc) {
+          if (sc && sc.nextStatus === "rejected") {
             reverts.set(sc.id, sc.prevStatus);
           }
         }
+        lastSerializedAcceptedIdsRef.current = [];
         setBytesDirty(false);
         bytesDirtyRef.current = false;
         setUndoStack([]);
@@ -1103,6 +1341,8 @@ export function PdfFileViewer({
 
   const syncSuggestionStatusToBackend = useCallback(
     async (suggestionId: string, status: ReviewSuggestionStatus) => {
+      const seq = (suggestionSyncSeqRef.current.get(suggestionId) ?? 0) + 1;
+      suggestionSyncSeqRef.current.set(suggestionId, seq);
       setReviewFile((prev) =>
         prev
           ? {
@@ -1123,11 +1363,19 @@ export function PdfFileViewer({
           suggestionId,
           status,
         });
-        if (gen === reviewGenRef.current && filePathRef.current === targetPath) {
+        if (
+          gen === reviewGenRef.current &&
+          filePathRef.current === targetPath &&
+          suggestionSyncSeqRef.current.get(suggestionId) === seq
+        ) {
           publishReviewFile(updated);
         }
       } catch (err) {
-        if (gen === reviewGenRef.current && filePathRef.current === targetPath) {
+        if (
+          gen === reviewGenRef.current &&
+          filePathRef.current === targetPath &&
+          suggestionSyncSeqRef.current.get(suggestionId) === seq
+        ) {
           setActionError(
             err instanceof Error ? err.message : "Could not sync suggestion status.",
           );
@@ -1210,6 +1458,9 @@ export function PdfFileViewer({
         resetSnapshot: false,
       });
       if (!openRes.loaded || filePathRef.current !== targetPath || pathSessionRef.current !== startPathSession) {
+        if (!openRes.loaded && openRes.reason && filePathRef.current === targetPath) {
+          setActionError(openRes.reason);
+        }
         return;
       }
       const restoredDirty = Boolean(entry.beforeBytesDirty);
@@ -1222,7 +1473,7 @@ export function PdfFileViewer({
     snapshotRef.current = restoredSnap;
     setSnapshot(restoredSnap);
 
-    if (entry.suggestionChange) {
+    if (entry.suggestionChange && entry.suggestionChange.nextStatus === "rejected") {
       await syncSuggestionStatusToBackend(
         entry.suggestionChange.id,
         entry.suggestionChange.prevStatus,
@@ -1268,6 +1519,9 @@ export function PdfFileViewer({
         resetSnapshot: false,
       });
       if (!openRes.loaded || filePathRef.current !== targetPath || pathSessionRef.current !== startPathSession) {
+        if (!openRes.loaded && openRes.reason && filePathRef.current === targetPath) {
+          setActionError(openRes.reason);
+        }
         return;
       }
       bytesDirtyRef.current = true;
@@ -1279,7 +1533,7 @@ export function PdfFileViewer({
     snapshotRef.current = restoredSnap;
     setSnapshot(restoredSnap);
 
-    if (entry.suggestionChange) {
+    if (entry.suggestionChange && entry.suggestionChange.nextStatus === "rejected") {
       await syncSuggestionStatusToBackend(
         entry.suggestionChange.id,
         entry.suggestionChange.nextStatus,
@@ -1294,17 +1548,34 @@ export function PdfFileViewer({
     }: {
       kind: ReviewVersionKind;
       summary: string;
-    }): Promise<{ ok: boolean; error: string | null; reviewFile?: ReviewFile }> => {
+    }): Promise<{
+      ok: boolean;
+      error: string | null;
+      historyError?: string | null;
+      reviewFile?: ReviewFile;
+    }> => {
       if (!editable) {
         return { ok: false, error: "This PDF is read-only." };
       }
-      if (!isDirtyRef.current) {
-        return { ok: true, error: null, reviewFile: reviewFileRef.current ?? undefined };
+      if (!isCurrentlyDirty()) {
+        return {
+          ok: true,
+          error: null,
+          historyError: null,
+          reviewFile: reviewFileRef.current ?? undefined,
+        };
       }
 
       setActionError(null);
+      const acceptedSuggestionIds = collectAcceptedSuggestionIds(
+        snapshotRef.current,
+        reviewFileRef.current,
+      );
+      let savedSha256: string | null = null;
+
       if (onSavePdf) {
         pendingSaveMetaRef.current = { kind, summary };
+        lastSavedDiskShaRef.current = null;
         let res: { ok: boolean; error: string | null };
         try {
           res = await onSavePdf();
@@ -1316,6 +1587,7 @@ export function PdfFileViewer({
           setActionError(msg);
           return { ok: false, error: msg };
         }
+        savedSha256 = lastSavedDiskShaRef.current ?? diskSha256Ref.current;
       } else if (runtime?.workspace?.beginBinaryFileEdit && runtime?.workspace?.saveBinaryFileEdit) {
         try {
           const base = baseBytesRef.current;
@@ -1332,6 +1604,13 @@ export function PdfFileViewer({
             initialFormValues: initialFormValuesRef.current,
             pageViewports: pageViewportsRef.current,
           });
+          if (diskEncryptedRef.current) {
+            const stillEncrypted = await detectPdfEncrypted(built.bytes);
+            if (!stillEncrypted) {
+              setActionError(ENCRYPTION_DOWNGRADE_ERR);
+              return { ok: false, error: ENCRYPTION_DOWNGRADE_ERR };
+            }
+          }
           const saved = await runtime.workspace.saveBinaryFileEdit({
             grantId: opened.grant_id,
             path: file.path,
@@ -1344,10 +1623,11 @@ export function PdfFileViewer({
             setActionError(msg);
             return { ok: false, error: msg };
           }
-          const savedSha = await sha256Hex(built.bytes);
+          savedSha256 = await sha256Hex(built.bytes);
+          lastSavedDiskShaRef.current = savedSha256;
           bytesDirtyRef.current = false;
           setBytesDirty(false);
-          await openBytesIntoViewerRef.current(built.bytes, savedSha, {
+          await openBytesIntoViewerRef.current(built.bytes, savedSha256, {
             resetSnapshot: true,
             recordAsDiskBaseline: true,
           });
@@ -1370,13 +1650,22 @@ export function PdfFileViewer({
             author: "You",
             summary,
             kind,
+            ...(savedSha256 ? { expectedSha256: savedSha256 } : {}),
+            ...(acceptedSuggestionIds.length > 0 ? { acceptedSuggestionIds } : {}),
           });
+          setHistoryNotice(null);
           publishReviewFile(updated);
-          return { ok: true, error: null, reviewFile: updated };
+          return { ok: true, error: null, historyError: null, reviewFile: updated };
         } catch (err) {
           const msg = err instanceof Error ? err.message : "Could not record saved version.";
-          setActionError(msg);
-          return { ok: false, error: msg };
+          const notice = `Saved PDF to disk, but version history could not be updated: ${msg}`;
+          setHistoryNotice(notice);
+          return {
+            ok: true,
+            error: null,
+            historyError: notice,
+            reviewFile: reviewFileRef.current ?? undefined,
+          };
         } finally {
           reviewMutationInFlightRef.current = Math.max(
             0,
@@ -1384,16 +1673,41 @@ export function PdfFileViewer({
           );
         }
       }
-      return { ok: true, error: null, reviewFile: reviewFileRef.current ?? undefined };
+      if (reviewApi?.suggestionSetStatus && acceptedSuggestionIds.length > 0) {
+        for (const sid of acceptedSuggestionIds) {
+          await syncSuggestionStatusToBackend(sid, "accepted");
+        }
+      }
+      return {
+        ok: true,
+        error: null,
+        historyError: null,
+        reviewFile: reviewFileRef.current ?? undefined,
+      };
     },
-    [editable, file.path, onSavePdf, publishReviewFile, reviewApi, runtime],
+    [
+      editable,
+      file.path,
+      isCurrentlyDirty,
+      onSavePdf,
+      publishReviewFile,
+      reviewApi,
+      runtime,
+      syncSuggestionStatusToBackend,
+    ],
   );
 
   const handleManualSave = useCallback(async () => {
-    if (!editable || !isDirtyRef.current || isBusyRef()) return;
-    const { kind, summary } = deriveSaveMeta(undoStackRef.current);
-    await performSave({ kind, summary });
-  }, [editable, isBusyRef, performSave]);
+    if (!editable || !isCurrentlyDirty() || isBusyRef()) return;
+    const derived = deriveSaveMeta(undoStackRef.current);
+    const hasAccepted =
+      collectAcceptedSuggestionIds(snapshotRef.current, reviewFileRef.current).length > 0;
+    const meta =
+      hasAccepted && derived.kind === "manual"
+        ? { kind: "ai_accepted" as const, summary: "Accepted AI suggestions" }
+        : derived;
+    await performSave(meta);
+  }, [editable, isBusyRef, isCurrentlyDirty, performSave]);
 
   const handleManualSaveRef = useRef(handleManualSave);
   handleManualSaveRef.current = handleManualSave;
@@ -1722,10 +2036,35 @@ export function PdfFileViewer({
   );
 
   const handleAcceptSuggestion = useCallback(
-    async (suggestion: ReviewSuggestion) => {
+    async (
+      suggestion: ReviewSuggestion,
+      options?: { clearPreviousError?: boolean },
+    ) => {
       if (!canMutateRef.current || isBusyRef()) return;
       if (inFlightSuggestionIdsRef.current.has(suggestion.id)) return;
       if (snapshotRef.current.suggestionStates?.[suggestion.id] === "accepted") return;
+
+      if (options?.clearPreviousError !== false) {
+        setActionError(null);
+      }
+
+      const initialTargetCheck = validateSuggestionTarget(
+        suggestion,
+        snapshotRef.current,
+        baseSha256Ref.current ?? diskSha256Ref.current,
+      );
+      if (!initialTargetCheck.ok) {
+        setActionError(initialTargetCheck.reason);
+        return;
+      }
+
+      if (suggestion.kind === "pdf_patch") {
+        const replaceCheck = canStageFullPdfReplacement();
+        if (!replaceCheck.ok) {
+          setActionError(replaceCheck.reason ?? UNSAVED_REPLACEMENT_CONFLICT_ERR);
+          return;
+        }
+      }
 
       const targetPath = filePathRef.current;
       const startPathSession = pathSessionRef.current;
@@ -1742,10 +2081,25 @@ export function PdfFileViewer({
           return;
         }
 
+        const targetCheck = validateSuggestionTarget(
+          suggestion,
+          snapshotRef.current,
+          baseSha256Ref.current ?? diskSha256Ref.current,
+        );
+        if (!targetCheck.ok) {
+          setActionError(targetCheck.reason);
+          return;
+        }
+
         const label =
           "Accepted @" + suggestion.author + (suggestion.summary ? ": " + suggestion.summary : "");
 
         if (suggestion.kind === "pdf_patch") {
+          const replaceCheck = canStageFullPdfReplacement();
+          if (!replaceCheck.ok) {
+            setActionError(replaceCheck.reason ?? UNSAVED_REPLACEMENT_CONFLICT_ERR);
+            return;
+          }
           const returnedVersion =
             typeof suggestion.payload?.returnedVersion === "number"
               ? suggestion.payload.returnedVersion
@@ -1787,6 +2141,11 @@ export function PdfFileViewer({
           ) {
             return;
           }
+          const postAwaitCheck = canStageFullPdfReplacement();
+          if (!postAwaitCheck.ok) {
+            setActionError(postAwaitCheck.reason ?? UNSAVED_REPLACEMENT_CONFLICT_ERR);
+            return;
+          }
 
           const nextStates: Record<string, ReviewSuggestionStatus> = {
             ...(prevSnap.suggestionStates ?? {}),
@@ -1801,6 +2160,11 @@ export function PdfFileViewer({
             filePathRef.current !== targetPath ||
             pathSessionRef.current !== startPathSession
           ) {
+            if (!openRes.loaded && filePathRef.current === targetPath) {
+              setActionError(
+                openRes.reason || "Could not load replacement PDF bytes for this suggestion.",
+              );
+            }
             return;
           }
           bumpRevision();
@@ -1827,12 +2191,10 @@ export function PdfFileViewer({
           redoStackRef.current = [];
           setUndoStack(nextUndo);
           setRedoStack([]);
-          await syncSuggestionStatusToBackend(suggestion.id, "accepted");
           return;
         }
 
-        const targetPage =
-          snapshotRef.current.pages[suggestion.page - 1] ?? snapshotRef.current.pages[0];
+        const targetPage = targetCheck.targetPage;
         if (!targetPage) return;
 
         pushSnapshot(
@@ -1847,18 +2209,23 @@ export function PdfFileViewer({
             },
           },
         );
-        await syncSuggestionStatusToBackend(suggestion.id, "accepted");
+      } catch (err) {
+        if (filePathRef.current === targetPath && pathSessionRef.current === startPathSession) {
+          setActionError(
+            err instanceof Error ? err.message : "Could not apply suggestion.",
+          );
+        }
       } finally {
         inFlightSuggestionIdsRef.current.delete(suggestion.id);
       }
     },
     [
       bumpRevision,
+      canStageFullPdfReplacement,
       ensureEditReadyAsync,
       isBusyRef,
       pushSnapshot,
       reviewApi,
-      syncSuggestionStatusToBackend,
     ],
   );
 
@@ -1913,7 +2280,10 @@ export function PdfFileViewer({
         anchorKey: suggestion.anchor_key || undefined,
         label: `@${suggestion.author}`,
       });
-      scrollToPage(Math.max(0, suggestion.page - 1));
+      const pageIdx = snapshotRef.current.pages.findIndex(
+        (p) => p.origin === "source" && p.sourceIndex === suggestion.page - 1,
+      );
+      scrollToPage(pageIdx >= 0 ? pageIdx : Math.max(0, suggestion.page - 1));
     },
     [deliveryTargets, handleSelectLinkId, scrollToPage],
   );
@@ -1922,9 +2292,10 @@ export function PdfFileViewer({
     const startPath = filePathRef.current;
     const startPathSession = pathSessionRef.current;
     const list = pendingSuggestions.slice();
+    setActionError(null);
     for (const sug of list) {
       if (filePathRef.current !== startPath || pathSessionRef.current !== startPathSession) break;
-      await handleAcceptSuggestion(sug);
+      await handleAcceptSuggestion(sug, { clearPreviousError: false });
     }
   }, [handleAcceptSuggestion, pendingSuggestions]);
 
@@ -1943,13 +2314,21 @@ export function PdfFileViewer({
     const curIdx = pendingSuggestions.findIndex((s) => s.id === activeSuggestionId);
     const next = pendingSuggestions[(curIdx + 1) % pendingSuggestions.length]!;
     setActiveSuggestionId(next.id);
-    scrollToPage(Math.max(0, next.page - 1));
+    const pageIdx = snapshotRef.current.pages.findIndex(
+      (p) => p.origin === "source" && p.sourceIndex === next.page - 1,
+    );
+    scrollToPage(pageIdx >= 0 ? pageIdx : Math.max(0, next.page - 1));
   }, [activeSuggestionId, pendingSuggestions, scrollToPage]);
 
   // Unified History Restore
   const handleRestoreVersion = useCallback(
     async (versionNumber: number) => {
       if (!canMutateRef.current || !reviewApi?.restoreVersion || isBusyRef()) return;
+      const initialReplaceCheck = canStageFullPdfReplacement();
+      if (!initialReplaceCheck.ok) {
+        setActionError(initialReplaceCheck.reason ?? UNSAVED_REPLACEMENT_CONFLICT_ERR);
+        return;
+      }
       const targetPath = filePathRef.current;
       const startPathSession = pathSessionRef.current;
       const startLoadGen = loadGenRef.current;
@@ -1960,6 +2339,12 @@ export function PdfFileViewer({
         pathSessionRef.current !== startPathSession ||
         loadGenRef.current !== startLoadGen
       ) {
+        return;
+      }
+
+      const replaceCheck = canStageFullPdfReplacement();
+      if (!replaceCheck.ok) {
+        setActionError(replaceCheck.reason ?? UNSAVED_REPLACEMENT_CONFLICT_ERR);
         return;
       }
 
@@ -2003,6 +2388,11 @@ export function PdfFileViewer({
           filePathRef.current !== targetPath ||
           pathSessionRef.current !== startPathSession
         ) {
+          if (!openRes.loaded && filePathRef.current === targetPath) {
+            setActionError(
+              openRes.reason || `Could not restore version v${versionNumber}.`,
+            );
+          }
           return;
         }
         bumpRevision();
@@ -2034,7 +2424,14 @@ export function PdfFileViewer({
         syncCanMutateRef();
       }
     },
-    [bumpRevision, ensureEditReadyAsync, isBusyRef, reviewApi, syncCanMutateRef],
+    [
+      bumpRevision,
+      canStageFullPdfReplacement,
+      ensureEditReadyAsync,
+      isBusyRef,
+      reviewApi,
+      syncCanMutateRef,
+    ],
   );
 
   // Locked Default #2: Send saves first (fail-closed)
@@ -2059,7 +2456,7 @@ export function PdfFileViewer({
       }
 
       let latestReview = reviewFileRef.current;
-      if (isDirtyRef.current) {
+      if (isCurrentlyDirty()) {
         setAiSendPhase("saving");
         setAiSendError(null);
         const saveRes = await performSave({
@@ -2071,6 +2468,12 @@ export function PdfFileViewer({
           setAiSendPhase("error");
           setAiSendError(msg);
           throw new Error(msg);
+        }
+        if (saveRes.historyError && /changed on disk/i.test(saveRes.historyError)) {
+          await refreshReview({ force: true });
+          setAiSendPhase("error");
+          setAiSendError(saveRes.historyError);
+          throw new Error(saveRes.historyError);
         }
         if (saveRes.reviewFile) {
           latestReview = saveRes.reviewFile;
@@ -2147,6 +2550,7 @@ export function PdfFileViewer({
       commentsPort,
       delivery,
       file.path,
+      isCurrentlyDirty,
       performSave,
       publishReviewFile,
       refreshReview,
@@ -2727,6 +3131,21 @@ export function PdfFileViewer({
         </div>
       ) : null}
 
+      {/* Non-blocking history recording warning (committed PDF save stays intact) */}
+      {historyNotice ? (
+        <div className="pdf-subbar is-warn" role="status">
+          <div className="pdf-subbar-left">
+            <AlertCircle size={13} aria-hidden="true" />
+            <span>{historyNotice}</span>
+          </div>
+          <div className="pdf-subbar-actions">
+            <Button size="xs" variant="ghost" onClick={() => setHistoryNotice(null)}>
+              Dismiss
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       {/* Honest Whiteout Framing Sub-bar */}
       {editable && tool === "whiteout" ? (
         <div className="pdf-subbar" role="status">
@@ -2883,6 +3302,7 @@ export function PdfFileViewer({
                     registerPageEl={registerPageEl}
                     onViewportGeometry={handleViewportGeometry}
                     suggestions={effectiveSuggestions}
+                    currentBaseHash={currentBaseSha256}
                     suggestionsBusy={isBusySaving}
                     activeSuggestionId={activeSuggestionId}
                     onAcceptSuggestion={(sug) => void handleAcceptSuggestion(sug)}

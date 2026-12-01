@@ -21,6 +21,7 @@ import {
   cloneSnapshot,
   createInitialSnapshot,
   detectDigitalSignatureBytes,
+  detectPdfEncrypted,
   getPageViewportGeometry,
   hasBinaryPdfSnapshotChanges,
   hasStructuralPageChanges,
@@ -70,6 +71,8 @@ describe("pdfDocumentModel", () => {
     const meta = await inspectPdfMetadata(bytes);
     expect(meta.pageCount).toBe(3);
     expect(meta.hasDigitalSignature).toBe(false);
+    expect(meta.isEncrypted).toBe(false);
+    expect(await detectPdfEncrypted(bytes)).toBe(false);
     expect(meta.formFields.map((f) => [f.name, f.kind, f.value])).toEqual([
       ["party_name", "text", "Acme Corp"],
       ["agree_terms", "checkbox", false],

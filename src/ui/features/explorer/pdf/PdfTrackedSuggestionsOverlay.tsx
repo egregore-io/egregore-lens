@@ -3,9 +3,10 @@ import { Check, MessageSquare, Sparkles, X } from "lucide-react";
 import type { ReviewSuggestion } from "@/runtime/types/reviews";
 
 export interface PdfTrackedSuggestionsOverlayProps {
-  /** 1-based page number matching `ReviewSuggestion.page`. */
-  pageNumber: number;
+  /** 1-based original PDF page number matching `ReviewSuggestion.page`, or null for blank/inserted pages. */
+  pageNumber: number | null;
   suggestions: readonly ReviewSuggestion[];
+  currentBaseHash?: string | null;
   busy?: boolean;
   activeSuggestionId?: string | null;
   onAccept: (suggestion: ReviewSuggestion) => void;
@@ -39,12 +40,14 @@ function suggestionFormSummary(suggestion: ReviewSuggestion): string {
 function SuggestionControls({
   suggestion,
   busy,
+  outOfDate,
   onAccept,
   onReject,
   onFollowUp,
 }: {
   suggestion: ReviewSuggestion;
   busy: boolean;
+  outOfDate: boolean;
   onAccept: (suggestion: ReviewSuggestion) => void;
   onReject: (suggestion: ReviewSuggestion) => void;
   onFollowUp: (suggestion: ReviewSuggestion) => void;
@@ -59,10 +62,19 @@ function SuggestionControls({
       onClick={stopSheetPointer}
     >
       <span className="pdf-sug-controls-meta">@{suggestion.author}</span>
+      {outOfDate ? (
+        <span
+          className="pdf-sug-stale-badge"
+          title="This suggestion targets an older version of the PDF."
+        >
+          Out of date
+        </span>
+      ) : null}
       <button
         type="button"
         className="pdf-sug-btn is-accept"
-        disabled={busy}
+        disabled={busy || outOfDate}
+        title={outOfDate ? "This suggestion is out of date with the current PDF." : undefined}
         aria-label={`Accept @${suggestion.author} suggestion`}
         onClick={(e) => {
           e.stopPropagation();
@@ -193,16 +205,21 @@ function SuggestionBody({ suggestion }: { suggestion: ReviewSuggestion }) {
 export function PdfTrackedSuggestionsOverlay({
   pageNumber,
   suggestions,
+  currentBaseHash = null,
   busy = false,
   activeSuggestionId = null,
   onAccept,
   onReject,
   onFollowUp,
 }: PdfTrackedSuggestionsOverlayProps) {
+  if (pageNumber === null) return null;
   const pendingForPage = suggestions.filter(
     (s) => s.status === "pending" && s.page === pageNumber,
   );
   if (pendingForPage.length === 0) return null;
+
+  const isOutOfDate = (sug: ReviewSuggestion): boolean =>
+    Boolean(currentBaseHash && sug.base_hash && sug.base_hash !== currentBaseHash);
 
   const pinnedSuggestions = pendingForPage.filter(
     (s) => s.rect === null || s.kind === "pdf_patch",
@@ -218,27 +235,31 @@ export function PdfTrackedSuggestionsOverlay({
     >
       {pinnedSuggestions.length > 0 ? (
         <div className="pdf-sug-pinned-stack">
-          {pinnedSuggestions.map((sug) => (
-            <div
-              key={sug.id}
-              className={`pdf-sug-pinned-card is-${sug.kind}${
-                activeSuggestionId === sug.id ? " is-active" : ""
-              }`}
-              data-suggestion-id={sug.id}
-              onPointerDown={stopSheetPointer}
-              onMouseDown={stopSheetPointer}
-              onClick={stopSheetPointer}
-            >
-              <SuggestionBody suggestion={sug} />
-              <SuggestionControls
-                suggestion={sug}
-                busy={busy}
-                onAccept={onAccept}
-                onReject={onReject}
-                onFollowUp={onFollowUp}
-              />
-            </div>
-          ))}
+          {pinnedSuggestions.map((sug) => {
+            const outOfDate = isOutOfDate(sug);
+            return (
+              <div
+                key={sug.id}
+                className={`pdf-sug-pinned-card is-${sug.kind}${
+                  activeSuggestionId === sug.id ? " is-active" : ""
+                }${outOfDate ? " is-stale" : ""}`}
+                data-suggestion-id={sug.id}
+                onPointerDown={stopSheetPointer}
+                onMouseDown={stopSheetPointer}
+                onClick={stopSheetPointer}
+              >
+                <SuggestionBody suggestion={sug} />
+                <SuggestionControls
+                  suggestion={sug}
+                  busy={busy}
+                  outOfDate={outOfDate}
+                  onAccept={onAccept}
+                  onReject={onReject}
+                  onFollowUp={onFollowUp}
+                />
+              </div>
+            );
+          })}
         </div>
       ) : null}
 
@@ -246,6 +267,7 @@ export function PdfTrackedSuggestionsOverlay({
         const rect = sug.rect!;
         const alignRight = rect.x > 0.55;
         const placeAbove = rect.y > 0.78;
+        const outOfDate = isOutOfDate(sug);
         return (
           <div
             key={sug.id}
@@ -253,7 +275,7 @@ export function PdfTrackedSuggestionsOverlay({
               activeSuggestionId === sug.id ? " is-active" : ""
             }${alignRight ? " is-align-right" : ""}${
               placeAbove ? " is-controls-above" : ""
-            }`}
+            }${outOfDate ? " is-stale" : ""}`}
             data-suggestion-id={sug.id}
             style={{
               left: `${Math.max(0, Math.min(0.96, rect.x)) * 100}%`,
@@ -271,6 +293,7 @@ export function PdfTrackedSuggestionsOverlay({
             <SuggestionControls
               suggestion={sug}
               busy={busy}
+              outOfDate={outOfDate}
               onAccept={onAccept}
               onReject={onReject}
               onFollowUp={onFollowUp}

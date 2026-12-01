@@ -3266,8 +3266,10 @@ describe("conversation", () => {
       emitEvent("runtime-snapshot", { ...base, kind: "frame", frame: { t: "runtime.snapshot", subscriptionId: "telemetry", agentId: "a1", sequence: 1, runtimes: [runtime] } });
     });
     fireEvent.click(await screen.findByRole("button", { name: "Context remaining · 75% · Live" }));
-    expect(await screen.findByText("Usage limits")).toBeTruthy();
-    expect(screen.getByText("Account limits · opaque/provider · non-secret/account")).toBeTruthy();
+    const usageLimits = await screen.findByText("Usage limits");
+    expect(document.getElementById(usageLimits.getAttribute("aria-describedby")!)?.textContent).toContain(
+      "Account limits · opaque/provider · non-secret/account",
+    );
     expect(screen.getByText("89.5%")).toBeTruthy();
     expect(screen.queryByText("120 tokens · session cumulative")).toBeNull();
     act(() => emitEvent("runtime-snapshot", { ...base, kind: "disconnected" }));

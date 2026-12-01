@@ -3806,7 +3806,14 @@ describe("project integration open admission (C35)", () => {
     act(() => side.mounted.current().layout.floatSurface(first.surfaceId));
     await waitFor(() => expect(side.rightIds()).toEqual([]));
 
+    const focused = side.layout();
+    expect(focused.activeSurfaceId).toBe(first.surfaceId);
+    expect(side.open()).toEqual({ status: "refocused", surfaceId: first.surfaceId });
+    expect(side.layout()).toBe(focused);
+
+    act(() => side.mounted.current().layout.restoreLayout({ ...focused, activeSurfaceId: null }));
     const before = side.layout().floating[0]!;
+    expect(side.layout().activeSurfaceId).toBeNull();
     expect(side.open()).toEqual({ status: "refocused", surfaceId: first.surfaceId });
     expect(openReports()).toHaveLength(0);
     expect(side.rightIds()).toEqual([]);

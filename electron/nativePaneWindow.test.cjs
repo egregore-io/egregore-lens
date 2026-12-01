@@ -30,6 +30,7 @@ function host(production = false) {
     "./browserGuestHost.cjs": { createBrowserGuestHost: () => ({}) },
     "./browserGuestSecurity.cjs": { installBrowserGuestSecurity() {} },
     "./terminalPtyHost.cjs": { createTerminalPtyHost() { throw new Error("must not create terminal"); } },
+    "./exportSlidesPdf.cjs": { exportSlidesPdf() { throw new Error("must not export slides"); } },
     "node:child_process": { spawn() { throw new Error("must not spawn"); } },
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8"), {

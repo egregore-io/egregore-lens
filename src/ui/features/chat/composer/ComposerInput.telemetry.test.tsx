@@ -62,6 +62,7 @@ function contract(
       state: string;
       scopeLabel?: string;
       scope?: string;
+      note?: string;
       windows: {
         id: string;
         label: string;
@@ -329,14 +330,15 @@ describe("ComposerInput context and usage affordance", () => {
       expect(ring.querySelectorAll("circle")).toHaveLength(2);
       fireEvent.click(ring);
       expect(await screen.findByText("Usage limits")).toBeTruthy();
-      expect(screen.getByText("Account · Codex")).toBeTruthy();
+      expect(screen.getByTitle("Account · Codex")).toBeTruthy();
       expect(screen.getByText("57%")).toBeTruthy();
       expect(screen.getByText("≈84%")).toBeTruthy();
-      const details = screen.getByText("Details").closest("details")!;
-      expect(details.open).toBe(false);
-      expect(screen.getByText("Last reported estimate").closest("details")).toBe(details);
-      expect(screen.getByText("Account · Codex").closest("details")).toBe(details);
-      expect(screen.getByText("42,000 of 200,000 tokens")).toBeTruthy();
+      expect(screen.queryByText("Details")).toBeNull();
+      expect(document.querySelector(".lens-composer-telemetry details")).toBeNull();
+      expect(screen.getByText("Remaining").getAttribute("title")).toBe("Live");
+      expect(
+        screen.getByTitle("Estimated · 42,000 of 200,000 tokens · Last reported estimate"),
+      ).toBeTruthy();
       expect(screen.getByText(/resets /i)).toBeTruthy();
       expect(providerPort.getSubscriptionUsage).not.toHaveBeenCalled();
     },
@@ -390,7 +392,7 @@ describe("ComposerInput context and usage affordance", () => {
     await screen.findByText("Usage limits");
     expect(screen.getByText("Usage limits not supported by this harness")).toBeTruthy();
     expect(screen.queryByText("No usage limits reported")).toBeNull();
-    expect(screen.getAllByText("Not supported")).toHaveLength(3);
+    expect(screen.getAllByText("Not supported")).toHaveLength(2);
     expect(providerPort.getSubscriptionUsage).not.toHaveBeenCalled();
   });
 
@@ -800,5 +802,123 @@ describe("ComposerInput context and usage affordance", () => {
     expect(screen.getByText("Awaiting")).toBeTruthy();
     expect(screen.queryByText("5%")).toBeNull();
     expect(screen.queryByText(/resets /i)).toBeNull();
+  });
+
+  it("omits any Details pull-down or disclosure toggle and exposes freshness via quiet hover titles", async () => {
+    vi.useFakeTimers();
+    const nowMs = new Date("2026-12-01T12:00:00.000Z").getTime();
+    vi.setSystemTime(nowMs);
+    const nowSec = Math.floor(nowMs / 1000);
+
+    // 1. Canonical fresh telemetry with note
+    const view = render(
+      <ChatContractProvider
+        contract={contract({
+          context: { state: "Live", remainingPercent: 90, note: "Reported 1m ago" },
+          usage: {
+            state: "Live",
+            scopeLabel: "Account",
+            scope: "Account limits · claude",
+            note: "claude.quota · Reported 2026-12-01T11:58:00.000Z",
+            windows: [{ id: "weekly", label: "Weekly", remainingPercent: 72 }],
+          },
+        })}
+      >
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Context remaining · 90% · Live" }));
+    expect(screen.getByText("Usage limits")).toBeTruthy();
+    const popover = document.querySelector(".lens-composer-telemetry")!;
+    expect(popover).toBeTruthy();
+    expect(popover.querySelector("details, summary, [aria-expanded]")).toBeNull();
+    expect(screen.queryByText("Details")).toBeNull();
+    expect(screen.getByText("Remaining").getAttribute("title")).toBe(
+      "Live · claude.quota · Reported 2026-12-01T11:58:00.000Z",
+    );
+
+    // 2. Fresh account-wide fallback
+    usageState.accounts = [vendorAccount("claude", { observed_at: nowSec - 120, stale: false })];
+    view.rerender(
+      <ChatContractProvider
+        contract={contract({
+          context: { state: "Not reported" },
+          usage: { state: "Not reported", windows: [] },
+          usageVendor: "claude",
+        })}
+      >
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+    expect(popover.querySelector("details, summary, [aria-expanded]")).toBeNull();
+    expect(screen.queryByText("Details")).toBeNull();
+    expect(screen.getByText("Remaining").getAttribute("title")).toBe("Updated 2m ago");
+    expect(screen.getByText("7-day limit").closest(".lens-composer-usage-account")?.getAttribute("title")).toBe(
+      "Updated 2m ago",
+    );
+
+    // 3. Cached / stale fallback
+    usageState.accounts = [vendorAccount("claude", { observed_at: nowSec - 300, stale: true })];
+    view.rerender(
+      <ChatContractProvider
+        contract={contract({
+          context: { state: "Not reported" },
+          usage: { state: "Not reported", windows: [] },
+          usageVendor: "claude",
+        })}
+      >
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+    expect(popover.querySelector("details, summary, [aria-expanded]")).toBeNull();
+    expect(screen.getAllByText("Last known")[0]!.getAttribute("title")).toBe(
+      "Last known · updated 5m ago",
+    );
+    expect(screen.getByText("7-day limit").closest(".lens-composer-usage-account")?.getAttribute("title")).toBe(
+      "Last known · updated 5m ago",
+    );
+
+    // 4. Multi-account mixed freshness
+    usageState.accounts = [
+      vendorAccount("claude", { slot: 1, observed_at: nowSec - 120, stale: false }),
+      vendorAccount("claude", { slot: 2, observed_at: nowSec - 300, stale: true }),
+    ];
+    view.rerender(
+      <ChatContractProvider
+        contract={contract({
+          context: { state: "Not reported" },
+          usage: { state: "Not reported", windows: [] },
+          usageVendor: "claude",
+        })}
+      >
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+    expect(screen.getByText("Remaining").getAttribute("title")).toBe(
+      "Account 1: Updated 2m ago · Account 2: Last known · updated 5m ago",
+    );
+    expect(screen.getByText("Account 1").closest(".lens-composer-usage-account")?.getAttribute("title")).toBe(
+      "Updated 2m ago",
+    );
+    expect(screen.getByText("Account 2").closest(".lens-composer-usage-account")?.getAttribute("title")).toBe(
+      "Last known · updated 5m ago",
+    );
+
+    // 5. Unavailable state without fallback
+    usageState.accounts = [];
+    view.rerender(
+      <ChatContractProvider
+        contract={contract({
+          context: { state: "Unavailable" },
+          usage: { state: "Unavailable", note: "Quota endpoint unreachable", windows: [] },
+        })}
+      >
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+    expect(popover.querySelector("details, summary, [aria-expanded]")).toBeNull();
+    expect(screen.getAllByText("Unavailable")[0]!.getAttribute("title")).toBe(
+      "Unavailable · Quota endpoint unreachable",
+    );
   });
 });

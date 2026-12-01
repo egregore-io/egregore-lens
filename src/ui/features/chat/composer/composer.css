@@ -1117,22 +1117,6 @@
     height: calc(var(--lens-space-1) * 1.5);
   }
 
-  .lens-composer-telemetry-details {
-    border-top: 1px solid var(--lens-border-subtle);
-    padding-top: var(--lens-space-2);
-    color: var(--lens-text-muted);
-    font-size: var(--lens-text-tiny);
-    overflow-wrap: anywhere;
-  }
-
-  .lens-composer-telemetry-details > summary {
-    cursor: pointer;
-  }
-
-  .lens-composer-telemetry-details[open] > summary {
-    margin-bottom: var(--lens-space-2);
-  }
-
   /* ── AuxiliaryChatBar.tsx ──────────────────────────────────────────── */
 
   /* AuxiliaryChatBar is now a full wrapper: TOP (conditional aux content) +

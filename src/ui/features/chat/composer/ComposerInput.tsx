@@ -2421,6 +2421,32 @@ function safeUnixSecondsIso(seconds: number | null | undefined): string | null {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
+function formatObservedAge(observedAtSeconds: number | null | undefined, nowMs: number): string | null {
+  if (observedAtSeconds == null || !Number.isFinite(observedAtSeconds)) return null;
+  const deltaSec = Math.max(0, Math.floor(nowMs / 1000) - Math.floor(observedAtSeconds));
+  if (deltaSec < 60) return "just now";
+  const mins = Math.floor(deltaSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
+function formatFallbackAccountFreshness(
+  account: UsageAccount,
+  quotaReadFailed: boolean,
+  nowMs: number,
+): string {
+  const stale = account.stale || quotaReadFailed;
+  const age = formatObservedAge(account.observed_at, nowMs);
+  if (stale) {
+    if (!age) return "Last known";
+    return age === "just now" ? "Last known · updated just now" : `Last known · updated ${age}`;
+  }
+  if (!age) return "Signed in";
+  return age === "just now" ? "Updated just now" : `Updated ${age}`;
+}
+
 function matchingVendorAccounts(
   accounts: readonly UsageAccount[],
   usageVendor: string | undefined,
@@ -2499,6 +2525,26 @@ function TelemetryUsageRing() {
       : usage.state === "Live"
         ? "Remaining"
         : usage.state;
+  const usagePlanTitle =
+    usage.scope ??
+    (fallbackActive
+      ? "Account-wide fallback from Lens signed-in accounts (not per-agent attribution)"
+      : undefined);
+  const usageFreshnessTitle = hasCanonicalWindows
+    ? [usage.state, usage.note].filter(Boolean).join(" · ")
+    : fallbackActive
+      ? vendorAccounts.length === 1
+        ? formatFallbackAccountFreshness(vendorAccounts[0]!, quotaReadFailed, nowMs)
+        : vendorAccounts
+            .map(
+              (account) =>
+                `Account ${account.slot}: ${formatFallbackAccountFreshness(account, quotaReadFailed, nowMs)}`,
+            )
+            .join(" · ")
+      : [usage.state, usage.note].filter(Boolean).join(" · ");
+  const contextFreshnessTitle = [context.state, context.summary, context.note]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -2517,13 +2563,15 @@ function TelemetryUsageRing() {
       <PopoverContent align="end" className="lens-composer-usage-popover lens-composer-telemetry">
         <div className="lens-composer-usage-body u-stack u-gap-2">
           <div className="lens-composer-usage-head u-row">
-            <span className="lens-composer-usage-plan" title={usage.scope}>
+            <span className="lens-composer-usage-plan" title={usagePlanTitle}>
               Usage limits
               {usageScopeLabel && (
                 <span className="lens-composer-usage-note"> · {usageScopeLabel}</span>
               )}
             </span>
-            <span className="lens-composer-muted">{usageStateLabel}</span>
+            <span className="lens-composer-muted" title={usageFreshnessTitle}>
+              {usageStateLabel}
+            </span>
           </div>
           {fallbackActive && (
             <div className="lens-composer-usage-note">
@@ -2547,16 +2595,23 @@ function TelemetryUsageRing() {
                 hideUnknownTrack
                 compactReset
                 resetsAt={window.resetsAt ?? null}
+                title={window.summary}
               />
             ))}
             {fallbackActive &&
               vendorAccounts.map((account) => {
                 const accountStale = account.stale || quotaReadFailed;
                 const showAccountHeader = vendorAccounts.length > 1 || accountStale;
+                const accountFreshnessTitle = formatFallbackAccountFreshness(
+                  account,
+                  quotaReadFailed,
+                  nowMs,
+                );
                 return (
                   <div
                     key={`${account.provider}:${account.slot}`}
                     className="lens-composer-usage-account u-stack"
+                    title={accountFreshnessTitle}
                   >
                     {showAccountHeader && (
                       <div className="lens-composer-usage-account-head">
@@ -2589,7 +2644,7 @@ function TelemetryUsageRing() {
                 );
               })}
             {!hasCanonicalWindows && !fallbackActive && (
-              <div className="lens-composer-usage-note">
+              <div className="lens-composer-usage-note" title={usageFreshnessTitle}>
                 {usage.state === "Not supported"
                   ? "Usage limits not supported by this harness"
                   : "No usage limits reported"}
@@ -2605,34 +2660,8 @@ function TelemetryUsageRing() {
             }
             hideUnknownTrack
             resetsAt={null}
+            title={contextFreshnessTitle}
           />
-          <details className="lens-composer-telemetry-details">
-            <summary>Details</summary>
-            <div className="lens-composer-usage-note u-stack u-gap-2">
-              {usage.scope && <div>{usage.scope}</div>}
-              {usage.note && <div>{usage.note}</div>}
-              {usage.windows.map(window => <div key={window.id}>{window.id}{window.summary ? ` · ${window.summary}` : ""}</div>)}
-              {fallbackActive && (
-                <>
-                  <div>Account-wide fallback from Lens signed-in accounts (not per-agent attribution)</div>
-                  {vendorAccounts.map((account) => {
-                    const accountStale = account.stale || quotaReadFailed;
-                    const observedIso = safeUnixSecondsIso(account.observed_at);
-                    const observed = observedIso ? ` · Observed ${observedIso}` : "";
-                    return (
-                      <div key={`detail:${account.provider}:${account.slot}`}>
-                        Account {account.slot} · {accountStale ? "Last known" : "Signed in"}
-                        {observed}
-                      </div>
-                    );
-                  })}
-                </>
-              )}
-              <div>{context.state}</div>
-              {context.summary && <div>{context.summary}</div>}
-              {context.note && <div>{context.note}</div>}
-            </div>
-          </details>
         </div>
       </PopoverContent>
     </Popover>
@@ -2876,6 +2905,7 @@ function UsageBar({
   valueLabel,
   hideUnknownTrack = false,
   compactReset = false,
+  title,
 }: {
   label: string;
   pct: number | null;
@@ -2884,6 +2914,7 @@ function UsageBar({
   valueLabel?: string;
   hideUnknownTrack?: boolean;
   compactReset?: boolean;
+  title?: string;
 }) {
   const value = pct ?? 0;
   const utilization = remaining ? 100 - value : value;
@@ -2896,7 +2927,7 @@ function UsageBar({
           ? "warn"
           : "ok";
   return (
-    <div className="lens-composer-usage-bar u-stack">
+    <div className="lens-composer-usage-bar u-stack" title={title}>
       <div className="lens-composer-usage-bar-head">
         <span>{label}</span>
         <span className="lens-composer-muted" data-metric={pct != null ? "percent" : undefined}>

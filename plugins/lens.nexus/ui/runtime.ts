@@ -6459,6 +6459,9 @@ export class NexusUi {
             laneKey: key,
             runtimeSessionId: lane.args.sessionId,
             op: "queue_transition",
+            ...(validTerminal && !validQueueTerminal
+              ? { terminalReceiptOnly: true }
+              : {}),
             command: {
               ...prior,
               ...(validTerminal
@@ -6494,6 +6497,13 @@ export class NexusUi {
           this.sessionModels.acceptReceipt(modelBinding, terminal);
         if (validQueueTerminal && modelBinding)
           this.sessionModels.retireTerminal(modelBinding, clientMessageId);
+        if (
+          validQueueTerminal &&
+          queueTerminal?.state === "completed" &&
+          queueTerminal.nativeQueued === true
+        ) {
+          void this.reconcileNativeQueued(target, options.sessionAuthority);
+        }
         return;
       }
       if (isQueueReceipt(receipt)) {
@@ -6508,6 +6518,9 @@ export class NexusUi {
             receipt.sessionId ??
             this.sessionForAgent(target, options.sessionAuthority),
           op: "queue_transition",
+          ...(receipt.state === "completed"
+            ? { terminalReceiptOnly: true }
+            : {}),
           command: {
             commandId: receipt.commandId,
             clientMessageId: receipt.clientMessageId ?? clientMessageId,

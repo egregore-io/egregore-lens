@@ -398,3 +398,68 @@ def test_backend_reconcile_native_queued_caches_verified_deliveries_and_fences_g
     stale = args.model_copy(update={"source_generation": "gen-stale"})
     with pytest.raises(PluginCommandError):
         asyncio.run(backend.reconcile_native_queued(stale, None))
+
+
+def test_backend_queue_snapshot_preserves_native_queued(tmp_path):
+    from lens_nexus.models import QueueSnapshot
+    from lens_nexus_plugin.bridge_models import NexusObserveArgs
+
+    host = SimpleNamespace(storage_dir=tmp_path)
+    backend = NexusBackend(host)
+    backend._session_source_generation = "gen-1"
+
+    portable = QueueSnapshot.model_validate(
+        {
+            "target": "trisha",
+            "sessionId": "s_trisha",
+            "turnActive": True,
+            "steerCapability": "none",
+            "seq": 7,
+            "revision": 7,
+            "commands": [
+                {
+                    "commandId": "cmd-native",
+                    "clientMessageId": "cid-native",
+                    "sessionId": "s_trisha",
+                    "text": "waiting in agy",
+                    "state": "completed",
+                    "nativeQueued": True,
+                    "mode": "queue",
+                    "seq": 7,
+                    "revision": 7,
+                    "createdAt": 123,
+                    "correlationOwned": True,
+                }
+            ],
+        }
+    )
+
+    async def fake_queue_snapshot(**_kwargs):
+        return portable
+
+    fake_client = SimpleNamespace(
+        configured_gateway="http://127.0.0.1:4100",
+        sessions=SimpleNamespace(
+            source_generation="gen-1",
+            queue_snapshot=fake_queue_snapshot,
+        ),
+    )
+
+    async def fake_nexus():
+        return fake_client
+
+    backend._nexus = fake_nexus  # type: ignore[method-assign]
+    result = asyncio.run(
+        backend.queue_snapshot(
+            NexusObserveArgs(
+                name="trisha",
+                agentId="a_trisha",
+                sessionId="s_trisha",
+                gateway="http://127.0.0.1:4100",
+            ),
+            None,
+        )
+    )
+    dumped = result.model_dump(by_alias=True)
+    assert dumped["sourceGeneration"] == "gen-1"
+    assert dumped["commands"][0]["nativeQueued"] is True

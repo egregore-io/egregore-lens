@@ -1167,6 +1167,273 @@ describe("NexusUi session runtime contract", () => {
         ui.dispose();
       }
     });
+
+    it("keeps a busy agy prompt visible as native_queued across raced receipt and omitting snapshot until user_input arrives", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("window", {
+        setTimeout: globalThis.setTimeout,
+        clearTimeout: globalThis.clearTimeout,
+      });
+      let snapshotSeq = 0;
+      const { ctx, emit } = fakeCtx({
+        ...CONNECTED,
+        queue_snapshot: () => ({
+          target,
+          sessionId: authority.sessionId,
+          sourceGeneration: "source",
+          turnActive: true,
+          steerCapability: "none",
+          seq: snapshotSeq,
+          revision: snapshotSeq,
+          commands: [],
+        }),
+      });
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        const lane = ui.sessionLaneKey(target, authority);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        await ui.refreshQueueProjection(target, authority);
+
+        const clientMessageId = "cm-agy-1";
+        const commandId = "cmd-agy-1";
+        const text = "follow up for busy agy";
+        ui.markQueueSaving(target, text, clientMessageId, authority);
+
+        // Admission -> queued
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "queue_transition",
+          queueSequence: 1,
+          queueRevision: 1,
+          command: {
+            commandId,
+            clientMessageId,
+            sessionId: authority.sessionId,
+            text,
+            state: "queued",
+            mode: "queue",
+            createdAt: 100,
+            sequence: 1,
+            revision: 1,
+            correlationOwned: true,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(16);
+
+        // command_receipt races ahead of command.transition(nativeQueued: true) in the same 16ms buffer.
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "command_receipt",
+          commandKind: "harness.prompt",
+          commandId,
+          clientId: clientMessageId,
+          sessionId: authority.sessionId,
+          state: "completed",
+          seq: 2,
+          revision: 2,
+          callerId: "s_operator",
+          callerKind: "local.human",
+          callerName: "Operator",
+          callerSessionId: "s_operator",
+          result: { delivered: true },
+        });
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "queue_transition",
+          queueSequence: 2,
+          queueRevision: 2,
+          command: {
+            commandId,
+            clientMessageId,
+            sessionId: authority.sessionId,
+            text,
+            state: "completed",
+            nativeQueued: true,
+            mode: "queue",
+            createdAt: 100,
+            sequence: 2,
+            revision: 2,
+            correlationOwned: true,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(16);
+
+        expect(ui.queueProjection(target, authority).messages).toEqual([
+          expect.objectContaining({
+            commandId,
+            clientMessageId,
+            content: text,
+            state: "completed",
+            deliveryEvidence: "native_queued",
+          }),
+        ]);
+
+        // Subsequent omitting queue_snapshot keeps it visible as native_queued.
+        snapshotSeq = 5;
+        await ui.refreshQueueProjection(target, authority);
+        expect(ui.queueProjection(target, authority).messages).toEqual([
+          expect.objectContaining({
+            commandId,
+            deliveryEvidence: "native_queued",
+          }),
+        ]);
+
+        // Once agy actually posts user_input, it retires from the queue.
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "upsert",
+          row: {
+            id: clientMessageId,
+            messageId: clientMessageId,
+            role: "operator",
+            when: 200,
+            text,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(16);
+
+        expect(ui.queueProjection(target, authority).messages).toEqual([]);
+      } finally {
+        ui.dispose();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps a sendPrompt validTerminal completion visible when buffered queue_transition(nativeQueued: true) arrives at the same clock", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("window", {
+        setTimeout: globalThis.setTimeout,
+        clearTimeout: globalThis.clearTimeout,
+      });
+      let snapshotSeq = 0;
+      const clientMessageId = "cm-valid-terminal";
+      const commandId = "cmd-valid-terminal";
+      const text = "valid terminal prompt";
+      const { ctx, emit } = fakeCtx({
+        ...CONNECTED,
+        commands: { harness: "agy", catalogVersion: "1", commands: [] },
+        submission_recovery: {
+          sessionId: authority.sessionId,
+          sourceGeneration: "source",
+          entries: [],
+          dismissed: [],
+        },
+        prompt: {
+          disposition: "acknowledged",
+          sessionId: authority.sessionId,
+          clientMessageId,
+          sourceGeneration: "source",
+          terminal: {
+            t: "command.receipt",
+            commandKind: "harness.prompt",
+            commandId,
+            clientId: clientMessageId,
+            sessionId: authority.sessionId,
+            state: "completed",
+            revision: 2,
+            seq: 2,
+            callerId: "s_operator",
+            callerKind: "local.human",
+            callerName: "Operator",
+            callerSessionId: "s_operator",
+            result: { delivered: true },
+          },
+        },
+        queue_snapshot: () => ({
+          target,
+          sessionId: authority.sessionId,
+          sourceGeneration: "source",
+          turnActive: true,
+          steerCapability: "none",
+          seq: snapshotSeq,
+          revision: snapshotSeq,
+          commands: [],
+        }),
+      });
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        const lane = ui.sessionLaneKey(target, authority);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        await ui.refreshQueueProjection(target, authority);
+
+        await ui.send("session", target, text, {
+          clientMessageId,
+          sessionAuthority: authority,
+        });
+
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "queue_transition",
+          queueSequence: 2,
+          queueRevision: 2,
+          command: {
+            commandId,
+            clientMessageId,
+            sessionId: authority.sessionId,
+            text,
+            state: "completed",
+            nativeQueued: true,
+            mode: "queue",
+            createdAt: 100,
+            sequence: 2,
+            revision: 2,
+            correlationOwned: true,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(16);
+
+        expect(ui.queueProjection(target, authority).messages).toEqual([
+          expect.objectContaining({
+            commandId,
+            clientMessageId,
+            content: text,
+            state: "completed",
+            deliveryEvidence: "native_queued",
+          }),
+        ]);
+
+        snapshotSeq = 4;
+        await ui.refreshQueueProjection(target, authority);
+        expect(ui.queueProjection(target, authority).messages).toEqual([
+          expect.objectContaining({
+            commandId,
+            deliveryEvidence: "native_queued",
+          }),
+        ]);
+      } finally {
+        ui.dispose();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe("persistent queue dismissal", () => {

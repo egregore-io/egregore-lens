@@ -3381,3 +3381,399 @@ describe("evictTranscriptCache (T-645)", () => {
     expect(after.queueCommands.get("cmd-1")?.text).toBe("pending work");
   });
 });
+
+describe("T-629 nativeQueued receipt race and snapshot retention", () => {
+  const receiptBase = {
+    session: "otto",
+    runtimeSessionId: "s_otto",
+    op: "command_receipt" as const,
+    commandKind: "harness.prompt",
+    commandId: "cmd-1",
+    clientId: "client-1",
+    sessionId: "s_otto",
+    revision: 2,
+    seq: 2,
+    callerId: "s_human",
+    callerKind: "local.human",
+    callerName: "Operator",
+    callerSessionId: "s_human",
+  };
+
+  it.each(["queue_transition", "queue_snapshot"] as const)(
+    "restores nativeQueued: true when command_receipt races ahead of same-clock %s",
+    (followOp) => {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("otto", "s_otto");
+      admit(store, "otto", "s_otto", "cmd-1", "client-1");
+
+      store.apply({
+        ...receiptBase,
+        state: "completed",
+        result: { delivered: true },
+      });
+      expect(store.getSnapshot("otto").queueCommands.get("cmd-1")).toMatchObject({
+        state: "completed",
+        sequence: 2,
+        revision: 2,
+      });
+      expect(
+        store.getSnapshot("otto").queueCommands.get("cmd-1")?.nativeQueued,
+      ).toBeUndefined();
+
+      const nativeCompleted: NexusQueueCommand = {
+        commandId: "cmd-1",
+        clientMessageId: "client-1",
+        sessionId: "s_otto",
+        text: "fixture admission",
+        state: "completed",
+        nativeQueued: true,
+        mode: "queue",
+        createdAt: 1,
+        sequence: 2,
+        revision: 2,
+        correlationOwned: true,
+      };
+      store.apply({
+        session: "otto",
+        runtimeSessionId: "s_otto",
+        op: followOp,
+        correlationCurrent: true,
+        queueSequence: 2,
+        queueRevision: 2,
+        ...(followOp === "queue_snapshot"
+          ? { commands: [nativeCompleted] }
+          : { command: nativeCompleted }),
+      });
+
+      expect(store.getSnapshot("otto").queueCommands.get("cmd-1")).toMatchObject({
+        state: "completed",
+        nativeQueued: true,
+        sequence: 2,
+        revision: 2,
+      });
+    },
+  );
+
+  it("preserves nativeQueued on later completed receipt and clears it on failed receipt", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("otto", "s_otto");
+    store.applyBatch([
+      {
+        session: "otto",
+        runtimeSessionId: "s_otto",
+        op: "queue_transition",
+        correlationCurrent: true,
+        queueSequence: 2,
+        queueRevision: 2,
+        command: {
+          commandId: "cmd-1",
+          clientMessageId: "client-1",
+          sessionId: "s_otto",
+          text: "waiting",
+          state: "completed",
+          nativeQueued: true,
+          mode: "queue",
+          createdAt: 1,
+          sequence: 2,
+          revision: 2,
+          correlationOwned: true,
+        },
+      },
+      {
+        session: "otto",
+        runtimeSessionId: "s_otto",
+        op: "queue_transition",
+        correlationCurrent: true,
+        queueSequence: 3,
+        queueRevision: 3,
+        command: {
+          commandId: "cmd-2",
+          clientMessageId: "client-2",
+          sessionId: "s_otto",
+          text: "will fail",
+          state: "completed",
+          nativeQueued: true,
+          mode: "queue",
+          createdAt: 2,
+          sequence: 3,
+          revision: 3,
+          correlationOwned: true,
+        },
+      },
+    ]);
+
+    store.apply({
+      ...receiptBase,
+      state: "completed",
+      result: { delivered: true },
+    });
+    expect(store.getSnapshot("otto").queueCommands.get("cmd-1")?.nativeQueued).toBe(
+      true,
+    );
+
+    store.apply({
+      ...receiptBase,
+      commandId: "cmd-2",
+      clientId: "client-2",
+      state: "failed",
+      seq: 4,
+      revision: 4,
+      error: { code: -32001, message: "failed late" },
+    });
+    const failed = store.getSnapshot("otto").queueCommands.get("cmd-2");
+    expect(failed?.state).toBe("failed");
+    expect(failed?.nativeQueued).toBeUndefined();
+  });
+
+  it.each([
+    { sequence: 3, revision: 3 },
+    { sequence: 2, revision: 3 },
+  ])(
+    "clears nativeQueued immediately when a newer queue_transition ($sequence/$revision) omits nativeQueued",
+    ({ sequence, revision }) => {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("otto", "s_otto");
+      store.apply({
+        session: "otto",
+        runtimeSessionId: "s_otto",
+        op: "queue_transition",
+        correlationCurrent: true,
+        queueSequence: 2,
+        queueRevision: 2,
+        command: {
+          commandId: "cmd-1",
+          clientMessageId: "client-1",
+          sessionId: "s_otto",
+          text: "waiting",
+          state: "completed",
+          nativeQueued: true,
+          mode: "queue",
+          createdAt: 1,
+          sequence: 2,
+          revision: 2,
+          correlationOwned: true,
+        },
+      });
+
+      store.apply({
+        session: "otto",
+        runtimeSessionId: "s_otto",
+        op: "queue_transition",
+        correlationCurrent: true,
+        queueSequence: sequence,
+        queueRevision: revision,
+        command: {
+          commandId: "cmd-1",
+          clientMessageId: "client-1",
+          sessionId: "s_otto",
+          text: "waiting",
+          state: "completed",
+          mode: "queue",
+          createdAt: 1,
+          sequence,
+          revision,
+          correlationOwned: true,
+        },
+      });
+
+      const updated = store.getSnapshot("otto").queueCommands.get("cmd-1");
+      expect(updated?.state).toBe("completed");
+      expect(updated?.nativeQueued).toBeUndefined();
+    },
+  );
+
+  it("retains omitted completed+nativeQueued rows across queue_snapshot until user_input, dismissal, or explicit superseding command", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("otto", "s_otto");
+    const cmd1: NexusQueueCommand = {
+      commandId: "cmd-1",
+      clientMessageId: "client-1",
+      sessionId: "s_otto",
+      text: "first queued",
+      state: "completed",
+      nativeQueued: true,
+      mode: "queue",
+      createdAt: 1,
+      sequence: 2,
+      revision: 2,
+      correlationOwned: true,
+    };
+    const cmd2: NexusQueueCommand = {
+      commandId: "cmd-2",
+      clientMessageId: "client-2",
+      sessionId: "s_otto",
+      text: "second queued",
+      state: "completed",
+      nativeQueued: true,
+      mode: "queue",
+      createdAt: 2,
+      sequence: 3,
+      revision: 3,
+      correlationOwned: true,
+    };
+    const cmd3: NexusQueueCommand = {
+      commandId: "cmd-3",
+      clientMessageId: "client-3",
+      sessionId: "s_otto",
+      text: "third queued",
+      state: "completed",
+      nativeQueued: true,
+      mode: "queue",
+      createdAt: 3,
+      sequence: 4,
+      revision: 4,
+      correlationOwned: true,
+    };
+
+    store.applyBatch([
+      { session: "otto", runtimeSessionId: "s_otto", op: "queue_transition", correlationCurrent: true, command: cmd1 },
+      { session: "otto", runtimeSessionId: "s_otto", op: "queue_transition", correlationCurrent: true, command: cmd2 },
+      { session: "otto", runtimeSessionId: "s_otto", op: "queue_transition", correlationCurrent: true, command: cmd3 },
+    ]);
+
+    // Omitting snapshot retains all three completed+nativeQueued commands while unconfirmed.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      correlationCurrent: true,
+      queueSequence: 5,
+      queueRevision: 5,
+      commands: [],
+    });
+    expect([...store.getSnapshot("otto").queueCommands.keys()]).toEqual([
+      "cmd-1",
+      "cmd-2",
+      "cmd-3",
+    ]);
+
+    // 1) Matching user_input populates nativeSubmissions -> next omitting snapshot retires cmd-1.
+    store.apply({
+      session: "otto",
+      op: "upsert",
+      row: {
+        id: "client-1",
+        messageId: "client-1",
+        role: "operator",
+        when: 10,
+        text: "first queued",
+      },
+    });
+    expect(store.getSnapshot("otto").nativeSubmissions.get("client-1")).toEqual({
+      commandId: "cmd-1",
+      text: "first queued",
+    });
+
+    // 2) Dismissing cmd-2 -> next omitting snapshot stops retaining cmd-2.
+    store.dismissQueueCommand("otto", "cmd-2");
+
+    // 3) Explicitly returning cmd-3 without nativeQueued at a newer revision supersedes cmd-3.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      correlationCurrent: true,
+      queueSequence: 6,
+      queueRevision: 6,
+      commands: [
+        {
+          ...cmd3,
+          nativeQueued: undefined,
+          sequence: 4,
+          revision: 5,
+        },
+      ],
+    });
+
+    const finalState = store.getSnapshot("otto");
+    expect(finalState.queueCommands.has("cmd-1")).toBe(false);
+    expect(finalState.queueCommands.has("cmd-2")).toBe(false);
+    expect(finalState.queueCommands.get("cmd-3")?.nativeQueued).toBeUndefined();
+  });
+
+  it.each([
+    { delivered: true, followOp: "queue_transition" as const },
+    { delivered: false, followOp: "queue_transition" as const },
+    { delivered: false, followOp: "queue_snapshot" as const },
+  ])(
+    "closes nativeQueued when a newer completed receipt (delivered=$delivered) races ahead of closing $followOp",
+    ({ delivered, followOp }) => {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("otto", "s_otto");
+      store.apply({
+        session: "otto",
+        runtimeSessionId: "s_otto",
+        op: "queue_transition",
+        correlationCurrent: true,
+        queueSequence: 10,
+        queueRevision: 3,
+        command: {
+          commandId: "cmd-1",
+          clientMessageId: "client-1",
+          sessionId: "s_otto",
+          text: "waiting in agy",
+          state: "completed",
+          nativeQueued: true,
+          mode: "queue",
+          createdAt: 1,
+          sequence: 10,
+          revision: 3,
+          correlationOwned: true,
+        },
+      });
+      expect(store.getSnapshot("otto").queueCommands.get("cmd-1")?.nativeQueued).toBe(
+        true,
+      );
+
+      store.apply({
+        ...receiptBase,
+        state: "completed",
+        seq: 15,
+        revision: 4,
+        result: { delivered },
+      });
+
+      if (delivered) {
+        expect(
+          store.getSnapshot("otto").queueCommands.get("cmd-1")?.nativeQueued,
+        ).toBeUndefined();
+      } else {
+        expect(
+          store.getSnapshot("otto").queueCommands.get("cmd-1")?.nativeQueued,
+        ).toBe(true);
+      }
+
+      const closingCommand: NexusQueueCommand = {
+        commandId: "cmd-1",
+        clientMessageId: "client-1",
+        sessionId: "s_otto",
+        text: "waiting in agy",
+        state: "completed",
+        mode: "queue",
+        createdAt: 1,
+        sequence: 15,
+        revision: 4,
+        correlationOwned: true,
+      };
+      store.apply({
+        session: "otto",
+        runtimeSessionId: "s_otto",
+        op: followOp,
+        correlationCurrent: true,
+        queueSequence: 15,
+        queueRevision: 4,
+        ...(followOp === "queue_snapshot"
+          ? { commands: [closingCommand] }
+          : { command: closingCommand }),
+      });
+
+      const finalCommand = store.getSnapshot("otto").queueCommands.get("cmd-1");
+      expect(finalCommand).toMatchObject({
+        state: "completed",
+        sequence: 15,
+        revision: 4,
+      });
+      expect(finalCommand?.nativeQueued).toBeUndefined();
+    },
+  );
+});

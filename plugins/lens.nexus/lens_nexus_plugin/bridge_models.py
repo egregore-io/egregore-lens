@@ -757,6 +757,9 @@ class NexusQueueReceipt(_Camel):
 
 
 class NexusQueueCommand(_Camel):
+    native_queued: StrictBool | None = Field(
+        default=None, alias="nativeQueued", exclude_if=lambda value: value is None
+    )
     command_id: str = Field(alias="commandId")
     client_message_id: str | None = Field(default=None, alias="clientMessageId")
     session_id: str | None = Field(default=None, alias="sessionId")

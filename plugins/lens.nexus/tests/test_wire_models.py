@@ -108,3 +108,47 @@ def test_portable_agent_envelope_refuses_the_old_flat_shape() -> None:
         AgentEnvelope.model_validate(
             {"agentId": "a_bob", "name": "Bob", "disabled": False}
         )
+
+
+def test_native_queued_is_preserved_at_both_python_boundaries() -> None:
+    from lens_nexus_plugin.bridge_models import NexusQueueCommand, NexusQueueSnapshotResult
+
+    wire_command = {
+        "commandId": "cmd-native",
+        "clientMessageId": "client-native",
+        "sessionId": "s_bob",
+        "text": "queued in agy",
+        "state": "completed",
+        "nativeQueued": True,
+        "mode": "queue",
+        "seq": 4,
+        "revision": 4,
+        "createdAt": 100,
+        "correlationOwned": True,
+    }
+    wire_snapshot = {
+        "target": "Bob",
+        "sessionId": "s_bob",
+        "turnActive": True,
+        "steerCapability": "none",
+        "seq": 4,
+        "revision": 4,
+        "commands": [wire_command],
+    }
+
+    portable = QueueSnapshot.model_validate(wire_snapshot)
+    dumped = portable.model_dump(by_alias=True)
+    bridged = NexusQueueSnapshotResult.model_validate(
+        {**dumped, "sourceGeneration": "gen-1"}
+    )
+    bridged_dump = bridged.model_dump(by_alias=True)
+    assert bridged_dump["commands"][0]["nativeQueued"] is True
+
+    without_flag = NexusQueueCommand.model_validate(
+        {k: v for k, v in wire_command.items() if k != "nativeQueued"}
+    )
+    assert "nativeQueued" not in without_flag.model_dump(by_alias=True)
+
+    for invalid in ("true", 1):
+        with pytest.raises(ValidationError):
+            NexusQueueCommand.model_validate({**wire_command, "nativeQueued": invalid})

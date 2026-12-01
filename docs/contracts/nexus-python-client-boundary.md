@@ -143,6 +143,13 @@ The SDK checks exact response binding headers/body and uses bounded HTTP pages.
 The adapter discards results when Gateway/auth changes during a read. Renderer
 reads are fenced by Gateway/auth epoch and exact lane, including pagination.
 
+Roster reads explicitly request `includeOffline=true` (T-628). A durable offline
+agent retains its stable agent id and exact session for saved-history and
+session lookup after restart; absence from the online-only roster is not proof
+that this binding was removed. Presence does not grant live control authority:
+active-agent inventory still filters offline members, and history entry still
+requires the exact Gateway, agent and session binding.
+
 History and recording health are independent: a stopped/error/gap writer does
 not hide committed evidence. Mounted exact lanes poll bounded history/status
 every two seconds after the prior read finishes; released/disposed lanes stop.

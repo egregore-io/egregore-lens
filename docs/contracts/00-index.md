@@ -2489,3 +2489,6 @@ record-free transcript policy.
   revalidates originating session, navigation epoch, and target turn across
   async `editMessage` / `edit_rerun` boundaries without ever degrading a lost
   target into an unscoped broadcast.
+
+- 2026-12-01 — T-628: C32 roster/session lookup requests durable offline members
+  for exact saved-lane recovery; active inventory and binding checks remain.

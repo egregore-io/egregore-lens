@@ -52,6 +52,7 @@ def test_list_active_agents_filters_provider_non_offline_agents_sorted(monkeypat
     def gateway(req: httpx.Request) -> httpx.Response:
         assert req.url.path == "/api/v1/members"
         assert req.method == "GET"
+        assert dict(req.url.params) == {"includeOffline": "true"}
         return httpx.Response(
             200,
             json={

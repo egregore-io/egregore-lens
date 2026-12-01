@@ -24,6 +24,7 @@ _ROSTER = {
     "members": [
         {"name": "trisha", "agentId": "a_trisha", "sessionId": "s_trisha", "agent": "claude", "kind": "agent", "presence": "online"},
         {"name": "earl", "sessionId": "s_earl", "kind": "human", "presence": "online"},
+        {"name": "sleeping", "agentId": "a_sleeping", "sessionId": "s_sleeping", "kind": "agent", "presence": "offline"},
     ]
 }
 
@@ -73,7 +74,8 @@ def _fenced_backend(monkeypatch, tmp_path, auth_kind="bearer"):
 
     def receive(request):
         requests.append(request)
-        return httpx.Response(200, json=_ROSTER)
+        return httpx.Response(200, json={"members": [row for row in _ROSTER["members"]
+            if row["presence"] != "offline" or request.url.params.get("includeOffline") == "true"]})
 
     real_client = backend_module.httpx.AsyncClient
 
@@ -130,13 +132,13 @@ def test_a_matching_gateway_is_read_once_through_the_captured_source(monkeypatch
     backend, state, requests, readers = _fenced_backend(monkeypatch, tmp_path, auth_kind)
     result = _run(backend.channel_roster(_args(selector), object()))
     assert len(requests) == 1
-    assert str(requests[0].url) == _A + "/api/v1/members"
+    assert str(requests[0].url) == _A + "/api/v1/members?includeOffline=true"
     _assert_captured_auth(requests[0], auth_kind)
     # the entry resolution, the captured request's check, the post-read currency check
     assert state["resolutions"] == 3
     assert readers == []
     members = result.model_dump(by_alias=True)["members"]
-    assert [(row["name"], row["kind"]) for row in members] == [("trisha", "agent"), ("earl", "human")]
+    assert [(row["name"], row["kind"]) for row in members] == [("trisha", "agent"), ("earl", "human"), ("sleeping", "agent")]
 
 
 @pytest.mark.parametrize("auth_kind", ["bearer", "cookie"])
@@ -170,7 +172,7 @@ def test_the_ambient_members_route_is_unchanged(monkeypatch, tmp_path):
     result = _run(backend.members(bridge_models_module.NexusMembersArgs(), object()))
     assert len(requests) == 1
     assert len(readers) == 1  # the ordinary route still starts its fleet reader
-    assert [row.name for row in result.members] == ["trisha", "earl"]
+    assert [row.name for row in result.members] == ["trisha", "earl", "sleeping"]
 
 
 @pytest.mark.parametrize("switch_at", [1, 2, 3])

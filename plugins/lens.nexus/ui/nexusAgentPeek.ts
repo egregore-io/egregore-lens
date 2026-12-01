@@ -2,6 +2,7 @@
 // Projects real sessionStream rows, running tool calls, hookRequests, and
 // exact-session prompt/open actions with zero fabricated state.
 import { extractControlCommandPreview } from "@/ui/features/chat/controlRequestFormat";
+import { decodePeekMessageText } from "@/ui/features/references/chips/peekMessageContent";
 import type {
   AgentPeekLiveState,
   AgentPeekMessage,
@@ -17,6 +18,7 @@ import type {
   RuleDispatchOutcome,
 } from "./hookRequests";
 import type { NexusMember, NexusStatus } from "./model";
+import { parseTaskDiscussion } from "./messageThread";
 import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
 import { sessionDelivery } from "./laneInbox";
 import type { NexusConversationRow } from "./chatContract";
@@ -47,6 +49,7 @@ export type NexusAgentPeekRuntime = {
     key: string;
     messageId?: string | null;
     author: string;
+    authorKind?: string;
     mine: boolean;
     when: number;
     body: string;
@@ -418,7 +421,7 @@ export function createNexusAgentPeekSession(
     const seenIds = new Set<string>();
     const messages: AgentPeekMessage[] = [];
     for (const row of rows) {
-      if (row.evidence) continue;
+      if (row.evidence || row.authorKind === "evidence") continue;
       if (row.channel === "reasoning" || row.channel === "compaction") continue;
       if (row.tool) continue;
       let text = row.body;
@@ -432,7 +435,13 @@ export function createNexusAgentPeekSession(
           text = delivery.typed;
         }
       }
-      const body = text.trim();
+      const discussion = parseTaskDiscussion(text);
+      if (discussion) {
+        text = discussion.content;
+      }
+      const decoded = decodePeekMessageText(text);
+      if (!decoded) continue;
+      const body = decoded.trim();
       if (!body) continue;
       if (row.messageId) seenIds.add(row.messageId);
       seenIds.add(row.key);
@@ -440,9 +449,10 @@ export function createNexusAgentPeekSession(
         id: row.key,
         mine: row.mine,
         author: row.author,
-        body: text,
+        body: decoded,
         when: row.when,
         streaming: false,
+        decoded: true,
       });
     }
     // Include active/pending queued commands not yet echoed into transcript rows:
@@ -470,6 +480,7 @@ export function createNexusAgentPeekSession(
           body: pending.content,
           when: pending.timestamp,
           streaming: false,
+          decoded: true,
         });
       }
     } else {
@@ -498,6 +509,7 @@ export function createNexusAgentPeekSession(
           body: cmd.text,
           when: cmd.createdAt,
           streaming: false,
+          decoded: true,
         });
       }
     }

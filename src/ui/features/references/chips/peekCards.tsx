@@ -30,7 +30,10 @@ import {
   subscribeScopedReferences,
   type ReferencePeekData,
   type ReferencePeekMessage,
+  type ReferenceScope as ReferenceScopeValue,
 } from "../references";
+import { PeekMessageBody } from "./PeekMessageBody";
+import { decodePeekMessageText } from "./peekMessageContent";
 import { useReferenceData, type ReferenceDataState } from "./referenceData";
 import {
   useAliasData,
@@ -642,7 +645,17 @@ function firstLines(text: string): string {
   return text.replace(/\s+/g, " ").trim().slice(0, 400);
 }
 
-function MessageRow({ message, scope, expanded }: { message: ReferencePeekMessage; scope?: string; expanded: boolean }) {
+function MessageRow({
+  message,
+  scope,
+  referenceScope,
+  expanded,
+}: {
+  message: ReferencePeekMessage;
+  scope?: string;
+  referenceScope?: ReferenceScopeValue | null;
+  expanded: boolean;
+}) {
   return (
     <div className="lens-peek-row">
       <span className="lens-peek-lead" data-lead="avatar"><Identicon seed={message.from} /></span>
@@ -652,7 +665,15 @@ function MessageRow({ message, scope, expanded }: { message: ReferencePeekMessag
           {scope ? <span className="lens-peek-scope">{scope}</span> : null}
           <span className="lens-peek-when">{clock(message.when)}</span>
         </div>
-        <div className="lens-peek-text"><ReferenceText text={expanded ? message.text : firstLines(message.text)} /></div>
+        <div className="lens-peek-text">
+          <PeekMessageBody
+            content={message.text}
+            scope={referenceScope}
+            compact={!expanded}
+            showCopy={expanded}
+            alreadyDecoded={message.decoded === true}
+          />
+        </div>
       </div>
     </div>
   );
@@ -717,8 +738,15 @@ function ScopedPeek(props: CardProps) {
     );
   }
   if (data.type === "channel") {
-    const last = data.messages[data.messages.length - 1];
-    const senders = [...new Set(data.messages.map((message) => message.from))];
+    const visibleMessages = data.messages.flatMap((message) => {
+      const decoded = message.decoded ? message.text : decodePeekMessageText(message.text);
+      if (!decoded || !decoded.trim()) return [];
+      return decoded === message.text && message.decoded
+        ? [message]
+        : [{ ...message, text: decoded, decoded: true }];
+    });
+    const last = visibleMessages[visibleMessages.length - 1];
+    const senders = [...new Set(visibleMessages.map((message) => message.from))];
     const card = (
       <>
         <div className="lens-peek-row">
@@ -737,9 +765,11 @@ function ScopedPeek(props: CardProps) {
             ) : null}
           </div>
         </div>
-        {data.messages.length ? (
+        {visibleMessages.length ? (
           <div className="lens-peek-msgs">
-            {data.messages.map((message, index) => <MessageRow expanded={props.expanded} key={index} message={message} />)}
+            {visibleMessages.map((message, index) => (
+              <MessageRow expanded={props.expanded} key={index} message={message} referenceScope={target.scope} />
+            ))}
           </div>
         ) : <div className="lens-peek-note">No messages yet.</div>}
         <Foot {...props} />
@@ -749,7 +779,12 @@ function ScopedPeek(props: CardProps) {
   }
   return (
     <>
-      <MessageRow expanded={props.expanded} message={{ from: data.from, when: data.when ?? null, text: data.text }} scope={data.where} />
+      <MessageRow
+        expanded={props.expanded}
+        message={{ from: data.from, when: data.when ?? null, text: data.text }}
+        scope={data.where}
+        referenceScope={target.scope}
+      />
       <Foot {...props} />
     </>
   );

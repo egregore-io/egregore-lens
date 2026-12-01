@@ -139,6 +139,8 @@ export type AgentPeekMessage = Readonly<{
   body: string;
   when?: number | null;
   streaming?: boolean;
+  /** True when the source bridge already decoded protocol envelopes once. */
+  decoded?: boolean;
 }>;
 
 /** Pending permission or question request surfaced on an agent peek card. */
@@ -220,7 +222,13 @@ export type ReferenceMessageContext = Readonly<{
 }>;
 
 /** One message line in a peek. `when`: epoch milliseconds (or seconds). */
-export type ReferencePeekMessage = Readonly<{ from: string; when?: number | null; text: string }>;
+export type ReferencePeekMessage = Readonly<{
+  from: string;
+  when?: number | null;
+  text: string;
+  /** True when the source bridge already decoded protocol envelopes once. */
+  decoded?: boolean;
+}>;
 
 /** What a plugin kind's peek shows (C-references peek, Earl 2026-11-25): plain data, never markup. */
 export type ReferencePeekData =

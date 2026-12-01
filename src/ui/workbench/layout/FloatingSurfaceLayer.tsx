@@ -3,7 +3,6 @@ import {
   useEffect,
   useRef,
   type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import type { LayoutPort } from "@/ports";
@@ -19,14 +18,31 @@ import type {
   SurfaceInstance,
   WindowBounds,
 } from "@/ui/workbench/protocol";
-import { clampFloatingOrigin, clampFullyVisible } from "./floatingDrag";
+import {
+  clampFloatingOrigin,
+  clampFullyVisible,
+  clampResizedBounds,
+  type ResizeEdge,
+} from "./floatingDrag";
+import { bindFloatingEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
+import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import { setFloatingDragActive } from "@/ui/workbench/routing/panelDragSignals";
 import type { RenderSurface } from "./TiledRegion";
 
+const RESIZE_EDGES: readonly ResizeEdge[] = [
+  "n",
+  "s",
+  "e",
+  "w",
+  "ne",
+  "nw",
+  "se",
+  "sw",
+];
+
 // Renders floating overlays that REFERENCE surfaces. Overlays are not tile
-// trees. A popped-out surface wears the same frame as everywhere, with one
-// control: close, which puts it back where it came from (Earl 2026-11-25:
-// "pop out simply pops out"; no dock control). Esc does the same.
+// trees. A floating surface wears the ONE SurfaceFrame with move, 8-dir resize,
+// z-order focus, Esc dismissal, and snap-docking into left/right/center/bottom.
 export function FloatingSurfaceLayer({
   chrome,
   port,
@@ -91,6 +107,21 @@ function FloatingWindow({
     onWindowBlur: () => void;
   } | null>(null);
 
+  const resize = useRef<{
+    pointerId: number;
+    edge: ResizeEdge;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    moved: boolean;
+    base: WindowBounds;
+    handleEl: HTMLElement;
+    frameEl: HTMLElement | null;
+    rafId: number | null;
+    onWindowBlur: () => void;
+  } | null>(null);
+
   const cancelDrag = useCallback(() => {
     const active = drag.current;
     if (!active) return null;
@@ -118,17 +149,51 @@ function FloatingWindow({
     return active;
   }, []);
 
+  const cancelResize = useCallback((restoreBase = true) => {
+    const active = resize.current;
+    if (!active) return null;
+    resize.current = null;
+    window.removeEventListener("blur", active.onWindowBlur);
+    if (
+      typeof active.handleEl.hasPointerCapture === "function" &&
+      active.handleEl.hasPointerCapture(active.pointerId)
+    ) {
+      try {
+        active.handleEl.releasePointerCapture(active.pointerId);
+      } catch {
+        // Ignore release failures when detached mid-resize.
+      }
+    }
+    if (active.rafId != null) {
+      window.cancelAnimationFrame(active.rafId);
+      active.rafId = null;
+    }
+    if (active.frameEl) {
+      active.frameEl.style.willChange = "";
+      if (restoreBase) {
+        active.frameEl.style.left = `${active.base.x}px`;
+        active.frameEl.style.top = `${active.base.y}px`;
+        active.frameEl.style.width = `${active.base.width}px`;
+        active.frameEl.style.height = `${active.base.height}px`;
+      }
+    }
+    setFloatingDragActive(false);
+    return active;
+  }, []);
+
   useEffect(() => {
     return () => {
       cancelDrag();
+      cancelResize(false);
     };
-  }, [cancelDrag, overlay.id]);
+  }, [cancelDrag, cancelResize, overlay.id]);
 
   useEffect(() => {
     if (overlay.state !== "normal") {
       cancelDrag();
+      cancelResize();
     }
-  }, [cancelDrag, overlay.id, overlay.state]);
+  }, [cancelDrag, cancelResize, overlay.id, overlay.state]);
 
   // A float may be PARKED partially off-left mid-session (clampFloatingOrigin
   // keeps only an 80px grab strip), and that position persists. But it must
@@ -155,9 +220,15 @@ function FloatingWindow({
 
   const onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
     if (event.button !== 0) return;
-    // A drag must never start from the titlebar action buttons.
-    if ((event.target as HTMLElement).closest("button")) return;
-    if (drag.current) return;
+    // A drag must never start from interactive controls in the titlebar.
+    if (
+      (event.target as HTMLElement).closest(
+        'button, a, input, select, textarea, [role="button"], [role="menuitem"]',
+      )
+    ) {
+      return;
+    }
+    if (drag.current || resize.current) return;
     event.preventDefault();
     port.focusFloatingSurface(overlay.id);
     const barEl = event.currentTarget;
@@ -257,13 +328,169 @@ function FloatingWindow({
     cancelDrag();
   };
 
-  // Esc inside the popped-out surface puts it back, like its close.
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (event.key !== "Escape" || event.defaultPrevented) return;
-    const origin = surface.regionAffinity === "left" ? "main" : surface.regionAffinity;
+  const onResizePointerDown = (
+    event: ReactPointerEvent<HTMLElement>,
+    edge: ResizeEdge,
+  ) => {
+    if (event.button !== 0) return;
+    if (resize.current || drag.current) return;
     event.preventDefault();
-    port.dockFloatingSurface(overlay.id, origin);
+    event.stopPropagation();
+    port.focusFloatingSurface(overlay.id);
+    const handleEl = event.currentTarget;
+    if (typeof handleEl.setPointerCapture === "function") {
+      try {
+        handleEl.setPointerCapture(event.pointerId);
+      } catch {
+        // Synthetic pointer events without an active pointer ID may throw.
+      }
+    }
+    const frameEl = handleEl.closest<HTMLElement>("[data-floating-overlay]");
+    if (frameEl) {
+      frameEl.style.willChange = "left, top, width, height";
+    }
+    const onWindowBlur = () => {
+      cancelResize();
+    };
+    window.addEventListener("blur", onWindowBlur);
+    setFloatingDragActive(true);
+    resize.current = {
+      pointerId: event.pointerId,
+      edge,
+      startX: event.clientX,
+      startY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      moved: false,
+      base: overlay.bounds,
+      handleEl,
+      frameEl,
+      rafId: null,
+      onWindowBlur,
+    };
   };
+
+  const onResizePointerMove = (event: ReactPointerEvent<HTMLElement>) => {
+    const state = resize.current;
+    if (!state || event.pointerId !== state.pointerId) return;
+    if (Number.isFinite(event.clientX)) state.lastX = event.clientX;
+    if (Number.isFinite(event.clientY)) state.lastY = event.clientY;
+    state.moved = true;
+    if (state.rafId != null) return;
+    state.rafId = window.requestAnimationFrame(() => {
+      const live = resize.current;
+      if (!live) return;
+      live.rafId = null;
+      const next = clampResizedBounds(
+        live.base,
+        live.edge,
+        live.lastX - live.startX,
+        live.lastY - live.startY,
+        { width: window.innerWidth, height: window.innerHeight },
+      );
+      if (live.frameEl) {
+        live.frameEl.style.left = `${next.x}px`;
+        live.frameEl.style.top = `${next.y}px`;
+        live.frameEl.style.width = `${next.width}px`;
+        live.frameEl.style.height = `${next.height}px`;
+      }
+    });
+  };
+
+  const endResize = (event: ReactPointerEvent<HTMLElement>) => {
+    const state = resize.current;
+    if (!state || event.pointerId !== state.pointerId) return;
+    const releaseX = Number.isFinite(event.clientX) ? event.clientX : state.lastX;
+    const releaseY = Number.isFinite(event.clientY) ? event.clientY : state.lastY;
+    const active = cancelResize(false);
+    if (!active) return;
+    if (active.moved || releaseX !== active.startX || releaseY !== active.startY) {
+      const next = clampResizedBounds(
+        active.base,
+        active.edge,
+        releaseX - active.startX,
+        releaseY - active.startY,
+        { width: window.innerWidth, height: window.innerHeight },
+      );
+      if (
+        next.x !== active.base.x ||
+        next.y !== active.base.y ||
+        next.width !== active.base.width ||
+        next.height !== active.base.height
+      ) {
+        port.moveFloatingOverlay(overlay.id, next);
+        return;
+      }
+    }
+    if (active.frameEl) {
+      active.frameEl.style.left = `${active.base.x}px`;
+      active.frameEl.style.top = `${active.base.y}px`;
+      active.frameEl.style.width = `${active.base.width}px`;
+      active.frameEl.style.height = `${active.base.height}px`;
+    }
+  };
+
+  const onCancelResize = (event: ReactPointerEvent<HTMLElement>) => {
+    const state = resize.current;
+    if (!state) return;
+    if (
+      typeof event.pointerId === "number" &&
+      event.pointerId !== state.pointerId
+    ) {
+      return;
+    }
+    cancelResize();
+  };
+
+  const dismissFloating = useCallback(() => {
+    if (overlay.returnTo === null) {
+      if (surface.closePolicy !== "locked") {
+        port.closeFloatingSurface(overlay.id);
+      }
+      return;
+    }
+    const origin =
+      overlay.returnTo?.region ??
+      (surface.regionAffinity === "left" ? "main" : surface.regionAffinity);
+    if (
+      origin !== "main" &&
+      getActiveViewSlotLocks()[origin]?.mode === "locked-closed"
+    ) {
+      if (surface.closePolicy !== "locked") {
+        port.closeFloatingSurface(overlay.id);
+      }
+      return;
+    }
+    port.dockFloatingSurface(overlay.id, origin);
+  }, [
+    overlay.id,
+    overlay.returnTo,
+    port,
+    surface.closePolicy,
+    surface.regionAffinity,
+  ]);
+
+  const dismissRef = useRef(dismissFloating);
+  dismissRef.current = dismissFloating;
+
+  useEffect(
+    () => bindFloatingEscapeDismissal(() => dismissRef.current(), overlay.zIndex),
+    [overlay.zIndex],
+  );
+
+  const resizeHandles = RESIZE_EDGES.map((edge) => (
+    <div
+      key={edge}
+      aria-hidden="true"
+      className={`lens-floating-resize-handle lens-floating-resize-handle-${edge}`}
+      data-floating-resize-handle={edge}
+      onPointerDown={(event) => onResizePointerDown(event, edge)}
+      onPointerMove={onResizePointerMove}
+      onPointerUp={endResize}
+      onPointerCancel={onCancelResize}
+      onLostPointerCapture={onCancelResize}
+    />
+  ));
 
   return (
     <SurfaceFrame
@@ -291,8 +518,8 @@ function FloatingWindow({
         // siblings without the layer escaping above other floating windows.
         zIndex: overlay.zIndex,
       }}
+      onPointerDownCapture={() => port.focusFloatingSurface(overlay.id)}
       onMouseDownCapture={() => port.focusFloatingSurface(overlay.id)}
-      onKeyDown={onKeyDown}
       rowProps={{
         className: "lens-floating-surface-bar",
         onPointerDown,
@@ -302,6 +529,7 @@ function FloatingWindow({
         onLostPointerCapture: onCancelDrag,
       }}
       bodyClassName="lens-floating-surface-body"
+      frameOverlay={resizeHandles}
     >
       {renderSurface(surface, {
         frame: "floating",

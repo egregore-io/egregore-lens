@@ -1,4 +1,5 @@
 import type {
+  FloatingDockTarget,
   OptionalRegionId,
   RegionId,
   SurfaceOpenInput,
@@ -83,14 +84,16 @@ export type LayoutPort = {
   // Floating overlays and native windows are containers that REFERENCE
   // surfaces; they are not tile trees. Floating overlays live in
   // `state.floating`, never in `RegionLayout.tree`.
+  openFloatingSurface(input: SurfaceOpenInput, bounds?: Partial<WindowBounds>): string;
   floatSurface(surfaceId: string, bounds?: Partial<WindowBounds>): void;
   focusFloatingSurface(overlayId: string): void;
   moveFloatingOverlay(overlayId: string, bounds: WindowBounds): void;
   closeFloatingSurface(overlayId: string): void;
   dockFloatingSurface(
     overlayId: string,
-    targetRegion: Exclude<RegionId, "left">,
+    targetRegion: FloatingDockTarget,
   ): void;
+  snapSurface(surfaceId: string, target: FloatingDockTarget): void;
 
   openNativeSurfaceWindow(input: NativeSurfaceWindowInput): Promise<void>;
 };

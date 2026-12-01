@@ -213,6 +213,7 @@ export function ExplorerSurface({
           previewPlacement={previewPlacement.mode}
           activeChatSide={previewPlacement.activeChatSide}
           resolvedPreviewSide={previewPlacement.resolvedSide}
+          livePreviewPlacement={previewPlacement.livePlacement}
           onSelectPreviewPlacement={previewPlacement.selectPlacement}
           onRefreshCleanPreview={explorer.refreshCleanPreview}
           leaveGuardRef={leaveGuardRef}

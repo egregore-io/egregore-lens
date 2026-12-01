@@ -140,7 +140,7 @@ export function isComposerElementDisplayed(el: HTMLElement | null): boolean {
   if (!el || !el.isConnected) return false;
   if (!isNodeVisuallyDisplayed(el)) return false;
 
-  // In TiledLayout, MaximizedSurfaceLayer sits over .lens-tiled-content while
+  // In TiledLayout, .lens-tile-maximized-layer covers .lens-tiled-content while
   // keeping underlying panes mounted underneath with the same surfaceId.
   const tiledContent = el.closest(".lens-tiled-content");
   if (tiledContent && !el.closest(".lens-tile-maximized-layer")) {

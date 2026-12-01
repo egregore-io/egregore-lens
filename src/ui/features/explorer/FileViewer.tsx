@@ -19,6 +19,7 @@ import {
   type ChatSide,
   type FileEditWriter,
   type FileVersionPreview,
+  type FilesPlacement,
   type OpenFileEdit,
   type PreviewPlacementMode,
   type ResolvedPreviewSide,
@@ -142,6 +143,7 @@ export function FileViewer({
   previewPlacement,
   activeChatSide = "left",
   resolvedPreviewSide,
+  livePreviewPlacement = null,
   onSelectPreviewPlacement,
   onRefreshCleanPreview,
   leaveGuardRef,
@@ -209,6 +211,7 @@ export function FileViewer({
   previewPlacement?: PreviewPlacementMode;
   activeChatSide?: ChatSide;
   resolvedPreviewSide?: ResolvedPreviewSide;
+  livePreviewPlacement?: FilesPlacement | null;
   onSelectPreviewPlacement?: (mode: PreviewPlacementMode) => void;
   onRefreshCleanPreview?: RefreshCleanPreview;
   /** Optional ref allowing host surfaces (e.g. file tree) to honor the unsaved-changes guard. */
@@ -920,10 +923,17 @@ export function FileViewer({
           mode={previewPlacement}
           activeChatSide={activeChatSide}
           resolvedSide={resolvedPlacement}
+          livePlacement={livePreviewPlacement}
           onSelect={onSelectPreviewPlacement}
         />
       ) : null,
-    [activeChatSide, onSelectPreviewPlacement, previewPlacement, resolvedPlacement],
+    [
+      activeChatSide,
+      livePreviewPlacement,
+      onSelectPreviewPlacement,
+      previewPlacement,
+      resolvedPlacement,
+    ],
   );
   // The surface frame draws the file's own items in its row (surface header
   // v2): path crumb and name, the saved state, Find and Read | Edit. Outside a

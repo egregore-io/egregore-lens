@@ -35,7 +35,7 @@ import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { registerBundledExtension } from "@/stores/extensions/extensionHost";
 import "@/stores/extensions/extensionPaneContributions";
 import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
-import { LayoutMaxProvider, LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
@@ -152,14 +152,12 @@ function Shell({ children, onProbe }: { children: ReactNode; onProbe: (probe: Pr
         <WindowStoreProvider>
           <SessionStoreProvider>
             <LayoutStoreProvider ephemeral>
-              <LayoutMaxProvider>
-                <SettingsProvider>
-                  <NavigationProvider>
-                    <ProbeReader />
-                    {children}
-                  </NavigationProvider>
-                </SettingsProvider>
-              </LayoutMaxProvider>
+              <SettingsProvider>
+                <NavigationProvider>
+                  <ProbeReader />
+                  {children}
+                </NavigationProvider>
+              </SettingsProvider>
             </LayoutStoreProvider>
           </SessionStoreProvider>
         </WindowStoreProvider>

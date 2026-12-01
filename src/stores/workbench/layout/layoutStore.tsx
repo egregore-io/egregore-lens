@@ -11,6 +11,7 @@ import {
 import type { LayoutPort } from "@/ports";
 import { useLensRuntime } from "@/runtime";
 import {
+  clearOrphanMaximized,
   closeFloatingSurface as closeFloatingSurfaceOp,
   cleanTransientRegions as cleanTransientRegionsOp,
   closeRegion as closeRegionOp,
@@ -20,6 +21,7 @@ import {
   createDefaultLayout,
   dockFloatingSurface as dockFloatingSurfaceOp,
   enforceCompanionSurfaces,
+  findLeaf,
   floatSurface as floatSurfaceOp,
   focusFloatingSurface as focusFloatingSurfaceOp,
   focusSurface as focusSurfaceOp,
@@ -27,6 +29,7 @@ import {
   moveFloatingOverlay as moveFloatingOverlayOp,
   moveSurface as moveSurfaceOp,
   normalizeLayoutChatBindings,
+  openFloatingSurface as openFloatingSurfaceOp,
   openRegion as openRegionOp,
   replaceRegionSurface as replaceRegionSurfaceOp,
   openSurface as openSurfaceOp,
@@ -34,9 +37,11 @@ import {
   resizeSplit as resizeSplitOp,
   restoreMaximizedSurface as restoreMaximizedSurfaceOp,
   restoreRegion as restoreRegionOp,
+  snapSurface as snapSurfaceOp,
   splitSurface as splitSurfaceOp,
   subscribeChatPaneBindingNormalizers,
   updateSurfaceParams as updateSurfaceParamsOp,
+  type FloatingDockTarget,
   type IdFactory,
   type OptionalRegionId,
   type RegionId,
@@ -55,14 +60,24 @@ import {
   serializeLayout,
   TILING_LAYOUT_STORAGE_KEY,
 } from "./persistence";
-import { enforceViewSlotLocks, getActiveViewSlotLocks } from "./viewSlotLocks";
+import {
+  enforceViewSlotLocks,
+  getActiveViewSlotLocks,
+  isSlotStateAllowed,
+} from "./viewSlotLocks";
+import { useLayoutStatePort } from "./layoutStatePortAdapter";
 import { paneContributionIdForSurface } from "@/ui/workbench/surfaces/surfacePaneIds";
 import { uiDebug } from "@/lib/uiLog";
 import { validateNativeSurfaceState, type NativeSurfaceStateTransfer } from "@/ui/workbench/contracts/nativeSurfaceState";
-import { getPreviewPlacement } from "@/stores/workbench/explorer/previewPlacement";
+import {
+  clearSurfaceRelocating,
+  getPreviewPlacement,
+  markSurfaceRelocating,
+} from "@/stores/workbench/explorer/previewPlacement";
 import { surfaceIdsInTree, type SurfaceInstance } from "@/ui/workbench/protocol";
 
 const PERSIST_DEBOUNCE_MS = 250;
+const SESSION_LAYOUT_PERSIST_DEBOUNCE_MS = 140;
 export const LAYOUT_SURFACE_CLOSED_EVENT = "lens:surface-closed";
 export const LAYOUT_MAIN_SURFACE_FOCUSED_EVENT = "lens:main-surface-focused";
 
@@ -73,8 +88,10 @@ function enforceLayoutInvariants(
   state: WorkbenchLayoutState,
   ids: IdFactory,
 ): WorkbenchLayoutState {
-  return assertLayoutCardinality(
-    enforceCompanionSurfaces(enforceViewSlotLocks(state, ids), ids),
+  return clearOrphanMaximized(
+    assertLayoutCardinality(
+      enforceCompanionSurfaces(enforceViewSlotLocks(state, ids), ids),
+    ),
   );
 }
 
@@ -96,6 +113,25 @@ function dispatchMainSurfaceFocused(
       detail: { surfaceId },
     }),
   );
+}
+
+function filesMountLocation(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+): string | null {
+  const overlay = state.floating.find(
+    (candidate) => candidate.ref.surfaceId === surfaceId,
+  );
+  if (overlay) {
+    return `floating:${overlay.id}`;
+  }
+  for (const regionId of ["main", "right", "bottom"] as const) {
+    const leaf = findLeaf(state.regions[regionId].tree, surfaceId);
+    if (leaf) {
+      return `region:${regionId}:${leaf.id}`;
+    }
+  }
+  return null;
 }
 
 const layoutIds: IdFactory = (prefix) => {
@@ -141,6 +177,12 @@ export function LayoutStoreProvider({
 }) {
   const runtime = useLensRuntime();
   const engine = useWorkbenchEngine();
+  const {
+    persistSessionLayout,
+    sessionId,
+    sessionLayout,
+    sessionLayoutHydrated,
+  } = useLayoutStatePort({ enabled: !ephemeral });
   const [state, setState] = useState<WorkbenchLayoutState>(() => {
     if (!ephemeral && (initialLayout || initialSurfaceState)) {
       throw new Error("Native surface transfer requires an ephemeral layout.");
@@ -215,6 +257,42 @@ export function LayoutStoreProvider({
   const commitSync = useCallback(
     (next: WorkbenchLayoutState) => reconcileThenCommit(next),
     [reconcileThenCommit],
+  );
+
+  const commitWithFilesRelocation = useCallback(
+    (
+      before: WorkbenchLayoutState,
+      candidateSurfaceId: string | undefined,
+      computeNext: () => WorkbenchLayoutState,
+    ): WorkbenchLayoutState => {
+      const relocatingId =
+        candidateSurfaceId && before.surfaces[candidateSurfaceId]?.kind === "files"
+          ? candidateSurfaceId
+          : null;
+      const beforeLocation = relocatingId
+        ? filesMountLocation(before, relocatingId)
+        : null;
+      if (relocatingId) markSurfaceRelocating(relocatingId);
+      let next: WorkbenchLayoutState;
+      try {
+        next = commitSync(computeNext());
+      } catch (err) {
+        if (relocatingId) clearSurfaceRelocating(relocatingId);
+        throw err;
+      }
+      if (relocatingId) {
+        const afterLocation = filesMountLocation(next, relocatingId);
+        if (
+          next === before ||
+          afterLocation === null ||
+          afterLocation === beforeLocation
+        ) {
+          clearSurfaceRelocating(relocatingId);
+        }
+      }
+      return next;
+    },
+    [commitSync],
   );
 
   // When a plugin resolver registers a chatBinding normalizer after initial
@@ -350,7 +428,7 @@ export function LayoutStoreProvider({
       ) {
         return;
       }
-      const next = commitSync(
+      const next = commitWithFilesRelocation(before, surfaceId, () =>
         moveSurfaceOp(before, surfaceId, targetRegion, layoutIds, targetSurfaceId),
       );
       const nextMainActive = next.regions.main.activeSurfaceId;
@@ -360,7 +438,7 @@ export function LayoutStoreProvider({
         });
       }
     },
-    [commitSync],
+    [commitWithFilesRelocation],
   );
 
   const resizeSplit = useCallback(
@@ -423,6 +501,132 @@ export function LayoutStoreProvider({
     });
   }, [commit]);
 
+  const dockOpen = state.regions.bottom.mode === "open";
+  const railOpen = state.regions.left.mode === "open";
+  const sideOpen = state.regions.right.mode === "open";
+  const persistSessionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const restoredSessionRef = useRef<string | null>(null);
+  const lastSyncedSessionRef = useRef<string | null>(null);
+  const skipNextLayoutPersistRef = useRef(false);
+  const lastSessionForCleanSlateRef = useRef<string | null>(null);
+
+  useEffect(
+    () => () => {
+      if (persistSessionTimerRef.current != null) {
+        clearTimeout(persistSessionTimerRef.current);
+        persistSessionTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  // Clean slate on draft entry: every NEW CHAT resets the transient regions —
+  // right/bottom close and drop their restorable trees (preserving T-653 pinned
+  // files in right). Fires only when a session hands over to the draft.
+  useEffect(() => {
+    const prev = lastSessionForCleanSlateRef.current;
+    lastSessionForCleanSlateRef.current = sessionId ?? null;
+    if (ephemeral) return;
+    if (!sessionId && prev) {
+      cleanTransientRegions();
+      restoredSessionRef.current = null;
+    }
+  }, [cleanTransientRegions, ephemeral, sessionId]);
+
+  useEffect(() => {
+    if (ephemeral) return;
+    if (!sessionId || restoredSessionRef.current === sessionId) return;
+    if (!sessionLayoutHydrated) return;
+    const saved = sessionLayout ?? undefined;
+    restoredSessionRef.current = sessionId;
+    if (!saved) return;
+
+    let next = stateRef.current;
+    let slotChanged = false;
+    const slots: Array<[OptionalRegionId, unknown]> = [
+      ["bottom", saved.dockOpen],
+      ["left", saved.railOpen],
+      ["right", saved.sideOpen],
+    ];
+    for (const [slot, open] of slots) {
+      if (typeof open !== "boolean" || !isSlotStateAllowed(slot, open)) {
+        continue;
+      }
+      const isOpen = next.regions[slot]?.mode === "open";
+      if (isOpen === open) continue;
+      next = open
+        ? restoreRegionOp(next, slot, layoutIds)
+        : closeRegionOp(next, slot);
+      slotChanged = true;
+    }
+    if (!slotChanged) return;
+
+    const enforced = enforceLayoutInvariants(next, layoutIds);
+    const openChanged =
+      (enforced.regions.bottom.mode === "open") !== (stateRef.current.regions.bottom.mode === "open") ||
+      (enforced.regions.left.mode === "open") !== (stateRef.current.regions.left.mode === "open") ||
+      (enforced.regions.right.mode === "open") !== (stateRef.current.regions.right.mode === "open");
+    if (openChanged) {
+      skipNextLayoutPersistRef.current = true;
+    }
+    if (enforced !== stateRef.current) {
+      engine.stores.surfaceState
+        .getState()
+        .reconcile(enforced, resolveSurfaceInstanceStateDefinition);
+      stateRef.current = enforced;
+      setState(enforced);
+    }
+  }, [engine, ephemeral, sessionId, sessionLayout, sessionLayoutHydrated]);
+
+  useEffect(() => {
+    if (ephemeral || !sessionId || !sessionLayoutHydrated) {
+      if (persistSessionTimerRef.current != null) {
+        clearTimeout(persistSessionTimerRef.current);
+        persistSessionTimerRef.current = null;
+      }
+      lastSyncedSessionRef.current = null;
+      return;
+    }
+    if (restoredSessionRef.current !== sessionId) {
+      if (persistSessionTimerRef.current != null) {
+        clearTimeout(persistSessionTimerRef.current);
+        persistSessionTimerRef.current = null;
+      }
+      return;
+    }
+    if (lastSyncedSessionRef.current !== sessionId) {
+      if (persistSessionTimerRef.current != null) {
+        clearTimeout(persistSessionTimerRef.current);
+        persistSessionTimerRef.current = null;
+      }
+      lastSyncedSessionRef.current = sessionId;
+      return;
+    }
+    if (skipNextLayoutPersistRef.current) {
+      skipNextLayoutPersistRef.current = false;
+      return;
+    }
+    if (persistSessionTimerRef.current != null) {
+      clearTimeout(persistSessionTimerRef.current);
+    }
+    persistSessionTimerRef.current = setTimeout(() => {
+      persistSessionTimerRef.current = null;
+      void persistSessionLayout({
+        dockOpen,
+        railOpen,
+        sideOpen,
+      }).catch(() => {});
+    }, SESSION_LAYOUT_PERSIST_DEBOUNCE_MS);
+  }, [
+    dockOpen,
+    ephemeral,
+    persistSessionLayout,
+    railOpen,
+    sessionId,
+    sessionLayoutHydrated,
+    sideOpen,
+  ]);
+
   const collapseRegion = useCallback(
     (regionId: OptionalRegionId) => {
       uiDebug("layout", `collapseRegion ${regionId}`);
@@ -446,11 +650,30 @@ export function LayoutStoreProvider({
     [commit],
   );
 
+  const openFloatingSurface = useCallback(
+    (input: SurfaceOpenInput, bounds?: Partial<WindowBounds>) => {
+      uiDebug(
+        "layout",
+        `openFloatingSurface kind=${input.kind} region=${input.regionAffinity ?? "auto"}`,
+      );
+      const before = stateRef.current;
+      const result = openFloatingSurfaceOp(before, input, layoutIds, bounds);
+      if (result.state !== before) {
+        commitSync(result.state);
+      }
+      return result.surfaceId;
+    },
+    [commitSync],
+  );
+
   const floatSurface = useCallback(
     (surfaceId: string, bounds?: Partial<WindowBounds>) => {
-      commit((prev) => floatSurfaceOp(prev, surfaceId, layoutIds, bounds));
+      const before = stateRef.current;
+      commitWithFilesRelocation(before, surfaceId, () =>
+        floatSurfaceOp(before, surfaceId, layoutIds, bounds),
+      );
     },
-    [commit],
+    [commitWithFilesRelocation],
   );
 
   const focusFloatingSurface = useCallback(
@@ -475,16 +698,17 @@ export function LayoutStoreProvider({
   );
 
   const dockFloatingSurface = useCallback(
-    (overlayId: string, targetRegion: Exclude<RegionId, "left">) => {
+    (overlayId: string, targetRegion: FloatingDockTarget) => {
       uiDebug("layout", `dockFloatingSurface ${overlayId} -> ${targetRegion}`);
       const before = stateRef.current;
       if (
-        targetRegion !== "main" &&
+        (targetRegion === "right" || targetRegion === "bottom") &&
         getActiveViewSlotLocks()[targetRegion]?.mode === "locked-closed"
       ) {
         return;
       }
-      const next = commitSync(
+      const overlay = before.floating.find((o) => o.id === overlayId);
+      const next = commitWithFilesRelocation(before, overlay?.ref.surfaceId, () =>
         dockFloatingSurfaceOp(before, overlayId, targetRegion, layoutIds),
       );
       const nextMainActive = next.regions.main.activeSurfaceId;
@@ -494,7 +718,30 @@ export function LayoutStoreProvider({
         });
       }
     },
-    [commitSync],
+    [commitWithFilesRelocation],
+  );
+
+  const snapSurface = useCallback(
+    (surfaceId: string, target: FloatingDockTarget) => {
+      uiDebug("layout", `snapSurface ${surfaceId} -> ${target}`);
+      const before = stateRef.current;
+      if (
+        (target === "right" || target === "bottom") &&
+        getActiveViewSlotLocks()[target]?.mode === "locked-closed"
+      ) {
+        return;
+      }
+      const next = commitWithFilesRelocation(before, surfaceId, () =>
+        snapSurfaceOp(before, surfaceId, target, layoutIds),
+      );
+      const nextMainActive = next.regions.main.activeSurfaceId;
+      if (nextMainActive) {
+        dispatchMainSurfaceFocused(before, next, nextMainActive, {
+          allowNewSurface: true,
+        });
+      }
+    },
+    [commitWithFilesRelocation],
   );
 
   const openNativeSurfaceWindow = useCallback(
@@ -579,11 +826,13 @@ export function LayoutStoreProvider({
       collapseRegion,
       restoreRegion,
       resizeRegion,
+      openFloatingSurface,
       floatSurface,
       focusFloatingSurface,
       moveFloatingOverlay,
       closeFloatingSurface,
       dockFloatingSurface,
+      snapSurface,
       openNativeSurfaceWindow,
     }),
     [
@@ -607,11 +856,13 @@ export function LayoutStoreProvider({
       collapseRegion,
       restoreRegion,
       resizeRegion,
+      openFloatingSurface,
       floatSurface,
       focusFloatingSurface,
       moveFloatingOverlay,
       closeFloatingSurface,
       dockFloatingSurface,
+      snapSurface,
       openNativeSurfaceWindow,
     ],
   );

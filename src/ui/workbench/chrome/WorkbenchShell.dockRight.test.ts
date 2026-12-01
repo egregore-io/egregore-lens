@@ -92,9 +92,13 @@ function makeRealLayoutPort(initialState: WorkbenchLayoutState): LayoutPort & {
     cleanTransientRegions() {},
     collapseRegion() {},
     resizeRegion() {},
+    openFloatingSurface() {
+      return "";
+    },
     focusFloatingSurface() {},
     moveFloatingOverlay() {},
     closeFloatingSurface() {},
+    snapSurface() {},
     openNativeSurfaceWindow: async () => {},
   };
 }

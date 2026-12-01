@@ -7,6 +7,11 @@
 import type { LayoutPort } from "@/ports";
 import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import {
+  getPreviewPlacement,
+  setPreviewPlacement,
+  type PreviewPlacementMode,
+} from "@/stores/workbench/explorer/previewPlacement";
+import {
   cardinalOccupant,
   isTileLeaf,
   regionHasExclusiveOccupant,
@@ -28,6 +33,7 @@ type FramePort = Pick<
   | "maximizeSurface"
   | "restoreMaximizedSurface"
   | "floatSurface"
+  | "closeFloatingSurface"
   | "dockFloatingSurface"
 >;
 
@@ -102,9 +108,74 @@ export function surfaceFramePolicyFor({
     }
   };
 
-  const returnConflict = overlay && singletonReturnConflict(port.state, regionId, surface);
-  const closesExtraPane = returnConflict && !returnConflict.spare
-    && (overlay?.displacedOnReturn || returnConflict.occupant.closePolicy === "locked");
+  const locks = getActiveViewSlotLocks();
+  const returnRegion = overlay?.returnTo?.region ?? regionId;
+  const returnRegionLockedClosed =
+    returnRegion !== "main" && locks[returnRegion]?.mode === "locked-closed";
+  const returnConflict =
+    overlay &&
+    overlay.returnTo !== null &&
+    !returnRegionLockedClosed &&
+    singletonReturnConflict(port.state, returnRegion, surface);
+  const closesExtraPane = Boolean(
+    returnConflict &&
+    !returnConflict.spare &&
+    (overlay?.displacedOnReturn || returnConflict.occupant.closePolicy === "locked"),
+  );
+
+  const dockTargetReason = (
+    targetRegion: Exclude<RegionId, "left">,
+    label: string,
+  ): string | undefined => {
+    if (surface.regionClaim === "exclusive") return "fills the region";
+    if (targetRegion === "main" && locked) return "locked here";
+    if (
+      targetRegion !== "main" &&
+      locks[targetRegion]?.mode === "locked-closed"
+    ) {
+      return `${label} is closed in this view`;
+    }
+    if (regionHasExclusiveOccupant(port.state, targetRegion, surface.id)) {
+      return `${label} has an exclusive surface`;
+    }
+    if (
+      surface.regionAffinity !== targetRegion &&
+      cardinalOccupant(port.state, targetRegion, surface, surface.id)
+    ) {
+      return `${label} already has this surface`;
+    }
+    return undefined;
+  };
+
+  const moveToMainReason = regionId === "main" ? "already in main"
+    : regionHasExclusiveOccupant(port.state, "main", surface.id) ? "main has an exclusive surface"
+    : cardinalOccupant(port.state, "main", surface, surface.id) ? "main already has this surface" : undefined;
+  const moveToRightReason = regionId === "right" ? "already in right rail"
+    : locks.right?.mode === "locked-closed" ? "right rail is closed in this view"
+    : regionHasExclusiveOccupant(port.state, "right", surface.id) ? "right rail has an exclusive surface"
+    : cardinalOccupant(port.state, "right", surface, surface.id) ? "right rail already has this surface" : undefined;
+  const dockMainReason = overlay ? dockTargetReason("main", "main") : undefined;
+  const dockRightReason = overlay ? dockTargetReason("right", "right rail") : undefined;
+  const dockBottomReason = overlay ? dockTargetReason("bottom", "bottom dock") : undefined;
+
+  const syncFilesPreviewPlacement = (targetMode: PreviewPlacementMode) => {
+    if (surface.kind !== "files") return;
+    const liveLocks = getActiveViewSlotLocks();
+    if (
+      (targetMode === "right" || targetMode === "pinned") &&
+      liveLocks.right?.mode === "locked-closed"
+    ) {
+      return;
+    }
+    if (targetMode === "bottom" && liveLocks.bottom?.mode === "locked-closed") {
+      return;
+    }
+    const nextMode =
+      targetMode === "right" && getPreviewPlacement() === "pinned"
+        ? "pinned"
+        : targetMode;
+    setPreviewPlacement(nextMode);
+  };
 
   const handlers: SurfaceFrameHandlers = {
     expand: () => {
@@ -121,23 +192,55 @@ export function surfaceFramePolicyFor({
     },
     "move-to-main": () => {
       restoreHiddenOwner();
+      if (!locked && !moveToMainReason) syncFilesPreviewPlacement("center");
       port.moveSurface(surface.id, "main");
     },
     "move-to-right": () => {
       restoreHiddenOwner();
+      if (!locked && !moveToRightReason) syncFilesPreviewPlacement("right");
       port.moveSurface(surface.id, "right");
     },
+    ...(overlay
+      ? {
+          "dock-left": () => {
+            if (!dockMainReason) syncFilesPreviewPlacement("left");
+            port.dockFloatingSurface(overlay.id, "left");
+          },
+          "dock-right": () => {
+            if (!dockRightReason) syncFilesPreviewPlacement("right");
+            port.dockFloatingSurface(overlay.id, "right");
+          },
+          "dock-center": () => {
+            if (!dockMainReason) syncFilesPreviewPlacement("center");
+            port.dockFloatingSurface(overlay.id, "main");
+          },
+          "dock-bottom": () => {
+            if (!dockBottomReason) syncFilesPreviewPlacement("bottom");
+            port.dockFloatingSurface(overlay.id, "bottom");
+          },
+        }
+      : {}),
     "pop-out": decl?.popOut
       ? decl.popOut
       : () => {
           if (isExpanded) port.restoreMaximizedSurface();
+          if (!locked && !inspector) syncFilesPreviewPlacement("floating");
           port.floatSurface(surface.id);
         },
     ...(decl?.link ? { "copy-link": () => copyText(decl.link!) } : {}),
     ...(decl?.keepOpen ? { "keep-open": decl.keepOpen.onToggle } : {}),
     close: overlay
-      // Closing a popped-out surface puts it back where it came from.
-      ? () => port.dockFloatingSurface(overlay.id, regionId)
+      ? () => {
+          const liveLocks = getActiveViewSlotLocks();
+          const lockedClosed =
+            returnRegion !== "main" &&
+            liveLocks[returnRegion]?.mode === "locked-closed";
+          if (overlay.returnTo === null || lockedClosed) {
+            port.closeFloatingSurface(overlay.id);
+          } else {
+            port.dockFloatingSurface(overlay.id, returnRegion);
+          }
+        }
       : isExpanded
         ? () => {
             port.restoreMaximizedSurface();
@@ -158,13 +261,16 @@ export function surfaceFramePolicyFor({
     locked: locked && !overlay,
     closeLabel: closesExtraPane ? "Close extra pane" : undefined,
     singleton: surface.cardinality === 1,
-    moveToMainReason: regionId === "main" ? "already in main"
-      : regionHasExclusiveOccupant(port.state, "main", surface.id) ? "main has an exclusive surface"
-      : cardinalOccupant(port.state, "main", surface, surface.id) ? "main already has this surface" : undefined,
-    moveToRightReason: regionId === "right" ? "already in right rail"
-      : getActiveViewSlotLocks().right?.mode === "locked-closed" ? "right rail is closed in this view"
-      : regionHasExclusiveOccupant(port.state, "right", surface.id) ? "right rail has an exclusive surface"
-      : cardinalOccupant(port.state, "right", surface, surface.id) ? "right rail already has this surface" : undefined,
+    moveToMainReason,
+    moveToRightReason,
+    ...(overlay
+      ? {
+          dockLeftReason: dockMainReason,
+          dockRightReason,
+          dockCenterReason: dockMainReason,
+          dockBottomReason,
+        }
+      : {}),
     exclusive: surface.regionClaim === "exclusive",
     detachable: surface.detachable ?? false,
     inspector,

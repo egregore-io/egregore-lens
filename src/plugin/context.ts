@@ -56,6 +56,8 @@ export interface SurfaceRenderProps {
   contextScopeBinding?: ContextScopeBinding;
   /** Update the surface's params (routes through canonical nav). */
   updateParams(next: Params, options?: SurfaceUpdateOptions): void;
+  /** Close this surface/tab through the workbench layout contract (optional in standalone harnesses). */
+  close?: () => void;
   /**
    * Whether this surface is the active surface of its region (the active main
    * surface, for a main-slot surface). Threaded from `WorkbenchPane.active`

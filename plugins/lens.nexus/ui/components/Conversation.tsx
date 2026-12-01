@@ -491,7 +491,7 @@ function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
 }
 
 function makeLiveConversation(ui: NexusUi) {
-  return function NexusConversation({ params, chatBinding, active, snapshot, draft, surfaceRole }: SurfaceRenderProps & { snapshot: NexusSnapshot; draft: HeldDraft; surfaceRole: NexusSurfaceRole }) {
+  return function NexusConversation({ params, chatBinding, active, close, snapshot, draft, surfaceRole }: SurfaceRenderProps & { snapshot: NexusSnapshot; draft: HeldDraft; surfaceRole: NexusSurfaceRole }) {
     const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
     const needsAppHeaderInset = frameUnderAppHeader ?? surfaceRole !== "side";
     // In-place sign-in (Paul, dm m_4079e6ae): the human gets blocked HERE,
@@ -606,6 +606,16 @@ function makeLiveConversation(ui: NexusUi) {
       const sessionId = member?.sessionId?.trim() ?? "";
       return agentId && sessionId ? { agentId, sessionId } : undefined;
     }, [explicitSessionAuthority, linkedGatewayUrl, linkedSourceBlocked, mode, snapshot.members, target, ui]);
+    useSyncExternalStore(
+      ui.onUnretainedSessionChange ?? NO_DELETED_SUB,
+      ui.unretainedSessionVersionSnapshot ?? NO_DELETED_VERSION,
+      ui.unretainedSessionVersionSnapshot ?? NO_DELETED_VERSION,
+    );
+    const sessionUnretained =
+      mode === "session" &&
+      !linkedSourceBlocked &&
+      Boolean(sessionAuthority) &&
+      Boolean(ui.isSessionUnretained?.(target, sessionAuthority));
     const conversationIdentity = useMemo(
       () => ui.resolveConversationIdentity(mode, target, sessionAuthority),
       [
@@ -631,7 +641,7 @@ function makeLiveConversation(ui: NexusUi) {
     );
     const runtimeSnapshot = useRuntimeSnapshot(
       ui.ctx,
-      mode === "session" && sessionAuthority && status?.connected && status.gatewayUrl
+      mode === "session" && !sessionUnretained && sessionAuthority && status?.connected && status.gatewayUrl
         ? {
             gatewayUrl: expectedRuntimeGateway,
             agentId: sessionAuthority.agentId,
@@ -788,10 +798,10 @@ function makeLiveConversation(ui: NexusUi) {
     // scope read by name on whatever Gateway is connected.
     const linkedThread = mode === "thread" && surfaceRole === "side" && linkedGatewayUrl !== null;
     useEffect(() => {
-      if (!active || !target || linkedSourceBlocked || linkedThread) return;
+      if (!active || !target || linkedSourceBlocked || linkedThread || sessionUnretained) return;
       ui.claimLane(mode, target, sessionAuthority);
       return () => ui.releaseLane(mode, target, sessionAuthority);
-    }, [active, linkedSourceBlocked, linkedThread, mode, sessionAuthority, target, ui]);
+    }, [active, linkedSourceBlocked, linkedThread, mode, sessionAuthority, sessionUnretained, target, ui]);
     // Sessions open ON THE TRANSCRIPT in the main lane — the brief rides
     // the right rail (i chip) via openAgentSession (Earl 2026-07-05:
     // clicking an agent must never hide messages/history). Brief-in-main
@@ -1003,10 +1013,10 @@ function makeLiveConversation(ui: NexusUi) {
       () => null,
     );
     useEffect(() => {
-      if (sessionAuthority && catalogGateway && !linkedSourceBlocked) {
+      if (sessionAuthority && catalogGateway && !linkedSourceBlocked && !sessionUnretained) {
         ui.ensureCommandCatalog(target, sessionAuthority);
       }
-    }, [catalogGateway, linkedSourceBlocked, sessionAuthority, snapshot.sourceEpoch, target, ui]);
+    }, [catalogGateway, linkedSourceBlocked, sessionAuthority, sessionUnretained, snapshot.sourceEpoch, target, ui]);
     const fleetRuntime = sessionAuthority
       ? snapshot.runtimes.find((row) =>
           row.agentId === sessionAuthority.agentId && row.runtimeId === sessionAuthority.sessionId)
@@ -1067,10 +1077,10 @@ function makeLiveConversation(ui: NexusUi) {
       () => EMPTY_SKILLS,
     );
     useEffect(() => {
-      if (mode === "session" && sessionAuthority && catalogGateway && !linkedSourceBlocked && harness) {
+      if (mode === "session" && sessionAuthority && catalogGateway && !linkedSourceBlocked && !sessionUnretained && harness) {
         ui.ensureSessionSkills(target, sessionAuthority, { harness, cwd: runtimeCwd });
       }
-    }, [catalogGateway, harness, linkedSourceBlocked, mode, runtimeCwd, sessionAuthority, snapshot.sourceEpoch, target, ui]);
+    }, [catalogGateway, harness, linkedSourceBlocked, mode, runtimeCwd, sessionAuthority, sessionUnretained, snapshot.sourceEpoch, target, ui]);
     const recentKey = recentScopeKey(catalogAgentId, harness);
     const recentNames = useSyncExternalStore(
       ui.subscribeRecentCommands,
@@ -1162,7 +1172,7 @@ function makeLiveConversation(ui: NexusUi) {
     const modelReportPhase = runtimeSnapshot?.phase;
     const lastModelReportRevisionRef = useRef<unknown>(modelReportRevision);
     useEffect(() => {
-      if (linkedSourceBlocked || !catalogAgentId || !catalogSessionId || !catalogGateway || !runtimeSessionId) return;
+      if (linkedSourceBlocked || sessionUnretained || !catalogAgentId || !catalogSessionId || !catalogGateway || !runtimeSessionId) return;
       const revisionChanged =
         modelReportRevision !== undefined &&
         modelReportRevision !== lastModelReportRevisionRef.current;
@@ -1179,7 +1189,7 @@ function makeLiveConversation(ui: NexusUi) {
         },
         { reuseWarm: !revisionChanged },
       ).catch(() => {});
-    }, [catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, modelReportPhase, modelReportRevision, runtimeSessionId, target, ui]);
+    }, [catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, modelReportPhase, modelReportRevision, runtimeSessionId, sessionUnretained, target, ui]);
     // A bounded read-only confirmation pass. Reconnect/telemetry also refresh
     // the catalog; no timer ever resubmits a model mutation.
     const nativeSwitchId = sessionModelSnapshot.nativeSwitch?.status !== "rejected" ? sessionModelSnapshot.nativeSwitch?.id : undefined;
@@ -1332,7 +1342,7 @@ function makeLiveConversation(ui: NexusUi) {
           ui.sessionLaneKey(target, sessionAuthority) === sessionLaneKey);
       try {
         if (mode === "session") {
-          if (!sessionAuthority) return;
+          if (!sessionAuthority || ui.isSessionUnretained?.(target, sessionAuthority)) return;
           await ui.bootstrapSession(
             target,
             runtimeSessionId,
@@ -1422,7 +1432,7 @@ function makeLiveConversation(ui: NexusUi) {
         setRailRowsGateway(mode === "thread" && readFrom !== null && after.gateway === readFrom ? readFrom : null);
         setLoadError(null);
       } catch (error) {
-        if (!isCurrent()) return;
+        if (!isCurrent() || (mode === "session" && ui.isSessionUnretained?.(target, sessionAuthority))) return;
         ui.ctx.fail(`nexus.history(${target})`, error);
         setLoadError({
           laneKey: sessionLaneKey,
@@ -1457,13 +1467,13 @@ function makeLiveConversation(ui: NexusUi) {
     ]);
 
     useEffect(() => {
-      if (mode !== "session" || !target || !runtimeSessionId) return;
+      if (mode !== "session" || !target || !runtimeSessionId || sessionUnretained) return;
       return ui.retainSessionObserver(
         target,
         runtimeSessionId,
         sessionAuthority,
       );
-    }, [mode, runtimeSessionId, sessionAuthority, sessionLaneKey, target, ui]);
+    }, [mode, runtimeSessionId, sessionAuthority, sessionLaneKey, sessionUnretained, target, ui]);
 
     // Identity changes invalidate local history. A mere focus change does not:
     // opening a right-rail side chat makes the still-visible main thread
@@ -2369,6 +2379,35 @@ function makeLiveConversation(ui: NexusUi) {
                 : status.connected !== true
                   ? `This conversation is linked to the Gateway ${linkedGatewayUrl}, which is not connected. Reconnect to that Gateway to use it.`
                   : `This conversation is linked on another Gateway (${linkedGatewayUrl}). Reconnect to that Gateway to use it.`}
+          </div>
+        </div>
+      );
+    }
+
+    if (sessionUnretained) {
+      return (
+        <div
+          className="nx-main"
+          data-testid="nexus-conversation"
+          data-standalone={needsAppHeaderInset ? "true" : undefined}
+        >
+          <div
+            className="nx-session-gone"
+            role="status"
+            data-testid="nexus-session-not-retained"
+          >
+            <span className="nx-session-gone-text">
+              This session no longer exists
+            </span>
+            {close ? (
+              <button
+                type="button"
+                className="nx-session-gone-close"
+                onClick={() => close()}
+              >
+                Close
+              </button>
+            ) : null}
           </div>
         </div>
       );

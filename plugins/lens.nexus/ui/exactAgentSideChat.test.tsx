@@ -418,4 +418,131 @@ describe("exact agent side chat: render, restore and rename", () => {
     expect(afterBoxes[0]!.value).toBe("draft from split 2");
     expect(afterBoxes[1]!.value).toBe("draft from split 1");
   });
+
+  it("stops polling and shows a quiet 'This session no longer exists' notice with Close on 410 session_not_retained (T-601)", async () => {
+    vi.useFakeTimers();
+    try {
+      const members: Member[] = [
+        { name: "ada", agentId: "a_ada", sessionId: "s_1", agent: "claude", presence: "online" },
+        { name: "ada", agentId: "a_ada_live", sessionId: "s_2", agent: "claude", presence: "online" },
+      ];
+      const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+        if (verb === "status") {
+          return {
+            configured: true,
+            connected: true,
+            writeAuthenticated: true,
+            gatewayUrl: GATEWAY,
+            recordingMode: "gateway",
+            sourceGeneration: "gen-1",
+          };
+        }
+        if (verb === "members") return { members };
+        if (verb === "threads") return { threads: [] };
+        if (verb === "runtimes") return { runtimes: [] };
+        if (verb === "queue_snapshot") {
+          if (args?.sessionId === "s_1") {
+            return {
+              target: "ada",
+              sessionId: "s_1",
+              sourceGeneration: "gen-1",
+              turnActive: false,
+              steerCapability: "none",
+              seq: 0,
+              revision: 0,
+              commands: [],
+              sessionNotRetained: true,
+              retiredReason: "session_not_retained",
+            };
+          }
+          return { sessionId: args?.sessionId, sourceGeneration: "gen-1", commands: [] };
+        }
+        if (verb === "observe_tail") return { events: [], turnActive: false, sourceGeneration: "gen-1" };
+        if (verb === "session_transcript") return { events: [], recording_warning: null };
+        if (verb === "observe_stop") return { ok: true };
+        return {};
+      });
+      const fail = vi.fn();
+      const ctx = {
+        backend: { invoke },
+        events: { on: () => () => {} },
+        storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
+        fail,
+        chatPlane: createChatPlaneContract(),
+      } as unknown as PluginContext;
+      const ui = new NexusUi(ctx);
+      disposers.push(() => ui.dispose());
+      await ui.store.refresh();
+
+      const ghostTarget = exactAgentSideChatTarget(ADA, "ada", "project-7");
+      const liveIdentity = { gatewayUrl: GATEWAY, agentId: "a_ada_live", sessionId: "s_2" };
+      const liveTarget = exactAgentSideChatTarget(liveIdentity, "ada", "project-7");
+      const closeGhost = vi.fn();
+      const closeLive = vi.fn();
+      const SideChat = makeSideChat(ui);
+
+      render(
+        <>
+          <SideChat
+            params={ghostTarget.params}
+            chatBinding={ghostTarget.chatBinding}
+            active
+            updateParams={() => {}}
+            close={closeGhost}
+          />
+          <SideChat
+            params={liveTarget.params}
+            chatBinding={liveTarget.chatBinding}
+            active={false}
+            updateParams={() => {}}
+            close={closeLive}
+          />
+        </>,
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      const notice = screen.getByTestId("nexus-session-not-retained");
+      expect(notice.textContent).toContain("This session no longer exists");
+      const closeBtn = notice.querySelector("button");
+      expect(closeBtn?.textContent).toBe("Close");
+      expect(ui.store.getSnapshot().gatewayOffline).toBeFalsy();
+      expect(fail).not.toHaveBeenCalled();
+
+      const ghostSnapshots = () =>
+        invoke.mock.calls.filter(
+          ([verb, args]) => verb === "queue_snapshot" && (args as { sessionId?: string })?.sessionId === "s_1",
+        ).length;
+      const ghostTranscripts = () =>
+        invoke.mock.calls.filter(
+          ([verb, args]) => verb === "session_transcript" && (args as { sessionId?: string })?.sessionId === "s_1",
+        ).length;
+      const liveTranscripts = () =>
+        invoke.mock.calls.filter(
+          ([verb, args]) => verb === "session_transcript" && (args as { sessionId?: string })?.sessionId === "s_2",
+        ).length;
+
+      const sCount = ghostSnapshots();
+      const tCount = ghostTranscripts();
+      const lCount = liveTranscripts();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+
+      expect(ghostSnapshots()).toBe(sCount);
+      expect(ghostTranscripts()).toBe(tCount);
+      expect(liveTranscripts()).toBeGreaterThan(lCount);
+      expect(ui.store.getSnapshot().gatewayOffline).toBeFalsy();
+      expect(fail).not.toHaveBeenCalled();
+
+      fireEvent.click(closeBtn!);
+      expect(closeGhost).toHaveBeenCalledTimes(1);
+      expect(closeLive).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

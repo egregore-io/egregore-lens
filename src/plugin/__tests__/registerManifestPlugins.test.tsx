@@ -979,6 +979,43 @@ describe("registerManifestPlugins", () => {
     );
   });
 
+  it("forwards contract.actions.close as props.close through the lazy surface bind", async () => {
+    const hostClose = vi.fn();
+    const CLOSE_PLUGIN: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", (props) => (
+          <button type="button" onClick={() => props.close?.()}>
+            Close tab
+          </button>
+        ));
+        ctx.surfaces.bind("pane", () => <div>pane-content</div>);
+        ctx.rail.bind("home-section", () => <div>rail-content</div>);
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(CLOSE_PLUGIN),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    const base = paneProps();
+    render(
+      <Render
+        {...{
+          ...base,
+          contract: { ...base.contract, actions: { close: hostClose } as unknown as ExtensionSurfaceRenderProps["contract"]["actions"] },
+        }}
+      />,
+    );
+
+    fireEvent.click(await screen.findByText("Close tab"));
+    expect(hostClose).toHaveBeenCalledTimes(1);
+  });
+
   it("seats manifest-declared HeaderRightControls through the lazy surface bind", async () => {
     const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
     const contributes = raw.contributes as {

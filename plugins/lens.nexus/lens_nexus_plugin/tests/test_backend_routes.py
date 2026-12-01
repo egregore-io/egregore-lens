@@ -5222,3 +5222,118 @@ def test_thread_create_and_rename_propagate_409_name_taken_and_conflict_cleanly(
     assert getattr(conflict_err.value, "status_code", None) == 409
     assert getattr(conflict_err.value, "error_code", None) == "conflict"
     assert getattr(conflict_err.value, "thread_id", None) is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"error": {"code": "session_not_retained", "message": "exact session is not retained by this agent"}},
+        {"code": "session_not_retained"},
+    ],
+)
+def test_queue_snapshot_410_session_not_retained_preserves_gateway_health_and_returns_typed_signal(
+    monkeypatch, payload
+):
+    backend = _backend(monkeypatch)
+    monkeypatch.setattr(backend_module, "_health_cache", {"http://localhost:19999": (999999.0, True)})
+    invalidated: list[str] = []
+    monkeypatch.setattr(backend_module, "_invalidate_gateway_health", invalidated.append)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(410, json=payload)
+
+    _mock_async_client(monkeypatch, handler)
+    result = _run(
+        backend.queue_snapshot(
+            NexusObserveArgs(
+                name="otto",
+                agentId="a_otto",
+                sessionId="s_old",
+                gateway="http://localhost:19999",
+            ),
+            object(),
+        )
+    )
+
+    assert invalidated == []
+    assert backend_module._health_cache == {"http://localhost:19999": (999999.0, True)}
+    dumped = result.model_dump(by_alias=True)
+    assert dumped == {
+        "sourceGeneration": backend._session_source_generation,
+        "target": "otto",
+        "sessionId": "s_old",
+        "turnActive": False,
+        "steerCapability": "none",
+        "seq": 0,
+        "revision": 0,
+        "commands": [],
+        "sessionNotRetained": True,
+        "retiredReason": "session_not_retained",
+    }
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected_exc"),
+    [
+        (502, {"error": {"code": "bad_gateway", "message": "upstream failed"}}, backend_module._GatewayOffline),
+        (404, {"error": {"code": "route_not_found", "message": "no route"}}, backend_module.PluginCommandError),
+        (404, {"error": {"code": "session_not_retained", "message": "no route"}}, backend_module.PluginCommandError),
+        (410, {"error": {"code": "other_gone", "message": "gone"}}, backend_module.PluginCommandError),
+    ],
+)
+def test_queue_snapshot_502_and_non_matching_404_410_retain_upstream_error_behavior(
+    monkeypatch, status, body, expected_exc
+):
+    backend = _backend(monkeypatch)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json=body)
+
+    _mock_async_client(monkeypatch, handler)
+    with pytest.raises(expected_exc) as err:
+        _run(
+            backend.queue_snapshot(
+                NexusObserveArgs(
+                    name="otto",
+                    agentId="a_otto",
+                    sessionId="s_old",
+                    gateway="http://localhost:19999",
+                ),
+                object(),
+            )
+        )
+    assert err.value.kind == "upstream"
+
+
+def test_submission_recovery_410_session_not_retained_returns_typed_signal(monkeypatch, tmp_path):
+    backend = _backend(monkeypatch)
+    monkeypatch.setattr(backend_module, "_health_cache", {"http://localhost:19999": (999999.0, True)})
+    invalidated: list[str] = []
+    monkeypatch.setattr(backend_module, "_invalidate_gateway_health", invalidated.append)
+    journal = backend_module.SubmissionJournal(backend._host.storage_dir)
+    scope = backend._submission_scope("http://localhost:19999")
+    journal.capture(scope, "http://localhost:19999", "a_otto", "s_old", "otto", "cm_1", "prompt", "hello", now=1)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            410,
+            json={"error": {"code": "session_not_retained", "message": "exact session is not retained by this agent"}},
+        )
+
+    _mock_async_client(monkeypatch, handler)
+    result = _run(
+        backend.submission_recovery(
+            bridge_models_module.NexusSubmissionRecoveryArgs(
+                name="otto",
+                agentId="a_otto",
+                sessionId="s_old",
+                gateway="http://localhost:19999",
+            ),
+            object(),
+        )
+    )
+    assert invalidated == []
+    dumped = result.model_dump(by_alias=True)
+    assert dumped["sessionNotRetained"] is True
+    assert dumped["retiredReason"] == "session_not_retained"
+    assert dumped["sessionId"] == "s_old"

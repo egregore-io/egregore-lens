@@ -8997,4 +8997,124 @@ describe("exact native model configuration", () => {
       expect(ui.sessionModelSnapshot("hugo", lane).nativeSwitch).toBeUndefined();
     } finally { ui.dispose(); }
   });
+
+  it("stops polling and isolates a pinned unretained session on 410 session_not_retained without marking Gateway offline or affecting live sessions", async () => {
+    vi.useFakeTimers();
+    try {
+      const ghostLane = { agentId: "a_one", sessionId: "s_old", gatewayUrl: "http://g" };
+      const liveLane = { agentId: "a_two", sessionId: "s_two", gatewayUrl: "http://g" };
+      const freshSameNameLane = { agentId: "a_one", sessionId: "s_new", gatewayUrl: "http://g" };
+      let serverMembers = [
+        { name: "one", agentId: "a_one", sessionId: "s_old", agent: "claude", presence: "online" },
+        { name: "two", agentId: "a_two", sessionId: "s_two", agent: "codex", presence: "online" },
+      ];
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED,
+        status: { ...CONNECTED.status, gatewayUrl: "http://g", recordingMode: "gateway", sourceGeneration: "gen-1" },
+        members: () => ({ members: serverMembers }),
+        queue_snapshot: (args: { sessionId?: string }) => {
+          if (args.sessionId === "s_old") {
+            return {
+              target: "one",
+              sessionId: "s_old",
+              sourceGeneration: "gen-1",
+              turnActive: false,
+              steerCapability: "none",
+              seq: 0,
+              revision: 0,
+              commands: [],
+              sessionNotRetained: true,
+              retiredReason: "session_not_retained",
+            };
+          }
+          return { sessionId: args.sessionId, sourceGeneration: "gen-1", commands: [] };
+        },
+        observe_tail: { events: [], turnActive: false, sourceGeneration: "gen-1" },
+        session_transcript: { events: [], recording_warning: null },
+        observe_stop: { ok: true },
+      });
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        const releaseGhost = ui.retainSessionObserver("one", "s_old", ghostLane);
+        const releaseLive = ui.retainSessionObserver("two", "s_two", liveLane);
+
+        await ui.bootstrapSession("one", "s_old", true, ghostLane);
+        await ui.bootstrapSession("two", "s_two", true, liveLane);
+
+        expect(ui.isSessionUnretained("one", ghostLane)).toBe(true);
+        expect(ui.isSessionUnretained("two", liveLane)).toBe(false);
+        expect(ui.store.getSnapshot().gatewayOffline).toBeFalsy();
+        expect(ctx.fail).not.toHaveBeenCalled();
+
+        const snapshotCountAfterRetire = invoke.mock.calls.filter(
+          ([verb, args]) => verb === "queue_snapshot" && (args as { sessionId?: string })?.sessionId === "s_old",
+        ).length;
+        const transcriptCountAfterRetire = invoke.mock.calls.filter(
+          ([verb, args]) => verb === "session_transcript" && (args as { sessionId?: string })?.sessionId === "s_old",
+        ).length;
+        const observeCountAfterRetire = invoke.mock.calls.filter(
+          ([verb, args]) => verb === "observe_tail" && (args as { sessionId?: string })?.sessionId === "s_old",
+        ).length;
+        const liveBeforeAdvance = invoke.mock.calls.filter(
+          ([verb, args]) => verb === "session_transcript" && (args as { sessionId?: string })?.sessionId === "s_two",
+        ).length;
+
+        await vi.advanceTimersByTimeAsync(10_000);
+
+        // Zero further polls for the retired ghost session.
+        expect(
+          invoke.mock.calls.filter(
+            ([verb, args]) => verb === "queue_snapshot" && (args as { sessionId?: string })?.sessionId === "s_old",
+          ).length,
+        ).toBe(snapshotCountAfterRetire);
+        expect(
+          invoke.mock.calls.filter(
+            ([verb, args]) => verb === "session_transcript" && (args as { sessionId?: string })?.sessionId === "s_old",
+          ).length,
+        ).toBe(transcriptCountAfterRetire);
+        expect(
+          invoke.mock.calls.filter(
+            ([verb, args]) => verb === "observe_tail" && (args as { sessionId?: string })?.sessionId === "s_old",
+          ).length,
+        ).toBe(observeCountAfterRetire);
+
+        // Other live tabs continue polling normally and Gateway stays healthy.
+        expect(
+          invoke.mock.calls.filter(
+            ([verb, args]) => verb === "session_transcript" && (args as { sessionId?: string })?.sessionId === "s_two",
+          ).length,
+        ).toBeGreaterThan(liveBeforeAdvance);
+        expect(ui.store.getSnapshot().gatewayOffline).toBeFalsy();
+        expect(ctx.fail).not.toHaveBeenCalled();
+        expect(invoke).toHaveBeenCalledWith("observe_stop", expect.objectContaining({
+          agentId: "a_one",
+          sessionId: "s_old",
+          gateway: "http://g",
+        }));
+
+        // Opening a brand-new live session for the same display name does NOT inherit retired state.
+        serverMembers = [
+          { name: "one", agentId: "a_one", sessionId: "s_new", agent: "claude", presence: "online" },
+          { name: "two", agentId: "a_two", sessionId: "s_two", agent: "codex", presence: "online" },
+        ];
+        await ui.store.refresh();
+        expect(ui.isSessionUnretained("one", freshSameNameLane)).toBe(false);
+        const releaseFresh = ui.retainSessionObserver("one", "s_new", freshSameNameLane);
+        await ui.bootstrapSession("one", "s_new", true, freshSameNameLane);
+        expect(
+          invoke.mock.calls.some(
+            ([verb, args]) => verb === "queue_snapshot" && (args as { sessionId?: string })?.sessionId === "s_new",
+          ),
+        ).toBe(true);
+        releaseFresh();
+        releaseLive();
+        releaseGhost();
+      } finally {
+        ui.dispose();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

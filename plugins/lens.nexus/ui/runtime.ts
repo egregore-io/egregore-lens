@@ -627,6 +627,7 @@ export class NexusUi {
       if (this.sessionSourceGeneration !== source) {
         if (this.sessionSourceGeneration !== null) {
           this.historySourceEpoch = {};
+          this.pruneExpiredUnretainedSessions();
           this.clearKeptSessions();
           this.scheduleGatewayHistoryPoll();
           // Another source generation: nothing a lane holds belongs to it.
@@ -642,6 +643,9 @@ export class NexusUi {
         this.nativeQueueReconcileInFlight.clear();
       }
       this.sessionSourceGeneration = source;
+      if (verb === "queue_snapshot" && isQueueSnapshotSessionNotRetained(result)) {
+        this.retireUnretainedSessionFromQueueRead(args, result, expected ?? gateway ?? undefined);
+      }
       if (
         result &&
         typeof result === "object" &&
@@ -654,6 +658,8 @@ export class NexusUi {
           queue: { ...result.queue, sourceGeneration: source },
         };
       }
+    } else if (verb === "queue_snapshot" && isQueueSnapshotSessionNotRetained(result)) {
+      this.retireUnretainedSessionFromQueueRead(args, result, expected ?? gateway ?? undefined);
     }
     return result;
   }
@@ -807,6 +813,7 @@ export class NexusUi {
         historySource = nextHistorySource;
         this.historySourceEpoch = {};
       }
+      this.pruneExpiredUnretainedSessions();
       this.scheduleGatewayHistoryPoll();
       this.pruneSessionModelBindings();
       this.pruneCommandCatalogs();
@@ -906,6 +913,8 @@ export class NexusUi {
     this.pendingClosedEvictions.clear();
     this.evictedClosedTranscriptLanes.clear();
     this.sessionObserverRefs.clear();
+    this.unretainedSessions.clear();
+    this.unretainedSessionListeners.clear();
     this.sessionPageLoads.clear();
     this.sessionDeltaLoads.clear();
     this.blockedSessionBeforeCursors.clear();
@@ -1153,6 +1162,12 @@ export class NexusUi {
   private deletedThreads = new Set<string>();
   private deletedThreadVersion = 0;
   private deletedThreadListeners = new Set<() => void>();
+  private unretainedSessions = new Map<
+    string,
+    { epoch: object; gateway: string; agentId: string; sessionId: string }
+  >();
+  private unretainedSessionVersion = 0;
+  private unretainedSessionListeners = new Set<() => void>();
 
   activeLane(): NexusActiveLane | null {
     return this.lane;
@@ -1169,6 +1184,249 @@ export class NexusUi {
   };
 
   deletedThreadVersionSnapshot = (): number => this.deletedThreadVersion;
+
+  onUnretainedSessionChange = (listener: () => void): (() => void) => {
+    this.unretainedSessionListeners.add(listener);
+    return () => this.unretainedSessionListeners.delete(listener);
+  };
+
+  unretainedSessionVersionSnapshot = (): number => this.unretainedSessionVersion;
+
+  private resolveUnretainedIdentity(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+    fallback?: { gateway?: string; agentId?: string; sessionId?: string | null },
+  ): { key: string; gateway: string; agentId: string; sessionId: string } | null {
+    const exact = authority ? normalizeSessionLaneAuthority(authority) : null;
+    if (authority !== undefined && !exact) return null;
+    const gateway = (
+      exact?.gatewayUrl ??
+      fallback?.gateway ??
+      this.store.getSnapshot().status?.gatewayUrl ??
+      ""
+    ).trim();
+    const member = exact ? null : this.memberForAgent(target);
+    const agentId = (exact?.agentId ?? fallback?.agentId ?? member?.agentId ?? "").trim();
+    const sessionId = (
+      exact?.sessionId ??
+      fallback?.sessionId ??
+      member?.sessionId ??
+      ""
+    ).trim();
+    if (!gateway || !agentId || !sessionId) return null;
+    return {
+      key: sessionModelBindingKey({ gateway, agentId, sessionId }),
+      gateway,
+      agentId,
+      sessionId,
+    };
+  }
+
+  isSessionUnretained(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): boolean {
+    const identity = this.resolveUnretainedIdentity(target, authority);
+    if (!identity) return false;
+    const entry = this.unretainedSessions.get(identity.key);
+    return Boolean(entry && entry.epoch === this.historySourceEpoch);
+  }
+
+  private isSessionObserverUnretained(entry: {
+    target: string;
+    sessionId: string | null;
+    authority?: NexusSessionLaneAuthority;
+    gateway?: string;
+  }): boolean {
+    const identity = this.resolveUnretainedIdentity(entry.target, entry.authority, {
+      gateway: entry.gateway,
+      sessionId: entry.sessionId,
+    });
+    if (!identity) return false;
+    const retired = this.unretainedSessions.get(identity.key);
+    return Boolean(retired && retired.epoch === this.historySourceEpoch);
+  }
+
+  private pruneExpiredUnretainedSessions(): void {
+    let changed = false;
+    for (const [key, entry] of this.unretainedSessions) {
+      if (entry.epoch !== this.historySourceEpoch) {
+        this.unretainedSessions.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.unretainedSessionVersion += 1;
+      for (const listener of this.unretainedSessionListeners) listener();
+    }
+  }
+
+  private retireUnretainedSessionFromQueueRead(
+    args: object,
+    snapshot: unknown,
+    gatewayUrl?: string,
+  ): void {
+    const argRecord = args as Record<string, unknown>;
+    const targetName =
+      typeof argRecord.name === "string" && argRecord.name.trim()
+        ? argRecord.name.trim()
+        : "";
+    if (!targetName) return;
+    const argAgentId =
+      typeof argRecord.agentId === "string" && argRecord.agentId.trim()
+        ? argRecord.agentId.trim()
+        : undefined;
+    const argSessionId =
+      queueSnapshotSessionId(snapshot) ??
+      (typeof argRecord.sessionId === "string" && argRecord.sessionId.trim()
+        ? argRecord.sessionId.trim()
+        : undefined);
+    const argGateway = gatewayUrl?.trim() || undefined;
+    if (argAgentId && argSessionId && argGateway) {
+      this.retireUnretainedSession(targetName, {
+        agentId: argAgentId,
+        sessionId: argSessionId,
+        gatewayUrl: argGateway,
+      });
+    } else {
+      this.retireUnretainedSession(targetName, undefined, {
+        gateway: argGateway,
+        agentId: argAgentId,
+        sessionId: argSessionId,
+      });
+    }
+  }
+
+  private retireUnretainedSession(
+    target: string,
+    authority: NexusSessionLaneAuthority | undefined,
+    fallback?: { gateway?: string; agentId?: string; sessionId?: string | null },
+  ): void {
+    if (this.disposed) return;
+    const identity = this.resolveUnretainedIdentity(target, authority, fallback);
+    if (!identity) return;
+    const existing = this.unretainedSessions.get(identity.key);
+    const alreadyRetired =
+      existing !== undefined && existing.epoch === this.historySourceEpoch;
+    if (!alreadyRetired) {
+      if (this.unretainedSessions.size >= 512) {
+        const oldest = this.unretainedSessions.keys().next().value;
+        if (oldest !== undefined) this.unretainedSessions.delete(oldest);
+      }
+      this.unretainedSessions.set(identity.key, {
+        epoch: this.historySourceEpoch,
+        gateway: identity.gateway,
+        agentId: identity.agentId,
+        sessionId: identity.sessionId,
+      });
+      this.unretainedSessionVersion += 1;
+      for (const listener of this.unretainedSessionListeners) listener();
+    }
+    const exactAuthority: NexusSessionLaneAuthority = {
+      agentId: identity.agentId,
+      sessionId: identity.sessionId,
+      gatewayUrl: identity.gateway,
+    };
+    const snap = this.store.getSnapshot();
+    const snapGateway = snap.status?.gatewayUrl?.trim() || "";
+    const nameOwnedByOtherIdentity =
+      (snapGateway === identity.gateway &&
+        snap.members.some((member) => {
+          if (member.name !== target) return false;
+          const mAgentId = member.agentId?.trim() || null;
+          const mSessionId = member.sessionId?.trim() || null;
+          return (
+            (mAgentId !== null && mAgentId !== identity.agentId) ||
+            (mSessionId !== null && mSessionId !== identity.sessionId)
+          );
+        })) ||
+      Boolean(
+        this.sessionBindings.get(target) &&
+          this.sessionBindings.get(target) !== identity.sessionId,
+      );
+    const laneKeys = new Set<string>([
+      this.sessionLaneKey(target, exactAuthority),
+      ...(authority ? [this.sessionLaneKey(target, authority)] : []),
+    ]);
+    if (
+      !authority &&
+      !nameOwnedByOtherIdentity &&
+      this.sessionBindings.get(target) === identity.sessionId
+    ) {
+      laneKeys.add(target);
+    }
+    for (const laneKey of laneKeys) {
+      this.submissionRecoveryWatches.get(laneKey)?.unsubscribe();
+      this.submissionRecoveryWatches.delete(laneKey);
+      this.submissionRecovery.stop(laneKey);
+      this.stopFollowingSavedHistory(laneKey);
+      this.sessionBootstraps.delete(laneKey);
+      this.sessionPageLoads.delete(laneKey);
+      this.sessionDeltaLoads.delete(laneKey);
+      this.publishSessionHistory(laneKey, null);
+    }
+    const matchesIdentity = (entry: {
+      target: string;
+      sessionId: string | null;
+      authority?: NexusSessionLaneAuthority;
+      gateway?: string;
+    }) => {
+      const refGateway = (entry.authority?.gatewayUrl ?? entry.gateway ?? "").trim();
+      if (refGateway && refGateway !== identity.gateway) return false;
+      const refAgentId = entry.authority?.agentId?.trim() || null;
+      const refSessionId =
+        entry.authority?.sessionId?.trim() || entry.sessionId?.trim() || null;
+      if (!refSessionId || refSessionId !== identity.sessionId) return false;
+      if (refAgentId && refAgentId !== identity.agentId) return false;
+      if (!refAgentId && entry.target !== target) return false;
+      return true;
+    };
+    for (const [refKey, entry] of [...this.sessionObserverRefs.entries()]) {
+      if (!matchesIdentity(entry)) continue;
+      this.sessionObserverRefs.delete(refKey);
+      const obsLaneKey = this.sessionLaneKey(entry.target, entry.authority);
+      if (!nameOwnedByOtherIdentity || obsLaneKey !== entry.target) {
+        this.stopFollowingSavedHistory(obsLaneKey);
+        this.submissionRecoveryWatches.get(obsLaneKey)?.unsubscribe();
+        this.submissionRecoveryWatches.delete(obsLaneKey);
+        this.submissionRecovery.stop(obsLaneKey);
+        this.sessionBootstraps.delete(obsLaneKey);
+        this.sessionPageLoads.delete(obsLaneKey);
+        this.sessionDeltaLoads.delete(obsLaneKey);
+        this.publishSessionHistory(obsLaneKey, null);
+      }
+      void this.ctx.backend
+        .invoke("observe_stop", {
+          name: entry.target,
+          agentId: identity.agentId,
+          sessionId: identity.sessionId,
+          gateway: identity.gateway,
+        })
+        .catch(() => undefined);
+    }
+    for (const [warmKey, warm] of [...this.warmSessionObservers.entries()]) {
+      if (!matchesIdentity(warm)) continue;
+      clearTimeout(warm.timer);
+      this.warmSessionObservers.delete(warmKey);
+      void this.ctx.backend
+        .invoke("observe_stop", {
+          name: warm.target,
+          agentId: identity.agentId,
+          sessionId: identity.sessionId,
+          gateway: identity.gateway,
+        })
+        .catch(() => undefined);
+    }
+    if (
+      this.gatewayHistoryTimer !== null &&
+      ![...this.sessionObserverRefs.values()].some(
+        (entry) => entry.count > 0 && !this.isSessionObserverUnretained(entry),
+      )
+    ) {
+      clearTimeout(this.gatewayHistoryTimer);
+      this.gatewayHistoryTimer = null;
+    }
+  }
 
   isThreadIncarnationDeleted(
     gatewayUrl: string | null | undefined,
@@ -1265,13 +1523,15 @@ export class NexusUi {
         this.store.getSnapshot().status?.recordingMode !== "gateway" ||
         ![...this.sessionObserverRefs.values()].some(entry => entry.count > 0 &&
           entry.gateway === this.store.getSnapshot().status?.gatewayUrl &&
-          !entry.historyFailureCurrent?.())) return;
+          !entry.historyFailureCurrent?.() &&
+          !this.isSessionObserverUnretained(entry))) return;
     this.gatewayHistoryTimer = setTimeout(() => {
       this.gatewayHistoryTimer = null;
       if (this.disposed || this.store.getSnapshot().gatewayOffline || this.store.getSnapshot().status?.recordingMode !== "gateway") return;
       const gateway = this.store.getSnapshot().status?.gatewayUrl;
       const lanes = [...this.sessionObserverRefs.entries()].filter(([, entry]) =>
         entry.count > 0 && entry.gateway === gateway && !entry.historyFailureCurrent?.() &&
+        !this.isSessionObserverUnretained(entry) &&
         !this.sessionBootstraps.has(this.sessionLaneKey(entry.target, entry.authority)) &&
         !this.sessionPageLoads.has(this.sessionLaneKey(entry.target, entry.authority)));
       this.gatewayHistoryPolling = true;
@@ -1457,6 +1717,14 @@ export class NexusUi {
     if (authority !== undefined && !exact) return () => undefined;
     // A captured lane observes only its own source, and only while connected to it.
     if (exact && !this.laneSourceCurrent(exact)) return () => undefined;
+    if (
+      this.isSessionUnretained(
+        target,
+        exact ?? undefined,
+      )
+    ) {
+      return () => undefined;
+    }
     const gateway =
       (exact?.gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl)?.trim() || undefined;
     const key = exact
@@ -1915,6 +2183,7 @@ export class NexusUi {
       this.store.noteAuthorityChange();
     }
     this.historySourceEpoch = {};
+    this.pruneExpiredUnretainedSessions();
     this.sessionSourceEpoch = {};
     this.sessionAuthFenceEpoch = {};
     this.clearKeptSessions();
@@ -2141,6 +2410,9 @@ export class NexusUi {
     if (authority !== undefined && !exact) {
       return Promise.reject(new Error("session lane authority is incomplete"));
     }
+    if (this.isSessionUnretained(target, exact ?? undefined)) {
+      return Promise.resolve();
+    }
     if (exact && !this.memberForAgent(target, exact)) {
       this.restoreKeptSession(target, exact);
       return this.store.refresh().then(() => {
@@ -2195,12 +2467,20 @@ export class NexusUi {
         this.restoreKeptSession(target, authority);
         let queueAppliedAfterHydrate = false;
         let hydrateDone = false;
+        let sessionNotRetained = false;
         const queueRead = this.readSessionSource<unknown>(
           "queue_snapshot",
           this.sessionBackendArgs(target, authority),
         ).then(
           (snapshot) => {
             if (this.disposed || this.sessionLoginPending) {
+              return;
+            }
+            if (isQueueSnapshotSessionNotRetained(snapshot)) {
+              sessionNotRetained = true;
+              this.retireUnretainedSession(target, authority, {
+                sessionId: queueSnapshotSessionId(snapshot),
+              });
               return;
             }
             const authoritativeSessionId = queueSnapshotSessionId(snapshot);
@@ -2230,6 +2510,8 @@ export class NexusUi {
         ).then(() => {
           hydrateDone = true;
           if (
+            sessionNotRetained ||
+            this.isSessionUnretained(target, authority) ||
             !historyReadCurrent() ||
             !observer ||
             observer.count <= 0 ||
@@ -2240,7 +2522,13 @@ export class NexusUi {
           delete observer.historyFailureCurrent;
           this.scheduleGatewayHistoryPoll();
         });
-        return Promise.all([hydrated, queueRead]).then(() => {
+        return Promise.allSettled([hydrated, queueRead]).then(([hydratedResult]) => {
+          if (sessionNotRetained || this.isSessionUnretained(target, authority)) {
+            return;
+          }
+          if (hydratedResult.status === "rejected") {
+            throw hydratedResult.reason;
+          }
           if (queueAppliedAfterHydrate && !this.disposed) {
             void this.reconcileNativeQueued(target, authority);
           }
@@ -2282,11 +2570,19 @@ export class NexusUi {
           this.sessionStream.captureActivityRead(key);
         const historyReadCurrent = this.captureHistoryRead(target, authority);
         const observer = this.sessionObserverRefs.get(key);
+        let sessionNotRetained = false;
         return this.readSessionSource<unknown>(
           "queue_snapshot",
           this.sessionBackendArgs(target, authority),
         ).then(
           (snapshot) => {
+            if (isQueueSnapshotSessionNotRetained(snapshot)) {
+              sessionNotRetained = true;
+              this.retireUnretainedSession(target, authority, {
+                sessionId: queueSnapshotSessionId(snapshot),
+              });
+              return;
+            }
             const authoritativeSessionId = queueSnapshotSessionId(snapshot);
             if (authoritativeSessionId) {
               this.bindRuntimeSession(target, authoritativeSessionId, authority);
@@ -2311,8 +2607,14 @@ export class NexusUi {
           },
           () => this.bootstrapSession(target, runtimeSessionId, false, authority),
         ).then(() => {
-          if (!historyReadCurrent() || !observer || observer.count <= 0 ||
-              this.sessionObserverRefs.get(key) !== observer) return;
+          if (
+            sessionNotRetained ||
+            this.isSessionUnretained(target, authority) ||
+            !historyReadCurrent() ||
+            !observer ||
+            observer.count <= 0 ||
+            this.sessionObserverRefs.get(key) !== observer
+          ) return;
           delete observer.historyFailureCurrent;
           this.scheduleGatewayHistoryPoll();
         });
@@ -2417,6 +2719,7 @@ export class NexusUi {
     target: string,
     authority?: NexusSessionLaneAuthority,
   ): Promise<void> {
+    if (this.isSessionUnretained(target, authority)) return Promise.resolve();
     const key = this.sessionLaneKey(target, authority);
     const historyReadCurrent = this.captureHistoryRead(target, authority);
     const observer = this.sessionObserverRefs.get(key);
@@ -2515,6 +2818,7 @@ export class NexusUi {
     let bothSettled = false;
     let pactPaintedEarly = false;
     const isCurrentHydration = () =>
+      !this.isSessionUnretained(target, authority) &&
       historyReadCurrent() &&
       (this.sessionPactGenerations.get(key) ?? 0) === generation &&
       this.sessionLaneKey(target, authority) === key;
@@ -2830,6 +3134,7 @@ export class NexusUi {
         this.publishSessionHistory(key, null);
       })
       .catch((error) => {
+        if (this.isSessionUnretained(target, authority)) return;
         if (!historyReadCurrent()) return;
         if (this.sessionLaneKey(target, authority) !== key) return;
         if (observer && (observer.count <= 0 || this.sessionObserverRefs.get(key) !== observer)) return;
@@ -4328,6 +4633,7 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
     minimumSequence?: number,
   ): Promise<void> {
+    if (this.isSessionUnretained(target, authority)) return;
     const lane = this.captureQueueLane(target, authority);
     const observationReadCurrent = this.sessionStream.captureActivityRead(
       lane.key,
@@ -4339,6 +4645,14 @@ export class NexusUi {
       gateway: lane.args.expectedGatewayUrl,
     });
     if (!lane.isCurrent()) return;
+    if (isQueueSnapshotSessionNotRetained(snapshot)) {
+      this.retireUnretainedSession(target, authority, {
+        gateway: lane.args.expectedGatewayUrl,
+        agentId: lane.args.agentId,
+        sessionId: lane.args.sessionId,
+      });
+      return;
+    }
     const mutation = normalizeQueueSnapshot(target, snapshot);
     if (
       minimumSequence !== undefined &&
@@ -4589,7 +4903,7 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
     newSubmission = false,
   ): void {
-    if (this.disposed) return;
+    if (this.disposed || this.isSessionUnretained(target, authority)) return;
     const key = this.sessionLaneKey(target, authority);
     const existing = this.submissionRecoveryWatches.get(key);
     if (existing?.isCurrent()) {
@@ -4678,6 +4992,14 @@ export class NexusUi {
       if (!result || typeof result !== "object")
         throw new Error("Invalid submission inspection");
       const wire = result as Record<string, unknown>;
+      if (isQueueSnapshotSessionNotRetained(wire)) {
+        this.retireUnretainedSession(target, authority, {
+          gateway: lane.args.expectedGatewayUrl,
+          agentId: lane.args.agentId,
+          sessionId: lane.args.sessionId,
+        });
+        return false;
+      }
       if (
         wire.sessionId !== lane.args.sessionId ||
         !Array.isArray(wire.entries) ||
@@ -8099,6 +8421,15 @@ function queueSnapshotSessionId(value: unknown): string | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const sessionId = (value as Record<string, unknown>).sessionId;
   return typeof sessionId === "string" && sessionId ? sessionId : null;
+}
+
+function isQueueSnapshotSessionNotRetained(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    record.sessionNotRetained === true ||
+    record.retiredReason === "session_not_retained"
+  );
 }
 
 function isSettledQueueMutationConflict(error: unknown): boolean {

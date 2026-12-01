@@ -18,6 +18,7 @@ import {
   type ReactNode,
 } from "react";
 import { ChatTicketReferenceTarget, TicketReferenceTarget } from "@/ui/features/references/ReferenceScope";
+import { useSurfaceFrameUnderAppHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { PanelSurface } from "@/ui/design/patterns";
 import type { ChatContract, FooterStatusContract } from "@/ui/workbench/contracts";
 import { LENS_HEADER_HEIGHT_VAR } from "@/ui/workbench/contracts";
@@ -70,6 +71,12 @@ export type ChatPanelProps = {
   "data-chat-empty"?: string;
   /** Optional panel-top chrome supplied by the surface. */
   header?: ReactNode;
+  /**
+   * Optional explicit top inset (px) above `header` and transcript occlusion.
+   * When omitted, reads `--lens-header-height` (main floating app header).
+   * Side-rail panes whose host already seats its own chrome pass `0`.
+   */
+  topChromeInsetPx?: number;
   /** Render the transcript (false while a pane awaits its session binding). */
   transcriptReady?: boolean;
   /** Shown in the transcript slot while `transcriptReady` is false. */
@@ -90,6 +97,7 @@ export function ChatPanel({
   className = "",
   style,
   header,
+  topChromeInsetPx,
   transcriptReady = true,
   transcriptFallback,
   assistantMarkdownComponents,
@@ -100,14 +108,21 @@ export function ChatPanel({
   ...rest
 }: ChatPanelProps) {
   const ticketTarget = useContext(ChatTicketReferenceTarget);
+  const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
   const bottomChromeRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const [chromeTopPx, setChromeTopPx] = useState(48);
   const [headerHeightPx, setHeaderHeightPx] = useState(0);
   const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
-  // The transcript is occluded by the app header plus any panel header slot;
+  const effectiveTopInsetPx =
+    topChromeInsetPx !== undefined
+      ? topChromeInsetPx
+      : frameUnderAppHeader === false
+        ? 0
+        : chromeTopPx;
+  // The transcript is occluded by the host top inset plus any panel header slot;
   // both are measured, never assumed.
-  const topOcclusionPx = chromeTopPx + headerHeightPx;
+  const topOcclusionPx = effectiveTopInsetPx + headerHeightPx;
   // Jump-to-message requests: the pane's own channel when one is provided
   // above (interactive elements), else one owned by this panel.
   const inheritedReveal = useChatRowReveal();
@@ -247,7 +262,10 @@ export function ChatPanel({
         <div
           ref={headerRef}
           className="lens-chat-panel-header u-absolute"
-          style={{ top: chromeTopPx }}
+          style={{
+            top: effectiveTopInsetPx,
+            maxHeight: `max(0px, calc(100% - ${effectiveTopInsetPx + bottomOcclusionPx}px))`,
+          }}
         >
           {header}
         </div>

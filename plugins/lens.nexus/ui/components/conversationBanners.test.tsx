@@ -1,0 +1,699 @@
+// @vitest-environment jsdom
+// T-631: Conversation error and recording banners must be dismissible,
+// deduplicated, and placed inside ChatPanel's header slot below the floating
+// app header (never clipped behind it).
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import type { LayoutPort } from "@/ports";
+import { DEFAULT_HEADER_CHROME } from "@/ui/workbench/contracts";
+import { TileFrame } from "@/ui/workbench/layout/TileFrame";
+import { TiledRegion } from "@/ui/workbench/layout/TiledRegion";
+import {
+  createDefaultLayout,
+  createIdFactory,
+  splitSurface,
+  type WorkbenchLayoutState,
+} from "@/ui/workbench/protocol";
+import { makeConversation, makeSideChat } from "./Conversation";
+import {
+  bannerDismissKey,
+  formatLoadErrorBanner,
+  formatModelRetryBanner,
+  formatRecordingWarningBanner,
+  pruneDismissedCategory,
+  resolveConversationBanners,
+} from "./conversationBanners";
+import { formatNewChannelError, NewChannelModal } from "./NewChannelModal";
+import { NexusUi } from "../runtime";
+import type { PluginContext } from "../plugin-api";
+
+vi.mock("@/stores/ai/providers", () => ({
+  useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
+}));
+
+const authority = { agentId: "agent", sessionId: "session" };
+const disposers: Array<() => void> = [];
+
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+});
+
+afterEach(() => {
+  cleanup();
+  for (const dispose of disposers.splice(0)) dispose();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+async function mountConversation(options: {
+  warning?: string | null;
+  historyError?: string | null;
+} = {}) {
+  let currentWarning: string | null = options.warning ?? null;
+  let currentHistoryError: string | null = options.historyError ?? null;
+  const ctx = {
+    backend: {
+      invoke: vi.fn(async (verb: string) => {
+        if (verb === "status") {
+          return {
+            configured: true,
+            connected: true,
+            writeAuthenticated: true,
+            gatewayUrl: "http://gateway",
+            recordingMode: "gateway",
+          };
+        }
+        if (verb === "members") {
+          return {
+            members: [{ name: "one", ...authority, agent: "claude", presence: "online" }],
+          };
+        }
+        if (verb === "threads") return { threads: [] };
+        if (verb === "runtimes") return { runtimes: [] };
+        if (verb === "observe_tail") {
+          return {
+            events: [{ id: "live-1", role: "agent", when: 2, text: "live reply" }],
+            turnActive: false,
+          };
+        }
+        if (verb === "session_transcript") {
+          if (currentHistoryError) throw new Error(currentHistoryError);
+          return {
+            events: [{ id: "saved-1", role: "agent", when: 1, text: "saved reply" }],
+            recording_warning: currentWarning,
+          };
+        }
+        if (verb === "history") return { messages: [] };
+        return {};
+      }),
+    },
+    events: { on: () => () => {} },
+    storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
+    fail: vi.fn(),
+    chatPlane: createChatPlaneContract(),
+  } as unknown as PluginContext;
+  const ui = new NexusUi(ctx);
+  disposers.push(() => ui.dispose());
+  await ui.store.refresh();
+  const Conversation = makeConversation(ui);
+  const view = render(
+    <Conversation
+      params={{ mode: "session", target: "one", ...authority }}
+      active
+      updateParams={() => {}}
+    />,
+  );
+  await act(async () => {});
+  return {
+    ui,
+    view,
+    setWarning: (next: string | null) => {
+      currentWarning = next;
+    },
+    setHistoryError: (next: string | null) => {
+      currentHistoryError = next;
+    },
+  };
+}
+
+describe("T-631 conversationBanners helpers", () => {
+  it("avoids repeating prefixes or identical detail strings within a banner", () => {
+    expect(formatRecordingWarningBanner("retained predecessor")).toEqual({
+      primary: "Recording paused — saved history remains available.",
+      detail: "retained predecessor",
+    });
+    expect(
+      formatRecordingWarningBanner("Recording paused — saved history remains available."),
+    ).toEqual({
+      primary: "Recording paused — saved history remains available.",
+      detail: null,
+    });
+    expect(formatRecordingWarningBanner("Recording paused: disk full")).toEqual({
+      primary: "Recording paused: disk full",
+      detail: null,
+    });
+    expect(
+      formatLoadErrorBanner("Could not load history for one", "Could not load history for one."),
+    ).toEqual({
+      message: "Could not load history for one",
+      detail: null,
+    });
+    expect(formatModelRetryBanner("unknown model", "unknown model")).toBe(
+      "Model application failed: unknown model",
+    );
+    expect(formatModelRetryBanner("unknown model", "gateway timeout")).toBe(
+      "Model application failed: unknown model — gateway timeout",
+    );
+  });
+
+  it("deduplicates banners sharing the same error detail and binds dismissal across collapsed duplicates", () => {
+    const recKey = bannerDismissKey("lane-a", "recording-warning", "PACT recording stopped");
+    const errKey = bannerDismissKey("lane-a", "load-error", "Could not load\nPACT recording stopped");
+    const candidates = [
+      {
+        id: "recording-warning",
+        dismissKey: recKey,
+        fullText: "Recording paused — saved history remains available. PACT recording stopped",
+        errorDetail: "PACT recording stopped",
+        priority: 10,
+      },
+      {
+        id: "load-error",
+        dismissKey: errKey,
+        fullText: "Could not load history for one PACT recording stopped",
+        errorDetail: "PACT recording stopped",
+        priority: 30,
+      },
+    ];
+
+    const first = resolveConversationBanners(candidates, new Set());
+    expect(first).toHaveLength(1);
+    expect(first[0].banner.id).toBe("load-error");
+    expect(new Set(first[0].dismissKeys)).toEqual(new Set([recKey, errKey]));
+
+    const afterDismiss = resolveConversationBanners(candidates, new Set(first[0].dismissKeys));
+    expect(afterDismiss).toHaveLength(0);
+
+    // Clearing load-error after recovery leaves the already-dismissed recording warning suppressed
+    // until recording recovers too.
+    const afterLoadRecovery = pruneDismissedCategory(
+      new Set(first[0].dismissKeys),
+      "lane-a",
+      "load-error",
+    );
+    expect(resolveConversationBanners([candidates[0]], afterLoadRecovery)).toHaveLength(0);
+    const afterRecordingRecovery = pruneDismissedCategory(
+      afterLoadRecovery,
+      "lane-a",
+      "recording-warning",
+    );
+    expect(resolveConversationBanners([candidates[0]], afterRecordingRecovery)).toHaveLength(1);
+  });
+});
+
+describe("T-631 mounted Nexus Conversation banners", () => {
+  it("pins recording and error banners inside ChatPanel's header slot below the app header", async () => {
+    const { view } = await mountConversation({ warning: "Gateway recording gap: source_gap" });
+    const banner = screen.getByTestId("recording-warning-banner");
+    const headerSlot = view.container.querySelector(".lens-chat-panel-header") as HTMLElement | null;
+    expect(headerSlot).not.toBeNull();
+    expect(headerSlot!.contains(banner)).toBe(true);
+    expect(headerSlot!.style.top).toBe("48px");
+  });
+
+  it("dismisses recording warning and reappears on a distinct warning or after recovery", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const mounted = await mountConversation({ warning: "retained predecessor" });
+
+    expect(screen.getByTestId("recording-warning-banner")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss recording warning" }));
+    expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
+
+    // Another poll with the exact same warning stays dismissed.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
+
+    // A genuinely different warning reappears.
+    mounted.setWarning("disk full");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(screen.getByTestId("recording-warning-banner").textContent).toContain("disk full");
+
+    // Dismissing then recovering (null) allows a later recurrence to reappear.
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss recording warning" }));
+    expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
+    mounted.setWarning(null);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    mounted.setWarning("disk full");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(screen.getByTestId("recording-warning-banner").textContent).toContain("disk full");
+  });
+
+  it("dismisses load errors and deduplicates identical recording + history errors without revealing a copy on dismiss", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const mounted = await mountConversation({ warning: "PACT recording stopped: uncertain seal" });
+    expect(screen.getByTestId("recording-warning-banner")).toBeTruthy();
+
+    // Now a background history load fails with the EXACT same underlying error detail.
+    mounted.setHistoryError("PACT recording stopped: uncertain seal");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+
+    // Only ONE banner should render (the higher-priority load-error alert carrying Retry history),
+    // never both recording-warning-banner and nx-conversation-error stacked.
+    expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("PACT recording stopped: uncertain seal");
+    const headerSlot = mounted.view.container.querySelector(".lens-chat-panel-header") as HTMLElement;
+    expect(headerSlot.contains(alert)).toBe(true);
+
+    // Dismissing the deduplicated banner clears both so the recording copy does NOT pop up underneath.
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss error" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
+  });
+
+  it("dismisses queue authority warnings and reappears after restore + re-degradation", async () => {
+    const mounted = await mountConversation();
+    const laneKey = mounted.ui.sessionLaneKey("one", authority);
+    act(() => {
+      mounted.ui.sessionStream.apply({
+        session: "one",
+        laneKey,
+        op: "queue_authority",
+        available: false,
+        phase: "events",
+        error: "event page poll failed",
+      });
+    });
+
+    const banner = screen.getByTestId("queue-authority-banner");
+    const headerSlot = mounted.view.container.querySelector(".lens-chat-panel-header") as HTMLElement;
+    expect(headerSlot.contains(banner)).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss queue warning" }));
+    expect(screen.queryByTestId("queue-authority-banner")).toBeNull();
+
+    // Restore then degrade again -> banner reappears.
+    act(() => {
+      mounted.ui.sessionStream.apply({
+        session: "one",
+        laneKey,
+        op: "queue_authority",
+        available: true,
+        seq: 2,
+      });
+    });
+    act(() => {
+      mounted.ui.sessionStream.apply({
+        session: "one",
+        laneKey,
+        op: "queue_authority",
+        available: false,
+        phase: "events",
+        error: "event page poll failed",
+      });
+    });
+    expect(screen.getByTestId("queue-authority-banner")).toBeTruthy();
+  });
+
+  it("keeps load-error and model-retry both visible with their own actions when both report identical diagnostic text", async () => {
+    const mounted = await mountConversation({ historyError: "gateway timeout" });
+    const retrySnapshot = {
+      catalog: null,
+      desired: null,
+      reportedActive: null,
+      retryDraft: {
+        clientMessageId: "client-timeout-1",
+        text: "run check",
+        selection: {
+          catalogRevision: "catalog-1",
+          modelId: "sonnet",
+          options: { effort: "high" },
+          expectedSessionId: authority.sessionId,
+          expectedRuntimeId: `runtime:${authority.sessionId}`,
+          expectedAdapterGeneration: "adapter-1",
+        },
+        error: { code: -32001, message: "gateway timeout" },
+      },
+    };
+    const spy = vi.spyOn(mounted.ui, "sessionModelSnapshot").mockReturnValue(retrySnapshot);
+    const Conversation = makeConversation(mounted.ui);
+    mounted.view.rerender(
+      <Conversation
+        params={{ mode: "session", target: "one", ...authority }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    await act(async () => {});
+
+    // Both independent failure banners must render simultaneously with their distinct actions.
+    expect(screen.getByRole("button", { name: "Retry history" })).toBeTruthy();
+    const retryBanner = screen.getByTestId("session-model-retry");
+    expect(within(retryBanner).getByRole("button", { name: "Retry exact prompt" })).toBeTruthy();
+
+    // Dismissing the history load error leaves the model-retry banner and its action intact.
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss error" }));
+    expect(screen.queryByRole("button", { name: "Retry history" })).toBeNull();
+    expect(screen.getByTestId("session-model-retry")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry exact prompt" })).toBeTruthy();
+    spy.mockRestore();
+  });
+
+  it("shows a later independent queue-authority warning even after dismissing a load-error with the same text", async () => {
+    const mounted = await mountConversation({ historyError: "gateway timeout" });
+    expect(screen.getByRole("button", { name: "Retry history" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss error" }));
+    expect(screen.queryByRole("button", { name: "Retry history" })).toBeNull();
+
+    const laneKey = mounted.ui.sessionLaneKey("one", authority);
+    act(() => {
+      mounted.ui.sessionStream.apply({
+        session: "one",
+        laneKey,
+        op: "queue_authority",
+        available: false,
+        phase: "events",
+        error: "gateway timeout",
+      });
+    });
+
+    const queueBanner = screen.getByTestId("queue-authority-banner");
+    expect(queueBanner.textContent).toContain("gateway timeout");
+  });
+
+  it("does not apply the main-pane floating-header standalone inset to the right-rail mismatch fallback", async () => {
+    const mounted = await mountConversation();
+    const SideChat = makeSideChat(mounted.ui);
+    render(
+      <SideChat
+        params={{
+          mode: "session",
+          target: "one",
+          ...authority,
+          gatewayUrl: "http://other-gateway",
+        }}
+        chatBinding={{
+          resolverId: "lens.nexus.conversation",
+          target: {
+            kind: "nexus-agent",
+            gatewayUrl: "http://gateway",
+            agentId: authority.agentId,
+            sessionId: authority.sessionId,
+          },
+        }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    const fallback = screen.getByTestId("nexus-side-chat-unavailable");
+    expect(fallback.getAttribute("data-standalone")).toBeNull();
+  });
+});
+
+describe("T-640 NewChannelModal duplicate and transport error formatting", () => {
+  it("formats duplicate-channel and raw Electron IPC 502 errors cleanly", () => {
+    expect(
+      formatNewChannelError(
+        new Error(
+          "Error invoking remote method 'nexus:create_thread': Error: 502 Bad Gateway: channel already exists",
+        ),
+        "test",
+      ),
+    ).toEqual({
+      fieldError: "A channel named #test already exists",
+      formError: null,
+    });
+    expect(
+      formatNewChannelError(
+        new Error("Error invoking remote method 'nexus:create_thread': Error: 502 Bad Gateway"),
+        "test",
+      ),
+    ).toEqual({
+      fieldError: null,
+      formError: "Could not complete request. Please try again.",
+    });
+  });
+
+  it("renders duplicate-channel conflict inline next to the channel name field and clears on edit", async () => {
+    const onCreate = vi.fn().mockRejectedValueOnce(
+      new Error(
+        "Error invoking remote method 'nexus:create_thread': Error: 409 Conflict: channel already exists",
+      ),
+    );
+    render(
+      <NewChannelModal
+        open
+        onClose={() => {}}
+        members={[]}
+        onCreate={onCreate}
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "New channel" });
+    const nameInput = within(dialog).getByLabelText("Channel name");
+    fireEvent.change(nameInput, { target: { value: "test" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
+
+    const fieldAlert = await within(dialog).findByText("A channel named #test already exists");
+    expect(fieldAlert.getAttribute("role")).toBe("alert");
+    expect(nameInput.getAttribute("aria-invalid")).toBe("true");
+    expect(nameInput.getAttribute("aria-describedby")).toBe(fieldAlert.id);
+    expect(dialog.textContent).not.toContain("Error invoking remote method");
+    expect(dialog.textContent).not.toContain("409");
+
+    // Editing the channel name clears the inline conflict error immediately.
+    fireEvent.change(nameInput, { target: { value: "test-2" } });
+    expect(within(dialog).queryByText("A channel named #test already exists")).toBeNull();
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+  });
+
+  it("preserves generic 409/duplicate conflicts as form errors without mislabeling the channel name field (T-640 R2)", async () => {
+    expect(
+      formatNewChannelError(
+        new Error("409 Conflict: the selected membership changed; try again"),
+        "ops",
+      ),
+    ).toEqual({
+      fieldError: null,
+      formError: "the selected membership changed; try again",
+    });
+    expect(
+      formatNewChannelError(new Error("Duplicate member selection"), "ops"),
+    ).toEqual({
+      fieldError: null,
+      formError: "Duplicate member selection",
+    });
+    expect(
+      formatNewChannelError(
+        Object.assign(new Error("conflict"), { reason: "name_taken" }),
+        "ops",
+      ),
+    ).toEqual({
+      fieldError: "A channel named #ops already exists",
+      formError: null,
+    });
+
+    const onCreate = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("409 Conflict: the selected membership changed; try again"));
+    render(<NewChannelModal open onClose={() => {}} members={[]} onCreate={onCreate} />);
+    const dialog = screen.getByRole("dialog", { name: "New channel" });
+    const nameInput = within(dialog).getByLabelText("Channel name");
+    fireEvent.change(nameInput, { target: { value: "ops" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
+
+    expect(
+      await within(dialog).findByText("the selected membership changed; try again"),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText(/already exists/i)).toBeNull();
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+  });
+
+  it("does not apply a late duplicate-name rejection to a newer edited channel name draft (T-640 R2)", async () => {
+    let rejectFirst!: (err: unknown) => void;
+    const onCreate = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject;
+        }),
+    );
+    render(<NewChannelModal open onClose={() => {}} members={[]} onCreate={onCreate} />);
+    const dialog = screen.getByRole("dialog", { name: "New channel" });
+    const nameInput = within(dialog).getByLabelText("Channel name");
+
+    fireEvent.change(nameInput, { target: { value: "taken" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
+
+    // Edit draft to a new name while the first request is still pending.
+    fireEvent.change(nameInput, { target: { value: "new-room" } });
+
+    await act(async () => {
+      rejectFirst(Object.assign(new Error("channel already exists"), { reason: "name_taken" }));
+      await Promise.resolve();
+    });
+
+    expect(within(dialog).queryByText(/already exists/i)).toBeNull();
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+    expect(nameInput.getAttribute("aria-describedby")).toBeNull();
+  });
+});
+
+describe("T-631 R2 host inset, available-space clamp, and A->B->A dismissal policy", () => {
+  it("seats live right-rail side-chat banners at top 0px and clamps header maxHeight to available space", async () => {
+    const mounted = await mountConversation({ warning: "Gateway recording gap" });
+    const SideChat = makeSideChat(mounted.ui);
+    const sideView = render(
+      <SideChat
+        params={{ mode: "session", target: "one", ...authority }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    await act(async () => {});
+    const sideHeader = sideView.container.querySelector(".lens-chat-panel-header") as HTMLElement | null;
+    expect(sideHeader).not.toBeNull();
+    expect(sideHeader!.style.top).toBe("0px");
+    expect(sideHeader!.style.maxHeight).toContain("calc(100% - ");
+  });
+
+  it("re-surfaces a dismissed warning A after changing to warning B and returning to A without an empty poll", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const mounted = await mountConversation({ warning: "warning A" });
+    expect(screen.getByTestId("recording-warning-banner").textContent).toContain("warning A");
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss recording warning" }));
+    expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
+
+    mounted.setWarning("warning B");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(screen.getByTestId("recording-warning-banner").textContent).toContain("warning B");
+
+    // Returning directly to warning A (without null poll) must surface the renewed warning A.
+    mounted.setWarning("warning A");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(screen.getByTestId("recording-warning-banner").textContent).toContain("warning A");
+  });
+
+  it("drops the global app-header inset when a main conversation is seated in a split or expanded TileFrame and refreshes on move", async () => {
+    const mounted = await mountConversation({ warning: "Gateway recording gap" });
+    const MainChat = makeConversation(mounted.ui, "main");
+    const ids = createIdFactory();
+    const baseState = createDefaultLayout(ids);
+    const mainId = baseState.activeSurfaceId;
+    const aloneState: WorkbenchLayoutState = {
+      ...baseState,
+      surfaces: {
+        ...baseState.surfaces,
+        [mainId]: { ...baseState.surfaces[mainId]!, headerInset: "under" },
+      },
+    };
+    const splitState = splitSurface(
+      aloneState,
+      mainId,
+      "row",
+      { kind: "chat", sessionId: "peer-split", title: "Peer", headerInset: "under" },
+      ids,
+    ).state;
+
+    const noop = () => {};
+    const makePort = (state: WorkbenchLayoutState): LayoutPort =>
+      ({
+        state,
+        focusSurface: noop,
+        restoreLayout: noop,
+        openSurface: () => "",
+        updateSurfaceParams: noop,
+        convertSurface: () => "",
+        replaceRegionSurface: () => "",
+        splitSurface: () => "",
+        closeSurface: noop,
+        moveSurface: noop,
+        resizeSplit: noop,
+        maximizeSurface: noop,
+        restoreMaximized: noop,
+        floatSurface: noop,
+        dockSurface: noop,
+        updateFloatingBounds: noop,
+        focusFloatingSurface: noop,
+        toggleRegion: noop,
+        setRegionSize: noop,
+        setRegionTab: noop,
+        openTakeover: noop,
+        closeTakeover: noop,
+        closeRegion: noop,
+      }) as unknown as LayoutPort;
+
+    const renderContext = {
+      frame: "tile" as const,
+      header: DEFAULT_HEADER_CHROME,
+      regionId: "main" as const,
+      safeAreaClassName: "",
+    };
+
+    const renderTiled = (state: WorkbenchLayoutState) => (
+      <TiledRegion
+        renderContext={renderContext}
+        node={state.regions.main.tree!}
+        port={makePort(state)}
+        activeSurfaceId={mainId}
+        renderSurface={(s) =>
+          s.id === mainId ? (
+            <MainChat
+              params={{ mode: "session", target: "one", ...authority }}
+              active
+              updateParams={noop}
+            />
+          ) : (
+            <div data-testid="split-peer">Peer</div>
+          )
+        }
+      />
+    );
+
+    // 1) Alone in main (header seat, under-header): reserves global app header once (48px).
+    const view = render(renderTiled(aloneState));
+    await act(async () => {});
+    const mainTile = () =>
+      view.container.querySelector(`[data-surface-id="${mainId}"]`) as HTMLElement;
+    const header = () =>
+      mainTile().querySelector(".lens-chat-panel-header") as HTMLElement;
+    expect(mainTile().classList.contains("lens-header-offset")).toBe(false);
+    expect(header().style.top).toBe("48px");
+    expect(header().style.maxHeight).toBe("max(0px, calc(100% - 48px))");
+
+    // 2) Tiled in a real main split (TiledRegion -> TileFrame adds lens-header-offset + row):
+    //    ChatPanel MUST NOT double-count the 48px app header offset.
+    view.rerender(renderTiled(splitState));
+    await act(async () => {});
+    expect(mainTile().classList.contains("lens-header-offset")).toBe(true);
+    expect(header().style.top).toBe("0px");
+    expect(header().style.maxHeight).toBe("max(0px, calc(100% - 0px))");
+
+    // 3) Expanded (maximize layer draws its own offset frame row): stays 0px (no double-count).
+    view.rerender(
+      <TileFrame
+        surface={aloneState.surfaces[mainId]!}
+        active
+        regionId="main"
+        placement="main"
+        port={makePort(aloneState)}
+        seat="tile"
+        expanded
+        onFocus={noop}
+      >
+        <MainChat
+          params={{ mode: "session", target: "one", ...authority }}
+          active
+          updateParams={noop}
+        />
+      </TileFrame>,
+    );
+    await act(async () => {});
+    expect(mainTile().classList.contains("lens-header-offset")).toBe(true);
+    expect(header().style.top).toBe("0px");
+    expect(header().style.maxHeight).toBe("max(0px, calc(100% - 0px))");
+
+    // 4) Moved back to alone in main: immediately restores the 48px under-header inset.
+    view.rerender(renderTiled(aloneState));
+    await act(async () => {});
+    expect(mainTile().classList.contains("lens-header-offset")).toBe(false);
+    expect(header().style.top).toBe("48px");
+    expect(header().style.maxHeight).toBe("max(0px, calc(100% - 48px))");
+  });
+});

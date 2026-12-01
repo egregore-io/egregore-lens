@@ -3,13 +3,89 @@
 // Obsidian Void, monochrome chrome, hairline borders not shadows, white
 // primary CTA with black text, member pills as restrained monochrome chips
 // with mono harness marks + status dots. No cardy SaaS styling, no brand hue.
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import type { NexusUi } from "../runtime";
 import { isLivePresence, visibleMembers } from "../model";
 import { HarnessMark, Presence } from "../shared";
 import type { ChannelMembershipSource } from "../store";
+
+function hasTypedNameTakenReason(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const record = err as Record<string, unknown>;
+  const direct = [record.code, record.reason, record.errorCode];
+  if (direct.some((v) => v === "name_taken")) return true;
+  const data = record.data;
+  if (data && typeof data === "object") {
+    const nested = data as Record<string, unknown>;
+    if (nested.code === "name_taken" || nested.reason === "name_taken") return true;
+  }
+  return false;
+}
+
+/**
+ * Normalizes channel-creation errors into user-facing copy, never leaking raw
+ * Electron/Tauri IPC wrappers ("Error invoking remote method… 502…") and
+ * placing ONLY verified channel-name conflicts directly on the name field (T-640).
+ * Generic conflicts (e.g. membership changed, duplicate member selection) stay
+ * on the form error with their actual explanation intact.
+ */
+export function formatNewChannelError(
+  err: unknown,
+  channelName?: string,
+): { fieldError: string | null; formError: string | null } {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  const stripped = raw
+    .replace(/^Error invoking remote method\s+['"][^'"]+['"]:\s*/i, "")
+    .replace(/^(?:Error|TypeError):\s*/i, "")
+    .trim();
+  const cleanName = (channelName ?? "").trim().replace(/^#+\s*/, "");
+
+  const isDuplicateChannelName =
+    hasTypedNameTakenReason(err) ||
+    /\bname_taken\b/i.test(stripped) ||
+    /\b(?:channel|thread)[_\s-]+(?:name[_\s-]+)?(?:already[_\s-]+)?(?:exists|taken)\b/i.test(stripped) ||
+    /\b(?:a\s+)?(?:channel|thread)\s+named\s+#?[^\s]+\s+already exists\b/i.test(stripped) ||
+    /\b(?:channel|thread)\b[^.\n]{0,40}\balready exists\b/i.test(stripped);
+
+  if (isDuplicateChannelName && cleanName) {
+    return {
+      fieldError: `A channel named #${cleanName} already exists`,
+      formError: null,
+    };
+  }
+
+  const withoutStatusPrefix = stripped
+    .replace(
+      /^(?:request failed|gateway error|gateway returned|http)\s*(?:\(\d{3}\)|\d{3})?:?\s*/i,
+      "",
+    )
+    .replace(/\b(?:status(?:\s+code)?|http)\s*\d{3}\b[:\s-]*/gi, "")
+    .replace(
+      /^\d{3}\s+(?:bad gateway|internal server error|service unavailable|conflict)[:\s-]*/i,
+      "",
+    )
+    .trim();
+
+  if (
+    !withoutStatusPrefix ||
+    /^\d{3}(?:\s+bad gateway|\s+internal server error|\s+service unavailable)?$/i.test(
+      withoutStatusPrefix,
+    ) ||
+    /error invoking remote method/i.test(withoutStatusPrefix)
+  ) {
+    return {
+      fieldError: null,
+      formError: "Could not complete request. Please try again.",
+    };
+  }
+
+  return {
+    fieldError: null,
+    formError: withoutStatusPrefix,
+  };
+}
 
 export function NewChannelModal({
   ui,
@@ -48,6 +124,7 @@ export function NewChannelModal({
   const [searchOpen, setSearchOpen] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [creating, setCreating] = useState(false);
+  const [fieldError, setFieldError] = useState<{ forName: string; message: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Captured form callbacks and pending batch writes belong to this opening.
   const opening = useMemo(() => ({ active: open, submitting: false }), [open]);
@@ -56,6 +133,11 @@ export function NewChannelModal({
     return () => { opening.active = false; };
   }, [opening, open]);
   const clean = name.trim().replace(/^#+\s*/, "");
+  const cleanRef = useRef(clean);
+  cleanRef.current = clean;
+  // Bind field errors strictly to the normalized channel name they were produced for.
+  const activeFieldError =
+    fieldError && fieldError.forName === clean ? fieldError.message : null;
 
   useEffect(() => {
     if (open) {
@@ -65,6 +147,7 @@ export function NewChannelModal({
       setQuery("");
       setSearchOpen(false);
       setSelected(new Set());
+      setFieldError(null);
       setError(null);
       setCreating(false);
     }
@@ -84,6 +167,7 @@ export function NewChannelModal({
     setQuery("");
     setSearchOpen(false);
     setSelected(new Set());
+    setFieldError(null);
     setError(null);
     setCreating(false);
   };
@@ -109,8 +193,10 @@ export function NewChannelModal({
       return;
     }
     if (!threadMemberMode && !clean) return;
+    const submittedName = clean;
     opening.submitting = true;
     setCreating(true);
+    setFieldError(null);
     setError(null);
     try {
       if (threadMemberMode) {
@@ -121,15 +207,24 @@ export function NewChannelModal({
           else await ui.removeThreadMember(threadName!, member, membershipSource);
         }
       } else if (onCreate) {
-        await onCreate(clean, selectedMembers);
+        await onCreate(submittedName, selectedMembers);
       } else if (ui) {
-        await ui.createThread(clean, selectedMembers);
+        await ui.createThread(submittedName, selectedMembers);
       }
       close();
     } catch (err) {
       if (!opening.active) return;
       opening.submitting = false;
-      setError(err instanceof Error ? err.message : String(err));
+      const formatted = formatNewChannelError(err, threadMemberMode ? undefined : submittedName);
+      if (formatted.fieldError && !threadMemberMode) {
+        // Ignore stale duplicate-name rejection if the user already edited the draft to another name.
+        if (cleanRef.current === submittedName) {
+          setFieldError({ forName: submittedName, message: formatted.fieldError });
+        }
+      } else {
+        setFieldError(null);
+      }
+      setError(formatted.formError);
       setCreating(false);
     }
   };
@@ -200,17 +295,31 @@ export function NewChannelModal({
           <label className="nx-field-label" htmlFor="nx-new-channel-name">
             Channel name
           </label>
-          <div className="nx-input">
+          <div className="nx-input" data-invalid={activeFieldError ? "true" : undefined}>
             <span className="nx-input-prefix">#</span>
             <input
               id="nx-new-channel-name"
               className="nx-input-field"
               autoFocus
+              aria-invalid={activeFieldError ? true : undefined}
+              aria-describedby={activeFieldError ? "nx-new-channel-name-error" : undefined}
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value);
+                if (fieldError) setFieldError(null);
+              }}
               placeholder="e.g. backend"
             />
           </div>
+          {activeFieldError ? (
+            <div
+              id="nx-new-channel-name-error"
+              className="nx-modal-error nx-field-error"
+              role="alert"
+            >
+              {activeFieldError}
+            </div>
+          ) : null}
         </>
       ) : null}
 
@@ -303,7 +412,11 @@ export function NewChannelModal({
         </>
       ) : null}
 
-      {error ? <div className="nx-modal-error">{error}</div> : null}
+      {error ? (
+        <div className="nx-modal-error" role="alert">
+          {error}
+        </div>
+      ) : null}
     </ModalDialog>,
     document.body,
   );

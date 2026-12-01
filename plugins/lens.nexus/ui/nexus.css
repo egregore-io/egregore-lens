@@ -695,6 +695,55 @@
   font-size: var(--lens-font-ui-size);
   color: var(--lens-text-normal, #ddd);
 }
+.nx-main[data-standalone="true"] {
+  box-sizing: border-box;
+  padding-top: var(--lens-header-height, 48px);
+}
+.nx-chat-plane .lens-chat-panel-header {
+  display: flex;
+  flex-direction: column;
+}
+.nx-conversation-banners {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-2, 8px);
+  padding: var(--lens-space-2, 8px) var(--lens-space-4, 18px);
+  min-height: 0;
+  flex: 0 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.nx-conversation-banners:empty {
+  display: none;
+  padding: 0;
+}
+.nx-conversation-banners .nx-banner,
+.nx-conversation-banners .nx-conversation-error,
+.nx-conversation-banners .nx-offline-mark {
+  margin: 0;
+  flex-shrink: 0;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.nx-banner-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+.nx-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-2, 6px);
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.nx-banner-actions button {
+  margin-left: 0;
+}
 .nx-conversation-error {
   display: flex;
   align-items: center;
@@ -1946,6 +1995,12 @@
 }
 .nx-input:focus-within {
   border-color: color-mix(in srgb, var(--lens-text-primary) 32%, transparent);
+}
+.nx-input[data-invalid="true"] {
+  border-color: var(--lens-danger);
+}
+.nx-field-error {
+  margin-top: var(--lens-space-1, 4px);
 }
 .nx-input-prefix {
   font: 400 var(--lens-text-sm, 15px) / 1 var(--lens-font-mono);

@@ -168,6 +168,9 @@ export type SurfaceFrameContextValue = Readonly<{
   /** The store key the frame reads (the surface id, or a frame-local id). */
   key: string;
   placement: SurfacePlacement;
+  /** True only when the surface body sits directly beneath the floating global
+   *  app header without an enclosing frame row or body offset. */
+  underAppHeader: boolean;
 }>;
 
 export const SurfaceFrameContext = createContext<SurfaceFrameContextValue | null>(null);
@@ -175,6 +178,13 @@ export const SurfaceFrameContext = createContext<SurfaceFrameContextValue | null
 /** Where the surface is drawn now, or null outside any frame. */
 export function useSurfaceFramePlacement(): SurfacePlacement | null {
   return useContext(SurfaceFrameContext)?.placement ?? null;
+}
+
+/** Whether the enclosing SurfaceFrame body sits directly beneath the floating
+ *  global app header, or null when mounted outside any SurfaceFrame. */
+export function useSurfaceFrameUnderAppHeader(): boolean | null {
+  const frame = useContext(SurfaceFrameContext);
+  return frame ? frame.underAppHeader : null;
 }
 
 /**

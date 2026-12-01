@@ -20,6 +20,7 @@ import asyncio
 import hashlib
 import os
 import stat
+import threading
 from pathlib import Path
 
 import pytest
@@ -425,3 +426,150 @@ def test_atomic_replace_binary_staged_file_keeps_staged_intact_on_short_write(tm
         )
     # Must never truncate staged_path in place on write failure.
     assert staged_path.read_bytes() == original
+
+
+def test_discard_owner_handoff_window_never_leaks_staging_dir(tmp_path):
+    """Bob's P2 control: Discard arriving after stage_owner_active=False but before
+    stage_lock.release() waits for stage_lock and deletes staging_dir + undo files."""
+    deck = tmp_path / "handoff.pptx"
+    original = b"PK\x03\x04\x00\x00original-handoff-bytes"
+    deck.write_bytes(original)
+
+    _open_in_files(deck)
+    opened = _begin_binary(deck)
+    assert opened["editable"] is True
+    grant_id = opened["grant_id"]
+    staged_path = Path(opened["staged_path"])
+    staging_dir = staged_path.parent
+    history_dir = staging_dir / "history"
+    history_dir.mkdir()
+    snap = history_dir / "snap-1.pptx"
+    last_good = history_dir / "last_good.pptx"
+    snap.write_bytes(b"undo-snapshot")
+    last_good.write_bytes(b"last-good-snapshot")
+
+    with file_edit._lock:
+        grant = file_edit._state.binary_grants[grant_id]
+        assert grant.stage_owner_active is False
+
+    # Simulate the exact handoff window in _release_binary_stage_lock:
+    # owner already cleared stage_owner_active = False under _lock,
+    # and still holds grant.stage_lock right before calling release().
+    assert grant.stage_lock.acquire(blocking=False)
+
+    discard_results: list[dict] = []
+    discard_done = threading.Event()
+
+    def run_discard() -> None:
+        try:
+            discard_results.append(_discard_binary(grant_id, visit_id=VISIT))
+        finally:
+            discard_done.set()
+
+    t = threading.Thread(target=run_discard, daemon=True)
+    t.start()
+
+    # Discard must wait on stage_lock (must not unlink while owner holds stage_lock)
+    # and must NOT hold file_edit._lock while waiting.
+    assert not discard_done.wait(timeout=0.05)
+    assert staging_dir.is_dir()
+    assert staged_path.is_file()
+    assert snap.is_file()
+    assert last_good.is_file()
+    with file_edit._lock:
+        assert grant_id not in file_edit._state.binary_grants
+        assert grant.discard_requested is True
+
+    # Now owner finishes stage_lock.release(); Discard completes cleanup.
+    grant.stage_lock.release()
+    assert discard_done.wait(timeout=5)
+    t.join(timeout=5)
+    assert not t.is_alive()
+
+    assert len(discard_results) == 1
+    assert discard_results[0]["discarded"] is True
+    assert not staging_dir.exists()
+    assert not staged_path.exists()
+    assert not snap.exists()
+    assert not last_good.exists()
+    assert deck.read_bytes() == original
+
+    retired = _save_binary(grant_id, deck, str(staged_path), "act-after-handoff-discard")
+    assert retired["status"] == "refused"
+    assert retired["refusal"] == "retired"
+
+
+def test_concurrent_discard_during_active_save_defers_cleanup_to_save_finalizer(
+    tmp_path, monkeypatch
+):
+    """Concurrent Discard during active save_binary_file_edit returns immediately without
+    unlinking mid-I/O, and Save's _release_binary_stage_lock deletes staging_dir on exit."""
+    deck = tmp_path / "save-discard-race.pptx"
+    original = b"PK\x03\x04\x00\x00original-save-race"
+    updated = b"PK\x03\x04\x00\x00updated-save-race"
+    deck.write_bytes(original)
+
+    _open_in_files(deck)
+    opened = _begin_binary(deck)
+    assert opened["editable"] is True
+    grant_id = opened["grant_id"]
+    staged_path = Path(opened["staged_path"])
+    staging_dir = staged_path.parent
+    staged_path.write_bytes(updated)
+    history_dir = staging_dir / "history"
+    history_dir.mkdir()
+    (history_dir / "last_good.pptx").write_bytes(updated)
+
+    entered = threading.Event()
+    resume = threading.Event()
+    save_results: list[dict] = []
+    save_errors: list[BaseException] = []
+
+    def paused_failing_after_staging(grant) -> None:
+        assert isinstance(grant, file_edit._BinaryGrant)
+        with file_edit._lock:
+            assert grant.stage_owner_active is True
+        assert grant.stage_lock.locked()
+        entered.set()
+        assert resume.wait(timeout=5)
+        raise OSError("injected failure after staging")
+
+    monkeypatch.setattr(file_edit, "_after_staging", paused_failing_after_staging)
+
+    def run_save() -> None:
+        try:
+            save_results.append(
+                _save_binary(grant_id, deck, str(staged_path), "act-save-during-discard")
+            )
+        except BaseException as exc:  # noqa: BLE001
+            save_errors.append(exc)
+
+    t = threading.Thread(target=run_save, daemon=True)
+    t.start()
+    assert entered.wait(timeout=5)
+
+    # Discard runs concurrently while Save holds stage_lock with stage_owner_active=True.
+    discard_res = _discard_binary(grant_id, visit_id=VISIT)
+    assert discard_res["discarded"] is True
+    # Must NOT unlink staging_dir while Save still holds stage_lock.
+    assert staging_dir.is_dir()
+    assert staged_path.is_file()
+
+    # Let Save resume and exit via its failure path.
+    resume.set()
+    t.join(timeout=5)
+    assert not t.is_alive()
+
+    assert not save_errors
+    assert len(save_results) == 1
+    assert save_results[0]["status"] == "failed"
+
+    # Save's _release_binary_stage_lock must have cleaned up staging_dir and released lock.
+    assert not staging_dir.exists()
+    assert not staged_path.exists()
+    assert deck.read_bytes() == original
+    with file_edit._lock:
+        assert grant_id not in file_edit._state.binary_grants
+    retired = _save_binary(grant_id, deck, str(staged_path), "act-after-failed-save-discard")
+    assert retired["status"] == "refused"
+    assert retired["refusal"] == "retired"

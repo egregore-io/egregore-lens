@@ -1330,3 +1330,124 @@ def test_concurrent_save_refused_during_normal_apply_ops_then_succeeds(
     assert final_save["written"] is True
     assert deck_path.read_bytes() != original_bytes
     assert not Path(staged_path).parent.exists()
+
+
+def test_real_dispatch_discard_during_apply_ops_cleans_stage_and_history_on_exit(
+    tmp_path: Path, monkeypatch
+):
+    from lens_slides import backend
+
+    deck_path = tmp_path / "discard-handoff-real.pptx"
+    _create_fixture_pptx(deck_path)
+    original_bytes = deck_path.read_bytes()
+    _open_in_files(deck_path)
+
+    begin_res = _run(
+        dispatch(
+            "workspace.begin_binary_file_edit",
+            {"path": str(deck_path), "visit_id": VISIT},
+            object(),
+        )
+    )
+    assert begin_res.editable is True
+    grant_id = begin_res.grant_id
+    staged_path = begin_res.staged_path
+    assert grant_id and staged_path
+    staging_dir = Path(staged_path).parent
+
+    # Perform 1 real apply_ops so history/ snapshots and last_good.pptx exist in staging_dir.
+    first = _run(
+        dispatch(
+            "slides.apply_ops",
+            {
+                "grant_id": grant_id,
+                "staged_path": staged_path,
+                "ops": [{"op": "set_notes", "slideIndex": 1, "notes": "First edit"}],
+            },
+            object(),
+        )
+    ).model_dump()
+    assert first["applied"] == 1
+    hist = backend._get_history(grant_id)
+    assert hist.last_good_snap is not None and hist.last_good_snap.is_file()
+    assert len(hist.undo_stack) == 1 and hist.undo_stack[0].is_file()
+
+    real_apply_single_op = backend._apply_single_op
+    entered_event = threading.Event()
+    resume_event = threading.Event()
+    apply_results: list[dict] = []
+    apply_errors: list[BaseException] = []
+
+    def paused_apply_single_op(staged: Path, op_spec: dict, *, binary: Path) -> None:
+        entered_event.set()
+        assert resume_event.wait(timeout=5)
+        real_apply_single_op(staged, op_spec, binary=binary)
+
+    monkeypatch.setattr(backend, "_apply_single_op", paused_apply_single_op)
+
+    def run_apply() -> None:
+        try:
+            res = _run(
+                dispatch(
+                    "slides.apply_ops",
+                    {
+                        "grant_id": grant_id,
+                        "staged_path": staged_path,
+                        "ops": [{"op": "set_notes", "slideIndex": 1, "notes": "Second edit"}],
+                    },
+                    object(),
+                )
+            ).model_dump()
+            apply_results.append(res)
+        except BaseException as exc:  # noqa: BLE001
+            apply_errors.append(exc)
+
+    t = threading.Thread(target=run_apply, daemon=True)
+    t.start()
+    assert entered_event.wait(timeout=5)
+
+    # Invoke real workspace.discard_binary_file_edit while apply_ops holds stage_lock.
+    discard_res = _run(
+        dispatch(
+            "workspace.discard_binary_file_edit",
+            {"grant_id": grant_id, "visit_id": VISIT},
+            object(),
+        )
+    ).model_dump()
+    assert discard_res["discarded"] is True
+    # Staging dir and history snapshots must stay intact while apply_ops is active.
+    assert staging_dir.is_dir()
+    assert Path(staged_path).is_file()
+    assert hist.last_good_snap.is_file()
+
+    # Resume apply_ops and wait for hold_binary_stage_lock to release & clean up.
+    resume_event.set()
+    t.join(timeout=5)
+    assert not t.is_alive()
+    monkeypatch.setattr(backend, "_apply_single_op", real_apply_single_op)
+
+    assert not apply_errors
+    assert len(apply_results) == 1
+    # Once apply_ops exits, staging_dir (staged deck + all history/undo snapshots) is deleted.
+    assert not staging_dir.exists()
+    assert not Path(staged_path).exists()
+    assert not hist.last_good_snap.exists()
+    assert deck_path.read_bytes() == original_bytes
+
+    retired_save = _run(
+        dispatch(
+            "workspace.save_binary_file_edit",
+            {
+                "grant_id": grant_id,
+                "path": str(deck_path),
+                "staged_path": staged_path,
+                "action_id": "act-after-slides-discard",
+                "confirmed": True,
+                "visit_id": VISIT,
+            },
+            object(),
+        )
+    ).model_dump()
+    assert retired_save["status"] == "refused"
+    assert retired_save["refusal"] == "retired"
+    assert deck_path.read_bytes() == original_bytes

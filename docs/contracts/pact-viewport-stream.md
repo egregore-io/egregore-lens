@@ -272,6 +272,23 @@ after current source/runtime validation and a successful read. Old failed
 requests cannot pause a replacement mount or authentication generation; multiple
 consumers of one pending read must not report duplicate failure incidents.
 
+When a mounted or cold-restored exact-bound session lane (`(gateway, agentId,
+sessionId)`) receives positive Gateway proof of HTTP `410` with
+`code == "session_not_retained"` (from `queue_snapshot` or
+`submission_recovery`, including one bounded read-only `queue_snapshot`
+existence check when a bound exact pane's roster row is absent after refresh),
+Lens retires only that exact `(gateway, agentId, sessionId)` identity for the
+active `historySourceEpoch` without invalidating Gateway health or marking Nexus
+offline. Polling timers, history reads, runtime-snapshot/control watches, and
+submission recovery stop for that retired session without touching live tabs or
+a replacement agent sharing the display name; non-410 errors (such as generic
+`404` or `502`), `200` responses, or a missing roster row alone never infer
+deletion, and history, observation, composer, and writes stay gated by existing
+authority checks. The pane renders a quiet inline `"This session no longer
+exists"` notice and offers `Close` only when the host `SurfaceContract` owns an
+executable close delegate (`actions.canClose === true`, omitted in placements
+such as detached native windows that lack a layout close delegate).
+
 1. PACT is the only durable row authority. WebStream/AG-UI events are live
    overlays and invalidation hints; Lens viewport rows are rebuildable shadows.
 2. Every durable lane has an isolated cache key containing `session_id`, the

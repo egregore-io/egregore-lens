@@ -1620,7 +1620,8 @@ function makeLazySurface(
         updateParams={(next, options) =>
           props.updateParams(next as Record<string, unknown>, options)
         }
-        {...(typeof props.contract?.actions?.close === "function"
+        {...(props.contract?.actions?.canClose === true &&
+        typeof props.contract?.actions?.close === "function"
           ? { close: () => props.contract.actions.close() }
           : {})}
       />

@@ -204,6 +204,7 @@ describe("surface contract builder", () => {
       },
     });
 
+    expect(contract.actions.canClose).toBe(true);
     contract.actions.focus();
     contract.actions.updateParams({ mode: "review" });
     expect(contract.actions.split?.({ kind: "chat" })).toBe("split-surface");
@@ -219,6 +220,20 @@ describe("surface contract builder", () => {
       "native:editor",
       "close:editor",
     ]);
+
+    const withoutClose = buildSurfaceContractFromInstance({
+      surface: surface({ id: "native-editor", kind: "extension" }),
+      active: true,
+      frame: "native",
+    });
+    expect(withoutClose.actions.canClose).toBe(false);
+
+    const lockedWithLayout = buildSurfaceContractFromInstance({
+      surface: surface({ id: "locked-editor", kind: "extension", closePolicy: "locked" }),
+      active: true,
+      layoutActions: { closeSurface() {} },
+    });
+    expect(lockedWithLayout.actions.canClose).toBe(false);
   });
 
   it("builds a surface contract registry from structural layout state", () => {

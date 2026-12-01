@@ -118,7 +118,10 @@ export function buildSurfaceContract(
     tenancy: buildSurfaceTenancy(input.chrome.regionId, input.tenancy),
     ...(input.chat !== undefined ? { chat: input.chat } : {}),
     capabilities: input.capabilities,
-    actions: input.actions,
+    actions: {
+      ...input.actions,
+      canClose: input.actions.canClose ?? false,
+    },
     bus: input.bus,
     storage: input.storage,
   };
@@ -389,6 +392,9 @@ function surfaceActions({
   splitDirection: TileDirection;
   surface: SurfaceInstance;
 }): SurfaceActions {
+  const canClose =
+    typeof layoutActions?.closeSurface === "function" &&
+    surface.closePolicy !== "locked";
   return {
     updateParams(params, options) {
       layoutActions?.updateSurfaceParams?.(surface.id, params, options);
@@ -399,6 +405,7 @@ function surfaceActions({
     close() {
       layoutActions?.closeSurface?.(surface.id);
     },
+    canClose,
     ...(layoutActions?.splitSurface
       ? {
           split(input: SurfaceOpenInput) {

@@ -882,6 +882,8 @@ export type SurfaceActions = {
   updateParams(params: PaneParams, options?: SurfaceUpdateOptions): void;
   focus(): void;
   close(): void;
+  /** True only when the host owns an executable close delegate for this surface. */
+  canClose?: boolean;
   split?(input: SurfaceOpenInput): string;
   float?(): void;
   openNative?(): Promise<void>;

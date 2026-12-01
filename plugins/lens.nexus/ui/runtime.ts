@@ -1247,6 +1247,55 @@ export class NexusUi {
     return Boolean(retired && retired.epoch === this.historySourceEpoch);
   }
 
+  /**
+   * Perform one bounded read-only existence check when an exact-bound lane's
+   * roster row is absent after refresh. Only positive typed 410
+   * `session_not_retained` retires that exact session; any other outcome
+   * (200, non-410 error, disconnect, or source change) falls through.
+   */
+  private async probeUnretainedExactSession(
+    target: string,
+    exact: NexusSessionLaneAuthority,
+  ): Promise<boolean> {
+    if (this.isSessionUnretained(target, exact)) return true;
+    const snap = this.store.getSnapshot();
+    if (
+      this.disposed ||
+      this.sessionLoginPending ||
+      snap.gatewayOffline ||
+      this.store.replacingPublishedAuthority ||
+      snap.status?.connected !== true ||
+      !this.laneSourceCurrent(exact)
+    ) {
+      return false;
+    }
+    let snapshot: unknown;
+    try {
+      snapshot = await this.readSessionSource<unknown>("queue_snapshot", {
+        name: target,
+        agentId: exact.agentId,
+        sessionId: exact.sessionId,
+        ...(exact.gatewayUrl ? { gateway: exact.gatewayUrl } : {}),
+      });
+    } catch {
+      return false;
+    }
+    if (
+      this.disposed ||
+      this.sessionLoginPending ||
+      !this.laneSourceCurrent(exact) ||
+      !isQueueSnapshotSessionNotRetained(snapshot)
+    ) {
+      return false;
+    }
+    this.retireUnretainedSession(target, exact, {
+      gateway: exact.gatewayUrl ?? this.laneGateway(exact),
+      agentId: exact.agentId,
+      sessionId: exact.sessionId,
+    });
+    return true;
+  }
+
   private pruneExpiredUnretainedSessions(): void {
     let changed = false;
     for (const [key, entry] of this.unretainedSessions) {
@@ -2415,8 +2464,11 @@ export class NexusUi {
     }
     if (exact && !this.memberForAgent(target, exact)) {
       this.restoreKeptSession(target, exact);
-      return this.store.refresh().then(() => {
+      return this.store.refresh().then(async () => {
         if (!this.memberForAgent(target, exact)) {
+          if (await this.probeUnretainedExactSession(target, exact)) {
+            return;
+          }
           throw new Error(
             "session projection no longer matches the exact selected agent and runtime session",
           );
@@ -2541,7 +2593,7 @@ export class NexusUi {
       // The cache route checks the captured operator and exact lane locally.
       // Its first paint need not wait for the network roster or queue.
       this.restoreKeptSession(target, authority);
-      return verified.then(() => {
+      return verified.then(async () => {
         if (
           this.disposed || this.sessionLoginPending ||
           sourceEpoch !== this.sessionSourceEpoch
@@ -2562,6 +2614,9 @@ export class NexusUi {
           );
         }
         if (exact && !this.memberForAgent(target, exact)) {
+          if (await this.probeUnretainedExactSession(target, exact)) {
+            return;
+          }
           throw new Error(
             "session projection no longer matches the exact selected agent and runtime session",
           );

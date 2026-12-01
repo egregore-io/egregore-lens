@@ -702,7 +702,6 @@
 .nx-chat-plane .lens-chat-panel-header {
   display: flex;
   flex-direction: column;
-  max-height: min(168px, 38%);
 }
 .nx-conversation-banners {
   display: flex;
@@ -710,7 +709,7 @@
   gap: var(--lens-space-2, 8px);
   padding: var(--lens-space-2, 8px) var(--lens-space-4, 18px);
   min-height: 0;
-  max-height: 100%;
+  flex: 0 1 auto;
   overflow-y: auto;
   overscroll-behavior: contain;
 }

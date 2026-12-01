@@ -93,11 +93,12 @@ export function pruneDismissedCategory(
   dismissed: ReadonlySet<string>,
   laneKey: string,
   category: ConversationBannerCategory,
+  keepKey?: string | null,
 ): Set<string> {
   const prefix = `${laneKey}\0${category}\0`;
   let changed = false;
   for (const key of dismissed) {
-    if (key.startsWith(prefix)) {
+    if (key.startsWith(prefix) && key !== keepKey) {
       changed = true;
       break;
     }
@@ -105,7 +106,7 @@ export function pruneDismissedCategory(
   if (!changed) return dismissed as Set<string>;
   const next = new Set<string>();
   for (const key of dismissed) {
-    if (!key.startsWith(prefix)) next.add(key);
+    if (!key.startsWith(prefix) || key === keepKey) next.add(key);
   }
   return next;
 }

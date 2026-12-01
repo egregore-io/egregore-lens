@@ -448,4 +448,115 @@ describe("T-640 NewChannelModal duplicate and transport error formatting", () =>
     expect(within(dialog).queryByText("A channel named #test already exists")).toBeNull();
     expect(nameInput.getAttribute("aria-invalid")).toBeNull();
   });
+
+  it("preserves generic 409/duplicate conflicts as form errors without mislabeling the channel name field (T-640 R2)", async () => {
+    expect(
+      formatNewChannelError(
+        new Error("409 Conflict: the selected membership changed; try again"),
+        "ops",
+      ),
+    ).toEqual({
+      fieldError: null,
+      formError: "the selected membership changed; try again",
+    });
+    expect(
+      formatNewChannelError(new Error("Duplicate member selection"), "ops"),
+    ).toEqual({
+      fieldError: null,
+      formError: "Duplicate member selection",
+    });
+    expect(
+      formatNewChannelError(
+        Object.assign(new Error("conflict"), { reason: "name_taken" }),
+        "ops",
+      ),
+    ).toEqual({
+      fieldError: "A channel named #ops already exists",
+      formError: null,
+    });
+
+    const onCreate = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("409 Conflict: the selected membership changed; try again"));
+    render(<NewChannelModal open onClose={() => {}} members={[]} onCreate={onCreate} />);
+    const dialog = screen.getByRole("dialog", { name: "New channel" });
+    const nameInput = within(dialog).getByLabelText("Channel name");
+    fireEvent.change(nameInput, { target: { value: "ops" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
+
+    expect(
+      await within(dialog).findByText("the selected membership changed; try again"),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText(/already exists/i)).toBeNull();
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+  });
+
+  it("does not apply a late duplicate-name rejection to a newer edited channel name draft (T-640 R2)", async () => {
+    let rejectFirst!: (err: unknown) => void;
+    const onCreate = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject;
+        }),
+    );
+    render(<NewChannelModal open onClose={() => {}} members={[]} onCreate={onCreate} />);
+    const dialog = screen.getByRole("dialog", { name: "New channel" });
+    const nameInput = within(dialog).getByLabelText("Channel name");
+
+    fireEvent.change(nameInput, { target: { value: "taken" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
+
+    // Edit draft to a new name while the first request is still pending.
+    fireEvent.change(nameInput, { target: { value: "new-room" } });
+
+    await act(async () => {
+      rejectFirst(Object.assign(new Error("channel already exists"), { reason: "name_taken" }));
+      await Promise.resolve();
+    });
+
+    expect(within(dialog).queryByText(/already exists/i)).toBeNull();
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+    expect(nameInput.getAttribute("aria-describedby")).toBeNull();
+  });
+});
+
+describe("T-631 R2 host inset, available-space clamp, and A->B->A dismissal policy", () => {
+  it("seats live right-rail side-chat banners at top 0px and clamps header maxHeight to available space", async () => {
+    const mounted = await mountConversation({ warning: "Gateway recording gap" });
+    const SideChat = makeSideChat(mounted.ui);
+    const sideView = render(
+      <SideChat
+        params={{ mode: "session", target: "one", ...authority }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    await act(async () => {});
+    const sideHeader = sideView.container.querySelector(".lens-chat-panel-header") as HTMLElement | null;
+    expect(sideHeader).not.toBeNull();
+    expect(sideHeader!.style.top).toBe("0px");
+    expect(sideHeader!.style.maxHeight).toContain("calc(100% - ");
+  });
+
+  it("re-surfaces a dismissed warning A after changing to warning B and returning to A without an empty poll", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const mounted = await mountConversation({ warning: "warning A" });
+    expect(screen.getByTestId("recording-warning-banner").textContent).toContain("warning A");
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss recording warning" }));
+    expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
+
+    mounted.setWarning("warning B");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(screen.getByTestId("recording-warning-banner").textContent).toContain("warning B");
+
+    // Returning directly to warning A (without null poll) must surface the renewed warning A.
+    mounted.setWarning("warning A");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(screen.getByTestId("recording-warning-banner").textContent).toContain("warning A");
+  });
 });

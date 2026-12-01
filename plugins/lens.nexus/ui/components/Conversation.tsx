@@ -281,6 +281,7 @@ function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
           contract={contract}
           surfaceId={identity.surfaceId}
           className="nx-chat-plane"
+          topChromeInsetPx={surfaceRole === "side" ? 0 : undefined}
           header={
             <div className="nx-conversation-banners" data-testid="nexus-conversation-banners">
               <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
@@ -1997,35 +1998,82 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       });
     }, []);
     const clearDismissedCategory = useCallback(
-      (laneKey: string, category: ConversationBannerCategory) => {
-        setDismissedBanners((prev) => pruneDismissedCategory(prev, laneKey, category));
+      (
+        laneKey: string,
+        category: ConversationBannerCategory,
+        keepKey?: string | null,
+      ) => {
+        setDismissedBanners((prev) =>
+          pruneDismissedCategory(prev, laneKey, category, keepKey),
+        );
       },
       [],
     );
 
+    const activeRecordingDismissKey =
+      mode === "session" && recordingWarning !== null
+        ? bannerDismissKey(sessionLaneKey, "recording-warning", recordingWarning)
+        : null;
+    const activeLoadErrorDismissKey = (() => {
+      if (!loadError || loadError.laneKey !== sessionLaneKey) return null;
+      const formatted = formatLoadErrorBanner(loadError.message, loadError.detail);
+      return bannerDismissKey(
+        sessionLaneKey,
+        "load-error",
+        `${formatted.message}\n${formatted.detail ?? ""}`,
+      );
+    })();
+    const activeQueueAuthorityDismissKey =
+      mode === "session" && !streamSnapshot.queueAuthority.available
+        ? bannerDismissKey(
+            sessionLaneKey,
+            "queue-authority",
+            `${streamSnapshot.queueAuthority.phase ?? ""}\n${streamSnapshot.queueAuthority.error ?? ""}`,
+          )
+        : null;
+    const activeModelRetryDismissKey =
+      mode === "session" && sessionModelSnapshot.retryDraft
+        ? bannerDismissKey(
+            sessionLaneKey,
+            "model-retry",
+            `${sessionModelSnapshot.retryDraft.error.message}\n${retryModelError ?? ""}`,
+          )
+        : null;
+
+    // Clear dismissed keys for a category whenever its banner clears OR changes
+    // to a different active signature (so A dismissed -> B visible -> A recurs
+    // re-surfaces the renewed A).
     useEffect(() => {
-      if (recordingWarning === null) {
-        clearDismissedCategory(sessionLaneKey, "recording-warning");
-      }
-    }, [clearDismissedCategory, recordingWarning, sessionLaneKey]);
+      clearDismissedCategory(
+        sessionLaneKey,
+        "recording-warning",
+        activeRecordingDismissKey,
+      );
+    }, [activeRecordingDismissKey, clearDismissedCategory, sessionLaneKey]);
 
     useEffect(() => {
-      if (!loadError || loadError.laneKey !== sessionLaneKey) {
-        clearDismissedCategory(sessionLaneKey, "load-error");
-      }
-    }, [clearDismissedCategory, loadError, sessionLaneKey]);
+      clearDismissedCategory(
+        sessionLaneKey,
+        "load-error",
+        activeLoadErrorDismissKey,
+      );
+    }, [activeLoadErrorDismissKey, clearDismissedCategory, sessionLaneKey]);
 
     useEffect(() => {
-      if (streamSnapshot.queueAuthority.available) {
-        clearDismissedCategory(sessionLaneKey, "queue-authority");
-      }
-    }, [clearDismissedCategory, sessionLaneKey, streamSnapshot.queueAuthority.available]);
+      clearDismissedCategory(
+        sessionLaneKey,
+        "queue-authority",
+        activeQueueAuthorityDismissKey,
+      );
+    }, [activeQueueAuthorityDismissKey, clearDismissedCategory, sessionLaneKey]);
 
     useEffect(() => {
-      if (!sessionModelSnapshot.retryDraft) {
-        clearDismissedCategory(sessionLaneKey, "model-retry");
-      }
-    }, [clearDismissedCategory, sessionLaneKey, sessionModelSnapshot.retryDraft]);
+      clearDismissedCategory(
+        sessionLaneKey,
+        "model-retry",
+        activeModelRetryDismissKey,
+      );
+    }, [activeModelRetryDismissKey, clearDismissedCategory, sessionLaneKey]);
 
     if (waitingForRoster && explicitSessionAuthority) {
       return <KeptSessionPreview ui={ui} target={target} authority={explicitSessionAuthority}
@@ -2228,6 +2276,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
               contract={contract}
               surfaceId={conversationIdentity.surfaceId}
               className="nx-chat-plane"
+              topChromeInsetPx={surfaceRole === "side" ? 0 : undefined}
               // T-470 & T-631: conversation banners and the compacting strip sit in
               // ChatPanel's header slot, pinned directly under the app's floating
               // header; their measured height joins the transcript's top occlusion
@@ -2517,7 +2566,12 @@ function KeptSessionPreview({ ui, target, authority, operator, surfaceRole }: {
     onSubmit: async () => { throw new Error("The live session is still connecting"); },
   });
   return <div className="nx-main" data-testid="nexus-conversation">
-    <ChatPanel contract={contract} surfaceId={identity.surfaceId} className="nx-chat-plane" />
+    <ChatPanel
+      contract={contract}
+      surfaceId={identity.surfaceId}
+      className="nx-chat-plane"
+      topChromeInsetPx={surfaceRole === "side" ? 0 : undefined}
+    />
   </div>;
 }
 

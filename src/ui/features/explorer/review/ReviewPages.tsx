@@ -484,7 +484,6 @@ function ReviewFloatingCardSlot({
       rawSlot && rawSlot.width > 0 && rawSlot.height > 0,
     );
     const paneInnerW = Math.max(0, bounds.right - bounds.left);
-    const paneInnerH = Math.max(0, bounds.bottom - bounds.top);
     const fallbackCardW = Math.min(
       DEFAULT_CARD_WIDTH,
       paneInnerW || DEFAULT_CARD_WIDTH,
@@ -508,15 +507,17 @@ function ReviewFloatingCardSlot({
       : { width: fallbackCardW, height: DEFAULT_CARD_HEIGHT };
 
     if (hasMeasuredSlot) {
+      const appliedMaxW = parseFloat(slotEl?.style.maxWidth ?? "");
+      const appliedMaxH = parseFloat(slotEl?.style.maxHeight ?? "");
       if (
-        !slotEl?.style.maxWidth ||
-        (paneInnerW > 0 && rawSlot!.width < paneInnerW - 1)
+        !Number.isFinite(appliedMaxW) ||
+        rawSlot!.width < appliedMaxW - 1
       ) {
         unconstrainedSizeRef.current.width = rawSlot!.width;
       }
       if (
-        !slotEl?.style.maxHeight ||
-        (paneInnerH > 0 && rawSlot!.height < paneInnerH - 1)
+        !Number.isFinite(appliedMaxH) ||
+        rawSlot!.height < appliedMaxH - 1
       ) {
         unconstrainedSizeRef.current.height = rawSlot!.height;
       }

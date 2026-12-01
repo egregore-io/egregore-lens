@@ -1206,3 +1206,114 @@ it("maintains stable maxHeight across successive ResizeObserver notifications on
     getSpy.mockRestore();
   }
 });
+
+it.each([
+  {
+    label: "width",
+    prop: "maxWidth" as const,
+    stage: new DOMRect(0, 0, 640, 480),
+    sheet: new DOMRect(20, 20, 600, 440),
+    noteAnchor: { page: 1, x: 0.15, y: 0.1, width: 0.5, height: 0.7 },
+    natural: { width: 300, height: 220 },
+    expected: [206, 206, 206, 206],
+  },
+  {
+    label: "height",
+    prop: "maxHeight" as const,
+    stage: new DOMRect(0, 0, 400, 310),
+    sheet: new DOMRect(20, 20, 360, 250),
+    noteAnchor: { page: 1, x: 0.1, y: 0.12, width: 0.7, height: 0.4 },
+    natural: { width: 280, height: 280 },
+    expected: [136, 136, 136, 136],
+  },
+])(
+  "maintains stable auto beside-mark $label cap across successive ResizeObserver notifications",
+  ({ prop, stage, sheet, noteAnchor, natural, expected }) => {
+    const note1 = {
+      id: "n1",
+      number: 1,
+      version: 1,
+      anchor: noteAnchor,
+      entries: [{ author: "Earl", body: "Auto cap stability", time: "now" }],
+      resolved: false,
+      state: "unsent" as const,
+    };
+
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      });
+    const cafSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation(() => {});
+
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    const OriginalResizeObserver = globalThis.ResizeObserver;
+    class FakeResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver =
+      FakeResizeObserver as unknown as typeof ResizeObserver;
+
+    const getSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("review-media-stage")) return stage;
+        if (this.classList.contains("review-page-scroll")) return stage;
+        if (this.classList.contains("review-sheet")) return sheet;
+        if (this.classList.contains("review-floating-card-slot")) {
+          const w = Math.min(
+            natural.width,
+            parseFloat(this.style.maxWidth) || natural.width,
+          );
+          const h = Math.min(
+            natural.height,
+            parseFloat(this.style.maxHeight) || natural.height,
+          );
+          return new DOMRect(0, 0, w, h);
+        }
+        return new DOMRect(0, 0, 0, 0);
+      });
+
+    try {
+      const view = render(
+        <ReviewPages
+          {...props()}
+          filePath={`/docs/auto-${prop}.png`}
+          notes={[note1]}
+          activeNoteId="n1"
+          card={makeCard({ noteId: "n1", number: 1 })}
+        />,
+      );
+      const slot = view.container.querySelector(
+        ".review-floating-card-slot",
+      ) as HTMLElement;
+      const recorded: number[] = [parseFloat(slot.style[prop])];
+
+      for (let i = 0; i < 3; i++) {
+        act(() => {
+          for (const cb of resizeCallbacks) {
+            cb([], {} as ResizeObserver);
+          }
+          while (rafQueue.length) rafQueue.shift()!(0);
+        });
+        recorded.push(parseFloat(slot.style[prop]));
+      }
+
+      expect(recorded).toEqual(expected);
+    } finally {
+      globalThis.ResizeObserver = OriginalResizeObserver;
+      rafSpy.mockRestore();
+      cafSpy.mockRestore();
+      getSpy.mockRestore();
+    }
+  },
+);

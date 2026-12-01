@@ -36,7 +36,7 @@ export type PeekTarget =
   | { kind: "question"; ownerKey: string; setId: string; questionId?: string }
   | { kind: "ticket"; alias: string }
   | { kind: "decision"; alias: string }
-  | { kind: "file"; path: string; line?: number; projectId?: string | null }
+  | { kind: "file"; path: string; line?: number; projectId?: string | null; pending?: boolean; unavailable?: boolean }
   | {
       kind: "scoped";
       style: "agent" | "channel" | "link";
@@ -119,6 +119,14 @@ function hasDraft(card: HTMLElement | null) {
 
 const PeekCard = lazy(() => import("./peekCards"));
 
+function expandGrantKey(target: PeekTarget): string | null {
+  if (target.kind === "file") {
+    if (target.pending || target.unavailable) return null;
+    return `file:${target.path}:${target.line ?? ""}:${target.projectId ?? ""}`;
+  }
+  return target.kind;
+}
+
 export type PeekActionLabel = "Open" | "Open discussion" | "Go to board" | "Go to Action Board" | "Open chat" | "Open channel" | "Go to conversation";
 
 export type PeekActions = {
@@ -171,7 +179,24 @@ export function ReferencePeek({
   const inside = useContext(InsidePeek);
   const [open, setOpen] = useState(false);
   const [popout, setPopout] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [expandedGrant, setExpandedGrant] = useState<string | null>(null);
+  const currentGrant = expandGrantKey(target);
+  const expanded = Boolean(currentGrant && expandedGrant === currentGrant);
+  const setExpanded = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setExpandedGrant((prevGrant) => {
+        const prevExpanded = Boolean(currentGrant && prevGrant === currentGrant);
+        const resolved = typeof next === "function" ? next(prevExpanded) : next;
+        return resolved ? currentGrant : null;
+      });
+    },
+    [currentGrant],
+  );
+  useEffect(() => {
+    if (expandedGrant !== null && expandedGrant !== currentGrant) {
+      setExpandedGrant(null);
+    }
+  }, [expandedGrant, currentGrant]);
   const [focusInputRequest, setFocusInputRequest] = useState(0);
   const [discussionOpen, setDiscussionOpen] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -192,7 +217,7 @@ export function ReferencePeek({
   const close = useCallback(() => {
     pendingPopoutFocus.current = false;
     setPopout(false);
-    setExpanded(false);
+    setExpandedGrant(null);
     setDiscussionOpen(false);
     setEditing(false);
     setOpen(false);
@@ -215,7 +240,7 @@ export function ReferencePeek({
     setOpen(true);
     setExpanded(true);
     setFocusInputRequest((count) => count + 1);
-  }, []);
+  }, [setExpanded]);
   const togglePopout = useCallback((triggerEl?: HTMLElement | null) => {
     if (popout && open) {
       const targetEl = triggerEl ?? returnFocus.current ?? trigger;

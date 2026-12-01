@@ -192,4 +192,11 @@ describe("codeSpanReferences", () => {
       expect(parts(value), value).toEqual([]);
     }
   });
+
+  it("handles balanced brackets and trailing punctuation/quotes inside inline code spans", () => {
+    expect(parts("cat /home/earl/report(1).pdf!")).toEqual(["/home/earl/report(1).pdf"]);
+    expect(parts('"/home/earl/x.md"')).toEqual(["/home/earl/x.md"]);
+    expect(parts("(/home/earl/x[1].md):")).toEqual(["/home/earl/x[1].md"]);
+    expect(parts("(/home/earl/dir(1))")).toEqual(["/home/earl/dir(1)"]);
+  });
 });

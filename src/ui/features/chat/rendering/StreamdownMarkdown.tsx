@@ -21,20 +21,31 @@ import { remarkDiscussionBreaks } from "./remarkDiscussionBreaks";
 import { ChatCodeBlock } from "./ChatCodeBlock";
 import { ChatMarkdownTable } from "./ChatMarkdownTable";
 import {
+  decodeGeneratedTrailingPunct,
   linkifyBareLocalFilePaths,
   MarkdownPathLink,
+  sanitizeTrailingPathPunctuation,
 } from "./MarkdownPathLink";
 
-type AnchorProps = ComponentProps<typeof MarkdownPathLink>;
+type AnchorProps = ComponentProps<typeof MarkdownPathLink> & {
+  "data-lens-generated-punct"?: string;
+};
 
 /**
  * A link: one the references plugin made counts in its row's budget (live
  * while granted, else its plain text); an author's own link is as before.
  */
-function ReferenceAwareLink(props: AnchorProps) {
-  if (referenceMark(props.title) === "bare-agent") return <BareCodeAgentLink {...props} />;
-  if (referenceMark(props.title)) return <BudgetedReference {...props} />;
-  return <MarkdownPathLink {...props} />;
+function ReferenceAwareLink({
+  "data-lens-generated-punct": rawGeneratedPunct,
+  "data-trailing-punct": _ignoredTrailingPunct,
+  ...props
+}: AnchorProps) {
+  void _ignoredTrailingPunct;
+  const trailingPunct = decodeGeneratedTrailingPunct(rawGeneratedPunct);
+  const nextProps = trailingPunct ? { ...props, "data-trailing-punct": trailingPunct } : props;
+  if (referenceMark(props.title) === "bare-agent") return <BareCodeAgentLink {...nextProps} />;
+  if (referenceMark(props.title)) return <BudgetedReference {...nextProps} />;
+  return <MarkdownPathLink {...nextProps} />;
 }
 
 function BareCodeAgentLink(props: AnchorProps) {
@@ -52,9 +63,30 @@ const withGenerated = new WeakMap<object, ComponentType<AnchorProps>>();
 function generatedFirst(caller: ComponentType<AnchorProps>): ComponentType<AnchorProps> {
   let wrapped = withGenerated.get(caller);
   if (!wrapped) {
-    wrapped = function CallerLinkAfterReferences(props: AnchorProps) {
-      if (referenceMark(props.title)) return <ReferenceAwareLink {...props} />;
-      return createElement(caller, props);
+    wrapped = function CallerLinkAfterReferences({
+      "data-lens-generated-punct": rawGeneratedPunct,
+      "data-trailing-punct": _ignoredTrailingPunct,
+      ...callerProps
+    }: AnchorProps) {
+      void _ignoredTrailingPunct;
+      if (referenceMark(callerProps.title)) {
+        return (
+          <ReferenceAwareLink
+            {...callerProps}
+            {...(rawGeneratedPunct !== undefined ? { "data-lens-generated-punct": rawGeneratedPunct } : {})}
+          />
+        );
+      }
+      const trailingPunct = decodeGeneratedTrailingPunct(rawGeneratedPunct);
+      const rendered = createElement(caller, callerProps);
+      return trailingPunct ? (
+        <>
+          {rendered}
+          {trailingPunct}
+        </>
+      ) : (
+        rendered
+      );
     };
     withGenerated.set(caller, wrapped);
   }
@@ -63,15 +95,36 @@ function generatedFirst(caller: ComponentType<AnchorProps>): ComponentType<Ancho
 
 function BudgetedReference({ href, children, title, ...anchor }: AnchorProps) {
   const [live, place] = useReferenceSlot<HTMLSpanElement>();
-  if (!live) return <span ref={place} className="lens-ref-plain">{children}</span>;
+  const { "data-lens-generated-punct": rawGeneratedPunct, ...restAnchor } = anchor;
+  const trailingPunct =
+    decodeGeneratedTrailingPunct(rawGeneratedPunct) ??
+    sanitizeTrailingPathPunctuation(restAnchor["data-trailing-punct"]);
+  if (!live) {
+    return (
+      <>
+        <span ref={place} className="lens-ref-plain">{children}</span>
+        {trailingPunct}
+      </>
+    );
+  }
   const reference = referenceFromHref(href);
   let link;
   // An absolute path or a web link keeps the anchor it was parsed as; every
   // other reference (a `~/` path, a local address, an id) is drawn by its kind.
   if (reference && (reference.kind !== "path" || isHomePath(reference))) {
     const written = referenceMark(title) === "bare-agent" ? { ...reference, text: reference.value } : reference;
-    link = <ReferenceAnchor reference={written}>{children}</ReferenceAnchor>;
-  } else link = <MarkdownPathLink {...anchor} href={href}>{children}</MarkdownPathLink>;
+    link = <ReferenceAnchor reference={written} trailingPunct={trailingPunct}>{children}</ReferenceAnchor>;
+  } else {
+    link = (
+      <MarkdownPathLink
+        {...restAnchor}
+        href={href}
+        {...(trailingPunct ? { "data-trailing-punct": trailingPunct } : {})}
+      >
+        {children}
+      </MarkdownPathLink>
+    );
+  }
   return <span ref={place} className="lens-ref-slot">{link}</span>;
 }
 
@@ -114,7 +167,28 @@ function plainRelativeLinks() {
     node.properties = {};
   });
 }
-const PLAIN_LINKS_REHYPE = [plainRelativeLinks, ...Object.values(defaultRehypePlugins)] as RehypePlugins;
+function sanitizeWithTrailingPunct(): RehypePlugins[number] {
+  const sanitize = defaultRehypePlugins.sanitize;
+  if (!Array.isArray(sanitize)) return sanitize;
+  const [plugin, schema] = sanitize as [unknown, { attributes?: Record<string, unknown[]> } & Record<string, unknown>];
+  return [
+    plugin,
+    {
+      ...schema,
+      attributes: {
+        ...schema.attributes,
+        a: [...(schema.attributes?.a ?? []), "dataLensGeneratedPunct"],
+      },
+    },
+  ] as RehypePlugins[number];
+}
+
+const DEFAULT_REHYPE_PLUGINS = [
+  defaultRehypePlugins.raw,
+  sanitizeWithTrailingPunct(),
+  defaultRehypePlugins.harden,
+] as RehypePlugins;
+const PLAIN_LINKS_REHYPE = [plainRelativeLinks, ...DEFAULT_REHYPE_PLUGINS] as RehypePlugins;
 const PLAIN_LINKS_HTML_AS_TEXT_REHYPE = [plainRelativeLinks, ...HTML_AS_TEXT_REHYPE] as RehypePlugins;
 
 // References are found on the parsed tree, after GFM: prose text and inline
@@ -183,8 +257,8 @@ export default function StreamdownMarkdown({
 }: StreamdownMarkdownProps) {
   const rehypePlugins = relativeLinksAsText
     ? (htmlAsText ? PLAIN_LINKS_HTML_AS_TEXT_REHYPE : PLAIN_LINKS_REHYPE)
-    : (htmlAsText ? HTML_AS_TEXT_REHYPE : undefined);
-  const markdownContent = linkifyBareLocalFilePaths(content);
+    : (htmlAsText ? HTML_AS_TEXT_REHYPE : DEFAULT_REHYPE_PLUGINS);
+  const markdownContent = linkifyBareLocalFilePaths(content, { provenance: true });
   const merged = useMemo(() => {
     const caller = components?.a as ComponentType<AnchorProps> | string | undefined;
     return {

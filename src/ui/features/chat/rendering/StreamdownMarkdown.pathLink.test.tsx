@@ -7,8 +7,17 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
+import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import { resetReferenceDataForTests } from "@/ui/features/references/chips/referenceData";
 import StreamdownMarkdown from "./StreamdownMarkdown";
-import { parseLocalFileLink } from "./MarkdownPathLink";
+import {
+  exactLocalFileCandidates,
+  linkifyBareLocalFilePaths,
+  parseLocalFileLink,
+  sanitizeTrailingPathPunctuation,
+  splitTrailingPathPunctuation,
+} from "./MarkdownPathLink";
 
 vi.mock("@/stores/workbench/explorer", () => ({
   requestExplorerFileOpen: vi.fn(),
@@ -27,6 +36,7 @@ vi.mock("@/runtime/implementations/tauriCommands", () => ({
 }));
 
 afterEach(() => {
+  resetReferenceDataForTests();
   cleanup();
   vi.clearAllMocks();
 });
@@ -211,5 +221,153 @@ describe("Markdown links to local files from any harness", () => {
     const view = render(<StreamdownMarkdown content={`Literal \`[x](file://${FILE})\` here`} />);
     expect(view.container.querySelector("a")).toBeNull();
     expect(view.container.textContent).toContain(`[x](file://${FILE})`);
+  });
+});
+
+describe("trailing punctuation, bracket wrappers, and balanced internal brackets", () => {
+  it("splits trailing punctuation while preserving balanced internal brackets", () => {
+    expect(splitTrailingPathPunctuation("/home/user/Downloads/temp/x.md):")).toEqual([
+      "/home/user/Downloads/temp/x.md",
+      "):",
+    ]);
+    expect(splitTrailingPathPunctuation("/home/user/Downloads/temp/report(1).pdf):")).toEqual([
+      "/home/user/Downloads/temp/report(1).pdf",
+      "):",
+    ]);
+    expect(splitTrailingPathPunctuation("/home/user/Downloads/temp/dir(1))")).toEqual([
+      "/home/user/Downloads/temp/dir(1)",
+      ")",
+    ]);
+    expect(splitTrailingPathPunctuation("/home/user/Downloads/temp/x.md:42):")).toEqual([
+      "/home/user/Downloads/temp/x.md:42",
+      "):",
+    ]);
+    expect(splitTrailingPathPunctuation("/home/user/Downloads/temp/x.md#L12):")).toEqual([
+      "/home/user/Downloads/temp/x.md#L12",
+      "):",
+    ]);
+    expect(splitTrailingPathPunctuation("/tmp/x[1].md]:")).toEqual(["/tmp/x[1].md", "]:"]);
+  });
+
+  it("computes exactLocalFileCandidates only for stripped trailing punctuation and never for :line or #L", () => {
+    expect(
+      exactLocalFileCandidates(
+        "/home/user/Downloads/temp/x.md",
+        "/home/user/Downloads/temp/x.md",
+        "):",
+      ),
+    ).toEqual([
+      "/home/user/Downloads/temp/x.md):",
+      "/home/user/Downloads/temp/x.md)",
+    ]);
+    expect(exactLocalFileCandidates("/tmp/notes.md!", "/tmp/notes.md")).toEqual([]);
+    expect(exactLocalFileCandidates("/tmp/notes.md", "/tmp/notes.md", "!")).toEqual(["/tmp/notes.md!"]);
+    expect(exactLocalFileCandidates("/home/u/notes.md", "/home/u/notes.md", undefined, "!")).toEqual([
+      "/home/u/notes.md!",
+    ]);
+    expect(exactLocalFileCandidates("/tmp/x.md", "/tmp/x.md", "/../secret")).toEqual([]);
+    expect(sanitizeTrailingPathPunctuation("):")).toBe("):");
+    expect(sanitizeTrailingPathPunctuation("/../secret")).toBeUndefined();
+    expect(sanitizeTrailingPathPunctuation(".".repeat(17))).toBeUndefined();
+    expect(exactLocalFileCandidates("/tmp/App.tsx:90:", "/tmp/App.tsx")).toEqual([]);
+    expect(exactLocalFileCandidates("/tmp/x.md:42", "/tmp/x.md", "):")).toEqual([]);
+    expect(exactLocalFileCandidates("/tmp/x.md#L12", "/tmp/x.md", "):")).toEqual([]);
+    expect(exactLocalFileCandidates("/tmp/x.md", "/tmp/x.md")).toEqual([]);
+  });
+
+  it.each([
+    ["Earl's real case", "(note, /home/user/Downloads/temp/x.md):", "(note, ", "/home/user/Downloads/temp/x.md", "):"],
+    ["parens", "(/home/a/x.md)", "(", "/home/a/x.md", ")"],
+    ["brackets", "[/home/a/x.md]", "[", "/home/a/x.md", "]"],
+    ["braces", "{/home/a/x.md}", "{", "/home/a/x.md", "}"],
+    ["angles", "</home/a/x.md>", "<", "/home/a/x.md", ">"],
+    ["double quotes", '"/home/a/x.md"', '"', "/home/a/x.md", '"'],
+    ["single quotes", "'/home/a/x.md'", "'", "/home/a/x.md", "'"],
+    ["curly double quotes", "“/home/a/x.md”", "“", "/home/a/x.md", "”"],
+    ["curly single quotes", "‘/home/a/x.md’", "‘", "/home/a/x.md", "’"],
+    ["brackets with internal brackets and colon", "[/home/a/x[1].md]:", "[", "/home/a/x\\[1\\].md", "]:"],
+    ["parens with internal parens and bang", "(/home/a/report(1).pdf)!", "(", "/home/a/report(1).pdf", ")!"],
+  ])("linkifies %s with wrappers and punctuation outside the link", (_label, input, before, targetPath, after) => {
+    const out = linkifyBareLocalFilePaths(input);
+    expect(out.startsWith(before)).toBe(true);
+    expect(out.endsWith(after)).toBe(true);
+    expect(out).toContain(`[${targetPath}](`);
+  });
+
+  it.each([":", ",", ".", ";", "!", "?", "):", ").", "”", "’", '"', "'"])(
+    "strips trailing %s from bare absolute paths while keeping explicit destinations literal",
+    (punct) => {
+      const path = "/home/a/x.md";
+      const out = linkifyBareLocalFilePaths(`See ${path}${punct}`);
+      expect(out).toBe(`See [${path}](${path})${punct}`);
+      expect(splitTrailingPathPunctuation(`${path}${punct}`)).toEqual([path, punct]);
+      expect(parseLocalFileLink({ href: `${path}${punct}` })?.path).toBe(`${path}${punct}`);
+    },
+  );
+
+  it("protects authored Markdown links containing balanced or escaped parens in destinations", () => {
+    const input = "See [doc](/home/a/report(1).pdf) and [escaped](/home/a/report\\(1\\).pdf).";
+    expect(linkifyBareLocalFilePaths(input)).toBe(input);
+  });
+
+  it("renders Earl's exact case '(note, /home/user/Downloads/temp/x.md):' as a ready chip with ): outside", async () => {
+    const { requestExplorerFileOpen } = await import("@/stores/workbench/explorer");
+    const realPath = "/home/user/Downloads/temp/x.md";
+    const readFile = vi.fn(async (path: string) => {
+      if (path === realPath) {
+        return { path, automatic_preview: true, contents: "# x", lines: 1, tokens: 0, size_bytes: 3, binary: false };
+      }
+      throw new Error(`No file at ${path}`);
+    });
+    installLensRuntime(
+      createTestRuntime({
+        workspace: { readFile },
+      } as never),
+    );
+
+    const view = render(
+      <StreamdownMarkdown content="(note, /home/user/Downloads/temp/x.md):" />,
+    );
+
+    const chip = await screen.findByRole("link", { name: realPath });
+    await waitFor(() => expect(chip.getAttribute("data-chip-state")).toBe("ready"));
+    expect(chip.getAttribute("aria-description")).toBeNull();
+    expect(chip.hasAttribute("data-trailing-punct")).toBe(false);
+    expect(chip.querySelector(".lens-refchip-tail")?.getAttribute("data-label")).toBe("/x.md");
+    expect(view.container.textContent).toBe(`(note, ${realPath}):`);
+
+    fireEvent.click(chip);
+    expect(requestExplorerFileOpen).toHaveBeenCalledWith(realPath);
+  });
+
+  it("renders wrapped and balanced-bracket paths cleanly in mounted StreamdownMarkdown", async () => {
+    const existing = new Set([
+      "/home/a/report(1).pdf",
+      "/home/a/x[1].md",
+      "/home/a/dir(1)",
+    ]);
+    installLensRuntime(
+      createTestRuntime({
+        workspace: {
+          readFile: async (path: string) => {
+            if (existing.has(path)) {
+              return { path, automatic_preview: true, contents: "", lines: 0, tokens: 0, size_bytes: 10, binary: false };
+            }
+            throw new Error(`No file at ${path}`);
+          },
+        },
+      } as never),
+    );
+
+    const view = render(
+      <StreamdownMarkdown content="Check (/home/a/report(1).pdf): and [/home/a/x[1].md]: and (/home/a/dir(1))." />,
+    );
+    for (const path of existing) {
+      const link = await screen.findByRole("link", { name: path });
+      await waitFor(() => expect(link.getAttribute("data-chip-state")).toBe("ready"));
+    }
+    expect(view.container.textContent).toBe(
+      "Check (/home/a/report(1).pdf): and [/home/a/x[1].md]: and (/home/a/dir(1)).",
+    );
   });
 });

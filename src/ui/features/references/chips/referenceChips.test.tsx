@@ -461,3 +461,495 @@ it("recovers a ticket’s unsent reply after a temporary alias lookup failure", 
   const recovered = await screen.findByRole("textbox", { name: "Reply or ask on T-242" }) as HTMLInputElement;
   expect(recovered.value).toBe("Hold until Friday, please.");
 });
+
+describe("trailing punctuation and exact-file-exists resolution (T-655)", () => {
+  it("resolves Earl's real case '(note, /home/user/Downloads/temp/x.md):' as ready with ): outside the chip", async () => {
+    const path = "/home/user/Downloads/temp/x.md";
+    files[path] = { contents: "# notes", size_bytes: 7 };
+    const view = render(<StreamdownMarkdown content={`(note, ${path}):`} />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(shown(chip("file"))).toBe("temp/x.md");
+    expect(chip("file").querySelector(".lens-refchip-tail")?.getAttribute("data-label")).toBe("/x.md");
+    expect(chip("file").getAttribute("aria-description")).toBeNull();
+    expect(view.container.textContent).toBe(`(note, ${path}):`);
+    expect(readFile.mock.calls.every((call) => call[2] === 0)).toBe(true);
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual([path]);
+  });
+
+  it("resolves literal punctuated filenames in prose when ONLY the exact punctuated file exists", async () => {
+    files["/tmp/notes.md!"] = { contents: "exact!", size_bytes: 6 };
+    files["/tmp/weird.md)"] = { contents: "exact)", size_bytes: 6 };
+    const view = render(<StreamdownMarkdown content="See /tmp/notes.md! and (note, /tmp/weird.md)" />);
+    await waitFor(() => expect(chips()).toHaveLength(2));
+    await waitFor(() => expect(chips().every((el) => el.dataset.chipState === "ready")).toBe(true));
+
+    const [bangChip, parenChip] = chips();
+    expect(shown(bangChip)).toBe("tmp/notes.md!");
+    expect(shown(parenChip)).toBe("tmp/weird.md)");
+    expect(bangChip.getAttribute("href")).toBe("/tmp/notes.md!");
+    expect(parenChip.getAttribute("href")).toBe("/tmp/weird.md)");
+    expect(view.container.textContent).toBe("See /tmp/notes.md! and (note, /tmp/weird.md)");
+    expect(readFile.mock.calls.every((call) => call[2] === 0)).toBe(true);
+
+    fireEvent.click(bangChip);
+    fireEvent.click(parenChip);
+    expect(opened.files).toEqual(["/tmp/notes.md!", "/tmp/weird.md)"]);
+  });
+
+  it("resolves literal punctuated filenames inside inline code spans when ONLY the exact file exists", async () => {
+    files["/tmp/notes.md!"] = { contents: "exact!", size_bytes: 6 };
+    const view = render(<StreamdownMarkdown content="Run `/tmp/notes.md!` and `cat /tmp/notes.md!`." />);
+    await waitFor(() => expect(chips()).toHaveLength(2));
+    await waitFor(() => expect(chips().every((el) => el.dataset.chipState === "ready")).toBe(true));
+    for (const fileChip of chips()) {
+      expect(shown(fileChip)).toBe("tmp/notes.md!");
+      fireEvent.click(fileChip);
+    }
+    expect(opened.files).toEqual(["/tmp/notes.md!", "/tmp/notes.md!"]);
+    expect(view.container.textContent).toBe("Run /tmp/notes.md! and cat /tmp/notes.md!.");
+    expect(readFile.mock.calls.every((call) => call[2] === 0)).toBe(true);
+  });
+
+  it("inverse control: when ONLY /tmp/notes.md exists, 'See /tmp/notes.md!' resolves to /tmp/notes.md with ! outside", async () => {
+    files["/tmp/notes.md"] = { contents: "plain", size_bytes: 5 };
+    const view = render(<StreamdownMarkdown content="See /tmp/notes.md!" />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(shown(chip("file"))).toBe("tmp/notes.md");
+    expect(chip("file").getAttribute("href")).toBe("/tmp/notes.md");
+    expect(view.container.textContent).toBe("See /tmp/notes.md!");
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/tmp/notes.md"]);
+  });
+
+  it("issues zero extra probes for paths without trailing punctuation", async () => {
+    files["/tmp/plain.md"] = { contents: "ok", size_bytes: 2 };
+    render(<StreamdownMarkdown content="See /tmp/plain.md in prose" />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(readFile.mock.calls).toHaveLength(1);
+    expect(readFile.mock.calls[0]?.[0]).toBe("/tmp/plain.md");
+    expect(readFile.mock.calls[0]?.[2]).toBe(0);
+  });
+
+  it("falls back to stripped path even when an exact candidate fails with a non-missing error", async () => {
+    const path = "/home/user/Downloads/temp/x.md";
+    files[`${path}):`] = new Error("Invalid path");
+    files[`${path})`] = new Error("Invalid path");
+    files[path] = { contents: "# x", size_bytes: 3 };
+    const view = render(<StreamdownMarkdown content={`(note, ${path}):`} />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(shown(chip("file"))).toBe("temp/x.md");
+    expect(chip("file").getAttribute("href")).toBe(path);
+    expect(view.container.textContent).toBe(`(note, ${path}):`);
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual([path]);
+  });
+
+  it("keeps prose punctuation outside the chip when a backticked exact path already absorbed its own trailing punctuation", async () => {
+    files["/tmp/notes.md!"] = { contents: "exact!", size_bytes: 6 };
+    const view = render(<StreamdownMarkdown content="Check `/tmp/notes.md!`: done" />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(shown(chip("file"))).toBe("tmp/notes.md!");
+    expect(chip("file").getAttribute("href")).toBe("/tmp/notes.md!");
+    expect(view.container.textContent).toBe("Check /tmp/notes.md!: done");
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/tmp/notes.md!"]);
+  });
+
+  it("does not strip unrelated trailingPunct when resolvedPath only absorbed rawTrailing", async () => {
+    const { MarkdownPathLink } = await import("@/ui/features/chat/rendering/MarkdownPathLink");
+    files["/tmp/notes.md!"] = { contents: "exact!", size_bytes: 6 };
+    const view = render(
+      <MarkdownPathLink href="/tmp/notes.md!" data-trailing-punct=":">
+        /tmp/notes.md!
+      </MarkdownPathLink>,
+    );
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(shown(chip("file"))).toBe("tmp/notes.md!");
+    expect(view.container.textContent).toBe("/tmp/notes.md!:");
+  });
+
+  it("does not open a stripped sibling while the exact punctuation probe is pending", async () => {
+    let resolveCandidate!: () => void;
+    let rejectCandidate!: (error: Error) => void;
+    readFile.mockImplementation(async (path: string) => {
+      if (path === "/tmp/notes.md!") {
+        return await new Promise((resolve, reject) => {
+          resolveCandidate = () => resolve({ path, automatic_preview: true, contents: "", lines: 0, tokens: 0, size_bytes: 6, binary: false });
+          rejectCandidate = reject;
+        });
+      }
+      if (path === "/tmp/notes.md") {
+        return { path, automatic_preview: true, contents: "plain", lines: 1, tokens: 0, size_bytes: 5, binary: false };
+      }
+      throw new Error(`No file at ${path}`);
+    });
+
+    render(<StreamdownMarkdown content="See /tmp/notes.md!" />);
+    await waitFor(() => expect(readFile).toHaveBeenCalledWith("/tmp/notes.md!", null, 0));
+
+    const trigger = chip("file");
+    expect(trigger.hasAttribute("href")).toBe(false);
+    expect(trigger.tabIndex).toBe(0);
+    fireEvent.click(trigger);
+    expect(opened.files).toEqual([]);
+
+    hover(trigger);
+    await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    expect(readFile.mock.calls.some((call) => call[0] === "/tmp/notes.md")).toBe(false);
+    leave(trigger);
+
+    fireEvent.contextMenu(trigger);
+    expect(screen.queryByRole("menuitem", { name: "Open file" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Open in Files" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Copy path" })).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    void resolveCandidate;
+    rejectCandidate(new Error("No file at /tmp/notes.md!"));
+    await waitFor(() => expect(readFile).toHaveBeenCalledWith("/tmp/notes.md", null, 0));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chip("file").getAttribute("href")).toBe("/tmp/notes.md");
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/tmp/notes.md"]);
+  });
+
+  it("keeps an authored Markdown link's explicit punctuated destination", async () => {
+    files["/tmp/notes.md!"] = { contents: "exact!", size_bytes: 6 };
+    files["/tmp/notes.md"] = { contents: "plain", size_bytes: 5 };
+    render(<StreamdownMarkdown content="[Open notes](/tmp/notes.md!)" />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/tmp/notes.md!"]);
+  });
+
+  it("keeps an authored Markdown link missing when its explicit punctuated destination does not exist", async () => {
+    files["/tmp/notes.md"] = { contents: "plain", size_bytes: 5 };
+    render(<StreamdownMarkdown content="[Open notes](/tmp/notes.md!)" />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("missing"));
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual([]);
+  });
+
+  it("keeps keyboard focus on the chip when exact punctuation resolution settles", async () => {
+    let resolveCandidate!: (value: unknown) => void;
+    readFile.mockImplementation(async (path: string) => {
+      if (path === "/tmp/notes.md!") {
+        return await new Promise((resolve) => {
+          resolveCandidate = resolve;
+        });
+      }
+      throw new Error(`No file at ${path}`);
+    });
+
+    render(<StreamdownMarkdown content="See /tmp/notes.md!" />);
+    const trigger = chip("file");
+    expect(trigger.hasAttribute("href")).toBe(false);
+    expect(trigger.tabIndex).toBe(0);
+    act(() => trigger.focus());
+    expect(document.activeElement).toBe(trigger);
+
+    resolveCandidate({ path: "/tmp/notes.md!", automatic_preview: true, contents: "exact!", lines: 1, tokens: 0, size_bytes: 6, binary: false });
+    await waitFor(() => expect(shown(chip("file"))).toBe("tmp/notes.md!"));
+    expect(chip("file")).toBe(trigger);
+    expect(chip("file").getAttribute("href")).toBe("/tmp/notes.md!");
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("keeps sentence punctuation with a caller-owned Markdown link renderer", () => {
+    files["/tmp/notes.md"] = { contents: "plain", size_bytes: 5 };
+    const view = render(
+      <StreamdownMarkdown
+        content="See /tmp/notes.md!"
+        components={{
+          a: ({ href, children, ...rest }) => (
+            <a href={href} {...rest}>
+              {children}
+            </a>
+          ),
+        }}
+      />,
+    );
+    expect(view.container.textContent).toBe("See /tmp/notes.md!");
+    expect(view.container.querySelector("a")?.hasAttribute("data-trailing-punct")).toBe(false);
+  });
+
+  it("rejects author-supplied non-punctuation data-trailing-punct attributes", async () => {
+    const { MarkdownPathLink } = await import("@/ui/features/chat/rendering/MarkdownPathLink");
+    files["/tmp/notes.md"] = { contents: "plain", size_bytes: 5 };
+    const view = render(
+      <MarkdownPathLink href="/tmp/notes.md" data-trailing-punct="/../secret">
+        /tmp/notes.md
+      </MarkdownPathLink>,
+    );
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(readFile.mock.calls.every((call) => call[0] === "/tmp/notes.md")).toBe(true);
+    expect(view.container.textContent).toBe("/tmp/notes.md");
+  });
+
+  it("does not fall back to the stripped sibling when the exact candidate fails with a transient bridge error", async () => {
+    files["/tmp/notes.md!"] = new Error("Bridge disconnected");
+    files["/tmp/notes.md"] = { contents: "plain", size_bytes: 5 };
+    render(<StreamdownMarkdown content="See /tmp/notes.md!" />);
+    await waitFor(() => expect(readFile).toHaveBeenCalledWith("/tmp/notes.md!", null, 0));
+    await settle();
+    expect(readFile.mock.calls.some((call) => call[0] === "/tmp/notes.md")).toBe(false);
+    expect(chip("file").hasAttribute("href")).toBe(false);
+    hover(chip("file"));
+    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    expect(peek.textContent).toContain("File unavailable");
+    expect(peek.textContent).toContain("Could not verify this file path right now.");
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual([]);
+  });
+
+  it("never carries an explicit file preview to a different resolved path", async () => {
+    const { MarkdownPathLink } = await import("@/ui/features/chat/rendering/MarkdownPathLink");
+    files["/tmp/note.md"] = { contents: "plain contents\n", size_bytes: 15 };
+    files["/tmp/note.md!"] = { contents: "SECRET EXACT CONTENTS\n", size_bytes: 22 };
+    const view = render(<MarkdownPathLink href="/tmp/note.md">/tmp/note.md</MarkdownPathLink>);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+
+    hover(chip("file"));
+    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    const expand = await screen.findByRole("button", { name: "Expand" });
+    fireEvent.click(expand);
+    await waitFor(() => expect(peek.textContent).toContain("plain contents"));
+
+    readFile.mockClear();
+    view.rerender(
+      <MarkdownPathLink href="/tmp/note.md" data-trailing-punct="!">
+        /tmp/note.md
+      </MarkdownPathLink>,
+    );
+    await waitFor(() => expect(shown(chip("file"))).toBe("tmp/note.md!"));
+    await settle();
+    const nonMetadataReadsOnExact = readFile.mock.calls.filter(
+      (call) => call[0] === "/tmp/note.md!" && call[2] !== 0,
+    );
+    expect(nonMetadataReadsOnExact).toEqual([]);
+    expect(peek.textContent).not.toContain("SECRET EXACT CONTENTS");
+  });
+
+  it("does not absorb prose punctuation after a self-labeled explicit Markdown link", async () => {
+    files["/tmp/note.md"] = { contents: "plain", size_bytes: 5 };
+    files["/tmp/note.md."] = { contents: "dotted", size_bytes: 6 };
+    const view = render(<StreamdownMarkdown content="See [/tmp/note.md](/tmp/note.md)." />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(shown(chip("file"))).toBe("tmp/note.md");
+    expect(chip("file").getAttribute("href")).toBe("/tmp/note.md");
+    expect(view.container.textContent).toBe("See /tmp/note.md.");
+    expect(readFile.mock.calls.some((call) => call[0] === "/tmp/note.md.")).toBe(false);
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/tmp/note.md"]);
+  });
+
+  it("keeps a bare Python dunder filename intact when Markdown parses underscores", async () => {
+    files["/tmp/__init__.py"] = { contents: "# init", size_bytes: 6 };
+    const view = render(<StreamdownMarkdown content="See /tmp/__init__.py." />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(shown(chip("file"))).toBe("tmp/__init__.py");
+    expect(chip("file").getAttribute("href")).toBe("/tmp/__init__.py");
+    expect(view.container.textContent).toBe("See /tmp/__init__.py.");
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/tmp/__init__.py"]);
+  });
+
+  it("does not reinterpret an authored local HTML anchor using a punctuation attribute", async () => {
+    files["/tmp/notes.md"] = { contents: "plain", size_bytes: 5 };
+    files["/tmp/notes.md!"] = { contents: "exact!", size_bytes: 6 };
+    render(
+      <StreamdownMarkdown
+        content={
+          '<a href="/tmp/notes.md" data-trailing-punct="!">Open notes</a> and <a href="/tmp/notes.md" data-lens-generated-punct="!">Forged notes</a>'
+        }
+      />,
+    );
+    await waitFor(() => expect(chips()).toHaveLength(2));
+    await waitFor(() => expect(chips().every((el) => el.dataset.chipState === "ready")).toBe(true));
+    for (const fileChip of chips()) {
+      expect(fileChip.getAttribute("href")).toBe("/tmp/notes.md");
+      fireEvent.click(fileChip);
+    }
+    expect(chips()[0].textContent).toBe("Open notes");
+    expect(chips()[1].textContent).toBe("Forged notes");
+    expect(opened.files).toEqual(["/tmp/notes.md", "/tmp/notes.md"]);
+    expect(readFile.mock.calls.some((call) => call[0] === "/tmp/notes.md!")).toBe(false);
+  });
+
+  it("linkifies angle-wrapped bare paths while keeping raw HTML tags intact", async () => {
+    files["/home/a/x.md"] = { contents: "# x", size_bytes: 3 };
+    const view = render(
+      <StreamdownMarkdown content='See </home/a/x.md> and <img src="/tmp/a.png" />' />,
+    );
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chip("file").getAttribute("href")).toBe("/home/a/x.md");
+    expect(view.container.textContent).toContain("</home/a/x.md>");
+    expect(view.container.querySelector('img[src="/tmp/a.png"]')).not.toBeNull();
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/home/a/x.md"]);
+  });
+
+  it("keeps a raw HTML anchor with a path-shaped label bound to its authored destination", async () => {
+    files["/tmp/linked.md"] = { contents: "linked", size_bytes: 6 };
+    files["/tmp/display.md"] = { contents: "display", size_bytes: 7 };
+    const view = render(<StreamdownMarkdown content='See <a href="/tmp/linked.md">/tmp/display.md</a>.' />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chips()).toHaveLength(1);
+    const labelAnchor = screen.getByText("/tmp/display.md").closest("a");
+    expect(labelAnchor?.getAttribute("href")).toBe("/tmp/linked.md");
+    expect(view.container.textContent).toBe("See /tmp/display.md.");
+    fireEvent.click(labelAnchor!);
+    expect(opened.files).toEqual(["/tmp/linked.md"]);
+  });
+
+  it("keeps raw preformatted and code HTML paths literal", () => {
+    files["/tmp/__init__.py"] = { contents: "# init", size_bytes: 6 };
+    files["/tmp/notes.md"] = { contents: "# notes", size_bytes: 7 };
+    const preView = render(<StreamdownMarkdown content={"<pre>\n/tmp/__init__.py\n</pre>"} />);
+    expect(chips()).toEqual([]);
+    expect(preView.container.textContent?.trim()).toBe("/tmp/__init__.py");
+    expect(preView.container.textContent).not.toContain("lens-bare-path");
+    cleanup();
+
+    const codeView = render(<StreamdownMarkdown content="<code>/tmp/notes.md</code>" />);
+    expect(chips()).toEqual([]);
+    expect(codeView.container.querySelector("code")?.textContent).toBe("/tmp/notes.md");
+    expect(codeView.container.textContent).not.toContain("lens-bare-path");
+    cleanup();
+
+    const dunderCodeView = render(<StreamdownMarkdown content="<code>/tmp/__init__.py</code>" />);
+    expect(chips()).toEqual([]);
+    expect(dunderCodeView.container.querySelector("code")).not.toBeNull();
+    expect(dunderCodeView.container.textContent).not.toContain("lens-bare-path");
+    cleanup();
+
+    const streamingView = render(<StreamdownMarkdown content={"<pre>\n/tmp/__init__.py"} />);
+    expect(chips()).toEqual([]);
+    expect(streamingView.container.textContent).toContain("/tmp/__init__.py");
+    expect(streamingView.container.textContent).not.toContain("lens-bare-path");
+  });
+
+  it("linkifies bare file paths after self-closing foreign tags (<svg />, <svg/>, <math />)", async () => {
+    const earlPath = "/home/user/Downloads/temp/x.md";
+    files[earlPath] = { contents: "# x", size_bytes: 3 };
+    files["/tmp/after-svg.md"] = { contents: "# svg", size_bytes: 5 };
+    files["/tmp/after-math.md"] = { contents: "# math", size_bytes: 6 };
+
+    const svgAttrView = render(
+      <StreamdownMarkdown content={`<svg width="16" /> (note, ${earlPath}):`} />,
+    );
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chip("file").getAttribute("href")).toBe(earlPath);
+    expect(svgAttrView.container.textContent).toContain(`(note, ${earlPath}):`);
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual([earlPath]);
+    cleanup();
+    opened.files.length = 0;
+
+    render(<StreamdownMarkdown content="<svg/> /tmp/after-svg.md and <math /> /tmp/after-math.md" />);
+    await waitFor(() => expect(chips()).toHaveLength(2));
+    await waitFor(() => expect(chips().every((el) => el.dataset.chipState === "ready")).toBe(true));
+    expect(chips().map((el) => el.getAttribute("href"))).toEqual([
+      "/tmp/after-svg.md",
+      "/tmp/after-math.md",
+    ]);
+    for (const fileChip of chips()) fireEvent.click(fileChip);
+    expect(opened.files).toEqual(["/tmp/after-svg.md", "/tmp/after-math.md"]);
+  });
+
+  it("keeps quoted /> and nested <svg /> opaque inside <svg> while linkifying following bare paths", async () => {
+    files["/tmp/inside-svg.md"] = { contents: "in", size_bytes: 2 };
+    files["/tmp/after-svg.md"] = { contents: "out", size_bytes: 3 };
+    files["/tmp/still-inside.md"] = { contents: "still", size_bytes: 5 };
+    files["/tmp/outside.md"] = { contents: "outside", size_bytes: 7 };
+
+    render(
+      <StreamdownMarkdown content='<svg data-x="/>">/tmp/inside-svg.md</svg> /tmp/after-svg.md' />,
+    );
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chip("file").getAttribute("href")).toBe("/tmp/after-svg.md");
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/tmp/after-svg.md"]);
+    cleanup();
+    opened.files.length = 0;
+
+    render(
+      <StreamdownMarkdown content="<svg><svg />/tmp/still-inside.md</svg> /tmp/outside.md" />,
+    );
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chip("file").getAttribute("href")).toBe("/tmp/outside.md");
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/tmp/outside.md"]);
+  });
+
+  it("keeps non-foreign <pre /> and <a /> opaque per HTML5 while ignoring opaque tags in HTML comments", async () => {
+    files["/tmp/in-pre.md"] = { contents: "in pre", size_bytes: 6 };
+    files["/tmp/after-pre.md"] = { contents: "after pre", size_bytes: 9 };
+    files["/tmp/linked-a.md"] = { contents: "linked a", size_bytes: 8 };
+    files["/tmp/in-a.md"] = { contents: "in a", size_bytes: 4 };
+    files["/tmp/after-a.md"] = { contents: "after a", size_bytes: 7 };
+    files["/tmp/after-comment.md"] = { contents: "after comment", size_bytes: 13 };
+
+    const preView = render(
+      <StreamdownMarkdown content={"<pre /> /tmp/in-pre.md </pre>\n\n/tmp/after-pre.md"} />,
+    );
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(preView.container.textContent).toContain("/tmp/in-pre.md");
+    expect(preView.container.textContent).not.toContain("lens-bare-path");
+    expect(chip("file").getAttribute("href")).toBe("/tmp/after-pre.md");
+    cleanup();
+
+    const anchorView = render(
+      <StreamdownMarkdown content='See <a href="/tmp/linked-a.md" /> /tmp/in-a.md </a> /tmp/after-a.md' />,
+    );
+    await waitFor(() => expect(chips()).toHaveLength(2));
+    const authoredAnchor = anchorView.container.querySelector<HTMLElement>('a[href="/tmp/linked-a.md"]');
+    const afterAnchor = anchorView.container.querySelector<HTMLElement>('a[href="/tmp/after-a.md"]');
+    await waitFor(() => expect(authoredAnchor?.dataset.chipState).toBe("ready"));
+    await waitFor(() => expect(afterAnchor?.dataset.chipState).toBe("ready"));
+    expect(authoredAnchor?.textContent).toBe(" /tmp/in-a.md ");
+    expect(afterAnchor?.getAttribute("href")).toBe("/tmp/after-a.md");
+    cleanup();
+
+    render(<StreamdownMarkdown content="See <!-- <svg> --> /tmp/after-comment.md" />);
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chip("file").getAttribute("href")).toBe("/tmp/after-comment.md");
+  });
+
+  it("handles adjacent quoted attributes without whitespace and boolean self-closing attributes", async () => {
+    files["/tmp/after-svg.md"] = { contents: "# svg", size_bytes: 5 };
+    files["/tmp/linked-a.md"] = { contents: "# linked", size_bytes: 8 };
+    files["/tmp/in-a.md"] = { contents: "# in", size_bytes: 4 };
+    files["/tmp/after-a.md"] = { contents: "# after", size_bytes: 7 };
+
+    render(<StreamdownMarkdown content="<svg disabled/> /tmp/after-svg.md" />);
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chip("file").getAttribute("href")).toBe("/tmp/after-svg.md");
+    cleanup();
+
+    render(<StreamdownMarkdown content={'<div><svg width="16"height="16" /></div>\n\n/tmp/after-svg.md'} />);
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chip("file").getAttribute("href")).toBe("/tmp/after-svg.md");
+    cleanup();
+
+    const anchorView = render(
+      <StreamdownMarkdown content={'<div><a href="/tmp/linked-a.md"title="x">/tmp/in-a.md</a></div>\n\n/tmp/after-a.md'} />,
+    );
+    await waitFor(() => expect(chips()).toHaveLength(2));
+    const authoredAnchor = anchorView.container.querySelector<HTMLElement>('a[href="/tmp/linked-a.md"]');
+    const afterAnchor = anchorView.container.querySelector<HTMLElement>('a[href="/tmp/after-a.md"]');
+    await waitFor(() => expect(authoredAnchor?.dataset.chipState).toBe("ready"));
+    await waitFor(() => expect(afterAnchor?.dataset.chipState).toBe("ready"));
+    expect(authoredAnchor?.textContent).toBe("/tmp/in-a.md");
+    expect(afterAnchor?.getAttribute("href")).toBe("/tmp/after-a.md");
+  });
+});

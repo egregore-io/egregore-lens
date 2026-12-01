@@ -149,7 +149,7 @@ function SourceSection(props: BlockProps) {
 }
 
 export function SourceMappedMarkdown({ markdown }: { markdown: string }) {
-  const spans = useMemo(() => markdownSourceSpans(linkifyBareLocalFilePaths(markdown)), [markdown]);
+  const spans = useMemo(() => markdownSourceSpans(linkifyBareLocalFilePaths(markdown, { provenance: true })), [markdown]);
   return (
     <Spans.Provider value={spans}>
       <StreamdownMarkdown

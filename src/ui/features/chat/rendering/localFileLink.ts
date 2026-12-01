@@ -15,6 +15,12 @@ export interface LocalFileLinkTarget {
 const LOCATION_RE = /^(.*?)(?::(\d+)(?::(\d+))?:?)$/;
 const FILE_HASH_LOCATION_RE = /^#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?$/i;
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+.-]*:/;
+const GENERATED_PATH_NONCE =
+  typeof globalThis.crypto?.randomUUID === "function"
+    ? globalThis.crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+const BARE_PATH_TITLE_PREFIX = `lens-bare-path:${GENERATED_PATH_NONCE}:`;
+const GENERATED_PUNCT_PREFIX = `${GENERATED_PATH_NONCE}:`;
 
 export function parseLocalFileLink({
   href,
@@ -30,36 +36,239 @@ export function parseLocalFileLink({
   return null;
 }
 
-const MARKDOWN_PROTECTED_SPAN_RE =
-  /(`+[^`]*`+|!?\[[^\]\n]+\]\([^\)\n]+\))/g;
-const BARE_LOCAL_PATH_RE = /(^|[\s([{])(\/[^\s`<>"'[\]{}]+)/g;
-export function linkifyBareLocalFilePaths(content: string): string {
-  if (!content.includes("/")) return content;
-  let result = "";
-  let at = 0;
-  for (const { start, end } of markdownCodeRanges(content)) {
-    result += linkifyMarkdownLine(content.slice(at, start));
-    result += localizeMarkdownLink(content.slice(start, end));
-    at = end;
+const HTML_COMMENT_SPAN = "<!--[\\s\\S]*?-->";
+const HTML_CLOSE_TAG_RE = /^<\/([A-Za-z][A-Za-z0-9-]*)\s*>$/;
+const HTML_OPEN_TAG_NAME_RE = /^<([A-Za-z][A-Za-z0-9-]*)(?=[\s/>])/;
+const OPAQUE_HTML_TAGS = new Set([
+  "a",
+  "pre",
+  "code",
+  "kbd",
+  "samp",
+  "script",
+  "style",
+  "textarea",
+  "svg",
+  "math",
+]);
+// HTML5 only honors self-closing `/>` on foreign elements (svg, math);
+// standard HTML elements like <pre /> and <a /> stay open until their closing tag.
+const FOREIGN_OPAQUE_HTML_TAGS = new Set(["svg", "math"]);
+// Rawtext / RCDATA elements do not parse `<!-- ... -->` comments before their closing tag.
+const RAWTEXT_OPAQUE_HTML_TAGS = new Set(["script", "style", "textarea"]);
+
+type HtmlOpenTagAttrState =
+  | "beforeAttr"
+  | "attrName"
+  | "afterAttrName"
+  | "beforeAttrValue"
+  | "quotedDouble"
+  | "quotedSingle"
+  | "unquotedValue";
+
+/** Parse an HTML open tag span and determine HTML5 self-closing status outside quotes/unquoted values. */
+function parseHtmlOpenTag(
+  span: string,
+): { tag: string; selfClosing: boolean } | null {
+  if (!span.endsWith(">")) return null;
+  const open = HTML_OPEN_TAG_NAME_RE.exec(span);
+  if (!open) return null;
+  const tag = open[1].toLowerCase();
+  const end = span.length - 1;
+  let state: HtmlOpenTagAttrState = "beforeAttr";
+  let selfClosing = false;
+  for (let i = open[0].length; i < end; i += 1) {
+    const ch = span[i];
+    const isSpace = /\s/.test(ch);
+    switch (state) {
+      case "beforeAttr":
+        if (isSpace) break;
+        if (ch === "/") {
+          if (i === end - 1) selfClosing = true;
+          break;
+        }
+        state = "attrName";
+        break;
+      case "attrName":
+        if (isSpace) state = "afterAttrName";
+        else if (ch === "=") state = "beforeAttrValue";
+        else if (ch === "/") {
+          if (i === end - 1) selfClosing = true;
+          else state = "beforeAttr";
+        }
+        break;
+      case "afterAttrName":
+        if (isSpace) break;
+        if (ch === "=") state = "beforeAttrValue";
+        else if (ch === "/") {
+          if (i === end - 1) selfClosing = true;
+          else state = "beforeAttr";
+        } else state = "attrName";
+        break;
+      case "beforeAttrValue":
+        if (isSpace) break;
+        if (ch === '"') state = "quotedDouble";
+        else if (ch === "'") state = "quotedSingle";
+        else state = "unquotedValue";
+        break;
+      case "quotedDouble":
+        if (ch === '"') state = "beforeAttr";
+        break;
+      case "quotedSingle":
+        if (ch === "'") state = "beforeAttr";
+        break;
+      case "unquotedValue":
+        if (isSpace) state = "beforeAttr";
+        break;
+    }
   }
-  return result + linkifyMarkdownLine(content.slice(at));
+  return { tag, selfClosing };
 }
 
-function linkifyMarkdownLine(line: string): string {
+function updateOpaqueHtmlStack(span: string, stack: string[]): void {
+  if (span.startsWith("<!--")) return;
+  const close = HTML_CLOSE_TAG_RE.exec(span);
+  if (close) {
+    const tag = close[1].toLowerCase();
+    if (!OPAQUE_HTML_TAGS.has(tag)) return;
+    const idx = stack.lastIndexOf(tag);
+    if (idx >= 0) stack.length = idx;
+    return;
+  }
+  const open = parseHtmlOpenTag(span);
+  if (!open || !OPAQUE_HTML_TAGS.has(open.tag)) return;
+  if (open.selfClosing && FOREIGN_OPAQUE_HTML_TAGS.has(open.tag)) return;
+  stack.push(open.tag);
+}
+
+const MARKDOWN_LINK_DEST =
+  "(?:<[^>\n]+>|(?:\\\\.|[^()\\n\\\\]|\\((?:\\\\.|[^()\\n\\\\])*\\))+)";
+const MARKDOWN_LINK_LABEL = "(?:\\\\.|[^\\]\\n\\\\])+";
+const HTML_TAG_SPAN = `(?:${HTML_COMMENT_SPAN}|<[A-Za-z][A-Za-z0-9-]*(?:\\s(?:[^"'>]|"[^"]*"|'[^']*')*)?\\/?>|<\\/[A-Za-z][A-Za-z0-9-]*\\s*>)`;
+const MARKDOWN_PROTECTED_SPAN_RE = new RegExp(
+  `(\`+[^\`]*\`+|!?\\[${MARKDOWN_LINK_LABEL}\\]\\(${MARKDOWN_LINK_DEST}\\)|${HTML_TAG_SPAN})`,
+  "g",
+);
+const BARE_LOCAL_PATH_RE =
+  /(^|[\s([<{'"\u201c\u2018])(\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+(?:[>"'\u201d\u2019\u00bb]+[),.;:!?\]}]*)?)/g;
+export interface BareLocalFilePathMatch {
+  start: number;
+  end: number;
+  path: string;
+  trailingPunct: string;
+}
+
+export function localizeMarkdownFileUrls(content: string): string {
+  if (!/file:\/\//i.test(content)) return content;
+  return transformMarkdownContent(content, false, false);
+}
+
+function processMarkdownSegment(
+  line: string,
+  linkifyBare: boolean,
+  provenance: boolean,
+  opaqueStack: string[],
+): string {
   let next = "";
   let index = 0;
   MARKDOWN_PROTECTED_SPAN_RE.lastIndex = 0;
-  for (const match of line.matchAll(MARKDOWN_PROTECTED_SPAN_RE)) {
-    const start = match.index ?? 0;
-    next += linkifyPlainTextLocalPaths(line.slice(index, start));
-    next += localizeMarkdownLink(match[0]);
-    index = start + match[0].length;
+  let match: RegExpExecArray | null;
+  while ((match = MARKDOWN_PROTECTED_SPAN_RE.exec(line)) !== null) {
+    const start = match.index;
+    const span = match[0];
+    if (
+      span.startsWith("<!--") &&
+      opaqueStack.length > 0 &&
+      RAWTEXT_OPAQUE_HTML_TAGS.has(opaqueStack[opaqueStack.length - 1])
+    ) {
+      next += line.slice(index, start + 4);
+      index = start + 4;
+      MARKDOWN_PROTECTED_SPAN_RE.lastIndex = index;
+      continue;
+    }
+    const gap = line.slice(index, start);
+    next +=
+      linkifyBare && opaqueStack.length === 0
+        ? linkifyPlainTextLocalPaths(gap, provenance)
+        : gap;
+    const wasOpaque = opaqueStack.length > 0;
+    updateOpaqueHtmlStack(span, opaqueStack);
+    next +=
+      !wasOpaque && opaqueStack.length === 0 ? localizeMarkdownLink(span) : span;
+    index = start + span.length;
   }
-  next += linkifyPlainTextLocalPaths(line.slice(index));
+  const tail = line.slice(index);
+  next +=
+    linkifyBare && opaqueStack.length === 0
+      ? linkifyPlainTextLocalPaths(tail, provenance)
+      : tail;
   return next;
 }
 
-const MARKDOWN_LINK_RE = /^(\[[^\]\n]+\]\()([^\)\n]+)(\))$/;
+function transformMarkdownContent(
+  content: string,
+  linkifyBare: boolean,
+  provenance: boolean,
+): string {
+  const opaqueStack: string[] = [];
+  let result = "";
+  let at = 0;
+  for (const { start, end } of markdownCodeRanges(content)) {
+    result += processMarkdownSegment(
+      content.slice(at, start),
+      linkifyBare,
+      provenance,
+      opaqueStack,
+    );
+    const codeSpan = content.slice(start, end);
+    result +=
+      opaqueStack.length === 0 ? localizeMarkdownLink(codeSpan) : codeSpan;
+    at = end;
+  }
+  return (
+    result +
+    processMarkdownSegment(
+      content.slice(at),
+      linkifyBare,
+      provenance,
+      opaqueStack,
+    )
+  );
+}
+
+export function scanBareLocalFilePaths(text: string): BareLocalFilePathMatch[] {
+  if (!text.includes("/")) return [];
+  const matches: BareLocalFilePathMatch[] = [];
+  BARE_LOCAL_PATH_RE.lastIndex = 0;
+  for (const match of text.matchAll(BARE_LOCAL_PATH_RE)) {
+    const fullStart = match.index ?? 0;
+    const prefix = match[1] ?? "";
+    const token = match[2] ?? "";
+    const [candidate, rawTrailing] = splitTrailingPathPunctuation(token);
+    if (!shouldLinkifyBareLocalPath(candidate)) continue;
+    const trailingPunct = sanitizeTrailingPathPunctuation(rawTrailing.slice(0, 16)) ?? "";
+    const start = fullStart + prefix.length;
+    matches.push({
+      start,
+      end: start + candidate.length + trailingPunct.length,
+      path: candidate,
+      trailingPunct,
+    });
+  }
+  return matches;
+}
+
+export function linkifyBareLocalFilePaths(
+  content: string,
+  options?: { provenance?: boolean },
+): string {
+  if (!content.includes("/")) return content;
+  return transformMarkdownContent(content, true, Boolean(options?.provenance));
+}
+
+const MARKDOWN_LINK_RE = new RegExp(
+  `^(\\[${MARKDOWN_LINK_LABEL}\\]\\()(${MARKDOWN_LINK_DEST})(\\))$`,
+);
 
 /**
  * A Markdown link to a local file written as a file URL (agy writes
@@ -95,12 +304,13 @@ function parseLocalFileUrl(source: string): LocalFileLinkTarget | null {
   return parseFileUrl(source);
 }
 
-function linkifyPlainTextLocalPaths(text: string): string {
+function linkifyPlainTextLocalPaths(text: string, provenance: boolean): string {
   BARE_LOCAL_PATH_RE.lastIndex = 0;
   return text.replace(BARE_LOCAL_PATH_RE, (full, prefix: string, token: string) => {
     const [candidate, suffix] = splitTrailingPathPunctuation(token);
     if (!shouldLinkifyBareLocalPath(candidate)) return full;
-    return `${prefix}[${escapeMarkdownLinkText(candidate)}](${escapeMarkdownLinkDestination(candidate)})${suffix}`;
+    const title = provenance ? ` "${BARE_PATH_TITLE_PREFIX}"` : "";
+    return `${prefix}[${escapeMarkdownLinkText(candidate)}](${escapeMarkdownLinkDestination(candidate)}${title})${suffix}`;
   });
 }
 
@@ -116,17 +326,139 @@ function shouldLinkifyBareLocalPath(candidate: string): boolean {
   );
 }
 
-function splitTrailingPathPunctuation(token: string): [string, string] {
-  const match = /^(.*?)([),.;]*)$/u.exec(token);
-  if (!match) return [token, ""];
-  return [match[1] ?? token, match[2] ?? ""];
+const TRAILING_ALWAYS_STRIP = new Set([
+  ":",
+  ",",
+  ".",
+  ";",
+  "!",
+  "?",
+  '"',
+  "'",
+  "\u201d",
+  "\u2019",
+  "\u00bb",
+]);
+
+const MATCHING_OPEN_BRACKET: Record<string, string> = {
+  ")": "(",
+  "]": "[",
+  "}": "{",
+  ">": "<",
+};
+
+function countChar(text: string, ch: string, end: number): number {
+  let count = 0;
+  for (let i = 0; i < end; i += 1) {
+    if (text[i] === ch) count += 1;
+  }
+  return count;
+}
+
+export function splitTrailingPathPunctuation(token: string): [string, string] {
+  let end = token.length;
+  while (end > 0) {
+    const ch = token[end - 1];
+    if (TRAILING_ALWAYS_STRIP.has(ch)) {
+      end -= 1;
+      continue;
+    }
+    const open = MATCHING_OPEN_BRACKET[ch];
+    if (open && countChar(token, ch, end) > countChar(token, open, end)) {
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  return [token.slice(0, end), token.slice(end)];
+}
+
+const VALID_TRAILING_PATH_PUNCT_RE = /^[),.;:!?\]}>"'\u201d\u2019\u00bb]{1,16}$/;
+
+export function sanitizeTrailingPathPunctuation(value: unknown): string | undefined {
+  return typeof value === "string" && VALID_TRAILING_PATH_PUNCT_RE.test(value)
+    ? value
+    : undefined;
+}
+
+export function exactLocalFileCandidates(
+  raw: string,
+  parsedPath: string,
+  trailingPunct?: string,
+  rawTrailing?: string,
+): string[] {
+  const source = raw.trim();
+  if (!source) return [];
+  const safeTrailing = sanitizeTrailingPathPunctuation(trailingPunct) ?? "";
+  const safeRawTrailing = sanitizeTrailingPathPunctuation(rawTrailing) ?? "";
+  const combinedTrailing = `${safeRawTrailing}${safeTrailing}`;
+  if (!combinedTrailing) return [];
+  if (source.startsWith("file://")) {
+    const parsed = parseFileUrl(source);
+    if (
+      !parsed ||
+      parsed.path !== parsedPath ||
+      parsed.line !== undefined ||
+      parsed.column !== undefined
+    ) {
+      return [];
+    }
+  } else {
+    const decoded = safeDecode(source);
+    if (decoded !== parsedPath) return [];
+  }
+  const max = Math.min(combinedTrailing.length, 16);
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+  for (let len = max; len >= 1; len -= 1) {
+    const candidate = `${parsedPath}${combinedTrailing.slice(0, len)}`;
+    if (candidate !== parsedPath && !seen.has(candidate)) {
+      seen.add(candidate);
+      candidates.push(candidate);
+    }
+  }
+  return candidates;
+}
+
+export function encodeGeneratedTrailingPunct(punct: string): string | undefined {
+  const safe = sanitizeTrailingPathPunctuation(punct);
+  return safe ? `${GENERATED_PUNCT_PREFIX}${safe}` : undefined;
+}
+
+export function decodeGeneratedTrailingPunct(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value.startsWith(GENERATED_PUNCT_PREFIX)) return undefined;
+  return sanitizeTrailingPathPunctuation(value.slice(GENERATED_PUNCT_PREFIX.length));
+}
+
+export function decodeBarePathProvenanceTitle(
+  title: string | null | undefined,
+): { trailingPunct: string } | null {
+  if (typeof title !== "string" || !title.startsWith(BARE_PATH_TITLE_PREFIX)) return null;
+  const raw = title.slice(BARE_PATH_TITLE_PREFIX.length);
+  if (!raw) return { trailingPunct: "" };
+  try {
+    const decoded = decodeURIComponent(raw);
+    const safe = sanitizeTrailingPathPunctuation(decoded);
+    return safe ? { trailingPunct: safe } : null;
+  } catch {
+    return null;
+  }
 }
 
 function escapeMarkdownLinkText(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/\[/g, "\\[").replace(/\]/g, "\\]");
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/\[/g, "\\[")
+    .replace(/\]/g, "\\]")
+    .replace(/_/g, "\\_")
+    .replace(/\*/g, "\\*")
+    .replace(/~/g, "\\~");
 }
 
 function escapeMarkdownLinkDestination(value: string): string {
+  if (/[\s<>]/.test(value)) {
+    return `<${value.replace(/\\/g, "\\\\").replace(/</g, "\\<").replace(/>/g, "\\>")}>`;
+  }
   return value.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
 }
 
@@ -142,7 +474,7 @@ function parseRawLocalFileLink(
 
   if (SCHEME_RE.test(source)) return null;
 
-  const normalized = safeDecode(source).replace(/[),.;]+$/u, "");
+  const normalized = safeDecode(source);
   // `/abs/file.ts#L42` (or `#L42C5`, `#L42-L50`): the line is in the fragment.
   const hash = normalized.indexOf("#");
   if (hash > 0) {

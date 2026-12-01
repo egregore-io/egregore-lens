@@ -8,8 +8,11 @@
 // source string) or `ReferenceText` (plain text), and opens through
 // `openReference`; nothing else in the app carries its own pattern.
 import {
+  decodeBarePathProvenanceTitle,
+  encodeGeneratedTrailingPunct,
   isLinkableLocalPath,
   parseLocalFileLink,
+  splitTrailingPathPunctuation,
 } from "@/ui/features/chat/rendering/localFileLink";
 
 /** One reference: its kind, the text as written, and the value its kind resolves. */
@@ -311,14 +314,17 @@ const discussionKind: ReferenceKind = {
 };
 
 // A `~/` path, with an optional `:line[:column]` or `#L<line>` (as absolute paths are read).
-const HOME_PATH = /^~\/[^\s`<>"'[\]{}()]+$/;
-const HOME_PATH_IN_TEXT = /(?<![\w~./:-])~\/[^\s`<>"'[\]{}()]+/g;
+const HOME_PATH = /^~\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+$/;
+const HOME_PATH_IN_TEXT =
+  /(?<![\w~./:-])~\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+(?:[>"'\u201d\u2019\u00bb]+[),.;:!?\]}]*)?/g;
 const HOME_LOCATION = /^(.*?)(?::(\d+)(?::\d+)?|#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)?$/;
 
-function homePathReference(text: string): Reference | null {
-  if (!HOME_PATH.test(text)) return null;
-  const match = HOME_LOCATION.exec(text);
-  const path = match?.[1] ?? text;
+function homePathReference(raw: string): Reference | null {
+  const text = raw.trim();
+  const [normalized] = splitTrailingPathPunctuation(text);
+  if (!HOME_PATH.test(normalized)) return null;
+  const match = HOME_LOCATION.exec(normalized);
+  const path = match?.[1] ?? normalized;
   const line = Number(match?.[2] ?? match?.[3] ?? 0);
   if (path.length <= 2 || path.endsWith("/")) return null;
   return { kind: "path", text, value: path, path, ...(line > 0 ? { line } : {}) };
@@ -335,11 +341,10 @@ const pathKind: ReferenceKind = {
   exact(token) {
     const text = token.trim();
     if (text.startsWith("~/")) return homePathReference(text);
-    if (!text.startsWith("/") || /\s/.test(text) || !isLinkableLocalPath(text)) return null;
+    if (!text.startsWith("/") || /\s/.test(text)) return null;
     const target = parseLocalFileLink({ href: text, text });
-    return target
-      ? { kind: "path", text, value: target.path, path: target.path, ...(target.line ? { line: target.line } : {}) }
-      : null;
+    if (!target || !isLinkableLocalPath(target.path)) return null;
+    return { kind: "path", text, value: target.path, path: target.path, ...(target.line ? { line: target.line } : {}) };
   },
   // Absolute paths in prose are linked by the Markdown renderer's path
   // linker; `~/` paths are found here (the home is resolved when drawn).
@@ -347,7 +352,7 @@ const pathKind: ReferenceKind = {
     const spans: ReferenceSpan[] = [];
     for (const match of text.matchAll(HOME_PATH_IN_TEXT)) {
       if (spans.length >= limit) break;
-      const written = match[0].replace(/[),.;:!?]+$/, "");
+      const [written] = splitTrailingPathPunctuation(match[0]);
       const ref = homePathReference(written);
       if (!ref) continue;
       const start = match.index ?? 0;
@@ -1043,7 +1048,8 @@ export type CodeSpanLink = { start: number; end: number; url: string; kind: stri
 
 // An absolute path or an http(s) address as a word of code: at the start, or
 // after a space, an opening bracket or a quote (as bare paths are found in prose).
-const CODE_WORD = /(^|[\s([{"'])((?:\/|https?:\/\/)[^\s`<>"'[\]{}]+)/gi;
+const CODE_WORD =
+  /(^|[\s([<{'"\u201c\u2018])((?:\/|https?:\/\/)[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+(?:[>"'\u201d\u2019\u00bb]+[),.;:!?\]}]*)?)/gi;
 
 /**
  * The links inside one INLINE code span's text (never a fenced block): a span
@@ -1067,7 +1073,7 @@ export function codeSpanReferences(value: string, limit = REFERENCE_LINK_LIMIT, 
     found.push({ start: span.start, end: span.end, url: hrefForReference(span.ref), kind: span.ref.kind, ref: span.ref });
   }
   for (const match of value.matchAll(CODE_WORD)) {
-    const written = match[2].replace(/[),.;:!?]+$/, "");
+    const [written] = splitTrailingPathPunctuation(match[2]);
     const link = codeSpanReference(written, pathsInCode);
     if (!link) continue;
     const start = (match.index ?? 0) + match[1].length;
@@ -1107,6 +1113,8 @@ function settleOpenCode(tree: MdNode): MdNode | null {
   return node.type === "inlineCode" ? node : null;
 }
 
+const TRAILING_PATH_PUNCT_START = /^[),.;:!?\]}>"'\u201d\u2019\u00bb]{1,16}/;
+
 /**
  * An inline code span with links inside it: still one `<code>` element (the
  * code look), its text split around the references, each a marked link.
@@ -1114,16 +1122,70 @@ function settleOpenCode(tree: MdNode): MdNode | null {
 function codeWithLinks(value: string, links: CodeSpanLink[]): MdNode {
   const children: MdNode[] = [];
   let at = 0;
-  for (const link of links) {
+  for (let i = 0; i < links.length; i += 1) {
+    const link = links[i];
+    if (link.start < at) continue;
     if (link.start > at) children.push({ type: "text", value: value.slice(at, link.start) });
-    children.push(markedLink(link.url, link.kind, [{ type: "text", value: value.slice(link.start, link.end) }]));
-    at = link.end;
+    const nextStart = i + 1 < links.length ? links[i + 1].start : value.length;
+    let trailingPunct: string | undefined;
+    if (link.kind === "path") {
+      const punctMatch = TRAILING_PATH_PUNCT_START.exec(value.slice(link.end, nextStart));
+      if (punctMatch) trailingPunct = punctMatch[0];
+    }
+    const node = markedLink(link.url, link.kind, [{ type: "text", value: value.slice(link.start, link.end) }]);
+    const encodedPunct = trailingPunct ? encodeGeneratedTrailingPunct(trailingPunct) : undefined;
+    children.push(
+      encodedPunct
+        ? { ...node, data: { ...(node.data ?? {}), hProperties: { "data-lens-generated-punct": encodedPunct } } }
+        : node,
+    );
+    at = link.end + (trailingPunct?.length ?? 0);
   }
   if (at < value.length) children.push({ type: "text", value: value.slice(at) });
   return { type: "lensCodeReferences", data: { hName: "code" }, children };
 }
 
 type LinkBudget = { left: number; open: MdNode | null };
+
+function pushScannedSegment(
+  segment: string,
+  segmentOffset: number,
+  inLabel: (from: number, to: number) => boolean,
+  budget: LinkBudget,
+  out: MdNode[],
+  originalNode?: MdNode,
+): void {
+  if (!segment) return;
+  if (budget.left <= 0) {
+    out.push(originalNode ?? { type: "text", value: segment });
+    return;
+  }
+  const spans = scanReferences(segment, budget.left);
+  let at = 0;
+  for (let i = 0; i < spans.length; i += 1) {
+    const span = spans[i];
+    if (span.start < at) continue;
+    if (inLabel(segmentOffset + span.start, segmentOffset + span.end)) continue;
+    if (span.start > at) out.push({ type: "text", value: segment.slice(at, span.start) });
+    const nextStart = i + 1 < spans.length ? spans[i + 1].start : segment.length;
+    let trailingPunct: string | undefined;
+    if (isHomePath(span.ref)) {
+      const punctMatch = TRAILING_PATH_PUNCT_START.exec(segment.slice(span.end, nextStart));
+      if (punctMatch) trailingPunct = punctMatch[0];
+    }
+    const link = linkNode(span.ref, [{ type: "text", value: segment.slice(span.start, span.end) }]);
+    const encodedPunct = trailingPunct ? encodeGeneratedTrailingPunct(trailingPunct) : undefined;
+    out.push(
+      encodedPunct
+        ? { ...link, data: { ...(link.data ?? {}), hProperties: { "data-lens-generated-punct": encodedPunct } } }
+        : link,
+    );
+    budget.left -= 1;
+    at = span.end + (trailingPunct?.length ?? 0);
+  }
+  if (at === 0) out.push(originalNode ?? { type: "text", value: segment });
+  else if (at < segment.length) out.push({ type: "text", value: segment.slice(at) });
+}
 
 function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMarkdownOptions): void {
   const children = parent.children;
@@ -1137,32 +1199,70 @@ function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMark
   const labels = unresolvedLabels(children);
   const inLabel = (from: number, to: number) => labels.some(([start, end]) => from >= start && to <= end);
   let offset = 0;
-  for (const child of children) {
+  let stripLeading = 0;
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
     const width = child.type === "text" ? (child.value ?? "").length : 1;
     const at0 = offset;
     offset += width;
     if (child.type !== "text" && inLabel(at0, at0 + width)) {
+      stripLeading = 0;
       next.push(child);
       continue;
     }
-    if (budget.left <= 0 || raw > 0) {
+    if (raw > 0) {
+      stripLeading = 0;
       if (child.type === "html") raw = rawDepth(raw, child.value ?? "");
       next.push(child);
       continue;
     }
-    if (child.type === "text" && child.value) {
-      let at = 0;
-      for (const span of scanReferences(child.value, budget.left)) {
-        if (inLabel(at0 + span.start, at0 + span.end)) continue;
-        if (span.start > at) next.push({ type: "text", value: child.value.slice(at, span.start) });
-        next.push(linkNode(span.ref, [{ type: "text", value: child.value.slice(span.start, span.end) }]));
-        budget.left -= 1;
-        at = span.end;
+    if (child.type === "link") {
+      stripLeading = 0;
+      const provenance = decodeBarePathProvenanceTitle(child.title);
+      if (provenance !== null) {
+        let trailingPunct = provenance.trailingPunct;
+        const sibling = i + 1 < children.length ? children[i + 1] : undefined;
+        if (!trailingPunct && sibling?.type === "text" && sibling.value) {
+          const punctMatch = TRAILING_PATH_PUNCT_START.exec(sibling.value);
+          if (punctMatch) {
+            trailingPunct = punctMatch[0];
+            stripLeading = trailingPunct.length;
+          }
+        }
+        const encodedPunct = trailingPunct ? encodeGeneratedTrailingPunct(trailingPunct) : undefined;
+        const hProperties = encodedPunct
+          ? { ...(child.data?.hProperties ?? {}), "data-lens-generated-punct": encodedPunct }
+          : child.data?.hProperties;
+        next.push({
+          ...child,
+          title: undefined,
+          ...(hProperties ? { data: { ...(child.data ?? {}), hProperties } } : {}),
+        });
+        continue;
       }
-      next.push(at === 0 ? child : { type: "text", value: child.value.slice(at) });
+    }
+    if (child.type === "text" && child.value) {
+      const sliceAt = stripLeading;
+      stripLeading = 0;
+      const textValue = sliceAt > 0 ? child.value.slice(sliceAt) : child.value;
+      if (textValue) {
+        pushScannedSegment(
+          textValue,
+          at0 + sliceAt,
+          inLabel,
+          budget,
+          next,
+          sliceAt > 0 ? undefined : child,
+        );
+      }
       continue;
     }
+    stripLeading = 0;
     if (child.type === "inlineCode") {
+      if (budget.left <= 0) {
+        next.push(child);
+        continue;
+      }
       // An inline code span links what prose would (Earl: agents backtick
       // ticket numbers and paths): a span that is exactly one reference is
       // that link around the code; a longer span links only its references,
@@ -1183,7 +1283,9 @@ function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMark
     else if (!OPAQUE.has(child.type)) linkChildren(child, budget, options);
     next.push(child);
   }
-  if (next.length !== children.length || next.some((node, index) => node !== children[index])) parent.children = next;
+  if (next.length !== children.length || next.some((node, index) => node !== children[index])) {
+    parent.children = next;
+  }
 }
 
 /**

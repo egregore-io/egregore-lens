@@ -1094,7 +1094,10 @@ export function openSurface(
     activeSurfaceId: surface.id,
   };
   next = ensureMainInvariant(next, ids);
-  return { state: next, surfaceId: surface.id };
+  return {
+    state: clearOrphanMaximized(next),
+    surfaceId: surface.id,
+  };
 }
 
 /** Merge params into a mounted surface without touching its placement. */
@@ -1451,7 +1454,10 @@ export function replaceRegionSurface(
       regionId === "main" && input.kind !== "chat"
         ? next
         : ensureMainInvariant(next, ids);
-    return { state: removeUnreferencedSurfaces(checked), surfaceId: existingId };
+    return {
+      state: clearOrphanMaximized(removeUnreferencedSurfaces(checked)),
+      surfaceId: existingId,
+    };
   }
   const region = cloneRegion(state.regions[regionId]);
   const surface = materializeSurface(
@@ -1483,7 +1489,10 @@ export function replaceRegionSurface(
     regionId === "main" && input.kind !== "chat"
       ? next
       : ensureMainInvariant(next, ids);
-  return { state: removeUnreferencedSurfaces(checked), surfaceId: surface.id };
+  return {
+    state: clearOrphanMaximized(removeUnreferencedSurfaces(checked)),
+    surfaceId: surface.id,
+  };
 }
 
 // Swap one surface for another IN PLACE: same leaf, same tab stack, same
@@ -2185,7 +2194,11 @@ export function closeFloatingSurface(
   const overlay = state.floating.find((item) => item.id === overlayId);
   if (!overlay) return state;
   const next = { ...state, floating: state.floating.filter((o) => o.id !== overlayId) };
-  return removeUnreferencedSurfaces(ensureMainInvariant(refocusAfterRemoval(next, overlay.ref.surfaceId), ids));
+  return clearOrphanMaximized(
+    removeUnreferencedSurfaces(
+      ensureMainInvariant(refocusAfterRemoval(next, overlay.ref.surfaceId), ids),
+    ),
+  );
 }
 
 /** Dock a floating overlay's surface back into a region through the tree. */
@@ -2206,7 +2219,7 @@ export function dockFloatingSurface(
     floating: state.floating.filter((o) => o.id !== overlayId),
   };
   const nextSurface = next.surfaces[surfaceId];
-  if (!nextSurface) return removeUnreferencedSurfaces(ensureMainInvariant(next, ids));
+  if (!nextSurface) return clearOrphanMaximized(removeUnreferencedSurfaces(ensureMainInvariant(next, ids)));
 
   let target = cloneRegion(next.regions[targetRegion]);
   if (target.mode !== "open" && targetRegion !== "main" && (target.tree || target.previousTree)) {
@@ -2221,7 +2234,7 @@ export function dockFloatingSurface(
       // slots remain occupied its explicit "Close extra pane" dismisses it.
       return spare
         ? dockFloatingSurface(state, overlayId, spare, ids)
-        : focusSurface(removeUnreferencedSurfaces(next), occupant.id);
+        : clearOrphanMaximized(focusSurface(removeUnreferencedSurfaces(next), occupant.id));
     }
     if (spare) {
       next = moveSurface(next, occupant.id, spare, ids);
@@ -2272,7 +2285,7 @@ export function dockFloatingSurface(
     activeRegionId: targetRegion,
     activeSurfaceId: surfaceId,
   };
-  return ensureMainInvariant(next, ids);
+  return clearOrphanMaximized(ensureMainInvariant(next, ids));
 }
 
 // --- Region mode commands --------------------------------------------------
@@ -2371,9 +2384,9 @@ export function restoreRegion(
     for (const id of surfaceIdsInTree(tree)) {
       if (tree && (floating.has(id) || state.surfaces[id]?.regionAffinity !== regionId)) tree = closeLeaf(tree, id);
     }
-    if (tree) return withRegion(state, regionId, {
+    if (tree) return clearOrphanMaximized(withRegion(state, regionId, {
       ...region, mode: "open", tree, previousTree: null, activeSurfaceId: firstSurfaceId(tree),
-    });
+    }));
   }
   if (regionId === "left") {
     return withRegion(state, regionId, { ...region, mode: "open" });
@@ -2391,7 +2404,7 @@ export function restoreRegion(
     previousTree: null,
     activeSurfaceId: created.activeSurfaceId,
   });
-  return next;
+  return clearOrphanMaximized(next);
 }
 
 export function resizeRegion(

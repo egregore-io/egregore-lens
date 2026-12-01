@@ -357,4 +357,119 @@ describe("LayoutStoreProvider session layout sync", () => {
     expect(latestLayout.state.maximized).toBeNull();
     expect(latestLayout.state.surfaces["orphan-surface"]).toBeUndefined();
   });
+
+  it("ignores stale upsertUiState completions from a previous session without breaking the active session", async () => {
+    let resolveStaleUpsert!: (value: Record<string, unknown>) => void;
+    const staleUpsertPromise = new Promise<Record<string, unknown>>((resolve) => {
+      resolveStaleUpsert = resolve;
+    });
+
+    useSessionSliceStore.setState({ currentSessionId: "session-a" });
+    getUiHydration.mockImplementation(async (id: string) =>
+      makeHydration(id, { dockOpen: false, railOpen: true, sideOpen: false }),
+    );
+    upsertUiState.mockImplementation((sessionId: string) => {
+      if (sessionId === "session-a") return staleUpsertPromise;
+      return Promise.resolve({
+        session_id: sessionId,
+        version: 1,
+        updated_at_ms: Date.now(),
+        active_surface: "chat",
+        maximized_surface: null,
+        layout: { dockOpen: true, railOpen: true, sideOpen: false },
+        counters: {},
+        selection: {},
+        payload: {},
+      });
+    });
+
+    mountLayout();
+    await waitFor(() => {
+      expect(getUiHydration).toHaveBeenCalledWith("session-a");
+    });
+
+    // Trigger a debounced persist for session-a, then flush its 140ms timer so
+    // upsertUiState("session-a") is in-flight.
+    act(() => {
+      latestLayout.restoreRegion("bottom");
+    });
+    await waitFor(() => {
+      expect(upsertUiState).toHaveBeenCalledWith("session-a", {
+        layout: { dockOpen: true, railOpen: true, sideOpen: false },
+      });
+    });
+
+    // Switch to session-b and resolve its hydration BEFORE session-a's upsert settles.
+    act(() => {
+      useSessionSliceStore.setState({ currentSessionId: "session-b" });
+    });
+    await waitFor(() => {
+      expect(getUiHydration).toHaveBeenCalledWith("session-b");
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("bottom-mode").textContent).toBe("closed");
+    });
+
+    // Now resolve the stale session-a upsert; it must not overwrite session-b's state.
+    await act(async () => {
+      resolveStaleUpsert({
+        session_id: "session-a",
+        version: 1,
+        updated_at_ms: Date.now(),
+        active_surface: "chat",
+        maximized_surface: null,
+        layout: { dockOpen: true, railOpen: true, sideOpen: false },
+        counters: {},
+        selection: {},
+        payload: {},
+      });
+      await staleUpsertPromise;
+    });
+
+    // A subsequent toggle in session-b must still persist to session-b.
+    upsertUiState.mockClear();
+    act(() => {
+      latestLayout.restoreRegion("bottom");
+    });
+    await waitFor(() => {
+      expect(upsertUiState).toHaveBeenCalledWith("session-b", {
+        layout: { dockOpen: true, railOpen: true, sideOpen: false },
+      });
+    });
+  });
+
+  it("does not strand skipNextLayoutPersistRef when hydrating false over a collapsed region", async () => {
+    useSessionSliceStore.setState({ currentSessionId: "session-collapsed" });
+    getUiHydration.mockResolvedValue(
+      makeHydration("session-collapsed", {
+        dockOpen: false,
+        railOpen: true,
+        sideOpen: false,
+      }),
+    );
+
+    mountLayout();
+    // Collapse bottom before hydration finishes: bottom.mode === "collapsed" (open === false).
+    act(() => {
+      latestLayout.restoreRegion("bottom");
+      latestLayout.collapseRegion("bottom");
+    });
+    expect(latestLayout.state.regions.bottom.mode).toBe("collapsed");
+
+    await waitFor(() => {
+      expect(getUiHydration).toHaveBeenCalledWith("session-collapsed");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    expect(upsertUiState).not.toHaveBeenCalled();
+
+    // A real user toggle afterwards must still persist (not be swallowed).
+    act(() => {
+      latestLayout.restoreRegion("right");
+    });
+    await waitFor(() => {
+      expect(upsertUiState).toHaveBeenCalledWith("session-collapsed", {
+        layout: { dockOpen: false, railOpen: true, sideOpen: true },
+      });
+    });
+  });
 });

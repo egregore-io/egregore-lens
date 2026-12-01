@@ -499,11 +499,11 @@ export function LayoutStoreProvider({
     if (!slotChanged) return;
 
     const enforced = enforceLayoutInvariants(next, layoutIds);
-    const modeChanged =
-      enforced.regions.bottom.mode !== stateRef.current.regions.bottom.mode ||
-      enforced.regions.left.mode !== stateRef.current.regions.left.mode ||
-      enforced.regions.right.mode !== stateRef.current.regions.right.mode;
-    if (modeChanged) {
+    const openChanged =
+      (enforced.regions.bottom.mode === "open") !== (stateRef.current.regions.bottom.mode === "open") ||
+      (enforced.regions.left.mode === "open") !== (stateRef.current.regions.left.mode === "open") ||
+      (enforced.regions.right.mode === "open") !== (stateRef.current.regions.right.mode === "open");
+    if (openChanged) {
       skipNextLayoutPersistRef.current = true;
     }
     if (enforced !== stateRef.current) {

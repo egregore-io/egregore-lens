@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { LayoutStatePort } from "@/ports";
 import type { SessionUiState } from "@/lib/sessionEvents";
@@ -11,6 +11,26 @@ export function useLayoutStatePort(options?: {
   const enabled = options?.enabled ?? true;
   const runtime = useLensRuntimeOptional();
   const sessionId = useActiveChatSessionId();
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const sessionEpochRef = useRef(0);
+  const targetKey = enabled && sessionId ? sessionId : null;
+  const activeTargetRef = useRef<{ key: string | null; epoch: number }>({
+    key: targetKey,
+    epoch: 0,
+  });
+  if (activeTargetRef.current.key !== targetKey) {
+    sessionEpochRef.current += 1;
+    activeTargetRef.current = {
+      key: targetKey,
+      epoch: sessionEpochRef.current,
+    };
+  }
   const [hydration, setHydration] = useState<{
     sessionId: string | null;
     state: SessionUiState | null;
@@ -63,19 +83,31 @@ export function useLayoutStatePort(options?: {
       if (!enabled || !sessionId) return;
       const sessionsApi = runtime?.sessions;
       if (typeof sessionsApi?.upsertUiState !== "function") return;
+      const requestEpoch = activeTargetRef.current.epoch;
       const updated = await sessionsApi.upsertUiState(sessionId, {
         layout,
       });
-      setHydration((prev) => ({
-        sessionId,
-        state: mergeSessionUiState(
+      if (
+        !mountedRef.current ||
+        activeTargetRef.current.key !== sessionId ||
+        activeTargetRef.current.epoch !== requestEpoch
+      ) {
+        return;
+      }
+      setHydration((prev) => {
+        if (
+          activeTargetRef.current.key !== sessionId ||
+          activeTargetRef.current.epoch !== requestEpoch ||
+          prev.sessionId !== sessionId
+        ) {
+          return prev;
+        }
+        return {
           sessionId,
-          prev.sessionId === sessionId ? prev.state : null,
-          updated,
-          layout,
-        ),
-        hydrated: true,
-      }));
+          state: mergeSessionUiState(sessionId, prev.state, updated, layout),
+          hydrated: true,
+        };
+      });
     },
     [enabled, runtime, sessionId],
   );

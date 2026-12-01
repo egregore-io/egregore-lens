@@ -1021,6 +1021,25 @@
     width: 288px;
   }
 
+  .lens-composer-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .lens-composer-usage-popover [tabindex="0"] {
+    border-radius: var(--lens-radius-sm);
+  }
+
+  .lens-composer-usage-popover [tabindex="0"]:focus-visible {
+    outline: 1px solid var(--lens-border-focus);
+    outline-offset: 2px;
+  }
+
   .lens-composer-usage-body {
     font-size: var(--lens-text-xs);
     line-height: 1.35;
@@ -1092,7 +1111,7 @@
     gap: var(--lens-space-2);
   }
 
-  .lens-composer-usage-account + .lens-composer-usage-account {
+  .lens-composer-usage-account ~ .lens-composer-usage-account {
     border-top: 1px solid var(--lens-border-subtle);
     padding-top: var(--lens-space-2);
   }

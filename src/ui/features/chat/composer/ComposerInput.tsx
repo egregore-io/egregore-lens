@@ -2,6 +2,7 @@ import type { ComposerDraft } from "./ComposerDraft";
 import { AuxNoticeStrip } from "./AuxNoticeStrip";
 import { useSharedComposerStop } from "./composerStopContext";
 import {
+  cloneElement,
   Fragment,
   useCallback,
   useDeferredValue,
@@ -12,7 +13,9 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type HTMLAttributes,
   type KeyboardEvent,
+  type ReactElement,
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
@@ -2422,8 +2425,13 @@ function safeUnixSecondsIso(seconds: number | null | undefined): string | null {
 }
 
 function formatObservedAge(observedAtSeconds: number | null | undefined, nowMs: number): string | null {
-  if (observedAtSeconds == null || !Number.isFinite(observedAtSeconds)) return null;
-  const deltaSec = Math.max(0, Math.floor(nowMs / 1000) - Math.floor(observedAtSeconds));
+  if (observedAtSeconds == null || !Number.isFinite(observedAtSeconds) || observedAtSeconds <= 0) {
+    return null;
+  }
+  if (observedAtSeconds * 1000 > nowMs) {
+    return null;
+  }
+  const deltaSec = Math.max(0, Math.floor((nowMs - observedAtSeconds * 1000) / 1000));
   if (deltaSec < 60) return "just now";
   const mins = Math.floor(deltaSec / 60);
   if (mins < 60) return `${mins}m ago`;
@@ -2438,13 +2446,58 @@ function formatFallbackAccountFreshness(
   nowMs: number,
 ): string {
   const stale = account.stale || quotaReadFailed;
-  const age = formatObservedAge(account.observed_at, nowMs);
+  const validObservedAt =
+    account.observed_at != null && Number.isFinite(account.observed_at) && account.observed_at > 0
+      ? account.observed_at
+      : null;
+  const observedIso = safeUnixSecondsIso(validObservedAt);
+  const age = formatObservedAge(validObservedAt, nowMs);
   if (stale) {
-    if (!age) return "Last known";
-    return age === "just now" ? "Last known · updated just now" : `Last known · updated ${age}`;
+    if (age && observedIso) {
+      return age === "just now"
+        ? `Last known · updated just now (${observedIso})`
+        : `Last known · updated ${age} (${observedIso})`;
+    }
+    if (observedIso) {
+      return `Last known · observed ${observedIso}`;
+    }
+    return "Last known";
   }
-  if (!age) return "Signed in";
-  return age === "just now" ? "Updated just now" : `Updated ${age}`;
+  if (age && observedIso) {
+    return age === "just now"
+      ? `Updated just now (${observedIso})`
+      : `Updated ${age} (${observedIso})`;
+  }
+  if (observedIso) {
+    return `Observed ${observedIso}`;
+  }
+  return "Signed in";
+}
+
+function UsageEvidenceTooltip({
+  detail,
+  descriptionPrefix,
+  children,
+}: {
+  detail?: string;
+  descriptionPrefix?: string;
+  children: ReactElement<HTMLAttributes<HTMLElement>>;
+}) {
+  const descriptionId = useId();
+  if (!detail) return children;
+  const trigger = cloneElement(children, {
+    tabIndex: 0,
+    title: detail,
+    "aria-describedby": descriptionId,
+  });
+  return (
+    <>
+      <Tooltip label={detail}>{trigger}</Tooltip>
+      <span id={descriptionId} className="lens-composer-sr-only">
+        {descriptionPrefix ? `${descriptionPrefix}: ${detail}` : detail}
+      </span>
+    </>
+  );
 }
 
 function matchingVendorAccounts(
@@ -2467,7 +2520,7 @@ function TelemetryUsageRing() {
   const telemetry = useChatContract().addOns.telemetry!;
   const usageStore = useUsage();
   const [open, setOpen] = useState(false);
-  const [clockTick, setClockTick] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const { context, usage, usageVendor } = telemetry;
   const percent = context.remainingPercent;
   const title = `Context remaining${percent === undefined ? "" : ` · ${percent}%`} · ${context.state}`;
@@ -2484,10 +2537,12 @@ function TelemetryUsageRing() {
     ? []
     : matchingVendorAccounts(usageStore.accounts, usageVendor);
   const fallbackActive = vendorAccounts.length > 0;
+  const hasObservedFallback =
+    fallbackActive &&
+    vendorAccounts.some((account) => account.observed_at != null);
   const quotaReadFailed = Boolean(usageStore.readFailed);
   const allFallbackStale =
     fallbackActive && vendorAccounts.every((account) => account.stale || quotaReadFailed);
-  const nowMs = Date.now();
   let nextResetMs: number | null = null;
   if (fallbackActive) {
     for (const account of vendorAccounts) {
@@ -2500,14 +2555,29 @@ function TelemetryUsageRing() {
       }
     }
   }
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen) {
+      setNowMs(Date.now());
+    }
+    setOpen(nextOpen);
+  };
+  useEffect(() => {
+    if (!open) return;
+    setNowMs(Date.now());
+    if (!hasObservedFallback) return;
+    const interval = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 30_000);
+    return () => window.clearInterval(interval);
+  }, [open, hasObservedFallback]);
   useEffect(() => {
     if (!open || nextResetMs === null) return;
     const delay = Math.min(Math.max(1, nextResetMs - Date.now()), 2_147_483_647);
     const timer = window.setTimeout(() => {
-      setClockTick((tick) => tick + 1);
+      setNowMs(Date.now());
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [open, nextResetMs, clockTick]);
+  }, [open, nextResetMs, nowMs]);
 
   const usageScopeLabel = hasCanonicalWindows
     ? usage.scopeLabel
@@ -2547,7 +2617,7 @@ function TelemetryUsageRing() {
     .join(" · ");
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <IconButton
           type="button"
@@ -2560,109 +2630,135 @@ function TelemetryUsageRing() {
           <UsageRingGlyph percent={percent} />
         </IconButton>
       </PopoverTrigger>
-      <PopoverContent align="end" className="lens-composer-usage-popover lens-composer-telemetry">
-        <div className="lens-composer-usage-body u-stack u-gap-2">
-          <div className="lens-composer-usage-head u-row">
-            <span className="lens-composer-usage-plan" title={usagePlanTitle}>
-              Usage limits
-              {usageScopeLabel && (
-                <span className="lens-composer-usage-note"> · {usageScopeLabel}</span>
-              )}
-            </span>
-            <span className="lens-composer-muted" title={usageFreshnessTitle}>
-              {usageStateLabel}
-            </span>
-          </div>
-          {fallbackActive && (
-            <div className="lens-composer-usage-note">
-              Account-wide · not per agent
+      <PopoverContent
+        align="end"
+        aria-label="Usage limits and context"
+        className="lens-composer-usage-popover lens-composer-telemetry"
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          if (event.currentTarget instanceof HTMLElement) {
+            event.currentTarget.focus();
+          }
+        }}
+      >
+        <TooltipProvider>
+          <div className="lens-composer-usage-body u-stack u-gap-2">
+            <div className="lens-composer-usage-head u-row">
+              <UsageEvidenceTooltip detail={usagePlanTitle} descriptionPrefix="Scope">
+                <span className="lens-composer-usage-plan">
+                  Usage limits
+                  {usageScopeLabel && (
+                    <span className="lens-composer-usage-note"> · {usageScopeLabel}</span>
+                  )}
+                </span>
+              </UsageEvidenceTooltip>
+              <UsageEvidenceTooltip
+                detail={usageFreshnessTitle || undefined}
+                descriptionPrefix="Usage status"
+              >
+                <span className="lens-composer-muted">
+                  {usageStateLabel}
+                </span>
+              </UsageEvidenceTooltip>
             </div>
-          )}
-          <div className="lens-composer-usage-buckets u-stack">
-            {usage.windows.map((window) => (
-              <UsageBar
-                key={window.id}
-                label={window.label}
-                pct={window.remainingPercent ?? window.usedPercent ?? null}
-                remaining={window.remainingPercent !== undefined}
-                valueLabel={
-                  (window.remainingPercent !== undefined
-                    ? `${window.remainingPercent}%`
-                    : window.usedPercent !== undefined
-                      ? `${window.usedPercent}% used`
-                      : window.summary)
-                }
-                hideUnknownTrack
-                compactReset
-                resetsAt={window.resetsAt ?? null}
-                title={window.summary}
-              />
-            ))}
-            {fallbackActive &&
-              vendorAccounts.map((account) => {
-                const accountStale = account.stale || quotaReadFailed;
-                const showAccountHeader = vendorAccounts.length > 1 || accountStale;
-                const accountFreshnessTitle = formatFallbackAccountFreshness(
-                  account,
-                  quotaReadFailed,
-                  nowMs,
-                );
-                return (
-                  <div
-                    key={`${account.provider}:${account.slot}`}
-                    className="lens-composer-usage-account u-stack"
-                    title={accountFreshnessTitle}
-                  >
-                    {showAccountHeader && (
-                      <div className="lens-composer-usage-account-head">
-                        <span>Account {account.slot}</span>
-                        {accountStale && (
-                          <span className="lens-composer-muted">Last known</span>
-                        )}
-                      </div>
-                    )}
-                    {account.windows.map((window) => {
-                      const resetIso = safeUnixSecondsIso(window.resets_at);
-                      const windowExpired =
-                        window.resets_at != null &&
-                        Number.isFinite(window.resets_at) &&
-                        window.resets_at * 1000 <= nowMs;
-                      return (
-                        <UsageBar
-                          key={`${account.slot}:${window.key}`}
-                          label={window.label}
-                          pct={windowExpired ? null : window.percent_left}
-                          remaining
-                          valueLabel={windowExpired ? "Awaiting" : formatAccountUsageValue(window)}
-                          hideUnknownTrack
-                          compactReset
-                          resetsAt={windowExpired ? null : resetIso}
-                        />
-                      );
-                    })}
-                  </div>
-                );
-              })}
-            {!hasCanonicalWindows && !fallbackActive && (
-              <div className="lens-composer-usage-note" title={usageFreshnessTitle}>
-                {usage.state === "Not supported"
-                  ? "Usage limits not supported by this harness"
-                  : "No usage limits reported"}
+            {fallbackActive && (
+              <div className="lens-composer-usage-note">
+                Account-wide · not per agent
               </div>
             )}
+            <div className="lens-composer-usage-buckets u-stack">
+              {usage.windows.map((window) => (
+                <UsageBar
+                  key={window.id}
+                  label={window.label}
+                  pct={window.remainingPercent ?? window.usedPercent ?? null}
+                  remaining={window.remainingPercent !== undefined}
+                  valueLabel={
+                    (window.remainingPercent !== undefined
+                      ? `${window.remainingPercent}%`
+                      : window.usedPercent !== undefined
+                        ? `${window.usedPercent}% used`
+                        : window.summary)
+                  }
+                  hideUnknownTrack
+                  compactReset
+                  resetsAt={window.resetsAt ?? null}
+                  title={window.summary}
+                />
+              ))}
+              {fallbackActive &&
+                vendorAccounts.map((account) => {
+                  const accountStale = account.stale || quotaReadFailed;
+                  const showAccountHeader = vendorAccounts.length > 1 || accountStale;
+                  const accountFreshnessTitle = formatFallbackAccountFreshness(
+                    account,
+                    quotaReadFailed,
+                    nowMs,
+                  );
+                  return (
+                    <UsageEvidenceTooltip
+                      key={`${account.provider}:${account.slot}`}
+                      detail={accountFreshnessTitle}
+                      descriptionPrefix={`Account ${account.slot}`}
+                    >
+                      <div className="lens-composer-usage-account u-stack">
+                        {showAccountHeader && (
+                          <div className="lens-composer-usage-account-head">
+                            <span>Account {account.slot}</span>
+                            {accountStale && (
+                              <span className="lens-composer-muted">Last known</span>
+                            )}
+                          </div>
+                        )}
+                        {account.windows.map((window) => {
+                          const resetIso = safeUnixSecondsIso(window.resets_at);
+                          const windowExpired =
+                            window.resets_at != null &&
+                            Number.isFinite(window.resets_at) &&
+                            window.resets_at * 1000 <= nowMs;
+                          return (
+                            <UsageBar
+                              key={`${account.slot}:${window.key}`}
+                              label={window.label}
+                              pct={windowExpired ? null : window.percent_left}
+                              remaining
+                              valueLabel={windowExpired ? "Awaiting" : formatAccountUsageValue(window)}
+                              hideUnknownTrack
+                              compactReset
+                              resetsAt={windowExpired ? null : resetIso}
+                            />
+                          );
+                        })}
+                      </div>
+                    </UsageEvidenceTooltip>
+                  );
+                })}
+              {!hasCanonicalWindows && !fallbackActive && (
+                <UsageEvidenceTooltip
+                  detail={usageFreshnessTitle || undefined}
+                  descriptionPrefix="Usage availability"
+                >
+                  <div className="lens-composer-usage-note">
+                    {usage.state === "Not supported"
+                      ? "Usage limits not supported by this harness"
+                      : "No usage limits reported"}
+                  </div>
+                </UsageEvidenceTooltip>
+              )}
+            </div>
+            <UsageBar
+              label="Context"
+              pct={percent ?? null}
+              remaining
+              valueLabel={
+                percent === undefined ? context.state : `${context.state === "Estimated" ? "≈" : ""}${percent}%`
+              }
+              hideUnknownTrack
+              resetsAt={null}
+              title={contextFreshnessTitle}
+            />
           </div>
-          <UsageBar
-            label="Context"
-            pct={percent ?? null}
-            remaining
-            valueLabel={
-              percent === undefined ? context.state : `${context.state === "Estimated" ? "≈" : ""}${percent}%`
-            }
-            hideUnknownTrack
-            resetsAt={null}
-            title={contextFreshnessTitle}
-          />
-        </div>
+        </TooltipProvider>
       </PopoverContent>
     </Popover>
   );
@@ -2927,36 +3023,38 @@ function UsageBar({
           ? "warn"
           : "ok";
   return (
-    <div className="lens-composer-usage-bar u-stack" title={title}>
-      <div className="lens-composer-usage-bar-head">
-        <span>{label}</span>
-        <span className="lens-composer-muted" data-metric={pct != null ? "percent" : undefined}>
-          {valueLabel ??
-            (pct == null
-              ? "Not reported"
-              : `${value.toFixed(0)}%${remaining ? " remaining" : ""}`)}
-        </span>
+    <UsageEvidenceTooltip detail={title || undefined} descriptionPrefix={label}>
+      <div className="lens-composer-usage-bar u-stack">
+        <div className="lens-composer-usage-bar-head">
+          <span>{label}</span>
+          <span className="lens-composer-muted" data-metric={pct != null ? "percent" : undefined}>
+            {valueLabel ??
+              (pct == null
+                ? "Not reported"
+                : `${value.toFixed(0)}%${remaining ? " remaining" : ""}`)}
+          </span>
+        </div>
+        {(!hideUnknownTrack || pct != null) && (
+          <div className="lens-composer-usage-track">
+            <div
+              className="lens-composer-usage-fill"
+              data-level={level}
+              style={{ width: `${Math.max(0, Math.min(value, 100))}%` }}
+            />
+          </div>
+        )}
+        {resetsAt && (
+          <div className="lens-composer-usage-note">
+            resets{" "}
+            {Number.isNaN(new Date(resetsAt).getTime())
+              ? resetsAt
+              : compactReset
+                ? new Date(resetsAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+                : new Date(resetsAt).toLocaleString()}
+          </div>
+        )}
       </div>
-      {(!hideUnknownTrack || pct != null) && (
-        <div className="lens-composer-usage-track">
-          <div
-            className="lens-composer-usage-fill"
-            data-level={level}
-            style={{ width: `${Math.max(0, Math.min(value, 100))}%` }}
-          />
-        </div>
-      )}
-      {resetsAt && (
-        <div className="lens-composer-usage-note">
-          resets{" "}
-          {Number.isNaN(new Date(resetsAt).getTime())
-            ? resetsAt
-            : compactReset
-              ? new Date(resetsAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
-              : new Date(resetsAt).toLocaleString()}
-        </div>
-      )}
-    </div>
+    </UsageEvidenceTooltip>
   );
 }
 

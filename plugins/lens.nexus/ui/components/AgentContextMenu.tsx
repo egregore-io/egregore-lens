@@ -13,7 +13,11 @@ import {
   ContextMenuSeparator,
 } from "@/ui/design/primitives/overlays";
 import type { NexusMember } from "../model";
-import { isRosterCurrentForAuthority, type NexusSnapshot } from "../store";
+import {
+  isRosterCurrentForAuthority,
+  type DestructiveAgentConsent,
+  type NexusSnapshot,
+} from "../store";
 
 export type ValidatedAgentOpenTarget = {
   name: string;
@@ -85,17 +89,111 @@ export type AgentLifecycleState = {
   busy: boolean;
   error: string | null;
   sourceKey: string | null;
+  consent?: DestructiveAgentConsent;
 } | null;
 
 export type AgentLifecycleUi = {
+  store?: {
+    getSnapshot(): NexusSnapshot;
+  };
   renameAgent?(
     source: string,
     currentName: string,
     nextName: string,
   ): Promise<string | null>;
   killAgent?(source: string): Promise<void>;
-  deleteAgent?(source: string, currentName: string): Promise<void>;
+  deleteAgent?(
+    source: string,
+    currentName: string,
+    consent?: DestructiveAgentConsent,
+  ): Promise<void>;
+  deleteAgentConfirmed?(
+    source: string,
+    currentName: string,
+    consent: DestructiveAgentConsent,
+  ): Promise<void>;
 };
+
+export function agentMenuAuthorityKey(
+  snapshot: NexusSnapshot,
+  options?: { requireGateway?: boolean },
+): string | null {
+  if (snapshot.gatewayOffline || !isRosterCurrentForAuthority(snapshot)) {
+    return null;
+  }
+  const gatewayUrl = snapshot.status?.gatewayUrl?.trim() ?? "";
+  if (options?.requireGateway && !gatewayUrl) return null;
+  const sourceEpoch = snapshot.sourceEpoch ?? 0;
+  const rosterEpoch = snapshot.rosterEpoch ?? "";
+  const sourceGeneration = snapshot.status?.sourceGeneration?.trim() ?? "";
+  return `${gatewayUrl}\0${sourceEpoch}\0${rosterEpoch}\0${sourceGeneration}`;
+}
+
+export function canDispatchAgentMenuAction(
+  snapshot: NexusSnapshot,
+  captured: {
+    gatewayUrl: string | null | undefined;
+    sourceEpoch: number;
+    sourceGeneration: string | null | undefined;
+  },
+): boolean {
+  const currentGateway =
+    snapshot.status?.connected === true
+      ? (snapshot.status.gatewayUrl?.trim() || null)
+      : null;
+  const currentSourceGeneration =
+    snapshot.status?.sourceGeneration?.trim() || null;
+  return (
+    !snapshot.gatewayOffline &&
+    isRosterCurrentForAuthority(snapshot) &&
+    currentGateway === (captured.gatewayUrl?.trim() || null) &&
+    (snapshot.sourceEpoch ?? 0) === captured.sourceEpoch &&
+    currentSourceGeneration === (captured.sourceGeneration?.trim() || null)
+  );
+}
+
+function captureDestructiveConsent(
+  snapshot: NexusSnapshot | undefined,
+  member: NexusMember,
+): DestructiveAgentConsent | undefined {
+  if (!snapshot) return undefined;
+  return {
+    gatewayUrl: snapshot.status?.gatewayUrl?.trim() ?? "",
+    sourceEpoch: snapshot.sourceEpoch ?? 0,
+    rosterEpoch: snapshot.rosterEpoch ?? null,
+    sourceGeneration: snapshot.status?.sourceGeneration?.trim() || null,
+    agentId: agentDeleteSource(member) || null,
+    sessionId: member.sessionId?.trim() || null,
+  };
+}
+
+function isDestructiveConsentCurrent(
+  snapshot: NexusSnapshot | undefined,
+  consent: DestructiveAgentConsent | undefined,
+): boolean {
+  if (!snapshot || !consent) return true;
+  if (snapshot.gatewayOffline || !isRosterCurrentForAuthority(snapshot)) {
+    return false;
+  }
+  const liveGateway =
+    snapshot.status?.connected === true
+      ? (snapshot.status.gatewayUrl?.trim() ?? "")
+      : null;
+  if (liveGateway === null || liveGateway !== (consent.gatewayUrl?.trim() ?? "")) {
+    return false;
+  }
+  if ((snapshot.sourceEpoch ?? 0) !== (consent.sourceEpoch ?? 0)) {
+    return false;
+  }
+  if ((snapshot.rosterEpoch ?? null) !== (consent.rosterEpoch ?? null)) {
+    return false;
+  }
+  const liveGeneration = snapshot.status?.sourceGeneration?.trim() || null;
+  if (liveGeneration !== (consent.sourceGeneration?.trim() || null)) {
+    return false;
+  }
+  return true;
+}
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message.trim()) return error.message;
@@ -108,7 +206,11 @@ export function agentRenameSource(member: NexusMember): string {
 }
 
 export function agentLifecycleSource(member: NexusMember): string {
-  return member.agentId ?? member.name;
+  return member.agentId?.trim() || member.name;
+}
+
+export function agentDeleteSource(member: NexusMember): string {
+  return member.agentId?.trim() ?? "";
 }
 
 export function isRenamingMember(
@@ -187,16 +289,21 @@ export function useAgentMenuActions(
         return;
       }
       agentLifecycleBusy.current = false;
+      const consent = captureDestructiveConsent(
+        ui.store?.getSnapshot?.(),
+        member,
+      );
       setAgentLifecycle({
         action: "delete",
-        source: agentLifecycleSource(member),
+        source: agentDeleteSource(member),
         name: member.name,
         busy: false,
         error: null,
         sourceKey: latestSourceKey.current,
+        ...(consent ? { consent } : {}),
       });
     },
-    [offline],
+    [offline, ui],
   );
 
   const updateRenameValue = useCallback(
@@ -289,13 +396,24 @@ export function useAgentMenuActions(
     if (
       offline ||
       agentLifecycle.sourceKey !== latestSourceKey.current ||
-      (canDispatchRef.current && !canDispatchRef.current())
+      (canDispatchRef.current && !canDispatchRef.current()) ||
+      (agentLifecycle.action === "delete" &&
+        !isDestructiveConsentCurrent(
+          ui.store?.getSnapshot?.(),
+          agentLifecycle.consent,
+        ))
     ) {
       setAgentLifecycle(null);
       return;
     }
     if (agentLifecycle.action === "kill" && !ui.killAgent) return;
-    if (agentLifecycle.action === "delete" && !ui.deleteAgent) return;
+    if (
+      agentLifecycle.action === "delete" &&
+      !ui.deleteAgent &&
+      !ui.deleteAgentConfirmed
+    ) {
+      return;
+    }
     agentLifecycleBusy.current = true;
     const capturedSourceKey = agentLifecycle.sourceKey;
     const pending = { ...agentLifecycle, busy: true, error: null };
@@ -304,9 +422,22 @@ export function useAgentMenuActions(
       if (pending.action === "kill") {
         await ui.killAgent!(pending.source);
       } else {
-        await ui.deleteAgent!(pending.source, pending.name);
+        const stableSource = pending.source.trim();
+        if (!stableSource) {
+          throw new Error("Cannot delete agent without a stable agent id.");
+        }
+        if (ui.deleteAgentConfirmed && pending.consent) {
+          await ui.deleteAgentConfirmed(
+            stableSource,
+            pending.name,
+            pending.consent,
+          );
+        } else {
+          await ui.deleteAgent!(stableSource, pending.name);
+        }
       }
       if (latestSourceKey.current === capturedSourceKey) {
+        agentLifecycleBusy.current = false;
         setAgentLifecycle(null);
       }
     } catch (error) {

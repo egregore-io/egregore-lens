@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
-import { NexusStore } from "./store";
+import {
+  NexusStore,
+  isAgentAlreadyGoneError,
+  isRosterCurrentForAuthority,
+} from "./store";
 
 function contextWith(
   responses: Record<string, unknown>,
@@ -597,4 +601,375 @@ it("confirms topic loss through status and ignores foreign or malformed signals"
   await store.refresh(); // joins the read initiated by the transport event
   expect(store.getSnapshot().status?.connected).toBe(true);
   expect(store.getSnapshot().gatewayOffline).toBe(false);
+});
+
+describe("T-601 deleted-agent tombstones and error classification", () => {
+  it("immediately removes a retired ghost by exact (agentId, sessionId) and prevents resurrection across stale refreshes", async () => {
+    const staleOrbit = {
+      agentId: "a_orbit",
+      sessionId: "s_bc454e219cda42158e1f6a5d64b4e311",
+      name: "orbit",
+      agent: "codex",
+      role: null,
+      presence: "offline",
+      currentWork: null,
+    };
+    const otherAgent = {
+      agentId: "a_trisha",
+      sessionId: "s_trisha",
+      name: "trisha",
+      agent: "claude",
+      role: null,
+      presence: "online",
+      currentWork: null,
+    };
+    let serverMembers = [staleOrbit, otherAgent];
+    const ctx = {
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") return CONNECTED;
+          if (verb === "threads") return { threads: [] };
+          if (verb === "members") return { members: serverMembers };
+          if (verb === "runtimes") return { runtimes: [] };
+          return undefined;
+        }),
+      },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const store = new NexusStore(ctx);
+    await store.refresh();
+    expect(store.getSnapshot().members.map((m) => m.name)).toEqual(["orbit", "trisha"]);
+
+    store.retireDeletedAgent({
+      gatewayUrl: "http://g",
+      agentId: staleOrbit.agentId,
+      sessionId: staleOrbit.sessionId,
+    });
+    expect(store.getSnapshot().members.map((m) => m.name)).toEqual(["trisha"]);
+
+    // Gateway /api/v1/members?includeOffline=true still returns the stale ghost.
+    await store.refresh();
+    expect(store.getSnapshot().members.map((m) => m.name)).toEqual(["trisha"]);
+
+    // A brand-new agent reusing the display name "orbit" with new IDs MUST appear.
+    const freshOrbit = {
+      agentId: "a_orbit_new",
+      sessionId: "s_orbit_new",
+      name: "orbit",
+      agent: "codex",
+      role: null,
+      presence: "online",
+      currentWork: null,
+    };
+    serverMembers = [staleOrbit, freshOrbit, otherAgent];
+    await store.refresh();
+    expect(store.getSnapshot().members.map((m) => `${m.name}:${m.sessionId}`)).toEqual([
+      "orbit:s_orbit_new",
+      "trisha:s_trisha",
+    ]);
+
+    // Once Gateway stops returning the stale ghost, its tombstone is pruned.
+    serverMembers = [freshOrbit, otherAgent];
+    await store.refresh();
+    expect(store.getSnapshot().members.map((m) => `${m.name}:${m.sessionId}`)).toEqual([
+      "orbit:s_orbit_new",
+      "trisha:s_trisha",
+    ]);
+  });
+
+  it("keeps a durable deleted agent hidden across stale session rollover while keeping replacement visible", async () => {
+    const staleHugo = {
+      agentId: "a_hugo",
+      sessionId: "s_hugo",
+      name: "hugo",
+      agent: "claude",
+      role: null,
+      presence: "offline",
+      currentWork: null,
+    };
+    const rolledOverHugo = {
+      ...staleHugo,
+      sessionId: "s_hugo_new",
+    };
+    const replacementHugo = {
+      agentId: "a_hugo_new",
+      sessionId: "s_hugo_rep",
+      name: "hugo",
+      agent: "claude",
+      role: null,
+      presence: "online",
+      currentWork: null,
+    };
+    let serverMembers = [staleHugo];
+    const ctx = {
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") return CONNECTED;
+          if (verb === "threads") return { threads: [] };
+          if (verb === "members") return { members: serverMembers };
+          if (verb === "runtimes") return { runtimes: [] };
+          return undefined;
+        }),
+      },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const store = new NexusStore(ctx);
+    await store.refresh();
+
+    store.retireDeletedAgent({
+      gatewayUrl: "http://g",
+      agentId: staleHugo.agentId,
+      sessionId: staleHugo.sessionId,
+    });
+    expect(store.getSnapshot().members).toEqual([]);
+
+    // Stale roster advances sessionId while retaining deleted agentId: must stay hidden.
+    serverMembers = [rolledOverHugo, replacementHugo];
+    await store.refresh();
+    expect(store.getSnapshot().members.map((m) => m.agentId)).toEqual(["a_hugo_new"]);
+
+    // Subsequent refresh still hides rolled-over deleted agentId (tombstone was not pruned).
+    serverMembers = [rolledOverHugo];
+    await store.refresh();
+    expect(store.getSnapshot().members).toEqual([]);
+
+    // Once the same deleted durable agent proved the rollover session,
+    // a trailing roster row for that session cannot revive it without its ID.
+    const ownerlessRollover = {
+      ...rolledOverHugo,
+      agentId: null,
+    } as unknown as typeof rolledOverHugo;
+    serverMembers = [ownerlessRollover, replacementHugo];
+    await store.refresh();
+    expect(store.getSnapshot().members.map((m) => m.agentId)).toEqual(["a_hugo_new"]);
+  });
+
+  it("does not allow an ownerless sessionId tombstone to shadow a real agent with a durable agentId", async () => {
+    const ownerless = {
+      agentId: null,
+      sessionId: "s_shared",
+      name: "ghost",
+      agent: "codex",
+      role: null,
+      presence: "offline",
+      currentWork: null,
+    };
+    const realAgent = {
+      agentId: "a_real",
+      sessionId: "s_shared",
+      name: "ghost",
+      agent: "codex",
+      role: null,
+      presence: "online",
+      currentWork: null,
+    };
+    let serverMembers: Array<Record<string, unknown>> = [ownerless];
+    const ctx = {
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") return CONNECTED;
+          if (verb === "threads") return { threads: [] };
+          if (verb === "members") return { members: serverMembers };
+          if (verb === "runtimes") return { runtimes: [] };
+          return undefined;
+        }),
+      },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const store = new NexusStore(ctx);
+    await store.refresh();
+
+    store.retireDeletedAgent({
+      gatewayUrl: "http://g",
+      agentId: null,
+      sessionId: "s_shared",
+    });
+    expect(store.getSnapshot().members).toEqual([]);
+
+    serverMembers = [realAgent];
+    await store.refresh();
+    expect(store.getSnapshot().members.map((m) => m.agentId)).toEqual(["a_real"]);
+  });
+
+  it("keeps a trailing ownerless row for the exact deleted session hidden without hiding other ownerless sessions", async () => {
+    const durableHugo = {
+      agentId: "a_hugo",
+      sessionId: "s_hugo",
+      name: "hugo",
+      agent: "claude",
+      role: null,
+      presence: "offline",
+      currentWork: null,
+    };
+    const trailingOwnerlessSameSession = {
+      agentId: null,
+      sessionId: "s_hugo",
+      name: "hugo",
+      agent: "claude",
+      role: null,
+      presence: "offline",
+      currentWork: null,
+    };
+    const otherOwnerlessSession = {
+      agentId: null,
+      sessionId: "s_other",
+      name: "other",
+      agent: "codex",
+      role: null,
+      presence: "online",
+      currentWork: null,
+    };
+    let serverMembers: Array<Record<string, unknown>> = [durableHugo];
+    const ctx = {
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") return CONNECTED;
+          if (verb === "threads") return { threads: [] };
+          if (verb === "members") return { members: serverMembers };
+          if (verb === "runtimes") return { runtimes: [] };
+          return undefined;
+        }),
+      },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const store = new NexusStore(ctx);
+    await store.refresh();
+
+    store.retireDeletedAgent({
+      gatewayUrl: "http://g",
+      agentId: durableHugo.agentId,
+      sessionId: durableHugo.sessionId,
+    });
+    expect(store.getSnapshot().members).toEqual([]);
+
+    // Ownerless row carrying exact deleted sessionId stays hidden; other ownerless session stays visible.
+    serverMembers = [trailingOwnerlessSameSession, otherOwnerlessSession];
+    await store.refresh();
+    expect(store.getSnapshot().members.map((m) => m.sessionId)).toEqual(["s_other"]);
+
+    // Subsequent refresh still suppresses exact deleted session (tombstone was not pruned).
+    serverMembers = [trailingOwnerlessSameSession];
+    await store.refresh();
+    expect(store.getSnapshot().members).toEqual([]);
+  });
+
+  it("classifies only positive agent-specific absence errors as idempotent delete success", () => {
+    expect(isAgentAlreadyGoneError(new Error("That agent no longer exists"))).toBe(true);
+    expect(
+      isAgentAlreadyGoneError(
+        new Error(
+          "Error invoking remote method 'lens:invoke': Error: nexus.delete_agent: That agent no longer exists",
+        ),
+      ),
+    ).toBe(true);
+    expect(isAgentAlreadyGoneError(new Error("agent a_orbit no longer exists"))).toBe(true);
+    expect(isAgentAlreadyGoneError(new Error("agent not found"))).toBe(true);
+    expect(isAgentAlreadyGoneError(new Error("agent_not_found"))).toBe(true);
+    expect(
+      isAgentAlreadyGoneError(new Error('nexus gateway 404 on /api/v1/agents/orbit: {"error":"agent absent"}')),
+    ).toBe(true);
+    expect(isAgentAlreadyGoneError(new Error("RPC error -32003: agent not found"))).toBe(true);
+    expect(isAgentAlreadyGoneError({ code: "agent_not_found" })).toBe(true);
+    expect(isAgentAlreadyGoneError({ status: "not_found", resource: "agent" })).toBe(true);
+    expect(isAgentAlreadyGoneError({ code: "not_found", resource: "agent" })).toBe(true);
+
+    // Generic 404 / missing route / bare not_found / RPC method-not-found / auth / 5xx / transport errors MUST stay failures.
+    expect(
+      isAgentAlreadyGoneError(
+        new Error(
+          'nexus gateway 404 on /api/v1/agents/a_hugo: {"error":{"code":"not_found","message":"no route for DELETE /api/v1/agents/a_hugo"}}',
+        ),
+      ),
+    ).toBe(false);
+    expect(isAgentAlreadyGoneError(new Error("not_found"))).toBe(false);
+    expect(isAgentAlreadyGoneError(new Error("404"))).toBe(false);
+    expect(isAgentAlreadyGoneError(new Error("RPC error -32601: method not found"))).toBe(false);
+    expect(isAgentAlreadyGoneError({ status: 404 })).toBe(false);
+    expect(isAgentAlreadyGoneError({ code: "not_found" })).toBe(false);
+    expect(isAgentAlreadyGoneError({ code: -32003 })).toBe(false);
+    expect(isAgentAlreadyGoneError(new Error("nexus gateway 403 on /api/v1/agents/orbit: forbidden"))).toBe(false);
+    expect(isAgentAlreadyGoneError(new Error("nexus gateway 401 on /api/v1/agents/orbit: unauthorized"))).toBe(false);
+    expect(isAgentAlreadyGoneError(new Error("nexus gateway 409 on /api/v1/agents/orbit: conflict"))).toBe(false);
+    expect(isAgentAlreadyGoneError(new Error("nexus gateway 502 on /api/v1/agents/orbit: bad gateway"))).toBe(false);
+    expect(isAgentAlreadyGoneError(new Error("nexus gateway 503 on /api/v1/agents/orbit: unavailable"))).toBe(false);
+    expect(
+      isAgentAlreadyGoneError(
+        new Error("nexus gateway unreachable at http://127.0.0.1:4040: connect ECONNREFUSED"),
+      ),
+    ).toBe(false);
+    expect(isAgentAlreadyGoneError(new Error("Nexus Gateway returned an invalid agent lifecycle result"))).toBe(false);
+    expect(isAgentAlreadyGoneError({ status: 403, code: "not_found" })).toBe(false);
+  });
+
+  it("advances sourceEpoch and invalidates stale roster when same-Gateway sourceGeneration rotates", async () => {
+    let sourceGeneration = "gen-1";
+    let holdMembers = false;
+    let releaseMembers: (() => void) | null = null;
+    const ctx = {
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") {
+            return {
+              ...CONNECTED,
+              writeAuthenticated: true,
+              localOperatorName: "earl",
+              localOperatorProject: "default",
+              sourceGeneration,
+            };
+          }
+          if (verb === "threads") return { threads: [] };
+          if (verb === "members") {
+            if (holdMembers) {
+              await new Promise<void>((resolve) => {
+                releaseMembers = resolve;
+              });
+            }
+            return {
+              members: [
+                {
+                  agentId: "a_hugo",
+                  sessionId: "s_hugo",
+                  name: "hugo",
+                  agent: "claude",
+                  role: null,
+                  presence: "online",
+                  currentWork: null,
+                },
+              ],
+            };
+          }
+          if (verb === "runtimes") return { runtimes: [] };
+          return undefined;
+        }),
+      },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const store = new NexusStore(ctx);
+    await store.refresh();
+    const epoch1 = store.getSnapshot().sourceEpoch;
+    expect(epoch1).toBeGreaterThan(0);
+    expect(isRosterCurrentForAuthority(store.getSnapshot())).toBe(true);
+
+    // Same gatewayUrl, writeAuthenticated, localOperatorName, localOperatorProject;
+    // ONLY sourceGeneration rotates.
+    sourceGeneration = "gen-2";
+    holdMembers = true;
+    const refreshing = store.refresh();
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().sourceEpoch).toBeGreaterThan(epoch1!);
+    });
+    expect(store.getSnapshot().rosterEpoch).toBeNull();
+    expect(isRosterCurrentForAuthority(store.getSnapshot())).toBe(false);
+
+    releaseMembers?.();
+    await refreshing;
+    expect(isRosterCurrentForAuthority(store.getSnapshot())).toBe(true);
+    expect(store.getSnapshot().status?.sourceGeneration).toBe("gen-2");
+    expect(store.getSnapshot().rosterEpoch).toBe(store.getSnapshot().sourceEpoch);
+  });
 });

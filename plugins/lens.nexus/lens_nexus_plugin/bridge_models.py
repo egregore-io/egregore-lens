@@ -72,6 +72,9 @@ class NexusStatusResult(_Camel):
     recording_mode: Literal["gateway"] = Field(default="gateway", alias="recordingMode")
     local_operator_name: str | None = Field(default=None, alias="localOperatorName")
     local_operator_project: str | None = Field(default=None, alias="localOperatorProject")
+    source_generation: str | None = Field(
+        default=None, alias="sourceGeneration", exclude_if=lambda value: value is None
+    )
 
 
 class NexusEmptyArgs(_Camel):
@@ -917,8 +920,29 @@ class NexusSessionSkillsResult(_Camel):
     skills: list[NexusAgentSkill] = Field(default_factory=list)
 
 
-class NexusAgentLifecycleArgs(_Camel):
+class NexusAgentLifecycleArgs(_GatewaySelectorArgs):
     name: str
+    expected_operator: NexusExpectedViewer | None = Field(
+        default=None, alias="expectedOperator"
+    )
+    expected_source_generation: StrictStr | None = Field(
+        default=None, alias="expectedSourceGeneration"
+    )
+
+    @field_validator("expected_source_generation")
+    @classmethod
+    def _valid_source_generation(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("expectedSourceGeneration must be non-empty")
+        return value
+
+    @model_validator(mode="after")
+    def _require_operator_gateway(self):
+        if self.expected_operator is not None and self.expected_gateway_url is None:
+            raise ValueError("expectedOperator requires expectedGatewayUrl")
+        if self.expected_source_generation is not None and self.expected_gateway_url is None:
+            raise ValueError("expectedSourceGeneration requires expectedGatewayUrl")
+        return self
 
 
 class NexusAgentLaunchArgs(_Camel):

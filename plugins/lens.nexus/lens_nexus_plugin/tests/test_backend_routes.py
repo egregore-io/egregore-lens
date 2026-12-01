@@ -1732,6 +1732,35 @@ def test_observe_stop_propagates_exact_gateway_agent_and_session(monkeypatch):
     ]
 
 
+def test_observe_stop_name_only_does_not_stop_exact_bound_replacement_reader(monkeypatch):
+    backend = _backend(monkeypatch)
+    replacement = ObserveReader("http://g", {}, "hugo", expected_session_id="s_hugo_new", expected_agent_id="a_hugo_new")
+    stopped = []
+    replacement.stop = lambda: stopped.append("stopped")
+    key = backend._observers._key_for_reader(replacement)
+    backend._observers._readers[key] = replacement
+
+    # Bare name-only observe_stop must not match an exact-bound reader.
+    _run(backend.observe_stop(NexusObserveArgs(name="hugo"), object()))
+    assert stopped == []
+    assert key in backend._observers._readers
+
+    # Old agent/session observe_stop must not match the replacement reader either.
+    _run(
+        backend.observe_stop(
+            NexusObserveArgs(
+                name="hugo",
+                agentId="a_hugo",
+                sessionId="s_hugo",
+                gateway="http://g",
+            ),
+            object(),
+        )
+    )
+    assert stopped == []
+    assert key in backend._observers._readers
+
+
 def test_rename_agent_retargets_only_the_stable_observer(monkeypatch):
     backend = _backend(monkeypatch)
     renamed = []
@@ -2389,6 +2418,294 @@ def test_agent_lifecycle_refuses_unsuccessful_result_once(monkeypatch, action, h
         _run(getattr(backend, action)(NexusAgentLifecycleArgs(name="a_missing"), object()))
     assert excinfo.value.kind == kind
     assert len(requests) == 1
+
+
+def test_bob_delete_missing_gateway_route_is_not_an_agent_absence(monkeypatch):
+    backend = _backend(monkeypatch)
+
+    def handler(request):
+        return httpx.Response(
+            404,
+            json={"error": {"code": "not_found", "message": f"no route for DELETE {request.url.path}"}},
+        )
+
+    _mock_async_client(monkeypatch, handler)
+    with pytest.raises(backend_module.PluginCommandError) as error:
+        _run(backend.delete_agent(NexusAgentLifecycleArgs(name="a_hugo"), object()))
+    assert "no route" in str(error.value)
+    assert str(error.value) != "That agent no longer exists"
+
+
+def test_delete_agent_refuses_gateway_and_operator_fence_mismatch_before_http(monkeypatch):
+    backend = _backend(monkeypatch)
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"status": "deleted"})
+
+    _mock_async_client(monkeypatch, handler)
+
+    with pytest.raises(backend_module.PluginCommandError, match="captured gateway"):
+        _run(
+            backend.delete_agent(
+                NexusAgentLifecycleArgs(
+                    name="a_hugo",
+                    expectedGatewayUrl="http://other-gateway:19999",
+                ),
+                object(),
+            )
+        )
+    assert requests == []
+
+    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("bob", "default"))
+    with pytest.raises(backend_module.PluginCommandError, match="operator changed"):
+        _run(
+            backend.delete_agent(
+                NexusAgentLifecycleArgs(
+                    name="a_hugo",
+                    expectedGatewayUrl="http://localhost:19999",
+                    expectedOperator={"localOperatorName": "earl", "localOperatorProject": "default"},
+                ),
+                object(),
+            )
+        )
+    assert requests == []
+
+    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("earl", "default"))
+    result = _run(
+        backend.delete_agent(
+            NexusAgentLifecycleArgs(
+                name="a_hugo",
+                expectedGatewayUrl="http://localhost:19999",
+                expectedOperator={"localOperatorName": "earl", "localOperatorProject": "default"},
+            ),
+            object(),
+        )
+    )
+    assert result.ok is True
+    assert len(requests) == 1
+
+
+def test_delete_agent_rejects_stale_source_generation_during_and_after_same_gateway_login(monkeypatch):
+    from pydantic import ValidationError
+    from lens_nexus_plugin.bridge_models import NexusLoginArgs
+
+    with pytest.raises(ValidationError, match="expectedGatewayUrl"):
+        NexusAgentLifecycleArgs(name="a_hugo", expectedSourceGeneration="gen-1")
+
+    storage = _PairStorage(
+        humanCookie="old_cookie",
+        csrfToken="old_csrf",
+        authGatewayUrl="http://localhost:19999",
+    )
+    backend = _csrf_backend(monkeypatch, storage)
+    delete_requests = []
+
+    async def exercise():
+        whoami_entered = asyncio.Event()
+        release_whoami = asyncio.Event()
+
+        def handler(request):
+            if request.url.path == "/api/v1/health":
+                return httpx.Response(200, json={"ok": True})
+            if request.url.path == "/api/v1/capabilities":
+                return httpx.Response(200, json={"version": 3})
+            if request.url.path == "/api/login":
+                return httpx.Response(
+                    200,
+                    headers=[
+                        ("set-cookie", "nexus_human=new_cookie; Path=/"),
+                        ("set-cookie", "nexus_csrf=new_csrf; Path=/"),
+                    ],
+                    json={"ok": True},
+                )
+            if request.url.path == "/api/v1/whoami":
+                whoami_entered.set()
+                return httpx.Response(200, json={"name": "new-human"})
+            if request.method == "DELETE" and request.url.path == "/api/v1/agents/a_hugo":
+                delete_requests.append(request)
+                return httpx.Response(200, json={"status": "deleted"})
+            return httpx.Response(404, json={})
+
+        _mock_async_client(monkeypatch, handler)
+
+        # Wrap backend._get so we can pause right after cookie install inside login(),
+        # while /api/v1/whoami is still pending.
+        original_get = backend._get
+
+        async def gated_get(path, *args, **kwargs):
+            if path == "/api/v1/whoami":
+                whoami_entered.set()
+                await release_whoami.wait()
+            return await original_get(path, *args, **kwargs)
+
+        monkeypatch.setattr(backend, "_get", gated_get)
+
+        before_status = await backend.status(NexusEmptyArgs(), object())
+        old_generation = before_status.source_generation
+        assert old_generation
+
+        login_task = asyncio.create_task(
+            backend.login(NexusLoginArgs(name="new-human", password="pw"), object())
+        )
+        await whoami_entered.wait()
+        assert storage.get("humanCookie") == "new_cookie"
+        assert storage.get("csrfToken") == "new_csrf"
+
+        with pytest.raises(backend_module.PluginCommandError):
+            await backend.delete_agent(
+                NexusAgentLifecycleArgs(
+                    name="a_hugo",
+                    expectedGatewayUrl="http://localhost:19999",
+                    expectedSourceGeneration=old_generation,
+                ),
+                object(),
+            )
+        assert delete_requests == []
+
+        release_whoami.set()
+        login_result = await login_task
+        assert login_result.source_generation != old_generation
+
+        with pytest.raises(backend_module.PluginCommandError, match="scope changed"):
+            await backend.delete_agent(
+                NexusAgentLifecycleArgs(
+                    name="a_hugo",
+                    expectedGatewayUrl="http://localhost:19999",
+                    expectedSourceGeneration=old_generation,
+                ),
+                object(),
+            )
+        assert delete_requests == []
+
+        after_status = await backend.status(NexusEmptyArgs(), object())
+        assert after_status.source_generation == login_result.source_generation
+        result = await backend.delete_agent(
+            NexusAgentLifecycleArgs(
+                name="a_hugo",
+                expectedGatewayUrl="http://localhost:19999",
+                expectedSourceGeneration=after_status.source_generation,
+            ),
+            object(),
+        )
+        assert result.ok is True
+        assert len(delete_requests) == 1
+        assert delete_requests[0].headers["x-nexus-csrf"] == "new_csrf"
+
+    _run(exercise())
+
+
+def test_delete_agent_rechecks_lifecycle_generation_and_login_at_http_dispatch_boundary(monkeypatch):
+    from lens_nexus_plugin.bridge_models import NexusLoginArgs
+
+    storage = _PairStorage(
+        humanCookie="old_cookie",
+        csrfToken="old_csrf",
+        authGatewayUrl="http://localhost:19999",
+    )
+    backend = _csrf_backend(monkeypatch, storage)
+    delete_requests = []
+
+    async def exercise():
+        login_post_entered = asyncio.Event()
+        release_login_post = asyncio.Event()
+
+        def handler(request):
+            if request.url.path == "/api/v1/health":
+                return httpx.Response(200, json={"ok": True})
+            if request.url.path == "/api/v1/capabilities":
+                return httpx.Response(200, json={"version": 3})
+            if request.url.path == "/api/login":
+                return httpx.Response(
+                    200,
+                    headers=[
+                        ("set-cookie", "nexus_human=new_cookie; Path=/"),
+                        ("set-cookie", "nexus_csrf=new_csrf; Path=/"),
+                    ],
+                    json={"ok": True},
+                )
+            if request.url.path == "/api/v1/whoami":
+                return httpx.Response(200, json={"name": "new-human"})
+            if request.method == "DELETE" and request.url.path == "/api/v1/agents/a_hugo":
+                delete_requests.append(request)
+                return httpx.Response(200, json={"status": "deleted"})
+            return httpx.Response(404, json={})
+
+        real_async_client = backend_module.httpx.AsyncClient
+
+        class _AsyncTransport(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request):
+                if request.url.path == "/api/login":
+                    login_post_entered.set()
+                    await release_login_post.wait()
+                return handler(request)
+
+        def factory(**kwargs):
+            kwargs["transport"] = _AsyncTransport()
+            return real_async_client(**kwargs)
+
+        monkeypatch.setattr(backend_module.httpx, "AsyncClient", factory)
+
+        before_status = await backend.status(NexusEmptyArgs(), object())
+        old_generation = before_status.source_generation
+        assert old_generation
+
+        original_client = backend._client
+        client_calls = 0
+        login_task = None
+
+        async def racing_client():
+            nonlocal client_calls, login_task
+            client_calls += 1
+            client, url = await original_client()
+            # Trigger login during _delete_json's await _client() — AFTER
+            # _agent_lifecycle's pre-check and _captured_source passed, and
+            # BEFORE replacement cookies/CSRF are installed in storage.
+            if client_calls == 1:
+                login_task = asyncio.create_task(
+                    backend.login(NexusLoginArgs(name="new-human", password="pw"), object())
+                )
+                await login_post_entered.wait()
+            return client, url
+
+        monkeypatch.setattr(backend, "_client", racing_client)
+
+        with pytest.raises(backend_module.PluginCommandError, match="Sign-in is in progress"):
+            await backend.delete_agent(
+                NexusAgentLifecycleArgs(
+                    name="a_hugo",
+                    expectedGatewayUrl="http://localhost:19999",
+                    expectedSourceGeneration=old_generation,
+                ),
+                object(),
+            )
+        # Headers/cookies were still unchanged at the time login began, yet
+        # zero HTTP DELETE was dispatched.
+        assert storage.get("humanCookie") == "old_cookie"
+        assert storage.get("csrfToken") == "old_csrf"
+        assert delete_requests == []
+
+        release_login_post.set()
+        assert login_task is not None
+        login_result = await login_task
+        assert login_result.source_generation != old_generation
+
+        # Even if a same-Gateway login completes while _delete_json awaits _client(),
+        # the dispatch-boundary guard rejects the rotated sourceGeneration before DELETE.
+        monkeypatch.setattr(backend, "_client", original_client)
+        with pytest.raises(backend_module.PluginCommandError, match="scope changed"):
+            await backend.delete_agent(
+                NexusAgentLifecycleArgs(
+                    name="a_hugo",
+                    expectedGatewayUrl="http://localhost:19999",
+                    expectedSourceGeneration=old_generation,
+                ),
+                object(),
+            )
+        assert delete_requests == []
+
+    _run(exercise())
 
 
 def test_observe_reader_keeps_message_content_when_lifecycle_events_share_stream_id():

@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import OrderedDict
+from collections.abc import Callable
 from contextlib import asynccontextmanager, closing
 import json
 import logging
@@ -53,7 +54,11 @@ from lens_nexus.errors import (
     NexusUpstreamError,
     parse_gateway_error,
 )
-from lens_nexus.resources.agents import AGENT_NOT_FOUND_MESSAGE, require_lifecycle_result
+from lens_nexus.resources.agents import (
+    AGENT_NOT_FOUND_MESSAGE,
+    is_agent_not_found_error,
+    require_lifecycle_result,
+)
 from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, dismissal_viewer, submission_scope
 from lens_nexus_plugin.channel_history import (
     CHANNEL_HISTORY_LIMIT, ChannelHistoryStore, channel_viewer, encode_cursor, is_after,
@@ -112,6 +117,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusAgentLaunchArgs,
     NexusAgentLaunchResult,
     NexusAgentLifecycleArgs,
+    NexusExpectedViewer,
     NexusEmptyArgs,
     NexusHistoryArgs,
     NexusObserveArgs,
@@ -859,6 +865,7 @@ class NexusBackend:
         self._rail_cache: OrderedDict[tuple[str, str], tuple[str, dict]] = OrderedDict()
         self._live_writer_id = uuid.uuid4().hex
         self._live_write_epoch = 0
+        self._login_in_progress = 0
 
     def _invalidate_session_sources(self, *, retire_control: bool = True) -> None:
         # Invalidate before replacement: callbacks and reads from a previous
@@ -1566,7 +1573,12 @@ class NexusBackend:
              "error": portable.error or self._control_auth_error,
              "writeAuthenticated": self._write_authenticated(url),
              "localOperatorName": identity[0] if identity else None,
-             "localOperatorProject": identity[1] if identity else None}
+             "localOperatorProject": identity[1] if identity else None,
+             "sourceGeneration": (
+                 getattr(self, "_session_source_generation", None)
+                 if portable.connected
+                 else None
+             )}
         )
 
     async def set_gateway_url(
@@ -2420,22 +2432,51 @@ class NexusBackend:
         *,
         captured_scope=None,
         not_found_message: str | None = None,
+        dispatch_guard: Callable[[], None] | None = None,
     ) -> Any:
         client, url = await self._client()
         # A captured scope is checked first: a request that resolved to another
         # Gateway or credential is refused as a scope change, not as sign-in.
         self._check_captured_http_auth(client, url, captured_scope)
+        if dispatch_guard is not None:
+            dispatch_guard()
         self._require_csrf_for_cookie_writes(url)
+        hooks = getattr(client, "event_hooks", None)
+        request_hooks: list[Any] | None = None
+        guard_hook: Any = None
+        if (
+            dispatch_guard is not None
+            and isinstance(hooks, dict)
+            and isinstance(hooks.get("request"), list)
+        ):
+            async def _guard_request(_request: httpx.Request) -> None:
+                self._check_captured_http_auth(client, url, captured_scope)
+                dispatch_guard()
+
+            request_hooks = hooks["request"]
+            guard_hook = _guard_request
+            request_hooks.append(guard_hook)
         try:
             async with client:
+                # Re-check captured HTTP auth and lifecycle guard right at the
+                # outbound dispatch boundary with no awaits before client.delete.
                 self._check_captured_http_auth(client, url, captured_scope)
+                if dispatch_guard is not None:
+                    dispatch_guard()
                 response = await client.delete(path, params=params or {})
         except httpx.HTTPError as err:
             _invalidate_gateway_health(url)  # contract §2: failure invalidates
             raise PluginCommandError(
                 f"nexus gateway unreachable at {url}: {err}", kind="upstream"
             ) from err
-        if response.status_code == 404 and not_found_message is not None:
+        finally:
+            if request_hooks is not None and guard_hook in request_hooks:
+                request_hooks.remove(guard_hook)
+        if (
+            response.status_code == 404
+            and not_found_message is not None
+            and is_agent_not_found_error(response.text)
+        ):
             raise PluginCommandError(not_found_message, kind="user")
         if response.status_code >= 400:
             raise _gateway_http_error(path, response)
@@ -2465,63 +2506,71 @@ class NexusBackend:
         """Web-console login (register-or-login): POST /api/login mints the
         nexus_human session cookie — the identity for attributed posts AND
         the Principal command intents require.  wire: nexus.login"""
-        self._invalidate_session_sources()
-        # An explicit login retires unsigned control authority; its own request
-        # must not bootstrap a replacement while collecting new credentials.
-        self._control_auth_stopped = True
-        client, url = await self._client()
+        self._login_in_progress = getattr(self, "_login_in_progress", 0) + 1
         try:
-            async with client:
-                response = await client.post(
-                    "/api/login",
-                    json={"name": body.name, "password": body.password},
+            self._invalidate_session_sources()
+            # An explicit login retires unsigned control authority; its own request
+            # must not bootstrap a replacement while collecting new credentials.
+            self._control_auth_stopped = True
+            client, url = await self._client()
+            try:
+                async with client:
+                    response = await client.post(
+                        "/api/login",
+                        json={"name": body.name, "password": body.password},
+                    )
+            except httpx.HTTPError as err:
+                _invalidate_gateway_health(url)  # contract §2: failure invalidates
+                raise PluginCommandError(
+                    f"nexus gateway unreachable at {url}: {err}", kind="upstream"
+                ) from err
+            if response.status_code == 401:
+                raise PluginCommandError(
+                    "login rejected — wrong password for this name", kind="user"
                 )
-        except httpx.HTTPError as err:
-            _invalidate_gateway_health(url)  # contract §2: failure invalidates
-            raise PluginCommandError(
-                f"nexus gateway unreachable at {url}: {err}", kind="upstream"
-            ) from err
-        if response.status_code == 401:
-            raise PluginCommandError(
-                "login rejected — wrong password for this name", kind="user"
-            )
-        if response.status_code >= 400:
-            raise PluginCommandError(
-                f"login failed ({response.status_code}): {response.text[:150]}",
-                kind="upstream",
-            )
-        token = response.cookies.get("nexus_human")
-        if not token:
-            raise PluginCommandError(
-                "login succeeded but no session cookie returned",
-                kind="upstream",
-            )
-        # The CSRF twin (double-submit) rotates ATOMICALLY with the session
-        # cookie: the stale twin is dropped BEFORE the new cookie lands, so
-        # no observable storage state ever pairs the new nexus_human with a
-        # previous session's csrf. Intermediate states are fail-closed
-        # (csrf=None → typed missing-token error via
-        # _require_csrf_for_cookie_writes), never a stale twin on the wire.
-        # When this gateway mints no twin, the cleared state simply remains.
-        csrf = response.cookies.get("nexus_csrf")
-        self._host.storage.set("csrfToken", None)
-        self._host.storage.set("humanCookie", token)
-        if csrf:
-            self._host.storage.set("csrfToken", csrf)
-        # Stamp the minting gateway: the pair is only ever presented back to
-        # THIS effective URL (readiness + request/WS dispatch are scoped).
-        self._host.storage.set("authGatewayUrl", url)
-        # Canonical human identity echo (Paul m_9e074404 point 1): the
-        # authenticated /members roster holds agents only — the human
-        # principal is answered by /api/v1/whoami. Read it on the product
-        # path right after the visible login so lab provenance carries it.
-        # Bounded: identity echo is evidence, never a login gate.
-        try:
-            await self._get("/api/v1/whoami")
-        except Exception:  # noqa: BLE001 — login already succeeded
-            logger.exception("post-login whoami read failed")
-        current = await self._nexus()
-        return NexusLoginResult(name=body.name, sourceGeneration=current.sessions.source_generation)
+            if response.status_code >= 400:
+                raise PluginCommandError(
+                    f"login failed ({response.status_code}): {response.text[:150]}",
+                    kind="upstream",
+                )
+            token = response.cookies.get("nexus_human")
+            if not token:
+                raise PluginCommandError(
+                    "login succeeded but no session cookie returned",
+                    kind="upstream",
+                )
+            # Rotate source generation BEFORE installing the replacement
+            # cookie/CSRF so any concurrent lifecycle action carrying a prior
+            # generation fails closed even before whoami finishes.
+            self._invalidate_session_sources()
+            # The CSRF twin (double-submit) rotates ATOMICALLY with the session
+            # cookie: the stale twin is dropped BEFORE the new cookie lands, so
+            # no observable storage state ever pairs the new nexus_human with a
+            # previous session's csrf. Intermediate states are fail-closed
+            # (csrf=None → typed missing-token error via
+            # _require_csrf_for_cookie_writes), never a stale twin on the wire.
+            # When this gateway mints no twin, the cleared state simply remains.
+            csrf = response.cookies.get("nexus_csrf")
+            self._host.storage.set("csrfToken", None)
+            self._host.storage.set("humanCookie", token)
+            if csrf:
+                self._host.storage.set("csrfToken", csrf)
+            # Stamp the minting gateway: the pair is only ever presented back to
+            # THIS effective URL (readiness + request/WS dispatch are scoped).
+            self._host.storage.set("authGatewayUrl", url)
+            # Canonical human identity echo (Paul m_9e074404 point 1): the
+            # authenticated /members roster holds agents only — the human
+            # principal is answered by /api/v1/whoami. Read it on the product
+            # path right after the visible login so lab provenance carries it.
+            # Bounded: identity echo is evidence, never a login gate.
+            try:
+                await self._get("/api/v1/whoami")
+            except Exception:  # noqa: BLE001 — login already succeeded
+                logger.exception("post-login whoami read failed")
+            current = await self._nexus()
+            return NexusLoginResult(name=body.name, sourceGeneration=current.sessions.source_generation)
+        finally:
+            self._login_in_progress = max(0, getattr(self, "_login_in_progress", 1) - 1)
 
     async def register(
         self, body: NexusRegisterArgs, app_handle: "AppHandle"
@@ -4246,7 +4295,13 @@ class NexusBackend:
     ) -> NexusOkResult:
         """Kill the live process and keep the durable agent record resumable.
         wire: nexus.kill_agent -> DELETE /api/v1/agents/:name?kill=1"""
-        return await self._agent_lifecycle(body.name, "kill")
+        return await self._agent_lifecycle(
+            body.name,
+            "kill",
+            expected_gateway_url=body.expected_gateway_url,
+            expected_operator=body.expected_operator,
+            expected_source_generation=body.expected_source_generation,
+        )
 
     async def evict_agent(
         self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
@@ -4254,7 +4309,13 @@ class NexusBackend:
         """Evict the agent from runtime/thread seating without purging the
         durable identity.
         wire: nexus.evict_agent -> DELETE /api/v1/agents/:name?evict=1"""
-        return await self._agent_lifecycle(body.name, "evict")
+        return await self._agent_lifecycle(
+            body.name,
+            "evict",
+            expected_gateway_url=body.expected_gateway_url,
+            expected_operator=body.expected_operator,
+            expected_source_generation=body.expected_source_generation,
+        )
 
     async def delete_agent(
         self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
@@ -4262,14 +4323,106 @@ class NexusBackend:
         """Purge the durable agent identity through the gateway lifecycle
         contract.
         wire: nexus.delete_agent -> DELETE /api/v1/agents/:name?delete=1"""
-        return await self._agent_lifecycle(body.name, "delete")
+        return await self._agent_lifecycle(
+            body.name,
+            "delete",
+            expected_gateway_url=body.expected_gateway_url,
+            expected_operator=body.expected_operator,
+            expected_source_generation=body.expected_source_generation,
+        )
 
-    async def _agent_lifecycle(self, name: str, action: str) -> NexusOkResult:
+    def _check_lifecycle_source_fence(
+        self, expected_source_generation: str | None
+    ) -> None:
+        if getattr(self, "_login_in_progress", 0) > 0:
+            raise PluginCommandError(
+                "Sign-in is in progress; agent lifecycle action cancelled",
+                kind="user",
+            )
+        if (
+            expected_source_generation is not None
+            and getattr(self, "_session_source_generation", None) != expected_source_generation
+        ):
+            raise PluginCommandError(
+                "Gateway session scope changed; agent lifecycle action cancelled",
+                kind="user",
+            )
+
+    def _build_lifecycle_dispatch_guard(
+        self,
+        *,
+        expected_source_generation: str | None,
+        captured_scope: tuple[str, NexusAuth] | None,
+        expected_operator: NexusExpectedViewer | None,
+    ) -> Callable[[], None]:
+        # When expectedGatewayUrl was captured without an explicit
+        # sourceGeneration, pin the settled generation from _captured_source so
+        # a same-Gateway login completing mid-await cannot pass even if cookies
+        # match or revert.
+        pinned_generation = (
+            expected_source_generation
+            if expected_source_generation is not None
+            else (
+                getattr(self, "_session_source_generation", None)
+                if captured_scope is not None
+                else None
+            )
+        )
+        expected_identity = (
+            (
+                expected_operator.local_operator_name,
+                expected_operator.local_operator_project,
+            )
+            if expected_operator is not None
+            else None
+        )
+
+        def _guard() -> None:
+            self._check_lifecycle_source_fence(pinned_generation)
+            if captured_scope is not None and expected_identity is not None:
+                gateway, auth = captured_scope
+                if (
+                    not auth.bearer
+                    or self._scoped_bearer(gateway) != auth.bearer
+                    or self._channel_history_identity(gateway) != expected_identity
+                ):
+                    raise PluginCommandError(
+                        "Gateway operator changed; agent lifecycle action cancelled",
+                        kind="user",
+                    )
+
+        return _guard
+
+    async def _agent_lifecycle(
+        self,
+        name: str,
+        action: str,
+        *,
+        expected_gateway_url: str | None = None,
+        expected_operator: NexusExpectedViewer | None = None,
+        expected_source_generation: str | None = None,
+    ) -> NexusOkResult:
+        self._check_lifecycle_source_fence(expected_source_generation)
+        captured_scope = None
+        if expected_gateway_url is not None:
+            _, gateway, auth = await self._captured_source(
+                expected_gateway_url,
+                mismatch="agent gateway no longer matches the captured gateway",
+            )
+            captured_scope = (gateway, auth)
+        dispatch_guard = self._build_lifecycle_dispatch_guard(
+            expected_source_generation=expected_source_generation,
+            captured_scope=captured_scope,
+            expected_operator=expected_operator,
+        )
+        dispatch_guard()
         try:
             payload = await self._delete_json(
                 f"/api/v1/agents/{quote(name, safe='')}",
                 {action: "1"},
+                captured_scope=captured_scope,
                 not_found_message=AGENT_NOT_FOUND_MESSAGE,
+                dispatch_guard=dispatch_guard,
             )
             require_lifecycle_result(payload, action)
         except NexusError as error:
@@ -4561,13 +4714,13 @@ class NexusBackend:
                     body.name,
                     body.session_id,
                     expected_agent_id=body.agent_id,
-                    base_url=body.gateway,
+                    base_url=stop_gateway,
                 )
             else:
                 self._observers.stop(
                     body.name,
                     expected_agent_id=body.agent_id,
-                    base_url=body.gateway,
+                    base_url=stop_gateway,
                 )
         if (
             body.session_id

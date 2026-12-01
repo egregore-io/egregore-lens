@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { isPanelDragActive, subscribePanelDragActive } from "@/ui/extensions/host";
 import { KANBAN_STATUSES, statusLabel, type ActionItem, type ActionStatus } from "./actionBoardModel";
 import { builtInColumns, columnsFor, columnsState, firstColumnOfKind, itemScope, knownItemKind, type ActionColumn, type ActionColumnKind } from "./actionBoardColumns";
 import { statusStage } from "./ActionBoardShared";
@@ -180,21 +181,36 @@ export function BoardColumnsViewport<C extends Column>({ columns, folded, column
       frame.dataset.moreRight = String(lane.scrollLeft + lane.clientWidth < lane.scrollWidth - 1);
     }
     update();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    let pendingAfterDrag = false;
+    const onResize = () => {
+      if (isPanelDragActive()) {
+        pendingAfterDrag = true;
+        return;
+      }
+      update();
+    };
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onResize);
     observer?.observe(lane);
+    const unsubDrag = subscribePanelDragActive((active) => {
+      if (!active && pendingAfterDrag) {
+        pendingAfterDrag = false;
+        update();
+      }
+    });
     lane.addEventListener("scroll", update, { passive: true });
     for (const frame of frames) {
       frame.addEventListener("scroll", update, { passive: true });
       observer?.observe(frame);
     }
     window.addEventListener("scroll", update, { passive: true });
-    window.addEventListener("resize", update);
+    window.addEventListener("resize", onResize);
     return () => {
       lane.removeEventListener("scroll", update);
       for (const frame of frames) frame.removeEventListener("scroll", update);
       window.removeEventListener("scroll", update);
-      window.removeEventListener("resize", update);
+      window.removeEventListener("resize", onResize);
       observer?.disconnect();
+      unsubDrag();
     };
   }, [pages.length]);
 

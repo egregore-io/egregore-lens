@@ -16,6 +16,10 @@ import {
   type PretextTextMode,
 } from "@/lib/pretextText";
 import { recordPerfTrace } from "@/ui/dev/perfTrace";
+import {
+  isPanelDragActive,
+  subscribePanelDragActive,
+} from "@/ui/workbench/routing/panelDragSignals";
 
 type PretextTextElement = "span" | "div" | "p" | "pre";
 
@@ -73,10 +77,20 @@ export function PretextText({
       });
     };
 
+    let pendingAfterDrag = false;
+
     const scheduleUpdate = () => {
+      if (isPanelDragActive()) {
+        pendingAfterDrag = true;
+        return;
+      }
       if (frameId != null) return;
       frameId = window.requestAnimationFrame(() => {
         frameId = null;
+        if (isPanelDragActive()) {
+          pendingAfterDrag = true;
+          return;
+        }
         update();
       });
     };
@@ -84,9 +98,16 @@ export function PretextText({
     update();
     const observer = new ResizeObserver(scheduleUpdate);
     observer.observe(node.parentElement ?? node);
+    const unsubDrag = subscribePanelDragActive((active) => {
+      if (!active && pendingAfterDrag) {
+        pendingAfterDrag = false;
+        scheduleUpdate();
+      }
+    });
     return () => {
       if (frameId != null) window.cancelAnimationFrame(frameId);
       observer.disconnect();
+      unsubDrag();
     };
   }, []);
 

@@ -927,6 +927,15 @@
     left: 0;
     right: 0;
   }
+
+  /* T-648: Drop expensive GPU backdrop-filter blurs on floating chat windows
+     while panels or floating surfaces drag. Placed at the end of
+     @layer lens-features so it wins over earlier blur declarations. */
+  html[data-lens-panel-drag-active="true"] .lens-floating-chat-window,
+  html[data-lens-floating-drag-active="true"] .lens-floating-chat-window {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
 
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { memo, useCallback, useEffect, useMemo } from "react";
 import type { ScaffoldAssociation, ScaffoldInvocation } from "@/ports";
 import { useScaffoldStateStore } from "@/stores/ai/scaffolds";
 import {
@@ -46,7 +46,7 @@ import type {
 // The tiling multiplexer render path. Left is now a rail contract over the
 // existing left-slot pane source; main/right/bottom render structural surfaces
 // through LayoutPort.
-export function TiledWorkbench() {
+export const TiledWorkbench = memo(function TiledWorkbench() {
   const port = useLayoutPort();
   const windows = useWindowPort();
   const session = useSessionStore();
@@ -76,23 +76,36 @@ export function TiledWorkbench() {
     windows.slots.left,
   );
   const activeViewRail = activeViewComposition?.rails.left ?? null;
-  const railContract = buildRailContractFromPanes({
-    id: "left",
-    label: activeViewRail?.label,
-    panes: windows.slots.left,
-    activePaneId: windows.activePaneId,
-    header: chrome.header,
-    regionChrome: regionChromeForWorkbenchChrome(chrome, "left"),
-    ...(activeViewRail ? { composition: activeViewRail.composition } : {}),
-    ...(activeViewComposition?.exit !== undefined
-      ? { exit: activeViewComposition.exit }
-      : {}),
-    actions: {
-      closePane: windows.closePane,
-      focusPane: windows.focusPane,
-      resize: (size) => port.resizeRegion("left", size),
-    },
-  });
+  const railContract = useMemo(
+    () =>
+      buildRailContractFromPanes({
+        id: "left",
+        label: activeViewRail?.label,
+        panes: windows.slots.left,
+        activePaneId: windows.activePaneId,
+        header: chrome.header,
+        regionChrome: regionChromeForWorkbenchChrome(chrome, "left"),
+        ...(activeViewRail ? { composition: activeViewRail.composition } : {}),
+        ...(activeViewComposition?.exit !== undefined
+          ? { exit: activeViewComposition.exit }
+          : {}),
+        actions: {
+          closePane: windows.closePane,
+          focusPane: windows.focusPane,
+          resize: (size) => port.resizeRegion("left", size),
+        },
+      }),
+    [
+      activeViewComposition?.exit,
+      activeViewRail,
+      chrome,
+      port,
+      windows.activePaneId,
+      windows.closePane,
+      windows.focusPane,
+      windows.slots.left,
+    ],
+  );
 
   // Scaffold data is now subscription-driven: each surface that reads a scaffold
   // (via useScaffoldState / useScaffoldPort) registers a reader that loads it and
@@ -253,7 +266,7 @@ export function TiledWorkbench() {
       renderRailPane={renderRailPane}
     />
   );
-}
+});
 
 function surfaceInstanceForRailPane(
   paneSeed: RailPaneSeed,

@@ -17,6 +17,10 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import {
+  isPanelDragActive,
+  subscribePanelDragActive,
+} from "@/ui/workbench/routing/panelDragSignals";
 import { ChatTicketReferenceTarget, TicketReferenceTarget } from "@/ui/features/references/ReferenceScope";
 import { useSurfaceFrameUnderAppHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { PanelSurface } from "@/ui/design/patterns";
@@ -188,6 +192,7 @@ export function ChatPanel({
   ) : null;
 
   useLayoutEffect(() => {
+    let pendingAfterDrag = false;
     const update = () => {
       const next = resolveCssLengthPx(LENS_HEADER_HEIGHT_VAR, 48);
       setChromeTopPx((previous) => {
@@ -199,13 +204,27 @@ export function ChatPanel({
         return next;
       });
     };
+    const onResize = () => {
+      if (isPanelDragActive()) {
+        pendingAfterDrag = true;
+        return;
+      }
+      update();
+    };
     update();
-    const observer = new ResizeObserver(update);
+    const observer = new ResizeObserver(onResize);
     observer.observe(document.documentElement);
     window.addEventListener("lens:appearance-changed", update);
+    const unsubDrag = subscribePanelDragActive((active) => {
+      if (!active && pendingAfterDrag) {
+        pendingAfterDrag = false;
+        update();
+      }
+    });
     return () => {
       observer.disconnect();
       window.removeEventListener("lens:appearance-changed", update);
+      unsubDrag();
     };
   }, []);
 
@@ -215,18 +234,37 @@ export function ChatPanel({
       setHeaderHeightPx(0);
       return;
     }
+    let pendingAfterDrag = false;
     const update = () => {
-      setHeaderHeightPx(Math.ceil(node.getBoundingClientRect().height));
+      const next = Math.ceil(node.getBoundingClientRect().height);
+      setHeaderHeightPx((previous) => (previous === next ? previous : next));
+    };
+    const onResize = () => {
+      if (isPanelDragActive()) {
+        pendingAfterDrag = true;
+        return;
+      }
+      update();
     };
     update();
-    const observer = new ResizeObserver(update);
+    const observer = new ResizeObserver(onResize);
     observer.observe(node);
-    return () => observer.disconnect();
+    const unsubDrag = subscribePanelDragActive((active) => {
+      if (!active && pendingAfterDrag) {
+        pendingAfterDrag = false;
+        update();
+      }
+    });
+    return () => {
+      observer.disconnect();
+      unsubDrag();
+    };
   }, [header != null]);
 
   useLayoutEffect(() => {
     const node = bottomChromeRef.current;
     if (!node) return;
+    let pendingAfterDrag = false;
     const update = () => {
       const rect = node.getBoundingClientRect();
       setBottomOcclusionPx((previous) => {
@@ -239,10 +277,26 @@ export function ChatPanel({
         return next;
       });
     };
+    const onResize = () => {
+      if (isPanelDragActive()) {
+        pendingAfterDrag = true;
+        return;
+      }
+      update();
+    };
     update();
-    const observer = new ResizeObserver(update);
+    const observer = new ResizeObserver(onResize);
     observer.observe(node);
-    return () => observer.disconnect();
+    const unsubDrag = subscribePanelDragActive((active) => {
+      if (!active && pendingAfterDrag) {
+        pendingAfterDrag = false;
+        update();
+      }
+    });
+    return () => {
+      observer.disconnect();
+      unsubDrag();
+    };
   }, []);
 
   return (
@@ -357,12 +411,38 @@ function readCssPx(
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+const cssLengthCache = new Map<string, number>();
+
 /**
- * A CSS length custom property resolved to pixels. The header height is a `clamp()` expression,
- * which parseFloat cannot read (T-470: it always fell back to 48px and the panel header slot
- * overlapped the app header at larger UI sizes). A hidden probe lets the browser compute it.
+ * A CSS length custom property resolved to pixels without mutating document.body
+ * on every mount or resize. Resolves simple px/rem values directly and caches
+ * complex expressions (such as clamp()) per (raw value, root font size, viewport).
  */
 function resolveCssLengthPx(variable: string, fallback: number): number {
+  const rootStyles = getComputedStyle(document.documentElement);
+  const raw = rootStyles.getPropertyValue(variable).trim();
+  if (!raw) return fallback;
+  const pxMatch = /^(-?\d+(?:\.\d+)?)px$/i.exec(raw);
+  if (pxMatch) {
+    const parsed = Number.parseFloat(pxMatch[1]!);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.ceil(parsed) : fallback;
+  }
+  const remMatch = /^(-?\d+(?:\.\d+)?)rem$/i.exec(raw);
+  if (remMatch) {
+    const remPx = Number.parseFloat(rootStyles.fontSize) || 16;
+    const parsed = Number.parseFloat(remMatch[1]!) * remPx;
+    return Number.isFinite(parsed) && parsed > 0 ? Math.ceil(parsed) : fallback;
+  }
+  if (variable === LENS_HEADER_HEIGHT_VAR) {
+    const appHeader = document.querySelector(".lens-app-header");
+    if (appHeader) {
+      const height = appHeader.getBoundingClientRect().height;
+      if (Number.isFinite(height) && height > 0) return Math.ceil(height);
+    }
+  }
+  const cacheKey = `${variable}\0${raw}\0${rootStyles.fontSize}\0${window.innerWidth}\0${window.innerHeight}`;
+  const cached = cssLengthCache.get(cacheKey);
+  if (cached !== undefined) return cached;
   const probe = document.createElement("div");
   probe.setAttribute("aria-hidden", "true");
   probe.style.cssText =
@@ -371,8 +451,13 @@ function resolveCssLengthPx(variable: string, fallback: number): number {
   document.body.appendChild(probe);
   const measured = probe.getBoundingClientRect().height;
   probe.remove();
-  if (Number.isFinite(measured) && measured > 0) return Math.ceil(measured);
-  return readCssPx(getComputedStyle(document.documentElement), variable, fallback);
+  const resolved =
+    Number.isFinite(measured) && measured > 0
+      ? Math.ceil(measured)
+      : readCssPx(rootStyles, variable, fallback);
+  if (cssLengthCache.size > 32) cssLengthCache.clear();
+  cssLengthCache.set(cacheKey, resolved);
+  return resolved;
 }
 
 type CSSDeclarationLike = { getPropertyValue(name: string): string };

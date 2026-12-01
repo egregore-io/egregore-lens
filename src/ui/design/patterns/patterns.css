@@ -208,6 +208,15 @@
     user-select: none;
   }
 
+  /* T-648: Prevent embedded browser webviews/iframes from swallowing pointer
+     events during split resizes or floating window drags. */
+  body[data-lens-panel-dragging] webview,
+  body[data-lens-panel-dragging] iframe,
+  html[data-lens-floating-drag-active="true"] webview,
+  html[data-lens-floating-drag-active="true"] iframe {
+    pointer-events: none;
+  }
+
 }
 
 @layer components {

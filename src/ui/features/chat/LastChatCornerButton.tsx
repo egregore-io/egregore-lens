@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { MessageSquare } from "lucide-react";
+import { isAnySurfaceDragActive } from "@/ui/workbench/routing/panelDragSignals";
 
 const CORNER_PROXIMITY_X_PX = 140;
 const CORNER_PROXIMITY_Y_PX = 120;
@@ -35,16 +36,54 @@ export function LastChatCornerButton({
       return;
     }
 
-    const handlePointerMove = (event: PointerEvent) => {
+    // T-648: Cache the container bounds across ResizeObserver/window resize and
+    // skip proximity work while any panel/floating drag is active so global
+    // pointermove never forces synchronous getBoundingClientRect() reflows.
+    let cachedRect: {
+      left: number;
+      top: number;
+      right: number;
+      bottom: number;
+    } | null = null;
+
+    const readBounds = () => {
       const container = anchorRef.current?.parentElement;
-      const rect = container
-        ? container.getBoundingClientRect()
-        : {
-            left: 0,
-            top: 0,
-            right: window.innerWidth,
-            bottom: window.innerHeight,
+      if (container) {
+        const rect = container.getBoundingClientRect();
+        if (rect.width > 0 || rect.height > 0) {
+          cachedRect = {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
           };
+          return cachedRect;
+        }
+      }
+      return {
+        left: 0,
+        top: 0,
+        right: window.innerWidth,
+        bottom: window.innerHeight,
+      };
+    };
+
+    const invalidateBounds = () => {
+      cachedRect = null;
+    };
+
+    const container = anchorRef.current?.parentElement;
+    const resizeObserver =
+      container && typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(invalidateBounds)
+        : null;
+    if (container && resizeObserver) {
+      resizeObserver.observe(container);
+    }
+
+    const handlePointerMove = (event: PointerEvent) => {
+      if (isAnySurfaceDragActive()) return;
+      const rect = cachedRect ?? readBounds();
       const inside =
         event.clientX >= rect.left &&
         event.clientX <= rect.right &&
@@ -62,10 +101,13 @@ export function LastChatCornerButton({
     };
 
     window.addEventListener("pointermove", handlePointerMove, { passive: true });
+    window.addEventListener("resize", invalidateBounds, { passive: true });
     document.documentElement.addEventListener("pointerleave", handlePointerLeave);
     window.addEventListener("blur", handlePointerLeave);
     return () => {
+      resizeObserver?.disconnect();
       window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("resize", invalidateBounds);
       document.documentElement.removeEventListener("pointerleave", handlePointerLeave);
       window.removeEventListener("blur", handlePointerLeave);
     };

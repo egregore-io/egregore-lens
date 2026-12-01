@@ -3380,4 +3380,72 @@ describe("evictTranscriptCache (T-645)", () => {
     expect(after.queueCommands.size).toBe(1);
     expect(after.queueCommands.get("cmd-1")?.text).toBe("pending work");
   });
+
+  it("deletes idle lane session map entry with default empty compaction, while preserving active or completed compaction", () => {
+    const store = new NexusSessionStreamStore();
+    const sessionsMap = (store as unknown as { sessions: Map<string, unknown> }).sessions;
+
+    // (a) Idle closed lane with default initialized compaction { active: null, lastCompleted: null }
+    store.bindRuntimeSession("lane-idle", "s_idle");
+    store.seed(
+      "lane-idle",
+      [{ id: "r1", role: "agent", when: 1, text: "idle transcript" }],
+      false,
+    );
+    expect(store.getSnapshot("lane-idle").compaction).toEqual({
+      active: null,
+      lastCompleted: null,
+    });
+    expect(sessionsMap.has("lane-idle")).toBe(true);
+
+    expect(store.evictTranscriptCache("lane-idle")).toBe(true);
+    expect(sessionsMap.has("lane-idle")).toBe(false);
+    expect(store.getSnapshot("lane-idle").revision).toBe(0);
+    expect(store.getSnapshot("lane-idle").rows.size).toBe(0);
+    expect(store.evictTranscriptCache("lane-idle")).toBe(false);
+
+    // (b1) Closed lane with an active compaction preserves compaction state while clearing transcript rows
+    store.seed(
+      "lane-active-compaction",
+      [{ id: "r1", role: "agent", when: 1, text: "compacting transcript" }],
+      false,
+    );
+    store.apply({
+      session: "lane-active-compaction",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "op-active", phase: "started", source: "native" },
+    });
+    expect(store.evictTranscriptCache("lane-active-compaction")).toBe(true);
+    expect(sessionsMap.has("lane-active-compaction")).toBe(true);
+    const activeAfter = store.getSnapshot("lane-active-compaction");
+    expect(activeAfter.rows.size).toBe(0);
+    expect(activeAfter.compaction.active?.operationId).toBe("op-active");
+    expect(activeAfter.compaction.lastCompleted).toBeNull();
+
+    // (b2) Closed lane with a lastCompleted compaction preserves compaction state while clearing transcript rows
+    store.seed(
+      "lane-completed-compaction",
+      [{ id: "r1", role: "agent", when: 1, text: "compacted transcript" }],
+      false,
+    );
+    store.apply({
+      session: "lane-completed-compaction",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "op-done", phase: "started", source: "native" },
+    });
+    store.apply({
+      session: "lane-completed-compaction",
+      op: "compaction_state",
+      state: "completed",
+      compaction: { operationId: "op-done", phase: "ended", source: "native" },
+    });
+    expect(store.evictTranscriptCache("lane-completed-compaction")).toBe(true);
+    expect(sessionsMap.has("lane-completed-compaction")).toBe(true);
+    const completedAfter = store.getSnapshot("lane-completed-compaction");
+    expect(completedAfter.rows.size).toBe(0);
+    expect(completedAfter.compaction.active).toBeNull();
+    expect(completedAfter.compaction.lastCompleted?.operationId).toBe("op-done");
+  });
 });

@@ -831,7 +831,7 @@ export class NexusSessionStreamStore {
     const hasControlState =
       current.turnActive ||
       Boolean(current.observation?.owner) ||
-      Boolean(current.compaction) ||
+      Boolean(current.compaction.active || current.compaction.lastCompleted) ||
       current.queueCommands.size > 0 ||
       current.nativeSubmissions.size > 0 ||
       current.inputResults.size > 0 ||

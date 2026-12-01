@@ -2703,7 +2703,7 @@ class NexusBackend:
             header = None
         try:
             page, append = await lane_history.latest_window(
-                read, header, body.limit, max_catchup=lane_history.MAX_RECORDS
+                read, header, body.limit, max_catchup=lane_history.MAX_CATCHUP_RECORDS
             )
         except RecordingPageTooLargeError as exc:
             raise PluginCommandError(str(exc), kind="unavailable") from exc

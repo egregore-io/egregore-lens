@@ -2137,3 +2137,71 @@ async def test_t616_r5_oversized_older_row_keeps_valid_newest_suffix_without_cla
 
     with pytest.raises(RecordingReadAuthError):
         await lanes.latest_window(read_auth_fail_on_older, old, 80, max_catchup=lanes.MAX_RECORDS)
+
+
+@pytest.mark.asyncio
+async def test_t645_large_same_file_burst_over_sqlite_copy_cap_appends_contiguously_while_bounding_disk_copy(
+    tmp_path, monkeypatch
+):
+    """Bob T-645 P2: bounding SQLite copy retention (MAX_RECORDS=300) must NOT
+    shrink live T-616 same-file catch-up below the transport budget. A burst of
+    325 narrow rows (>300) on a held cursor must append all 325 contiguously
+    while the persisted SQLite warm copy stays bounded <= MAX_RECORDS with a
+    valid authentic before cursor."""
+    from types import SimpleNamespace
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend
+
+    recording = Recording(80)
+    identity = ("earl", "default")
+    gateway = "http://127.0.0.1:4100"
+    auth = NexusAuth(gateway=gateway, bearer="test")
+
+    instance = NexusBackend.__new__(NexusBackend)
+    instance._host = SimpleNamespace(storage_dir=tmp_path)
+    instance._session_source_generation = "g"
+    instance._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    instance._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    instance._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+    monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: False)
+
+    async def captured(expected):
+        assert expected == gateway
+        return None, gateway, auth
+
+    monkeypatch.setattr(instance, "_captured_source", captured)
+    monkeypatch.setattr(instance, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(
+        instance,
+        "_gateway_session_transcript",
+        lambda body: recording.read(body.anchor_row_id, body.limit),
+    )
+
+    args = NexusSessionTranscriptArgs(
+        name="neon",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        limit=80,
+    )
+    first = await instance.session_transcript(args, None)
+    assert len(first["events"]) == 80
+    assert first["events"][-1]["id"] == "first-file-80"
+
+    # Advance 325 narrow revisions (> MAX_RECORDS=300, within MAX_CATCHUP_RECORDS/MAX_IPC_EVENTS).
+    recording.n = 405
+    held = args.model_copy(
+        update={"direction": "after", "anchor_row_id": "80:80", "anchor_seq": 80}
+    )
+    delta = await instance.session_transcript(held, None)
+    assert delta["mode"] == "append"
+    assert [r["id"] for r in delta["events"]] == [f"first-file-{i}" for i in range(81, 406)]
+
+    # Persisted SQLite copy remains bounded to <= MAX_RECORDS (300) with authentic before cursor.
+    cached = await instance.session_transcript_cached(args, None)
+    assert len(cached["events"]) <= lanes.MAX_RECORDS
+    assert cached["events"][-1]["id"] == "first-file-405"
+    assert cached["has_before"] is True
+    assert cached["cursors"]["before"] is not None
+    assert cached["cursors"]["before"]["row_id"] == f"405:{lanes.position(cached['events'][0])[0]}"

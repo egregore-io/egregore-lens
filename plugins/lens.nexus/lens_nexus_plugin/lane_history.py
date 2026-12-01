@@ -14,9 +14,12 @@ import time
 
 # Keep real page boundaries so the oldest kept record always has a valid
 # Gateway cursor. Opaque cursors cannot be constructed for arbitrary rows.
-# Bounded to a warm cache (~2-3 pages) so incremental polls and cold opens
-# never deserialize/re-serialize multi-MB blobs (older pages load from Gateway).
+# Disk copy retention (MAX_RECORDS / MAX_COPY_BYTES) is separated from live
+# T-616 catch-up fetch budgets (MAX_CATCHUP_RECORDS / MAX_CATCHUP_BYTES) so
+# bounded SQLite storage never shrinks live contiguous burst catch-up.
 MAX_RECORDS = 300
+MAX_CATCHUP_RECORDS = 2000
+MAX_CATCHUP_BYTES = 12 * 1024 * 1024
 MAX_PAGE_LIMIT = 80
 MAX_SDK_PAGE_BYTES = 6 * 1024 * 1024
 MAX_BRIDGE_LINE_CHARS = int(os.getenv("LENS_BRIDGE_MAX_LINE_CHARS", "12000000"))
@@ -31,7 +34,7 @@ MAX_IPC_EVENTS = min(1000, MAX_BRIDGE_LIST_ITEMS)
 MAX_CATCHUP_REQUESTS = 16
 MAX_CATCHUP_SECONDS = 5.0
 MAX_LIVE = 200
-MAX_COPY_BYTES = 8 * 1024 * 1024
+MAX_COPY_BYTES = 4 * 1024 * 1024
 MAX_TOTAL_BYTES = 32 * 1024 * 1024
 MAX_COPIES = 256
 
@@ -1148,7 +1151,7 @@ async def latest_window(
     byte_budget = (
         max_bytes
         if max_bytes is not None
-        else (min(MAX_IPC_PAYLOAD_BYTES, MAX_COPY_BYTES - 65536) if catchup_enabled else None)
+        else (min(MAX_IPC_PAYLOAD_BYTES, MAX_CATCHUP_BYTES - 65536) if catchup_enabled else None)
     )
     # Cap individual SDK reads to the caller's page limit (<= MAX_PAGE_LIMIT)
     # and adapt downward when wide rows could approach Gateway's 8 MiB SDK cap.

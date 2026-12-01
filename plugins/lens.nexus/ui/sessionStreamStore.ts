@@ -167,6 +167,13 @@ export type NexusTranscriptPageMeta = {
   canonicalRowIds?: readonly string[];
   /** Actual saved content, not the latest page after live-tail overlay. */
   canonicalContent?: readonly NexusStreamRow[];
+  /** Raw Gateway-authenticated segment cut preceding THIS incoming page's
+   * first saved row (never overwritten by an inherited viewport edge). */
+  pageCut?: {
+    firstRowId: string;
+    beforeCursor: NexusStreamCursor | null;
+    hasBefore: boolean;
+  } | null;
   hasBefore: boolean;
   hasAfter?: boolean;
   beforeCursor: NexusStreamCursor | null;
@@ -814,11 +821,19 @@ export class NexusSessionStreamStore {
 
   /** Trim a closed warm lane down to its newest page window (~100 rows) while
    * preserving an authentic opaque Gateway beforeCursor (never minting a
-   * synthetic cursor) so reopening paints instantly and Load Earlier stays
-   * contiguous (T-645). */
-  trimClosedLaneToWarmWindow(session: string, maxRows = 100): boolean {
+   * synthetic cursor and never inheriting a rewritten viewport edge).
+   * Returns:
+   * - "ok": already within maxRows
+   * - "trimmed": trimmed cleanly at an authentic Gateway cut leaving <= maxRows
+   * - "oversized": exceeds maxRows with no authentic cut fitting <= maxRows;
+   *   caller should skip warming and evict rather than keep an oversized lane
+   *   or forge a cursor (T-645). */
+  trimClosedLaneToWarmWindow(
+    session: string,
+    maxRows = 100,
+  ): "ok" | "trimmed" | "oversized" {
     const current = this.sessions.get(session);
-    if (!current || current.rows.size <= maxRows) return false;
+    if (!current || current.rows.size <= maxRows) return "ok";
     const orderedIds = [...current.rows.keys()];
     const hasSavedEvidence = [...current.rows.values()].some((row) =>
       Boolean(row.evidence),
@@ -831,29 +846,27 @@ export class NexusSessionStreamStore {
       cutIndex = orderedIds.length - maxRows;
     } else {
       const boundaries = this.pageBoundaries.get(session);
-      if (!boundaries || boundaries.size === 0) return false;
-      // Pick the oldest authentic page boundary that keeps <= maxRows rows,
-      // falling back to the newest recorded boundary (> 0) if a single page
-      // alone exceeds maxRows.
-      let fallbackIdx = -1;
+      if (!boundaries || boundaries.size === 0) return "oversized";
+      // Pick the oldest authentic cut (idx > 0) that strictly fits <= maxRows
+      // AND demonstrably carries a non-null Gateway beforeCursor with
+      // hasBefore === true so dropping earlier saved rows can never hide
+      // saved history or disable Load Earlier.
       for (let idx = 1; idx < orderedIds.length; idx += 1) {
         const boundary = boundaries.get(orderedIds[idx]!);
-        if (!boundary) continue;
-        fallbackIdx = idx;
+        if (!boundary || !boundary.hasBefore || !boundary.beforeCursor?.rowId) {
+          continue;
+        }
         if (orderedIds.length - idx <= maxRows) {
           cutIndex = idx;
+          nextBeforeCursor = boundary.beforeCursor;
+          nextHasBefore = true;
           break;
         }
       }
-      if (cutIndex === -1 && fallbackIdx > 0) cutIndex = fallbackIdx;
-      if (cutIndex <= 0) return false;
-      const chosen = boundaries.get(orderedIds[cutIndex]!);
-      if (!chosen) return false;
-      nextBeforeCursor = chosen.beforeCursor;
-      nextHasBefore = chosen.hasBefore;
+      if (cutIndex <= 0) return "oversized";
     }
 
-    if (cutIndex <= 0) return false;
+    if (cutIndex <= 0) return "oversized";
     const keptRows = new Map<string, NexusStreamRow>();
     const keptRowRevisions = new Map<string, number>();
     const keptSettledRevisions = new Map<string, number>();
@@ -878,7 +891,7 @@ export class NexusSessionStreamStore {
       hasBefore: nextHasBefore,
       beforeCursor: nextBeforeCursor,
     });
-    return true;
+    return "trimmed";
   }
 
   /** Bind rebuildable projection state to the daemon runtime lane. */
@@ -1146,19 +1159,18 @@ export class NexusSessionStreamStore {
         ),
         !sameLedger || resetSavedWindow,
       );
-      const firstSaved = (page.canonicalContent ?? rows).find((row) =>
-        Boolean(row.evidence),
-      );
-      if (firstSaved) {
+      if (!sameLedger || resetSavedWindow) {
+        this.pageBoundaries.delete(session);
+      }
+      const cut = page.pageCut;
+      if (cut && cut.hasBefore && cut.beforeCursor?.rowId) {
         this.rememberPageBoundary(
           session,
-          rowIdentity(firstSaved),
-          page.beforeCursor,
-          page.hasBefore,
-          !sameLedger || resetSavedWindow,
+          cut.firstRowId,
+          cut.beforeCursor,
+          true,
+          false,
         );
-      } else if (!sameLedger || resetSavedWindow) {
-        this.pageBoundaries.delete(session);
       }
     }
     const retainedIds = [...current.rows.keys()].filter(id => nextRows.has(id));
@@ -1268,13 +1280,13 @@ export class NexusSessionStreamStore {
     orderEvidenceIds(canonicalIds, combined);
     this.canonicalRows.set(session, canonicalIds);
     this.rememberCanonicalContent(session, rows);
-    const firstPrependSaved = rows.find((row) => Boolean(row.evidence));
-    if (firstPrependSaved) {
+    const cut = page.pageCut;
+    if (cut && cut.hasBefore && cut.beforeCursor?.rowId) {
       this.rememberPageBoundary(
         session,
-        rowIdentity(firstPrependSaved),
-        page.beforeCursor,
-        page.hasBefore,
+        cut.firstRowId,
+        cut.beforeCursor,
+        true,
         false,
       );
     }
@@ -1357,13 +1369,13 @@ export class NexusSessionStreamStore {
     orderEvidenceIds(canonicalIds, combined);
     this.canonicalRows.set(session, canonicalIds);
     this.rememberCanonicalContent(session, rows);
-    const firstPrependSaved = rows.find((row) => Boolean(row.evidence));
-    if (firstPrependSaved) {
+    const cut = page.pageCut;
+    if (cut && cut.hasBefore && cut.beforeCursor?.rowId) {
       this.rememberPageBoundary(
         session,
-        rowIdentity(firstPrependSaved),
-        page.beforeCursor,
-        page.hasBefore,
+        cut.firstRowId,
+        cut.beforeCursor,
+        true,
         false,
       );
     }

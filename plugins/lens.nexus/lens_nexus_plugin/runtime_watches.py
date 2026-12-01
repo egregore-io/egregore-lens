@@ -26,6 +26,7 @@ class _Watch:
     agent_id: str
     emit: Callable[[dict[str, Any]], None]
     future: Future | None = None
+    stopped: bool = False
 
 class RuntimeWatchRegistry:
     """Per-plugin bounded watches, independent of ephemeral IPC event loops.
@@ -88,6 +89,9 @@ class RuntimeWatchRegistry:
                         emit({**event, "watchId": watch_id, "gatewayUrl": gateway, "agentId": agent_id})
             async def run_watch():
                 try:
+                    with self._lock:
+                        if watch.stopped:
+                            return
                     await watch.stream.run(publish)
                 except (Exception, asyncio.CancelledError):
                     # Public stream state contains no exception text/authentication details.
@@ -108,43 +112,23 @@ class RuntimeWatchRegistry:
                         raise
             except Exception:
                 self._watches.pop(watch_id, None)
+                watch.stopped = True
                 watch.stream.invalidate()
                 raise
-
-    def _defer_cancel(self, future: Future | None) -> None:
-        if future is None or future.done():
-            return
-        loop = self._loop
-        if loop is None or loop.is_closed():
-            future.cancel()
-            return
-
-        def _hop2() -> None:
-            if not future.done():
-                future.cancel()
-
-        def _hop1() -> None:
-            if not future.done() and not loop.is_closed():
-                loop.call_soon(_hop2)
-
-        try:
-            loop.call_soon_threadsafe(_hop1)
-        except RuntimeError:
-            future.cancel()
 
     def stop(self, watch_id: str) -> None:
         with self._lock:
             watch = self._watches.pop(watch_id, None)
             if watch is not None:
+                watch.stopped = True
                 watch.stream.invalidate()
-                self._defer_cancel(watch.future)
 
     def invalidate_all(self) -> None:
         with self._lock:
             watches, self._watches = self._watches, {}
             for watch in watches.values():
+                watch.stopped = True
                 watch.stream.invalidate()
-                self._defer_cancel(watch.future)
             for watch_id, watch in watches.items():
                 try:
                     watch.emit({"watchId": watch_id, "gatewayUrl": watch.gateway, "agentId": watch.agent_id, "kind": "closed"})

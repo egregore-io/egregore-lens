@@ -426,6 +426,10 @@ export class NexusUi {
       gateway?: string;
     }
   >();
+  /** Closed lanes whose eviction was deferred by an in-flight history read;
+   * keyed by laneKey -> sessionSourceEpoch so settlement retries only within
+   * the same source lifetime (T-645). */
+  private pendingClosedEvictions = new Map<string, object>();
   private sessionObserverRefs = new Map<
     string,
     {
@@ -721,6 +725,12 @@ export class NexusUi {
           this.sessionBootstraps.clear();
           this.sessionPageLoads.clear();
           this.sessionDeltaLoads.clear();
+          for (const laneKey of [...this.pendingClosedEvictions.keys()]) {
+            this.pendingClosedEvictions.delete(laneKey);
+            if (!this.warmTranscriptLanes.has(laneKey)) {
+              this.evictClosedTranscriptLane(laneKey);
+            }
+          }
         } else {
           this.clearKeptSessions();
           this.channelLanes.clear();
@@ -859,6 +869,7 @@ export class NexusUi {
     }
     this.warmSessionObservers.clear();
     this.warmTranscriptLanes.clear();
+    this.pendingClosedEvictions.clear();
     this.sessionObserverRefs.clear();
     this.sessionPageLoads.clear();
     this.sessionDeltaLoads.clear();
@@ -1227,25 +1238,68 @@ export class NexusUi {
     }, 2000);
   }
 
+  private isSessionLaneObserved(laneKey: string): boolean {
+    const direct = this.sessionObserverRefs.get(laneKey);
+    if (direct && direct.count > 0) return true;
+    return [...this.sessionObserverRefs.values()].some(
+      (ref) =>
+        ref.count > 0 &&
+        this.sessionLaneKey(ref.target, ref.authority) === laneKey,
+    );
+  }
+
   private evictClosedTranscriptLane(laneKey: string): void {
-    const stillObserved =
-      this.sessionObserverRefs.has(laneKey) ||
-      [...this.sessionObserverRefs.values()].some(
-        (ref) =>
-          ref.count > 0 &&
-          this.sessionLaneKey(ref.target, ref.authority) === laneKey,
-      );
+    if (this.isSessionLaneObserved(laneKey)) {
+      this.pendingClosedEvictions.delete(laneKey);
+      return;
+    }
     const hasInFlightRead =
       this.sessionBootstraps.has(laneKey) ||
       this.sessionPageLoads.has(laneKey) ||
       this.sessionDeltaLoads.has(laneKey);
-    if (stillObserved || hasInFlightRead) return;
+    if (hasInFlightRead) {
+      this.pendingClosedEvictions.set(laneKey, this.sessionSourceEpoch);
+      return;
+    }
+    this.pendingClosedEvictions.delete(laneKey);
     this.sessionStream.evictTranscriptCache(laneKey);
     this.keptSessionLoads.delete(laneKey);
     this.observedTailRevisions.delete(laneKey);
     this.observedLiveAnchors.delete(laneKey);
     this.blockedSessionBeforeCursors.delete(laneKey);
     this.sessionRecordingWarnings.delete(laneKey);
+  }
+
+  private retryPendingClosedEviction(laneKey: string): void {
+    if (this.disposed) {
+      this.pendingClosedEvictions.delete(laneKey);
+      return;
+    }
+    const scheduledEpoch = this.pendingClosedEvictions.get(laneKey);
+    if (scheduledEpoch) {
+      if (
+        scheduledEpoch !== this.sessionSourceEpoch ||
+        this.warmTranscriptLanes.has(laneKey)
+      ) {
+        this.pendingClosedEvictions.delete(laneKey);
+        return;
+      }
+      this.evictClosedTranscriptLane(laneKey);
+      return;
+    }
+    if (
+      this.warmTranscriptLanes.has(laneKey) &&
+      !this.isSessionLaneObserved(laneKey)
+    ) {
+      const trimStatus = this.sessionStream.trimClosedLaneToWarmWindow(
+        laneKey,
+        NexusUi.WARM_CLOSED_ROW_LIMIT,
+      );
+      if (trimStatus === "oversized") {
+        this.warmTranscriptLanes.delete(laneKey);
+        this.evictClosedTranscriptLane(laneKey);
+      }
+    }
   }
 
   private stopReleasedSessionObserver(entry: {
@@ -1323,7 +1377,9 @@ export class NexusUi {
     const key = exact
       ? this.sessionLaneKey(target, exact)
       : sessionObserverKey(target, sessionId);
-    this.warmTranscriptLanes.delete(this.sessionLaneKey(target, exact ?? undefined));
+    const openedLaneKey = this.sessionLaneKey(target, exact ?? undefined);
+    this.warmTranscriptLanes.delete(openedLaneKey);
+    this.pendingClosedEvictions.delete(openedLaneKey);
     const parked = this.warmSessionObservers.get(key);
     if (parked) {
       clearTimeout(parked.timer);
@@ -1376,13 +1432,20 @@ export class NexusUi {
         if (canKeepWarm && pending.authority) {
           const laneKey = this.sessionLaneKey(pending.target, pending.authority);
           this.stopFollowingSavedHistory(laneKey);
-          // Bound closed warm cache to the newest page (~100 rows) across the
-          // 5 most recently closed chats (LRU) so switching stays instant
-          // without pinning multi-MB transcripts forever (T-645).
-          this.sessionStream.trimClosedLaneToWarmWindow(
+          // Bound closed warm cache to the newest authentic page (~100 rows)
+          // across the 5 most recently closed chats (LRU). If the closed lane
+          // exceeds the budget with no authentic Gateway cut fitting <= 100
+          // rows, skip warming and evict rather than forge a cursor or retain
+          // an oversized window indefinitely (T-645).
+          const trimStatus = this.sessionStream.trimClosedLaneToWarmWindow(
             laneKey,
             NexusUi.WARM_CLOSED_ROW_LIMIT,
           );
+          if (trimStatus === "oversized") {
+            this.warmTranscriptLanes.delete(laneKey);
+            this.stopReleasedSessionObserver(pending);
+            return;
+          }
           this.warmTranscriptLanes.delete(laneKey);
           this.warmTranscriptLanes.set(laneKey, {
             target: pending.target,
@@ -1996,6 +2059,7 @@ export class NexusUi {
   private clearKeptSessions(): void {
     this.clearCompactPrompts();
     this.flushWarmSessionObservers();
+    this.pendingClosedEvictions.clear();
     this.warmModelCatalogFetches.clear();
     this.keptViewer = null;
     this.keptSessionLoads.clear();
@@ -2500,6 +2564,7 @@ export class NexusUi {
       .finally(() => {
         if (this.sessionBootstraps.get(key)?.promise === pending) {
           this.sessionBootstraps.delete(key);
+          this.retryPendingClosedEviction(key);
         }
       });
     this.sessionBootstraps.set(key, { generation, promise: pending });
@@ -2610,6 +2675,7 @@ export class NexusUi {
           // Loading belongs to this pending read, not its former auth epoch.
           // A stale completion may release its own flag, never a successor's.
           if (!this.disposed) this.sessionStream.setHistoryLoading(key, false);
+          this.retryPendingClosedEviction(key);
         }
       });
     this.sessionPageLoads.set(key, {
@@ -6853,15 +6919,35 @@ function transcriptPageMeta(
 ): NexusTranscriptPageMeta {
   const before = page.cursors?.before;
   const after = page.cursors?.after;
+  const beforeCursor =
+    before && typeof before.row_id === "string"
+      ? { rowId: before.row_id, seq: before.seq ?? null }
+      : null;
+  const hasBefore = Boolean(page.has_before);
+  const events = page.events ?? [];
+  const firstSaved = events.find((row) => Boolean(row.evidence));
+  // Only non-append Gateway pages guarantee that cursors.before precedes
+  // events[0]; append deltas may be sliced after header.revision, and callers
+  // may later rewrite beforeCursor/hasBefore with the mounted viewport edge.
+  const pageCut =
+    page.mode !== "append" &&
+    firstSaved &&
+    hasBefore &&
+    beforeCursor &&
+    beforeCursor.rowId
+      ? {
+          firstRowId: rowIdentity(firstSaved),
+          beforeCursor,
+          hasBefore: true,
+        }
+      : null;
   return {
-    canonicalRowIds: (page.events ?? []).map(rowIdentity),
-    canonicalContent: page.events ?? [],
-    hasBefore: Boolean(page.has_before),
+    canonicalRowIds: events.map(rowIdentity),
+    canonicalContent: events,
+    pageCut,
+    hasBefore,
     hasAfter: Boolean(page.has_after),
-    beforeCursor:
-      before && typeof before.row_id === "string"
-        ? { rowId: before.row_id, seq: before.seq ?? null }
-        : null,
+    beforeCursor,
     afterCursor:
       after && typeof after.row_id === "string"
         ? { rowId: after.row_id, seq: after.seq ?? null }

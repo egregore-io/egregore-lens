@@ -76,6 +76,7 @@ class _Watch:
     # A late click on a just-settled prompt returns the same terminal evidence.
     receipts: OrderedDict = field(default_factory=OrderedDict)
     future: Future | None = None
+    stopped: bool = False
 
     def publish(self, event):
         if event["kind"] == "frame":
@@ -190,6 +191,9 @@ class HookWatchRegistry:
 
             async def run_watch():
                 try:
+                    with self._lock:
+                        if watch.stopped:
+                            return
                     await watch.stream.run(publish)
                 except (Exception, asyncio.CancelledError):
                     pass
@@ -210,6 +214,8 @@ class HookWatchRegistry:
                         raise
             except Exception:
                 del self._watches[body.watch_id]
+                watch.stopped = True
+                watch.stream.invalidate()
                 raise
 
     def _offer(self, body, gateway, auth):
@@ -298,40 +304,19 @@ class HookWatchRegistry:
         with self._lock:
             self._rule_attempts.pop(key, None)
 
-    def _defer_cancel(self, future: Future | None) -> None:
-        if future is None or future.done():
-            return
-        loop = self._loop
-        if loop is None or loop.is_closed():
-            future.cancel()
-            return
-
-        def _hop2() -> None:
-            if not future.done():
-                future.cancel()
-
-        def _hop1() -> None:
-            if not future.done() and not loop.is_closed():
-                loop.call_soon(_hop2)
-
-        try:
-            loop.call_soon_threadsafe(_hop1)
-        except RuntimeError:
-            future.cancel()
-
     def stop(self, watch_id):
         with self._lock:
             watch = self._watches.pop(watch_id, None)
             if watch is not None:
+                watch.stopped = True
                 watch.stream.invalidate()
-                self._defer_cancel(watch.future)
 
     def invalidate_all(self):
         with self._lock:
             watches, self._watches = self._watches, {}
             for watch in watches.values():
+                watch.stopped = True
                 watch.stream.invalidate()
-                self._defer_cancel(watch.future)
                 try:
                     watch.publish({"kind": "closed"})
                 except Exception:

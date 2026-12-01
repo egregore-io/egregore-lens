@@ -105,6 +105,11 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch,
       const page1 = Array.from({ length: 80 }, (_, i) => savedRow(1, 1 + i));
 
       ui.sessionStream.seed(laneKey, page3, false, undefined, {
+        pageCut: {
+          firstRowId: page3[0]!.id,
+          beforeCursor: { rowId: "opaque-before-161" },
+          hasBefore: true,
+        },
         hasBefore: true,
         beforeCursor: { rowId: "opaque-before-161" },
         afterCursor: { rowId: "opaque-after-240" },
@@ -112,12 +117,18 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch,
         headRevision: 240,
       });
       ui.sessionStream.prependPage(laneKey, page2, {
+        pageCut: {
+          firstRowId: page2[0]!.id,
+          beforeCursor: { rowId: "opaque-before-81" },
+          hasBefore: true,
+        },
         hasBefore: true,
         beforeCursor: { rowId: "opaque-before-81" },
         headRootId: "file-1",
         headRevision: 240,
       });
       ui.sessionStream.prependPage(laneKey, page1, {
+        pageCut: null,
         hasBefore: false,
         beforeCursor: null,
         headRootId: "file-1",
@@ -241,6 +252,313 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch,
 
       rel1Again();
       release7();
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("Bob P1 (append path): never records inherited viewport null edge on appended rows; skips oversized warm cache instead of hiding saved history", async () => {
+    const page1 = Array.from({ length: 80 }, (_, i) => savedRow(1, 1 + i));
+    const page2 = Array.from({ length: 80 }, (_, i) => savedRow(1, 81 + i));
+    let syncStep = 0;
+
+    const { ctx } = makeCtx((verb, args) => {
+      if (verb === "status") {
+        return {
+          configured: true,
+          connected: true,
+          writeAuthenticated: true,
+          gatewayUrl: "http://127.0.0.1:4100",
+          recordingMode: "gateway",
+          localOperatorName: "earl",
+          localOperatorProject: "egregore",
+        };
+      }
+      if (verb === "members") {
+        return {
+          members: [{ name: "bob", kind: "agent", agentId: "a_1", sessionId: "s_1", presence: "idle" }],
+        };
+      }
+      if (verb === "threads") return { threads: [] };
+      if (verb === "runtimes") return { runtimes: [] };
+      if (verb === "observe_tail") return { events: [], turnActive: false, live: true };
+      if (verb === "observe_stop") return { ok: true };
+      if (verb === "session_transcript") {
+        syncStep += 1;
+        if (syncStep === 1) {
+          // Initial open: revisions 1..80 (start of history, has_before=false).
+          return {
+            events: page1,
+            has_before: false,
+            has_after: false,
+            cursors: { before: null, after: { row_id: "after-80" } },
+            head: { root_id: "file-1", revision: 80 },
+            mode: "replace",
+          };
+        }
+        if (syncStep === 2) {
+          // Normal sync appends 81..160 via mode="append" (no authentic cut at 81).
+          expect(args?.direction).toBe("after");
+          return {
+            events: page2,
+            has_before: false,
+            has_after: false,
+            cursors: { before: null, after: { row_id: "after-160" } },
+            head: { root_id: "file-1", revision: 160 },
+            mode: "append",
+          };
+        }
+        // Reopen after eviction returns newest page with authentic before cursor.
+        return {
+          events: page2,
+          has_before: true,
+          has_after: false,
+          cursors: { before: { row_id: "opaque-before-81" }, after: { row_id: "after-160" } },
+          head: { root_id: "file-1", revision: 160 },
+          mode: "replace",
+        };
+      }
+      return {};
+    });
+
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const auth = lane(1);
+      const laneKey = ui.sessionLaneKey("bob", auth);
+
+      const rel = ui.retainSessionObserver("bob", auth.sessionId, auth);
+      await ui.refreshSessionDelta("bob", auth);
+      expect(ui.sessionStream.getSnapshot(laneKey).rows.size).toBe(80);
+
+      await ui.refreshSessionDelta("bob", auth);
+      expect(ui.sessionStream.getSnapshot(laneKey).rows.size).toBe(160);
+
+      // Closing must NOT trim to 81..160 with hasBefore=false (hiding 1..80).
+      // Because 160 > 100 and no authentic cut fits <= 100, it skips warming and evicts cleanly.
+      rel();
+      await Promise.resolve();
+      expect(ui.sessionStream.getSnapshot(laneKey).rows.size).toBe(0);
+
+      // Reopen fetches fresh newest page with authentic hasBefore=true & beforeCursor.
+      const rel2 = ui.retainSessionObserver("bob", auth.sessionId, auth);
+      await ui.refreshSessionDelta("bob", auth);
+      const reopened = ui.sessionStream.getSnapshot(laneKey);
+      expect(reopened.rows.size).toBe(80);
+      expect(reopened.hasBefore).toBe(true);
+      expect(reopened.beforeCursor).toEqual({ rowId: "opaque-before-81", seq: null });
+      rel2();
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("Bob P1 (overlap path): preserves raw Gateway pageCut when viewport inherits before=null, so close -> reopen -> Load Earlier restores prefix", async () => {
+    const page1 = Array.from({ length: 80 }, (_, i) => savedRow(1, 1 + i));
+    const overlapPage = Array.from({ length: 80 }, (_, i) => savedRow(1, 61 + i));
+    const earlierPrefix = Array.from({ length: 60 }, (_, i) => savedRow(1, 1 + i));
+    let syncStep = 0;
+    const loadEarlierCalls: Array<Record<string, unknown>> = [];
+
+    const { ctx } = makeCtx((verb, args) => {
+      if (verb === "status") {
+        return {
+          configured: true,
+          connected: true,
+          writeAuthenticated: true,
+          gatewayUrl: "http://127.0.0.1:4100",
+          recordingMode: "gateway",
+          localOperatorName: "earl",
+          localOperatorProject: "egregore",
+        };
+      }
+      if (verb === "members") {
+        return {
+          members: [{ name: "bob", kind: "agent", agentId: "a_1", sessionId: "s_1", presence: "idle" }],
+        };
+      }
+      if (verb === "threads") return { threads: [] };
+      if (verb === "runtimes") return { runtimes: [] };
+      if (verb === "observe_tail") return { events: [], turnActive: false, live: true };
+      if (verb === "observe_stop") return { ok: true };
+      if (verb === "session_transcript") {
+        if (args?.direction === "before" && args?.anchorRowId) {
+          loadEarlierCalls.push(args);
+          return {
+            events: earlierPrefix,
+            has_before: false,
+            has_after: true,
+            cursors: { before: { row_id: "opaque-before-1" }, after: { row_id: "after-60" } },
+            head: { root_id: "file-1", revision: 140 },
+          };
+        }
+        syncStep += 1;
+        if (syncStep === 1) {
+          return {
+            events: page1,
+            has_before: false,
+            has_after: false,
+            cursors: { before: null, after: { row_id: "after-80" } },
+            head: { root_id: "file-1", revision: 80 },
+            mode: "replace",
+          };
+        }
+        // Overlapping non-append newest page 61..140: viewport inherits before=null/hasBefore=false,
+        // while raw Gateway cut for row 61 is opaque-before-61 / hasBefore=true.
+        return {
+          events: overlapPage,
+          has_before: true,
+          has_after: false,
+          cursors: { before: { row_id: "opaque-before-61" }, after: { row_id: "after-140" } },
+          head: { root_id: "file-1", revision: 140 },
+          mode: "replace",
+        };
+      }
+      return {};
+    });
+
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const auth = lane(1);
+      const laneKey = ui.sessionLaneKey("bob", auth);
+
+      const rel = ui.retainSessionObserver("bob", auth.sessionId, auth);
+      await ui.refreshSessionDelta("bob", auth);
+      await ui.refreshSessionDelta("bob", auth);
+      expect(ui.sessionStream.getSnapshot(laneKey).rows.size).toBe(140);
+      // While mounted, viewport edge is the whole loaded range (1..140, hasBefore=false).
+      expect(ui.sessionStream.getSnapshot(laneKey).hasBefore).toBe(false);
+
+      // On close, warm trim uses row 61's raw Gateway pageCut (NOT inherited null!).
+      rel();
+      await Promise.resolve();
+      const trimmed = ui.sessionStream.getSnapshot(laneKey);
+      expect(trimmed.rows.size).toBe(80);
+      expect(trimmed.hasBefore).toBe(true);
+      expect(trimmed.beforeCursor).toEqual({ rowId: "opaque-before-61", seq: null });
+
+      // Reopen + Load Earlier actually queries Gateway at opaque-before-61 and restores 1..60.
+      const rel2 = ui.retainSessionObserver("bob", auth.sessionId, auth);
+      await ui.loadEarlierSessionPage("bob", auth);
+      expect(loadEarlierCalls).toHaveLength(1);
+      expect(loadEarlierCalls[0]?.anchorRowId).toBe("opaque-before-61");
+      const restored = ui.sessionStream.getSnapshot(laneKey);
+      expect(restored.rows.size).toBe(140);
+      expect(restored.rows.has(page1[0]!.id)).toBe(true);
+      rel2();
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("Bob P2: retries deferred eviction once an in-flight history read settles, and skips eviction if reopened before settlement", async () => {
+    const members = [1, 2, 3, 4, 5, 6].map((n) => ({
+      name: `agent${n}`,
+      kind: "agent",
+      agentId: `a_${n}`,
+      sessionId: `s_${n}`,
+      presence: "idle",
+    }));
+    let resolveSlowRead!: (value: unknown) => void;
+    const { ctx } = makeCtx((verb, args) => {
+      if (verb === "status") {
+        return {
+          configured: true,
+          connected: true,
+          writeAuthenticated: true,
+          gatewayUrl: "http://127.0.0.1:4100",
+          recordingMode: "gateway",
+          localOperatorName: "earl",
+          localOperatorProject: "egregore",
+        };
+      }
+      if (verb === "members") return { members };
+      if (verb === "threads") return { threads: [] };
+      if (verb === "runtimes") return { runtimes: [] };
+      if (verb === "observe_tail") return { events: [], turnActive: false, live: true };
+      if (verb === "observe_stop") return { ok: true };
+      if (verb === "session_transcript" && args?.agentId === "a_1") {
+        return new Promise((resolve) => {
+          resolveSlowRead = resolve;
+        });
+      }
+      return {};
+    });
+
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const auth1 = lane(1);
+      const key1 = ui.sessionLaneKey("agent1", auth1);
+
+      // Open agent1 with a slow in-flight history read, then close it.
+      const rel1 = ui.retainSessionObserver("agent1", auth1.sessionId, auth1);
+      ui.sessionStream.seed(key1, [savedRow(1, 1)], false, undefined, {
+        hasBefore: true,
+        beforeCursor: { rowId: "b1" },
+        afterCursor: { rowId: "a1" },
+        headRootId: "file-1",
+        headRevision: 1,
+      });
+      const slowRead = ui.loadEarlierSessionPage("agent1", auth1);
+      rel1();
+      await Promise.resolve();
+
+      // Open and close agents 2..6 to push agent1 out of the 5-chat LRU while slowRead is still in flight.
+      for (const n of [2, 3, 4, 5, 6]) {
+        const auth = lane(n);
+        const key = ui.sessionLaneKey(`agent${n}`, auth);
+        const rel = ui.retainSessionObserver(`agent${n}`, auth.sessionId, auth);
+        ui.sessionStream.seed(key, [savedRow(n, 1)], false);
+        rel();
+        await Promise.resolve();
+      }
+
+      // While slowRead is in flight, eviction is deferred.
+      expect(ui.sessionStream.getSnapshot(key1).rows.size).toBe(1);
+
+      // Once slowRead settles, the deferred eviction runs automatically.
+      resolveSlowRead({
+        events: [savedRow(1, 0)],
+        has_before: false,
+        has_after: true,
+        cursors: { before: { row_id: "b0" }, after: { row_id: "a0" } },
+        head: { root_id: "file-1", revision: 1 },
+      });
+      await slowRead;
+      expect(ui.sessionStream.getSnapshot(key1).rows.size).toBe(0);
+
+      // Second scenario: if reopened before an in-flight read settles, settlement must NOT evict the reopened lane.
+      const rel1Reopen = ui.retainSessionObserver("agent1", auth1.sessionId, auth1);
+      ui.sessionStream.seed(key1, [savedRow(1, 2)], false, undefined, {
+        hasBefore: true,
+        beforeCursor: { rowId: "b2" },
+        afterCursor: { rowId: "a2" },
+        headRootId: "file-1",
+        headRevision: 2,
+      });
+      const slowRead2 = ui.loadEarlierSessionPage("agent1", auth1);
+      rel1Reopen();
+      await Promise.resolve();
+      // Push agent1 out of LRU again (defers eviction), then immediately reopen agent1 BEFORE settlement.
+      for (const n of [2, 3, 4, 5, 6]) {
+        const auth = lane(n);
+        const rel = ui.retainSessionObserver(`agent${n}`, auth.sessionId, auth);
+        rel();
+        await Promise.resolve();
+      }
+      const rel1Active = ui.retainSessionObserver("agent1", auth1.sessionId, auth1);
+      resolveSlowRead({
+        events: [savedRow(1, 1)],
+        has_before: false,
+        has_after: true,
+        cursors: { before: { row_id: "b1-older" }, after: { row_id: "a1" } },
+        head: { root_id: "file-1", revision: 2 },
+      });
+      await slowRead2;
+      expect(ui.sessionStream.getSnapshot(key1).rows.size).toBe(2);
+      rel1Active();
     } finally {
       ui.dispose();
     }

@@ -13,6 +13,13 @@ export function Popover(
   return <PopoverPrimitive.Root {...props} />;
 }
 
+export const PopoverAnchor = forwardRef<
+  ComponentRef<typeof PopoverPrimitive.Anchor>,
+  ComponentPropsWithoutRef<typeof PopoverPrimitive.Anchor>
+>(function PopoverAnchor(props, ref) {
+  return <PopoverPrimitive.Anchor ref={ref} {...props} />;
+});
+
 // Forwards its ref: a Slot that wraps the trigger (a tooltip trigger) must
 // reach the real button, or React drops the ref and the wrapper is unanchored.
 export const PopoverTrigger = forwardRef<

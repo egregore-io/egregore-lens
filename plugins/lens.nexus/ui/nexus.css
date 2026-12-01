@@ -3484,30 +3484,15 @@ button.nx-project-link-main:focus-visible {
   flex: none;
 }
 
-.nx-adp-role-dropdown {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 4px);
-  z-index: 60;
+.nx-adp-role-menu {
+  z-index: calc(var(--lens-z-popover) + 10);
   width: 220px;
   max-height: 240px;
   overflow-y: auto;
-  padding: 5px;
-  border-radius: var(--lens-radius-md);
-  border: 1px solid var(--lens-border-strong);
-  background: var(--lens-surface-raised);
-  box-shadow: var(--lens-shadow-md);
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.nx-adp-role-option {
-  width: 100%;
-  justify-content: flex-start;
 }
 
 .nx-adp-role-error {
+  margin-top: 4px;
   font-size: calc(var(--lens-font-ui-size) * 0.74);
   color: var(--lens-danger);
   text-align: right;

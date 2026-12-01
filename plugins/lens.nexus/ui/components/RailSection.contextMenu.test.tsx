@@ -44,11 +44,12 @@ function makeUi({
   setAgentJobRole = vi.fn().mockResolvedValue(undefined),
   killAgent = vi.fn().mockResolvedValue(undefined),
   deleteAgent = vi.fn().mockResolvedValue(undefined),
+  customSnapshot = snapshot,
 } = {}) {
   const openAgentSession = vi.fn();
   const ui = {
     store: {
-      getSnapshot: () => snapshot,
+      getSnapshot: () => customSnapshot,
       subscribe: () => () => {},
       refresh: vi.fn(),
     },
@@ -245,7 +246,6 @@ describe("Nexus agent context actions", () => {
     ).toBeTruthy();
   });
 
-<<<<<<< HEAD
   it("retires an open delete confirmation when same-Gateway sourceGeneration rotates and blocks raced Confirm", async () => {
     let sourceGeneration = "gen-1";
     const deleteAgent = vi.fn().mockResolvedValue(undefined);
@@ -341,5 +341,31 @@ describe("Nexus agent context actions", () => {
     await vi.waitFor(() => {
       expect(setAgentJobRole).toHaveBeenCalledWith("a_dexter", "reviewer", undefined);
     });
+  });
+
+  it("refuses jobRole assignment via mutable name when durable agentId is missing (T-646 P1 #2)", async () => {
+    const setAgentJobRole = vi.fn().mockResolvedValue(undefined);
+    const noIdSnapshot: NexusSnapshot = {
+      ...snapshot,
+      members: [
+        {
+          agentId: undefined,
+          name: "dexter",
+          sessionId: "s_dexter0001",
+          agent: "codex",
+          role: "review",
+          presence: "online",
+          currentWork: null,
+        },
+      ],
+    };
+    const { ui } = makeUi({ setAgentJobRole, customSnapshot: noIdSnapshot });
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    fireEvent.contextMenu(agentButton(), { clientX: 72, clientY: 144 });
+    expect(await screen.findByRole("menuitem", { name: "Rename agent" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Job role" })).toBeNull();
+    expect(setAgentJobRole).not.toHaveBeenCalled();
   });
 });

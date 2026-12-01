@@ -1584,6 +1584,8 @@ function ProjectNexusLinksView({
                 onSetAgentJobRole={
                   !agentActionsDisabled && typeof ui.setAgentJobRole === "function"
                     ? (member, jobRoleId, gateway) => {
+                        const durableAgentId = member.agentId?.trim();
+                        if (!durableAgentId) return Promise.resolve();
                         const current = ui.store.getSnapshot();
                         const currentGateway = current.status?.connected
                           ? current.status.gatewayUrl
@@ -1596,9 +1598,8 @@ function ProjectNexusLinksView({
                         ) {
                           return Promise.resolve();
                         }
-                        const ref = member.agentId?.trim() || member.name;
                         return ui.setAgentJobRole!(
-                          ref,
+                          durableAgentId,
                           jobRoleId,
                           gateway ?? currentGateway ?? undefined,
                         );
@@ -1808,8 +1809,9 @@ function LinkedAgentRow({
     );
   }
 
+  const durableAgentId = member?.agentId?.trim();
   const handleSetJobRole =
-    member && !cached && onSetAgentJobRole
+    member && !cached && durableAgentId && onSetAgentJobRole
       ? (jobRoleId: string | null) => onSetAgentJobRole(member, jobRoleId, gateway)
       : undefined;
   const resolvedJobRole = resolveJobRole(jobRoles, member?.jobRole);

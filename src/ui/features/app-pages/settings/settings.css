@@ -2027,4 +2027,20 @@
     color: var(--lens-text-muted);
     white-space: nowrap;
   }
+
+  .lens-job-role-undo-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-3);
+    padding: var(--lens-space-2) var(--lens-space-4);
+    border-bottom: 1px solid var(--lens-border-default);
+    background: var(--lens-bg-secondary);
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-job-role-undo-text {
+    min-width: 0;
+  }
 }

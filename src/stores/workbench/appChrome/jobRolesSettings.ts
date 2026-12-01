@@ -35,21 +35,25 @@ export const DEFAULT_JOB_ROLES: readonly JobRoleDefinition[] = [
   { id: "assistant", label: "Assistant", icon: "sparkles", color: "neutral" },
 ];
 
+type JobRolesStorageState = {
+  roles: JobRoleDefinition[];
+  retiredIds: string[];
+};
+
 const listeners = new Set<() => void>();
 const DEFAULT_ROLE_LIST: JobRoleDefinition[] = DEFAULT_JOB_ROLES.map((role) => ({ ...role }));
+const DEFAULT_ROLE_ID_SET = new Set(DEFAULT_JOB_ROLES.map((role) => role.id));
 
-let unsaved: JobRoleDefinition[] | null = null;
+let unsavedState: JobRolesStorageState | null = null;
 let cachedRaw: string | null | undefined = undefined;
 let cachedRoles: JobRoleDefinition[] | null = null;
+let cachedRetiredIds: string[] = [];
 
 function cloneDefaultRoles(): JobRoleDefinition[] {
   return DEFAULT_JOB_ROLES.map((role) => ({ ...role }));
 }
 
-function normalizeJobRoles(input: unknown): JobRoleDefinition[] {
-  if (!Array.isArray(input)) {
-    return cloneDefaultRoles();
-  }
+function normalizeJobRolesArray(input: readonly unknown[]): JobRoleDefinition[] {
   const seen = new Set<string>();
   const out: JobRoleDefinition[] = [];
   for (const item of input) {
@@ -69,71 +73,144 @@ function normalizeJobRoles(input: unknown): JobRoleDefinition[] {
   return out;
 }
 
+function normalizeRetiredIds(
+  input: unknown,
+  activeRoles: readonly JobRoleDefinition[],
+): string[] {
+  if (!Array.isArray(input)) return [];
+  const active = new Set(activeRoles.map((role) => role.id.toLowerCase()));
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of input) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    const lower = trimmed.toLowerCase();
+    if (!trimmed || active.has(lower) || seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function normalizeStoragePayload(input: unknown): JobRolesStorageState {
+  if (Array.isArray(input)) {
+    return {
+      roles: normalizeJobRolesArray(input),
+      retiredIds: [],
+    };
+  }
+  if (input && typeof input === "object") {
+    const record = input as Record<string, unknown>;
+    if (Array.isArray(record.roles)) {
+      const roles = normalizeJobRolesArray(record.roles);
+      return {
+        roles,
+        retiredIds: normalizeRetiredIds(record.retiredIds, roles),
+      };
+    }
+  }
+  return {
+    roles: cloneDefaultRoles(),
+    retiredIds: [],
+  };
+}
+
 function notify(): void {
   for (const listener of [...listeners]) {
     listener();
   }
 }
 
-function writeJobRoles(next: JobRoleDefinition[]): JobRoleDefinition[] {
-  const normalized = next.map((role) => ({ ...role }));
+function writeJobRolesState(
+  nextRoles: readonly JobRoleDefinition[],
+  nextRetiredIds: readonly string[],
+): JobRolesStorageState {
+  const normalizedRoles = nextRoles.map((role) => ({ ...role }));
+  const normalizedRetired = normalizeRetiredIds(nextRetiredIds, normalizedRoles);
+  const nextState: JobRolesStorageState = {
+    roles: normalizedRoles,
+    retiredIds: normalizedRetired,
+  };
   if (typeof window === "undefined") {
-    unsaved = normalized;
-    cachedRoles = normalized;
+    unsavedState = nextState;
+    cachedRoles = normalizedRoles;
+    cachedRetiredIds = normalizedRetired;
     cachedRaw = undefined;
     notify();
-    return normalized;
+    return nextState;
   }
-  const serialized = JSON.stringify(normalized);
+  const serialized = JSON.stringify(nextState);
   try {
     window.localStorage.setItem(STORAGE_KEY, serialized);
-    unsaved = null;
+    unsavedState = null;
     cachedRaw = serialized;
-    cachedRoles = normalized;
+    cachedRoles = normalizedRoles;
+    cachedRetiredIds = normalizedRetired;
   } catch {
-    unsaved = normalized;
+    unsavedState = nextState;
     cachedRaw = undefined;
-    cachedRoles = normalized;
+    cachedRoles = normalizedRoles;
+    cachedRetiredIds = normalizedRetired;
   }
   notify();
-  return normalized;
+  return nextState;
 }
 
-export function readJobRoles(): JobRoleDefinition[] {
+function readState(): JobRolesStorageState {
   if (typeof window === "undefined") {
-    return unsaved ?? DEFAULT_ROLE_LIST;
+    return {
+      roles: unsavedState?.roles ?? DEFAULT_ROLE_LIST,
+      retiredIds: unsavedState?.retiredIds ?? [],
+    };
   }
-  if (unsaved !== null) {
-    return unsaved;
+  if (unsavedState !== null) {
+    return unsavedState;
   }
   let raw: string | null = null;
   try {
     raw = window.localStorage.getItem(STORAGE_KEY);
   } catch {
-    if (cachedRoles) return cachedRoles;
+    if (cachedRoles) {
+      return { roles: cachedRoles, retiredIds: cachedRetiredIds };
+    }
     cachedRaw = undefined;
     cachedRoles = cloneDefaultRoles();
-    return cachedRoles;
+    cachedRetiredIds = [];
+    return { roles: cachedRoles, retiredIds: cachedRetiredIds };
   }
   if (cachedRoles !== null && raw === cachedRaw) {
-    return cachedRoles;
+    return { roles: cachedRoles, retiredIds: cachedRetiredIds };
   }
   if (raw === null) {
     cachedRaw = null;
     cachedRoles = cloneDefaultRoles();
-    return cachedRoles;
+    cachedRetiredIds = [];
+    return { roles: cachedRoles, retiredIds: cachedRetiredIds };
   }
   try {
     const parsed: unknown = JSON.parse(raw);
-    const normalized = normalizeJobRoles(parsed);
+    const normalized = normalizeStoragePayload(parsed);
     cachedRaw = raw;
-    cachedRoles = normalized;
-    return cachedRoles;
+    cachedRoles = normalized.roles;
+    cachedRetiredIds = normalized.retiredIds;
+    return { roles: cachedRoles, retiredIds: cachedRetiredIds };
   } catch {
     cachedRaw = raw;
     cachedRoles = cloneDefaultRoles();
-    return cachedRoles;
+    cachedRetiredIds = [];
+    return { roles: cachedRoles, retiredIds: cachedRetiredIds };
   }
+}
+
+export function readJobRoles(): JobRoleDefinition[] {
+  return readState().roles;
+}
+
+export function isRetiredJobRoleId(rawId: string | null | undefined): boolean {
+  const trimmed = typeof rawId === "string" ? rawId.trim() : "";
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  return readState().retiredIds.some((id) => id.toLowerCase() === lower);
 }
 
 function slugifyRoleLabel(label: string): string {
@@ -145,8 +222,15 @@ function slugifyRoleLabel(label: string): string {
   return base || "role";
 }
 
-function uniqueRoleId(label: string, existing: readonly JobRoleDefinition[]): string {
-  const taken = new Set(existing.map((role) => role.id.toLowerCase()));
+function uniqueRoleId(
+  label: string,
+  existing: readonly JobRoleDefinition[],
+  retiredIds: readonly string[],
+): string {
+  const taken = new Set([
+    ...existing.map((role) => role.id.toLowerCase()),
+    ...retiredIds.map((id) => id.toLowerCase()),
+  ]);
   const base = slugifyRoleLabel(label);
   if (!taken.has(base)) return base;
   let suffix = 2;
@@ -165,20 +249,20 @@ export function addJobRole(input: {
   if (!label) {
     throw new Error("Role name cannot be empty.");
   }
-  const current = readJobRoles();
-  const duplicate = current.some(
+  const current = readState();
+  const duplicate = current.roles.some(
     (role) => role.label.trim().toLowerCase() === label.toLowerCase(),
   );
   if (duplicate) {
     throw new Error(`A job role named "${label}" already exists.`);
   }
   const created: JobRoleDefinition = {
-    id: uniqueRoleId(label, current),
+    id: uniqueRoleId(label, current.roles, current.retiredIds),
     label,
     icon: isJobRoleIconId(input.icon) ? input.icon : "tag",
     color: isJobRoleColorToken(input.color) ? input.color : "neutral",
   };
-  writeJobRoles([...current, created]);
+  writeJobRolesState([...current.roles, created], current.retiredIds);
   return created;
 }
 
@@ -190,19 +274,19 @@ export function updateJobRole(
     color?: JobRoleColorToken;
   },
 ): JobRoleDefinition {
-  const current = readJobRoles();
-  const index = current.findIndex((role) => role.id === id);
+  const current = readState();
+  const index = current.roles.findIndex((role) => role.id === id);
   if (index < 0) {
     throw new Error(`Job role "${id}" does not exist.`);
   }
-  const existing = current[index]!;
+  const existing = current.roles[index]!;
   let nextLabel = existing.label;
   if (patch.label !== undefined) {
     const trimmed = patch.label.trim();
     if (!trimmed) {
       throw new Error("Role name cannot be empty.");
     }
-    const duplicate = current.some(
+    const duplicate = current.roles.some(
       (role) =>
         role.id !== id &&
         role.label.trim().toLowerCase() === trimmed.toLowerCase(),
@@ -218,20 +302,64 @@ export function updateJobRole(
     icon: patch.icon !== undefined && isJobRoleIconId(patch.icon) ? patch.icon : existing.icon,
     color: patch.color !== undefined && isJobRoleColorToken(patch.color) ? patch.color : existing.color,
   };
-  const next = current.map((role, idx) => (idx === index ? updated : role));
-  writeJobRoles(next);
+  const next = current.roles.map((role, idx) => (idx === index ? updated : role));
+  writeJobRolesState(next, current.retiredIds);
   return updated;
 }
 
-export function deleteJobRole(id: string): void {
-  const current = readJobRoles();
-  const next = current.filter((role) => role.id !== id);
-  if (next.length === current.length) return;
-  writeJobRoles(next);
+export function deleteJobRole(id: string): JobRoleDefinition | null {
+  const current = readState();
+  const target = current.roles.find((role) => role.id === id) ?? null;
+  if (!target) return null;
+  const nextRoles = current.roles.filter((role) => role.id !== id);
+  const nextRetired = current.retiredIds.some((item) => item.toLowerCase() === id.toLowerCase())
+    ? current.retiredIds
+    : [...current.retiredIds, target.id];
+  writeJobRolesState(nextRoles, nextRetired);
+  return target;
+}
+
+export function restoreJobRole(
+  role: JobRoleDefinition,
+  index?: number,
+): JobRoleDefinition {
+  const id = role.id.trim();
+  const label = role.label.trim();
+  if (!id || !label) {
+    throw new Error("Cannot restore a job role without id and label.");
+  }
+  const current = readState();
+  if (current.roles.some((item) => item.id.toLowerCase() === id.toLowerCase())) {
+    throw new Error(`Job role ID "${id}" is already active.`);
+  }
+  if (current.roles.some((item) => item.label.trim().toLowerCase() === label.toLowerCase())) {
+    throw new Error(`A job role named "${label}" already exists.`);
+  }
+  const restored: JobRoleDefinition = {
+    id,
+    label,
+    icon: isJobRoleIconId(role.icon) ? role.icon : "tag",
+    color: isJobRoleColorToken(role.color) ? role.color : "neutral",
+  };
+  const insertAt =
+    typeof index === "number" && Number.isFinite(index)
+      ? Math.max(0, Math.min(Math.trunc(index), current.roles.length))
+      : current.roles.length;
+  const nextRoles = [...current.roles];
+  nextRoles.splice(insertAt, 0, restored);
+  const nextRetired = current.retiredIds.filter(
+    (item) => item.toLowerCase() !== id.toLowerCase(),
+  );
+  writeJobRolesState(nextRoles, nextRetired);
+  return restored;
 }
 
 export function resetJobRoles(): JobRoleDefinition[] {
-  return writeJobRoles(cloneDefaultRoles());
+  const current = readState();
+  const remainingRetired = current.retiredIds.filter(
+    (id) => !DEFAULT_ROLE_ID_SET.has(id.toLowerCase()),
+  );
+  return writeJobRolesState(cloneDefaultRoles(), remainingRetired).roles;
 }
 
 export function resolveJobRole(
@@ -261,6 +389,9 @@ export function resolveJobRole(
       custom: false,
     };
   }
+  if (isRetiredJobRoleId(trimmed)) {
+    return null;
+  }
   return {
     id: trimmed,
     label: trimmed,
@@ -286,9 +417,10 @@ export function useJobRoles(): readonly JobRoleDefinition[] {
 }
 
 export function resetJobRolesStoreForTest(): void {
-  unsaved = null;
+  unsavedState = null;
   cachedRaw = undefined;
   cachedRoles = null;
+  cachedRetiredIds = [];
   if (typeof window !== "undefined") {
     try {
       window.localStorage.removeItem(STORAGE_KEY);

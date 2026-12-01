@@ -500,8 +500,12 @@ export function makeRailSection(ui: NexusUi) {
                   }
                 }}
                 onSetJobRole={
-                  !agentActionsDisabled && typeof ui.setAgentJobRole === "function"
+                  !agentActionsDisabled &&
+                  typeof ui.setAgentJobRole === "function" &&
+                  member.agentId?.trim()
                     ? (jobRoleId) => {
+                        const durableAgentId = member.agentId?.trim();
+                        if (!durableAgentId) return Promise.resolve();
                         const current = ui.store.getSnapshot();
                         const currentGateway =
                           current.status?.connected === true
@@ -515,9 +519,8 @@ export function makeRailSection(ui: NexusUi) {
                         ) {
                           return Promise.resolve();
                         }
-                        const ref = member.agentId?.trim() || member.name;
                         return ui.setAgentJobRole!(
-                          ref,
+                          durableAgentId,
                           jobRoleId,
                           peekGateway ?? currentGateway ?? undefined,
                         );

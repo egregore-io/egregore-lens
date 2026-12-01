@@ -2100,24 +2100,15 @@ class NexusBackend:
     async def _patch_lens_agent_affordances(
         self, agent_ref: str, values: dict[str, str | None], captured=None
     ) -> None:
-        payload = await self._get(
-            f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata",
-            **({"captured_scope": captured} if captured else {}),
-        )
-        current = payload.get("metadata", {}) if isinstance(payload, dict) else {}
-        metadata = dict(current) if isinstance(current, dict) else {}
-        current_lens = metadata.get("lens", {})
-        lens = dict(current_lens) if isinstance(current_lens, dict) else {}
+        lens_patch: dict[str, str | None] = {}
         for key, value in values.items():
             clean = value.strip() if isinstance(value, str) else ""
-            if clean:
-                lens[key] = clean
-            else:
-                lens.pop(key, None)
-        metadata["lens"] = lens
+            lens_patch[key] = clean or None
+        if not lens_patch:
+            return
         await self._patch_json(
             f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata",
-            {"metadata": metadata},
+            {"metadata": {"lens": lens_patch}},
             **({"captured_scope": captured} if captured is not None else {}),
         )
 

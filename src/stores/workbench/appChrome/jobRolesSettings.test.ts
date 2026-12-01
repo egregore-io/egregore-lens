@@ -5,10 +5,12 @@ import {
   STORAGE_KEY,
   addJobRole,
   deleteJobRole,
+  isRetiredJobRoleId,
   readJobRoles,
   resetJobRoles,
   resetJobRolesStoreForTest,
   resolveJobRole,
+  restoreJobRole,
   subscribeJobRoles,
   updateJobRole,
 } from "./jobRolesSettings";
@@ -47,12 +49,14 @@ describe("jobRolesSettings", () => {
     expect(readJobRoles()).toEqual(DEFAULT_JOB_ROLES);
   });
 
-  it("preserves an explicit empty list [] when all roles are deleted", () => {
+  it("preserves an explicit empty list [] when all roles are deleted and supports legacy array storage", () => {
     for (const role of readJobRoles()) {
       deleteJobRole(role.id);
     }
     expect(readJobRoles()).toEqual([]);
-    expect(window.localStorage.getItem(STORAGE_KEY)).toBe("[]");
+    const stored = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || "{}");
+    expect(stored.roles).toEqual([]);
+    expect(stored.retiredIds).toEqual(DEFAULT_JOB_ROLES.map((r) => r.id));
 
     // Simulate reload by clearing module cache via direct storage check.
     resetJobRolesStoreForTest();
@@ -138,15 +142,11 @@ describe("jobRolesSettings", () => {
       custom: false,
     });
 
-    // Orphaned / deleted / external value falls back safely.
-    deleteJobRole("reviewer");
-    expect(resolveJobRole(readJobRoles(), "reviewer")).toEqual({
-      id: "reviewer",
-      label: "reviewer",
-      icon: "tag",
-      color: "neutral",
-      custom: true,
-    });
+    // Deleted role retires its id -> resolves as null (Unassigned); unknown external strings fall back safely.
+    const deleted = deleteJobRole("reviewer");
+    expect(deleted?.id).toBe("reviewer");
+    expect(isRetiredJobRoleId("reviewer")).toBe(true);
+    expect(resolveJobRole(readJobRoles(), "reviewer")).toBeNull();
     expect(resolveJobRole(readJobRoles(), "Release Shepherd")).toEqual({
       id: "Release Shepherd",
       label: "Release Shepherd",
@@ -154,6 +154,30 @@ describe("jobRolesSettings", () => {
       color: "neutral",
       custom: true,
     });
+  });
+
+  it("never reuses retired role IDs and supports Undo via restoreJobRole (T-646 P2 #1)", () => {
+    const old = addJobRole({ label: "Release Lead", icon: "wrench", color: "orange" });
+    updateJobRole(old.id, { label: "Release Steward" });
+    const removed = deleteJobRole(old.id);
+    expect(removed?.id).toBe(old.id);
+
+    const replacement = addJobRole({ label: "Release Lead", icon: "tag", color: "blue" });
+    expect(replacement.id).not.toBe(old.id);
+    expect(resolveJobRole(readJobRoles(), old.id)).toBeNull();
+    expect(resolveJobRole(readJobRoles(), replacement.id)?.label).toBe("Release Lead");
+
+    // Custom retired ID remains retired even after resetJobRoles().
+    resetJobRoles();
+    expect(isRetiredJobRoleId(old.id)).toBe(true);
+    expect(resolveJobRole(readJobRoles(), old.id)).toBeNull();
+
+    // Undo / restoreJobRole un-retires the deleted role ID cleanly.
+    const restored = restoreJobRole(removed!, 2);
+    expect(restored.id).toBe(old.id);
+    expect(isRetiredJobRoleId(old.id)).toBe(false);
+    expect(readJobRoles()[2]).toEqual(restored);
+    expect(resolveJobRole(readJobRoles(), old.id)?.label).toBe("Release Steward");
   });
 
   it("strictly validates stored entries on read and falls back in-memory when localStorage fails", () => {

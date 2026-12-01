@@ -5,9 +5,16 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import {
-  HoverCard,
-  HoverCardContent,
-  HoverCardTrigger,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  HOVER_CARD_CLOSE_DELAY_MS,
+  HOVER_CARD_OPEN_DELAY_MS,
+  Popover,
+  PopoverAnchor,
+  PopoverContent,
 } from "@/ui/design/primitives/overlays";
 import {
   JobRoleIcon,
@@ -171,8 +178,6 @@ function AgentDetailsPeekBody({
   const [roleMenuOpen, setRoleMenuOpen] = useState(false);
   const [savingRole, setSavingRole] = useState(false);
   const [roleSaveError, setRoleSaveError] = useState<string | null>(null);
-  const roleRowRef = useRef<HTMLDivElement | null>(null);
-  const roleTriggerRef = useRef<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
   const memberKey = `${member.agentId ?? ""}\0${member.sessionId ?? ""}\0${member.name}`;
   const activeMemberKeyRef = useRef(memberKey);
@@ -199,30 +204,6 @@ function AgentDetailsPeekBody({
     setRoleSaveError(null);
     onRoleMenuOpenChange?.(false);
   }, [member.agentId, member.sessionId, offline, onRoleMenuOpenChange]);
-
-  useEffect(() => {
-    if (!roleMenuOpen) return;
-    const handlePointerDown = (event: PointerEvent) => {
-      if (roleRowRef.current && event.target instanceof Node && roleRowRef.current.contains(event.target)) {
-        return;
-      }
-      setRoleMenu(false);
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      setRoleMenu(false);
-      roleTriggerRef.current?.focus({ preventScroll: true });
-    };
-    document.addEventListener("pointerdown", handlePointerDown, { capture: true });
-    document.addEventListener("keydown", handleKeyDown, { capture: true });
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown, { capture: true });
-      document.removeEventListener("keydown", handleKeyDown, { capture: true });
-    };
-  }, [roleMenuOpen, setRoleMenu]);
 
   const handleSelectRole = async (nextRoleId: string | null) => {
     if (!onSetJobRole || savingRole) return;
@@ -455,38 +436,78 @@ function AgentDetailsPeekBody({
       ) : null}
 
       <dl className="nx-adp-meta">
-        <div className="nx-adp-meta-row nx-adp-meta-row--role" ref={roleRowRef}>
+        <div className="nx-adp-meta-row nx-adp-meta-row--role">
           <dt className="nx-adp-label">Job role</dt>
           <dd className="nx-adp-value">
             {onSetJobRole && !offline ? (
-              <button
-                ref={roleTriggerRef}
-                type="button"
-                className="nx-adp-role-trigger"
-                aria-expanded={roleMenuOpen}
-                aria-label="Job role"
-                disabled={savingRole}
-                onClick={() => setRoleMenu(!roleMenuOpen)}
-              >
-                {resolvedJobRole ? (
-                  <>
-                    <span
-                      className="nx-job-role-dot"
-                      style={{ backgroundColor: jobRoleColorVar(resolvedJobRole.color) }}
-                      aria-hidden="true"
-                    />
-                    <JobRoleIcon
-                      icon={resolvedJobRole.icon}
-                      size={12}
-                      style={{ color: jobRoleColorVar(resolvedJobRole.color) }}
-                    />
-                    <span>{resolvedJobRole.label}</span>
-                  </>
-                ) : (
-                  <span className="nx-adp-muted">Unassigned</span>
-                )}
-                <ChevronDown size={11} className="nx-adp-role-chev" aria-hidden="true" />
-              </button>
+              <DropdownMenu modal={false} open={roleMenuOpen} onOpenChange={setRoleMenu}>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    className="nx-adp-role-trigger"
+                    aria-label="Job role"
+                    disabled={savingRole}
+                  >
+                    {resolvedJobRole ? (
+                      <>
+                        <span
+                          className="nx-job-role-dot"
+                          style={{ backgroundColor: jobRoleColorVar(resolvedJobRole.color) }}
+                          aria-hidden="true"
+                        />
+                        <JobRoleIcon
+                          icon={resolvedJobRole.icon}
+                          size={12}
+                          style={{ color: jobRoleColorVar(resolvedJobRole.color) }}
+                        />
+                        <span>{resolvedJobRole.label}</span>
+                      </>
+                    ) : (
+                      <span className="nx-adp-muted">Unassigned</span>
+                    )}
+                    <ChevronDown size={11} className="nx-adp-role-chev" aria-hidden="true" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  align="end"
+                  sideOffset={4}
+                  className="nx-adp-role-menu"
+                  aria-label="Select job role"
+                >
+                  {jobRoles.map((role) => {
+                    const selected = Boolean(
+                      resolvedJobRole && !resolvedJobRole.custom && resolvedJobRole.id === role.id,
+                    );
+                    return (
+                      <DropdownMenuItem
+                        key={role.id}
+                        disabled={savingRole}
+                        data-checked={selected ? "true" : "false"}
+                        onSelect={() => void handleSelectRole(role.id)}
+                      >
+                        <span className="nx-menu-role-row">
+                          <JobRoleIcon
+                            icon={role.icon}
+                            size={13}
+                            style={{ color: jobRoleColorVar(role.color) }}
+                          />
+                          <span className="nx-menu-role-label">{role.label}</span>
+                          {selected ? (
+                            <Check size={13} className="nx-menu-role-check" aria-hidden="true" />
+                          ) : null}
+                        </span>
+                      </DropdownMenuItem>
+                    );
+                  })}
+                  {jobRoles.length > 0 ? <DropdownMenuSeparator /> : null}
+                  <DropdownMenuItem
+                    disabled={savingRole || !member.jobRole?.trim()}
+                    onSelect={() => void handleSelectRole(null)}
+                  >
+                    None (clear)
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             ) : resolvedJobRole ? (
               <span className="nx-adp-role-inline">
                 <span
@@ -504,49 +525,6 @@ function AgentDetailsPeekBody({
             ) : (
               <span className="nx-adp-muted">Unassigned</span>
             )}
-            {roleMenuOpen && onSetJobRole && !offline ? (
-              <div className="nx-adp-role-dropdown" role="menu" aria-label="Select job role">
-                {jobRoles.map((role) => {
-                  const selected = Boolean(
-                    resolvedJobRole && !resolvedJobRole.custom && resolvedJobRole.id === role.id,
-                  );
-                  return (
-                    <button
-                      key={role.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={selected}
-                      className="lens-menu-item nx-adp-role-option"
-                      data-checked={selected ? "true" : "false"}
-                      disabled={savingRole}
-                      onClick={() => void handleSelectRole(role.id)}
-                    >
-                      <span className="nx-menu-role-row">
-                        <JobRoleIcon
-                          icon={role.icon}
-                          size={13}
-                          style={{ color: jobRoleColorVar(role.color) }}
-                        />
-                        <span className="nx-menu-role-label">{role.label}</span>
-                        {selected ? (
-                          <Check size={13} className="nx-menu-role-check" aria-hidden="true" />
-                        ) : null}
-                      </span>
-                    </button>
-                  );
-                })}
-                {jobRoles.length > 0 ? <div className="lens-menu-separator" /> : null}
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="lens-menu-item nx-adp-role-option"
-                  disabled={savingRole || !member.jobRole?.trim()}
-                  onClick={() => void handleSelectRole(null)}
-                >
-                  None (clear)
-                </button>
-              </div>
-            ) : null}
             {roleSaveError ? (
               <div className="nx-adp-role-error" role="alert">
                 {roleSaveError}
@@ -593,6 +571,14 @@ function AgentDetailsPeekBody({
   );
 }
 
+function isRoleMenuTarget(target: EventTarget | null): boolean {
+  const el =
+    target instanceof Element
+      ? target
+      : ((target as Node | null)?.parentElement ?? null);
+  return Boolean(el?.closest(".nx-adp-role-menu"));
+}
+
 export function AgentDetailsPeek({
   suppressOpen = false,
   children,
@@ -601,39 +587,200 @@ export function AgentDetailsPeek({
   const [open, setOpen] = useState(false);
   const [roleMenuOpen, setRoleMenuOpen] = useState(false);
 
+  const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const triggerWrapRef = useRef<HTMLSpanElement | null>(null);
+  const triggerHoveredRef = useRef(false);
+  const triggerFocusedRef = useRef(false);
+  const contentHoveredRef = useRef(false);
+  const contentFocusInsideRef = useRef(false);
+  const pointerDownOnTriggerRef = useRef(false);
+  const suppressFocusOpenRef = useRef(false);
+
+  const clearOpenTimer = useCallback(() => {
+    if (openTimerRef.current !== null) {
+      clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+  }, []);
+
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const clearTimers = useCallback(() => {
+    clearOpenTimer();
+    clearCloseTimer();
+  }, [clearOpenTimer, clearCloseTimer]);
+
+  const scheduleOpen = useCallback(() => {
+    clearCloseTimer();
+    if (suppressOpen || openTimerRef.current !== null) return;
+    openTimerRef.current = setTimeout(() => {
+      openTimerRef.current = null;
+      setOpen(true);
+    }, HOVER_CARD_OPEN_DELAY_MS);
+  }, [clearCloseTimer, suppressOpen]);
+
+  const scheduleClose = useCallback(() => {
+    clearOpenTimer();
+    clearCloseTimer();
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      if (
+        !triggerHoveredRef.current &&
+        !triggerFocusedRef.current &&
+        !contentHoveredRef.current &&
+        !contentFocusInsideRef.current
+      ) {
+        setOpen(false);
+      }
+    }, HOVER_CARD_CLOSE_DELAY_MS);
+  }, [clearCloseTimer, clearOpenTimer]);
+
+  useEffect(() => clearTimers, [clearTimers]);
+
   useEffect(() => {
     if (suppressOpen) {
+      clearTimers();
+      triggerHoveredRef.current = false;
+      triggerFocusedRef.current = false;
+      contentHoveredRef.current = false;
+      contentFocusInsideRef.current = false;
       setRoleMenuOpen(false);
+      setOpen(false);
     }
-  }, [suppressOpen]);
+  }, [clearTimers, suppressOpen]);
 
   const effectiveOpen = (open || roleMenuOpen) && !suppressOpen;
 
   return (
-    <HoverCard
+    <Popover
+      modal={false}
       open={effectiveOpen}
       onOpenChange={(next) => {
         if (suppressOpen && next) return;
         setOpen(next);
       }}
     >
-      <HoverCardTrigger
-        asChild
-        onContextMenu={() => {
-          setRoleMenuOpen(false);
-          setOpen(false);
-        }}
-      >
-        <span className="nx-adp-trigger">{children}</span>
-      </HoverCardTrigger>
+      <PopoverAnchor asChild>
+        <span
+          ref={triggerWrapRef}
+          className="nx-adp-trigger"
+          onPointerEnter={(event) => {
+            if (event.pointerType !== "mouse" || suppressOpen) return;
+            triggerHoveredRef.current = true;
+            scheduleOpen();
+          }}
+          onPointerLeave={(event) => {
+            if (event.pointerType !== "mouse") return;
+            triggerHoveredRef.current = false;
+            scheduleClose();
+          }}
+          onPointerDown={() => {
+            pointerDownOnTriggerRef.current = true;
+          }}
+          onPointerUp={() => {
+            pointerDownOnTriggerRef.current = false;
+          }}
+          onPointerCancel={() => {
+            pointerDownOnTriggerRef.current = false;
+          }}
+          onFocusCapture={() => {
+            if (pointerDownOnTriggerRef.current) {
+              pointerDownOnTriggerRef.current = false;
+              return;
+            }
+            if (suppressFocusOpenRef.current) {
+              return;
+            }
+            if (!suppressOpen) {
+              triggerFocusedRef.current = true;
+              clearCloseTimer();
+              setOpen(true);
+            }
+          }}
+          onBlurCapture={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              triggerFocusedRef.current = false;
+              scheduleClose();
+            }
+          }}
+          onContextMenu={() => {
+            clearTimers();
+            triggerHoveredRef.current = false;
+            triggerFocusedRef.current = false;
+            contentHoveredRef.current = false;
+            contentFocusInsideRef.current = false;
+            setRoleMenuOpen(false);
+            setOpen(false);
+          }}
+        >
+          {children}
+        </span>
+      </PopoverAnchor>
       {effectiveOpen ? (
-        <HoverCardContent
+        <PopoverContent
           side="right"
           align="start"
           sideOffset={8}
           className="nx-agent-details-peek-popover"
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => {
+            if (!contentFocusInsideRef.current) {
+              event.preventDefault();
+            }
+          }}
+          onPointerEnter={() => {
+            contentHoveredRef.current = true;
+            clearCloseTimer();
+          }}
+          onPointerLeave={() => {
+            contentHoveredRef.current = false;
+            scheduleClose();
+          }}
+          onFocusCapture={(event) => {
+            if (event.currentTarget.contains(event.target as Node | null)) {
+              contentFocusInsideRef.current = true;
+              clearCloseTimer();
+            }
+          }}
+          onBlurCapture={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              contentFocusInsideRef.current = false;
+              scheduleClose();
+            }
+          }}
           onEscapeKeyDown={(event) => {
             if (roleMenuOpen) {
+              event.preventDefault();
+              return;
+            }
+            const shouldReturnFocus = contentFocusInsideRef.current;
+            clearTimers();
+            contentHoveredRef.current = false;
+            contentFocusInsideRef.current = false;
+            setOpen(false);
+            if (shouldReturnFocus) {
+              suppressFocusOpenRef.current = true;
+              triggerWrapRef.current
+                ?.querySelector<HTMLElement>(
+                  "button, [tabindex]:not([tabindex='-1']), a[href]",
+                )
+                ?.focus({ preventScroll: true });
+              suppressFocusOpenRef.current = false;
+            }
+          }}
+          onPointerDownOutside={(event) => {
+            if (isRoleMenuTarget(event.target)) {
+              event.preventDefault();
+            }
+          }}
+          onFocusOutside={(event) => {
+            if (isRoleMenuTarget(event.target)) {
               event.preventDefault();
             }
           }}
@@ -642,8 +789,8 @@ export function AgentDetailsPeek({
             {...bodyProps}
             onRoleMenuOpenChange={setRoleMenuOpen}
           />
-        </HoverCardContent>
+        </PopoverContent>
       ) : null}
-    </HoverCard>
+    </Popover>
   );
 }

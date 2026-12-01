@@ -108,17 +108,25 @@ describe("JobRolesPage", () => {
     fireEvent.keyDown(renameInput, { key: "Enter" });
     expect(screen.getByRole("alert").textContent).toMatch(/already exists/i);
 
-    // Escape cancels without modifying stored role.
+    // Escape cancels without modifying stored role and restores focus to Rename button.
     fireEvent.keyDown(renameInput, { key: "Escape" });
     expect(screen.queryByLabelText("Edit Designer name")).toBeNull();
     expect(readJobRoles().find((r) => r.id === "designer")?.label).toBe("Designer");
+    expect(document.activeElement).toBe(
+      within(screen.getByTestId("job-role-row-designer")).getByRole("button", { name: "Rename Designer" }),
+    );
 
-    // Re-open and save valid rename.
+    // Re-open and save valid rename; focus returns to updated Rename button.
     fireEvent.click(within(row).getByRole("button", { name: "Rename Designer" }));
     const renameInput2 = screen.getByLabelText("Edit Designer name");
     fireEvent.change(renameInput2, { target: { value: "Product Designer" } });
     fireEvent.keyDown(renameInput2, { key: "Enter" });
     expect(readJobRoles().find((r) => r.id === "designer")?.label).toBe("Product Designer");
+    expect(document.activeElement).toBe(
+      within(screen.getByTestId("job-role-row-designer")).getByRole("button", {
+        name: "Rename Product Designer",
+      }),
+    );
 
     // Live icon & color update on existing row.
     const updatedRow = screen.getByTestId("job-role-row-designer");
@@ -148,5 +156,22 @@ describe("JobRolesPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /reset defaults/i }));
     expect(readJobRoles()).toEqual(DEFAULT_JOB_ROLES);
     expect(screen.getByText("9 roles")).toBeTruthy();
+  });
+
+  it("shows an Undo banner on delete and restores the exact deleted role and ID", () => {
+    render(<JobRolesPage />);
+
+    const reviewerRow = screen.getByTestId("job-role-row-reviewer");
+    fireEvent.click(within(reviewerRow).getByRole("button", { name: "Delete Reviewer" }));
+
+    expect(screen.queryByTestId("job-role-row-reviewer")).toBeNull();
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain("Reviewer");
+    expect(status.textContent).toContain("Unassigned");
+
+    fireEvent.click(within(status).getByRole("button", { name: /undo/i }));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByTestId("job-role-row-reviewer")).toBeTruthy();
+    expect(readJobRoles()[4]).toEqual(DEFAULT_JOB_ROLES[4]);
   });
 });

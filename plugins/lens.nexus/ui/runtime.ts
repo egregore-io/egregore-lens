@@ -5721,10 +5721,8 @@ export class NexusUi {
     const ref = agentRef.trim();
     if (!ref) return;
     const snapshot = this.store.getSnapshot();
-    const matched = snapshot.members.find(
-      (member) => member.agentId === ref || member.name === ref,
-    );
-    const targetRef = matched?.agentId?.trim() || ref;
+    const exactById = snapshot.members.find((member) => member.agentId === ref);
+    const targetRef = exactById?.agentId?.trim() || ref;
     const gatewayUrl =
       expectedGatewayUrl?.trim() ||
       (snapshot.status?.connected === true ? snapshot.status.gatewayUrl?.trim() : undefined) ||

@@ -1,5 +1,5 @@
-import { useState, type FormEvent, type KeyboardEvent } from "react";
-import { Check, ChevronDown, Pencil, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { Check, ChevronDown, Pencil, Plus, RotateCcw, Trash2, Undo2, X } from "lucide-react";
 import { Button, Input } from "@/ui/design/primitives/controls";
 import {
   Popover,
@@ -19,6 +19,7 @@ import {
   addJobRole,
   deleteJobRole,
   resetJobRoles,
+  restoreJobRole,
   updateJobRole,
   useJobRoles,
   type JobRoleDefinition,
@@ -102,6 +103,7 @@ function JobRoleRow({
   onDelete,
   onChangeIcon,
   onChangeColor,
+  renameButtonRef,
 }: {
   role: JobRoleDefinition;
   editing: boolean;
@@ -114,6 +116,7 @@ function JobRoleRow({
   onDelete: () => void;
   onChangeIcon: (icon: JobRoleIconId) => void;
   onChangeColor: (color: JobRoleColorToken) => void;
+  renameButtonRef: (el: HTMLButtonElement | null) => void;
 }) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const errorId = `lens-job-role-rename-error-${role.id}`;
@@ -204,6 +207,7 @@ function JobRoleRow({
       {!editing ? (
         <div className="lens-job-role-row-actions">
           <button
+            ref={renameButtonRef}
             type="button"
             className="lens-job-role-icon-action"
             aria-label={`Rename ${role.label}`}
@@ -238,6 +242,20 @@ export function JobRolesPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [renameError, setRenameError] = useState<string | null>(null);
+  const [lastDeleted, setLastDeleted] = useState<{
+    role: JobRoleDefinition;
+    index: number;
+  } | null>(null);
+  const renameButtonRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
+  const pendingFocusRoleIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!editingId && pendingFocusRoleIdRef.current) {
+      const targetId = pendingFocusRoleIdRef.current;
+      pendingFocusRoleIdRef.current = null;
+      renameButtonRefs.current.get(targetId)?.focus({ preventScroll: true });
+    }
+  }, [editingId, roles]);
 
   const handleAdd = (event: FormEvent) => {
     event.preventDefault();
@@ -260,6 +278,7 @@ export function JobRolesPage() {
   const saveRename = (id: string) => {
     try {
       updateJobRole(id, { label: renameValue });
+      pendingFocusRoleIdRef.current = id;
       setEditingId(null);
       setRenameError(null);
     } catch (error) {
@@ -267,23 +286,42 @@ export function JobRolesPage() {
     }
   };
 
-  const cancelRename = () => {
+  const cancelRename = (restoreFocus = false) => {
+    if (restoreFocus && editingId) {
+      pendingFocusRoleIdRef.current = editingId;
+    }
     setEditingId(null);
     setRenameValue("");
     setRenameError(null);
   };
 
   const handleDelete = (id: string) => {
-    deleteJobRole(id);
+    const index = roles.findIndex((role) => role.id === id);
+    const deleted = deleteJobRole(id);
+    if (deleted) {
+      setLastDeleted({ role: deleted, index: Math.max(0, index) });
+    }
     if (editingId === id) {
-      cancelRename();
+      cancelRename(false);
+    }
+  };
+
+  const handleUndoDelete = () => {
+    if (!lastDeleted) return;
+    try {
+      restoreJobRole(lastDeleted.role, lastDeleted.index);
+      setLastDeleted(null);
+      setAddError(null);
+    } catch (error) {
+      setAddError(error instanceof Error ? error.message : String(error));
     }
   };
 
   const handleReset = () => {
     resetJobRoles();
     setAddError(null);
-    cancelRename();
+    setLastDeleted(null);
+    cancelRename(false);
   };
 
   return (
@@ -353,6 +391,18 @@ export function JobRolesPage() {
           ) : null}
         </form>
 
+        {lastDeleted ? (
+          <div className="lens-job-role-undo-banner" role="status">
+            <span className="lens-job-role-undo-text">
+              Deleted &ldquo;{lastDeleted.role.label}&rdquo; — agents with this role now show as Unassigned.
+            </span>
+            <Button type="button" variant="ghost" size="sm" onClick={handleUndoDelete}>
+              <Undo2 size={13} aria-hidden="true" />
+              <span>Undo</span>
+            </Button>
+          </div>
+        ) : null}
+
         {roles.length === 0 ? (
           <div className="lens-job-role-empty">
             No job roles configured. Add one above or reset defaults.
@@ -371,10 +421,17 @@ export function JobRolesPage() {
                 if (renameError) setRenameError(null);
               }}
               onSaveRename={() => saveRename(role.id)}
-              onCancelRename={cancelRename}
+              onCancelRename={() => cancelRename(true)}
               onDelete={() => handleDelete(role.id)}
               onChangeIcon={(icon) => updateJobRole(role.id, { icon })}
               onChangeColor={(color) => updateJobRole(role.id, { color })}
+              renameButtonRef={(el) => {
+                if (el) {
+                  renameButtonRefs.current.set(role.id, el);
+                } else {
+                  renameButtonRefs.current.delete(role.id);
+                }
+              }}
             />
           ))
         )}

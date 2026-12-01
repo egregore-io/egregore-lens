@@ -148,7 +148,19 @@ def test_members_and_agent_show_read_job_role_without_touching_auth_role(monkeyp
     assert show_result.agent.model_dump(by_alias=True)["jobRole"] == "builder-ui"
 
 
-def test_set_agent_job_role_sets_and_clears_while_preserving_sibling_metadata(monkeypatch):
+def _apply_rfc7396_merge_patch(target: dict, patch: dict) -> dict:
+    out = dict(target)
+    for key, value in patch.items():
+        if value is None:
+            out.pop(key, None)
+        elif isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _apply_rfc7396_merge_patch(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
+def test_set_agent_job_role_sets_and_clears_via_narrow_merge_patch_preserving_concurrent_siblings(monkeypatch):
     backend = NexusBackend(_Host())
 
     async def resolve_gateway():
@@ -158,27 +170,31 @@ def test_set_agent_job_role_sets_and_clears_while_preserving_sibling_metadata(mo
 
     stored_metadata = {
         "lens": {
-            "project": "egregore-lens",
+            "project": "lens",
             "role": "builder",
         },
-        "customKey": {"keep": True},
+        "other": {"revision": 1},
     }
-    patch_payloads = []
+    seen_methods: list[str] = []
+    patch_payloads: list[dict] = []
 
     def handler(request: httpx.Request):
-        if request.url.path == "/api/v1/agents/a_nel/metadata" and request.method == "GET":
-            return httpx.Response(200, json={"metadata": stored_metadata})
+        seen_methods.append(request.method)
         if request.url.path == "/api/v1/agents/a_nel/metadata" and request.method == "PATCH":
             body = json.loads(request.content.decode("utf-8"))
             patch_payloads.append(body)
+            # Simulate concurrent sibling write on first PATCH before it lands on server.
+            if len(patch_payloads) == 1:
+                stored_metadata["other"] = {"revision": 2}
+            merged = _apply_rfc7396_merge_patch(stored_metadata, body["metadata"])
             stored_metadata.clear()
-            stored_metadata.update(body["metadata"])
+            stored_metadata.update(merged)
             return httpx.Response(200, json={"metadata": stored_metadata})
         raise AssertionError(f"unexpected {request.method} {request.url.path}")
 
     _mock_async_client(monkeypatch, handler)
 
-    # Set jobRole.
+    # Set jobRole: sends ONLY ONE narrow PATCH, ZERO GETs.
     res_set = _run(
         backend.set_agent_job_role(
             NexusSetAgentJobRoleArgs(
@@ -194,16 +210,21 @@ def test_set_agent_job_role_sets_and_clears_while_preserving_sibling_metadata(mo
         "agentRef": "a_nel",
         "jobRole": "builder-ui",
     }
+    assert seen_methods == ["PATCH"]
+    assert patch_payloads[0] == {"metadata": {"lens": {"jobRole": "builder-ui"}}}
     assert stored_metadata == {
         "lens": {
-            "project": "egregore-lens",
+            "project": "lens",
             "role": "builder",
             "jobRole": "builder-ui",
         },
-        "customKey": {"keep": True},
+        "other": {"revision": 2},
     }
 
-    # Clear jobRole (empty string or None) removes only jobRole and preserves sibling metadata.
+    # Simulate another concurrent sibling update before clearing jobRole.
+    stored_metadata["other"] = {"revision": 3}
+
+    # Clear jobRole (None): sends ONLY ONE narrow PATCH with null, ZERO GETs.
     res_clear = _run(
         backend.set_agent_job_role(
             NexusSetAgentJobRoleArgs(
@@ -219,14 +240,15 @@ def test_set_agent_job_role_sets_and_clears_while_preserving_sibling_metadata(mo
         "agentRef": "a_nel",
         "jobRole": None,
     }
+    assert seen_methods == ["PATCH", "PATCH"]
+    assert patch_payloads[1] == {"metadata": {"lens": {"jobRole": None}}}
     assert stored_metadata == {
         "lens": {
-            "project": "egregore-lens",
+            "project": "lens",
             "role": "builder",
         },
-        "customKey": {"keep": True},
+        "other": {"revision": 3},
     }
-    assert len(patch_payloads) == 2
 
 
 def test_set_agent_job_role_rejects_stale_gateway_and_empty_agent_ref(monkeypatch):
@@ -275,21 +297,22 @@ def test_set_agent_job_role_rejects_stale_gateway_and_empty_agent_ref(monkeypatc
 def test_set_agent_job_role_pins_captured_scope_even_without_expected_gateway_url(monkeypatch):
     backend = NexusBackend(_Host("http://127.0.0.1:19999"))
     seen_requests: list[str] = []
+    resolve_count = 0
 
     async def resolve_gateway():
+        nonlocal resolve_count
+        resolve_count += 1
+        if resolve_count == 1:
+            # First call captures Gateway A in _source_client; switch storage before _patch_json dispatches.
+            backend._host.storage.gateway_url = "http://127.0.0.1:29999"
+            return "http://127.0.0.1:19999", "test"
         return backend._host.storage.gateway_url, "test"
 
     monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
 
     def handler(request: httpx.Request):
         seen_requests.append(f"{request.method}:{request.url}")
-        if request.method == "GET" and request.url.path == "/api/v1/agents/a_nel/metadata":
-            # Simulate gateway switch mid-flight between GET and PATCH.
-            backend._host.storage.gateway_url = "http://127.0.0.1:29999"
-            return httpx.Response(200, json={"metadata": {"lens": {"project": "egregore-lens"}}})
-        if request.method == "PATCH" and request.url.path == "/api/v1/agents/a_nel/metadata":
-            raise AssertionError("PATCH must not dispatch after gateway switched")
-        raise AssertionError(f"unexpected {request.method} {request.url}")
+        raise AssertionError("PATCH must not dispatch after gateway switched")
 
     _mock_async_client(monkeypatch, handler)
 
@@ -304,4 +327,4 @@ def test_set_agent_job_role_pins_captured_scope_even_without_expected_gateway_ur
                 app_handle=object(),
             )
         )
-    assert seen_requests == ["GET:http://127.0.0.1:19999/api/v1/agents/a_nel/metadata"]
+    assert seen_requests == []

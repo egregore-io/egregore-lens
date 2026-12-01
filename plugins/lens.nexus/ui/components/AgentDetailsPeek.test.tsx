@@ -892,10 +892,12 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
     });
     expect(screen.getByTestId("nexus-agent-details-peek").textContent).toContain("UX Lead");
 
-    // Inline reassignment keeps peek open and calls setAgentJobRole.
+    // Inline reassignment keeps peek open and calls setAgentJobRole; button is keyboard-reachable (tabIndex === 0).
     vi.useRealTimers();
-    fireEvent.click(screen.getByRole("button", { name: "Job role" }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Reviewer" }));
+    const roleTrigger = screen.getByRole<HTMLButtonElement>("button", { name: "Job role" });
+    expect(roleTrigger.tabIndex).toBe(0);
+    fireEvent.pointerDown(roleTrigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Reviewer" }));
     await vi.waitFor(() => {
       expect(setAgentJobRole).toHaveBeenCalledWith("a_rook", "reviewer", GATEWAY);
     });
@@ -905,7 +907,7 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
     expect(screen.getByTestId("nexus-agent-details-peek").textContent).toContain("agent");
   });
 
-  it("closes the Job role menu on Escape or outside click and closes the HoverCard if pointer left (never stuck open)", async () => {
+  it("supports keyboard menu opening/dismissal with focus return and closes the peek on outside dismissal after leave (T-646 P2 #2)", async () => {
     vi.useFakeTimers();
     const base = makeSnapshot(Date.now());
     const snapshot: NexusSnapshot = {
@@ -945,41 +947,65 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
 
     const row = screen.getByRole("button", { name: /rook/i });
 
-    // 1. Escape closes the role menu while hovered and returns focus to trigger; if pointer already left, HoverCard also closes.
+    // 1. Open peek on hover, open DropdownMenu via keyboard Enter, then Escape -> closes menu and returns focus to Job role button.
     fireEvent.pointerEnter(row, { pointerType: "mouse" });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(400);
     });
 
-    const roleTrigger = screen.getByRole("button", { name: "Job role" });
-    fireEvent.click(roleTrigger);
-    const menu = screen.getByRole("menu", { name: "Select job role" });
-    expect(menu.closest("dd.nx-adp-value")).not.toBeNull();
+    const roleTrigger = screen.getByRole<HTMLButtonElement>("button", { name: "Job role" });
+    expect(roleTrigger.tabIndex).toBe(0);
+    roleTrigger.focus();
+    fireEvent.keyDown(roleTrigger, { key: "Enter" });
+    const menu = screen.getByRole("menu");
+    expect(menu).toBeTruthy();
 
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("menu", { name: "Select job role" })).toBeNull();
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(roleTrigger);
+    expect(screen.getByTestId("nexus-agent-details-peek")).toBeTruthy();
 
-    // Re-open menu, move pointer away (HoverCard close timer expires -> open=false), then Escape -> HoverCard closes cleanly.
-    fireEvent.click(roleTrigger);
-    expect(screen.getByRole("menu", { name: "Select job role" })).toBeTruthy();
+    // Pressing Escape on the focused trigger inside the peek closes the peek and returns focus to the rail row without re-opening.
+    fireEvent.keyDown(roleTrigger, { key: "Escape" });
+    expect(screen.queryByTestId("nexus-agent-details-peek")).toBeNull();
+    expect(document.activeElement).toBe(row);
+
+    // Re-open peek on hover to verify menu + leave dismissal.
+    fireEvent.pointerEnter(row, { pointerType: "mouse" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    const roleTriggerAgain = screen.getByRole<HTMLButtonElement>("button", { name: "Job role" });
+    roleTriggerAgain.focus();
+
+    // 2. Re-open menu, move pointer away (close timer expires -> open=false), then Escape -> peek closes cleanly (not stuck open).
+    fireEvent.keyDown(roleTriggerAgain, { key: "Enter" });
+    const menu2 = screen.getByRole("menu");
+    expect(menu2).toBeTruthy();
     fireEvent.pointerLeave(row, { pointerType: "mouse" });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(400);
     });
     expect(screen.getByTestId("nexus-agent-details-peek")).toBeTruthy();
 
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("menu", { name: "Select job role" })).toBeNull();
+    fireEvent.keyDown(menu2, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
     expect(screen.queryByTestId("nexus-agent-details-peek")).toBeNull();
 
-    // 2. Outside pointerdown closes role menu AND closes HoverCard if pointer has left.
+    // 3. Outside pointerdown closes role menu AND closes peek when pointer has left.
     fireEvent.pointerEnter(row, { pointerType: "mouse" });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(400);
     });
-    fireEvent.click(screen.getByRole("button", { name: "Job role" }));
-    expect(screen.getByRole("menu", { name: "Select job role" })).toBeTruthy();
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Job role" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    expect(screen.getByRole("menu")).toBeTruthy();
 
     fireEvent.pointerLeave(row, { pointerType: "mouse" });
     await act(async () => {
@@ -988,7 +1014,7 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
     expect(screen.getByTestId("nexus-agent-details-peek")).toBeTruthy();
 
     fireEvent.pointerDown(document.body);
-    expect(screen.queryByRole("menu", { name: "Select job role" })).toBeNull();
+    expect(screen.queryByRole("menu")).toBeNull();
     expect(screen.queryByTestId("nexus-agent-details-peek")).toBeNull();
   });
 });

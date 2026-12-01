@@ -101,6 +101,7 @@ export interface ReviewFile {
   versions: ReviewVersion[];
   marks: ReviewMark[];
   suggestions: ReviewSuggestion[];
+  conflict_suggestion_ids?: string[];
   sidecar_error: string | null;
   created_thread_id: string | null;
 }
@@ -152,6 +153,8 @@ export interface ReviewRestoreVersionResult {
   version: number;
   hash: string;
   data_url: string;
+  size_bytes?: number;
+  blob_path?: string | null;
 }
 
 export interface FileReviewRuntime {

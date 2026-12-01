@@ -151,7 +151,9 @@ class ReviewRestoreVersion(BaseModel):
     path: str
     version: int
     hash: str
-    data_url: str
+    data_url: str = ""
+    size_bytes: int = 0
+    blob_path: str | None = None
 
 
 class ReviewSuggestion(BaseModel):
@@ -209,5 +211,6 @@ class ReviewFile(BaseModel):
     versions: list[ReviewVersion]
     marks: list[ReviewMark]
     suggestions: list[ReviewSuggestion] = Field(default_factory=list)
+    conflict_suggestion_ids: list[str] = Field(default_factory=list)
     sidecar_error: str | None = None
     created_thread_id: str | None = None

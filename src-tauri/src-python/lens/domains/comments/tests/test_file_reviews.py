@@ -1368,6 +1368,34 @@ def test_record_save_receipt_atomic_acceptance_and_large_pdf(store):
         },
     )
     assert large_saved.versions[-1].source_hash == large_sha
+    restored = _dispatch(
+        "comments.review_restore_version",
+        {"path": str(doc), "version": large_saved.versions[-1].number},
+    )
+    assert restored.hash == large_sha
+    assert restored.data_url == ""
+    assert restored.blob_path is not None
+    assert restored.size_bytes == len(large_bytes)
+
+    # Attempting to commit an already-rejected suggestion surfaces conflict_suggestion_ids.
+    _dispatch(
+        "comments.review_suggestion_set_status",
+        {"path": str(doc), "suggestion_id": s2, "status": "rejected"},
+    )
+    doc.write_bytes(v2_bytes)
+    conflict_view = _dispatch(
+        "comments.review_record_save",
+        {
+            "path": str(doc),
+            "author": "You",
+            "summary": "Conflict check",
+            "kind": "ai_accepted",
+            "expected_sha256": v2_sha,
+            "accepted_suggestion_ids": [s2],
+        },
+    )
+    assert conflict_view.conflict_suggestion_ids == [s2]
+    assert {s.id: s.status for s in conflict_view.suggestions} == {s1: "accepted", s2: "rejected"}
 
 
 def test_restore_version_refuses_legacy_unbaked_edits(store):
@@ -1420,7 +1448,7 @@ def test_cli_suggestions_bind_base_version_and_for_entry(store):
 
     home = store["home"]
     history = json.loads(cli(home, "history", mark.thread.ref).stdout.splitlines()[0])
-    assert "--base-version 2 --for-entry 2" in history["submit_suggestions"]
+    assert "--base-version 1 --for-entry 2" in history["submit_suggestions"]
 
     payload = json.dumps(
         [
@@ -1468,6 +1496,23 @@ def test_cli_suggestions_bind_base_version_and_for_entry(store):
         "2",
     )
     assert bad_ver.returncode != 0
+
+    # Wrong version for delivered v1 send (--base-version 2 --for-entry 2) refuses cleanly
+    wrong_ver_for_entry = cli(
+        home,
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Wrong version for entry 2",
+        "--suggestions",
+        payload,
+        "--base-version",
+        "2",
+        "--for-entry",
+        "2",
+    )
+    assert wrong_ver_for_entry.returncode != 0
 
     # Exact --base-version 1 --for-entry 2 stamps v1's exact blob (NOT v2's disk blob!)
     ok = cli(

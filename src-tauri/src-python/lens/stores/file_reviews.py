@@ -531,7 +531,7 @@ def _mark_references_version(conn: sqlite3.Connection, path: str, version_number
     return False
 
 
-def record_save(
+def record_save_with_conflicts(
     conn: sqlite3.Connection,
     home: Path,
     path: str,
@@ -543,7 +543,7 @@ def record_save(
     expected_sha256: str | None = None,
     accepted_suggestion_ids: list[str] | tuple[str, ...] | None = None,
     now: float | None = None,
-) -> int:
+) -> tuple[int, list[str]]:
     if kind not in VERSION_KINDS:
         raise ValueError(f"Unsupported review version kind: {kind!r}")
     if isinstance(merge_window_sec, bool) or not math.isfinite(float(merge_window_sec)) or merge_window_sec < 0:
@@ -614,6 +614,7 @@ def record_save(
         ON CONFLICT(path) DO UPDATE SET disk_hash=excluded.disk_hash,disk_stamp=excluded.disk_stamp""",
         (path, blob, stamp),
     )
+    conflict_ids: list[str] = []
     if accepted_suggestion_ids:
         seen_ids: set[str] = set()
         for raw_sid in accepted_suggestion_ids:
@@ -621,12 +622,47 @@ def record_save(
             if not sid or sid in seen_ids:
                 continue
             seen_ids.add(sid)
-            conn.execute(
+            changed = conn.execute(
                 """UPDATE review_suggestions
                    SET status='accepted', updated_at=?
                    WHERE id=? AND path=? AND status='pending'""",
                 (ts, sid, path),
-            )
+            ).rowcount
+            if not changed:
+                existing = conn.execute(
+                    "SELECT status FROM review_suggestions WHERE id=? AND path=?",
+                    (sid, path),
+                ).fetchone()
+                if existing is None or existing[0] != "accepted":
+                    conflict_ids.append(sid)
+    return version_number, conflict_ids
+
+
+def record_save(
+    conn: sqlite3.Connection,
+    home: Path,
+    path: str,
+    *,
+    author: str = "You",
+    summary: str = "Manual edit",
+    kind: str = "manual",
+    merge_window_sec: float = 120.0,
+    expected_sha256: str | None = None,
+    accepted_suggestion_ids: list[str] | tuple[str, ...] | None = None,
+    now: float | None = None,
+) -> int:
+    version_number, _ = record_save_with_conflicts(
+        conn,
+        home,
+        path,
+        author=author,
+        summary=summary,
+        kind=kind,
+        merge_window_sec=merge_window_sec,
+        expected_sha256=expected_sha256,
+        accepted_suggestion_ids=accepted_suggestion_ids,
+        now=now,
+    )
     return version_number
 
 
@@ -770,7 +806,14 @@ def resolve_suggestion_base(
         if not row or row[0]:
             raise ValueError("This discussion has no active review mark")
         _, kept_version, addressed_version, addressed_entry, repeat = row
-        if base_version is not None or for_entry is not None:
+        subject_obj = json.loads(raw_subject) if raw_subject else {}
+        anchored_version = kept_version or addressed_version or (
+            subject_obj.get("version") if isinstance(subject_obj, dict) else None
+        )
+        _, _, delivered = _outstanding_sends(
+            conn, thread_id, repeat, addressed_version, addressed_entry
+        )
+        if base_version is not None or for_entry is not None or delivered:
             _pending_send_entry(
                 conn,
                 thread_id,
@@ -781,11 +824,16 @@ def resolve_suggestion_base(
                 for_entry=for_entry,
             )
             if base_version is not None:
+                if (
+                    for_entry is not None
+                    and isinstance(anchored_version, int)
+                    and not isinstance(anchored_version, bool)
+                    and base_version != anchored_version
+                ):
+                    raise ValueError(
+                        f"Addressed send entry {for_entry} targets v{anchored_version}, not v{base_version}"
+                    )
                 return str(version(conn, path, base_version)[2])
-        subject_obj = json.loads(raw_subject) if raw_subject else {}
-        anchored_version = kept_version or addressed_version or (
-            subject_obj.get("version") if isinstance(subject_obj, dict) else None
-        )
         if isinstance(anchored_version, int) and not isinstance(anchored_version, bool):
             return str(version(conn, path, anchored_version)[2])
         return str(version(conn, path)[2])

@@ -7,6 +7,7 @@ import type {
   ReviewFile,
   ReviewMark,
   ReviewRecordSaveInput,
+  ReviewRestoreVersionResult,
   ReviewSuggestion,
   ReviewVersion,
 } from "@/runtime/types/reviews";
@@ -221,11 +222,12 @@ async function createUnifiedHarness(options: {
   let diskBytes = await makePdfBytes(options.initialPages ?? 1, "Initial brief");
   const v1Bytes = diskBytes.slice();
   const versionBytes = new Map<number, Uint8Array>([[1, v1Bytes]]);
+  const v1Sha = await sha256Hex(v1Bytes);
   const versions: ReviewVersion[] = [
     {
       number: 1,
-      hash: "h1",
-      source_hash: "h1",
+      hash: v1Sha,
+      source_hash: v1Sha,
       author: "File",
       created_at: 1000,
       edits: [],
@@ -237,10 +239,11 @@ async function createUnifiedHarness(options: {
   ];
   for (const extra of options.extraVersions ?? []) {
     versionBytes.set(extra.version, extra.bytes.slice());
+    const extraSha = await sha256Hex(extra.bytes);
     versions.push({
       number: extra.version,
-      hash: `h${extra.version}`,
-      source_hash: `h${extra.version}`,
+      hash: extraSha,
+      source_hash: extraSha,
       author: "You",
       created_at: 1000 + extra.version,
       edits: [],
@@ -355,21 +358,23 @@ async function createUnifiedHarness(options: {
         }
       }
       const last = versions.at(-1)!;
+      const diskSha = input.expectedSha256 ?? (await sha256Hex(diskBytes));
       if (
         input.kind === "manual" &&
         !(input.acceptedSuggestionIds?.length) &&
         last.kind === "manual"
       ) {
+        last.hash = diskSha;
+        last.source_hash = diskSha;
         last.merged_count = (last.merged_count ?? 1) + 1;
         last.updated_at = Date.now();
         versionBytes.set(last.number, diskBytes.slice());
       } else {
         const num = last.number + 1;
-        const hash = `h${num}`;
         versions.push({
           number: num,
-          hash,
-          source_hash: hash,
+          hash: diskSha,
+          source_hash: diskSha,
           author: input.author ?? "You",
           created_at: Date.now(),
           edits: [],
@@ -400,15 +405,17 @@ async function createUnifiedHarness(options: {
         return snapshotReview();
       },
     ),
-    restoreVersion: vi.fn(async (_p: string, version: number) => {
-      const bytes = versionBytes.get(version) ?? diskBytes;
-      return {
-        path,
-        version,
-        hash: `h${version}`,
-        data_url: bytesToDataUrl(bytes),
-      };
-    }),
+    restoreVersion: vi.fn(
+      async (_p: string, version: number): Promise<ReviewRestoreVersionResult> => {
+        const bytes = versionBytes.get(version) ?? diskBytes;
+        return {
+          path,
+          version,
+          hash: await sha256Hex(bytes),
+          data_url: bytesToDataUrl(bytes),
+        };
+      },
+    ),
   };
 
   const beginBinaryFileEdit = vi.fn(async () => {
@@ -482,11 +489,14 @@ async function createUnifiedHarness(options: {
     size_bytes: bytes.byteLength,
   }));
 
+  const readBinaryFile = vi.fn(async (targetPath: string) =>
+    targetPath === path ? diskBytes.slice() : diskBytes.slice(),
+  );
   const baseTestRuntime = createTestRuntime();
   const runtime = createTestRuntime({
     workspace: {
       ...baseTestRuntime.workspace,
-      readBinaryFile: vi.fn(async () => diskBytes.slice()),
+      readBinaryFile,
       beginBinaryFileEdit,
       saveBinaryFileEdit,
       saveBinaryFileCopy,
@@ -947,6 +957,7 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
     });
 
     // Redo re-applies patched 2-page bytes, then Save commits SUG-PATCH atomically via recordSave!
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     fireEvent.keyDown(viewer, { key: "z", metaKey: true, shiftKey: true });
     await waitFor(() => {
       expect(screen.getByText("Pages · 2")).toBeTruthy();
@@ -1351,6 +1362,27 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
     expect(screen.getByRole("button", { name: "Saved" })).toBeTruthy();
   });
 
+  it("does not dispatch an ask against the old revision when the just-saved revision is unavailable", async () => {
+    const h = await createUnifiedHarness({ failNextRecordSave: true });
+    h.renderViewer();
+    await screen.findByText("Pages · 1");
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    await screen.findByText("Pages · 2");
+    const input = screen.getByLabelText("Ask AI about this PDF") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "Review the newly inserted page" } });
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() =>
+      expect(
+        h.reviewApi.note.mock.calls.length > 0 ||
+          !!screen.queryByText(/Saved PDF to disk, but version history could not be updated/i),
+      ).toBe(true),
+    );
+    expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+    expect(h.reviewApi.note).not.toHaveBeenCalledWith(expect.objectContaining({ version: 1 }));
+    expect(mocks.sendReviewNote).not.toHaveBeenCalled();
+    expect(input.value).toBe("Review the newly inserted page");
+  });
+
   it("16. follows stable original page identity after reordering/inserting pages and flags out-of-date suggestions", async () => {
     const h = await createUnifiedHarness({
       initialPages: 2,
@@ -1619,29 +1651,64 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
     h.renderViewer();
     await screen.findByText("Race condition reject");
 
-    // 1. Reject (req 1 stays pending in flight)
+    // 1. Reject (req 1 stays in flight; req 2 waits behind per-suggestion write queue)
     fireEvent.click(screen.getByRole("button", { name: "Reject @trisha suggestion" }));
     await waitFor(() => expect(h.reviewApi.suggestionSetStatus).toHaveBeenCalledTimes(1));
 
-    // 2. Immediately Undo (req 2 sets back to pending)
+    // 2. Immediately Undo -> bumps suggestionSyncSeqRef, queues behind Req 1, and keeps UI pending
     const viewer = screen.getByRole("region", { name: "brief.pdf PDF viewer" });
     viewer.focus();
     fireEvent.keyDown(viewer, { key: "z", metaKey: true });
-    await waitFor(() => expect(h.reviewApi.suggestionSetStatus).toHaveBeenCalledTimes(2));
+    expect(h.reviewApi.suggestionSetStatus).toHaveBeenCalledTimes(1);
 
-    // 3. Req 2 (pending) resolves FIRST, then stale Req 1 (rejected) resolves LAST -> must NOT clobber back to rejected!
-    resolveUndo({
-      ...baseReview,
-      suggestions: baseReview.suggestions.map((s) => ({ ...s, status: "pending" })),
-    });
-    await Promise.resolve();
+    // 3. Req 1 resolves with stale "rejected" -> ignored by suggestionSyncSeqRef fence; then Req 2 dispatches & resolves "pending"
     resolveReject({
       ...baseReview,
       suggestions: baseReview.suggestions.map((s) => ({ ...s, status: "rejected" })),
     });
+    await waitFor(() => expect(h.reviewApi.suggestionSetStatus).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("1 AI pending")).toBeTruthy();
+    expect(screen.getByText("Race condition reject")).toBeTruthy();
+
+    resolveUndo({
+      ...baseReview,
+      suggestions: baseReview.suggestions.map((s) => ({ ...s, status: "pending" })),
+    });
     await waitFor(() => {
       expect(screen.getByText("1 AI pending")).toBeTruthy();
       expect(screen.getByText("Race condition reject")).toBeTruthy();
+    });
+  });
+
+  it("21. restores >16 MiB PDF renditions via chunked workspace readBinaryFile(blob_path) when data_url is omitted", async () => {
+    const v1LargeSimulated = await makePdfBytes(3, "Restored via blob_path");
+    const v1Hash = await sha256Hex(v1LargeSimulated);
+    const v2Disk = await makePdfBytes(1, "Current disk");
+    const h = await createUnifiedHarness({
+      extraVersions: [{ version: 2, bytes: v2Disk, isCurrentDisk: true }],
+    });
+    h.reviewApi.restoreVersion.mockResolvedValueOnce({
+      path: h.path,
+      version: 1,
+      hash: v1Hash,
+      data_url: "",
+      blob_path: "/cache/blob.pdf",
+      size_bytes: 17 * 1024 * 1024,
+    });
+    const readSpy = vi.mocked(h.runtime.workspace!.readBinaryFile!);
+    readSpy.mockImplementation(async (targetPath: string) =>
+      targetPath === "/cache/blob.pdf" ? v1LargeSimulated.slice() : v2Disk.slice(),
+    );
+
+    h.renderViewer();
+    await screen.findByText("Pages · 1");
+
+    fireEvent.click(screen.getByRole("button", { name: /History/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore v1" }));
+
+    await waitFor(() => {
+      expect(readSpy).toHaveBeenCalledWith("/cache/blob.pdf");
+      expect(screen.getByText("Pages · 3")).toBeTruthy();
     });
   });
 });

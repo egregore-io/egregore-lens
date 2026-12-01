@@ -754,7 +754,8 @@ The `comments.review_open`, `review_content`, `review_note`, `review_edit`,
 `review_restore_version` verbs are exposed under `runtime.comments.review`.
 Lens keeps the review in the profile database, stores immutable source bytes
 by hash (up to 50 MiB via streaming hash for `review_record_save`, 16 MiB for
-base64 IPC `review_content` / `review_restore_version`), and exports a sibling
+base64 IPC `review_content` / inline `review_restore_version` with a bounded
+chunked `blob_path` fallback for 16–50 MiB PDFs), and exports a sibling
 `<filename>.review.json`. An export conflict is visible in the review.
 Image and HTML reviews continue to use `FileReviewHost` with anchored text
 edits (`review_edit`) and returned renditions (`--review-file`). For unified

@@ -225,6 +225,16 @@ def verb_history(conn: sqlite3.Connection, args: argparse.Namespace, home: Path)
         entry_flag = f" --for-entry {pending_entry}" if pending_entry is not None else ""
         if Path(path).suffix.lower() == ".pdf":
             reply_cmd = commands(args.id, home)["reply"]
+            mark_row = conn.execute(
+                "SELECT kept_version FROM review_marks WHERE thread_id = ?",
+                (thread_id,),
+            ).fetchone()
+            kept_version = mark_row[0] if mark_row else None
+            addressed_base = (
+                int(kept_version)
+                if isinstance(kept_version, int) and not isinstance(kept_version, bool)
+                else int(location["version"])
+            )
             example = [
                 {
                     "kind": "text_replace",
@@ -235,7 +245,7 @@ def verb_history(conn: sqlite3.Connection, args: argparse.Namespace, home: Path)
                     "summary": "...",
                 }
             ]
-            base_flags = f"--base-version {latest}{entry_flag}"
+            base_flags = f"--base-version {addressed_base}{entry_flag}"
             location["submit_suggestions"] = (
                 f"{reply_cmd} --suggestions '<json-array-or-@file>' {base_flags}"
             )

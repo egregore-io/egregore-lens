@@ -101,7 +101,7 @@ const ZOOM_FACTOR: Record<ZoomMode, number> = {
 const MAX_UNDO_ENTRIES = 50;
 
 const ENCRYPTION_DOWNGRADE_ERR =
-  "Cannot replace a password-protected PDF with an unencrypted revision in place. Use Save a copy instead.";
+  "Cannot replace a password-protected PDF with an unencrypted revision in place. Export or save the unencrypted revision separately to preserve password protection on this file.";
 const UNSAVED_REPLACEMENT_CONFLICT_ERR =
   "Save or discard your unsaved edits before applying a full-PDF replacement.";
 
@@ -413,6 +413,7 @@ export function PdfFileViewer({
   const pathSessionRef = useRef(0);
   const inFlightSuggestionIdsRef = useRef<Set<string>>(new Set());
   const suggestionSyncSeqRef = useRef<Map<string, number>>(new Map());
+  const suggestionWriteQueueRef = useRef<Map<string, Promise<void>>>(new Map());
   const pendingSaveMetaRef = useRef<{ kind: ReviewVersionKind; summary: string } | null>(null);
   const reviewApiRef = useRef(reviewApi);
   reviewApiRef.current = reviewApi;
@@ -630,8 +631,10 @@ export function PdfFileViewer({
           if (options.preserveSuggestionStates) {
             initSnap.suggestionStates = { ...options.preserveSuggestionStates };
           }
-          setSavedBaseline(cloneSnapshot(initSnap));
-          savedBaselineRef.current = cloneSnapshot(initSnap);
+          if (isDiskBaseline) {
+            setSavedBaseline(cloneSnapshot(initSnap));
+            savedBaselineRef.current = cloneSnapshot(initSnap);
+          }
           setSnapshot(initSnap);
           snapshotRef.current = initSnap;
           if (!options.preserveSuggestionStates) {
@@ -1356,33 +1359,41 @@ export function PdfFileViewer({
       if (!reviewApi?.suggestionSetStatus) return;
       const gen = reviewGenRef.current;
       const targetPath = filePathRef.current;
-      reviewMutationInFlightRef.current += 1;
-      try {
-        const updated = await reviewApi.suggestionSetStatus({
-          path: targetPath,
-          suggestionId,
-          status,
+      const prior = suggestionWriteQueueRef.current.get(suggestionId) ?? Promise.resolve();
+      const queued = prior
+        .catch(() => {})
+        .then(async () => {
+          if (gen !== reviewGenRef.current || filePathRef.current !== targetPath) return;
+          reviewMutationInFlightRef.current += 1;
+          try {
+            const updated = await reviewApi.suggestionSetStatus({
+              path: targetPath,
+              suggestionId,
+              status,
+            });
+            if (
+              gen === reviewGenRef.current &&
+              filePathRef.current === targetPath &&
+              suggestionSyncSeqRef.current.get(suggestionId) === seq
+            ) {
+              publishReviewFile(updated);
+            }
+          } catch (err) {
+            if (
+              gen === reviewGenRef.current &&
+              filePathRef.current === targetPath &&
+              suggestionSyncSeqRef.current.get(suggestionId) === seq
+            ) {
+              setActionError(
+                err instanceof Error ? err.message : "Could not sync suggestion status.",
+              );
+            }
+          } finally {
+            reviewMutationInFlightRef.current = Math.max(0, reviewMutationInFlightRef.current - 1);
+          }
         });
-        if (
-          gen === reviewGenRef.current &&
-          filePathRef.current === targetPath &&
-          suggestionSyncSeqRef.current.get(suggestionId) === seq
-        ) {
-          publishReviewFile(updated);
-        }
-      } catch (err) {
-        if (
-          gen === reviewGenRef.current &&
-          filePathRef.current === targetPath &&
-          suggestionSyncSeqRef.current.get(suggestionId) === seq
-        ) {
-          setActionError(
-            err instanceof Error ? err.message : "Could not sync suggestion status.",
-          );
-        }
-      } finally {
-        reviewMutationInFlightRef.current = Math.max(0, reviewMutationInFlightRef.current - 1);
-      }
+      suggestionWriteQueueRef.current.set(suggestionId, queued);
+      await queued;
     },
     [publishReviewFile, reviewApi],
   );
@@ -1552,6 +1563,7 @@ export function PdfFileViewer({
       ok: boolean;
       error: string | null;
       historyError?: string | null;
+      savedSha256?: string | null;
       reviewFile?: ReviewFile;
     }> => {
       if (!editable) {
@@ -1562,6 +1574,7 @@ export function PdfFileViewer({
           ok: true,
           error: null,
           historyError: null,
+          savedSha256: diskSha256Ref.current,
           reviewFile: reviewFileRef.current ?? undefined,
         };
       }
@@ -1653,9 +1666,15 @@ export function PdfFileViewer({
             ...(savedSha256 ? { expectedSha256: savedSha256 } : {}),
             ...(acceptedSuggestionIds.length > 0 ? { acceptedSuggestionIds } : {}),
           });
-          setHistoryNotice(null);
+          if (updated.conflict_suggestion_ids && updated.conflict_suggestion_ids.length > 0) {
+            setHistoryNotice(
+              `Saved PDF to disk, but ${updated.conflict_suggestion_ids.length} suggestion(s) had already changed status elsewhere (${updated.conflict_suggestion_ids.join(", ")}).`,
+            );
+          } else {
+            setHistoryNotice(null);
+          }
           publishReviewFile(updated);
-          return { ok: true, error: null, historyError: null, reviewFile: updated };
+          return { ok: true, error: null, historyError: null, savedSha256, reviewFile: updated };
         } catch (err) {
           const msg = err instanceof Error ? err.message : "Could not record saved version.";
           const notice = `Saved PDF to disk, but version history could not be updated: ${msg}`;
@@ -1664,6 +1683,7 @@ export function PdfFileViewer({
             ok: true,
             error: null,
             historyError: notice,
+            savedSha256,
             reviewFile: reviewFileRef.current ?? undefined,
           };
         } finally {
@@ -2361,7 +2381,19 @@ export function PdfFileViewer({
         ) {
           return;
         }
-        const restoredBytes = decodeDataUrlBytes(res.data_url);
+        let restoredBytes: Uint8Array | null = res.data_url
+          ? decodeDataUrlBytes(res.data_url)
+          : null;
+        if (!restoredBytes && res.blob_path) {
+          if (runtime?.workspace?.readBinaryFile) {
+            restoredBytes = await runtime.workspace.readBinaryFile(res.blob_path);
+          } else {
+            setActionError(
+              `v${versionNumber} exceeds the 16 MiB inline restore limit and chunked workspace read is unavailable.`,
+            );
+            return;
+          }
+        }
         if (!restoredBytes) {
           setActionError(`Could not decode PDF bytes for v${versionNumber}.`);
           return;
@@ -2371,6 +2403,10 @@ export function PdfFileViewer({
         const prevSnap = cloneSnapshot(snapshotRef.current);
         const prevBytesDirty = bytesDirtyRef.current;
         const restoredSha = await sha256Hex(restoredBytes);
+        if (res.hash && restoredSha !== res.hash) {
+          setActionError(`Stored rendition for v${versionNumber} failed its integrity check.`);
+          return;
+        }
         if (
           filePathRef.current !== targetPath ||
           pathSessionRef.current !== startPathSession ||
@@ -2456,6 +2492,7 @@ export function PdfFileViewer({
       }
 
       let latestReview = reviewFileRef.current;
+      let requiredSavedSha: string | null = null;
       if (isCurrentlyDirty()) {
         setAiSendPhase("saving");
         setAiSendError(null);
@@ -2469,14 +2506,38 @@ export function PdfFileViewer({
           setAiSendError(msg);
           throw new Error(msg);
         }
-        if (saveRes.historyError && /changed on disk/i.test(saveRes.historyError)) {
-          await refreshReview({ force: true });
-          setAiSendPhase("error");
-          setAiSendError(saveRes.historyError);
-          throw new Error(saveRes.historyError);
-        }
+        requiredSavedSha = saveRes.savedSha256 ?? diskSha256Ref.current;
         if (saveRes.reviewFile) {
           latestReview = saveRes.reviewFile;
+        }
+        const hasMatchingVersion = (rf: ReviewFile | null | undefined, sha: string | null): boolean => {
+          if (!rf || !sha) return false;
+          return rf.versions.some((v) => v.kind !== "return" && v.source_hash === sha);
+        };
+        if (saveRes.historyError || (requiredSavedSha && !hasMatchingVersion(latestReview, requiredSavedSha))) {
+          let recovered: ReviewFile | null = null;
+          if (requiredSavedSha && reviewApi.open) {
+            try {
+              const opened = await reviewApi.open(file.path);
+              if (hasMatchingVersion(opened, requiredSavedSha)) {
+                recovered = opened;
+                publishReviewFile(opened);
+              }
+            } catch {
+              // Recovery failed; fail closed below without losing the committed disk save.
+            }
+          }
+          if (recovered) {
+            latestReview = recovered;
+          } else {
+            const msg =
+              saveRes.historyError ||
+              "Saved PDF to disk, but version history could not be updated for the saved rendition.";
+            setHistoryNotice(msg);
+            setAiSendPhase("error");
+            setAiSendError(msg);
+            throw new Error(msg);
+          }
         }
       }
 
@@ -2493,8 +2554,14 @@ export function PdfFileViewer({
           }
         }
         const visibleVers = (latestReview?.versions ?? []).filter((v) => v.kind !== "return");
+        const matchedSavedVer = requiredSavedSha
+          ? [...visibleVers].reverse().find((v) => v.source_hash === requiredSavedSha)
+          : undefined;
         const latestVersion =
-          visibleVers.at(-1)?.number ?? latestReview?.versions.at(-1)?.number ?? 1;
+          matchedSavedVer?.number ??
+          visibleVers.at(-1)?.number ??
+          latestReview?.versions.at(-1)?.number ??
+          1;
 
         let threadId = markThreadId ?? null;
         if (!threadId) {

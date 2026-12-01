@@ -281,7 +281,7 @@ def record_save(body):
     author = single_line_text(body.author, "author", max_len=120, required=True)
     summary = single_line_text(body.summary, "summary", max_len=500, required=False)
     with threads._comment_write() as conn:
-        files.record_save(
+        _, conflict_ids = files.record_save_with_conflicts(
             conn,
             appspace.LENS_DATA_HOME,
             path,
@@ -292,7 +292,10 @@ def record_save(body):
             expected_sha256=body.expected_sha256,
             accepted_suggestion_ids=body.accepted_suggestion_ids,
         )
-    return _view_export(path)
+    view = _view_export(path)
+    if conflict_ids:
+        view = view.model_copy(update={"conflict_suggestion_ids": conflict_ids})
+    return view
 
 
 def suggestion_create(body):
@@ -347,13 +350,24 @@ def restore_version(body):
         raise ValueError(
             "This legacy review version contains unbaked text overlays that cannot be restored as raw PDF bytes."
         )
-    data, _ = files.read_bytes(str(files.blob_path(appspace.LENS_DATA_HOME, path, blob)))
-    if hashlib.sha256(data).hexdigest() != blob:
+    blob_file = files.blob_path(appspace.LENS_DATA_HOME, path, blob)
+    actual_sha, _, data = files._hash_and_maybe_read(
+        str(blob_file), max_blob_bytes=files.MAX_HISTORY_BLOB_BYTES
+    )
+    if actual_sha != blob or data is None:
         raise ValueError("Stored rendition failed its integrity check")
     mime = files.MEDIA[Path(path).suffix.lower()]
+    size_bytes = len(data)
+    inline_data_url = (
+        f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+        if size_bytes <= files.MAX_BYTES
+        else ""
+    )
     return wire.ReviewRestoreVersion(
         path=path,
         version=ver_num,
         hash=blob,
-        data_url=f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}",
+        data_url=inline_data_url,
+        size_bytes=size_bytes,
+        blob_path=str(blob_file),
     )

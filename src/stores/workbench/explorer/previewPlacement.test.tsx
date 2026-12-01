@@ -659,4 +659,267 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     expect(isFilesFloating(port.state, filesId)).toBe(true);
     expect(isSurfaceRelocating(filesId)).toBe(false);
   });
+
+  it("R1-1: SurfaceFrame Dock bottom/center/left and Move to center stay put under default auto mode without yanking back to right", async () => {
+    const deck = deckFile("/decks/surface-frame-sync.pptx");
+    mockExplorerPort.readFile.mockResolvedValue(deck);
+    registerPaneContribution({
+      id: "files",
+      title: "Files",
+      kind: "native",
+      cardinality: 1,
+      instanceState: filesSurfaceState,
+      Render: () => null,
+    });
+
+    function FloatingFilesHarness({ surface }: { surface: SurfaceInstance }) {
+      const placement = usePreviewPlacement(surface.id);
+      return (
+        <FileViewer
+          surfaceId={surface.id}
+          file={deck}
+          openPaths={[deck.path]}
+          activePath={deck.path}
+          loading={false}
+          error={null}
+          treeOpen={false}
+          onToggleTree={vi.fn()}
+          onSelectFile={vi.fn()}
+          onCloseFile={vi.fn()}
+          previewPlacement={placement.mode}
+          activeChatSide={placement.activeChatSide}
+          resolvedPreviewSide={placement.resolvedSide}
+          livePreviewPlacement={placement.livePlacement}
+          onSelectPreviewPlacement={placement.selectPlacement}
+        />
+      );
+    }
+
+    let port!: LayoutPort;
+    function WorkbenchHost() {
+      port = useLayoutPort();
+      usePaneActivationEvents();
+      const mainRegion = port.state.regions.main;
+      const seatedMain =
+        mainRegion.tree &&
+        isTileLeaf(mainRegion.tree) &&
+        mainRegion.activeSurfaceId
+          ? port.state.surfaces[mainRegion.activeSurfaceId]
+          : null;
+      return (
+        <>
+          {seatedMain ? (
+            <SurfaceFrameHeaderSeat surface={seatedMain} port={port} />
+          ) : null}
+          <TiledLayout
+            port={port}
+            renderSurface={(surface) =>
+              surface.kind === "files" ? (
+                <FloatingFilesHarness surface={surface} />
+              ) : (
+                <div data-testid="chat-pane">{surface.title}</div>
+              )
+            }
+          />
+        </>
+      );
+    }
+
+    render(
+      <LensRuntimeProvider runtime={createTestRuntime()}>
+        <WorkbenchEngineProvider>
+          <WindowStoreProvider>
+            <LayoutStoreProvider ephemeral>
+              <WorkbenchHost />
+            </LayoutStoreProvider>
+          </WindowStoreProvider>
+        </WorkbenchEngineProvider>
+      </LensRuntimeProvider>,
+    );
+
+    expect(getPreviewPlacement()).toBe("auto");
+    act(() => {
+      openFileInApp(deck.path);
+    });
+    await waitFor(() => expect(port.state.floating).toHaveLength(1));
+    const filesId = port.state.floating[0]!.ref.surfaceId;
+
+    const clickFrameMoreAction = async (actionId: string) => {
+      const row = document.querySelector<HTMLElement>(
+        `[data-surface-id="${filesId}"] [data-surface-frame-row]`,
+      )!;
+      const more = row.querySelector<HTMLElement>('button[data-frame-action="more"]')!;
+      fireEvent.keyDown(more, { key: "Enter" });
+      const menu = await screen.findByRole("menu");
+      fireEvent.click(menu.querySelector<HTMLElement>(`[data-frame-action="${actionId}"]`)!);
+    };
+
+    // 1. Dock bottom via SurfaceFrame menu under default "auto" mode.
+    await clickFrameMoreAction("dock-bottom");
+    await waitFor(() => expect(currentFilesPlacement(port.state, filesId)).toBe("bottom"));
+    expect(getPreviewPlacement()).toBe("bottom");
+    expect(screen.getByRole("button", { name: "Preview placement: Bottom" })).toBeTruthy();
+
+    // 2. Pop out via SurfaceFrame, then Dock center via SurfaceFrame.
+    await clickFrameMoreAction("pop-out");
+    await waitFor(() => expect(isFilesFloating(port.state, filesId)).toBe(true));
+    await clickFrameMoreAction("dock-center");
+    await waitFor(() => expect(currentFilesPlacement(port.state, filesId)).toBe("center"));
+    expect(getPreviewPlacement()).toBe("center");
+    expect(screen.getByRole("button", { name: "Preview placement: Center" })).toBeTruthy();
+
+    // 3. Pop out, then Dock left via SurfaceFrame.
+    await clickFrameMoreAction("pop-out");
+    await waitFor(() => expect(isFilesFloating(port.state, filesId)).toBe(true));
+    await clickFrameMoreAction("dock-left");
+    await waitFor(() => expect(currentFilesPlacement(port.state, filesId)).toBe("left"));
+    expect(getPreviewPlacement()).toBe("left");
+    expect(screen.getByRole("button", { name: "Preview placement: Left" })).toBeTruthy();
+
+    // 4. Dock right, reset to "auto", then invoke SurfaceFrame "Move to center" -> stays in center, not yanked back!
+    await clickFrameMoreAction("move-to-right");
+    await waitFor(() => expect(currentFilesPlacement(port.state, filesId)).toBe("right"));
+    act(() => {
+      setPreviewPlacement("auto");
+    });
+    await clickFrameMoreAction("move-to-main");
+    await waitFor(() => expect(currentFilesPlacement(port.state, filesId)).toBe("center"));
+    expect(getPreviewPlacement()).toBe("center");
+    expect(screen.getByRole("button", { name: "Preview placement: Center" })).toBeTruthy();
+  });
+
+  it("R1-2: clears markSurfaceRelocating immediately on no-remount focus transitions and displaced-overlay closes", () => {
+    let port!: LayoutPort;
+    function Probe() {
+      port = useLayoutPort();
+      return null;
+    }
+    render(
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral>
+          <Probe />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>,
+    );
+
+    // (a) No-remount focus-only snapSurface / moveSurface on an already-mounted files surface.
+    let filesId = "";
+    act(() => {
+      filesId = port.openSurface({
+        kind: "files",
+        title: "Files",
+        regionAffinity: "right",
+        closePolicy: "close-leaf",
+      });
+      port.openSurface({
+        kind: "context",
+        title: "Context",
+        regionAffinity: "right",
+        placement: "tab",
+      });
+    });
+    expect(port.state.regions.right.activeSurfaceId).not.toBe(filesId);
+    act(() => {
+      port.snapSurface(filesId, "right");
+    });
+    expect(port.state.regions.right.activeSurfaceId).toBe(filesId);
+    expect(isSurfaceRelocating(filesId)).toBe(false);
+
+    // (b) Displaced floating files overlay closed via dockFloatingSurface when !spare clears relocating flag.
+    act(() => {
+      port.closeSurface(filesId);
+    });
+    const base = port.state;
+    const filesSurface: SurfaceInstance = {
+      id: "files-displaced",
+      kind: "files",
+      title: "Files",
+      closePolicy: "close-leaf",
+      regionAffinity: "right",
+      cardinality: 1,
+    };
+    const rightOccupant: SurfaceInstance = {
+      id: "files-right-occ",
+      kind: "files",
+      title: "Files",
+      closePolicy: "locked",
+      regionAffinity: "right",
+      cardinality: 1,
+    };
+    const mainOccupant: SurfaceInstance = {
+      id: "files-main-occ",
+      kind: "files",
+      title: "Files",
+      closePolicy: "close-leaf",
+      regionAffinity: "main",
+      cardinality: 1,
+    };
+    const bottomOccupant: SurfaceInstance = {
+      id: "files-bottom-occ",
+      kind: "files",
+      title: "Files",
+      closePolicy: "close-leaf",
+      regionAffinity: "bottom",
+      cardinality: 1,
+    };
+    act(() => {
+      port.restoreLayout({
+        ...base,
+        activeRegionId: "right",
+        activeSurfaceId: filesSurface.id,
+        surfaces: {
+          ...base.surfaces,
+          [filesSurface.id]: filesSurface,
+          [rightOccupant.id]: rightOccupant,
+          [mainOccupant.id]: mainOccupant,
+          [bottomOccupant.id]: bottomOccupant,
+        },
+        regions: {
+          ...base.regions,
+          main: {
+            ...base.regions.main,
+            tree: {
+              id: "split-main",
+              type: "split",
+              direction: "row",
+              children: [
+                base.regions.main.tree!,
+                { id: "leaf-main-occ", type: "leaf", surfaceId: mainOccupant.id },
+              ],
+              sizes: [0.5, 0.5],
+            },
+          },
+          right: {
+            ...base.regions.right,
+            mode: "open",
+            tree: { id: "leaf-right-occ", type: "leaf", surfaceId: rightOccupant.id },
+            activeSurfaceId: rightOccupant.id,
+          },
+          bottom: {
+            ...base.regions.bottom,
+            mode: "open",
+            tree: { id: "leaf-bottom-occ", type: "leaf", surfaceId: bottomOccupant.id },
+            activeSurfaceId: bottomOccupant.id,
+          },
+        },
+        floating: [
+          {
+            id: "overlay-displaced",
+            ref: { type: "surface", surfaceId: filesSurface.id },
+            displacedOnReturn: true,
+            returnTo: { region: "right" },
+            bounds: { x: 80, y: 80, width: 500, height: 400 },
+            state: "normal",
+            zIndex: 101,
+          },
+        ],
+      });
+    });
+    act(() => {
+      port.dockFloatingSurface("overlay-displaced", "right");
+    });
+    expect(port.state.floating).toHaveLength(0);
+    expect(port.state.surfaces[filesSurface.id]).toBeUndefined();
+    expect(isSurfaceRelocating(filesSurface.id)).toBe(false);
+  });
 });

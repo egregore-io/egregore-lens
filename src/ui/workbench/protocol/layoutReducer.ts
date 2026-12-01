@@ -1942,8 +1942,12 @@ export function moveSurface(
     activeSurfaceId: surfaceId,
   });
   next = { ...next, activeRegionId: targetRegion, activeSurfaceId: surfaceId };
-  if (next.maximized?.surfaceId === surfaceId) {
-    next = { ...next, maximized: null };
+  if (
+    next.maximized &&
+    (next.maximized.surfaceId === surfaceId ||
+      next.maximized.regionId === targetRegion)
+  ) {
+    next = clearMaximizedState(next);
   }
   next = ensureMainInvariant(next, ids);
   return clearOrphanMaximized(removeUnreferencedSurfaces(next));

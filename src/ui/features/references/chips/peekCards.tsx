@@ -78,6 +78,7 @@ export default function PeekCard(props: CardProps) {
         line={target.line}
         projectId={target.projectId ?? null}
         pending={target.pending}
+        unavailable={target.unavailable}
       />
     );
   }
@@ -547,8 +548,15 @@ function FilePeekCard({
   line,
   projectId,
   pending = false,
+  unavailable = false,
   ...props
-}: CardProps & { path: string; line?: number; projectId: string | null; pending?: boolean }) {
+}: CardProps & {
+  path: string;
+  line?: number;
+  projectId: string | null;
+  pending?: boolean;
+  unavailable?: boolean;
+}) {
   // A permission or a user gesture belongs to this visit, even for a small text preview.
   const runtime = useLensRuntimeOptional();
   const [reply, setReply] = useState<{ path: string; expanded: boolean; state: ReferenceDataState<FilePeek> } | null>(null);
@@ -559,19 +567,30 @@ function FilePeekCard({
     setReply(null);
   }, [path, line, projectId]);
   useEffect(() => {
-    if (pending) return;
+    if (pending || unavailable) return;
     const controller = new AbortController();
     void filePeekLoader(path, line, projectId, expanded, target, runtime)(controller.signal).then(result => {
       if (!controller.signal.aborted) setReply({ path, expanded, state: result });
     });
     return () => controller.abort();
-  }, [path, line, projectId, expanded, pending, runtime]);
-  if (pending) return <Loading />;
-  const currentReply = reply?.path === path ? reply : null;
-  const state = currentReply?.state;
+  }, [path, line, projectId, expanded, pending, unavailable, runtime]);
   const slash = path.lastIndexOf("/");
   const name = path.slice(slash + 1) || path;
   const folder = slash > 0 ? path.slice(0, slash + 1) : "/";
+  if (pending) return <Loading />;
+  if (unavailable) {
+    return (
+      <UnavailableFile
+        name={name}
+        folder={folder}
+        line={line}
+        state="File unavailable"
+        note="Could not verify this file path right now."
+      />
+    );
+  }
+  const currentReply = reply?.path === path ? reply : null;
+  const state = currentReply?.state;
   if (!state || state.status === "loading") return <Loading />;
   if (state.status === "missing") {
     return <UnavailableFile name={name} folder={folder} line={line} state="Not found" note="No file at this path now." />;

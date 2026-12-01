@@ -21,7 +21,7 @@ import { remarkDiscussionBreaks } from "./remarkDiscussionBreaks";
 import { ChatCodeBlock } from "./ChatCodeBlock";
 import { ChatMarkdownTable } from "./ChatMarkdownTable";
 import {
-  linkifyBareLocalFilePaths,
+  localizeMarkdownFileUrls,
   MarkdownPathLink,
   sanitizeTrailingPathPunctuation,
 } from "./MarkdownPathLink";
@@ -233,7 +233,7 @@ export default function StreamdownMarkdown({
   const rehypePlugins = relativeLinksAsText
     ? (htmlAsText ? PLAIN_LINKS_HTML_AS_TEXT_REHYPE : PLAIN_LINKS_REHYPE)
     : (htmlAsText ? HTML_AS_TEXT_REHYPE : DEFAULT_REHYPE_PLUGINS);
-  const markdownContent = linkifyBareLocalFilePaths(content);
+  const markdownContent = localizeMarkdownFileUrls(content);
   const merged = useMemo(() => {
     const caller = components?.a as ComponentType<AnchorProps> | string | undefined;
     return {

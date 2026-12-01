@@ -79,7 +79,7 @@ export function ReferenceMenu({ source, openChat, overlay, rail, link, id, idLab
   overlay?: OverlayTarget;
   rail?: string;
   link: string;
-  id: string;
+  id?: string;
   idLabel?: string;
   children: ReactElement;
 }) {
@@ -115,7 +115,7 @@ export function ReferenceMenu({ source, openChat, overlay, rail, link, id, idLab
         {rail && context.layout ? <ContextMenuItem onSelect={() => context.layout && openTaskTab(context.layout, rail)}>Open in right rail</ContextMenuItem> : null}
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => copy(link)}>Copy link</ContextMenuItem>
-        <ContextMenuItem onSelect={() => copy(id)}>{idLabel}</ContextMenuItem>
+        {id ? <ContextMenuItem onSelect={() => copy(id)}>{idLabel}</ContextMenuItem> : null}
       </ContextMenuContent>
     </ContextMenu>
   );
@@ -305,10 +305,11 @@ export function FileChip({
     candidates.length > 0 ? { abortOnRelease: true } : undefined,
   );
   const hasRuntimeRead = Boolean(runtime?.workspace?.readFile);
-  const unresolvedCandidates =
-    candidates.length > 0 &&
-    hasRuntimeRead &&
-    (state === null || state.status === "loading" || state.status === "unavailable");
+  const pendingCandidates =
+    candidates.length > 0 && hasRuntimeRead && (state === null || state.status === "loading");
+  const unavailableCandidates =
+    candidates.length > 0 && hasRuntimeRead && state?.status === "unavailable";
+  const unresolvedCandidates = pendingCandidates || unavailableCandidates;
   const resolvedPath = state?.status === "ready" ? state.data.resolvedPath : undefined;
   const effectivePath = resolvedPath ?? path;
   const extraAfterPath =
@@ -337,7 +338,8 @@ export function FileChip({
           path: effectivePath,
           projectId,
           ...(line ? { line } : {}),
-          ...(unresolvedCandidates ? { pending: true } : {}),
+          ...(pendingCandidates ? { pending: true } : {}),
+          ...(unavailableCandidates ? { unavailable: true } : {}),
         }}
         actions={missing || unresolvedCandidates ? {} : { open }}
         label={`${effectivePath} preview`}
@@ -349,8 +351,8 @@ export function FileChip({
               ? null
               : { kind: "file", path: effectivePath, ...(line ? { line } : {}) }
           }
-          link={effectiveWritten}
-          id={effectivePath}
+          link={unresolvedCandidates ? `${written}${trailingPunct ?? ""}` : effectiveWritten}
+          id={unresolvedCandidates ? undefined : effectivePath}
           idLabel="Copy path"
         >
         <ReferenceChip
@@ -364,7 +366,11 @@ export function FileChip({
           description={missing ? "not found" : undefined}
           className={["lens-markdown-link lens-markdown-link-local", className].filter(Boolean).join(" ")}
           data-lens-local-path-link="true"
-          {...(missing ? { "aria-disabled": true } : { href: effectiveHref })}
+          {...(missing
+            ? { "aria-disabled": true }
+            : unresolvedCandidates
+              ? { tabIndex: 0 }
+              : { href: effectiveHref })}
           onClick={(event: MouseEvent<HTMLElement>) => {
             if (missing || unresolvedCandidates) {
               event.preventDefault();

@@ -589,6 +589,8 @@ describe("trailing punctuation and exact-file-exists resolution (T-655)", () => 
     await waitFor(() => expect(readFile).toHaveBeenCalledWith("/tmp/notes.md!", null, 0));
 
     const trigger = chip("file");
+    expect(trigger.hasAttribute("href")).toBe(false);
+    expect(trigger.tabIndex).toBe(0);
     fireEvent.click(trigger);
     expect(opened.files).toEqual([]);
 
@@ -598,13 +600,16 @@ describe("trailing punctuation and exact-file-exists resolution (T-655)", () => 
     leave(trigger);
 
     fireEvent.contextMenu(trigger);
+    expect(screen.queryByRole("menuitem", { name: "Open file" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "Open in Files" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Copy path" })).toBeNull();
     fireEvent.keyDown(document, { key: "Escape" });
 
     void resolveCandidate;
     rejectCandidate(new Error("No file at /tmp/notes.md!"));
     await waitFor(() => expect(readFile).toHaveBeenCalledWith("/tmp/notes.md", null, 0));
     await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chip("file").getAttribute("href")).toBe("/tmp/notes.md");
     fireEvent.click(chip("file"));
     expect(opened.files).toEqual(["/tmp/notes.md"]);
   });
@@ -639,12 +644,15 @@ describe("trailing punctuation and exact-file-exists resolution (T-655)", () => 
 
     render(<StreamdownMarkdown content="See /tmp/notes.md!" />);
     const trigger = chip("file");
+    expect(trigger.hasAttribute("href")).toBe(false);
+    expect(trigger.tabIndex).toBe(0);
     act(() => trigger.focus());
     expect(document.activeElement).toBe(trigger);
 
     resolveCandidate({ path: "/tmp/notes.md!", automatic_preview: true, contents: "exact!", lines: 1, tokens: 0, size_bytes: 6, binary: false });
     await waitFor(() => expect(shown(chip("file"))).toBe("tmp/notes.md!"));
     expect(chip("file")).toBe(trigger);
+    expect(chip("file").getAttribute("href")).toBe("/tmp/notes.md!");
     expect(document.activeElement).toBe(trigger);
   });
 
@@ -686,7 +694,53 @@ describe("trailing punctuation and exact-file-exists resolution (T-655)", () => 
     await waitFor(() => expect(readFile).toHaveBeenCalledWith("/tmp/notes.md!", null, 0));
     await settle();
     expect(readFile.mock.calls.some((call) => call[0] === "/tmp/notes.md")).toBe(false);
+    expect(chip("file").hasAttribute("href")).toBe(false);
+    hover(chip("file"));
+    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    expect(peek.textContent).toContain("File unavailable");
+    expect(peek.textContent).toContain("Could not verify this file path right now.");
     fireEvent.click(chip("file"));
     expect(opened.files).toEqual([]);
+  });
+
+  it("never carries an explicit file preview to a different resolved path", async () => {
+    const { MarkdownPathLink } = await import("@/ui/features/chat/rendering/MarkdownPathLink");
+    files["/tmp/note.md"] = { contents: "plain contents\n", size_bytes: 15 };
+    files["/tmp/note.md!"] = { contents: "SECRET EXACT CONTENTS\n", size_bytes: 22 };
+    const view = render(<MarkdownPathLink href="/tmp/note.md">/tmp/note.md</MarkdownPathLink>);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+
+    hover(chip("file"));
+    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    const expand = await screen.findByRole("button", { name: "Expand" });
+    fireEvent.click(expand);
+    await waitFor(() => expect(peek.textContent).toContain("plain contents"));
+
+    readFile.mockClear();
+    view.rerender(
+      <MarkdownPathLink href="/tmp/note.md" data-trailing-punct="!">
+        /tmp/note.md
+      </MarkdownPathLink>,
+    );
+    await waitFor(() => expect(shown(chip("file"))).toBe("tmp/note.md!"));
+    await settle();
+    const nonMetadataReadsOnExact = readFile.mock.calls.filter(
+      (call) => call[0] === "/tmp/note.md!" && call[2] !== 0,
+    );
+    expect(nonMetadataReadsOnExact).toEqual([]);
+    expect(peek.textContent).not.toContain("SECRET EXACT CONTENTS");
+  });
+
+  it("does not absorb prose punctuation after a self-labeled explicit Markdown link", async () => {
+    files["/tmp/note.md"] = { contents: "plain", size_bytes: 5 };
+    files["/tmp/note.md."] = { contents: "dotted", size_bytes: 6 };
+    const view = render(<StreamdownMarkdown content="See [/tmp/note.md](/tmp/note.md)." />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(shown(chip("file"))).toBe("tmp/note.md");
+    expect(chip("file").getAttribute("href")).toBe("/tmp/note.md");
+    expect(view.container.textContent).toBe("See /tmp/note.md.");
+    expect(readFile.mock.calls.some((call) => call[0] === "/tmp/note.md.")).toBe(false);
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/tmp/note.md"]);
   });
 });

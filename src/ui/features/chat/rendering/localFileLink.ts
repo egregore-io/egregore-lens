@@ -39,6 +39,60 @@ const MARKDOWN_PROTECTED_SPAN_RE = new RegExp(
 );
 const BARE_LOCAL_PATH_RE =
   /(^|[\s([<{'"\u201c\u2018])(\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+(?:[>"'\u201d\u2019\u00bb]+[),.;:!?\]}]*)?)/g;
+export interface BareLocalFilePathMatch {
+  start: number;
+  end: number;
+  path: string;
+  trailingPunct: string;
+}
+
+export function localizeMarkdownFileUrls(content: string): string {
+  if (!/file:\/\//i.test(content)) return content;
+  let result = "";
+  let at = 0;
+  for (const { start, end } of markdownCodeRanges(content)) {
+    result += localizeMarkdownLine(content.slice(at, start));
+    result += localizeMarkdownLink(content.slice(start, end));
+    at = end;
+  }
+  return result + localizeMarkdownLine(content.slice(at));
+}
+
+function localizeMarkdownLine(line: string): string {
+  let next = "";
+  let index = 0;
+  MARKDOWN_PROTECTED_SPAN_RE.lastIndex = 0;
+  for (const match of line.matchAll(MARKDOWN_PROTECTED_SPAN_RE)) {
+    const start = match.index ?? 0;
+    next += line.slice(index, start);
+    next += localizeMarkdownLink(match[0]);
+    index = start + match[0].length;
+  }
+  return next + line.slice(index);
+}
+
+export function scanBareLocalFilePaths(text: string): BareLocalFilePathMatch[] {
+  if (!text.includes("/")) return [];
+  const matches: BareLocalFilePathMatch[] = [];
+  BARE_LOCAL_PATH_RE.lastIndex = 0;
+  for (const match of text.matchAll(BARE_LOCAL_PATH_RE)) {
+    const fullStart = match.index ?? 0;
+    const prefix = match[1] ?? "";
+    const token = match[2] ?? "";
+    const [candidate, rawTrailing] = splitTrailingPathPunctuation(token);
+    if (!shouldLinkifyBareLocalPath(candidate)) continue;
+    const trailingPunct = sanitizeTrailingPathPunctuation(rawTrailing.slice(0, 16)) ?? "";
+    const start = fullStart + prefix.length;
+    matches.push({
+      start,
+      end: start + candidate.length + trailingPunct.length,
+      path: candidate,
+      trailingPunct,
+    });
+  }
+  return matches;
+}
+
 export function linkifyBareLocalFilePaths(content: string): string {
   if (!content.includes("/")) return content;
   let result = "";

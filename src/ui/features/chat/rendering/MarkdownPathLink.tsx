@@ -26,6 +26,7 @@ export {
   exactLocalFileCandidates,
   isLinkableLocalPath,
   linkifyBareLocalFilePaths,
+  localizeMarkdownFileUrls,
   parseLocalFileLink,
   sanitizeTrailingPathPunctuation,
   splitTrailingPathPunctuation,

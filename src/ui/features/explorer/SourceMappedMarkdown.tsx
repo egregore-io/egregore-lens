@@ -26,7 +26,7 @@ import StreamdownMarkdown, {
   type AssistantMarkdownComponents,
 } from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { ChatMarkdownTable } from "@/ui/features/chat/rendering/ChatMarkdownTable";
-import { linkifyBareLocalFilePaths } from "@/ui/features/chat/rendering/MarkdownPathLink";
+import { localizeMarkdownFileUrls } from "@/ui/features/chat/rendering/MarkdownPathLink";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import {
   BLOCK_KIND_ATTRIBUTE,
@@ -149,7 +149,7 @@ function SourceSection(props: BlockProps) {
 }
 
 export function SourceMappedMarkdown({ markdown }: { markdown: string }) {
-  const spans = useMemo(() => markdownSourceSpans(linkifyBareLocalFilePaths(markdown)), [markdown]);
+  const spans = useMemo(() => markdownSourceSpans(localizeMarkdownFileUrls(markdown)), [markdown]);
   return (
     <Spans.Provider value={spans}>
       <StreamdownMarkdown

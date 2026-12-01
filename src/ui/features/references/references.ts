@@ -10,6 +10,7 @@
 import {
   isLinkableLocalPath,
   parseLocalFileLink,
+  scanBareLocalFilePaths,
   splitTrailingPathPunctuation,
 } from "@/ui/features/chat/rendering/localFileLink";
 
@@ -1113,56 +1114,6 @@ function settleOpenCode(tree: MdNode): MdNode | null {
 
 const TRAILING_PATH_PUNCT_START = /^[),.;:!?\]}>"'\u201d\u2019\u00bb]{1,16}/;
 
-function mdastPlainText(node: MdNode): string {
-  if (node.type === "text" || node.type === "inlineCode") return node.value ?? "";
-  if (!node.children?.length) return "";
-  return node.children.map(mdastPlainText).join("");
-}
-
-function isBareLocalPathLinkNode(node: MdNode): boolean {
-  if (node.type !== "link" || typeof node.url !== "string" || !node.children?.length) return false;
-  if (!node.children.every((child) => child.type === "text")) return false;
-  const plain = mdastPlainText(node);
-  if (!plain) return false;
-  if (plain === node.url && parseLocalFileLink({ href: node.url, text: plain }) !== null) {
-    return true;
-  }
-  if (
-    node.title === `${REFERENCE_TITLE}path` &&
-    plain.startsWith("~/") &&
-    node.url === `${REFERENCE_SCHEME}path:${encodeURIComponent(plain)}`
-  ) {
-    return true;
-  }
-  return false;
-}
-
-function attachTrailingPathPunctuation(nodes: MdNode[]): MdNode[] {
-  let changed = false;
-  const out: MdNode[] = [];
-  for (let i = 0; i < nodes.length; i += 1) {
-    const node = nodes[i];
-    if (isBareLocalPathLinkNode(node) && i + 1 < nodes.length) {
-      const sibling = nodes[i + 1];
-      if (sibling.type === "text" && sibling.value) {
-        const match = TRAILING_PATH_PUNCT_START.exec(sibling.value);
-        if (match) {
-          const leading = match[0];
-          const rest = sibling.value.slice(leading.length);
-          const hProperties = { ...(node.data?.hProperties ?? {}), "data-trailing-punct": leading };
-          out.push({ ...node, data: { ...(node.data ?? {}), hProperties } });
-          if (rest) out.push({ ...sibling, value: rest });
-          i += 1;
-          changed = true;
-          continue;
-        }
-      }
-    }
-    out.push(node);
-  }
-  return changed ? out : nodes;
-}
-
 /**
  * An inline code span with links inside it: still one `<code>` element (the
  * code look), its text split around the references, each a marked link.
@@ -1170,16 +1121,68 @@ function attachTrailingPathPunctuation(nodes: MdNode[]): MdNode[] {
 function codeWithLinks(value: string, links: CodeSpanLink[]): MdNode {
   const children: MdNode[] = [];
   let at = 0;
-  for (const link of links) {
+  for (let i = 0; i < links.length; i += 1) {
+    const link = links[i];
+    if (link.start < at) continue;
     if (link.start > at) children.push({ type: "text", value: value.slice(at, link.start) });
-    children.push(markedLink(link.url, link.kind, [{ type: "text", value: value.slice(link.start, link.end) }]));
-    at = link.end;
+    const nextStart = i + 1 < links.length ? links[i + 1].start : value.length;
+    let trailingPunct: string | undefined;
+    if (link.kind === "path") {
+      const punctMatch = TRAILING_PATH_PUNCT_START.exec(value.slice(link.end, nextStart));
+      if (punctMatch) trailingPunct = punctMatch[0];
+    }
+    const node = markedLink(link.url, link.kind, [{ type: "text", value: value.slice(link.start, link.end) }]);
+    children.push(
+      trailingPunct
+        ? { ...node, data: { ...(node.data ?? {}), hProperties: { "data-trailing-punct": trailingPunct } } }
+        : node,
+    );
+    at = link.end + (trailingPunct?.length ?? 0);
   }
   if (at < value.length) children.push({ type: "text", value: value.slice(at) });
-  return { type: "lensCodeReferences", data: { hName: "code" }, children: attachTrailingPathPunctuation(children) };
+  return { type: "lensCodeReferences", data: { hName: "code" }, children };
 }
 
 type LinkBudget = { left: number; open: MdNode | null };
+
+function pushScannedSegment(
+  segment: string,
+  segmentOffset: number,
+  inLabel: (from: number, to: number) => boolean,
+  budget: LinkBudget,
+  out: MdNode[],
+  originalNode?: MdNode,
+): void {
+  if (!segment) return;
+  if (budget.left <= 0) {
+    out.push(originalNode ?? { type: "text", value: segment });
+    return;
+  }
+  const spans = scanReferences(segment, budget.left);
+  let at = 0;
+  for (let i = 0; i < spans.length; i += 1) {
+    const span = spans[i];
+    if (span.start < at) continue;
+    if (inLabel(segmentOffset + span.start, segmentOffset + span.end)) continue;
+    if (span.start > at) out.push({ type: "text", value: segment.slice(at, span.start) });
+    const nextStart = i + 1 < spans.length ? spans[i + 1].start : segment.length;
+    let trailingPunct: string | undefined;
+    if (isHomePath(span.ref)) {
+      const punctMatch = TRAILING_PATH_PUNCT_START.exec(segment.slice(span.end, nextStart));
+      if (punctMatch) trailingPunct = punctMatch[0];
+    }
+    const link = linkNode(span.ref, [{ type: "text", value: segment.slice(span.start, span.end) }]);
+    out.push(
+      trailingPunct
+        ? { ...link, data: { ...(link.data ?? {}), hProperties: { "data-trailing-punct": trailingPunct } } }
+        : link,
+    );
+    budget.left -= 1;
+    at = span.end + (trailingPunct?.length ?? 0);
+  }
+  if (at === 0) out.push(originalNode ?? { type: "text", value: segment });
+  else if (at < segment.length) out.push({ type: "text", value: segment.slice(at) });
+}
 
 function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMarkdownOptions): void {
   const children = parent.children;
@@ -1201,24 +1204,43 @@ function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMark
       next.push(child);
       continue;
     }
-    if (budget.left <= 0 || raw > 0) {
+    if (raw > 0) {
       if (child.type === "html") raw = rawDepth(raw, child.value ?? "");
       next.push(child);
       continue;
     }
     if (child.type === "text" && child.value) {
-      let at = 0;
-      for (const span of scanReferences(child.value, budget.left)) {
-        if (inLabel(at0 + span.start, at0 + span.end)) continue;
-        if (span.start > at) next.push({ type: "text", value: child.value.slice(at, span.start) });
-        next.push(linkNode(span.ref, [{ type: "text", value: child.value.slice(span.start, span.end) }]));
-        budget.left -= 1;
-        at = span.end;
+      const hits = scanBareLocalFilePaths(child.value);
+      if (!hits.length) {
+        pushScannedSegment(child.value, at0, inLabel, budget, next, child);
+        continue;
       }
-      next.push(at === 0 ? child : { type: "text", value: child.value.slice(at) });
+      let cursor = 0;
+      for (const hit of hits) {
+        if (inLabel(at0 + hit.start, at0 + hit.start + hit.path.length)) continue;
+        if (hit.start > cursor) {
+          pushScannedSegment(child.value.slice(cursor, hit.start), at0 + cursor, inLabel, budget, next);
+        }
+        next.push({
+          type: "link",
+          url: hit.path,
+          children: [{ type: "text", value: hit.path }],
+          ...(hit.trailingPunct ? { data: { hProperties: { "data-trailing-punct": hit.trailingPunct } } } : {}),
+        });
+        cursor = hit.end;
+      }
+      if (cursor === 0) {
+        pushScannedSegment(child.value, at0, inLabel, budget, next, child);
+      } else if (cursor < child.value.length) {
+        pushScannedSegment(child.value.slice(cursor), at0 + cursor, inLabel, budget, next);
+      }
       continue;
     }
     if (child.type === "inlineCode") {
+      if (budget.left <= 0) {
+        next.push(child);
+        continue;
+      }
       // An inline code span links what prose would (Earl: agents backtick
       // ticket numbers and paths): a span that is exactly one reference is
       // that link around the code; a longer span links only its references,
@@ -1239,9 +1261,8 @@ function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMark
     else if (!OPAQUE.has(child.type)) linkChildren(child, budget, options);
     next.push(child);
   }
-  const finalNext = attachTrailingPathPunctuation(next);
-  if (finalNext.length !== children.length || finalNext.some((node, index) => node !== children[index])) {
-    parent.children = finalNext;
+  if (next.length !== children.length || next.some((node, index) => node !== children[index])) {
+    parent.children = next;
   }
 }
 

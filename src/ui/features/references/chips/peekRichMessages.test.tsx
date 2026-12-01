@@ -424,4 +424,17 @@ describe("T-621 rich message rendering in AgentPeekCard and ChannelPeekCard", ()
     render(<PeekMessageBody content={rawExample} alreadyDecoded />);
     expect(document.body.textContent).toContain("nexus.agent-hook/v1");
   });
+
+  it("renders Markdown images as inert labels with zero <img> elements on hover (T-621 R2)", async () => {
+    const markdownWithImage =
+      "Check ![architecture diagram](https://attacker.example/pixel.png) and ![](https://attacker.example/blank.png) before merging.";
+    render(<PeekMessageBody content={markdownWithImage} alreadyDecoded />);
+
+    await waitFor(() => {
+      expect(screen.getByText("architecture diagram")).toBeTruthy();
+      expect(screen.getByText("Image")).toBeTruthy();
+    });
+    expect(document.querySelectorAll("img")).toHaveLength(0);
+    expect(document.querySelectorAll('[data-peek-inert-image="true"]')).toHaveLength(2);
+  });
 });

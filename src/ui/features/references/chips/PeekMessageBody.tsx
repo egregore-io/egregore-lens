@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Check, Copy, Paperclip } from "lucide-react";
+import { Check, Copy, Image as ImageIcon, Paperclip } from "lucide-react";
 import {
   parseNexusAttachmentRefs,
   stripNexusAttachmentBlock,
@@ -10,7 +10,10 @@ import {
   type ChatQuoteNavigation,
 } from "@/ui/features/chat/quotes/ChatQuoteCards";
 import { parseQuotedMessage } from "@/ui/features/chat/quotes/chatQuotes";
-import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
+import {
+  AssistantMarkdown,
+  type AssistantMarkdownComponents,
+} from "@/ui/features/chat/rendering/xmlRenderers";
 import { ReferenceBudget } from "../ReferenceBudget";
 import { ReferenceScope, ReferenceText, useReferenceScope } from "../ReferenceLink";
 import type { ReferenceScope as ReferenceScopeValue } from "../references";
@@ -23,6 +26,32 @@ import { decodePeekMessageText, peekMarkdownMode } from "./peekMessageContent";
 const INERT_PEEK_QUOTE_NAVIGATION: ChatQuoteNavigation = {
   canReveal: () => false,
   reveal() {},
+};
+
+/**
+ * Passive hover peeks never mount `<img src>` elements for untrusted Markdown
+ * images (which would trigger automatic external or local fetches on hover).
+ * Render a compact inert label chip instead, leaving full transcript Markdown
+ * rendering untouched.
+ */
+const PEEK_MARKDOWN_COMPONENTS: AssistantMarkdownComponents = {
+  img({ alt, title, src }) {
+    const label =
+      (typeof alt === "string" && alt.trim()) ||
+      (typeof title === "string" && title.trim()) ||
+      "Image";
+    const srcText = typeof src === "string" ? src.trim() : "";
+    return (
+      <span
+        className="lens-peek-attachment-chip"
+        data-peek-inert-image="true"
+        title={srcText ? `${label} (${srcText})` : label}
+      >
+        <ImageIcon className="lens-peek-attachment-icon" aria-hidden="true" />
+        <span className="lens-peek-attachment-label">{label}</span>
+      </span>
+    );
+  },
 };
 
 export interface PeekMessageBodyProps {
@@ -113,6 +142,7 @@ export function PeekMessageBody({
               >
                 <AssistantMarkdown
                   content={visibleContent}
+                  components={PEEK_MARKDOWN_COMPONENTS}
                   mode={peekMarkdownMode(streaming)}
                   parseIncompleteMarkdown={streaming}
                   htmlAsText

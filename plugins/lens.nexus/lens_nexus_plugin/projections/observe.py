@@ -2715,6 +2715,11 @@ class ObserveReader:
                         {
                             "op": "queue_transition",
                             "command": command,
+                            **(
+                                {"terminalReceiptOnly": True}
+                                if command.get("state") == "completed"
+                                else {}
+                            ),
                             "queueRevision": int(event.get("seq") or 0),
                             "queueSequence": int(event.get("seq") or 0),
                         }

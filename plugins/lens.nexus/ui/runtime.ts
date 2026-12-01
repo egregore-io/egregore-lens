@@ -664,8 +664,17 @@ export class NexusUi {
       ].includes(mutation.op)
     )
       return null;
+    const {
+      terminalReceiptOnly,
+      terminalReceiptProvesDelivered,
+      ...rest
+    } = mutation;
     return {
-      ...mutation,
+      ...rest,
+      ...(terminalReceiptOnly === true ? { terminalReceiptOnly: true } : {}),
+      ...(terminalReceiptProvesDelivered === true
+        ? { terminalReceiptProvesDelivered: true }
+        : {}),
       correlationCurrent: Boolean(
         this.sessionSourceGeneration &&
         mutation.sourceGeneration === this.sessionSourceGeneration,
@@ -6460,7 +6469,15 @@ export class NexusUi {
             runtimeSessionId: lane.args.sessionId,
             op: "queue_transition",
             ...(validTerminal && !validQueueTerminal
-              ? { terminalReceiptOnly: true }
+              ? {
+                  terminalReceiptOnly: true,
+                  ...(terminal.state === "completed" &&
+                  terminal.commandKind === "harness.prompt" &&
+                  (terminal.result as { delivered?: unknown } | undefined)
+                    ?.delivered === true
+                    ? { terminalReceiptProvesDelivered: true }
+                    : {}),
+                }
               : {}),
             command: {
               ...prior,

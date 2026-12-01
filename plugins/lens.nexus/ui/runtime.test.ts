@@ -1434,6 +1434,159 @@ describe("NexusUi session runtime contract", () => {
         vi.useRealTimers();
       }
     });
+
+    it("forwards strict terminalReceiptOnly: true from live stream input.ack mutations so same-clock nativeQueued restores", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("window", {
+        setTimeout: globalThis.setTimeout,
+        clearTimeout: globalThis.clearTimeout,
+      });
+      let snapshotSeq = 0;
+      const { ctx, emit } = fakeCtx({
+        ...CONNECTED,
+        queue_snapshot: () => ({
+          target,
+          sessionId: authority.sessionId,
+          sourceGeneration: "source",
+          turnActive: true,
+          steerCapability: "none",
+          seq: snapshotSeq,
+          revision: snapshotSeq,
+          commands: [],
+        }),
+      });
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        const lane = ui.sessionLaneKey(target, authority);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        await ui.refreshQueueProjection(target, authority);
+
+        // 1) A live stream queue_transition tagged terminalReceiptOnly: true (observe.py input.ack completed)
+        // must survive fenceSessionMutation -> flushSessionMutations intact.
+        const cmd1 = "cmd-input-ack-1";
+        const cm1 = "cm-input-ack-1";
+        const text1 = "input ack completed";
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "queue_transition",
+          terminalReceiptOnly: true,
+          queueSequence: 2,
+          queueRevision: 2,
+          command: {
+            commandId: cmd1,
+            clientMessageId: cm1,
+            sessionId: authority.sessionId,
+            text: text1,
+            state: "completed",
+            mode: "queue",
+            createdAt: 100,
+            sequence: 2,
+            revision: 2,
+            correlationOwned: true,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(16);
+
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "queue_transition",
+          queueSequence: 2,
+          queueRevision: 2,
+          command: {
+            commandId: cmd1,
+            clientMessageId: cm1,
+            sessionId: authority.sessionId,
+            text: text1,
+            state: "completed",
+            nativeQueued: true,
+            mode: "queue",
+            createdAt: 100,
+            sequence: 2,
+            revision: 2,
+            correlationOwned: true,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(16);
+
+        expect(ui.queueProjection(target, authority).messages).toEqual([
+          expect.objectContaining({
+            commandId: cmd1,
+            clientMessageId: cm1,
+            deliveryEvidence: "native_queued",
+          }),
+        ]);
+
+        // 2) Non-boolean terminalReceiptOnly ("true") must NOT be treated as true.
+        const cmd2 = "cmd-input-ack-2";
+        const cm2 = "cm-input-ack-2";
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "queue_transition",
+          terminalReceiptOnly: "true",
+          queueSequence: 3,
+          queueRevision: 3,
+          command: {
+            commandId: cmd2,
+            clientMessageId: cm2,
+            sessionId: authority.sessionId,
+            text: "non-boolean tag",
+            state: "completed",
+            mode: "queue",
+            createdAt: 101,
+            sequence: 3,
+            revision: 3,
+            correlationOwned: true,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(16);
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "queue_transition",
+          queueSequence: 3,
+          queueRevision: 3,
+          command: {
+            commandId: cmd2,
+            clientMessageId: cm2,
+            sessionId: authority.sessionId,
+            text: "non-boolean tag",
+            state: "completed",
+            nativeQueued: true,
+            mode: "queue",
+            createdAt: 101,
+            sequence: 3,
+            revision: 3,
+            correlationOwned: true,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(16);
+        expect(ui.sessionStream.getSnapshot(lane).queueCommands.get(cmd2)?.nativeQueued).toBeUndefined();
+      } finally {
+        ui.dispose();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe("persistent queue dismissal", () => {

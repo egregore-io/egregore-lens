@@ -359,6 +359,8 @@ export type NexusSessionStreamMutation = {
   callerPrincipalId?: string | null;
   /** Internal provenance: terminal came from a receipt (no `nativeQueued` field). */
   terminalReceiptOnly?: boolean;
+  /** Internal provenance: receipt is a `harness.prompt` with `result.delivered === true`. */
+  terminalReceiptProvesDelivered?: boolean;
 };
 
 /** Gateway queue wire contract phases (Paul,
@@ -1670,23 +1672,19 @@ export class NexusSessionStreamStore {
         receipt.seq >= (known.sequence ?? 0) &&
         receipt.revision >= (known.revision ?? 0)
       ) {
-        const clockAdvanced =
-          compareQueueClock(
-            receipt.seq,
-            receipt.revision,
-            known.sequence ?? 0,
-            known.revision ?? 0,
-          ) > 0;
         const receiptProvesDelivered =
           receipt.commandKind === "harness.prompt" &&
           (receipt.result as { delivered?: unknown } | undefined)?.delivered ===
             true;
-        const wasNativeQueued =
-          known.state === "completed" && known.nativeQueued === true;
-        const closingDelivered =
-          wasNativeQueued && clockAdvanced && receiptProvesDelivered;
-        const preservedNativeQueued =
-          receipt.state === "completed" && wasNativeQueued && !closingDelivered;
+        const preservedNativeQueued = applyReceiptOnlyCompletionProvenance(
+          ordering,
+          known,
+          receipt.commandId,
+          receipt.state,
+          receipt.seq,
+          receipt.revision,
+          receiptProvesDelivered,
+        );
         queueTerminal = {
           ...known,
           state: receipt.state,
@@ -1706,22 +1704,6 @@ export class NexusSessionStreamStore {
         }
         queueCommands.set(receipt.commandId, queueTerminal);
         rememberQueueEvidence(ordering, queueTerminal, receipt.seq);
-        if (
-          receipt.state === "completed" &&
-          !closingDelivered &&
-          ((wasNativeQueued && clockAdvanced) ||
-            known.state !== "completed" ||
-            ordering.receiptOnlyCompletions.has(receipt.commandId))
-        ) {
-          rememberReceiptOnlyCompletion(
-            ordering,
-            receipt.commandId,
-            receipt.seq,
-            receipt.revision,
-          );
-        } else {
-          ordering.receiptOnlyCompletions.delete(receipt.commandId);
-        }
       }
       this.commit(mutation.session, {
         ...current,
@@ -2329,27 +2311,26 @@ export class NexusSessionStreamStore {
         createdAt:
           mutation.command.createdAt || previous?.createdAt || Date.now(),
       };
+      const preservedReceiptOnlyNativeQueued =
+        mutation.terminalReceiptOnly === true
+          ? applyReceiptOnlyCompletionProvenance(
+              ordering,
+              previous,
+              updated.commandId,
+              updated.state,
+              sequence,
+              updated.revision ?? 0,
+              mutation.terminalReceiptProvesDelivered === true,
+            )
+          : (ordering.receiptOnlyCompletions.delete(updated.commandId), false);
       if (
-        !(
-          mutation.command.state === "completed" &&
-          mutation.command.nativeQueued === true
-        )
+        (mutation.command.state === "completed" &&
+          mutation.command.nativeQueued === true) ||
+        preservedReceiptOnlyNativeQueued
       ) {
-        delete updated.nativeQueued;
-      }
-      if (mutation.terminalReceiptOnly === true) {
-        if (updated.state === "completed" && updated.nativeQueued !== true) {
-          rememberReceiptOnlyCompletion(
-            ordering,
-            updated.commandId,
-            sequence,
-            updated.revision ?? 0,
-          );
-        } else {
-          ordering.receiptOnlyCompletions.delete(updated.commandId);
-        }
+        updated.nativeQueued = true;
       } else {
-        ordering.receiptOnlyCompletions.delete(updated.commandId);
+        delete updated.nativeQueued;
       }
       queueCommands.set(mutation.command.commandId, updated);
       trimQueueCommands(queueCommands, current.nativeSubmissions);
@@ -3300,6 +3281,42 @@ function rememberReceiptOnlyCompletion(
     if (oldest === undefined) break;
     ordering.receiptOnlyCompletions.delete(oldest);
   }
+}
+
+function applyReceiptOnlyCompletionProvenance(
+  ordering: QueueOrdering,
+  previous: NexusQueueCommand | undefined,
+  commandId: string,
+  nextState: NexusQueueState,
+  sequence: number,
+  revision: number,
+  provesDelivered: boolean,
+): boolean {
+  const wasNativeQueued =
+    previous?.state === "completed" && previous.nativeQueued === true;
+  const clockAdvanced =
+    compareQueueClock(
+      sequence,
+      revision,
+      previous?.sequence ?? 0,
+      previous?.revision ?? 0,
+    ) > 0;
+  const closingDelivered =
+    wasNativeQueued && clockAdvanced && provesDelivered;
+  const preservedNativeQueued =
+    nextState === "completed" && wasNativeQueued && !closingDelivered;
+  if (
+    nextState === "completed" &&
+    !closingDelivered &&
+    ((wasNativeQueued && clockAdvanced) ||
+      previous?.state !== "completed" ||
+      ordering.receiptOnlyCompletions.has(commandId))
+  ) {
+    rememberReceiptOnlyCompletion(ordering, commandId, sequence, revision);
+  } else {
+    ordering.receiptOnlyCompletions.delete(commandId);
+  }
+  return preservedNativeQueued;
 }
 
 function enrichVisibleQueueIdentity(

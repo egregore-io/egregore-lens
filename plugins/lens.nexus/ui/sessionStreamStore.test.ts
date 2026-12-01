@@ -3383,6 +3383,64 @@ describe("evictTranscriptCache (T-645)", () => {
 });
 
 describe("T-629 nativeQueued receipt race and snapshot retention", () => {
+  it("review: a receipt-only completion cannot erase a verified native hold", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("otto", "s_otto");
+    const held: NexusQueueCommand = {
+      commandId: "cmd-1", clientMessageId: "client-1", sessionId: "s_otto",
+      text: "waiting in agy", state: "completed", nativeQueued: true,
+      mode: "queue", createdAt: 1, sequence: 10, revision: 3, correlationOwned: true,
+    };
+    store.apply({ session: "otto", runtimeSessionId: "s_otto", op: "queue_transition",
+      correlationCurrent: true, command: held });
+    const receiptOnly: NexusQueueCommand = {
+      commandId: held.commandId, clientMessageId: held.clientMessageId,
+      sessionId: held.sessionId, text: held.text, state: "completed",
+      createdAt: held.createdAt, sequence: 15, revision: 4, correlationOwned: true,
+    };
+    store.apply({ session: "otto", runtimeSessionId: "s_otto", op: "queue_transition",
+      correlationCurrent: true, terminalReceiptOnly: true, command: receiptOnly });
+    expect.soft(store.getSnapshot("otto").queueCommands.get("cmd-1")?.nativeQueued).toBe(true);
+    store.apply({ session: "otto", runtimeSessionId: "s_otto", op: "queue_snapshot",
+      queueSequence: 16, queueRevision: 4, commands: [] });
+    expect.soft(store.getSnapshot("otto").queueCommands.get("cmd-1")?.nativeQueued).toBe(true);
+
+    // Subsequent canonical same-clock (15, 4) queue_transition without nativeQueued clears it cleanly.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_transition",
+      correlationCurrent: true,
+      queueSequence: 15,
+      queueRevision: 4,
+      command: receiptOnly,
+    });
+    expect(store.getSnapshot("otto").queueCommands.get("cmd-1")?.nativeQueued).toBeUndefined();
+
+    // A terminalReceiptOnly transition with terminalReceiptProvesDelivered: true clears immediately.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_transition",
+      correlationCurrent: true,
+      command: { ...held, commandId: "cmd-2", clientMessageId: "client-2" },
+    });
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_transition",
+      correlationCurrent: true,
+      terminalReceiptOnly: true,
+      terminalReceiptProvesDelivered: true,
+      command: {
+        ...receiptOnly,
+        commandId: "cmd-2",
+        clientMessageId: "client-2",
+      },
+    });
+    expect(store.getSnapshot("otto").queueCommands.get("cmd-2")?.nativeQueued).toBeUndefined();
+  });
+
   const receiptBase = {
     session: "otto",
     runtimeSessionId: "s_otto",

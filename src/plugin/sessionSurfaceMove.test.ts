@@ -16,6 +16,7 @@ import {
 import { NavigationProvider } from "@/stores/workbench/navigation/NavigationProvider";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import {
+  closeFloatingSurface,
   closeSurface,
   createDefaultLayout,
   createIdFactory,
@@ -53,6 +54,9 @@ function makeLayoutHarness() {
     get state() {
       return state;
     },
+    getState() {
+      return state;
+    },
     openSurface(input: SurfaceOpenInput) {
       const res = openSurface(state, input, ids);
       state = res.state;
@@ -66,6 +70,9 @@ function makeLayoutHarness() {
     },
     closeSurface(surfaceId: string) {
       state = closeSurface(state, surfaceId, ids);
+    },
+    closeFloatingSurface(overlayId: string) {
+      state = closeFloatingSurface(state, overlayId, ids);
     },
     updateSurfaceParams(surfaceId: string, params: Record<string, unknown>, options?: { title?: string }) {
       state = updateSurfaceParams(state, surfaceId, params, options);
@@ -401,6 +408,9 @@ describe("T-638 openOrMoveBoundChatSurface", () => {
     const closeSurfaceSpy = vi.fn((surfaceId: string) => {
       liveState = closeSurface(liveState, surfaceId, ids);
     });
+    const closeFloatingSurfaceSpy = vi.fn((overlayId: string) => {
+      liveState = closeFloatingSurface(liveState, overlayId, ids);
+    });
     const focusSurfaceSpy = vi.fn((surfaceId: string) => {
       liveState = focusSurface(liveState, surfaceId);
     });
@@ -414,6 +424,7 @@ describe("T-638 openOrMoveBoundChatSurface", () => {
       }),
       focusSurface: focusSurfaceSpy,
       closeSurface: closeSurfaceSpy,
+      closeFloatingSurface: closeFloatingSurfaceSpy,
       updateSurfaceParams: updateSurfaceParamsSpy,
       restoreRegion: vi.fn(),
       restoreMaximizedSurface: vi.fn(),
@@ -426,6 +437,7 @@ describe("T-638 openOrMoveBoundChatSurface", () => {
       | "moveSurface"
       | "focusSurface"
       | "closeSurface"
+      | "closeFloatingSurface"
       | "updateSurfaceParams"
       | "restoreRegion"
       | "restoreMaximizedSurface"
@@ -644,5 +656,195 @@ describe("T-638 openOrMoveBoundChatSurface", () => {
     expect(layout.state.surfaces[sideChatInput.surfaceId!]?.params?.sourceSurfaceId).toBe(
       splitUnboundId,
     );
+  });
+
+  it("moves a popped-out originally unbound main nexus-conversation into right rail without leaving a duplicate float (T-638 R3)", () => {
+    const layout = makeLayoutHarness();
+    const mainConvId = layout.openSurface({
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: "extension:lens.nexus:nexus-conversation:main",
+      title: "ada",
+      placement: "tab",
+      regionAffinity: "main",
+      navProvenance: markNavDriven("to"),
+      params: { ...sideChatInput.params },
+    });
+    layout.float(mainConvId);
+    expect(layout.state.floating.map((f) => f.ref.surfaceId)).toEqual([mainConvId]);
+
+    const outcome = openOrMoveBoundChatSurface({
+      layout,
+      extensionId: "lens.nexus",
+      targetRegion: "right",
+      params: { ...sideChatInput.params },
+      chatBinding: binding,
+      title: "ada",
+      openInputs: [sideChatInput],
+    });
+
+    expect(outcome).toBe("moved");
+    expect(layout.state.floating).toHaveLength(0);
+    expect(layout.state.surfaces[mainConvId]).toBeUndefined();
+    expect(findSurfaceRegion(layout.state, sideChatInput.surfaceId!)).toBe("right");
+    expect(layout.state.regions.right.activeSurfaceId).toBe(sideChatInput.surfaceId);
+    expect(allSurfaceIdsForAda(layout.state)).toEqual([sideChatInput.surfaceId]);
+    expect(layout.state.surfaces[sideChatInput.surfaceId!]?.params?.sourceSurfaceId).toBe(
+      mainConvId,
+    );
+  });
+
+  it("refuses moving a popped-out originally unbound nexus-conversation to right rail when locked-closed or exclusive without closing the float (T-638 R3)", () => {
+    // 1) Exclusive right occupant refuses and keeps floating overlay intact.
+    const layoutExclusive = makeLayoutHarness();
+    const exclusiveId = layoutExclusive.openSurface({
+      kind: "extension",
+      extensionId: "lens.other",
+      extensionSurfaceId: "exclusive-inspector",
+      surfaceId: "extension:lens.other:exclusive-inspector:right",
+      title: "Exclusive",
+      placement: "tab",
+      regionAffinity: "right",
+      regionClaim: "exclusive",
+      exit: {
+        kind: "close-surface",
+        surfaceId: "extension:lens.other:exclusive-inspector:right",
+      },
+    });
+    const floatingConvExclusive = layoutExclusive.openSurface({
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: "extension:lens.nexus:nexus-conversation:main",
+      title: "ada",
+      placement: "tab",
+      regionAffinity: "main",
+      navProvenance: markNavDriven("to"),
+      params: { ...sideChatInput.params },
+    });
+    layoutExclusive.float(floatingConvExclusive);
+
+    const exclusiveOutcome = openOrMoveBoundChatSurface({
+      layout: layoutExclusive,
+      extensionId: "lens.nexus",
+      targetRegion: "right",
+      params: { ...sideChatInput.params },
+      chatBinding: binding,
+      title: "ada",
+      openInputs: [sideChatInput],
+    });
+    expect(exclusiveOutcome).toBe("refused");
+    expect(layoutExclusive.state.floating.map((f) => f.ref.surfaceId)).toEqual([
+      floatingConvExclusive,
+    ]);
+    expect(findSurfaceRegion(layoutExclusive.state, exclusiveId)).toBe("right");
+    expect(allSurfaceIdsForAda(layoutExclusive.state)).toEqual([floatingConvExclusive]);
+
+    // 2) Locked-closed right rail refuses and keeps floating overlay intact.
+    const layoutLocked = makeLayoutHarness();
+    const floatingConvLocked = layoutLocked.openSurface({
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: "extension:lens.nexus:nexus-conversation:main",
+      title: "ada",
+      placement: "tab",
+      regionAffinity: "main",
+      navProvenance: markNavDriven("to"),
+      params: { ...sideChatInput.params },
+    });
+    layoutLocked.float(floatingConvLocked);
+    setActiveViewSlotLocks({ right: { mode: "locked-closed" } });
+
+    const lockedOutcome = openOrMoveBoundChatSurface({
+      layout: layoutLocked,
+      extensionId: "lens.nexus",
+      targetRegion: "right",
+      params: { ...sideChatInput.params },
+      chatBinding: binding,
+      title: "ada",
+      openInputs: [sideChatInput],
+    });
+    expect(lockedOutcome).toBe("refused");
+    expect(layoutLocked.state.floating.map((f) => f.ref.surfaceId)).toEqual([
+      floatingConvLocked,
+    ]);
+    expect(allSurfaceIdsForAda(layoutLocked.state)).toEqual([floatingConvLocked]);
+  });
+
+  it("docks a popped-out already-bound nexus-side-chat into right rail and main preserving surfaceId with zero duplicates (T-638 R3)", () => {
+    // 1) Floating bound nexus-side-chat -> Open in rail
+    const railLayout = makeLayoutHarness();
+    const sideIdRail = railLayout.openSurface(sideChatInput);
+    railLayout.float(sideIdRail);
+    expect(railLayout.state.floating.map((f) => f.ref.surfaceId)).toEqual([sideIdRail]);
+
+    const movedToRail = openOrMoveBoundChatSurface({
+      layout: railLayout,
+      extensionId: "lens.nexus",
+      targetRegion: "right",
+      params: { ...sideChatInput.params, target: "ada-rail" },
+      chatBinding: binding,
+      title: "ada-rail",
+      openInputs: [sideChatInput],
+    });
+    expect(movedToRail).toBe("moved");
+    expect(railLayout.state.floating).toHaveLength(0);
+    expect(findSurfaceRegion(railLayout.state, sideIdRail)).toBe("right");
+    expect(railLayout.state.surfaces[sideIdRail]?.title).toBe("ada-rail");
+    expect(allSurfaceIdsForAda(railLayout.state)).toEqual([sideIdRail]);
+
+    // 2) Floating bound nexus-side-chat -> Open in main
+    const mainLayout = makeLayoutHarness();
+    const sideIdMain = mainLayout.openSurface(sideChatInput);
+    mainLayout.float(sideIdMain);
+    expect(mainLayout.state.floating.map((f) => f.ref.surfaceId)).toEqual([sideIdMain]);
+
+    const movedToMain = openOrMoveBoundChatSurface({
+      layout: mainLayout,
+      extensionId: "lens.nexus",
+      targetRegion: "main",
+      params: { ...sideChatInput.params, target: "ada-main" },
+      chatBinding: binding,
+      title: "ada-main",
+    });
+    expect(movedToMain).toBe("moved");
+    expect(mainLayout.state.floating).toHaveLength(0);
+    expect(findSurfaceRegion(mainLayout.state, sideIdMain)).toBe("main");
+    expect(mainLayout.state.surfaces[sideIdMain]?.title).toBe("ada-main");
+    expect(allSurfaceIdsForAda(mainLayout.state)).toEqual([sideIdMain]);
+  });
+
+  it("docks a popped-out originally unbound main nexus-conversation into main with no duplicate float left behind (T-638 R3)", () => {
+    const layout = makeLayoutHarness();
+    const mainConvId = layout.openSurface({
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: "extension:lens.nexus:nexus-conversation:main",
+      title: "ada",
+      placement: "tab",
+      regionAffinity: "main",
+      navProvenance: markNavDriven("to"),
+      params: { ...sideChatInput.params },
+    });
+    layout.float(mainConvId);
+    expect(layout.state.floating.map((f) => f.ref.surfaceId)).toEqual([mainConvId]);
+
+    const movedToMain = openOrMoveBoundChatSurface({
+      layout,
+      extensionId: "lens.nexus",
+      targetRegion: "main",
+      params: { ...sideChatInput.params, target: "ada-docked" },
+      chatBinding: binding,
+      title: "ada-docked",
+    });
+
+    expect(movedToMain).toBe("moved");
+    expect(layout.state.floating).toHaveLength(0);
+    expect(findSurfaceRegion(layout.state, mainConvId)).toBe("main");
+    expect(layout.state.surfaces[mainConvId]?.title).toBe("ada-docked");
+    expect(allSurfaceIdsForAda(layout.state)).toEqual([mainConvId]);
   });
 });

@@ -7,6 +7,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
+import { NexusSessionStreamStore } from "../sessionStreamStore";
 import { makeRailSection } from "./RailSection";
 import {
   NEXUS_AGENT_LINK_KIND,
@@ -589,5 +590,223 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
     const zeroPeek = screen.getByTestId("nexus-agent-details-peek");
     expect(zeroPeek.textContent).not.toContain("2 running");
     expect(zeroPeek.textContent).toContain("None");
+  });
+
+  it("vetoes cached fleet compaction cue when exact runtime watch reports absent, stopped, or disconnected (T-638 R3)", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const snapshot = makeSnapshot(now);
+    const sessionStream = new NexusSessionStreamStore();
+    const laneKey = "rook:a_rook/s_rook0001";
+    sessionStream.apply({
+      session: laneKey,
+      op: "compaction_state",
+      state: "active",
+      compaction: {
+        operationId: "cmp-hover-1",
+        phase: "started",
+        source: "claude",
+        trigger: "auto",
+      },
+      revision: 1,
+    });
+
+    let listener: ((event: unknown) => void) | null = null;
+    let watchIdCaptured = "";
+    const ui = {
+      store: {
+        getSnapshot: () => snapshot,
+        subscribe: () => () => {},
+        refresh: vi.fn(),
+      },
+      sessionStream,
+      sessionLaneKey: () => laneKey,
+      ctx: {
+        storage: { get: (_k: string, f: unknown) => f, set: vi.fn() },
+        events: {
+          on: (_name: string, fn: (event: unknown) => void) => {
+            listener = fn;
+            const unsub = (() => {
+              listener = null;
+            }) as (() => void) & { ready: Promise<void> };
+            unsub.ready = Promise.resolve();
+            return unsub;
+          },
+        },
+        backend: {
+          invoke: vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+            if (cmd === "runtime_watch" && typeof args?.watchId === "string") {
+              watchIdCaptured = args.watchId;
+            }
+            return undefined;
+          }),
+        },
+        fail: vi.fn(),
+      },
+      onArchiveChange: () => () => {},
+      archivedThreadNames: () => new Set<string>(),
+      openConversation: vi.fn(),
+      openAgentSession: vi.fn(),
+      openAgentSessionInRail: vi.fn(),
+      renameAgent: vi.fn(),
+      killAgent: vi.fn(),
+      deleteAgent: vi.fn(),
+    } as unknown as NexusUi;
+
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+    fireEvent.pointerEnter(screen.getByRole("button", { name: /rook/i }), { pointerType: "mouse" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(watchIdCaptured).not.toBe("");
+
+    // Before live watch confirms, awaitingSnapshot must not present stale compaction as live.
+    expect(screen.getByTestId("nexus-agent-details-peek").textContent).not.toContain("Compacting");
+
+    // 1. Live watch confirms active runtime -> shows Compacting cue.
+    await act(async () => {
+      listener?.({
+        watchId: watchIdCaptured,
+        gatewayUrl: GATEWAY,
+        agentId: "a_rook",
+        kind: "connecting",
+        connectionGeneration: 1,
+        subscriptionId: "sub-cmp",
+      });
+      listener?.({
+        watchId: watchIdCaptured,
+        gatewayUrl: GATEWAY,
+        agentId: "a_rook",
+        kind: "frame",
+        connectionGeneration: 1,
+        subscriptionId: "sub-cmp",
+        frame: {
+          t: "runtime.snapshot",
+          subscriptionId: "sub-cmp",
+          agentId: "a_rook",
+          sequence: 1,
+          runtimes: [
+            {
+              ...telemetryFixture,
+              agentId: "a_rook",
+              runtimeId: "s_rook0001",
+              active: true,
+              presence: "busy",
+            },
+          ],
+        },
+      });
+    });
+    expect(screen.getByTestId("nexus-agent-details-peek").textContent).toContain("Compacting");
+
+    // 2. Live watch reports runtime absent (runtimes: []) -> vetoes cached compaction cue.
+    await act(async () => {
+      listener?.({
+        watchId: watchIdCaptured,
+        gatewayUrl: GATEWAY,
+        agentId: "a_rook",
+        kind: "frame",
+        connectionGeneration: 1,
+        subscriptionId: "sub-cmp",
+        frame: {
+          t: "runtime.snapshot",
+          subscriptionId: "sub-cmp",
+          agentId: "a_rook",
+          sequence: 2,
+          runtimes: [],
+        },
+      });
+    });
+    const absentPeek = screen.getByTestId("nexus-agent-details-peek");
+    expect(absentPeek.textContent).not.toContain("Compacting");
+    expect(absentPeek.textContent).toContain("Offline");
+
+    // 3. Live watch reports runtime stopped -> still vetoes cached compaction cue.
+    await act(async () => {
+      listener?.({
+        watchId: watchIdCaptured,
+        gatewayUrl: GATEWAY,
+        agentId: "a_rook",
+        kind: "frame",
+        connectionGeneration: 1,
+        subscriptionId: "sub-cmp",
+        frame: {
+          t: "runtime.snapshot",
+          subscriptionId: "sub-cmp",
+          agentId: "a_rook",
+          sequence: 3,
+          runtimes: [
+            {
+              ...telemetryFixture,
+              agentId: "a_rook",
+              runtimeId: "s_rook0001",
+              active: false,
+              stoppedAt: now,
+              presence: "offline",
+              modelReport: {
+                ...telemetryFixture.modelReport,
+                reportRevision: 2,
+              },
+            },
+          ],
+        },
+      });
+    });
+    const stoppedPeek = screen.getByTestId("nexus-agent-details-peek");
+    expect(stoppedPeek.textContent).not.toContain("Compacting");
+    expect(stoppedPeek.textContent).toContain("Offline");
+
+    // 4. Live watch disconnects and later recovers with active runtime -> pre-disconnect cached episode remains vetoed.
+    await act(async () => {
+      listener?.({
+        watchId: watchIdCaptured,
+        gatewayUrl: GATEWAY,
+        agentId: "a_rook",
+        kind: "disconnected",
+        connectionGeneration: 1,
+        subscriptionId: "sub-cmp",
+      });
+    });
+    expect(screen.getByTestId("nexus-agent-details-peek").textContent).not.toContain("Compacting");
+
+    await act(async () => {
+      listener?.({
+        watchId: watchIdCaptured,
+        gatewayUrl: GATEWAY,
+        agentId: "a_rook",
+        kind: "connecting",
+        connectionGeneration: 2,
+        subscriptionId: "sub-cmp-2",
+      });
+      listener?.({
+        watchId: watchIdCaptured,
+        gatewayUrl: GATEWAY,
+        agentId: "a_rook",
+        kind: "frame",
+        connectionGeneration: 2,
+        subscriptionId: "sub-cmp-2",
+        frame: {
+          t: "runtime.snapshot",
+          subscriptionId: "sub-cmp-2",
+          agentId: "a_rook",
+          sequence: 1,
+          runtimes: [
+            {
+              ...telemetryFixture,
+              agentId: "a_rook",
+              runtimeId: "s_rook0001",
+              active: true,
+              presence: "busy",
+              modelReport: {
+                ...telemetryFixture.modelReport,
+                reportRevision: 3,
+              },
+            },
+          ],
+        },
+      });
+    });
+    expect(screen.getByTestId("nexus-agent-details-peek").textContent).not.toContain("Compacting");
   });
 });

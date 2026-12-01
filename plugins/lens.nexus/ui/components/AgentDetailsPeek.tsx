@@ -25,6 +25,7 @@ import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
 import { parseRuntimeModelReport } from "../runtimeTelemetry";
 import { selectObservedModelSlot } from "../briefLiveFacts";
 import { buildTelemetrySummary } from "../telemetryBrief";
+import { isRuntimeCompactionLive } from "./CompactingStrip";
 
 export interface AgentDetailsPeekProps {
   member: NexusMember;
@@ -220,11 +221,30 @@ function AgentDetailsPeekBody({
             exactRuntime.presence === "offline"),
   );
   const effectivePresence = liveRuntime?.presence ?? member.presence;
+  const effectiveCompaction =
+    compaction &&
+    !runtimeSnapshot?.report.invalid &&
+    isRuntimeCompactionLive({
+      gatewayOffline: offline,
+      memberPresence: effectivePresence,
+      runtime: runtimeSnapshot ? liveRuntime : exactRuntime,
+      runtimePhase: runtimeSnapshot
+        ? runtimeSnapshot.closed
+          ? "disconnected"
+          : runtimeSnapshot.awaitingRecovery && runtimeSnapshot.phase === "ready"
+            ? "unavailable"
+            : runtimeSnapshot.phase
+        : undefined,
+      runtimeInvalidatedEpoch: runtimeSnapshot?.compactionInvalidatedEpoch,
+      activeEpisode: compaction,
+    })
+      ? compaction
+      : null;
   const state = deriveState({
     offline,
     waitingOnYou,
     waitingRequests,
-    compaction,
+    compaction: effectiveCompaction,
     presence: effectivePresence,
     stopped,
   });

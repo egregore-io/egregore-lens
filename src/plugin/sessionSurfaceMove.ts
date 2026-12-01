@@ -31,6 +31,7 @@ type SessionMoveLayout = Pick<
   | "moveSurface"
   | "focusSurface"
   | "closeSurface"
+  | "closeFloatingSurface"
   | "updateSurfaceParams"
   | "restoreRegion"
   | "restoreMaximizedSurface"
@@ -169,6 +170,61 @@ function canAdmitMove(
   return true;
 }
 
+function moveLocatedSurfaceToRegion(args: {
+  layout: SessionMoveLayout;
+  readState: () => WorkbenchLayoutState;
+  initialState: WorkbenchLayoutState;
+  primary: LocatedSurface;
+  targetRegion: "main" | "right";
+  params: Record<string, unknown>;
+  updateOptions: { title?: string };
+}): SessionSurfaceMoveOutcome {
+  const {
+    layout,
+    readState,
+    initialState,
+    primary,
+    targetRegion,
+    params,
+    updateOptions,
+  } = args;
+  if (!canAdmitMove(initialState, primary, targetRegion)) {
+    return "refused";
+  }
+  if (primary.placement === "floating") {
+    layout.dockFloatingSurface(primary.overlayId, targetRegion);
+  } else if (primary.regionId !== targetRegion) {
+    if (
+      primary.regionId !== "main" &&
+      primary.regionId !== "left" &&
+      readState().regions[primary.regionId].mode !== "open"
+    ) {
+      layout.restoreRegion(primary.regionId);
+    }
+    layout.moveSurface(primary.surface.id, targetRegion);
+  } else {
+    if (
+      targetRegion !== "main" &&
+      readState().regions[targetRegion].mode !== "open"
+    ) {
+      layout.restoreRegion(targetRegion);
+    }
+    layout.focusSurface(primary.surface.id);
+  }
+  if (findSurfaceRegion(readState(), primary.surface.id) !== targetRegion) {
+    return "refused";
+  }
+  if (
+    initialState.maximized &&
+    initialState.maximized.surfaceId !== primary.surface.id
+  ) {
+    layout.restoreMaximizedSurface();
+  }
+  layout.updateSurfaceParams(primary.surface.id, params, updateOptions);
+  layout.focusSurface(primary.surface.id);
+  return "moved";
+}
+
 /**
  * Moves an already-open session surface (main, right rail, bottom, or floating)
  * into `targetRegion` without leaving duplicate tabs. Verifies destination
@@ -219,84 +275,55 @@ export function openOrMoveBoundChatSurface(args: {
   const updateOptions = title ? { title } : {};
 
   if (targetRegion === "main") {
-    if (bound.length === 0) {
+    if (bound.length > 0) {
+      return moveLocatedSurfaceToRegion({
+        layout,
+        readState,
+        initialState,
+        primary: pickPrimary(bound, "main"),
+        targetRegion: "main",
+        params,
+        updateOptions,
+      });
+    }
+    const movableUnbound =
+      unbound.find((u) => u.placement === "floating") ??
+      unbound.find((u) => u.placement === "tiled" && u.regionId !== "main");
+    if (!movableUnbound) {
       // Only an existing main singleton/split surface (or none); let canonical
       // nav handle opening/updating main directly.
       return "not-found";
     }
-    const primary = pickPrimary(bound, "main");
-    if (!canAdmitMove(initialState, primary, "main")) {
-      return "refused";
-    }
-    if (primary.placement === "floating") {
-      layout.dockFloatingSurface(primary.overlayId, "main");
-    } else if (primary.regionId !== "main") {
-      if (
-        primary.regionId !== "left" &&
-        readState().regions[primary.regionId].mode !== "open"
-      ) {
-        layout.restoreRegion(primary.regionId);
-      }
-      layout.moveSurface(primary.surface.id, "main");
-    } else {
-      layout.focusSurface(primary.surface.id);
-    }
-    if (findSurfaceRegion(readState(), primary.surface.id) !== "main") {
-      return "refused";
-    }
-    if (
-      initialState.maximized &&
-      initialState.maximized.surfaceId !== primary.surface.id
-    ) {
-      layout.restoreMaximizedSurface();
-    }
-    layout.updateSurfaceParams(primary.surface.id, params, updateOptions);
-    layout.focusSurface(primary.surface.id);
-    return "moved";
+    return moveLocatedSurfaceToRegion({
+      layout,
+      readState,
+      initialState,
+      primary: movableUnbound,
+      targetRegion: "main",
+      params,
+      updateOptions,
+    });
   }
 
   // targetRegion === "right"
   if (bound.length > 0) {
-    const primary = pickPrimary(bound, "right");
-    if (!canAdmitMove(initialState, primary, "right")) {
-      return "refused";
-    }
-    if (primary.placement === "floating") {
-      layout.dockFloatingSurface(primary.overlayId, "right");
-    } else if (primary.regionId !== "right") {
-      if (
-        primary.regionId !== "main" &&
-        primary.regionId !== "left" &&
-        readState().regions[primary.regionId].mode !== "open"
-      ) {
-        layout.restoreRegion(primary.regionId);
-      }
-      layout.moveSurface(primary.surface.id, "right");
-    } else {
-      if (readState().regions.right.mode !== "open") {
-        layout.restoreRegion("right");
-      }
-      layout.focusSurface(primary.surface.id);
-    }
-    if (findSurfaceRegion(readState(), primary.surface.id) !== "right") {
-      return "refused";
-    }
-    if (
-      initialState.maximized &&
-      initialState.maximized.surfaceId !== primary.surface.id
-    ) {
-      layout.restoreMaximizedSurface();
-    }
-    layout.updateSurfaceParams(primary.surface.id, params, updateOptions);
-    layout.focusSurface(primary.surface.id);
-    return "moved";
+    return moveLocatedSurfaceToRegion({
+      layout,
+      readState,
+      initialState,
+      primary: pickPrimary(bound, "right"),
+      targetRegion: "right",
+      params,
+      updateOptions,
+    });
   }
 
-  // Moving an unbound main conversation surface (e.g. singleton or split
-  // nexus-conversation) into the right rail: verify right-rail admission before
-  // any side effects, open the dedicated bound right-rail surface with
-  // sourceSurfaceId so only the chosen pane's draft transfers, confirm it
-  // landed in right, and only then close that single source pane.
+  // Moving an unbound main conversation surface (e.g. singleton, split, or
+  // popped-out floating nexus-conversation) into the right rail: verify
+  // right-rail admission before any side effects, open the dedicated bound
+  // right-rail surface with sourceSurfaceId so only the chosen pane's draft
+  // transfers, confirm it landed in right, and only then retire that single
+  // source pane (or its floating overlay handle).
   if (
     getActiveViewSlotLocks().right?.mode === "locked-closed" ||
     regionHasExclusiveOccupant(initialState, "right")
@@ -337,7 +364,11 @@ export function openOrMoveBoundChatSurface(args: {
     sourceToReplace.surface.id !== openedId &&
     sourceToReplace.surface.closePolicy !== "locked"
   ) {
-    layout.closeSurface(sourceToReplace.surface.id);
+    if (sourceToReplace.placement === "floating") {
+      layout.closeFloatingSurface(sourceToReplace.overlayId);
+    } else {
+      layout.closeSurface(sourceToReplace.surface.id);
+    }
   }
   layout.focusSurface(openedId);
   return "moved";

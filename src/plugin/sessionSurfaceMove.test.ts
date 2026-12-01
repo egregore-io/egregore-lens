@@ -13,7 +13,11 @@ import {
   setActiveViewSlotLocks,
   useLayoutPort,
 } from "@/stores/workbench/layout";
-import { NavigationProvider } from "@/stores/workbench/navigation/NavigationProvider";
+import {
+  NavigationProvider,
+  useNavigation,
+  type Navigation,
+} from "@/stores/workbench/navigation/NavigationProvider";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import {
   closeFloatingSurface,
@@ -847,4 +851,203 @@ describe("T-638 openOrMoveBoundChatSurface", () => {
     expect(layout.state.surfaces[mainConvId]?.title).toBe("ada-docked");
     expect(allSurfaceIdsForAda(layout.state)).toEqual([mainConvId]);
   });
+
+  it.each(["unbound-conversation", "bound-side-chat"] as const)(
+    "records Back/Forward navigation history when docking a floating %s into main through PluginNavBridge (T-638 R4 P2)",
+    async (variant) => {
+      const nextAnimationFrame = () =>
+        new Promise<void>((resolve) => {
+          window.requestAnimationFrame(() => resolve());
+        });
+
+      const disposeResolver = registerChatPaneBindingResolver({
+        id: "lens.nexus.conversation",
+        resolve: (b) => ({ binding: b, chatId: "a_ada/s_ada" }),
+      });
+      registerBundledExtension(
+        {
+          id: "lens.nexus",
+          name: "Nexus",
+          description: "Test Nexus",
+          status: "installed",
+          Icon: () => null,
+        },
+        (host) => {
+          host.surfaces.register({
+            id: "nexus",
+            label: "Nexus",
+            description: "Dashboard",
+            preferredSlot: "main",
+            preferredChrome: "main",
+            headerInset: "offset",
+            restorableParams: ["view"],
+            Render: () => null,
+          });
+          host.surfaces.register({
+            id: "nexus-conversation",
+            label: "Conversation",
+            description: "Main chat",
+            preferredSlot: "main",
+            preferredChrome: "main",
+            headerInset: "offset",
+            restorableParams: ["mode", "target", "agentId", "sessionId", "gatewayUrl"],
+            Render: () => null,
+          });
+          host.surfaces.register({
+            id: "nexus-side-chat",
+            label: "Thread",
+            description: "Side chat",
+            preferredSlot: "right",
+            preferredChrome: "inspector",
+            restorableParams: ["mode", "target", "agentId", "sessionId", "gatewayUrl"],
+            Render: () => null,
+          });
+        },
+        { source: "manifest" },
+      );
+
+      let layout!: LayoutPort;
+      let navigation!: Navigation;
+      function Probe() {
+        layout = useLayoutPort();
+        navigation = useNavigation();
+        return null;
+      }
+
+      const runtime = createTestRuntime();
+      try {
+        render(
+          createElement(LensRuntimeProvider, {
+            runtime,
+            children: createElement(
+              WorkbenchEngineProvider,
+              null,
+              createElement(
+                WindowStoreProvider,
+                null,
+                createElement(
+                  SessionStoreProvider,
+                  null,
+                  createElement(LayoutStoreProvider, {
+                    ephemeral: true,
+                    children: createElement(
+                      LayoutMaxProvider,
+                      null,
+                      createElement(
+                        SettingsProvider,
+                        null,
+                        createElement(
+                          NavigationProvider,
+                          null,
+                          createElement(PluginNavBridge),
+                          createElement(Probe),
+                        ),
+                      ),
+                    ),
+                  }),
+                ),
+              ),
+            ),
+          }),
+        );
+
+        let dashboardId = "";
+        let poppedChatId = "";
+        act(() => {
+          navigation.to({
+            kind: "extension-surface",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus",
+            params: { view: "dashboard" },
+            title: "Nexus",
+          });
+        });
+        dashboardId = layout.getState!().regions.main.activeSurfaceId ?? "";
+        expect(dashboardId).toBeTruthy();
+
+        act(() => {
+          if (variant === "unbound-conversation") {
+            poppedChatId = layout.openSurface({
+              kind: "extension",
+              extensionId: "lens.nexus",
+              extensionSurfaceId: "nexus-conversation",
+              surfaceId: "extension:lens.nexus:nexus-conversation:main",
+              title: "ada",
+              placement: "tab",
+              regionAffinity: "main",
+              navProvenance: markNavDriven("to"),
+              params: { ...sideChatInput.params },
+            });
+          } else {
+            poppedChatId = layout.openSurface(sideChatInput);
+          }
+          layout.floatSurface(poppedChatId);
+          layout.focusSurface(dashboardId);
+        });
+        await act(async () => {
+          await nextAnimationFrame();
+        });
+
+        expect(layout.getState!().floating.map((f) => f.ref.surfaceId)).toEqual([poppedChatId]);
+        expect(layout.getState!().regions.main.activeSurfaceId).toBe(dashboardId);
+        expect(navigation.canGoBack).toBe(false);
+
+        const updatedParams = { ...sideChatInput.params, target: `ada-${variant}` };
+        const updatedTitle = `ada-${variant}`;
+        act(() => {
+          window.dispatchEvent(
+            new CustomEvent("lens:plugin-nav-open-surface", {
+              detail: {
+                extensionId: "lens.nexus",
+                surfaceId: "nexus-conversation",
+                params: updatedParams,
+                placement: {
+                  title: updatedTitle,
+                  chatBinding: binding,
+                  moveToRegion: true,
+                },
+              },
+            }),
+          );
+        });
+        await act(async () => {
+          await nextAnimationFrame();
+        });
+
+        const afterDock = layout.getState!();
+        expect(afterDock.floating).toHaveLength(0);
+        expect(findSurfaceRegion(afterDock, poppedChatId)).toBe("main");
+        expect(afterDock.regions.main.activeSurfaceId).toBe(poppedChatId);
+        expect(afterDock.surfaces[poppedChatId]?.title).toBe(updatedTitle);
+        expect(afterDock.surfaces[poppedChatId]?.params).toMatchObject(updatedParams);
+        expect(allSurfaceIdsForAda(afterDock)).toEqual([poppedChatId]);
+        expect(navigation.canGoBack).toBe(true);
+
+        // Back returns to Dashboard.
+        act(() => {
+          navigation.back();
+        });
+        await act(async () => {
+          await nextAnimationFrame();
+        });
+        expect(layout.getState!().regions.main.activeSurfaceId).toBe(dashboardId);
+        expect(navigation.canGoForward).toBe(true);
+
+        // Forward returns to the docked chat with its updated params and title.
+        act(() => {
+          navigation.forward();
+        });
+        await act(async () => {
+          await nextAnimationFrame();
+        });
+        const afterForward = layout.getState!();
+        expect(afterForward.regions.main.activeSurfaceId).toBe(poppedChatId);
+        expect(afterForward.surfaces[poppedChatId]?.title).toBe(updatedTitle);
+        expect(afterForward.surfaces[poppedChatId]?.params).toMatchObject(updatedParams);
+      } finally {
+        disposeResolver();
+        unregisterExtension("lens.nexus");
+      }
+    },
+  );
 });

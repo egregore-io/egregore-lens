@@ -454,17 +454,24 @@ export function LayoutStoreProvider({
   const dockFloatingSurface = useCallback(
     (overlayId: string, targetRegion: Exclude<RegionId, "left">) => {
       uiDebug("layout", `dockFloatingSurface ${overlayId} -> ${targetRegion}`);
+      const before = stateRef.current;
       if (
         targetRegion !== "main" &&
         getActiveViewSlotLocks()[targetRegion]?.mode === "locked-closed"
       ) {
         return;
       }
-      commit((prev) =>
-        dockFloatingSurfaceOp(prev, overlayId, targetRegion, layoutIds),
+      const next = commitSync(
+        dockFloatingSurfaceOp(before, overlayId, targetRegion, layoutIds),
       );
+      const nextMainActive = next.regions.main.activeSurfaceId;
+      if (nextMainActive) {
+        dispatchMainSurfaceFocused(before, next, nextMainActive, {
+          allowNewSurface: true,
+        });
+      }
     },
-    [commit],
+    [commitSync],
   );
 
   const openNativeSurfaceWindow = useCallback(

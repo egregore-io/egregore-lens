@@ -33,6 +33,7 @@ import type {
 } from "./plugin-api";
 import {
   countWaitingMessagesDuringCompaction,
+  type NexusCompactionEpisode,
   type NexusSessionStreamStore,
 } from "./sessionStreamStore";
 import {
@@ -340,12 +341,12 @@ export type ProjectNexusCompactionReader = Pick<
   "sessionStream" | "sessionLaneKey"
 >;
 
-function activeFleetCompaction(
+function activeMemberCompaction(
   member: NexusMember,
   gatewayUrl: string,
   snapshot: NexusSnapshot,
   source?: ProjectNexusCompactionReader,
-): ProjectFleetCompaction | undefined {
+): { episode: NexusCompactionEpisode; waitingCount: number } | undefined {
   const exactRuntime = findExactRuntimeForMember(snapshot.runtimes, member);
   if (
     !isRuntimeCompactionLive({
@@ -373,10 +374,28 @@ function activeFleetCompaction(
   const waitingCount = countWaitingMessagesDuringCompaction(laneStream, (id) =>
     source.sessionStream!.isQueueCommandDismissed(laneKey, id),
   );
+  return { episode: active, waitingCount };
+}
+
+function toFleetCompaction(
+  active: { episode: NexusCompactionEpisode; waitingCount: number } | undefined,
+): ProjectFleetCompaction | undefined {
+  if (!active) return undefined;
   return {
-    ...(active.trigger ? { trigger: active.trigger } : {}),
-    ...(waitingCount > 0 ? { waitingCount } : {}),
+    ...(active.episode.trigger ? { trigger: active.episode.trigger } : {}),
+    ...(active.waitingCount > 0 ? { waitingCount: active.waitingCount } : {}),
   };
+}
+
+function activeFleetCompaction(
+  member: NexusMember,
+  gatewayUrl: string,
+  snapshot: NexusSnapshot,
+  source?: ProjectNexusCompactionReader,
+): ProjectFleetCompaction | undefined {
+  return toFleetCompaction(
+    activeMemberCompaction(member, gatewayUrl, snapshot, source),
+  );
 }
 
 /**
@@ -821,11 +840,18 @@ function ProjectNexusLinksView({
     const named = unread ? railConversationOf(resolution) : null;
     return named && unread ? unread.mark(named.gatewayUrl, named.conversation) : null;
   };
-  const compactingFor = (resolution: NexusLinkResolution): ProjectFleetCompaction | undefined => {
+  const agentCompactionFor = (
+    resolution: NexusLinkResolution,
+  ): { compacting?: ProjectFleetCompaction; compaction: NexusCompactionEpisode | null } => {
     if (resolution.state !== "resolved" || resolution.cached || resolution.kind !== NEXUS_AGENT_LINK_KIND) {
-      return undefined;
+      return { compaction: null };
     }
-    return activeFleetCompaction(resolution.member, resolution.gatewayUrl, snapshot, ui);
+    const active = activeMemberCompaction(resolution.member, resolution.gatewayUrl, snapshot, ui);
+    if (!active) return { compaction: null };
+    return {
+      compacting: toFleetCompaction(active),
+      compaction: active.episode,
+    };
   };
 
   const remove = async (link: ProjectIntegrationRuntimeLink, label: string) => {
@@ -1480,13 +1506,16 @@ function ProjectNexusLinksView({
         {agents.length > 0 ? <>
           <h3 className="nx-project-section-title">Agents</h3>
           <ul className="nx-project-link-list">
-            {railAgents.map(entry => (
+            {railAgents.map(entry => {
+              const agentCompaction = agentCompactionFor(entry.resolution);
+              return (
               <LinkedAgentRow
                 key={entry.link.id}
                 {...rowProps(entry)}
                 snapshot={snapshot}
                 ui={ui}
-                compacting={compactingFor(entry.resolution)}
+                compacting={agentCompaction.compacting}
+                compaction={agentCompaction.compaction}
                 isManager={isManager(entry)}
                 menuItem={projectManager?.menuItems.get(entry.link.id)}
                 agentMenuEnabled={!agentActionsDisabled && hasAgentActions}
@@ -1525,7 +1554,8 @@ function ProjectNexusLinksView({
                 onRenameKeyDown={agentMenu.handleRenameKeyDown}
                 onRenameBlur={() => void agentMenu.commitRename()}
               />
-            ))}
+              );
+            })}
           </ul>
         </> : <div className="nx-project-empty">No agents linked</div>}
         {projectManager?.status}
@@ -1633,6 +1663,7 @@ function LinkedAgentRow({
   isManager,
   menuItem,
   compacting,
+  compaction = null,
   agentMenuEnabled,
   renaming,
   onOpenAgentInMain,
@@ -1650,6 +1681,7 @@ function LinkedAgentRow({
   isManager: boolean;
   menuItem?: ReactNode;
   compacting?: ProjectFleetCompaction;
+  compaction?: NexusCompactionEpisode | null;
   agentMenuEnabled: boolean;
   renaming: AgentRenameState;
   onOpenAgentInMain: (member: NexusMember, gateway: string | null) => void;
@@ -1662,6 +1694,17 @@ function LinkedAgentRow({
   onRenameBlur: () => void;
 }) {
   const { link, resolution } = props;
+  const peekCtx = useMemo(
+    () =>
+      ui.ctx?.events && ui.ctx?.fail
+        ? {
+            backend: ui.ctx.backend,
+            events: ui.ctx.events,
+            fail: ui.ctx.fail,
+          }
+        : null,
+    [ui.ctx],
+  );
   const member = resolution.state === "resolved" && resolution.kind === NEXUS_AGENT_LINK_KIND
     ? resolution.member : null;
   const label = member?.name ?? storedLabel(link);
@@ -1723,14 +1766,6 @@ function LinkedAgentRow({
     member && !cached && isLivePresence(member.presence)
       ? resolveAgentLiveSubagents({ runtime: exactRuntime ?? undefined, member })
       : [];
-  const peekCtx =
-    ui.ctx?.events && ui.ctx?.fail
-      ? {
-          backend: ui.ctx.backend,
-          events: ui.ctx.events,
-          fail: ui.ctx.fail,
-        }
-      : null;
   const agentDetailsPeek: Omit<AgentDetailsPeekProps, "children" | "suppressOpen"> | undefined =
     member
       ? {
@@ -1741,15 +1776,7 @@ function LinkedAgentRow({
           offline: Boolean(cached),
           waitingOnYou,
           waitingRequests,
-          compaction:
-            compacting && !cached
-              ? {
-                  operationId: "project-rail",
-                  phase: "started",
-                  trigger: compacting.trigger,
-                  startedAt: 0,
-                }
-              : null,
+          compaction: !cached ? compaction : null,
           subagents: liveSubagents,
           isManager,
           ctx: peekCtx,

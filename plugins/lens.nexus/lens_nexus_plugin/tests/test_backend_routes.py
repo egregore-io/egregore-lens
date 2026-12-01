@@ -1732,6 +1732,35 @@ def test_observe_stop_propagates_exact_gateway_agent_and_session(monkeypatch):
     ]
 
 
+def test_observe_stop_name_only_does_not_stop_exact_bound_replacement_reader(monkeypatch):
+    backend = _backend(monkeypatch)
+    replacement = ObserveReader("http://g", {}, "hugo", expected_session_id="s_hugo_new", expected_agent_id="a_hugo_new")
+    stopped = []
+    replacement.stop = lambda: stopped.append("stopped")
+    key = backend._observers._key_for_reader(replacement)
+    backend._observers._readers[key] = replacement
+
+    # Bare name-only observe_stop must not match an exact-bound reader.
+    _run(backend.observe_stop(NexusObserveArgs(name="hugo"), object()))
+    assert stopped == []
+    assert key in backend._observers._readers
+
+    # Old agent/session observe_stop must not match the replacement reader either.
+    _run(
+        backend.observe_stop(
+            NexusObserveArgs(
+                name="hugo",
+                agentId="a_hugo",
+                sessionId="s_hugo",
+                gateway="http://g",
+            ),
+            object(),
+        )
+    )
+    assert stopped == []
+    assert key in backend._observers._readers
+
+
 def test_rename_agent_retargets_only_the_stable_observer(monkeypatch):
     backend = _backend(monkeypatch)
     renamed = []
@@ -2388,6 +2417,73 @@ def test_agent_lifecycle_refuses_unsuccessful_result_once(monkeypatch, action, h
     with pytest.raises(backend_module.PluginCommandError, match=message) as excinfo:
         _run(getattr(backend, action)(NexusAgentLifecycleArgs(name="a_missing"), object()))
     assert excinfo.value.kind == kind
+    assert len(requests) == 1
+
+
+def test_bob_delete_missing_gateway_route_is_not_an_agent_absence(monkeypatch):
+    backend = _backend(monkeypatch)
+
+    def handler(request):
+        return httpx.Response(
+            404,
+            json={"error": {"code": "not_found", "message": f"no route for DELETE {request.url.path}"}},
+        )
+
+    _mock_async_client(monkeypatch, handler)
+    with pytest.raises(backend_module.PluginCommandError) as error:
+        _run(backend.delete_agent(NexusAgentLifecycleArgs(name="a_hugo"), object()))
+    assert "no route" in str(error.value)
+    assert str(error.value) != "That agent no longer exists"
+
+
+def test_delete_agent_refuses_gateway_and_operator_fence_mismatch_before_http(monkeypatch):
+    backend = _backend(monkeypatch)
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"status": "deleted"})
+
+    _mock_async_client(monkeypatch, handler)
+
+    with pytest.raises(backend_module.PluginCommandError, match="captured gateway"):
+        _run(
+            backend.delete_agent(
+                NexusAgentLifecycleArgs(
+                    name="a_hugo",
+                    expectedGatewayUrl="http://other-gateway:19999",
+                ),
+                object(),
+            )
+        )
+    assert requests == []
+
+    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("bob", "default"))
+    with pytest.raises(backend_module.PluginCommandError, match="operator changed"):
+        _run(
+            backend.delete_agent(
+                NexusAgentLifecycleArgs(
+                    name="a_hugo",
+                    expectedGatewayUrl="http://localhost:19999",
+                    expectedOperator={"localOperatorName": "earl", "localOperatorProject": "default"},
+                ),
+                object(),
+            )
+        )
+    assert requests == []
+
+    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("earl", "default"))
+    result = _run(
+        backend.delete_agent(
+            NexusAgentLifecycleArgs(
+                name="a_hugo",
+                expectedGatewayUrl="http://localhost:19999",
+                expectedOperator={"localOperatorName": "earl", "localOperatorProject": "default"},
+            ),
+            object(),
+        )
+    )
+    assert result.ok is True
     assert len(requests) == 1
 
 

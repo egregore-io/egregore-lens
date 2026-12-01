@@ -173,4 +173,31 @@ describe("AgentContextMenu + NexusUi ghost delete", () => {
     expect(fail).toHaveBeenCalledOnce();
     ui.dispose();
   });
+
+  it("refuses to dispatch delete_agent for an ID-less member and surfaces an explicit error", async () => {
+    const legacyOrbit = {
+      agentId: null,
+      sessionId: "s_legacy",
+      name: "orbit",
+      agent: "codex",
+      role: null,
+      presence: "offline",
+      currentWork: null,
+    };
+    const { ui, invoke } = makeLiveUi({
+      members: () => [legacyOrbit],
+      onDeleteAgent: async () => ({ ok: true }),
+    });
+    await ui.store.refresh();
+
+    render(<AgentRailHarness ui={ui} />);
+    fireEvent.click(screen.getByRole("button", { name: "Delete orbit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
+
+    expect(
+      await screen.findByText(/Cannot delete agent without a stable agent id/i),
+    ).toBeTruthy();
+    expect(invoke).not.toHaveBeenCalledWith("delete_agent", expect.anything());
+    ui.dispose();
+  });
 });

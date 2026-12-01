@@ -111,6 +111,10 @@ export function agentLifecycleSource(member: NexusMember): string {
   return member.agentId?.trim() || member.name;
 }
 
+export function agentDeleteSource(member: NexusMember): string {
+  return member.agentId?.trim() ?? "";
+}
+
 export function isRenamingMember(
   renaming: AgentRenameState,
   member: NexusMember,
@@ -189,7 +193,7 @@ export function useAgentMenuActions(
       agentLifecycleBusy.current = false;
       setAgentLifecycle({
         action: "delete",
-        source: agentLifecycleSource(member),
+        source: agentDeleteSource(member),
         name: member.name,
         busy: false,
         error: null,
@@ -304,7 +308,11 @@ export function useAgentMenuActions(
       if (pending.action === "kill") {
         await ui.killAgent!(pending.source);
       } else {
-        await ui.deleteAgent!(pending.source, pending.name);
+        const stableSource = pending.source.trim();
+        if (!stableSource) {
+          throw new Error("Cannot delete agent without a stable agent id.");
+        }
+        await ui.deleteAgent!(stableSource, pending.name);
       }
       if (latestSourceKey.current === capturedSourceKey) {
         agentLifecycleBusy.current = false;

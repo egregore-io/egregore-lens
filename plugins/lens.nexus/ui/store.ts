@@ -830,22 +830,11 @@ function matchesDeletedAgentTombstone(
   }
   const memberAgentId = member.agentId?.trim() || null;
   const memberSessionId = member.sessionId?.trim() || null;
-  if (tombstone.agentId && tombstone.sessionId) {
-    if (memberAgentId && memberSessionId) {
-      return (
-        memberAgentId === tombstone.agentId &&
-        memberSessionId === tombstone.sessionId
-      );
-    }
-    if (memberAgentId) return memberAgentId === tombstone.agentId;
-    if (memberSessionId) return memberSessionId === tombstone.sessionId;
-    return false;
-  }
   if (tombstone.agentId) {
     return memberAgentId === tombstone.agentId;
   }
   if (tombstone.sessionId) {
-    return memberSessionId === tombstone.sessionId;
+    return !memberAgentId && memberSessionId === tombstone.sessionId;
   }
   return false;
 }
@@ -870,10 +859,11 @@ export function gatewayDiagnostic(error: unknown): string {
 }
 
 /**
- * True only when a delete rejection unambiguously means the agent identity is
- * already absent on the daemon/Gateway (404, not_found, "no longer exists",
- * -32003). Auth/permission, 5xx/transport, conflict, and invalid-input errors
- * always return false.
+ * True only when a delete rejection positively identifies that the target
+ * agent identity is already absent on the daemon/Gateway. Generic 404 route
+ * misses ("no route for ..."), bare `not_found` / `-32003`, RPC method misses,
+ * auth/permission, 5xx/transport, conflict, and invalid-input errors always
+ * return false.
  */
 export function isAgentAlreadyGoneError(error: unknown): boolean {
   if (error && typeof error === "object") {
@@ -882,13 +872,14 @@ export function isAgentAlreadyGoneError(error: unknown): boolean {
     if (typeof rawStatus === "number" && rawStatus !== 404 && rawStatus !== 200) {
       return false;
     }
+    const resource =
+      typeof record.resource === "string"
+        ? record.resource.trim().toLowerCase()
+        : "";
     if (
-      rawStatus === 404 ||
-      rawStatus === "not_found" ||
-      record.code === "not_found" ||
       record.code === "agent_not_found" ||
-      record.code === -32003 ||
-      record.code === "-32003"
+      ((rawStatus === "not_found" || record.code === "not_found") &&
+        resource === "agent")
     ) {
       return true;
     }
@@ -898,29 +889,22 @@ export function isAgentAlreadyGoneError(error: unknown): boolean {
   if (
     /^nexus gateway (?!404\b)\d{3}\b/i.test(text) ||
     /^nexus gateway unreachable at /i.test(text) ||
-    text.startsWith("no healthy nexus gateway — candidates tried: ")
+    text.startsWith("no healthy nexus gateway — candidates tried: ") ||
+    /\bno\s+route\b|\broute\s+not\s+found\b|\bmethod\s+not\s+found\b|\b-32601\b/i.test(
+      text,
+    )
   ) {
     return false;
   }
-  if (/\bno longer exists\b/i.test(text)) return true;
+  if (/\bthat\s+agent\s+no\s+longer\s+exists\b/i.test(text)) return true;
   if (
-    /\bagent(?:\s+[^\s]+)?\s+(?:not\s+found|absent|does\s+not\s+exist)\b/i.test(
+    /\bagent(?:\s+[^\s]+)?\s+(?:no\s+longer\s+exists|not\s+found|absent|does\s+not\s+exist)\b|\bnot\s+found\s*:\s*(?:agent|session|identity|member)\b/i.test(
       text,
     )
   ) {
     return true;
   }
-  if (/\bnot_found\b/i.test(text)) return true;
-  if (
-    /^nexus gateway 404\b/i.test(text) ||
-    /\b(?:http\s*404|404\s+not\s+found|status(?:\s+code)?\s*[:=]\s*404)\b/i.test(
-      text,
-    ) ||
-    /^404$/.test(text)
-  ) {
-    return true;
-  }
-  if (/(?:^|[^\d-])(?:-32003)(?:$|[^\d-])/.test(text)) return true;
+  if (/\bagent_not_found\b/i.test(text)) return true;
   return false;
 }
 

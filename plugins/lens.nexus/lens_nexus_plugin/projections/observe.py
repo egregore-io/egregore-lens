@@ -4718,6 +4718,9 @@ class ObserveRegistry:
         base_url: str | None = None,
     ) -> None:
         with self._lock:
+            require_unbound = (
+                expected_agent_id is None and expected_session_id is None
+            )
             matches = [
                 (key, reader)
                 for key, reader in self._readers.items()
@@ -4727,6 +4730,13 @@ class ObserveRegistry:
                         and expected_session_id is not None
                     )
                     or reader.name == name
+                )
+                and (
+                    not require_unbound
+                    or (
+                        getattr(reader, "expected_agent_id", None) is None
+                        and getattr(reader, "expected_session_id", None) is None
+                    )
                 )
                 and (
                     expected_session_id is None

@@ -53,7 +53,11 @@ from lens_nexus.errors import (
     NexusUpstreamError,
     parse_gateway_error,
 )
-from lens_nexus.resources.agents import AGENT_NOT_FOUND_MESSAGE, require_lifecycle_result
+from lens_nexus.resources.agents import (
+    AGENT_NOT_FOUND_MESSAGE,
+    is_agent_not_found_error,
+    require_lifecycle_result,
+)
 from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, dismissal_viewer, submission_scope
 from lens_nexus_plugin.channel_history import (
     CHANNEL_HISTORY_LIMIT, ChannelHistoryStore, channel_viewer, encode_cursor, is_after,
@@ -112,6 +116,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusAgentLaunchArgs,
     NexusAgentLaunchResult,
     NexusAgentLifecycleArgs,
+    NexusExpectedViewer,
     NexusEmptyArgs,
     NexusHistoryArgs,
     NexusObserveArgs,
@@ -2435,7 +2440,11 @@ class NexusBackend:
             raise PluginCommandError(
                 f"nexus gateway unreachable at {url}: {err}", kind="upstream"
             ) from err
-        if response.status_code == 404 and not_found_message is not None:
+        if (
+            response.status_code == 404
+            and not_found_message is not None
+            and is_agent_not_found_error(response.text)
+        ):
             raise PluginCommandError(not_found_message, kind="user")
         if response.status_code >= 400:
             raise _gateway_http_error(path, response)
@@ -4246,7 +4255,12 @@ class NexusBackend:
     ) -> NexusOkResult:
         """Kill the live process and keep the durable agent record resumable.
         wire: nexus.kill_agent -> DELETE /api/v1/agents/:name?kill=1"""
-        return await self._agent_lifecycle(body.name, "kill")
+        return await self._agent_lifecycle(
+            body.name,
+            "kill",
+            expected_gateway_url=body.expected_gateway_url,
+            expected_operator=body.expected_operator,
+        )
 
     async def evict_agent(
         self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
@@ -4254,7 +4268,12 @@ class NexusBackend:
         """Evict the agent from runtime/thread seating without purging the
         durable identity.
         wire: nexus.evict_agent -> DELETE /api/v1/agents/:name?evict=1"""
-        return await self._agent_lifecycle(body.name, "evict")
+        return await self._agent_lifecycle(
+            body.name,
+            "evict",
+            expected_gateway_url=body.expected_gateway_url,
+            expected_operator=body.expected_operator,
+        )
 
     async def delete_agent(
         self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
@@ -4262,13 +4281,47 @@ class NexusBackend:
         """Purge the durable agent identity through the gateway lifecycle
         contract.
         wire: nexus.delete_agent -> DELETE /api/v1/agents/:name?delete=1"""
-        return await self._agent_lifecycle(body.name, "delete")
+        return await self._agent_lifecycle(
+            body.name,
+            "delete",
+            expected_gateway_url=body.expected_gateway_url,
+            expected_operator=body.expected_operator,
+        )
 
-    async def _agent_lifecycle(self, name: str, action: str) -> NexusOkResult:
+    async def _agent_lifecycle(
+        self,
+        name: str,
+        action: str,
+        *,
+        expected_gateway_url: str | None = None,
+        expected_operator: NexusExpectedViewer | None = None,
+    ) -> NexusOkResult:
+        captured_scope = None
+        if expected_gateway_url is not None:
+            _, gateway, auth = await self._captured_source(
+                expected_gateway_url,
+                mismatch="agent gateway no longer matches the captured gateway",
+            )
+            if expected_operator is not None:
+                expected_identity = (
+                    expected_operator.local_operator_name,
+                    expected_operator.local_operator_project,
+                )
+                if (
+                    not auth.bearer
+                    or self._scoped_bearer(gateway) != auth.bearer
+                    or self._channel_history_identity(gateway) != expected_identity
+                ):
+                    raise PluginCommandError(
+                        "Gateway operator changed; agent lifecycle action cancelled",
+                        kind="user",
+                    )
+            captured_scope = (gateway, auth)
         try:
             payload = await self._delete_json(
                 f"/api/v1/agents/{quote(name, safe='')}",
                 {action: "1"},
+                captured_scope=captured_scope,
                 not_found_message=AGENT_NOT_FOUND_MESSAGE,
             )
             require_lifecycle_result(payload, action)
@@ -4561,13 +4614,13 @@ class NexusBackend:
                     body.name,
                     body.session_id,
                     expected_agent_id=body.agent_id,
-                    base_url=body.gateway,
+                    base_url=stop_gateway,
                 )
             else:
                 self._observers.stop(
                     body.name,
                     expected_agent_id=body.agent_id,
-                    base_url=body.gateway,
+                    base_url=stop_gateway,
                 )
         if (
             body.session_id

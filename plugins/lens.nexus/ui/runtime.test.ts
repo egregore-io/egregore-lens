@@ -3631,13 +3631,139 @@ describe("NexusUi session runtime contract", () => {
     await ui.deleteAgent("a_hugo", "hugo");
 
     expect(invoke).toHaveBeenCalledWith("delete_agent", { name: "a_hugo" });
-    expect(invoke).toHaveBeenCalledWith("observe_stop", { name: "hugo" });
+    expect(invoke).toHaveBeenCalledWith("observe_stop", {
+      name: "hugo",
+      agentId: "a_hugo",
+    });
     expect(ui.activeLane()).toBeNull();
     expect(ctx.nav.openSurface).toHaveBeenCalledWith(
       "nexus",
       {},
       { title: "Nexus" },
     );
+  });
+
+  it("Bob: delayed deletion does not stop a replacement's same-name reader", async () => {
+    const original = CONNECTED.members.members[0]!;
+    const replacement = { ...original, agentId: "a_hugo_new", sessionId: "s_hugo_new" };
+    let roster = [original];
+    let replacementReaderRunning = false;
+    let resolveDelete!: () => void;
+    const deleteResult = new Promise<{ ok: true }>((resolve) => {
+      resolveDelete = () => resolve({ ok: true });
+    });
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      runtimes: { runtimes: [] },
+      members: () => ({ members: roster }),
+      delete_agent: () => deleteResult,
+      observe_stop: (input: { name: string; agentId?: string; sessionId?: string; gateway?: string }) => {
+        // B is the only matching reader left. The real registry matches all
+        // supplied IDs, but a call with only the name matches B.
+        if (input.name === replacement.name &&
+            (input.agentId === undefined || input.agentId === replacement.agentId) &&
+            (input.sessionId === undefined || input.sessionId === replacement.sessionId)) {
+          replacementReaderRunning = false;
+        }
+        return { ok: true };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const deleting = ui.deleteAgent(original.agentId, original.name);
+    roster = [replacement];
+    await ui.store.refresh();
+    ui.openConversation("session", replacement.name, {
+      agentId: replacement.agentId, sessionId: replacement.sessionId, gatewayUrl: "http://g",
+    });
+    replacementReaderRunning = true;
+    try {
+      resolveDelete();
+      await deleting;
+      expect(ui.activeLane()).toMatchObject({ agentId: replacement.agentId, sessionId: replacement.sessionId });
+      expect(replacementReaderRunning).toBe(true);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("Bob: an ID-less stale ghost must never dispatch destructive delete by display name", async () => {
+    const legacy = { ...CONNECTED.members.members[0]!, agentId: null };
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      runtimes: { runtimes: [] },
+      members: { members: [legacy] },
+      delete_agent: { ok: true },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    try {
+      await ui.deleteAgent(legacy.name, legacy.name).catch(() => undefined);
+      expect(invoke).not.toHaveBeenCalledWith("delete_agent", expect.objectContaining({ name: legacy.name }));
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("Bob: successful durable deletion hides the same agent across stale session rollover", async () => {
+    const original = CONNECTED.members.members[0]!;
+    const advanced = { ...original, sessionId: "s_hugo_new" };
+    let roster = [original];
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      runtimes: { runtimes: [] },
+      members: () => ({ members: roster }),
+      delete_agent: () => {
+        roster = [advanced];
+        return { ok: true };
+      },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    try {
+      await ui.deleteAgent(original.agentId, original.name);
+      expect(ui.store.getSnapshot().members.map((member) => member.agentId)).not.toContain(original.agentId);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("fences delete_agent with captured gateway and operator when connected", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      status: {
+        ...CONNECTED.status,
+        writeAuthenticated: true,
+        localOperatorName: "earl",
+        localOperatorProject: "default",
+      },
+      runtimes: { runtimes: [] },
+      delete_agent: { ok: true },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    try {
+      await ui.deleteAgent("a_hugo", "hugo");
+      expect(invoke).toHaveBeenCalledWith("delete_agent", {
+        name: "a_hugo",
+        expectedGatewayUrl: "http://g",
+        expectedOperator: {
+          localOperatorName: "earl",
+          localOperatorProject: "default",
+        },
+      });
+      expect(invoke).toHaveBeenCalledWith("observe_stop", {
+        name: "hugo",
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        gateway: "http://g",
+      });
+    } finally {
+      ui.dispose();
+    }
   });
 
   it("keeps an unrelated lane open when another agent is deleted", async () => {
@@ -3666,7 +3792,7 @@ describe("NexusUi session runtime contract", () => {
       ),
     ],
     ["404 gateway error", new Error('nexus gateway 404 on /api/v1/agents/orbit: {"error":"agent absent"}')],
-    ["not_found", new Error("not_found")],
+    ["agent_not_found", new Error("agent_not_found")],
     ["-32003 RPC error", new Error("RPC error -32003: agent not found")],
   ])(
     "treats already-absent delete (%s) as idempotent success, clears lane, and keeps ghost removed on stale refresh",
@@ -3704,7 +3830,12 @@ describe("NexusUi session runtime contract", () => {
       await expect(ui.deleteAgent("a_orbit", "orbit")).resolves.toBeUndefined();
 
       expect(ctx.fail).not.toHaveBeenCalled();
-      expect(invoke).toHaveBeenCalledWith("observe_stop", { name: "orbit" });
+      expect(invoke).toHaveBeenCalledWith("observe_stop", {
+        name: "orbit",
+        agentId: "a_orbit",
+        sessionId: "s_bc454e219cda42158e1f6a5d64b4e311",
+        gateway: "http://g",
+      });
       expect(ui.activeLane()).toBeNull();
       expect(ctx.nav.openSurface).toHaveBeenCalledWith(
         "nexus",
@@ -3736,7 +3867,7 @@ describe("NexusUi session runtime contract", () => {
     },
   );
 
-  it("removes a ghost without agentId by exact sessionId and keeps replacement visible", async () => {
+  it("fails closed without dispatching delete_agent for a ghost without agentId", async () => {
     const ghostOrbit = {
       agentId: null,
       sessionId: "s_bc454e219cda42158e1f6a5d64b4e311",
@@ -3746,39 +3877,32 @@ describe("NexusUi session runtime contract", () => {
       presence: "offline",
       currentWork: null,
     };
-    let serverMembers: Array<Record<string, unknown>> = [ghostOrbit];
-    const { ctx } = fakeCtx({
+    const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
-      delete_agent: new Error("That agent no longer exists"),
+      delete_agent: { ok: true },
       observe_stop: { ok: true },
-      members: () => ({ members: serverMembers }),
+      members: { members: [ghostOrbit] },
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
 
-    await expect(ui.deleteAgent("orbit", "orbit")).resolves.toBeUndefined();
-
-    expect(ctx.fail).not.toHaveBeenCalled();
-    expect(ui.store.getSnapshot().members).toEqual([]);
-
-    const freshOrbit = {
-      agentId: "a_orbit_2",
-      sessionId: "s_orbit_2",
-      name: "orbit",
-      agent: "codex",
-      role: null,
-      presence: "online",
-      currentWork: null,
-    };
-    serverMembers = [ghostOrbit, freshOrbit];
-    await ui.store.refresh();
-    expect(
-      ui.store.getSnapshot().members.map((m) => `${m.name}:${m.sessionId}`),
-    ).toEqual(["orbit:s_orbit_2"]);
+    await expect(ui.deleteAgent("orbit", "orbit")).rejects.toThrow(
+      /stable agent id/i,
+    );
+    expect(invoke).not.toHaveBeenCalledWith("delete_agent", expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("observe_stop", expect.anything());
+    expect(ui.store.getSnapshot().members.map((m) => m.name)).toEqual(["orbit"]);
     ui.dispose();
   });
 
   it.each([
+    [
+      "404 missing gateway route",
+      new Error(
+        'nexus gateway 404 on /api/v1/agents/a_orbit: {"error":{"code":"not_found","message":"no route for DELETE /api/v1/agents/a_orbit"}}',
+      ),
+    ],
+    ["bare not_found", new Error("not_found")],
     ["403 forbidden", new Error("nexus gateway 403 on /api/v1/agents/a_orbit: forbidden")],
     ["502 bad gateway", new Error("nexus gateway 502 on /api/v1/agents/a_orbit: bad gateway")],
     [
@@ -3811,7 +3935,7 @@ describe("NexusUi session runtime contract", () => {
       await expect(ui.deleteAgent("a_orbit", "orbit")).rejects.toBe(failure);
 
       expect(ctx.fail).toHaveBeenCalledWith("nexus.delete_agent(a_orbit)", failure);
-      expect(invoke).not.toHaveBeenCalledWith("observe_stop", { name: "orbit" });
+      expect(invoke).not.toHaveBeenCalledWith("observe_stop", expect.anything());
       expect(ui.activeLane()).toEqual({
         mode: "session",
         target: "orbit",

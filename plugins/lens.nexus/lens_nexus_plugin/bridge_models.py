@@ -917,8 +917,17 @@ class NexusSessionSkillsResult(_Camel):
     skills: list[NexusAgentSkill] = Field(default_factory=list)
 
 
-class NexusAgentLifecycleArgs(_Camel):
+class NexusAgentLifecycleArgs(_GatewaySelectorArgs):
     name: str
+    expected_operator: NexusExpectedViewer | None = Field(
+        default=None, alias="expectedOperator"
+    )
+
+    @model_validator(mode="after")
+    def _require_operator_gateway(self):
+        if self.expected_operator is not None and self.expected_gateway_url is None:
+            raise ValueError("expectedOperator requires expectedGatewayUrl")
+        return self
 
 
 class NexusAgentLaunchArgs(_Camel):

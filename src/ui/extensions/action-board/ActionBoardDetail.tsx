@@ -162,12 +162,15 @@ export function ActionDetail({
   pathProgress = null,
   headerActions = null,
   showBack = true,
+  outsideBoard = false,
   sections,
 }: {
   /** The controls at the end of the heading (the rail: Pop out; the pop-up: Dock, Link, Close). */
   headerActions?: ReactNode;
   /** The back arrow at the start of the heading (the rail has it; the pop-up closes from its own controls). */
   showBack?: boolean;
+  /** Opened from outside Action Board (so chips inside stay in popup mode). */
+  outsideBoard?: boolean;
   /**
    * The ticket's sections built elsewhere, in Earl's order: Description,
    * Subtasks, Documents, Related, Updates, Discussion (2026-11-25). Documents,
@@ -881,5 +884,5 @@ export function ActionDetail({
       </div>
     </aside>
   );
-  return <ProjectReferenceScope inActionBoard ticketTarget="rail" projectId={stored.egregoreProjectId || null}>{detail}</ProjectReferenceScope>;
+  return <ProjectReferenceScope inActionBoard={!outsideBoard} ticketTarget={outsideBoard ? "popup" : "rail"} projectId={stored.egregoreProjectId || null}>{detail}</ProjectReferenceScope>;
 }

@@ -5,9 +5,10 @@
 // pops out", so there is no Dock. Close, Esc or a click outside puts a ticket
 // back in the pane it came from. One centred pop-up at a time, drawn by the
 // latest mounted host (a board instance, the Overview widget).
-import { useCallback, useEffect, useId, useRef } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
-import { AgentLaneOpened } from "@/ui/extensions/host";
+import { useLensRuntimeOptional } from "@/runtime";
+import { AgentLaneOpened, goToSource, useLayoutPortOptional, useNavigationOptional } from "@/ui/extensions/host";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import {
@@ -35,14 +36,39 @@ export function ActionBoardTicketPopupHost() {
 function TicketPopup({ popup }: { popup: TicketPopupState }) {
   const dialog = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLElement | null>(null);
+  const layout = useLayoutPortOptional();
+  const navigation = useNavigationOptional();
+  const runtime = useLensRuntimeOptional();
   const close = useCallback(() => {
-    if (!popup.origin) trigger.current?.focus({ preventScroll: true });
+    if (!popup.origin) (popup.returnFocusTo ?? trigger.current)?.focus({ preventScroll: true });
     closeTicketPopupToOrigin(popup, dialog.current);
   }, [popup]);
   useEffect(() => {
-    if (!trigger.current && document.activeElement instanceof HTMLElement) trigger.current = document.activeElement;
+    if (
+      !popup.returnFocusTo &&
+      !trigger.current &&
+      document.activeElement instanceof HTMLElement &&
+      !document.activeElement.closest(".lens-ticket-popup")
+    ) {
+      trigger.current = document.activeElement;
+    }
     dialog.current?.focus({ preventScroll: true });
-  }, [popup.taskId]);
+  }, [popup.returnFocusTo, popup.taskId]);
+  const goToActionBoard = useMemo(() => {
+    if (!popup.outsideBoard) return undefined;
+    const alias = popup.taskRef ?? popup.taskId;
+    return () => {
+      closeTicketPopup();
+      void goToSource(
+        { kind: "ticket", alias },
+        {
+          ...(layout ? { layout } : {}),
+          ...(navigation ? { navigation } : {}),
+          ...(runtime ? { runtime } : {}),
+        },
+      );
+    };
+  }, [layout, navigation, popup.outsideBoard, popup.taskId, popup.taskRef, runtime]);
   const closeRef = useRef(close);
   closeRef.current = close;
   useEffect(() => bindModalEscapeDismissal(() => closeRef.current()), []);
@@ -69,9 +95,16 @@ function TicketPopup({ popup }: { popup: TicketPopupState }) {
           className="lens-ticket-popup-frame"
           data-frame-owns-identity="true"
         >
-          <TicketFrameControls.Provider value={{ taskId: popup.taskId }}>
+          <TicketFrameControls.Provider value={{ taskId: popup.taskId, ...(goToActionBoard ? { goToActionBoard } : {}) }}>
             <AgentLaneOpened.Provider value={closeTicketPopup}>
-              <ActionBoardTicketDetail taskId={popup.taskId} initialThreadRef={popup.origin?.threadRef} showBack={false} onClose={close} />
+              <ActionBoardTicketDetail
+                taskId={popup.taskId}
+                initialTask={popup.initialTask}
+                initialThreadRef={popup.origin?.threadRef}
+                showBack={false}
+                outsideBoard={Boolean(popup.outsideBoard)}
+                onClose={close}
+              />
             </AgentLaneOpened.Provider>
           </TicketFrameControls.Provider>
         </SurfaceFrame>

@@ -58,6 +58,12 @@ const PeekPopoutContext = createContext<{
   open: boolean;
   toggle: (triggerEl?: HTMLElement | null) => void;
 } | null>(null);
+const peekDismissListeners = new Set<() => void>();
+
+/** Dismiss all currently active ReferencePeek hover cards (and cancel pending hover visits). */
+export function dismissAllReferencePeeks(): void {
+  for (const dismiss of [...peekDismissListeners]) dismiss();
+}
 
 export function usePeekExpandTrigger() {
   return useContext(PeekExpandTrigger);
@@ -310,6 +316,14 @@ export function ReferencePeek({
       win.removeEventListener("wheel", onWheel, true);
     };
   }, [close, trigger, pinned]);
+
+  useEffect(() => {
+    if (!open && !trigger) return;
+    peekDismissListeners.add(close);
+    return () => {
+      peekDismissListeners.delete(close);
+    };
+  }, [close, open, trigger]);
 
   if (inside) return children;
   const child = Children.only(children);

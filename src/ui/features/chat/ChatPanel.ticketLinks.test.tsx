@@ -13,9 +13,9 @@ vi.mock("./lens-copilot",async()=>{const{default:Markdown}=await import("./rende
 beforeEach(()=>{vi.clearAllMocks();vi.stubGlobal("ResizeObserver",class{observe(){}disconnect(){}});installLensRuntime(createTestRuntime({projects:{lookupRef:async(ref:string)=>({ref,kind:"task",task:{id:"id-"+ref,ref,title:ref,status:"todo",egregoreProjectId:ref==="T-399"?"lens":"nexus",updatedAt:1,createdAt:1}})}}as never));});
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 function panel(){const contract=createChatPlaneContract().buildConversation({identity:{chatId:"trisha",scope:"primary"},transcript:{rows:[],messages:[]},composer:{inFlight:false,submit(){}}});return render(<ChatPanel contract={contract}/>);}
-it.each(["T-301","T-156","T-399"])("opens %s from chat in this layout's rail without a mounted Board",async alias=>{
+it.each(["T-301","T-156","T-399"])("opens %s from chat in the ticket popup overlay without opening the right rail",async alias=>{
  panel();const chip=await screen.findByRole("button",{name:alias});fireEvent.click(chip);
- await waitFor(()=>expect(doors.rail).toHaveBeenCalledWith(doors.layout,alias));
- expect(doors.board).toHaveBeenCalledWith(alias,"rail",chip);expect(doors.overlay).not.toHaveBeenCalled();
+ await waitFor(()=>expect(doors.overlay).toHaveBeenCalledWith({kind:"ticket",alias,from:chip}));
+ expect(doors.rail).not.toHaveBeenCalled();expect(doors.board).not.toHaveBeenCalled();
 });
-it("retains explicit alternate popup activation from chat",async()=>{panel();fireEvent.click(await screen.findByRole("button",{name:"T-301"}),{ctrlKey:true});expect(doors.overlay).toHaveBeenCalledWith({kind:"ticket",alias:"T-301"});expect(doors.rail).not.toHaveBeenCalled();});
+it("retains explicit alternate popup activation from chat",async()=>{panel();const chip=await screen.findByRole("button",{name:"T-301"});fireEvent.click(chip,{ctrlKey:true});expect(doors.overlay).toHaveBeenCalledWith({kind:"ticket",alias:"T-301",from:chip});expect(doors.rail).not.toHaveBeenCalled();});

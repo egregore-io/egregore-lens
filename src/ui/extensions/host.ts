@@ -98,9 +98,9 @@ export {
 // The navigation door (L2): extensions route main-region opens through
 // navigation.to/record/reconcile — this is the sanctioned seam, exposed here
 // so extension UI never imports @/stores directly.
-export { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+export { useNavigation, useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 export type { ViewRef } from "@/stores/workbench/navigation/viewRef";
-export { useLayoutMax } from "@/stores/workbench/layout";
+export { useLayoutMax, useLayoutPortOptional } from "@/stores/workbench/layout";
 // Board columns (C37 "Columns"): what a ticket's column means (its kind), for every surface that counts or groups tickets.
 export {
   ACTION_COLUMN_COLOURS,
@@ -148,6 +148,12 @@ export { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink"
 // surface that draws its own row for a file (a ticket's Documents) instead of the file chip.
 export { parseLocalFileLink } from "@/ui/features/chat/rendering/localFileLink";
 export { openFileInApp } from "@/ui/features/references/chips/kindChips";
+export async function goToSource(
+  ...args: Parameters<typeof import("@/ui/features/references/chips/referenceSource").goToSource>
+): Promise<boolean> {
+  const mod = await import("@/ui/features/references/chips/referenceSource");
+  return mod.goToSource(...args);
+}
 // References in text, recognised and resolved in one place (one registry of kinds;
 // tickets and paths built in), and the clickable forms every surface uses.
 export {

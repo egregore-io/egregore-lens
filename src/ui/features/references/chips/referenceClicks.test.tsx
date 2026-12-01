@@ -20,18 +20,16 @@ import { registerScopedReferenceKind } from "../references";
 import { PeekFor } from "./kindChips";
 import { resetReferenceDataForTests } from "./referenceData";
 import { ReferenceOverlayRoot, resetReferenceOverlayForTests } from "./referenceOverlay";
+import * as ticketOpen from "@/ui/extensions/action-board/actionBoardTicketOpen";
 
 const calls = vi.hoisted(() => ({
-  popup: [] as Array<{ id: string; ref: string | null | undefined }>,
+  popup: [] as Array<{ id: string; ref: string | null | undefined; options?: unknown }>,
+  closePopup: 0,
   files: [] as string[],
   to: [] as unknown[],
   layout: [] as Array<[string, ...unknown[]]>,
 }));
 
-vi.mock("@/ui/extensions/action-board/actionBoardTicketOpen", () => ({
-  openTicketPopup: (ticket: { id: string; ref?: string | null }) => { calls.popup.push({ id: ticket.id, ref: ticket.ref }); return true; },
-  publishTicketOpenCue: () => undefined,
-}));
 vi.mock("@/ui/extensions/action-board/ActionBoardTicketPopup", () => ({ ActionBoardTicketPopupHost: () => null }));
 vi.mock("@/ui/extensions/projects-dashboard/ProjectNeedsYouPanel", () => ({
   DecisionOverlayCard: ({ decisionRef }: { decisionRef: string }) => <div data-testid="decision-card">answerable card {decisionRef}</div>,
@@ -85,11 +83,31 @@ const disposers: Array<() => void> = [];
 beforeEach(() => {
   resetReferenceDataForTests();
   resetReferenceOverlayForTests();
+  ticketOpen.resetTicketOpenForTest();
   calls.popup.length = 0;
+  calls.closePopup = 0;
   calls.files.length = 0;
   calls.to.length = 0;
   calls.layout.length = 0;
   scopedOpened.length = 0;
+  disposers.push(ticketOpen.registerTicketPopupHost("test-host"));
+  const unsubPopup = ticketOpen.subscribeTicketPopup(() => {
+    const current = ticketOpen.readTicketPopup();
+    if (current) {
+      calls.popup.push({
+        id: current.taskId,
+        ref: current.taskRef,
+        options: {
+          outsideBoard: current.outsideBoard,
+          initialTask: current.initialTask,
+          returnFocusTo: current.returnFocusTo,
+        },
+      });
+    } else {
+      calls.closePopup += 1;
+    }
+  });
+  disposers.push(unsubPopup);
   installLensRuntime(createTestRuntime({
     projects: {
       lookupRef: async (ref: string) => {
@@ -157,7 +175,7 @@ describe("a click never opens a split", () => {
     expect(calls.popup).toEqual([]);
   });
 
-  it("pins ticket peek inside an ordinary docked ChatPanel despite its default rail preference (T-510)", async () => {
+  it("opens the ActionBoardTicketPopup modal (never pinning ReferencePeek) inside an ordinary docked ChatPanel despite its default rail preference (T-510)", async () => {
     const prevResizeObserver = globalThis.ResizeObserver;
     globalThis.ResizeObserver = class {
       observe() {}
@@ -182,64 +200,52 @@ describe("a click never opens a split", () => {
       );
       await waitFor(() => expect(chip("ticket")?.dataset.chipState).toBe("ready"));
 
-      // Plain click inside ordinary ChatPanel pins peek (does NOT open right rail).
+      // Plain click inside ordinary ChatPanel opens the Action Board ticket popup (does NOT pin ReferencePeek or open right rail).
       fireEvent.click(chip("ticket"));
-      const dialog = await screen.findByRole("dialog", { name: "T-242 preview" });
-      expect(dialog.getAttribute("data-pinned")).toBe("true");
+      await waitFor(() => expect(calls.popup).toHaveLength(1));
+      expect(calls.popup[0]).toMatchObject({ id: "task-242", ref: "T-242", options: { outsideBoard: true } });
+      expect(screen.queryByRole("dialog", { name: "T-242 preview" })).toBeNull();
       expect(calls.layout).toEqual([]);
-      expect(calls.popup).toEqual([]);
 
-      // Click outside closes peek, then keyboard focus opens the peek and button activation re-pins it.
-      fireEvent.pointerDown(document.body);
-      await waitFor(() => expect(screen.queryByRole("dialog", { name: "T-242 preview" })).toBeNull());
+      // Keyboard focus still opens the hover peek, and clicking the chip dismisses it and opens the popup.
       act(() => chip("ticket").focus());
       await screen.findByRole("dialog", { name: "T-242 preview" }, { timeout: 2000 });
       expect(calls.layout).toEqual([]);
       fireEvent.click(chip("ticket"));
-      const kbDialog = await screen.findByRole("dialog", { name: "T-242 preview" });
-      expect(kbDialog.getAttribute("data-pinned")).toBe("true");
+      await waitFor(() => expect(calls.popup).toHaveLength(2));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "T-242 preview" })).toBeNull());
       expect(calls.layout).toEqual([]);
 
-      // Alternate click (Ctrl+click) still opens the popup directly.
+      // Alternate click (Ctrl+click) also opens the popup directly.
       fireEvent.click(chip("ticket"), { ctrlKey: true });
-      await settle();
-      expect(calls.popup).toEqual([{ id: "task-242", ref: "T-242" }]);
+      await waitFor(() => expect(calls.popup).toHaveLength(3));
     } finally {
       globalThis.ResizeObserver = prevResizeObserver;
     }
   });
 
-  it("outside an Action Board, clicking a ticket opens the 340px pop-out card with Go to Action Board, Close X, and toggle-close (T-510)", async () => {
+  it("outside an Action Board, hovering previews T-242 and clicking dismisses the peek to open ActionBoardTicketPopup (T-510)", async () => {
     render(<View text="see T-242 in the channel" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     const trigger = chip("ticket");
+
+    // Hover/focus opens the hover peek with Go to Action Board action.
+    act(() => trigger.focus());
+    const preview = await screen.findByRole("dialog", { name: "T-242 preview" }, { timeout: 2000 });
+    expect(preview.getAttribute("data-pinned")).toBe("false");
+    expect(await screen.findByRole("button", { name: "Go to Action Board" })).toBeTruthy();
+
+    // Clicking the chip dismisses the hover peek and opens the ticket popup modal.
     fireEvent.click(trigger);
-    const dialog = await screen.findByRole("dialog", { name: "T-242 preview" });
-    expect(dialog.getAttribute("data-pinned")).toBe("true");
-    expect(dialog.getAttribute("data-popout")).toBe("true");
-    expect(dialog.getAttribute("data-expanded")).toBe("false");
-    expect(trigger.getAttribute("data-state")).toBe("open");
-    expect(calls.popup).toEqual([]);
+    await waitFor(() => expect(calls.popup).toHaveLength(1));
+    expect(calls.popup[0]).toMatchObject({
+      id: "task-242",
+      ref: "T-242",
+      options: { outsideBoard: true },
+    });
+    expect((calls.popup[0]?.options as { returnFocusTo?: unknown } | undefined)?.returnFocusTo).toBe(trigger);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "T-242 preview" })).toBeNull());
     expect(calls.layout).toEqual([]);
-
-    // Clicking the same chip again toggles the pop-out closed.
-    fireEvent.click(trigger);
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "T-242 preview" })).toBeNull());
-
-    // Re-open and test Close X button.
-    fireEvent.click(trigger);
-    await screen.findByRole("dialog", { name: "T-242 preview" });
-    fireEvent.click(await screen.findByRole("button", { name: "Close" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "T-242 preview" })).toBeNull());
-
-    // Re-open and click Go to Action Board -> navigates and closes pop-out.
-    fireEvent.click(trigger);
-    const goBtn = await screen.findByRole("button", { name: "Go to Action Board" });
-    expect(goBtn.textContent).toContain("Go to Action Board");
-    fireEvent.click(goBtn);
-    await waitFor(() => expect(calls.to).toHaveLength(1));
-    expect(calls.to[0]).toMatchObject({ params: expect.objectContaining({ tab: "action-board" }) });
-    expect(calls.layout).toContainEqual(["openSurface", "right"]);
   });
 
   it("a decision opens its card in the overlay: answerable while open, its recorded answer once decided", async () => {
@@ -297,12 +303,12 @@ describe("a click never opens a split", () => {
     expect(scopedOpened).toEqual([{ target: "neon" }, { target: "neon" }]);
   });
 
-  it("outside an Action Board without an overlay host, clicking a ticket still pins its peek open and never opens a split", async () => {
+  it("outside an Action Board without an overlay host, clicking a ticket falls back without pinning a peek and never opens a split", async () => {
     render(<ReferenceScope value={{ gateway: "g" }}><ReferenceText text="see T-242" /></ReferenceScope>);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     fireEvent.click(chip("ticket"));
-    const dialog = await screen.findByRole("dialog", { name: "T-242 preview" });
-    expect(dialog.getAttribute("data-pinned")).toBe("true");
+    await waitFor(() => expect(calls.layout).toContainEqual(["openSurface", "right"]));
+    expect(screen.queryByRole("dialog", { name: "T-242 preview" })).toBeNull();
     expect(calls.popup).toEqual([]);
     expect(noSplit()).toBe(true);
   });
@@ -404,7 +410,7 @@ it("uses board navigation when a chat ticket host has neither layout nor overlay
   }finally{noLayout.current=false;}
 });
 
-describe("T-510 task pop-out card mockup fidelity", () => {
+describe("T-510 hover peek card mockup fidelity", () => {
   it("renders priority, Now/Left cap with overflow + Expand, latest non-status update, closed omission, and missing card without Discuss/Expand", async () => {
     installLensRuntime(createTestRuntime({
       projects: {
@@ -475,9 +481,8 @@ describe("T-510 task pop-out card mockup fidelity", () => {
 
     const { rerender } = render(<View text="Open T-510" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
-    fireEvent.click(chip("ticket"));
-    const dialog = await screen.findByRole("dialog", { name: "T-510 preview" });
-    expect(dialog.getAttribute("data-popout")).toBe("true");
+    act(() => chip("ticket").focus());
+    const dialog = await screen.findByRole("dialog", { name: "T-510 preview" }, { timeout: 2000 });
     expect(dialog.querySelector(".lens-peek-prio")?.getAttribute("data-priority")).toBe("urgent");
     expect(dialog.querySelector(".lens-peek-prio")?.textContent).toContain("Urgent");
     expect(dialog.querySelector(".lens-peek-parts")?.textContent).toContain("Implementing 1:1 pop-out card layout");
@@ -495,20 +500,22 @@ describe("T-510 task pop-out card mockup fidelity", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     // Closed ticket omits Now/Left when not expanded, keeps latest shipped update.
+    act(() => chip("ticket").blur());
     rerender(<View text="Closed T-511" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("done"));
-    fireEvent.click(chip("ticket"));
-    const closedDialog = await screen.findByRole("dialog", { name: "T-511 preview" });
+    act(() => chip("ticket").focus());
+    const closedDialog = await screen.findByRole("dialog", { name: "T-511 preview" }, { timeout: 2000 });
     expect(closedDialog.querySelector(".lens-peek-parts")).toBeNull();
     expect(closedDialog.querySelector(".lens-peek-latest")?.textContent).toContain("Merged to main");
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     // Missing ticket shows Not found, Go to Action Board + Close X, no Discuss or Expand.
+    act(() => chip("ticket").blur());
     rerender(<View text="Missing T-999" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("missing"));
-    fireEvent.click(chip("ticket"));
-    const missingDialog = await screen.findByRole("dialog", { name: "T-999 preview" });
+    act(() => chip("ticket").focus());
+    const missingDialog = await screen.findByRole("dialog", { name: "T-999 preview" }, { timeout: 2000 });
     expect(missingDialog.textContent).toContain("Not found");
     expect(screen.getByRole("button", { name: "Go to Action Board" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
@@ -516,20 +523,14 @@ describe("T-510 task pop-out card mockup fidelity", () => {
     expect(screen.queryByRole("button", { name: /Discussion/i })).toBeNull();
   });
 
-  it("focuses Go to Action Board after a cold async lookup resolves, without stealing focus if the user moved away (T-510)", async () => {
+  it("focusing a cold ticket opens the hover peek once lookup resolves without stealing focus (T-510)", async () => {
     let resolveFirst!: (value: unknown) => void;
-    let resolveSecond!: (value: unknown) => void;
     installLensRuntime(createTestRuntime({
       projects: {
         lookupRef: (ref: string) => {
           if (ref === "T-520") {
             return new Promise((resolve) => {
               resolveFirst = resolve;
-            });
-          }
-          if (ref === "T-521") {
-            return new Promise((resolve) => {
-              resolveSecond = resolve;
             });
           }
           return Promise.reject(new Error("reference not found"));
@@ -539,23 +540,20 @@ describe("T-510 task pop-out card mockup fidelity", () => {
       },
     } as never));
 
-    const { unmount } = render(
+    render(
       <>
         <button type="button">Outside target</button>
         <View text="Cold T-520" />
       </>,
     );
 
-    // Click immediately while lookupRef is still pending (cold cache).
     await waitFor(() => expect(chip("ticket")).toBeTruthy());
     const firstChip = chip("ticket");
     expect(firstChip.dataset.chipState).not.toBe("ready");
     act(() => firstChip.focus());
-    fireEvent.click(firstChip);
-    await screen.findByRole("dialog", { name: "T-520 preview" });
+    await screen.findByRole("dialog", { name: "T-520 preview" }, { timeout: 2000 });
 
-    // Wait longer than 40ms before resolving lookupRef.
-    await new Promise((resolve) => setTimeout(resolve, 90));
+    await new Promise((resolve) => setTimeout(resolve, 60));
     act(() => {
       resolveFirst({
         ref: "T-520",
@@ -564,56 +562,17 @@ describe("T-510 task pop-out card mockup fidelity", () => {
           ...task,
           id: "task-520",
           ref: "T-520",
-          title: "Cold ticket lookup focuses Go to Action Board on mount",
-          status: "in_progress",
-        },
-      });
-    });
-
-    const goBtn = await screen.findByRole("button", { name: "Go to Action Board" });
-    await waitFor(() => expect(document.activeElement).toBe(goBtn));
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-
-    // Now click a second cold ticket, then intentionally move focus elsewhere before it loads.
-    unmount();
-    render(
-      <>
-        <button type="button">Outside target</button>
-        <View text="Cold T-521" />
-      </>,
-    );
-    await waitFor(() => expect(chip("ticket")?.textContent).toContain("T-521"));
-    const secondChip = chip("ticket");
-    expect(secondChip.dataset.chipState).not.toBe("ready");
-    act(() => secondChip.focus());
-    fireEvent.click(secondChip);
-    await screen.findByRole("dialog", { name: "T-521 preview" });
-
-    const outside = screen.getByRole("button", { name: "Outside target" });
-    act(() => outside.focus());
-    expect(document.activeElement).toBe(outside);
-
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    act(() => {
-      resolveSecond({
-        ref: "T-521",
-        kind: "task",
-        task: {
-          ...task,
-          id: "task-521",
-          ref: "T-521",
-          title: "Cold ticket does not steal focus",
+          title: "Cold ticket lookup renders in hover peek without stealing focus",
           status: "in_progress",
         },
       });
     });
 
     await screen.findByRole("button", { name: "Go to Action Board" });
-    expect(document.activeElement).toBe(outside);
+    expect(document.activeElement).toBe(firstChip);
   });
 
-  it("parses dated Now (YYYY-MM-DD): headings alongside Left items in the structured pop-out card (T-510)", async () => {
+  it("parses dated Now (YYYY-MM-DD): headings alongside Left items in the structured peek card (T-510)", async () => {
     installLensRuntime(createTestRuntime({
       projects: {
         lookupRef: async (ref: string) => ({
@@ -640,8 +599,8 @@ describe("T-510 task pop-out card mockup fidelity", () => {
 
     render(<View text="See T-522" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
-    fireEvent.click(chip("ticket"));
-    const dialog = await screen.findByRole("dialog", { name: "T-522 preview" });
+    act(() => chip("ticket").focus());
+    const dialog = await screen.findByRole("dialog", { name: "T-522 preview" }, { timeout: 2000 });
     expect(dialog.querySelector(".lens-peek-parts")?.textContent).toContain("Reusing ticketBrief dated-heading parser");
     expect(dialog.querySelector(".lens-peek-parts")?.textContent).toContain("Confirm dated Now renders in compact and expanded views");
 

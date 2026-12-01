@@ -43,7 +43,7 @@ import {
   TicketMark,
   type ChipState,
 } from "./ReferenceChip";
-import { ReferencePeek, useInsidePeek, usePeekPopout } from "./ReferencePeek";
+import { dismissAllReferencePeeks, ReferencePeek, useInsidePeek } from "./ReferencePeek";
 
 function useOpenContext() {
   const layout = useLayoutPortOptional();
@@ -117,7 +117,7 @@ const TicketChipTrigger = forwardRef<HTMLElement, {
   description?: string;
   onBoard: boolean;
   openRail: (from?: HTMLElement | null) => void;
-  fallbackOpen: () => void;
+  openPopup: (from?: HTMLElement | null) => void;
 }>(function TicketChipTrigger({
   alias,
   written,
@@ -128,10 +128,9 @@ const TicketChipTrigger = forwardRef<HTMLElement, {
   description,
   onBoard,
   openRail,
-  fallbackOpen,
+  openPopup,
   ...rest
 }, ref) {
-  const popout = usePeekPopout();
   return (
     <ReferenceChip
       ref={ref}
@@ -144,19 +143,17 @@ const TicketChipTrigger = forwardRef<HTMLElement, {
       description={description}
       referenceKind={referenceKind}
       className="lens-ref-link"
-      data-state={popout?.open ? "open" : undefined}
       {...linkActivation((alternate, from) => {
-        if (alternate) {
-          if (openTicketAnywhere(alias, "popup", from) === "fallback") fallbackOpen();
+        dismissAllReferencePeeks();
+        if (!onBoard) {
+          openPopup(from ?? null);
           return;
         }
-        if (onBoard) {
-          openRail(from);
-        } else if (popout) {
-          popout.toggle(from ?? null);
-        } else {
-          fallbackOpen();
+        if (alternate) {
+          if (openTicketAnywhere(alias, "popup", from) === "fallback") openPopup(from ?? null);
+          return;
         }
+        openRail(from);
       })}
     />
   );
@@ -173,8 +170,9 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
         : stage === "cancelled" ? "cancelled"
           : state?.status === "loading" ? "loading" : null;
   const reference: Reference = { kind: "ticket", text: written, value: alias, alias };
-  const open = () => {
-    if (openReferenceOverlay({ kind: "ticket", alias })) return;
+  const openPopup = (from?: HTMLElement | null) => {
+    if (openReferenceOverlay({ kind: "ticket", alias, ...(from ? { from } : {}) })) return;
+    if (openTicketAnywhere(alias, "popup", from ?? null) !== "fallback") return;
     if (!openReference(reference, context)) void goToSource({ kind: "ticket", alias }, context);
   };
   const inActionBoard = useContext(InActionBoardHost);
@@ -187,7 +185,6 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
       actions={{ label: "Go to Action Board", open: () => void goToSource(source, context) }}
       label={`${alias} preview`}
       anchor="text"
-      popoutOnClick={!onBoard}
     >
       <ReferenceMenu source={source} overlay={{ kind: "ticket", alias }} rail={alias} link={written} id={alias}>
         <TicketChipTrigger
@@ -202,10 +199,10 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
           openRail={(from) => {
             if (openTicketAnywhere(alias, "rail", from) === "fallback") {
               if (context.layout) openTaskTab(context.layout, alias);
-              else open();
+              else openPopup(from ?? null);
             }
           }}
-          fallbackOpen={open}
+          openPopup={openPopup}
         />
       </ReferenceMenu>
     </ReferencePeek>

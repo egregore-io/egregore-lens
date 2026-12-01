@@ -66,6 +66,7 @@ import {
   hideActionBoardDetail,
   projectTabBoardScope,
   readActionBoardAssistantSessionId,
+  refreshActionBoardItems,
   createActionBoardItem,
   currentBoardVisit,
   gestureVisit,
@@ -113,7 +114,7 @@ import {
 import { ActionBoardList, SummaryAndFilters, useListContext, listGrouping, type ListGrouping } from "./ActionBoardList";
 import { EMPTY_LIST_FILTER, filterListItems, listFilterActive, summaryCounts } from "./actionBoardListModel";
 import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
-import { hasTicketPopupHost, isTicketTabKept, keepTicketTabOpen, openTicketPopup, publishTicketOpenCue, useOpenTicket } from "./actionBoardTicketOpen";
+import { hasTicketPopupHost, isTicketTabKept, keepTicketTabOpen, openLinkedTicketPopup, openTicketPopup, publishTicketOpenCue, useOpenTicket } from "./actionBoardTicketOpen";
 import { TicketFrameControls } from "./actionBoardTicketHeader";
 import { useSurfaceFramePlacement } from "@/ui/workbench/frame/surfaceHeader";
 import { useTicketOpenCue } from "./actionBoardTicketCue";
@@ -1063,20 +1064,30 @@ export function railTabTitle(task: Pick<ActionItem, "ref" | "title" | "descripti
  * selection and draft: the pop-up's content (v4: "both places use the same
  * ticket component; headers differ only in controls").
  */
-export function ActionBoardTicketDetail({ taskId, initialThreadRef, headerActions, showBack = true, onClose }: {
+export function ActionBoardTicketDetail({ taskId, initialTask, initialThreadRef, headerActions, showBack = true, outsideBoard = false, onClose }: {
   taskId: string;
+  initialTask?: PersistedActionItem | ActionItem;
   initialThreadRef?: string;
   headerActions?: ReactNode;
   showBack?: boolean;
+  outsideBoard?: boolean;
   onClose(): void;
 }) {
   const [items] = usePersistentActionItems();
-  const task = items.find((item) => item.id === taskId) ?? null;
+  const cachedTask = items.find((item) => item.id === taskId) ?? null;
+  useEffect(() => {
+    if (!cachedTask) void refreshActionBoardItems();
+  }, [cachedTask, taskId]);
+  const fallbackTask = useMemo(
+    () => (initialTask && initialTask.id === taskId ? normalizeActionItem(initialTask) : null),
+    [initialTask, taskId],
+  );
+  const task = cachedTask ?? fallbackTask;
   const selection = useMemo(() => createMemoryBoardScope(taskId).selection, [taskId]);
   if (!task) return <p role="status" className="lens-ticket-popup-status">This ticket is no longer on the board.</p>;
   return (
     <ActionBoardItemDetail selected={task} selectedId={task.id} selection={selection} onClose={onClose}
-      headerActions={headerActions} showBack={showBack} initialThreadRef={initialThreadRef} />
+      headerActions={headerActions} showBack={showBack} outsideBoard={outsideBoard} initialThreadRef={initialThreadRef} />
   );
 }
 
@@ -1137,10 +1148,11 @@ const NO_ANCESTORS: ReadonlySet<string> = new Set();
 
 function ActionBoardItemDetail({
   placement = "companion", selection, selected, selectedId, initialThreadRef, threadOpenRequest, onClose, depth = 0, ancestors = NO_ANCESTORS,
-  headerActions = null, showBack = true,
+  headerActions = null, showBack = true, outsideBoard = false,
 }: DetailPanelProps & {
   headerActions?: ReactNode;
   showBack?: boolean;
+  outsideBoard?: boolean;
   selected: ActionItem | null;
   selectedId: string | null;
   initialThreadRef?: string;
@@ -1378,6 +1390,7 @@ function ActionBoardItemDetail({
     <ActionDetail
       headerActions={headerActions}
       showBack={showBack}
+      outsideBoard={outsideBoard}
       initialThreadRef={initialThreadRef}
       threadOpenRequest={threadOpenRequest}
       placement={placement}
@@ -1393,12 +1406,14 @@ function ActionBoardItemDetail({
           selectedId={item.id}
           depth={depth + 1}
           ancestors={below}
+          outsideBoard={outsideBoard}
           onClose={NOOP}
         />
       )}
-      onOpenOwn={openTaskTab ? (item) => { if (item.ref) openTaskTab(item.ref); } : null}
+      onOpenOwn={outsideBoard ? null : openTaskTab ? (item) => { if (item.ref) openTaskTab(item.ref); } : null}
       onOpenTask={(item) => {
-        if (openTaskTab && item.ref) openTaskTab(item.ref);
+        if (outsideBoard) openLinkedTicketPopup(item, null);
+        else if (openTaskTab && item.ref) openTaskTab(item.ref);
         else selection.write(item.id);
       }}
       changingOwner={changingOwner}

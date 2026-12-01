@@ -36,16 +36,18 @@ import { aliasKey, useAliasData } from "./referenceLoaders";
 import { goToSource, sourceLabel, type SourceTarget } from "./referenceSource";
 
 export type OverlayTarget =
-  | { kind: "ticket"; alias: string }
+  | { kind: "ticket"; alias: string; from?: Element | null }
   | { kind: "decision"; alias: string }
   | { kind: "message"; reference: Reference; entry: ScopedReferenceEntry; scope: ReferenceScope | null };
 
 let current: OverlayTarget | null = null;
 let roots = 0;
+let ticketOpenEpoch = 0;
 const listeners = new Set<() => void>();
 
 function set(next: OverlayTarget | null) {
   current = next;
+  ticketOpenEpoch += 1;
   for (const listener of [...listeners]) listener();
 }
 
@@ -72,6 +74,7 @@ function subscribe(listener: () => void): () => void {
 /** Tests only. */
 export function resetReferenceOverlayForTests(): void {
   current = null;
+  ticketOpenEpoch = 0;
   listeners.clear();
 }
 
@@ -100,7 +103,9 @@ export function ReferenceOverlayRoot() {
   return (
     <>
       <Suspense fallback={null}><ReadyTicketPopupHost onReady={onTicketHostReady} /></Suspense>
-      {target?.kind === "ticket" && ticketHostReady ? <TicketOpener key={target.alias} alias={target.alias} /> : null}
+      {target?.kind === "ticket" && ticketHostReady ? (
+        <TicketOpener key={target.alias} alias={target.alias} from={target.from ?? null} />
+      ) : null}
       {target && target.kind !== "ticket" && typeof document !== "undefined"
         ? createPortal(<OverlayShellFor target={target} />, document.body)
         : null}
@@ -109,33 +114,99 @@ export function ReferenceOverlayRoot() {
 }
 
 /** Resolve the ticket before opening; a failed read stays visible and retryable. */
-function TicketOpener({ alias }: { alias: string }) {
+function TicketOpener({ alias, from }: { alias: string; from: Element | null }) {
   const layout = useLayoutPortOptional();
   const railAvailable = useContext(ReferenceRailAvailable);
   const state = useAliasData(alias, "task");
   const [popupUnavailable, setPopupUnavailable] = useState(false);
+  const failedRef = useRef(false);
+  failedRef.current = state.status === "missing" || state.status === "unavailable" || popupUnavailable;
+  const triggerElRef = useRef<HTMLElement | null>(
+    from instanceof HTMLElement
+      ? from
+      : typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null,
+  );
+  useEffect(() => {
+    if (from instanceof HTMLElement) triggerElRef.current = from;
+  }, [from]);
+  useEffect(() => {
+    let active = true;
+    let unbindEscape: (() => void) | undefined;
+    let unsubscribePopup: (() => void) | undefined;
+    void import("@/ui/extensions/action-board/actionBoardTicketOpen")
+      .then((open) => {
+        if (!active) return;
+        const hadPopup = Boolean(open.readTicketPopup?.());
+        if (hadPopup) {
+          unsubscribePopup = open.subscribeTicketPopup?.(() => {
+            if (!failedRef.current && !open.readTicketPopup?.()) closeReferenceOverlay();
+          });
+        } else {
+          unbindEscape = bindModalEscapeDismissal(closeReferenceOverlay);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+      unbindEscape?.();
+      unsubscribePopup?.();
+    };
+  }, [alias]);
   useEffect(() => {
     setPopupUnavailable(false);
-    if (state.status !== "ready" || state.data.kind !== "task") return;
-    const task = state.data.task;
+    const epoch = ++ticketOpenEpoch;
     let live = true;
+    const failedRead = state.status === "missing" || state.status === "unavailable";
+    if (failedRead) {
+      void import("@/ui/extensions/action-board/actionBoardTicketOpen")
+        .then((open) => {
+          if (live && epoch === ticketOpenEpoch) open.closeTicketPopup?.();
+        })
+        .catch(() => undefined);
+      return () => {
+        live = false;
+      };
+    }
+    if (state.status !== "ready" || state.data.kind !== "task") {
+      return () => {
+        live = false;
+      };
+    }
+    const task = state.data.task;
     void (async () => {
       try {
         const open = await import("@/ui/extensions/action-board/actionBoardTicketOpen");
-        if (!live) return;
-        if (open.openTicketPopup({ id: task.id, ref: task.ref ?? alias })) {
-          open.publishTicketOpenCue({ taskId: task.id, taskRef: task.ref ?? alias, target: "popup", from: null, surfaceId: null });
+        if (!live || epoch !== ticketOpenEpoch) return;
+        if (
+          open.openTicketPopup(
+            { id: task.id, ref: task.ref ?? alias },
+            undefined,
+            {
+              outsideBoard: true,
+              initialTask: task,
+              returnFocusTo: triggerElRef.current,
+            },
+          )
+        ) {
+          open.publishTicketOpenCue({ taskId: task.id, taskRef: task.ref ?? alias, target: "popup", from, surfaceId: null });
           closeReferenceOverlay();
         } else if (layout && railAvailable) {
           openTaskTab(layout, alias);
           closeReferenceOverlay();
-        } else setPopupUnavailable(true);
+        } else {
+          open.closeTicketPopup?.();
+          setPopupUnavailable(true);
+        }
       } catch {
-        if (live) setPopupUnavailable(true);
+        if (live && epoch === ticketOpenEpoch) setPopupUnavailable(true);
       }
     })();
-    return () => { live = false; };
-  }, [alias, layout, railAvailable, state]);
+    return () => {
+      live = false;
+    };
+  }, [alias, from, layout, railAvailable, state]);
   const failed = state.status === "missing" || state.status === "unavailable" || popupUnavailable;
   if (!failed) return null;
   return createPortal(

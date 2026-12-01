@@ -108,7 +108,7 @@ export function agentRenameSource(member: NexusMember): string {
 }
 
 export function agentLifecycleSource(member: NexusMember): string {
-  return member.agentId ?? member.name;
+  return member.agentId?.trim() || member.name;
 }
 
 export function isRenamingMember(
@@ -307,6 +307,7 @@ export function useAgentMenuActions(
         await ui.deleteAgent!(pending.source, pending.name);
       }
       if (latestSourceKey.current === capturedSourceKey) {
+        agentLifecycleBusy.current = false;
         setAgentLifecycle(null);
       }
     } catch (error) {

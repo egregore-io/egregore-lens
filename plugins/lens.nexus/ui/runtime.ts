@@ -2,7 +2,13 @@
 // conversation data. Everything reaches the kernel exclusively through the
 // frozen ctx.
 import type { ChatPaneBinding, PluginContext } from "./plugin-api";
-import { NexusStore, membershipThread, viewerAuthorityKey, type ChannelMembershipSource } from "./store";
+import {
+  NexusStore,
+  isAgentAlreadyGoneError,
+  membershipThread,
+  viewerAuthorityKey,
+  type ChannelMembershipSource,
+} from "./store";
 import { SubmissionRecoveryLoop } from "./submissionRecovery";
 import type { RecordingEvidence } from "./recordingEvidence";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
@@ -5273,18 +5279,71 @@ export class NexusUi {
     const stableSource = source.trim();
     const name = currentName.trim();
     if (!stableSource || !name) return;
+    const before = this.store.getSnapshot();
+    const capturedSourceEpoch = before.sourceEpoch ?? 0;
+    const capturedGateway =
+      before.status === null ? null : (before.status.gatewayUrl?.trim() ?? "");
+    const matchedMembers = before.members.filter(
+      (candidate) =>
+        candidate.agentId === stableSource ||
+        candidate.sessionId === stableSource ||
+        (!candidate.agentId?.trim() &&
+          stableSource === name &&
+          candidate.name === name),
+    );
+    const authorityUnchanged = (): boolean => {
+      if (this.disposed) return false;
+      if (before.status === null) return true;
+      const snap = this.store.getSnapshot();
+      return (
+        (snap.status?.gatewayUrl?.trim() ?? "") === capturedGateway &&
+        (snap.sourceEpoch ?? 0) === capturedSourceEpoch
+      );
+    };
     try {
-      await this.ctx.backend.invoke("delete_agent", { name: stableSource });
+      try {
+        await this.ctx.backend.invoke("delete_agent", { name: stableSource });
+      } catch (error) {
+        if (!isAgentAlreadyGoneError(error)) {
+          throw error;
+        }
+      }
+      if (matchedMembers.length > 0) {
+        for (const member of matchedMembers) {
+          this.store.retireDeletedAgent({
+            gatewayUrl: capturedGateway,
+            agentId: member.agentId,
+            sessionId: member.sessionId,
+          });
+        }
+      } else if (
+        stableSource !== name ||
+        stableSource.startsWith("a_") ||
+        stableSource.startsWith("s_")
+      ) {
+        this.store.retireDeletedAgent({
+          gatewayUrl: capturedGateway,
+          agentId: stableSource.startsWith("s_") ? null : stableSource,
+          sessionId: stableSource.startsWith("s_") ? stableSource : null,
+        });
+      }
       this.flushWarmSessionObservers(
         (warm) =>
           warm.target === name ||
           warm.authority.agentId === stableSource ||
-          warm.sessionId === stableSource,
+          warm.sessionId === stableSource ||
+          matchedMembers.some(
+            (member) =>
+              (member.agentId && warm.authority.agentId === member.agentId) ||
+              warm.sessionId === member.sessionId,
+          ),
       );
       try {
         await this.ctx.backend.invoke("observe_stop", { name });
       } catch (error) {
-        this.ctx.fail(`nexus.observe_stop(${name})`, error);
+        if (!isAgentAlreadyGoneError(error)) {
+          this.ctx.fail(`nexus.observe_stop(${name})`, error);
+        }
       }
       this.pendingSessionMutations = this.pendingSessionMutations.filter(
         (mutation) => mutation.session !== name,
@@ -5296,11 +5355,29 @@ export class NexusUi {
       this.blockedSessionBeforeCursors.delete(name);
       this.sessionStream.discard(name);
       this.discardSessionModelBinding(name, null);
-      await this.refreshAgentUntil(stableSource, (member) => member == null);
-      if (this.lane?.mode === "session" && this.lane.target === name) {
-        this.lane = null;
-        for (const listener of this.laneListeners) listener();
-        this.ctx.nav.openSurface("nexus", {}, { title: "Nexus" });
+      if (authorityUnchanged()) {
+        const matchesActiveLane =
+          this.lane?.mode === "session" &&
+          (matchedMembers.some(
+            (member) =>
+              (member.agentId && this.lane?.agentId === member.agentId) ||
+              this.lane?.sessionId === member.sessionId,
+          ) ||
+            (!this.lane.agentId &&
+              !this.lane.sessionId &&
+              this.lane.target === name) ||
+            (this.lane.target === name &&
+              (!this.lane.agentId || this.lane.agentId === stableSource)));
+        if (matchesActiveLane) {
+          this.lane = null;
+          for (const listener of this.laneListeners) listener();
+          this.ctx.nav.openSurface("nexus", {}, { title: "Nexus" });
+        }
+      }
+      try {
+        await this.refreshAgentUntil(stableSource, (member) => member == null);
+      } catch {
+        // Refresh failure does not undo an already-confirmed/idempotent deletion.
       }
     } catch (error) {
       this.ctx.fail(`nexus.delete_agent(${stableSource})`, error);
@@ -5320,7 +5397,8 @@ export class NexusUi {
           .members.find(
             (candidate) =>
               candidate.agentId === source ||
-              (candidate.agentId == null && candidate.name === source),
+              candidate.sessionId === source ||
+              (!candidate.agentId?.trim() && candidate.name === source),
           ) ?? null;
       if (settled(member)) return;
       if (attempt < LIFECYCLE_REFRESH_ATTEMPTS - 1) {

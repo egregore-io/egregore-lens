@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
-import { NexusStore } from "./store";
+import { NexusStore, isAgentAlreadyGoneError } from "./store";
 
 function contextWith(
   responses: Record<string, unknown>,
@@ -597,4 +597,115 @@ it("confirms topic loss through status and ignores foreign or malformed signals"
   await store.refresh(); // joins the read initiated by the transport event
   expect(store.getSnapshot().status?.connected).toBe(true);
   expect(store.getSnapshot().gatewayOffline).toBe(false);
+});
+
+describe("T-601 deleted-agent tombstones and error classification", () => {
+  it("immediately removes a retired ghost by exact (agentId, sessionId) and prevents resurrection across stale refreshes", async () => {
+    const staleOrbit = {
+      agentId: "a_orbit",
+      sessionId: "s_bc454e219cda42158e1f6a5d64b4e311",
+      name: "orbit",
+      agent: "codex",
+      role: null,
+      presence: "offline",
+      currentWork: null,
+    };
+    const otherAgent = {
+      agentId: "a_trisha",
+      sessionId: "s_trisha",
+      name: "trisha",
+      agent: "claude",
+      role: null,
+      presence: "online",
+      currentWork: null,
+    };
+    let serverMembers = [staleOrbit, otherAgent];
+    const ctx = {
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") return CONNECTED;
+          if (verb === "threads") return { threads: [] };
+          if (verb === "members") return { members: serverMembers };
+          if (verb === "runtimes") return { runtimes: [] };
+          return undefined;
+        }),
+      },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const store = new NexusStore(ctx);
+    await store.refresh();
+    expect(store.getSnapshot().members.map((m) => m.name)).toEqual(["orbit", "trisha"]);
+
+    store.retireDeletedAgent({
+      gatewayUrl: "http://g",
+      agentId: staleOrbit.agentId,
+      sessionId: staleOrbit.sessionId,
+    });
+    expect(store.getSnapshot().members.map((m) => m.name)).toEqual(["trisha"]);
+
+    // Gateway /api/v1/members?includeOffline=true still returns the stale ghost.
+    await store.refresh();
+    expect(store.getSnapshot().members.map((m) => m.name)).toEqual(["trisha"]);
+
+    // A brand-new agent reusing the display name "orbit" with new IDs MUST appear.
+    const freshOrbit = {
+      agentId: "a_orbit_new",
+      sessionId: "s_orbit_new",
+      name: "orbit",
+      agent: "codex",
+      role: null,
+      presence: "online",
+      currentWork: null,
+    };
+    serverMembers = [staleOrbit, freshOrbit, otherAgent];
+    await store.refresh();
+    expect(store.getSnapshot().members.map((m) => `${m.name}:${m.sessionId}`)).toEqual([
+      "orbit:s_orbit_new",
+      "trisha:s_trisha",
+    ]);
+
+    // Once Gateway stops returning the stale ghost, its tombstone is pruned.
+    serverMembers = [freshOrbit, otherAgent];
+    await store.refresh();
+    expect(store.getSnapshot().members.map((m) => `${m.name}:${m.sessionId}`)).toEqual([
+      "orbit:s_orbit_new",
+      "trisha:s_trisha",
+    ]);
+  });
+
+  it("classifies only already-absent errors as idempotent delete success", () => {
+    expect(isAgentAlreadyGoneError(new Error("That agent no longer exists"))).toBe(true);
+    expect(
+      isAgentAlreadyGoneError(
+        new Error(
+          "Error invoking remote method 'lens:invoke': Error: nexus.delete_agent: That agent no longer exists",
+        ),
+      ),
+    ).toBe(true);
+    expect(isAgentAlreadyGoneError(new Error("no longer exists"))).toBe(true);
+    expect(isAgentAlreadyGoneError(new Error("agent not found"))).toBe(true);
+    expect(isAgentAlreadyGoneError(new Error("not_found"))).toBe(true);
+    expect(
+      isAgentAlreadyGoneError(new Error('nexus gateway 404 on /api/v1/agents/orbit: {"error":"agent absent"}')),
+    ).toBe(true);
+    expect(isAgentAlreadyGoneError(new Error("RPC error -32003: agent not found"))).toBe(true);
+    expect(isAgentAlreadyGoneError({ status: 404 })).toBe(true);
+    expect(isAgentAlreadyGoneError({ code: "not_found" })).toBe(true);
+    expect(isAgentAlreadyGoneError({ code: -32003 })).toBe(true);
+
+    // Non-absent errors MUST stay failures.
+    expect(isAgentAlreadyGoneError(new Error("nexus gateway 403 on /api/v1/agents/orbit: forbidden"))).toBe(false);
+    expect(isAgentAlreadyGoneError(new Error("nexus gateway 401 on /api/v1/agents/orbit: unauthorized"))).toBe(false);
+    expect(isAgentAlreadyGoneError(new Error("nexus gateway 409 on /api/v1/agents/orbit: conflict"))).toBe(false);
+    expect(isAgentAlreadyGoneError(new Error("nexus gateway 502 on /api/v1/agents/orbit: bad gateway"))).toBe(false);
+    expect(isAgentAlreadyGoneError(new Error("nexus gateway 503 on /api/v1/agents/orbit: unavailable"))).toBe(false);
+    expect(
+      isAgentAlreadyGoneError(
+        new Error("nexus gateway unreachable at http://127.0.0.1:4040: connect ECONNREFUSED"),
+      ),
+    ).toBe(false);
+    expect(isAgentAlreadyGoneError(new Error("Nexus Gateway returned an invalid agent lifecycle result"))).toBe(false);
+    expect(isAgentAlreadyGoneError({ status: 403, code: "not_found" })).toBe(false);
+  });
 });

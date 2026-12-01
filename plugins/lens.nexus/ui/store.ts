@@ -138,6 +138,12 @@ export function viewerAuthorityKey(gateway: string, authenticated: boolean, name
   return JSON.stringify([gateway, authenticated, name ?? null, project ?? null]);
 }
 
+type DeletedAgentTombstone = {
+  gatewayUrl: string | null;
+  agentId: string | null;
+  sessionId: string | null;
+};
+
 export class NexusStore {
   private snapshot: NexusSnapshot = EMPTY;
   private listeners = new Set<() => void>();
@@ -147,6 +153,7 @@ export class NexusStore {
   private recoveryFailureRevision = 0;
   private refreshInFlight: Promise<void> | null = null;
   private fleetRevision = 0;
+  private deletedAgentTombstones: DeletedAgentTombstone[] = [];
   private memberLivePatches = new Map<
     string,
     {
@@ -171,6 +178,66 @@ export class NexusStore {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
+
+  /**
+   * Immediately remove a deleted agent identity from the local snapshot and
+   * tombstone its exact `(agentId, sessionId)` so a trailing refresh cannot
+   * resurrect a stale ghost row before the Gateway reconcile tick runs.
+   * Never matches by mutable display name alone.
+   */
+  retireDeletedAgent(target: {
+    gatewayUrl?: string | null;
+    agentId?: string | null;
+    sessionId?: string | null;
+  }): void {
+    const agentId = target.agentId?.trim() || null;
+    const sessionId = target.sessionId?.trim() || null;
+    if (!agentId && !sessionId) return;
+    const gatewayUrl =
+      target.gatewayUrl === undefined
+        ? (this.snapshot.status === null
+            ? null
+            : (this.snapshot.status.gatewayUrl?.trim() ?? ""))
+        : (target.gatewayUrl === null ? null : target.gatewayUrl.trim());
+    const alreadyTracked = this.deletedAgentTombstones.some(
+      (entry) =>
+        entry.gatewayUrl === gatewayUrl &&
+        entry.agentId === agentId &&
+        entry.sessionId === sessionId,
+    );
+    if (!alreadyTracked) {
+      if (this.deletedAgentTombstones.length >= 512) {
+        this.deletedAgentTombstones.shift();
+      }
+      this.deletedAgentTombstones.push({ gatewayUrl, agentId, sessionId });
+    }
+    if (sessionId) {
+      this.memberLivePatches.delete(sessionId);
+      this.runtimeLivePatches.delete(sessionId);
+    }
+    if (this.snapshot.status === null) return;
+    const activeGateway = this.snapshot.status.gatewayUrl?.trim() ?? "";
+    if (gatewayUrl !== null && gatewayUrl !== activeGateway) return;
+    const filteredMembers = this.snapshot.members.filter(
+      (member) => !this.isMemberTombstoned(member, activeGateway),
+    );
+    if (filteredMembers.length === this.snapshot.members.length) return;
+    const nextMembers = sameRows(
+      this.snapshot.members,
+      filteredMembers,
+      memberRowKey,
+    );
+    this.commit({
+      members: nextMembers,
+      avatars: buildAvatars(nextMembers),
+    });
+  }
+
+  private isMemberTombstoned(member: NexusMember, gatewayUrl: string): boolean {
+    return this.deletedAgentTombstones.some((tombstone) =>
+      matchesDeletedAgentTombstone(tombstone, gatewayUrl, member),
+    );
+  }
 
   private commit(
     patch: Partial<NexusSnapshot>,
@@ -349,6 +416,18 @@ export class NexusStore {
       return;
     }
     if (event.lifecycle !== "status") return;
+    const activeGateway = this.snapshot.status?.gatewayUrl?.trim() ?? "";
+    if (
+      event.sessionId &&
+      this.deletedAgentTombstones.some(
+        (tombstone) =>
+          (tombstone.gatewayUrl === null ||
+            tombstone.gatewayUrl === activeGateway) &&
+          tombstone.sessionId === event.sessionId,
+      )
+    ) {
+      return;
+    }
     const presence = event.data?.presence;
     const hasCurrentWork = Object.prototype.hasOwnProperty.call(
       event,
@@ -557,7 +636,28 @@ export class NexusStore {
       this.recoveryProbes.clear();
       this.offlineReadEpoch = undefined;
     }
-    const refreshedMembers = (members?.members ?? this.snapshot.members).map((member) => {
+    const currentGateway = status.gatewayUrl?.trim() ?? "";
+    if (this.deletedAgentTombstones.length > 0) {
+      for (const tombstone of this.deletedAgentTombstones) {
+        if (tombstone.gatewayUrl === null) {
+          tombstone.gatewayUrl = currentGateway;
+        }
+      }
+      if (members !== null) {
+        const rawMembers = members.members;
+        this.deletedAgentTombstones = this.deletedAgentTombstones.filter(
+          (tombstone) =>
+            tombstone.gatewayUrl !== currentGateway ||
+            rawMembers.some((member) =>
+              matchesDeletedAgentTombstone(tombstone, currentGateway, member),
+            ),
+        );
+      }
+    }
+    const visibleServerMembers = (members?.members ?? this.snapshot.members).filter(
+      (member) => !this.isMemberTombstoned(member, currentGateway),
+    );
+    const refreshedMembers = visibleServerMembers.map((member) => {
       if (member.subagents === undefined) return member;
       const subagents = normalizeNexusSubagents(member.subagents);
       if (subagents) return { ...member, subagents };
@@ -720,14 +820,108 @@ export class NexusStore {
   }
 }
 
+function matchesDeletedAgentTombstone(
+  tombstone: DeletedAgentTombstone,
+  gatewayUrl: string,
+  member: NexusMember,
+): boolean {
+  if (tombstone.gatewayUrl !== null && tombstone.gatewayUrl !== gatewayUrl) {
+    return false;
+  }
+  const memberAgentId = member.agentId?.trim() || null;
+  const memberSessionId = member.sessionId?.trim() || null;
+  if (tombstone.agentId && tombstone.sessionId) {
+    if (memberAgentId && memberSessionId) {
+      return (
+        memberAgentId === tombstone.agentId &&
+        memberSessionId === tombstone.sessionId
+      );
+    }
+    if (memberAgentId) return memberAgentId === tombstone.agentId;
+    if (memberSessionId) return memberSessionId === tombstone.sessionId;
+    return false;
+  }
+  if (tombstone.agentId) {
+    return memberAgentId === tombstone.agentId;
+  }
+  if (tombstone.sessionId) {
+    return memberSessionId === tombstone.sessionId;
+  }
+  return false;
+}
+
 /** Recognize the bridge's transport diagnostics, never denial or stale-binding errors. */
-function gatewayDiagnostic(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error ?? "");
+export function gatewayDiagnostic(error: unknown): string {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "object" &&
+          error !== null &&
+          "message" in error &&
+          typeof (error as { message?: unknown }).message === "string"
+        ? (error as { message: string }).message
+        : String(error ?? "");
   // Electron prepends its IPC method and the Python bridge prepends the wire
   // command. Strip those exact envelopes before classifying the upstream error.
-  return message.replace(/^Error: /, "")
+  return message
+    .replace(/^Error: /, "")
     .replace(/^Error invoking remote method 'lens:invoke': Error: /, "")
     .replace(/^nexus\.[a-z_]+: /, "");
+}
+
+/**
+ * True only when a delete rejection unambiguously means the agent identity is
+ * already absent on the daemon/Gateway (404, not_found, "no longer exists",
+ * -32003). Auth/permission, 5xx/transport, conflict, and invalid-input errors
+ * always return false.
+ */
+export function isAgentAlreadyGoneError(error: unknown): boolean {
+  if (error && typeof error === "object") {
+    const record = error as Record<string, unknown>;
+    const rawStatus = record.status ?? record.statusCode ?? record.httpStatus;
+    if (typeof rawStatus === "number" && rawStatus !== 404 && rawStatus !== 200) {
+      return false;
+    }
+    if (
+      rawStatus === 404 ||
+      rawStatus === "not_found" ||
+      record.code === "not_found" ||
+      record.code === "agent_not_found" ||
+      record.code === -32003 ||
+      record.code === "-32003"
+    ) {
+      return true;
+    }
+  }
+  const text = gatewayDiagnostic(error).trim();
+  if (!text) return false;
+  if (
+    /^nexus gateway (?!404\b)\d{3}\b/i.test(text) ||
+    /^nexus gateway unreachable at /i.test(text) ||
+    text.startsWith("no healthy nexus gateway — candidates tried: ")
+  ) {
+    return false;
+  }
+  if (/\bno longer exists\b/i.test(text)) return true;
+  if (
+    /\bagent(?:\s+[^\s]+)?\s+(?:not\s+found|absent|does\s+not\s+exist)\b/i.test(
+      text,
+    )
+  ) {
+    return true;
+  }
+  if (/\bnot_found\b/i.test(text)) return true;
+  if (
+    /^nexus gateway 404\b/i.test(text) ||
+    /\b(?:http\s*404|404\s+not\s+found|status(?:\s+code)?\s*[:=]\s*404)\b/i.test(
+      text,
+    ) ||
+    /^404$/.test(text)
+  ) {
+    return true;
+  }
+  if (/(?:^|[^\d-])(?:-32003)(?:$|[^\d-])/.test(text)) return true;
+  return false;
 }
 
 function noHealthyGateway(error: unknown): boolean {

@@ -87,6 +87,7 @@ class ReviewRemoveArgs(ReviewOpenArgs):
 
 class ReviewSendEntryArgs(ReviewRemoveArgs):
     author: CommentLocalAuthor = CommentLocalAuthor()
+    version: Page | None = None
 
 
 class ReviewKeepArgs(ReviewRemoveArgs):

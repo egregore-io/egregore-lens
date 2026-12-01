@@ -61,7 +61,6 @@ import {
   type PdfAnnotation,
   type PdfEditSnapshot,
   type PdfFormFieldMeta,
-  type PdfPageItem,
   type PdfPageViewportGeometry,
   type PdfTool,
   type PdfUndoEntry,
@@ -77,6 +76,11 @@ import {
 } from "./pdf/PdfInlineAskPopover";
 import { PdfMarkFloatingCard } from "./pdf/PdfMarkOverlay";
 import { sha256Hex } from "./pdf/pdfSha256";
+import {
+  loadVerifiedRenditionBytes as loadVerifiedRenditionBytesShared,
+  resolveVerifiedDiskVersion,
+  verifySuggestionAgainstDiskRendition,
+} from "./pdf/pdfRenditionProof";
 import type { PdfCommitBaselineOptions, PdfEditorBridge } from "./pdf/useBinaryPdfEditing";
 import "./pdf/PdfEditor.css";
 
@@ -105,31 +109,7 @@ const ENCRYPTION_DOWNGRADE_ERR =
 const UNSAVED_REPLACEMENT_CONFLICT_ERR =
   "Save or discard your unsaved edits before applying a full-PDF replacement.";
 
-function validateSuggestionTarget(
-  suggestion: ReviewSuggestion,
-  snap: PdfEditSnapshot,
-  currentBaseSha: string | null,
-): { ok: true; targetPage?: PdfPageItem } | { ok: false; reason: string } {
-  if (currentBaseSha && suggestion.base_hash && suggestion.base_hash !== currentBaseSha) {
-    return {
-      ok: false,
-      reason: "This suggestion is stale (document version is out of date).",
-    };
-  }
-  if (suggestion.kind === "pdf_patch") {
-    return { ok: true };
-  }
-  const targetPage = snap.pages.find(
-    (p) => p.origin === "source" && p.sourceIndex === suggestion.page - 1,
-  );
-  if (!targetPage) {
-    return {
-      ok: false,
-      reason: "This suggestion is stale (target page no longer exists).",
-    };
-  }
-  return { ok: true, targetPage };
-}
+const validateSuggestionTarget = verifySuggestionAgainstDiskRendition;
 
 function collectAcceptedSuggestionIds(
   snap: PdfEditSnapshot,
@@ -186,21 +166,6 @@ export interface PdfFileViewerProps {
   onDigitalSignatureDetected?: (signed: boolean) => void;
   onFindReady?: (openFind: (() => void) | null) => void;
   onOpenDefault?: (path: string) => void;
-}
-
-function decodeDataUrlBytes(dataUrl: string): Uint8Array | null {
-  const comma = dataUrl.indexOf(",");
-  if (comma < 0) return null;
-  try {
-    const bin = atob(dataUrl.slice(comma + 1));
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i += 1) {
-      out[i] = bin.charCodeAt(i);
-    }
-    return out;
-  } catch {
-    return null;
-  }
 }
 
 function labelForAnnotation(ann: PdfAnnotation): string {
@@ -996,7 +961,13 @@ export function PdfFileViewer({
           ...(acceptedSuggestionIds.length > 0 ? { acceptedSuggestionIds } : {}),
         });
         if (filePathRef.current === targetPath && pathSessionRef.current === startPathSession) {
-          setHistoryNotice(null);
+          if (updated.conflict_suggestion_ids && updated.conflict_suggestion_ids.length > 0) {
+            setHistoryNotice(
+              `Saved PDF to disk, but ${updated.conflict_suggestion_ids.length} suggestion(s) had already changed status elsewhere (${updated.conflict_suggestion_ids.join(", ")}).`,
+            );
+          } else {
+            setHistoryNotice(null);
+          }
           publishReviewFileRef.current(updated);
         }
       } catch (err) {
@@ -2055,6 +2026,23 @@ export function PdfFileViewer({
     [effectiveSuggestions],
   );
 
+  const loadVerifiedRenditionBytes = useCallback(
+    (
+      rendition: {
+        data_url?: string | null;
+        blob_path?: string | null;
+        hash?: string | null;
+      },
+      label: string,
+    ) =>
+      loadVerifiedRenditionBytesShared(
+        rendition,
+        label,
+        runtime?.workspace?.readBinaryFile ?? null,
+      ),
+    [runtime],
+  );
+
   const handleAcceptSuggestion = useCallback(
     async (
       suggestion: ReviewSuggestion,
@@ -2126,15 +2114,32 @@ export function PdfFileViewer({
               : typeof suggestion.payload?.returned_version === "number"
                 ? suggestion.payload.returned_version
                 : null;
-          let replacementDataUrl: string | null =
-            typeof suggestion.payload?.data_url === "string" ? suggestion.payload.data_url : null;
-          if (!replacementDataUrl && returnedVersion !== null) {
+          let renditionDescriptor: {
+            data_url?: string | null;
+            blob_path?: string | null;
+            hash?: string | null;
+          } = {
+            data_url:
+              typeof suggestion.payload?.data_url === "string"
+                ? suggestion.payload.data_url
+                : null,
+            blob_path:
+              typeof suggestion.payload?.blob_path === "string"
+                ? suggestion.payload.blob_path
+                : null,
+            hash:
+              typeof suggestion.payload?.replacementHash === "string"
+                ? suggestion.payload.replacementHash
+                : typeof suggestion.payload?.hash === "string"
+                  ? suggestion.payload.hash
+                  : null,
+          };
+          if (!renditionDescriptor.data_url && !renditionDescriptor.blob_path && returnedVersion !== null) {
             if (reviewApi?.restoreVersion) {
-              const res = await reviewApi.restoreVersion(targetPath, returnedVersion);
-              replacementDataUrl = res.data_url;
+              renditionDescriptor = await reviewApi.restoreVersion(targetPath, returnedVersion);
             } else if (reviewApi?.content) {
               const res = await reviewApi.content(targetPath, returnedVersion);
-              replacementDataUrl = res.data_url;
+              renditionDescriptor = { ...renditionDescriptor, data_url: res.data_url };
             }
           }
           if (
@@ -2144,16 +2149,20 @@ export function PdfFileViewer({
           ) {
             return;
           }
-          const afterBytes = replacementDataUrl ? decodeDataUrlBytes(replacementDataUrl) : null;
-          if (!afterBytes) {
-            setActionError("Could not load replacement PDF bytes for this suggestion.");
+          const loaded = await loadVerifiedRenditionBytes(
+            renditionDescriptor,
+            "this replacement suggestion",
+          );
+          if ("error" in loaded) {
+            setActionError(loaded.error || "Could not load replacement PDF bytes for this suggestion.");
             return;
           }
+          const afterBytes = loaded.bytes;
+          const afterSha = loaded.sha256;
           const prevBytes = baseBytesRef.current ?? undefined;
           const prevSha = baseSha256Ref.current;
           const prevSnap = cloneSnapshot(snapshotRef.current);
           const prevBytesDirty = bytesDirtyRef.current;
-          const afterSha = await sha256Hex(afterBytes);
           if (
             filePathRef.current !== targetPath ||
             pathSessionRef.current !== startPathSession ||
@@ -2244,6 +2253,7 @@ export function PdfFileViewer({
       canStageFullPdfReplacement,
       ensureEditReadyAsync,
       isBusyRef,
+      loadVerifiedRenditionBytes,
       pushSnapshot,
       reviewApi,
     ],
@@ -2381,32 +2391,17 @@ export function PdfFileViewer({
         ) {
           return;
         }
-        let restoredBytes: Uint8Array | null = res.data_url
-          ? decodeDataUrlBytes(res.data_url)
-          : null;
-        if (!restoredBytes && res.blob_path) {
-          if (runtime?.workspace?.readBinaryFile) {
-            restoredBytes = await runtime.workspace.readBinaryFile(res.blob_path);
-          } else {
-            setActionError(
-              `v${versionNumber} exceeds the 16 MiB inline restore limit and chunked workspace read is unavailable.`,
-            );
-            return;
-          }
-        }
-        if (!restoredBytes) {
-          setActionError(`Could not decode PDF bytes for v${versionNumber}.`);
+        const loaded = await loadVerifiedRenditionBytes(res, `v${versionNumber}`);
+        if ("error" in loaded) {
+          setActionError(loaded.error);
           return;
         }
+        const restoredBytes = loaded.bytes;
+        const restoredSha = loaded.sha256;
         const prevBytes = baseBytesRef.current ?? undefined;
         const prevSha = baseSha256Ref.current;
         const prevSnap = cloneSnapshot(snapshotRef.current);
         const prevBytesDirty = bytesDirtyRef.current;
-        const restoredSha = await sha256Hex(restoredBytes);
-        if (res.hash && restoredSha !== res.hash) {
-          setActionError(`Stored rendition for v${versionNumber} failed its integrity check.`);
-          return;
-        }
         if (
           filePathRef.current !== targetPath ||
           pathSessionRef.current !== startPathSession ||
@@ -2465,6 +2460,7 @@ export function PdfFileViewer({
       canStageFullPdfReplacement,
       ensureEditReadyAsync,
       isBusyRef,
+      loadVerifiedRenditionBytes,
       reviewApi,
       syncCanMutateRef,
     ],
@@ -2492,7 +2488,8 @@ export function PdfFileViewer({
       }
 
       let latestReview = reviewFileRef.current;
-      let requiredSavedSha: string | null = null;
+      let requiredSavedSha: string | null = diskSha256Ref.current;
+      let saveHistoryError: string | null = null;
       if (isCurrentlyDirty()) {
         setAiSendPhase("saving");
         setAiSendError(null);
@@ -2507,37 +2504,41 @@ export function PdfFileViewer({
           throw new Error(msg);
         }
         requiredSavedSha = saveRes.savedSha256 ?? diskSha256Ref.current;
+        saveHistoryError = saveRes.historyError ?? null;
         if (saveRes.reviewFile) {
           latestReview = saveRes.reviewFile;
         }
-        const hasMatchingVersion = (rf: ReviewFile | null | undefined, sha: string | null): boolean => {
-          if (!rf || !sha) return false;
-          return rf.versions.some((v) => v.kind !== "return" && v.source_hash === sha);
-        };
-        if (saveRes.historyError || (requiredSavedSha && !hasMatchingVersion(latestReview, requiredSavedSha))) {
-          let recovered: ReviewFile | null = null;
-          if (requiredSavedSha && reviewApi.open) {
-            try {
-              const opened = await reviewApi.open(file.path);
-              if (hasMatchingVersion(opened, requiredSavedSha)) {
-                recovered = opened;
-                publishReviewFile(opened);
-              }
-            } catch {
-              // Recovery failed; fail closed below without losing the committed disk save.
+      }
+
+      let verifiedVersion = requiredSavedSha
+        ? resolveVerifiedDiskVersion(latestReview, requiredSavedSha)
+        : null;
+      if (saveHistoryError || (verifiedVersion && !verifiedVersion.ok)) {
+        let recovered: ReviewFile | null = null;
+        if (requiredSavedSha && reviewApi.open) {
+          try {
+            const opened = await reviewApi.open(file.path);
+            const recoveredCheck = resolveVerifiedDiskVersion(opened, requiredSavedSha);
+            if (recoveredCheck.ok) {
+              recovered = opened;
+              verifiedVersion = recoveredCheck;
+              publishReviewFile(opened);
             }
+          } catch {
+            // Recovery failed; fail closed below without losing the committed disk save.
           }
-          if (recovered) {
-            latestReview = recovered;
-          } else {
-            const msg =
-              saveRes.historyError ||
-              "Saved PDF to disk, but version history could not be updated for the saved rendition.";
-            setHistoryNotice(msg);
-            setAiSendPhase("error");
-            setAiSendError(msg);
-            throw new Error(msg);
-          }
+        }
+        if (recovered) {
+          latestReview = recovered;
+        } else {
+          const msg =
+            saveHistoryError ||
+            (!verifiedVersion?.ok ? verifiedVersion?.reason : null) ||
+            "Saved PDF to disk, but version history could not be updated for the current rendition.";
+          setHistoryNotice(msg);
+          setAiSendPhase("error");
+          setAiSendError(msg);
+          throw new Error(msg);
         }
       }
 
@@ -2554,11 +2555,11 @@ export function PdfFileViewer({
           }
         }
         const visibleVers = (latestReview?.versions ?? []).filter((v) => v.kind !== "return");
-        const matchedSavedVer = requiredSavedSha
-          ? [...visibleVers].reverse().find((v) => v.source_hash === requiredSavedSha)
-          : undefined;
+        const finalProof = requiredSavedSha
+          ? resolveVerifiedDiskVersion(latestReview, requiredSavedSha)
+          : null;
         const latestVersion =
-          matchedSavedVer?.number ??
+          (finalProof?.ok ? finalProof.version.number : undefined) ??
           visibleVers.at(-1)?.number ??
           latestReview?.versions.at(-1)?.number ??
           1;
@@ -2592,7 +2593,7 @@ export function PdfFileViewer({
           await commentsPort.appendComment(threadId, prompt);
         }
 
-        const entry = await reviewApi.sendEntry(file.path, threadId);
+        const entry = await reviewApi.sendEntry(file.path, threadId, latestVersion);
         await sendReviewNote(
           commentsPort,
           delivery,
@@ -2652,11 +2653,18 @@ export function PdfFileViewer({
       if (!reviewApi) {
         throw new Error("File comments are unavailable in this window.");
       }
+      const verified = resolveVerifiedDiskVersion(
+        reviewFileRef.current,
+        diskSha256Ref.current,
+      );
       const visibleVers = (reviewFileRef.current?.versions ?? []).filter(
         (v) => v.kind !== "return",
       );
       const latestVersion =
-        visibleVers.at(-1)?.number ?? reviewFileRef.current?.versions.at(-1)?.number ?? 1;
+        (verified.ok ? verified.version.number : undefined) ??
+        visibleVers.at(-1)?.number ??
+        reviewFileRef.current?.versions.at(-1)?.number ??
+        1;
       const created = await reviewApi.note({
         path: file.path,
         version: latestVersion,
@@ -2802,7 +2810,14 @@ export function PdfFileViewer({
     () => (reviewFile?.versions ?? []).filter((v) => v.kind !== "return"),
     [reviewFile?.versions],
   );
-  const currentVersionNumber = visibleVersions.at(-1)?.number ?? 1;
+  const verifiedHistoryVersion = useMemo(
+    () => resolveVerifiedDiskVersion(reviewFile, currentBaseSha256),
+    [reviewFile, currentBaseSha256],
+  );
+  const currentVersionNumber =
+    (verifiedHistoryVersion.ok ? verifiedHistoryVersion.version.number : undefined) ??
+    visibleVersions.at(-1)?.number ??
+    1;
 
   const marks = reviewFile?.marks ?? [];
   const activeMark = useMemo(

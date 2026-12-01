@@ -7,8 +7,12 @@ export const fileReview: FileReviewRuntime = {
     invokeBackend("comments.review_content", { path, version }),
   note: (input) => invokeBackend("comments.review_note", { ...input }),
   edit: (input) => invokeBackend("comments.review_edit", input),
-  sendEntry: (path, threadId) =>
-    invokeBackend("comments.review_send_entry", { path, thread_id: threadId }),
+  sendEntry: (path, threadId, version) =>
+    invokeBackend("comments.review_send_entry", {
+      path,
+      thread_id: threadId,
+      ...(version !== undefined ? { version } : {}),
+    }),
   keep: (path, threadId, version) =>
     invokeBackend("comments.review_keep", {
       path,

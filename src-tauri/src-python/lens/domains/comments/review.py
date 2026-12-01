@@ -262,7 +262,11 @@ def send_entry(body, handle):
         previously_admitted = conn.execute(
             "SELECT 1 FROM comment_entry_recipients WHERE entry_id=? LIMIT 1", (latest[2],)
         ).fetchone()
+        if body.version is not None:
+            files.version(conn, path, body.version)
         if latest[0] > row[0] or not previously_admitted:
+            if body.version is not None:
+                files.record_send_version(conn, thread.id, int(latest[0]), int(body.version))
             return threads._read_entry(conn, thread, latest[0])
         number = thread.entry_count + 1
         conn.execute(
@@ -270,6 +274,8 @@ def send_entry(body, handle):
             author_label,source,body,created_at) VALUES(?,?,?,'note','user',?,?,'local_user',?,?)""",
             (uuid.uuid4().hex, thread.id, number, author_id, label, latest[1], time.time()),
         )
+        if body.version is not None:
+            files.record_send_version(conn, thread.id, int(number), int(body.version))
         entry = threads._read_entry(conn, thread, number)
     threads._export_review_thread(thread)
     emit_change(handle, threads._CHANGE_CHANNEL, threads._event(thread, "appended", entryId=entry.id))

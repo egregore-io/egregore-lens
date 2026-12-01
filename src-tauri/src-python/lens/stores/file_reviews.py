@@ -73,6 +73,11 @@ def ensure(conn: sqlite3.Connection) -> None:
     conn.execute("""CREATE TABLE IF NOT EXISTS review_returns (
         path TEXT NOT NULL, version INTEGER NOT NULL, base INTEGER NOT NULL, author TEXT NOT NULL,
         PRIMARY KEY(path,version))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS review_send_versions (
+        thread_id TEXT NOT NULL REFERENCES comment_threads(id) ON DELETE CASCADE,
+        entry_number INTEGER NOT NULL,
+        version INTEGER NOT NULL,
+        PRIMARY KEY(thread_id, entry_number))""")
     conn.execute("""CREATE TABLE IF NOT EXISTS review_suggestions (
         id TEXT PRIMARY KEY,
         path TEXT NOT NULL,
@@ -781,6 +786,37 @@ def _pending_send_entry(
     raise ValueError("Multiple pending sends are open on this note; fetch history and specify --for-entry")
 
 
+def record_send_version(
+    conn: sqlite3.Connection, thread_id: str, entry_number: int, version_number: int
+) -> None:
+    ensure(conn)
+    conn.execute(
+        """INSERT INTO review_send_versions(thread_id, entry_number, version)
+           VALUES(?, ?, ?)
+           ON CONFLICT(thread_id, entry_number) DO UPDATE SET version=excluded.version""",
+        (thread_id, int(entry_number), int(version_number)),
+    )
+
+
+def addressed_version_for_entry(
+    conn: sqlite3.Connection,
+    thread_id: str,
+    entry_number: int | None,
+    fallback_version: int | None,
+) -> int | None:
+    if entry_number is not None:
+        ensure(conn)
+        row = conn.execute(
+            "SELECT version FROM review_send_versions WHERE thread_id=? AND entry_number=?",
+            (thread_id, int(entry_number)),
+        ).fetchone()
+        if row and isinstance(row[0], int) and not isinstance(row[0], bool):
+            return int(row[0])
+    if isinstance(fallback_version, int) and not isinstance(fallback_version, bool):
+        return int(fallback_version)
+    return None
+
+
 def resolve_suggestion_base(
     conn: sqlite3.Connection,
     home: Path,
@@ -807,14 +843,14 @@ def resolve_suggestion_base(
             raise ValueError("This discussion has no active review mark")
         _, kept_version, addressed_version, addressed_entry, repeat = row
         subject_obj = json.loads(raw_subject) if raw_subject else {}
-        anchored_version = kept_version or addressed_version or (
+        fallback_anchored = kept_version or addressed_version or (
             subject_obj.get("version") if isinstance(subject_obj, dict) else None
         )
         _, _, delivered = _outstanding_sends(
             conn, thread_id, repeat, addressed_version, addressed_entry
         )
         if base_version is not None or for_entry is not None or delivered:
-            _pending_send_entry(
+            delivered_entry = _pending_send_entry(
                 conn,
                 thread_id,
                 repeat,
@@ -823,18 +859,23 @@ def resolve_suggestion_base(
                 author,
                 for_entry=for_entry,
             )
+            anchored_version = addressed_version_for_entry(
+                conn, thread_id, delivered_entry, fallback_anchored
+            )
             if base_version is not None:
                 if (
                     for_entry is not None
-                    and isinstance(anchored_version, int)
-                    and not isinstance(anchored_version, bool)
+                    and anchored_version is not None
                     and base_version != anchored_version
                 ):
                     raise ValueError(
                         f"Addressed send entry {for_entry} targets v{anchored_version}, not v{base_version}"
                     )
                 return str(version(conn, path, base_version)[2])
-        if isinstance(anchored_version, int) and not isinstance(anchored_version, bool):
+            if anchored_version is not None:
+                return str(version(conn, path, anchored_version)[2])
+        anchored_version = addressed_version_for_entry(conn, thread_id, None, fallback_anchored)
+        if anchored_version is not None:
             return str(version(conn, path, anchored_version)[2])
         return str(version(conn, path)[2])
     if for_entry is not None:

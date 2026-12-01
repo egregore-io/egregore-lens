@@ -230,10 +230,16 @@ def verb_history(conn: sqlite3.Connection, args: argparse.Namespace, home: Path)
                 (thread_id,),
             ).fetchone()
             kept_version = mark_row[0] if mark_row else None
-            addressed_base = (
+            fallback_base = (
                 int(kept_version)
                 if isinstance(kept_version, int) and not isinstance(kept_version, bool)
                 else int(location["version"])
+            )
+            addressed_base = (
+                file_reviews.addressed_version_for_entry(
+                    conn, thread_id, pending_entry, fallback_base
+                )
+                or fallback_base
             )
             example = [
                 {

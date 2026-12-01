@@ -1533,3 +1533,49 @@ def test_cli_suggestions_bind_base_version_and_for_entry(store):
     final = call("open", path=str(doc))
     assert len(final.suggestions) == 1
     assert final.suggestions[0].base_hash == v1_sha
+
+    # Sending a follow-up entry on the v1 mark AFTER v2 exists freezes v2 on that sent entry.
+    v2_sha = hashlib.sha256(v2_bytes).hexdigest()
+    append(mark.thread.id, "Now check v2 update", kind="note")
+    sent_v2 = _dispatch(
+        "comments.review_send_entry",
+        {"path": str(doc), "thread_id": mark.thread.id, "version": 2},
+    )
+    _send_mark(call("open", path=str(doc)).marks[0], owner.id, agent_id="a_trisha", label="Trisha")
+    history_v2 = json.loads(cli(home, "history", mark.thread.ref).stdout.splitlines()[0])
+    assert f"--base-version 2 --for-entry {sent_v2.number}" in history_v2["submit_suggestions"]
+
+    # Refuses claiming v1 on the v2-bound entry, accepts v2 and stamps v2's exact blob.
+    wrong_v1 = cli(
+        home,
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Wrong v1",
+        "--suggestions",
+        payload,
+        "--base-version",
+        "1",
+        "--for-entry",
+        str(sent_v2.number),
+    )
+    assert wrong_v1.returncode != 0
+    ok_v2 = cli(
+        home,
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Suggestions on v2",
+        "--suggestions",
+        payload,
+        "--base-version",
+        "2",
+        "--for-entry",
+        str(sent_v2.number),
+    )
+    assert ok_v2.returncode == 0, ok_v2.stderr
+    after_v2 = call("open", path=str(doc))
+    assert len(after_v2.suggestions) == 2
+    assert after_v2.suggestions[-1].base_hash == v2_sha

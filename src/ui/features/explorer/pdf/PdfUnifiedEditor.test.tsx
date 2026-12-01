@@ -1381,6 +1381,20 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
     expect(h.reviewApi.note).not.toHaveBeenCalledWith(expect.objectContaining({ version: 1 }));
     expect(mocks.sendReviewNote).not.toHaveBeenCalled();
     expect(input.value).toBe("Review the newly inserted page");
+
+    // C30 already saved, so the second click is a clean-state retry. History
+    // still cannot prove the new rendition; the old version must not be used.
+    await waitFor(() => expect(input.disabled).toBe(false));
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() =>
+      expect(
+        h.reviewApi.note.mock.calls.length > 0 ||
+          !!input.closest(".pdf-ambient-wrap")?.querySelector('[role="alert"]'),
+      ).toBe(true),
+    );
+    expect(h.reviewApi.note).not.toHaveBeenCalled();
+    expect(mocks.sendReviewNote).not.toHaveBeenCalled();
+    expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
   });
 
   it("16. follows stable original page identity after reordering/inserting pages and flags out-of-date suggestions", async () => {
@@ -1678,6 +1692,46 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
       expect(screen.getByText("1 AI pending")).toBeTruthy();
       expect(screen.getByText("Race condition reject")).toBeTruthy();
     });
+  });
+
+  it("loads an agent returned PDF through the verified chunk fallback when Electron clips inline bytes", async () => {
+    const patchBytes = await makePdfBytes(3, "Agent's replacement");
+    const h = await createUnifiedHarness({
+      suggestions: [
+        makeSuggestion({
+          id: "RETURN-CLIPPED",
+          kind: "pdf_patch",
+          summary: "Agent returned a PDF",
+          rect: null,
+          payload: { returnedVersion: 2 },
+        }),
+      ],
+    });
+    const disk = h.getDiskBytes();
+    const blobPath = "/cache/returned.pdf";
+    const read = vi.mocked(h.runtime.workspace!.readBinaryFile!);
+    read.mockImplementation(async (path) => (path === blobPath ? patchBytes.slice() : disk.slice()));
+    h.reviewApi.restoreVersion.mockResolvedValueOnce({
+      path: h.path,
+      version: 2,
+      hash: await sha256Hex(patchBytes),
+      data_url:
+        "data:application/pdf;base64,JVBERi\n...[truncated 999,999 chars for Electron UI transport; backend data unchanged]",
+      blob_path: blobPath,
+      size_bytes: patchBytes.length,
+    });
+    h.renderViewer();
+    await screen.findByText("Pages · 1");
+    await screen.findByText("Agent returned a PDF");
+    fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
+    await waitFor(() =>
+      expect(
+        !!screen.queryByText("Pages · 3") ||
+          !!screen.queryByText(/Could not load replacement PDF bytes/),
+      ).toBe(true),
+    );
+    expect(screen.getByText("Pages · 3")).toBeTruthy();
+    expect(read).toHaveBeenCalledWith(blobPath);
   });
 
   it("21. restores >16 MiB PDF renditions via chunked workspace readBinaryFile(blob_path) when data_url is omitted", async () => {

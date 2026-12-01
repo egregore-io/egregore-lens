@@ -166,7 +166,11 @@ export interface FileReviewRuntime {
     version: number;
     edits: ReviewTextEdit[];
   }): Promise<ReviewFile>;
-  sendEntry(path: string, threadId: string): Promise<CommentEntry>;
+  sendEntry(
+    path: string,
+    threadId: string,
+    version?: number,
+  ): Promise<CommentEntry>;
   keep(path: string, threadId: string, version: number): Promise<ReviewFile>;
   remove(path: string, threadId: string): Promise<ReviewFile>;
   recordSave(input: ReviewRecordSaveInput): Promise<ReviewFile>;

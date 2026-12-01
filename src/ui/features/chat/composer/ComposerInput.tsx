@@ -1,4 +1,6 @@
 import type { ComposerDraft } from "./ComposerDraft";
+import { AuxNoticeStrip } from "./AuxNoticeStrip";
+import { useSharedComposerStop } from "./composerStopContext";
 import {
   Fragment,
   useCallback,
@@ -69,6 +71,7 @@ import {
   PopoverTrigger,
   Textarea,
 } from "@/ui/design/primitives";
+import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import { modelMarkKey } from "./modelMark";
 import type { ProviderUsageResult } from "@/ports";
@@ -91,6 +94,16 @@ import type {
 import { fireUserAction, surfaceUserActionError } from "@/stores/userActions";
 import type { ReasoningEffort } from "@/ports";
 import type { ChatMediaAttachment } from "@/runtime/types/chat";
+import {
+  createComposerInstanceId,
+  extractComposerEventTargetDetail,
+  isComposerElementDisplayed,
+  isResolvedComposerEventOwner,
+  nextComposerInteractionSequence,
+  registerComposerInstance,
+  useChatComposerOwner,
+  type ComposerEventTargetDetail,
+} from "./composerRouting";
 import {
   MODEL_CANNOT_READ_IMAGES,
   SUPPORTED_IMAGE_ACCEPT,
@@ -189,8 +202,11 @@ function filterAndOrderCommands(
   return [...prefixMatches, ...nameMatches, ...descriptionMatches];
 }
 
+export type { ComposerEventTargetDetail };
+
 export function ComposerInput({
   autoFocus = false,
+  composerInstanceId,
   disabled = false,
   value,
   defaultValue = "",
@@ -202,6 +218,7 @@ export function ComposerInput({
   submitLabel = "Send",
 }: {
   autoFocus?: boolean;
+  composerInstanceId?: string;
   disabled?: boolean;
   value?: string;
   defaultValue?: string;
@@ -224,6 +241,10 @@ export function ComposerInput({
   const submitByDefault = contract.core.composer.defaultSubmitMode === "submit";
   const interruptAndSend =
     contract.core.composer.redirectMode === "interrupt_and_send";
+  const queueAvailable = contract.addOns.queue.available;
+  const canSendWhileInFlight =
+    Boolean(onSubmit) || submitByDefault || Boolean(steer) || queueAvailable;
+  const busySendBlocked = !onSubmit && inFlight && !canSendWhileInFlight;
   const modelAcceptsAttachments = useImageAttachmentCapability(
     activeProviderFromContract(contract),
   );
@@ -256,8 +277,8 @@ export function ComposerInput({
   const submitInFlightRef = useRef(false);
   const [localSubmitting, setSubmitting] = useState(false);
   const submitting = held?.submitting ?? localSubmitting;
-  const stopInFlightRef = useRef(false);
-  const [stopping, setStopping] = useState(false);
+  const stopCoordinator = useSharedComposerStop(contract);
+  const stopping = stopCoordinator.stopping;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const {
@@ -420,28 +441,75 @@ export function ComposerInput({
     draftRef.current = draft;
   }, [draft]);
 
+  const inheritedComposerOwnerId = useChatComposerOwner();
+  const [fallbackComposerOwnerId] = useState(createComposerInstanceId);
+  const composerOwnerId =
+    composerInstanceId ?? inheritedComposerOwnerId ?? fallbackComposerOwnerId;
+  const [registrationId] = useState(createComposerInstanceId);
+  const lastInteractedAtRef = useRef(0);
+  const markInteracted = useCallback(() => {
+    lastInteractedAtRef.current = nextComposerInteractionSequence();
+  }, []);
+
   useEffect(() => {
     if (!autoFocus) return;
-    window.requestAnimationFrame(() => {
+    const frame = window.requestAnimationFrame(() => {
       const textarea = textareaRef.current;
-      if (!textarea) return;
+      if (!textarea || !isComposerElementDisplayed(textarea)) return;
       textarea.focus();
       textarea.setSelectionRange(textarea.value.length, textarea.value.length);
     });
+    return () => window.cancelAnimationFrame(frame);
   }, [autoFocus]);
 
+  const identityRef = useRef(contract.core.identity);
+  identityRef.current = contract.core.identity;
+
+  useLayoutEffect(() => {
+    return registerComposerInstance({
+      registrationId,
+      ownerId: composerOwnerId,
+      getElement: () => textareaRef.current,
+      getIdentity: () => identityRef.current,
+      getLastInteractedAt: () => lastInteractedAtRef.current,
+    });
+  }, [composerOwnerId, registrationId]);
+
   useEffect(() => {
-    const focusComposer = () => {
-      window.requestAnimationFrame(() => textareaRef.current?.focus());
+    let pendingFocusFrame: number | null = null;
+    let pendingDraftFrame: number | null = null;
+
+    const focusComposer = (event: Event) => {
+      const targetDetail = extractComposerEventTargetDetail(
+        event instanceof CustomEvent ? event.detail : undefined,
+      );
+      if (!isResolvedComposerEventOwner(registrationId, targetDetail)) return;
+      if (pendingFocusFrame !== null) {
+        window.cancelAnimationFrame(pendingFocusFrame);
+      }
+      pendingFocusFrame = window.requestAnimationFrame(() => {
+        pendingFocusFrame = null;
+        if (!isResolvedComposerEventOwner(registrationId, targetDetail)) return;
+        const textarea = textareaRef.current;
+        if (!textarea || !isComposerElementDisplayed(textarea)) return;
+        textarea.focus();
+      });
     };
     const setComposerDraft = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
+      const targetDetail = extractComposerEventTargetDetail(event.detail);
+      if (!isResolvedComposerEventOwner(registrationId, targetDetail)) return;
       const text = event.detail?.text;
       if (typeof text !== "string") return;
       setDraft(text);
-      window.requestAnimationFrame(() => {
+      if (pendingDraftFrame !== null) {
+        window.cancelAnimationFrame(pendingDraftFrame);
+      }
+      pendingDraftFrame = window.requestAnimationFrame(() => {
+        pendingDraftFrame = null;
+        if (!isResolvedComposerEventOwner(registrationId, targetDetail)) return;
         const textarea = textareaRef.current;
-        if (!textarea) return;
+        if (!textarea || !isComposerElementDisplayed(textarea)) return;
         textarea.focus();
         textarea.setSelectionRange(text.length, text.length);
       });
@@ -449,10 +517,16 @@ export function ComposerInput({
     window.addEventListener("lens:composer-focus", focusComposer);
     window.addEventListener("lens:composer-set-draft", setComposerDraft);
     return () => {
+      if (pendingFocusFrame !== null) {
+        window.cancelAnimationFrame(pendingFocusFrame);
+      }
+      if (pendingDraftFrame !== null) {
+        window.cancelAnimationFrame(pendingDraftFrame);
+      }
       window.removeEventListener("lens:composer-focus", focusComposer);
       window.removeEventListener("lens:composer-set-draft", setComposerDraft);
     };
-  }, []);
+  }, [registrationId, setDraft]);
 
   const handlePickImage = useCallback(() => {
     if (!canAttachImages) {
@@ -485,9 +559,10 @@ export function ComposerInput({
     });
     if (
       submissionUnavailable ||
+      busySendBlocked ||
       draftStore?.getSnapshot().submitting ||
       submitInFlightRef.current ||
-      stopInFlightRef.current
+      stopCoordinator.isStopping()
     ) {
       return;
     }
@@ -575,45 +650,27 @@ export function ComposerInput({
   };
 
   const stop = async () => {
-    if (
-      disabled ||
-      contract.core.composer.readonly ||
-      submitInFlightRef.current ||
-      stopInFlightRef.current ||
-      !contract.core.composer.stop
-    ) {
+    if (disabled || submitInFlightRef.current) {
       return;
     }
-    stopInFlightRef.current = true;
-    setStopping(true);
-    try {
-      await contract.core.composer.stop();
-    } catch (error) {
-      surfaceUserActionError(error, {
-        action: "message.stop",
-        area: "composer",
-        message: "Could not stop the running turn.",
-      });
-    } finally {
-      stopInFlightRef.current = false;
-      setStopping(false);
-    }
+    await stopCoordinator.requestStop({ disabled });
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter while an input method is composing commits the composition; it
     // is the input method's, never a send (keyCode 229 where isComposing is
     // not reported).
-    if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+    const composing = isImeComposing(e);
+    if (e.key === "Enter" && composing) {
       return;
     }
-    if (showCommandMenu && !e.nativeEvent.isComposing && e.key === "Escape") {
+    if (showCommandMenu && !composing && e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       setCommandMenuMode(null);
       return;
     }
-    if (matchingCommands.length > 0 && !e.nativeEvent.isComposing) {
+    if (matchingCommands.length > 0 && !composing) {
       if (activeCommand && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         e.preventDefault();
         const index = enabledCommands.indexOf(activeCommand);
@@ -664,14 +721,17 @@ export function ComposerInput({
     placeholder ??
     contract.core.composer.placeholder ??
     (inFlight
-      ? steer && !submitByDefault
-        ? interruptAndSend
-          ? "Type to interrupt this turn and send next…"
-          : "Type to steer the running turn…"
-        : "Type to queue for after current turn…"
+      ? busySendBlocked
+        ? "Wait for current turn to finish…"
+        : steer && !submitByDefault
+          ? interruptAndSend
+            ? "Type to interrupt this turn and send next…"
+            : "Type to steer the running turn…"
+          : "Type to queue for after current turn…"
       : "Message Lens…");
   const submitDisabled =
     submissionUnavailable ||
+    busySendBlocked ||
     submitting ||
     stopping ||
     !(hasDraftContent || hasPendingContent);
@@ -692,9 +752,12 @@ export function ComposerInput({
   const textarea = (
     <Textarea
       ref={textareaRef}
+      data-composer-instance-id={composerOwnerId}
       rows={slim ? 1 : 2}
       value={draft}
       onChange={(e) => editDraft(e.target.value)}
+      onFocus={markInteracted}
+      onPointerDown={markInteracted}
       onBlur={() => setCommandMenuMode(null)}
       onDragOver={handleDragOver}
       onDrop={handleDrop}
@@ -863,7 +926,9 @@ export function ComposerInput({
               ? interruptAndSend
                 ? "Interrupt & send (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
                 : "Steer (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
-              : "Queue after the current turn"
+              : busySendBlocked
+                ? "Wait for current turn to finish"
+                : "Queue after the current turn"
             : submitLabel
         }
         aria-label={
@@ -872,7 +937,9 @@ export function ComposerInput({
               ? interruptAndSend
                 ? "Interrupt & send message"
                 : "Steer message"
-              : "Queue message"
+              : busySendBlocked
+                ? "Wait for current turn to finish"
+                : "Queue message"
             : submitLabel
         }
         variant="primary"
@@ -977,6 +1044,17 @@ export function ComposerInput({
   const runtimeMode = contract.core.composer.runtimeMode;
   const validRuntimeMode =
     runtimeMode === "headed" || runtimeMode === "headless" ? runtimeMode : null;
+  const customAddOnChips = contract.addOns.custom
+    .filter((addOn) => addOn.capability.available)
+    .map((addOn) => (
+      <span
+        key={addOn.id}
+        className="lens-composer-control lens-composer-chip lens-composer-custom-chip"
+        data-addon={addOn.id}
+      >
+        {addOn.label}
+      </span>
+    ));
   if (slim) {
     return (
       <>
@@ -991,16 +1069,21 @@ export function ComposerInput({
         <div className="lens-composer-slim-row u-row">
           {attachMenu}
           {composerInput}
-          <ModelChip
-            open={modelMenuOpen}
-            onOpenChange={handleModelMenuOpenChange}
-            focusPermissionsOnOpen={focusPermissionsOnOpen}
-            confirmedPriorModeId={confirmedPriorModeId}
-            gestureGuard={optionGestureGuard}
-          />
+          {customAddOnChips}
+          {contract.addOns.profile.available ? (
+            <ModelChip
+              open={modelMenuOpen}
+              onOpenChange={handleModelMenuOpenChange}
+              focusPermissionsOnOpen={focusPermissionsOnOpen}
+              confirmedPriorModeId={confirmedPriorModeId}
+              gestureGuard={optionGestureGuard}
+            />
+          ) : null}
           {validRuntimeMode ? <RuntimeModeIndicator mode={validRuntimeMode} /> : null}
           {contract.addOns.telemetry ? <UsageRing /> : null}
-          {!chatScopedModelCatalog ? <ReasoningEffortSelect /> : null}
+          {contract.addOns.profile.available && !chatScopedModelCatalog ? (
+            <ReasoningEffortSelect />
+          ) : null}
           <ChromeChip title="Visualize (coming soon)" disabled iconOnly>
             <Glasses className="lens-composer-icon" />
           </ChromeChip>
@@ -1026,17 +1109,7 @@ export function ComposerInput({
       {attachmentErrorRow}
       <div className="lens-composer-chrome u-row">
         {attachMenu}
-        {contract.addOns.custom
-          .filter((addOn) => addOn.capability.available)
-          .map((addOn) => (
-            <span
-              key={addOn.id}
-              className="lens-composer-control lens-composer-chip lens-composer-custom-chip"
-              data-addon={addOn.id}
-            >
-              {addOn.label}
-            </span>
-          ))}
+        {customAddOnChips}
         {contract.addOns.profile.available ? (
           <ModelChip
             open={modelMenuOpen}
@@ -2257,31 +2330,37 @@ function PlanModeBar({
     (!hasAlternative ? "No other permission modes are available." : undefined);
   const exitTarget = exit?.id ?? "__choose__";
   return (
-    <div className="lens-composer-plan-bar" role="status" data-testid="composer-plan-bar">
-      <ListChecks className="lens-composer-plan-bar-icon" aria-hidden />
-      <b>Plan mode</b>
-      <small className="u-truncate">{exitDisabledReason ?? "Plans only, changes nothing"}</small>
-      <button
-        type="button"
-        className="lens-composer-plan-bar-exit"
-        disabled={Boolean(exitDisabledReason)}
-        title={
-          exitDisabledReason ??
-          (exit
-            ? `Leave plan mode for ${permissionCopy(exit).label}`
-            : "Choose a permission mode to exit Plan mode")
-        }
-        {...optionPressHandlers(gestureGuard, control, exitTarget)}
-        onClick={() => {
-          if (exitDisabledReason) return;
-          if (!gestureGuard.consumeOptionActivation(control, exitTarget)) return;
-          if (exit) pickModelOption(control, exit.id);
-          else onRequireExplicitModeChoice();
-        }}
-      >
-        Exit
-      </button>
-    </div>
+    <AuxNoticeStrip
+      tone="neutral"
+      className="lens-composer-plan-bar"
+      role="status"
+      data-testid="composer-plan-bar"
+      icon={<ListChecks className="lens-composer-plan-bar-icon" aria-hidden />}
+      label="Plan mode"
+      detail={exitDisabledReason ?? "Plans only, changes nothing"}
+      action={
+        <button
+          type="button"
+          className="lens-composer-plan-bar-exit"
+          disabled={Boolean(exitDisabledReason)}
+          title={
+            exitDisabledReason ??
+            (exit
+              ? `Leave plan mode for ${permissionCopy(exit).label}`
+              : "Choose a permission mode to exit Plan mode")
+          }
+          {...optionPressHandlers(gestureGuard, control, exitTarget)}
+          onClick={() => {
+            if (exitDisabledReason) return;
+            if (!gestureGuard.consumeOptionActivation(control, exitTarget)) return;
+            if (exit) pickModelOption(control, exit.id);
+            else onRequireExplicitModeChoice();
+          }}
+        >
+          Exit
+        </button>
+      }
+    />
   );
 }
 

@@ -9,6 +9,7 @@
 // textarea flow. The hero is TRANSCRIPT CONTENT (wire T2): it scrolls with
 // the messages — never a pinned overlay above them.
 import { useEffect, useState } from "react";
+import { isImeComposing, shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
 
 export const NEXUS_CHANNEL_INTRO_KIND = "channel_intro";
@@ -101,7 +102,8 @@ export function makeChannelIntroTurn(ui: ChannelIntroUi | null) {
             onChange={(event) => setDraft(event.target.value)}
             onBlur={() => void save()}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
+              if (isImeComposing(event)) return;
+              if (shouldSubmitComposerKey(event, "enter")) {
                 event.preventDefault();
                 void save();
               } else if (event.key === "Escape") {

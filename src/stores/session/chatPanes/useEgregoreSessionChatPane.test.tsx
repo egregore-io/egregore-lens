@@ -9,6 +9,10 @@ import {
 } from "@/runtime";
 import { useEgregoreSessionChatPane } from "./useEgregoreSessionChatPane";
 import { RUNTIME_AGENT_TURN_REFRESH_EVENT } from "@/stores/session/sessions/runtime/turnStatusEvents";
+import {
+  ingestControlRequest,
+  ingestControlResolved,
+} from "@/stores/controlRequests/controlRequests";
 
 type ListenSessionAguiChannelMock = (
   sessionId: string,
@@ -587,6 +591,736 @@ describe("useEgregoreSessionChatPane", () => {
     expect(result.current.core.transcript.messages).toEqual([]);
     expect(getPactStream).not.toHaveBeenCalled();
     expect(loadSessionEventChatMessages).not.toHaveBeenCalled();
+  });
+
+  it("projects exact-session control requests and settled notices while keeping queue and profile unavailable", async () => {
+    const respondControl = vi.fn(async () => ({ success: true }));
+    const runtime = createTestRuntime({
+      chat: {
+        sendMessage: vi.fn(),
+        stopSend: vi.fn(),
+        respondControl,
+      } as unknown as LensRuntimeContract["chat"],
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+
+    act(() => {
+      ingestControlRequest({
+        request_id: "req-foreign",
+        session_id: "s_other",
+        purpose: "task_wait",
+        target_id: "t-foreign",
+        allowed_actions: ["wait"],
+        metadata: { command: "foreign cmd" },
+      });
+      ingestControlRequest({
+        request_id: "req-own",
+        session_id: "s_exact",
+        purpose: "task_wait",
+        target_id: "t-own",
+        allowed_actions: ["wait", "cancel"],
+        metadata: { command: "own cmd" },
+      });
+    });
+
+    const { result } = renderHook(
+      () =>
+        useEgregoreSessionChatPane({
+          binding: {
+            resolverId: "egregore.session",
+            target: { sessionId: "s_exact" },
+          },
+          paneId: "pane-exact",
+          title: "Exact",
+        }),
+      { wrapper },
+    );
+
+    expect(result.current.addOns.queue.available).toBe(false);
+    expect(result.current.addOns.profile.available).toBe(false);
+    expect(result.current.addOns.controlRequests.available).toBe(true);
+    if (!result.current.addOns.controlRequests.available) return;
+
+    expect(result.current.addOns.controlRequests.requests).toHaveLength(1);
+    const ownRequest = result.current.addOns.controlRequests.requests[0]!;
+    expect(ownRequest.id).toBe("req-own");
+
+    await act(async () => {
+      await ownRequest.respond("wait");
+    });
+
+    expect(respondControl).toHaveBeenCalledWith("req-own", "wait", {
+      session_id: "s_exact",
+    });
+    expect(result.current.addOns.controlRequests.available).toBe(true);
+    if (result.current.addOns.controlRequests.available) {
+      expect(result.current.addOns.controlRequests.requests).toEqual([]);
+      expect(result.current.addOns.controlRequests.settledNotice?.state).toBe(
+        "lens",
+      );
+    }
+
+    act(() => {
+      ingestControlResolved({
+        request_id: "req-foreign",
+        action: "wait",
+        source: "user",
+        success: true,
+      });
+    });
+  });
+
+  it("hydrates already-running turn state from initialRunning, sessions.list, and sessions_changed", async () => {
+    let sessionsChangedHandler:
+      | ((payload: { id?: string | null; running?: boolean }) => void)
+      | null = null;
+    const listSessions = vi.fn(async () => ({
+      sessions: [
+        {
+          id: "s_running",
+          title: "Running",
+          created_at: 1,
+          updated_at: 2,
+          message_count: 1,
+          is_current: false,
+          is_running: true,
+        },
+      ],
+      current_session_id: "s_other",
+    }));
+    const runtime = createTestRuntime({
+      chat: {
+        sendMessage: vi.fn(),
+        stopSend: vi.fn(),
+      } as unknown as LensRuntimeContract["chat"],
+      sessions: {
+        list: listSessions,
+        getPactStream: vi.fn(async () =>
+          pactMessagePage("s_running", "main", [], false),
+        ),
+      } as unknown as LensRuntimeContract["sessions"],
+      events: {
+        ...createTestRuntime().events,
+        subscribe: vi.fn(async (event: string, handler: unknown) => {
+          if (event === "sessions_changed") {
+            sessionsChangedHandler = handler as (payload: {
+              id?: string | null;
+              running?: boolean;
+            }) => void;
+          }
+          return () => {};
+        }),
+      },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+
+    const { result } = renderHook(
+      () =>
+        useEgregoreSessionChatPane({
+          binding: {
+            resolverId: "egregore.session",
+            target: { sessionId: "s_running" },
+          },
+          paneId: "pane-running",
+          title: "Running",
+          initialRunning: false,
+        }),
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.core.lifecycle.inFlight).toBe(true);
+    });
+    expect(result.current.core.lifecycle.status).toBe("running");
+    expect(result.current.core.lifecycle.activeSessionMeta?.id).toBe(
+      "s_running",
+    );
+
+    act(() => {
+      sessionsChangedHandler?.({ id: "s_other", running: false });
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(true);
+
+    listSessions.mockResolvedValueOnce({
+      sessions: [
+        {
+          id: "s_running",
+          title: "Running",
+          created_at: 1,
+          updated_at: 3,
+          message_count: 2,
+          is_current: false,
+          is_running: false,
+        },
+      ],
+      current_session_id: "s_other",
+    });
+    act(() => {
+      sessionsChangedHandler?.({ id: "s_running", running: false });
+    });
+    await waitFor(() => {
+      expect(result.current.core.lifecycle.inFlight).toBe(false);
+    });
+  });
+
+  it("isolates rejected sends from clearing a switched running session or a newer authoritative run on the same session", async () => {
+    let rejectSendA: ((error: Error) => void) | null = null;
+    const sendMessage = vi.fn(
+      () =>
+        new Promise<{ task_id: string }>((_resolve, reject) => {
+          rejectSendA = reject;
+        }),
+    );
+    const channelHandlers = new Map<string, (payload: string) => void>();
+    listenSessionAguiChannel.mockImplementation(
+      async (
+        sessionId: string,
+        _agentId: string | null | undefined,
+        handler: (payload: string) => void,
+      ) => {
+        channelHandlers.set(sessionId, handler);
+        return () => {
+          if (channelHandlers.get(sessionId) === handler) {
+            channelHandlers.delete(sessionId);
+          }
+        };
+      },
+    );
+    const listSessions = vi.fn(async () => ({
+      sessions: [
+        {
+          id: "session-a",
+          title: "Session A",
+          created_at: 1,
+          updated_at: 1,
+          message_count: 1,
+          is_current: false,
+          is_running: false,
+        },
+        {
+          id: "session-b",
+          title: "Session B",
+          created_at: 1,
+          updated_at: 2,
+          message_count: 2,
+          is_current: false,
+          is_running: true,
+        },
+      ],
+      current_session_id: "session-main",
+    }));
+    const runtime = createTestRuntime({
+      chat: {
+        sendMessage,
+        stopSend: vi.fn(),
+      } as unknown as LensRuntimeContract["chat"],
+      sessions: {
+        list: listSessions,
+        getPactStream: vi.fn(async (sid: string) =>
+          pactMessagePage(sid, "main", [], false),
+        ),
+      } as unknown as LensRuntimeContract["sessions"],
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+
+    // Part 1: Rejected send on Session A must NEVER clear Session B's Working/Stop state.
+    const { result, rerender } = renderHook(
+      ({
+        sessionId,
+        initialRunning,
+      }: {
+        sessionId: string;
+        initialRunning: boolean;
+      }) =>
+        useEgregoreSessionChatPane({
+          binding: {
+            resolverId: "egregore.session",
+            target: { sessionId },
+          },
+          paneId: "pane-multiplex",
+          title: sessionId,
+          initialRunning,
+        }),
+      {
+        wrapper,
+        initialProps: { sessionId: "session-a", initialRunning: false },
+      },
+    );
+
+    await waitFor(() => {
+      expect(result.current.core.lifecycle.activeSessionMeta?.id).toBe(
+        "session-a",
+      );
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(false);
+
+    let pendingSubmitA: Promise<void> | null = null;
+    act(() => {
+      pendingSubmitA = Promise.resolve(
+        result.current.core.composer.submit({
+          text: "slow send on A",
+          mode: "stream",
+        }),
+      ).catch(() => {});
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(true);
+
+    // Switch the same multiplex pane to already-running Session B.
+    rerender({ sessionId: "session-b", initialRunning: true });
+    await waitFor(() => {
+      expect(result.current.core.identity.sessionId).toBe("session-b");
+      expect(result.current.core.lifecycle.inFlight).toBe(true);
+    });
+
+    // Now reject Session A's earlier send — Session B must stay Working.
+    await act(async () => {
+      rejectSendA?.(new Error("transport failed on A"));
+      await pendingSubmitA;
+    });
+    expect(result.current.core.identity.sessionId).toBe("session-b");
+    expect(result.current.core.lifecycle.inFlight).toBe(true);
+    expect(result.current.core.lifecycle.status).toBe("running");
+
+    // Part 2: On the same Session A, a newer authoritative RUN_STARTED must NEVER be cleared by an earlier rejected send.
+    rerender({ sessionId: "session-a", initialRunning: false });
+    await waitFor(() => {
+      expect(result.current.core.identity.sessionId).toBe("session-a");
+      expect(result.current.core.lifecycle.inFlight).toBe(false);
+      expect(channelHandlers.has("session-a")).toBe(true);
+    });
+
+    rejectSendA = null;
+    let pendingSameSessionSubmit: Promise<void> | null = null;
+    act(() => {
+      pendingSameSessionSubmit = Promise.resolve(
+        result.current.core.composer.submit({
+          text: "earlier send on A",
+          mode: "stream",
+        }),
+      ).catch(() => {});
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(true);
+
+    // Authoritative AG-UI RUN_STARTED arrives on Session A before the earlier send rejects.
+    act(() => {
+      channelHandlers
+        .get("session-a")
+        ?.(aguiFrame([{ type: "RUN_STARTED", runId: "run-newer" }]));
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(true);
+
+    await act(async () => {
+      rejectSendA?.(new Error("stale send rejected"));
+      await pendingSameSessionSubmit;
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(true);
+    expect(result.current.core.lifecycle.status).toBe("running");
+
+    // Normal rejection on Session A with no newer run still rolls back inFlight cleanly.
+    act(() => {
+      channelHandlers
+        .get("session-a")
+        ?.(aguiFrame([{ type: "RUN_FINISHED", runId: "run-newer" }]));
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(false);
+
+    rejectSendA = null;
+    let pendingNormalReject: Promise<void> | null = null;
+    act(() => {
+      pendingNormalReject = Promise.resolve(
+        result.current.core.composer.submit({
+          text: "ordinary failing send",
+          mode: "stream",
+        }),
+      ).catch(() => {});
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(true);
+    await act(async () => {
+      rejectSendA?.(new Error("immediate send error"));
+      await pendingNormalReject;
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(false);
+  });
+
+  it("reconciles running state and metadata on the production lens:sessions-refresh event and ignores foreign sessions", async () => {
+    let currentSessions = [
+      {
+        id: "session-a",
+        title: "Before Refresh",
+        created_at: 1,
+        updated_at: 1,
+        message_count: 1,
+        is_current: false,
+        is_running: false,
+      },
+    ];
+    const listSessions = vi.fn(async () => ({
+      sessions: currentSessions,
+      current_session_id: "session-other",
+    }));
+    const runtime = createTestRuntime({
+      chat: {
+        sendMessage: vi.fn(),
+        stopSend: vi.fn(),
+      } as unknown as LensRuntimeContract["chat"],
+      sessions: {
+        list: listSessions,
+        getPactStream: vi.fn(async () =>
+          pactMessagePage("session-a", "main", [], false),
+        ),
+      } as unknown as LensRuntimeContract["sessions"],
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+
+    const { result } = renderHook(
+      () =>
+        useEgregoreSessionChatPane({
+          binding: {
+            resolverId: "egregore.session",
+            target: { sessionId: "session-a" },
+          },
+          paneId: "pane-a",
+          title: "Session A",
+          initialRunning: false,
+        }),
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.core.lifecycle.activeSessionMeta?.title).toBe(
+        "Before Refresh",
+      );
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(false);
+    expect(listSessions).toHaveBeenCalledTimes(1);
+
+    // Update roster to running + updated title/meta.
+    currentSessions = [
+      {
+        id: "session-a",
+        title: "After Refresh",
+        created_at: 1,
+        updated_at: 2,
+        message_count: 3,
+        is_current: false,
+        is_running: true,
+      },
+    ];
+
+    // Foreign session refresh must be ignored completely.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("lens:sessions-refresh", {
+          detail: { id: "session-other", turn_changed: true },
+        }),
+      );
+    });
+    expect(listSessions).toHaveBeenCalledTimes(1);
+    expect(result.current.core.lifecycle.inFlight).toBe(false);
+    expect(result.current.core.lifecycle.activeSessionMeta?.title).toBe(
+      "Before Refresh",
+    );
+
+    // Exact-session production refresh payload reconciles both running state and metadata.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("lens:sessions-refresh", {
+          detail: { id: "session-a", turn_changed: true },
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(result.current.core.lifecycle.inFlight).toBe(true);
+      expect(result.current.core.lifecycle.activeSessionMeta?.title).toBe(
+        "After Refresh",
+      );
+    });
+    expect(listSessions).toHaveBeenCalledTimes(2);
+    expect(listSessions).toHaveBeenLastCalledWith({ fallback: false });
+    expect(result.current.core.lifecycle.status).toBe("running");
+  });
+
+  it("sequences out-of-order sessions.list replies so an older idle reply never overwrites a newer running reply or metadata", async () => {
+    let channelHandler: ((payload: string) => void) | null = null;
+    listenSessionAguiChannel.mockImplementation(
+      async (
+        _sessionId: string,
+        _agentId: string | null | undefined,
+        handler: (payload: string) => void,
+      ) => {
+        channelHandler = handler;
+        return () => {};
+      },
+    );
+    type ListResult = {
+      sessions: Array<{
+        id: string;
+        title: string;
+        created_at: number;
+        updated_at: number;
+        message_count: number;
+        is_current: boolean;
+        is_running: boolean;
+      }>;
+      current_session_id: string | null;
+    };
+    const pendingReads: Array<(value: ListResult) => void> = [];
+    const listSessions = vi.fn(
+      () =>
+        new Promise<ListResult>((resolve) => {
+          pendingReads.push(resolve);
+        }),
+    );
+    const runtime = createTestRuntime({
+      chat: {
+        sendMessage: vi.fn(),
+        stopSend: vi.fn(),
+      } as unknown as LensRuntimeContract["chat"],
+      sessions: {
+        list: listSessions,
+        getPactStream: vi.fn(async () =>
+          pactMessagePage("session-a", "main", [], false),
+        ),
+      } as unknown as LensRuntimeContract["sessions"],
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+
+    const { result } = renderHook(
+      () =>
+        useEgregoreSessionChatPane({
+          binding: {
+            resolverId: "egregore.session",
+            target: { sessionId: "session-a" },
+          },
+          paneId: "pane-seq",
+          title: "Session A",
+          initialRunning: false,
+        }),
+      { wrapper },
+    );
+
+    // Read #1 (mount) is in flight.
+    await waitFor(() => {
+      expect(pendingReads).toHaveLength(1);
+    });
+
+    // Trigger read #2 via production lens:sessions-refresh without a running boolean.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("lens:sessions-refresh", {
+          detail: { id: "session-a", turn_changed: true },
+        }),
+      );
+    });
+    expect(pendingReads).toHaveLength(2);
+
+    // Resolve newer read #2 FIRST with running=true + new metadata.
+    await act(async () => {
+      pendingReads[1]!({
+        sessions: [
+          {
+            id: "session-a",
+            title: "Newer Running Meta",
+            created_at: 1,
+            updated_at: 20,
+            message_count: 5,
+            is_current: false,
+            is_running: true,
+          },
+        ],
+        current_session_id: "session-other",
+      });
+    });
+    await waitFor(() => {
+      expect(result.current.core.lifecycle.inFlight).toBe(true);
+      expect(result.current.core.lifecycle.activeSessionMeta?.title).toBe(
+        "Newer Running Meta",
+      );
+    });
+
+    // Now resolve older read #1 with running=false + stale metadata — must be dropped completely.
+    await act(async () => {
+      pendingReads[0]!({
+        sessions: [
+          {
+            id: "session-a",
+            title: "Stale Idle Meta",
+            created_at: 1,
+            updated_at: 10,
+            message_count: 2,
+            is_current: false,
+            is_running: false,
+          },
+        ],
+        current_session_id: "session-other",
+      });
+    });
+
+    expect(result.current.core.lifecycle.inFlight).toBe(true);
+    expect(result.current.core.lifecycle.status).toBe("running");
+    expect(result.current.core.lifecycle.activeSessionMeta?.title).toBe(
+      "Newer Running Meta",
+    );
+    expect(result.current.core.lifecycle.activeSessionMeta?.updated_at).toBe(
+      20,
+    );
+
+    // Also verify a sessions.list started BEFORE a live RUN_STARTED never overwrites inFlight,
+    // while still updating activeSessionMeta when its requestSeq is newest.
+    await waitFor(() => expect(channelHandler).not.toBeNull());
+    act(() => {
+      channelHandler?.(aguiFrame([{ type: "RUN_FINISHED", runId: "run-1" }]));
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(false);
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("lens:sessions-refresh", {
+          detail: { id: "session-a", turn_changed: true },
+        }),
+      );
+    });
+    expect(pendingReads).toHaveLength(3);
+
+    // Live AG-UI RUN_STARTED arrives while read #3 is still in flight.
+    act(() => {
+      channelHandler?.(aguiFrame([{ type: "RUN_STARTED", runId: "run-2" }]));
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(true);
+
+    // Read #3 resolves with stale is_running=false and newer metadata.
+    await act(async () => {
+      pendingReads[2]!({
+        sessions: [
+          {
+            id: "session-a",
+            title: "Meta While Live Run Active",
+            created_at: 1,
+            updated_at: 30,
+            message_count: 6,
+            is_current: false,
+            is_running: false,
+          },
+        ],
+        current_session_id: "session-other",
+      });
+    });
+
+    expect(result.current.core.lifecycle.activeSessionMeta?.title).toBe(
+      "Meta While Live Run Active",
+    );
+    expect(result.current.core.lifecycle.inFlight).toBe(true);
+    expect(result.current.core.lifecycle.status).toBe("running");
+  });
+
+  it("preserves verified already-running state when a busy send is rejected while still rolling back a rejected idle send", async () => {
+    let channelHandler: ((payload: string) => void) | null = null;
+    listenSessionAguiChannel.mockImplementation(
+      async (
+        _sessionId: string,
+        _agentId: string | null | undefined,
+        handler: (payload: string) => void,
+      ) => {
+        channelHandler = handler;
+        return () => {};
+      },
+    );
+    const sendMessage = vi.fn(async () => {
+      throw new Error("session already has an active task");
+    });
+    const listSessions = vi.fn(async () => ({
+      sessions: [
+        {
+          id: "session-busy",
+          title: "Busy Session",
+          created_at: 1,
+          updated_at: 2,
+          message_count: 2,
+          is_current: false,
+          is_running: true,
+        },
+      ],
+      current_session_id: "session-main",
+    }));
+    const runtime = createTestRuntime({
+      chat: {
+        sendMessage,
+        stopSend: vi.fn(),
+      } as unknown as LensRuntimeContract["chat"],
+      sessions: {
+        list: listSessions,
+        getPactStream: vi.fn(async () =>
+          pactMessagePage("session-busy", "main", [], false),
+        ),
+      } as unknown as LensRuntimeContract["sessions"],
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+
+    const { result } = renderHook(
+      () =>
+        useEgregoreSessionChatPane({
+          binding: {
+            resolverId: "egregore.session",
+            target: { sessionId: "session-busy" },
+          },
+          paneId: "pane-busy",
+          title: "Busy Session",
+          initialRunning: true,
+        }),
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.core.lifecycle.activeSessionMeta?.id).toBe(
+        "session-busy",
+      );
+      expect(channelHandler).not.toBeNull();
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(true);
+    expect(result.current.core.lifecycle.status).toBe("running");
+
+    // A rejected send against an already-running pane must NOT clear inFlight.
+    await act(async () => {
+      await expect(
+        result.current.core.composer.submit({
+          text: "busy follow-up",
+          mode: "stream",
+        }),
+      ).rejects.toThrow("session already has an active task");
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(true);
+    expect(result.current.core.lifecycle.status).toBe("running");
+
+    // Once the active turn finishes, a rejected send from the idle state still rolls back cleanly.
+    act(() => {
+      channelHandler?.(aguiFrame([{ type: "RUN_FINISHED", runId: "run-busy" }]));
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(false);
+    expect(result.current.core.lifecycle.status).toBe("ready");
+
+    sendMessage.mockRejectedValueOnce(new Error("transport error while idle"));
+    await act(async () => {
+      await expect(
+        result.current.core.composer.submit({
+          text: "idle send that fails",
+          mode: "stream",
+        }),
+      ).rejects.toThrow("transport error while idle");
+    });
+    expect(result.current.core.lifecycle.inFlight).toBe(false);
+    expect(result.current.core.lifecycle.status).toBe("ready");
   });
 });
 

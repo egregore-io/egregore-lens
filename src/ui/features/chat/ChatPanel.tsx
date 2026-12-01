@@ -30,6 +30,11 @@ import {
   useChatRowReveal,
 } from "./lens-copilot/revealChatRow";
 import { ChatContractProvider } from "./chatContractContext";
+import {
+  ChatComposerOwnerProvider,
+  createComposerInstanceId,
+  isComposerElementDisplayed,
+} from "./composer/composerRouting";
 import { FooterStatusBar } from "./FooterStatusBar";
 import { ChatQuoteMenu } from "./quotes/ChatQuoteMenu";
 import {
@@ -37,6 +42,10 @@ import {
   ChatQuoteNavigationContext,
   ChatQuoteTray,
 } from "./quotes/ChatQuoteCards";
+import {
+  ChatAuxQuoteProvider,
+  useChatAuxQuoteSlotState,
+} from "./quotes/chatAuxQuoteContext";
 import {
   ChatListItemRepliesContext,
   INERT_LIST_ITEM_REPLIES,
@@ -103,17 +112,26 @@ export function ChatPanel({
   // above (interactive elements), else one owned by this panel.
   const inheritedReveal = useChatRowReveal();
   const [ownReveal] = useState(createChatRowReveal);
+  const [composerOwnerId] = useState(createComposerInstanceId);
   const rowReveal =
     inheritedReveal === INERT_CHAT_ROW_REVEAL ? ownReveal : inheritedReveal;
   // Quotes taken from this transcript wait above this panel's chat bar and
   // ride its next send (through the contract, never the composer's draft).
   const focusComposer = useCallback(() => {
     window.requestAnimationFrame(() => {
-      // The chat bar's own box, never an answer line in the quote tray above it.
+      // The chat bar's own box, never an answer line in the quote tray or an
+      // interactive action card above it.
       const boxes =
         bottomChromeRef.current?.querySelectorAll<HTMLTextAreaElement>("textarea:not([disabled])") ?? [];
       for (const box of boxes) {
-        if (box.closest(".lens-chat-quote-tray-seat")) continue;
+        if (
+          box.closest(
+            ".lens-chat-quote-tray-seat, .lens-chat-item-reply-tray, [data-aux-quote-band], [data-aux-action-card]",
+          )
+        ) {
+          continue;
+        }
+        if (!isComposerElementDisplayed(box)) continue;
         box.focus();
         return;
       }
@@ -136,6 +154,16 @@ export function ChatPanel({
     [rowReveal],
   );
   const chatQuotes = useChatQuotes({ contract, focusComposer, focusItem, revealRow });
+  const auxQuoteSlot = useChatAuxQuoteSlotState({
+    chatId: contract.core.identity.chatId,
+    ownerId: composerOwnerId,
+    quotes: chatQuotes.quotes,
+    items: chatQuotes.items,
+    removeQuote: chatQuotes.removeQuote,
+    setItemAnswer: chatQuotes.setItemAnswer,
+    removeItem: chatQuotes.removeItem,
+    advanceItem: chatQuotes.advanceItem,
+  });
   const footerStatusNode = footerStatus ? (
     <FooterStatusBar
       contract={footerStatus.contract}
@@ -206,6 +234,8 @@ export function ChatPanel({
     <TicketReferenceTarget.Provider value={ticketTarget}>
     <ChatRowRevealContext.Provider value={rowReveal}>
     <ChatQuoteNavigationContext.Provider value={chatQuotes.navigation}>
+    <ChatComposerOwnerProvider ownerId={composerOwnerId}>
+    <ChatAuxQuoteProvider slot={auxQuoteSlot}>
     <ChatContractProvider contract={chatQuotes.quotedContract}>
     <PanelSurface
       className={`lens-chat-shell-root u-relative ${className}`.trim()}
@@ -265,6 +295,7 @@ export function ChatPanel({
           data-reserve-status-space={composer != null && !footerStatus ? "true" : undefined}
         >
           {composer != null &&
+          auxQuoteSlot.claimedBy === null &&
           (chatQuotes.quotes.length > 0 || chatQuotes.items.length > 0) ? (
             <div className="lens-chat-quote-tray-seat">
               <ChatQuoteTray
@@ -290,6 +321,8 @@ export function ChatPanel({
       ) : null}
     </PanelSurface>
     </ChatContractProvider>
+    </ChatAuxQuoteProvider>
+    </ChatComposerOwnerProvider>
     </ChatQuoteNavigationContext.Provider>
     </ChatRowRevealContext.Provider>
     </TicketReferenceTarget.Provider>

@@ -24,6 +24,7 @@ import type { InteractiveElementInstance } from "@/ui/features/chat/interactive/
 import { LaneQuestionStatus } from "../LaneQuestionStatus";
 import { agentTerminalEndpoint } from "../terminalEndpoint";
 import { projectNexusInteractive } from "../interactiveElements";
+import { AuxNoticeStrip } from "@/ui/features/chat/composer/AuxNoticeStrip";
 import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
@@ -2162,63 +2163,72 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                   }}
                 />
               ) : undefined}
-              // A synthetic agent-viewpoint DM or a positively-deleted channel
-              // has no writable human composer.
+              // Synthetic agent-viewpoint DMs and deleted channels have no writable human composer.
               composer={(mode === "dm" && viewAs) || threadDeleted ? undefined : (
-                <>
-                  {/* Any conversation with a composer: an ask-user card can come from a channel or DM too. */}
-                  <InteractiveElementDock />
-                  {compactFailure ? (
-                    <div className="nx-compact-held-cue nx-compact-request-cue" data-failed role="status" title={compactFailure.reason}>
-                      <TriangleAlert className="nx-compact-held-cue-icon" aria-hidden="true" />
-                      <span>Could not compact</span>
-                      <button type="button" onClick={retryCompact} aria-label="Send it again" title="Send it again">
-                        <RotateCcw aria-hidden="true" />
-                      </button>
-                    </div>
-                  ) : request && phase === "requested" ? (
-                    <div className="nx-compact-held-cue nx-compact-request-cue" role="status"
-                      title={compactPrompt?.error ?? (request.dispatchRevision === null
-                        ? "Waiting · sent when the current turn ends" : "/compact is sent.")}>
-                      <Send className="nx-compact-held-cue-icon" aria-hidden="true" />
-                      <span>Compact sent to {displayTarget}</span>
-                    </div>
-                  ) : mode === "session" &&
-                  !linkedSourceBlocked &&
-                  compactionLive &&
-                  streamSnapshot.compaction.active !== null ? (
-                    waitingMessagesCount > 0 ? (
-                      <div
-                        className="nx-compact-held-cue"
-                        data-testid="nexus-compacting-held-cue"
+                <Composer
+                  key={draft.key}
+                  draftStore={draft.store}
+                  // Any conversation with a composer: an ask-user card can come from a channel or DM too.
+                  actionBand={<InteractiveElementDock embedded />}
+                  noticeBand={
+                    compactFailure ? (
+                      <AuxNoticeStrip
+                        tone="danger"
+                        className="nx-compact-held-cue nx-compact-request-cue"
+                        data-failed=""
                         role="status"
-                        title="Waiting · sent when compaction ends"
-                      >
-                        <Clock className="nx-compact-held-cue-icon" aria-hidden="true" />
-                        <span>Waiting · sent when compaction ends</span>
-                      </div>
-                    ) : (
-                      <div
-                        className="nx-compact-held-cue"
-                        data-testid="nexus-compacting-composer-cue"
+                        title={compactFailure.reason}
+                        icon={<TriangleAlert className="nx-compact-held-cue-icon" aria-hidden="true" />}
+                        label="Could not compact"
+                        action={
+                          <button type="button" onClick={retryCompact} aria-label="Send it again" title="Send it again">
+                            <RotateCcw aria-hidden="true" />
+                          </button>
+                        }
+                      />
+                    ) : request && phase === "requested" ? (
+                      <AuxNoticeStrip
+                        tone="neutral"
+                        className="nx-compact-held-cue nx-compact-request-cue"
                         role="status"
-                        title={compactingTooltip(streamSnapshot.compaction.active.trigger)}
-                      >
-                        <span className="nx-compact-spin" aria-hidden="true" />
-                        <span>Compacting context</span>
-                        {streamSnapshot.compaction.active.trigger ? (
-                          <span className="nx-compact-strip-trigger">
-                            {streamSnapshot.compaction.active.trigger}
-                          </span>
-                        ) : null}
-                      </div>
-                    )
-                  ) : null}
-                  <Composer
-                    key={draft.key}
-                    draftStore={draft.store}
-                  />
-                </>
+                        title={compactPrompt?.error ?? (request.dispatchRevision === null
+                          ? "Waiting · sent when the current turn ends" : "/compact is sent.")}
+                        icon={<Send className="nx-compact-held-cue-icon" aria-hidden="true" />}
+                        label={`Compact sent to ${displayTarget}`}
+                      />
+                    ) : mode === "session" &&
+                    !linkedSourceBlocked &&
+                    compactionLive &&
+                    streamSnapshot.compaction.active !== null ? (
+                      waitingMessagesCount > 0 ? (
+                        <AuxNoticeStrip
+                          tone="neutral"
+                          className="nx-compact-held-cue"
+                          data-testid="nexus-compacting-held-cue"
+                          role="status"
+                          title="Waiting · sent when compaction ends"
+                          icon={<Clock className="nx-compact-held-cue-icon" aria-hidden="true" />}
+                          label="Waiting · sent when compaction ends"
+                        />
+                      ) : (
+                        <AuxNoticeStrip
+                          tone="neutral"
+                          className="nx-compact-held-cue"
+                          data-testid="nexus-compacting-composer-cue"
+                          role="status"
+                          title={compactingTooltip(streamSnapshot.compaction.active.trigger)}
+                          icon={<span className="nx-compact-spin" aria-hidden="true" />}
+                          label="Compacting context"
+                          detail={streamSnapshot.compaction.active.trigger ? (
+                            <span className="nx-compact-strip-trigger">
+                              {streamSnapshot.compaction.active.trigger}
+                            </span>
+                          ) : undefined}
+                        />
+                      )
+                    ) : null
+                  }
+                />
               )}
             />
           </ReferenceScope>

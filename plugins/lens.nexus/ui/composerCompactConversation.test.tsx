@@ -70,7 +70,10 @@ it.each([undefined, "Command rejected before execution"])("settles an early bare
   expect(input.value).toBe("");
 
   await act(async () => { release(); await compactAck; });
-  expect(screen.getByText("Could not compact").closest("[title]")?.getAttribute("title")).toBe(compactError ?? detail);
+  const failedCue = screen.getByText("Could not compact").closest("[title]");
+  expect(failedCue?.getAttribute("title")).toBe(compactError ?? detail);
+  expect(failedCue?.hasAttribute("data-aux-notice-strip")).toBe(true);
+  expect(failedCue?.getAttribute("data-tone")).toBe("danger");
   expect(input.value).toBe("/compact");
   fireEvent.click(screen.getByRole("button", { name: "Send it again" }));
   await waitFor(() => expect(calls("compact")).toHaveLength(2));
@@ -730,6 +733,8 @@ it("shows compacting composer cue with 0 waiting messages and held cue when mess
   });
 
   const cue = screen.getByTestId("nexus-compacting-composer-cue");
+  expect(cue.hasAttribute("data-aux-notice-strip")).toBe(true);
+  expect(cue.getAttribute("data-tone")).toBe("neutral");
   expect(cue.getAttribute("role")).toBe("status");
   expect(cue.getAttribute("title")).toBe("Compacting context · auto");
   expect(cue.textContent).toContain("Compacting context");
@@ -749,6 +754,8 @@ it("shows compacting composer cue with 0 waiting messages and held cue when mess
   });
   expect(screen.queryByTestId("nexus-compacting-composer-cue")).toBeNull();
   const held = screen.getByTestId("nexus-compacting-held-cue");
+  expect(held.hasAttribute("data-aux-notice-strip")).toBe(true);
+  expect(held.getAttribute("data-tone")).toBe("neutral");
   expect(held.textContent).toContain("Waiting · sent when compaction ends");
 
   // Completing compaction clears the composer cue.

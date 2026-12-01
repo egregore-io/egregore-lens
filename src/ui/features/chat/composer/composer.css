@@ -853,12 +853,61 @@
     color: var(--lens-text-secondary);
   }
 
-  /* Plan mode on: a bar across the top of the composer, with Exit. */
-  .lens-composer-plan-bar {
+  /* ── AuxNoticeStrip.tsx ────────────────────────────────────────────── */
+
+  .lens-aux-notice-strip {
     display: flex;
     align-items: center;
     gap: var(--lens-space-2);
     min-width: 0;
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-aux-notice-strip-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-aux-notice-strip[data-tone="accent"] .lens-aux-notice-strip-icon {
+    color: var(--lens-accent);
+  }
+
+  .lens-aux-notice-strip[data-tone="good"] .lens-aux-notice-strip-icon {
+    color: var(--lens-good);
+  }
+
+  .lens-aux-notice-strip[data-tone="warn"] .lens-aux-notice-strip-icon {
+    color: var(--lens-warning);
+  }
+
+  .lens-aux-notice-strip[data-tone="danger"] .lens-aux-notice-strip-icon {
+    color: var(--lens-danger);
+  }
+
+  .lens-aux-notice-strip-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .lens-aux-notice-strip-detail {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-aux-notice-strip-action {
+    display: inline-flex;
+    align-items: center;
+    margin-inline-start: auto;
+  }
+
+  /* Plan mode on: a bar across the top of the composer, with Exit. */
+  .lens-composer-plan-bar {
     padding: 0.4375rem var(--lens-space-2) 0.4375rem var(--lens-space-3);
     border-bottom: var(--lens-border-width) solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
     font-size: var(--lens-text-micro);
@@ -872,20 +921,23 @@
     border-top-right-radius: inherit;
   }
 
+  .lens-composer-plan-bar .lens-aux-notice-strip-icon {
+    color: var(--lens-text-primary);
+  }
+
   .lens-composer-plan-bar-icon {
     flex: none;
     width: 0.8125rem;
     height: 0.8125rem;
   }
 
-  .lens-composer-plan-bar b {
+  .lens-composer-plan-bar .lens-aux-notice-strip-label {
+    flex-shrink: 0;
     font-weight: 500;
-    white-space: nowrap;
+    color: var(--lens-text-primary);
   }
 
-  .lens-composer-plan-bar small {
-    flex: 1;
-    min-width: 0;
+  .lens-composer-plan-bar .lens-aux-notice-strip-detail {
     font-size: var(--lens-text-micro);
     color: var(--lens-text-muted);
   }
@@ -1294,44 +1346,6 @@
 
   .lens-composer-queue-row[data-state="failed"] .lens-composer-queue-state {
     color: var(--lens-danger);
-  }
-
-  .lens-composer-queue-send {
-    border-radius: calc(var(--lens-radius-md) - 3px);
-    padding-inline: calc(var(--lens-space-1) * 1.5);
-    font-size: var(--lens-text-tiny);
-    color: var(--lens-text-muted);
-  }
-
-  .lens-composer-queue-send:hover {
-    background: var(--lens-bg-hover);
-    color: var(--lens-text-primary);
-  }
-
-  .lens-composer-queue-remove {
-    display: flex;
-    width: var(--lens-space-5);
-    height: var(--lens-space-5);
-    flex-shrink: 0;
-    align-items: center;
-    justify-content: center;
-    border-radius: calc(var(--lens-radius-md) - 2px);
-    color: var(--lens-text-muted);
-    opacity: 0;
-    transition: opacity var(--lens-duration-fast) var(--lens-easing-standard);
-  }
-
-  .lens-composer-queue-remove:hover {
-    background: var(--lens-bg-hover);
-    color: var(--lens-text-primary);
-  }
-
-  .lens-composer-queue-row:hover .lens-composer-queue-remove {
-    opacity: 1;
-  }
-
-  .lens-composer-queue-row:focus-within .lens-composer-queue-remove {
-    opacity: 1;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -1911,38 +1925,21 @@
   .lens-composer-auxbar-settled {
     min-height: 36px;
     padding: var(--lens-space-2) var(--lens-space-3);
-    align-items: center;
-    font-size: var(--lens-text-xs);
-    line-height: 1.35;
-    color: var(--lens-text-muted);
-    min-width: 0;
   }
 
-  .lens-composer-auxbar-settled-icon {
-    display: inline-flex;
-    align-items: center;
-  }
-
-  .lens-composer-auxbar-settled-icon[data-state="lens"] {
-    color: var(--lens-good);
-  }
-
-  .lens-composer-auxbar-settled-icon[data-state="tui"],
-  .lens-composer-auxbar-settled-icon[data-state="neutral"] {
-    color: var(--lens-text-muted);
-  }
-
-  .lens-composer-auxbar-settled-icon[data-state="expired"] {
+  .lens-composer-auxbar-settled[data-settled-state="expired"] .lens-aux-notice-strip-icon {
     color: var(--lens-text-faint);
   }
 
-  .lens-composer-auxbar-settled-icon[data-state="unknown"] {
-    color: var(--lens-warning);
+  .lens-composer-auxbar-settled .lens-aux-notice-strip-label {
+    flex-shrink: 0;
+    color: var(--lens-text-secondary);
   }
 
-  .lens-composer-auxbar-settled-what {
-    color: var(--lens-text-secondary);
-    white-space: nowrap;
+  .lens-composer-auxbar-settled .lens-aux-notice-strip-detail {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
   }
 
   .lens-composer-auxbar-settled-meta {
@@ -2057,6 +2054,88 @@
 
   .lens-composer-subagents-row {
     padding: 0;
+  }
+
+  /* ── AuxActionCardFrame.tsx & consolidated auxbar bands ────────────── */
+
+  .lens-aux-action-card {
+    min-width: 0;
+  }
+
+  .lens-aux-action-card-head {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-width: 0;
+  }
+
+  .lens-aux-action-card-trailing {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--lens-space-1) / 2);
+    margin-inline-start: auto;
+    flex-shrink: 0;
+  }
+
+  .lens-aux-action-card-body-plain {
+    min-width: 0;
+  }
+
+  .lens-aux-action-pager {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--lens-space-1) / 2);
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+    flex-shrink: 0;
+  }
+
+  .lens-aux-action-pager-count {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-aux-action-pager-btn {
+    flex-shrink: 0;
+  }
+
+  .lens-aux-action-pager-icon {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+  }
+
+  .lens-composer-auxbar-action-band {
+    min-width: 0;
+  }
+
+  .lens-composer-auxbar-notice-band {
+    min-width: 0;
+    padding: var(--lens-space-1) var(--lens-space-2) 0;
+  }
+
+  .lens-composer-auxbar-quotes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+    min-width: 0;
+    padding: var(--lens-space-2) var(--lens-space-3) var(--lens-space-1);
+  }
+
+  /* Embedded interactive dock inside .lens-composer-auxbar shares the bar's
+     surface without stacking a second floating card frame above it. */
+  .lens-composer-auxbar .lens-interactive-dock[data-embedded="true"] {
+    margin-block-end: 0;
+    gap: 0;
+  }
+
+  .lens-composer-auxbar
+    .lens-interactive-dock[data-embedded="true"]
+    .lens-interactive-frame[data-placement="dock"] {
+    border: 0;
+    border-bottom: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-border-subtle) 65%, transparent);
+    border-radius: 0;
+    background: transparent;
   }
 }
 

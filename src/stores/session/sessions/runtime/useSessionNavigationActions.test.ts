@@ -117,7 +117,7 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     setSessionId: vi.fn(),
     setSnapshot: vi.fn(),
     snapshotRef: { current: null },
-    taskIdRef: { current: null },
+    taskIdRef: { current: null as string | null },
     toolCallAnchorsRef: { current: new Map() },
     toolCallsRef: { current: [] as unknown[] },
     updateToolCalls: vi.fn(),
@@ -563,5 +563,303 @@ describe("restoreRememberedActiveSessionOnBoot", () => {
     ).resolves.toBe(false);
 
     expect(loadSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("useSessionNavigationActions.editMessageAction async revalidation and exact targeting", () => {
+  it("aborts cleanly if user switches to session B while stopSend(A) is in flight", async () => {
+    let resolveStopSend!: () => void;
+    const stopSend = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveStopSend = resolve;
+        }),
+    );
+    const msgA = {
+      id: "msg-a1",
+      role: "user",
+      content: "Edit from session A",
+      timestamp: 100,
+    };
+    const msgB = {
+      id: "msg-b1",
+      role: "user",
+      content: "Live prompt in session B",
+      timestamp: 200,
+    };
+    const deps = makeDeps({
+      sessionIdRef: { current: "session-A" },
+      navigationEpochRef: { current: 1 },
+      inFlightRef: { current: true },
+      activeTurnOutputStartedRef: { current: false },
+      taskIdRef: { current: "task-A" },
+      messagesRef: { current: [msgA] },
+      runtime: {
+        chat: { stopSend },
+        sessions: { create: vi.fn() },
+        profiles: { getActive: vi.fn() },
+      },
+    });
+
+    const draftEvents: CustomEvent[] = [];
+    const onDraft = (event: Event) => draftEvents.push(event as CustomEvent);
+    window.addEventListener("lens:composer-set-draft", onDraft);
+
+    try {
+      const { result } = renderHook(() => useSessionNavigationActions(deps));
+      const editPromise = result.current.editMessageAction(
+        1,
+        "msg-a1",
+        "Edit from session A",
+        { composerInstanceId: "composer-main" },
+      );
+
+      expect(stopSend).toHaveBeenCalledWith("session-A", {
+        discard_started_turn: true,
+      });
+
+      // Switch to session B with its own active live task before stopSend(A) settles.
+      deps.sessionIdRef.current = "session-B";
+      deps.navigationEpochRef.current = 2;
+      deps.taskIdRef.current = "task-B";
+      deps.inFlightRef.current = true;
+      deps.messagesRef.current = [msgB];
+
+      await act(async () => {
+        resolveStopSend();
+        await editPromise;
+      });
+
+      expect(deps.taskIdRef.current).toBe("task-B");
+      expect(deps.setInFlight).not.toHaveBeenCalled();
+      expect(deps.clearStreaming).not.toHaveBeenCalled();
+      expect(deps.setMessages).not.toHaveBeenCalled();
+      expect(deps.messagesRef.current).toEqual([msgB]);
+      expect(draftEvents).toHaveLength(0);
+    } finally {
+      window.removeEventListener("lens:composer-set-draft", onDraft);
+    }
+  });
+
+  it("never emits an unscoped broadcast if user clicks New chat while stopSend(A) is in flight", async () => {
+    let resolveStopSend!: () => void;
+    const stopSend = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveStopSend = resolve;
+        }),
+    );
+    const msgA = {
+      id: "msg-a1",
+      role: "user",
+      content: "Edit from session A",
+      timestamp: 100,
+    };
+    const deps = makeDeps({
+      sessionIdRef: { current: "session-A" },
+      navigationEpochRef: { current: 1 },
+      inFlightRef: { current: true },
+      activeTurnOutputStartedRef: { current: false },
+      taskIdRef: { current: "task-A" },
+      messagesRef: { current: [msgA] },
+      runtime: {
+        chat: { stopSend },
+        sessions: { create: vi.fn() },
+        profiles: { getActive: vi.fn() },
+      },
+    });
+    deps.localSessionResetDeps.sessionIdRef = deps.sessionIdRef;
+
+    const draftEvents: CustomEvent[] = [];
+    const onDraft = (event: Event) => draftEvents.push(event as CustomEvent);
+    window.addEventListener("lens:composer-set-draft", onDraft);
+
+    try {
+      const { result } = renderHook(() => useSessionNavigationActions(deps));
+      const editPromise = result.current.editMessageAction(
+        1,
+        "msg-a1",
+        "Edit from session A",
+      );
+
+      act(() => {
+        result.current.newChat();
+      });
+      expect(deps.sessionIdRef.current).toBeNull();
+      expect(deps.navigationEpochRef.current).toBe(2);
+
+      await act(async () => {
+        resolveStopSend();
+        await editPromise;
+      });
+
+      expect(draftEvents).toHaveLength(0);
+    } finally {
+      window.removeEventListener("lens:composer-set-draft", onDraft);
+    }
+  });
+
+  it("aborts cleanly if the target turn is superseded on the same session while stopSend is in flight", async () => {
+    let resolveStopSend!: () => void;
+    const stopSend = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveStopSend = resolve;
+        }),
+    );
+    const msgA1 = {
+      id: "msg-a1",
+      role: "user",
+      content: "First prompt",
+      timestamp: 100,
+    };
+    const msgA2 = {
+      id: "msg-a2",
+      role: "assistant",
+      content: "Reply already arrived",
+      timestamp: 150,
+    };
+    const deps = makeDeps({
+      sessionIdRef: { current: "session-A" },
+      navigationEpochRef: { current: 1 },
+      inFlightRef: { current: true },
+      activeTurnOutputStartedRef: { current: false },
+      taskIdRef: { current: "task-A1" },
+      messagesRef: { current: [msgA1] },
+      runtime: {
+        chat: { stopSend },
+        sessions: { create: vi.fn() },
+        profiles: { getActive: vi.fn() },
+      },
+    });
+
+    const draftEvents: CustomEvent[] = [];
+    const onDraft = (event: Event) => draftEvents.push(event as CustomEvent);
+    window.addEventListener("lens:composer-set-draft", onDraft);
+
+    try {
+      const { result } = renderHook(() => useSessionNavigationActions(deps));
+      const editPromise = result.current.editMessageAction(
+        1,
+        "msg-a1",
+        "First prompt",
+      );
+
+      // Same session and epoch, but the turn progressed and a newer task started.
+      deps.taskIdRef.current = "task-A2";
+      deps.messagesRef.current = [msgA1, msgA2];
+
+      await act(async () => {
+        resolveStopSend();
+        await editPromise;
+      });
+
+      expect(deps.taskIdRef.current).toBe("task-A2");
+      expect(deps.setInFlight).not.toHaveBeenCalled();
+      expect(deps.setMessages).not.toHaveBeenCalled();
+      expect(draftEvents).toHaveLength(0);
+    } finally {
+      window.removeEventListener("lens:composer-set-draft", onDraft);
+    }
+  });
+
+  it("targets the exact returned branchSessionId and composerInstanceId on the edit_rerun branch path, and aborts if navigation moves away before rAF", async () => {
+    const queuedFrames: FrameRequestCallback[] = [];
+    const origRaf = window.requestAnimationFrame;
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      queuedFrames.push(cb);
+      return queuedFrames.length;
+    }) as typeof window.requestAnimationFrame;
+
+    const draftEvents: CustomEvent[] = [];
+    const focusEvents: CustomEvent[] = [];
+    const onDraft = (event: Event) => draftEvents.push(event as CustomEvent);
+    const onFocus = (event: Event) => focusEvents.push(event as CustomEvent);
+    window.addEventListener("lens:composer-set-draft", onDraft);
+    window.addEventListener("lens:composer-focus", onFocus);
+
+    try {
+      const messages = [
+        { id: "u1", role: "user", content: "Original prompt", timestamp: 10 },
+        { id: "a1", role: "assistant", content: "Reply", timestamp: 20 },
+      ];
+      const deps = makeDeps({
+        sessionIdRef: { current: "session-parent" },
+        navigationEpochRef: { current: 1 },
+        inFlightRef: { current: false },
+        messagesRef: { current: messages },
+        runtime: {
+          sessions: {
+            create: vi.fn(),
+            reserveBranch: vi.fn().mockResolvedValue({}),
+            resolveRewindTargetForMessage: vi.fn().mockResolvedValue({ target: null }),
+            listRewindSnapshots: vi.fn().mockResolvedValue({ snapshots: [] }),
+          },
+          profiles: { getActive: vi.fn() },
+        },
+      });
+      deps.localSessionResetDeps.sessionIdRef = deps.sessionIdRef;
+
+      const { result } = renderHook(() => useSessionNavigationActions(deps));
+      await act(async () => {
+        await result.current.editMessageAction(1, "u1", "Original prompt", {
+          composerInstanceId: "composer-pane-main",
+        });
+      });
+
+      const branchSessionId = deps.sessionIdRef.current;
+      expect(branchSessionId).toBeTruthy();
+      expect(branchSessionId).not.toBe("session-parent");
+
+      // Flush deferred rAF while still on the branch session.
+      act(() => {
+        while (queuedFrames.length > 0) {
+          queuedFrames.shift()!(0);
+        }
+      });
+
+      expect(draftEvents).toHaveLength(1);
+      expect(draftEvents[0]!.detail).toEqual({
+        text: "Original prompt",
+        sessionId: branchSessionId,
+        composerInstanceId: "composer-pane-main",
+        targetRequired: true,
+      });
+      expect(focusEvents).toHaveLength(1);
+      expect(focusEvents[0]!.detail).toEqual({
+        sessionId: branchSessionId,
+        composerInstanceId: "composer-pane-main",
+        targetRequired: true,
+      });
+
+      // Now verify navigation away BEFORE deferred rAF aborts both draft and focus events.
+      draftEvents.length = 0;
+      focusEvents.length = 0;
+      deps.sessionIdRef.current = "session-parent-2";
+      deps.messagesRef.current = messages;
+
+      await act(async () => {
+        await result.current.editMessageAction(1, "u1", "Second edit", {
+          composerInstanceId: "composer-pane-main",
+        });
+      });
+
+      // Navigate away before rAF runs.
+      act(() => {
+        result.current.newChat();
+      });
+      act(() => {
+        while (queuedFrames.length > 0) {
+          queuedFrames.shift()!(0);
+        }
+      });
+
+      expect(draftEvents).toHaveLength(0);
+      expect(focusEvents).toHaveLength(0);
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.removeEventListener("lens:composer-set-draft", onDraft);
+      window.removeEventListener("lens:composer-focus", onFocus);
+    }
   });
 });

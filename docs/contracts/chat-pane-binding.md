@@ -301,3 +301,32 @@ snapshots drive the compaction strip. Nexus suppresses a prompt echo only when
 its text and client message ID match the request dispatched on that lane.
 Saved history also treats a keyed `cleared` as terminal and ignores a later
 `ended` for that operation.
+
+## Composer event routing
+
+`lens:composer-set-draft` and `lens:composer-focus` route to one exact owning,
+displayed composer instance rather than broadcasting to every mounted composer
+sharing a `sessionId` or `surfaceId`.
+
+- Each mounted `ChatPanel` (and `FloatingChatOverlay`) owns a unique
+  `composerInstanceId` provided through `ChatComposerOwnerProvider` and shared
+  between its transcript history actions (`editMessage`, `branchFromMessage`)
+  and its mounted `ComposerInput`.
+- `editMessage` captures the originating `sessionId`, `navigationEpoch`, task,
+  and target user turn before awaiting `stopSend`, and revalidates all of them
+  before mutating live turn state or emitting draft events. On the `edit_rerun`
+  branch path it targets the exact returned branch session ID and epoch. Events
+  emitted by edit/branch set `targetRequired: true` so a lost target never
+  degrades into an unscoped broadcast.
+- Only displayed composer instances (connected, not `hidden`, `inert`, or
+  `aria-hidden="true"`, not `display: none` or `visibility: hidden`, and not
+  occluded underneath an active `.lens-tile-maximized-layer`) may accept draft
+  or focus events.
+- When an explicit `composerInstanceId` is present, only that displayed
+  instance (still matching any supplied `sessionId`, `chatId`, and `surfaceId`)
+  may accept the event. When a session/surface-only target matches multiple
+  displayed composers (such as a same-session split), deterministic tie-breaking
+  selects a single owner (maximized layer, active focus, active tile frame,
+  primary scope, most recent interaction, then mount order).
+- Deferred `requestAnimationFrame` focus revalidates exact ownership and
+  display state when the callback executes, not only when scheduling it.

@@ -137,12 +137,16 @@ export interface WorkspaceActions {
       messageId?: string;
       mode?: "before" | "at";
       branchKind?: "manual_fork" | "edit_rerun" | "undo" | string;
+      composerInstanceId?: string;
     },
   ) => Promise<void>;
   editMessage: (
     messageOrdinal: number,
     messageId: string,
     content: string,
+    options?: {
+      composerInstanceId?: string;
+    },
   ) => Promise<void>;
   rewindTo: (
     target: number | string,

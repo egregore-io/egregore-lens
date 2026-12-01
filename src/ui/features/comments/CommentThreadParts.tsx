@@ -47,6 +47,7 @@ import {
   TooltipRoot,
   TooltipTrigger,
 } from "@/ui/design/primitives";
+import { shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { Chip } from "@/ui/design/patterns";
 import type {
@@ -1173,7 +1174,7 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
     const marks = useCommentMarks();
     const canSend = Boolean(value.trim()) && !busy;
     const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+      if (!shouldSubmitComposerKey(event, "mod-enter")) return;
       event.preventDefault();
       if (canSend) onSend();
     };
@@ -1340,7 +1341,7 @@ export const CommentReplyLine = forwardRef<HTMLTextAreaElement, CommentReplyLine
   ) {
     const canSend = Boolean(value.trim()) && !busy;
     const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+      if (!shouldSubmitComposerKey(event, "mod-enter")) return;
       event.preventDefault();
       if (canSend) onSend();
     };

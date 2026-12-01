@@ -1,10 +1,8 @@
 // Decision cards for system_control requests (task-control handoff item B).
 //
-// One card component, two surfaces: the dock renders requests for the chat
-// surface's session above the composer; the overlay renders requests scoped
-// to OTHER sessions as a fixed stack so they are answerable without leaving
-// the current view. Requests with no session id (upstream meta gap) show on
-// the active session's dock only, never duplicated in the overlay.
+// Active-session requests render inside the composer AuxiliaryChatBar; this
+// app-level host renders requests scoped to OTHER sessions as a fixed stack so
+// they are answerable without leaving the current view.
 
 import { useLensRuntime } from "@/runtime";
 import { fireUserAction } from "@/stores/userActions";
@@ -118,26 +116,8 @@ export function ControlRequestCard({ entry }: { entry: ControlRequestEntry }) {
   );
 }
 
-/** Requests for the chat surface's session, rendered above the composer. */
-export function ControlRequestDock() {
-  const { sessionId } = useChatPort();
-  // Current session only — an entry shows in exactly the session it belongs to,
-  // never as a null/global card that leaks into every session and the draft.
-  const entries = useControlRequests().filter(
-    (entry) => sessionId !== null && entry.sessionId === sessionId,
-  );
-  if (entries.length === 0) return null;
-  return (
-    <div className="lens-chat-shell-control-dock u-stack u-gap-2">
-      {entries.map((entry) => (
-        <ControlRequestCard key={entry.key} entry={entry} />
-      ))}
-    </div>
-  );
-}
-
-/** App-level host: installs the channel subscriptions and renders requests
- * belonging to non-focused sessions as a fixed overlay stack. */
+/** App-level host: renders requests belonging to non-focused sessions as a
+ * fixed overlay stack. */
 export function ControlRequestsHost() {
   // Ingestion is installed app-wide by `useGlobalAguiBridge` (control.* facts ride
   // the global agui channel); this host only renders cards for other sessions.

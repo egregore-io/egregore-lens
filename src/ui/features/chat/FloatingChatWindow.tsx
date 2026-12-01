@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type PointerEvent,
@@ -25,6 +26,7 @@ import type { SurfaceInstance } from "@/ui/workbench/protocol";
 import { useEgregoreSessionChatPane } from "@/stores/session/chatPanes/useEgregoreSessionChatPane";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
 import { ChatPanel } from "./ChatPanel";
+import { AuxiliaryChatBar } from "./composer/AuxiliaryChatBar";
 import { ComposerInput } from "./composer/ComposerInput";
 import type { FleetChatSessionTarget } from "./fleetChatEvents";
 import type { FloatingChatSurfaceTarget } from "./lastChatTarget";
@@ -500,6 +502,10 @@ function FloatingSessionChatWindow({
     onClose,
   });
   const sessions = useProjectChatSessions(target.projectId ?? null);
+  const activeSidebarSession = useMemo(
+    () => sessions.find((session) => session.id === active.id) ?? null,
+    [active.id, sessions],
+  );
   const conciergeWikiMarkdown = useConciergeWikiMarkdown(
     active.kind === "concierge" ? active.projectId : null,
   );
@@ -510,6 +516,8 @@ function FloatingSessionChatWindow({
     },
     paneId: `floating-chat:${active.id}`,
     title: active.title,
+    initialRunning:
+      activeSidebarSession?.is_running ?? Boolean(active.running),
   });
 
   useEffect(() => {
@@ -716,8 +724,15 @@ function FloatingSessionChatWindow({
                   conciergeWikiMarkdown.assistantMarkdownTransform
                 }
                 composer={
-                  <div className="lens-floating-chat-composer lens-floating-composer u-relative">
-                    <ComposerInput placeholder="Send to this session" slim />
+                  <div className="lens-floating-chat-composer-wrap">
+                    <AuxiliaryChatBar
+                      showWorkingState
+                      className="lens-floating-chat-auxbar"
+                    >
+                      <div className="lens-floating-chat-composer lens-floating-composer u-relative">
+                        <ComposerInput placeholder="Send to this session" slim />
+                      </div>
+                    </AuxiliaryChatBar>
                   </div>
                 }
                 footerStatus={null}

@@ -652,7 +652,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
         trigger: "auto",
         text: "",
       }),
-      makeSavedDoc("ev-text-2", 11, 1_700_000_105_000, "text", { text: "Already drawn right after gap" }),
+      makeSavedDoc("ev-text-2", 11, 1_700_000_105_000, "text", { itemId: "msg-2", text: "Already drawn right after gap" }),
       makeSavedDoc("ev-cmp-cancel", 12, 1_700_000_110_000, "thinking", {
         status: "compaction",
         operationId: "cmp-gap",
@@ -660,7 +660,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
         phase: "cancelled",
         text: "",
       }),
-      makeSavedDoc("ev-text-3", 13, 1_700_000_115_000, "text", { text: "Later message" }),
+      makeSavedDoc("ev-text-3", 13, 1_700_000_115_000, "text", { itemId: "msg-3", text: "Later message" }),
     ];
     ui.sessionStream.seed(laneKey, page2, false, 0, {
       hasBefore: false,

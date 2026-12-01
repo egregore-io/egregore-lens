@@ -40,7 +40,7 @@ function lane(n: number): NexusSessionLaneAuthority {
   };
 }
 
-function savedRow(n: number, rev: number): NexusStreamRow {
+function savedRow(n: number, rev: number): NexusStreamRow & { id: string } {
   const id = `nexus-evidence:v1:lane${n}-rev${rev}`;
   const text = `Saved evidence · text · source\n{"text":"${"x".repeat(400)}-${rev}"}`;
   return {
@@ -117,7 +117,6 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch,
       await ui.store.refresh();
       const auth = lane(1);
       const laneKey = ui.sessionLaneKey("bob", auth);
-      if (!laneKey) throw new Error("Expected the test session to be bound.");
       const release = ui.retainSessionObserver("bob", auth.sessionId, auth);
 
       // Load 3 contiguous Gateway pages: newest page (161..240), plus 2 older prepended pages (81..160, 1..80).
@@ -443,7 +442,6 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch,
       await ui.store.refresh();
       const auth = lane(1);
       const laneKey = ui.sessionLaneKey("bob", auth);
-      if (!laneKey) throw new Error("Expected the test session to be bound.");
 
       const rel = ui.retainSessionObserver("bob", auth.sessionId, auth);
       await ui.refreshSessionDelta("bob", auth);

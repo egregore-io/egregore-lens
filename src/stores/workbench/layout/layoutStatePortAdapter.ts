@@ -2,69 +2,104 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import type { LayoutStatePort } from "@/ports";
 import type { SessionUiState } from "@/lib/sessionEvents";
-import { useLensRuntime } from "@/runtime";
-import { useSessionChromePort } from "@/stores/session/sessionChrome";
+import { useLensRuntimeOptional } from "@/runtime";
+import { useActiveChatSessionId } from "@/stores/session/sessions";
 
-export function useLayoutStatePort(): LayoutStatePort {
-  const runtime = useLensRuntime();
-  const { sessionId } = useSessionChromePort();
-  const [sessionUiState, setSessionUiState] = useState<SessionUiState | null>(
-    null,
-  );
-  const [sessionLayoutHydrated, setSessionLayoutHydrated] = useState(false);
+export function useLayoutStatePort(options?: {
+  enabled?: boolean;
+}): LayoutStatePort {
+  const enabled = options?.enabled ?? true;
+  const runtime = useLensRuntimeOptional();
+  const sessionId = useActiveChatSessionId();
+  const [hydration, setHydration] = useState<{
+    sessionId: string | null;
+    state: SessionUiState | null;
+    hydrated: boolean;
+  }>({
+    sessionId: null,
+    state: null,
+    hydrated: false,
+  });
 
   useEffect(() => {
     let cancelled = false;
-    if (!sessionId) {
-      setSessionUiState(null);
-      setSessionLayoutHydrated(false);
+    if (!enabled || !sessionId) {
+      setHydration({ sessionId: null, state: null, hydrated: false });
       return;
     }
 
-    setSessionUiState(null);
-    setSessionLayoutHydrated(false);
-    void runtime.sessions
+    const sessionsApi = runtime?.sessions;
+    if (typeof sessionsApi?.getUiHydration !== "function") {
+      setHydration({ sessionId, state: null, hydrated: true });
+      return;
+    }
+
+    setHydration({ sessionId, state: null, hydrated: false });
+    void sessionsApi
       .getUiHydration(sessionId)
-      .then((hydration) => {
+      .then((result) => {
         if (!cancelled) {
-          setSessionUiState(hydration.state ?? null);
-          setSessionLayoutHydrated(true);
+          setHydration({
+            sessionId,
+            state: result?.state ?? null,
+            hydrated: true,
+          });
         }
       })
       .catch((error) => {
         if (!cancelled) {
           console.warn("[layout-state] failed to hydrate session UI state", error);
-          setSessionUiState(null);
-          setSessionLayoutHydrated(true);
+          setHydration({ sessionId, state: null, hydrated: true });
         }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [runtime, sessionId]);
+  }, [enabled, runtime, sessionId]);
 
   const persistSessionLayout = useCallback(
     async (layout: Record<string, unknown>) => {
-      if (!sessionId) return;
-      const updated = await runtime.sessions.upsertUiState(sessionId, {
+      if (!enabled || !sessionId) return;
+      const sessionsApi = runtime?.sessions;
+      if (typeof sessionsApi?.upsertUiState !== "function") return;
+      const updated = await sessionsApi.upsertUiState(sessionId, {
         layout,
       });
-      setSessionUiState((prev) =>
-        mergeSessionUiState(sessionId, prev, updated, layout),
-      );
+      setHydration((prev) => ({
+        sessionId,
+        state: mergeSessionUiState(
+          sessionId,
+          prev.sessionId === sessionId ? prev.state : null,
+          updated,
+          layout,
+        ),
+        hydrated: true,
+      }));
     },
-    [runtime, sessionId],
+    [enabled, runtime, sessionId],
   );
+
+  const isCurrentSession = Boolean(
+    enabled && sessionId && hydration.sessionId === sessionId,
+  );
+  const sessionUiState = isCurrentSession ? hydration.state : null;
+  const sessionLayoutHydrated = Boolean(isCurrentSession && hydration.hydrated);
 
   return useMemo(
     () => ({
       persistSessionLayout,
-      sessionId,
+      sessionId: enabled ? sessionId : null,
       sessionLayout: sessionUiState?.layout ?? null,
       sessionLayoutHydrated,
     }),
-    [persistSessionLayout, sessionId, sessionLayoutHydrated, sessionUiState],
+    [
+      enabled,
+      persistSessionLayout,
+      sessionId,
+      sessionLayoutHydrated,
+      sessionUiState,
+    ],
   );
 }
 

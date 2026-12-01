@@ -35,12 +35,12 @@ import {
 
 const navigateTo = vi.fn();
 const openSurface = vi.fn();
-const setSlotOpen = vi.fn();
+const closeRegion = vi.fn();
 
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   useNavigation: () => ({ to: navigateTo, record: vi.fn() }),
-  useLayoutMax: () => ({ setSlotOpen }),
+  useLayoutPortOptional: () => ({ closeRegion }),
   useOpenExtensionSurface: () => openSurface,
   getMessages: async () => [],
 }));
@@ -143,7 +143,7 @@ beforeEach(() => {
   backend.install();
   navigateTo.mockClear();
   openSurface.mockClear();
-  setSlotOpen.mockClear();
+  closeRegion.mockClear();
   installLensRuntime(
     createTestRuntime({
       actionItems: domainActionItemsRuntime(),

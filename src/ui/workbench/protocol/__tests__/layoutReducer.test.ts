@@ -2,6 +2,7 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 
 import {
+  cleanTransientRegions,
   closeFloatingSurface,
   closeRegion,
   closeSurface,
@@ -486,17 +487,51 @@ test("resizeSplit survives extreme magnitude ratios without collapsing to zero",
   }
 });
 
-test("restoreMaximizedSurface GCs a surface orphaned by closing its region", () => {
+test("closing, floating, or cleaning a maximized surface clears maximize without leaving an unmounted orphan", () => {
   const { state, ids } = mkStateWithRight();
   const files = leaves(state.regions.right.tree).find(
     (l) => state.surfaces[l.surfaceId].kind === "files",
   );
   assert.ok(files);
+
+  // Closing the maximized surface clears `maximized` and GCs it immediately.
   let next = maximizeSurface(state, files.surfaceId);
-  next = closeSurface(next, files.surfaceId, ids); // removed from tree, kept by snapshot
-  next = closeRegion(next, "right"); // right closed; previousTree has only context
-  assert.ok(next.surfaces[files.surfaceId], "still alive via maximize snapshot");
-  next = restoreMaximizedSurface(next);
+  next = closeSurface(next, files.surfaceId, ids);
+  assert.equal(next.maximized, null);
+  assert.equal(next.surfaces[files.surfaceId], undefined);
+  assertMainInvariant(next);
+
+  // Floating a maximized surface clears `maximized` so it never stays stuck
+  // both floating and maximized.
+  const floated = floatSurface(maximizeSurface(state, files.surfaceId), files.surfaceId, ids);
+  assert.equal(floated.maximized, null);
+  assert.equal(floated.floating.length, 1);
+
+  // Cleaning transient regions clears `maximized` if the owning region was wiped.
+  const cleaned = cleanTransientRegions(maximizeSurface(state, files.surfaceId));
+  assert.equal(cleaned.maximized, null);
+  assert.equal(cleaned.surfaces[files.surfaceId], undefined);
+});
+
+test("restoreMaximizedSurface GCs a surface orphaned in a legacy snapshot", () => {
+  const { state, ids } = mkStateWithRight();
+  const files = leaves(state.regions.right.tree).find(
+    (l) => state.surfaces[l.surfaceId].kind === "files",
+  );
+  assert.ok(files);
+  const orphanSnapshot: WorkbenchLayoutState = {
+    ...closeRegion(closeSurface(state, files.surfaceId, ids), "right"),
+    surfaces: {
+      ...state.surfaces,
+    },
+    maximized: {
+      surfaceId: files.surfaceId,
+      regionId: "right",
+      restore: { tree: null, activeSurfaceId: files.surfaceId },
+    },
+  };
+  const next = restoreMaximizedSurface(orphanSnapshot);
+  assert.equal(next.maximized, null);
   assert.equal(next.surfaces[files.surfaceId], undefined, "orphan GC'd on restore");
   assertMainInvariant(next);
 });

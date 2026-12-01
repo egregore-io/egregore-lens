@@ -50,7 +50,7 @@ function treeContainsSurface(node: TileNode, targetSurfaceId: string): boolean {
  * When an optional region (right/bottom) is closed via `closeRegion`, its live
  * `tree` moves to `previousTree` and `tree` becomes `null`; falling back to
  * `previousTree` while `maximizedSurfaceId` lives inside it keeps the expanded
- * React fiber mounted in place instead of remounting in MaximizedSurfaceLayer. */
+ * React fiber mounted in place without remounting. */
 export function regionTreeForMaximized(
   region: RegionLayout,
   maximizedSurfaceId: string | undefined,
@@ -126,7 +126,7 @@ export function TiledRegion({
     const placement = placementFor(renderContext.regionId, isRoot);
     // Keep the exact same React fiber mounted across Normal <-> Expand <-> Restore
     // so local pane state (unsaved editor drafts, browser guests, Ghostty terminals)
-    // is preserved without double-mounting in MaximizedSurfaceLayer.
+    // is preserved without double-mounting.
     return (
       <div
         className={

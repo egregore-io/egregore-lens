@@ -1,5 +1,4 @@
 export { useLayoutStatePort } from "./layoutStatePortAdapter";
-export { LayoutMaxProvider, useLayoutMax } from "./layoutMaxStore";
 export {
   LAYOUT_MAIN_SURFACE_FOCUSED_EVENT,
   LayoutStoreProvider,

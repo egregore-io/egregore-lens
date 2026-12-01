@@ -23,7 +23,7 @@ import {
 } from "@/ui/workbench/protocol";
 import { resolvePane } from "@/ui/workbench/routing/paneResolver";
 import { surfaceKindForContribution } from "@/ui/workbench/surfaces/surfacePaneIds";
-import { LayoutMaxProvider, LayoutStoreProvider } from "@/stores/workbench/layout";
+import { LayoutStoreProvider } from "@/stores/workbench/layout";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { NavigationProvider } from "@/stores/workbench/navigation/NavigationProvider";
 import { fireUserAction, surfaceUserActionError } from "@/stores/userActions";
@@ -137,24 +137,22 @@ export function NativePaneWindow() {
 
   // The detached surface is a real workbench surface: ChatSurface and several
   // others need the WorkbenchShell provider stack (Navigation/Layout/Settings).
-  // Mount ISOLATED copies here — LayoutStore/LayoutMax run `ephemeral`, so this
+  // Mount ISOLATED copies here — LayoutStore runs `ephemeral`, so this
   // window never reads or writes the main window's persisted layout or the
   // backend session-layout. Settings is read-only-safe (idempotent write-back).
   return (
     <LayoutStoreProvider ephemeral initialLayout={initialLayout} initialSurfaceState={handoff.transfer}>
-      <LayoutMaxProvider ephemeral>
-        <SettingsProvider>
-          <NavigationProvider>
-            <PluginNavBridge />
-            <ReferenceRailAvailable.Provider value={false}>
-            <ChatTicketReferenceTarget.Provider value="popup">
-              {shell}
-              <ReferenceOverlayRoot />
-            </ChatTicketReferenceTarget.Provider>
-            </ReferenceRailAvailable.Provider>
-          </NavigationProvider>
-        </SettingsProvider>
-      </LayoutMaxProvider>
+      <SettingsProvider>
+        <NavigationProvider>
+          <PluginNavBridge />
+          <ReferenceRailAvailable.Provider value={false}>
+          <ChatTicketReferenceTarget.Provider value="popup">
+            {shell}
+            <ReferenceOverlayRoot />
+          </ChatTicketReferenceTarget.Provider>
+          </ReferenceRailAvailable.Provider>
+        </NavigationProvider>
+      </SettingsProvider>
     </LayoutStoreProvider>
   );
 }

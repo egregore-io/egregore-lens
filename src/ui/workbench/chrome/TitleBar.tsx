@@ -14,7 +14,7 @@ import {
   DropdownMenuTrigger,
   IconButton,
 } from "@/ui/design/primitives";
-import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import { useLayoutPort } from "@/stores/workbench/layout";
 import { getActiveViewSlotLocks, isLeftRailToggleLocked } from "@/stores/workbench/layout/viewSlotLocks";
 import { setRailShellMode } from "@/stores/workbench/railShell";
 import { useWindowPort } from "@/stores/workbench/windows";
@@ -53,7 +53,6 @@ export function TitleBar({
   const onMin = () => runWindowCommand("minimize");
   const onMax = () => runWindowCommand("maximize");
   const onClose = () => runWindowCommand("close");
-  const { setSlotOpen } = useLayoutMax();
   const layout = useLayoutPort();
   const toggleRail = (targetOpen: boolean) => {
     if (isLeftRailToggleLocked(getActiveViewSlotLocks(), layout.state)) {
@@ -64,14 +63,12 @@ export function TitleBar({
       setRailShellMode("spine");
       if (layout.state.regions.left.mode !== "open") {
         layout.restoreRegion("left");
-        setSlotOpen("left", true);
       }
       return;
     }
     // Restoring the rail always lands on the full panel, not a bare spine.
     setRailShellMode("expanded");
     layout.restoreRegion("left");
-    setSlotOpen("left", true);
   };
   const openContextExplorer = () => {
     if (contract.breadcrumbs.primary.action.disabled) return;

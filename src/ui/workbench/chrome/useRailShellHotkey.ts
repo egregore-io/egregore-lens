@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import { useLayoutPort } from "@/stores/workbench/layout";
 import { getActiveViewSlotLocks, isLeftRailToggleLocked } from "@/stores/workbench/layout/viewSlotLocks";
 import {
   getRailShellState,
@@ -13,7 +13,6 @@ import { editorScopeOf } from "@/ui/workbench/overlays/afterEditorKeyHandled";
  * takeover (e.g. Settings or Coding Mode). */
 export function useRailShellHotkey() {
   const layout = useLayoutPort();
-  const { setSlotOpen } = useLayoutMax();
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey)) return;
@@ -29,12 +28,11 @@ export function useRailShellHotkey() {
       if (layout.state.regions.left.mode !== "open") {
         setRailShellMode("expanded");
         layout.restoreRegion("left");
-        setSlotOpen("left", true);
         return;
       }
       setRailShellMode(getRailShellState().mode === "expanded" ? "spine" : "expanded");
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [layout, setSlotOpen]);
+  }, [layout]);
 }

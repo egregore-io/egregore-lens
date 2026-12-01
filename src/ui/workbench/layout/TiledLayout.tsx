@@ -11,7 +11,6 @@ import { WORKBENCH_SURFACE_REVEALED } from "@/stores/workbench/layout/surfaceRev
 import { RegionFrame } from "./RegionFrame";
 import { RailRegion, type RenderRailPane } from "./RailRegion";
 import { SplitHandle } from "./SplitHandle";
-import { MaximizedSurfaceLayer } from "./MaximizedSurfaceLayer";
 import { FloatingSurfaceLayer } from "./FloatingSurfaceLayer";
 import { regionContainsSurface, type RenderSurface } from "./TiledRegion";
 import "./tiling.css";
@@ -58,6 +57,7 @@ function usePublishRegionWidths(
       });
     };
     write();
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(schedule);
     if (railRef.current) observer.observe(railRef.current);
     if (sideRef.current) observer.observe(sideRef.current);
@@ -72,9 +72,10 @@ function usePublishRegionWidths(
 
 // Shared region layout for the tiling multiplexer. Left is a rail (no tile tree
 // in the first pass); main/right/bottom are real tiled regions. Bottom is a
-// genuine drawer ROW that pushes main/right up (not an overlay). The maximized
-// surface layer is bounded to the content area (everything right of the left
-// rail), so maximizing stops at the left pane unless the left rail is closed.
+// genuine drawer ROW that pushes main/right up (not an overlay). An expanded
+// surface is promoted in place via `.lens-tile-maximized-layer`, bounded to
+// the content area (everything right of the left rail), so maximizing stops at
+// the left pane unless the left rail is closed.
 //
 // Used by both TiledWorkbench (real left rail + LayoutPort) and the browser
 // smoke harness (placeholder left rail), so the smoke validates the real shape.
@@ -110,7 +111,7 @@ export function TiledLayout({
   const bottomHasMaximized =
     typeof maximizedSurfaceId === "string" &&
     regionContainsSurface(bottom, maximizedSurfaceId);
-  const maximizedMountedInRegion =
+  const hasMaximized =
     mainHasMaximized || rightHasMaximized || bottomHasMaximized;
   const rightVisible = right.mode === "open" && right.tree != null;
   const bottomVisible = bottom.mode === "open" && bottom.tree != null;
@@ -206,7 +207,7 @@ export function TiledLayout({
 
       <div
         className="lens-tiled-content"
-        data-has-maximized={maximizedMountedInRegion ? "true" : undefined}
+        data-has-maximized={hasMaximized ? "true" : undefined}
       >
         <div className="lens-tiled-content-row">
           <div className="lens-tiled-main" style={{ flex: "1 1 0%" }}>
@@ -264,14 +265,6 @@ export function TiledLayout({
             </div>
           </>
         ) : null}
-
-        {maximizedMountedInRegion ? null : (
-          <MaximizedSurfaceLayer
-            chrome={chrome}
-            port={port}
-            renderSurface={renderSurface}
-          />
-        )}
       </div>
 
       <FloatingSurfaceLayer

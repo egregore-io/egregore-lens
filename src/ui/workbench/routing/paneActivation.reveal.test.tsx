@@ -7,7 +7,6 @@ import {
   useWorkbenchEngine,
 } from "@/stores/workbench/engine";
 import {
-  LayoutMaxProvider,
   LayoutStoreProvider,
   setActiveViewSlotLocks,
   useLayoutPort,
@@ -94,9 +93,7 @@ function mountActivation() {
       <WorkbenchEngineProvider>
         <WindowStoreProvider>
           <LayoutStoreProvider ephemeral>
-            <LayoutMaxProvider ephemeral>
-              <Controller />
-            </LayoutMaxProvider>
+            <Controller />
           </LayoutStoreProvider>
         </WindowStoreProvider>
       </WorkbenchEngineProvider>

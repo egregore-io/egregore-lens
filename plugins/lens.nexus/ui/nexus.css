@@ -3173,3 +3173,202 @@ button.nx-project-link-main:focus-visible {
   font-size: calc(var(--lens-font-ui-size) * 0.85);
   color: var(--lens-text-secondary);
 }
+
+/* -- T-638: rail agent details-only hover peek ------------------------------ */
+.nx-adp-trigger {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.nx-agent-details-peek-popover {
+  width: 280px;
+  max-width: min(300px, calc(100vw - 24px));
+  padding: var(--lens-space-3, 12px);
+  border-radius: var(--lens-radius-lg);
+  border: 1px solid var(--lens-border-subtle);
+  background: var(--lens-surface-raised);
+  color: var(--lens-text-normal);
+  box-shadow: var(--lens-shadow-md);
+}
+
+.nx-adp {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-2, 8px);
+  font-size: calc(var(--lens-font-ui-size) * 0.86);
+  line-height: 1.4;
+}
+
+.nx-adp-head {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-2, 10px);
+  min-width: 0;
+}
+
+.nx-adp-avatar {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--lens-radius-md);
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nx-adp-identity {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nx-adp-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-1, 6px);
+  min-width: 0;
+}
+
+.nx-adp-name {
+  font-weight: 600;
+  color: var(--lens-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-adp-tag {
+  flex: none;
+  font-size: calc(var(--lens-font-ui-size) * 0.72);
+  color: var(--lens-text-secondary);
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-sm);
+  padding: 0 5px;
+  line-height: 1.5;
+}
+
+.nx-adp-subrow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: calc(var(--lens-font-ui-size) * 0.78);
+  color: var(--lens-text-secondary);
+}
+
+.nx-adp-harness {
+  flex: none;
+}
+
+.nx-adp-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--lens-font-mono);
+  font-size: calc(var(--lens-font-ui-size) * 0.74);
+  color: var(--lens-text-muted);
+}
+
+.nx-adp-sep {
+  color: var(--lens-text-muted);
+  flex: none;
+}
+
+.nx-adp-state-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(var(--lens-font-ui-size) * 0.8);
+  color: var(--lens-text-secondary);
+  padding-top: var(--lens-space-1, 4px);
+  border-top: 1px solid var(--lens-border-subtle);
+}
+
+.nx-adp-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--lens-radius-full);
+  flex: none;
+  background: var(--lens-text-muted);
+}
+
+.nx-adp-dot[data-state="online"],
+.nx-adp-dot[data-state="busy"] {
+  background: var(--lens-success);
+}
+
+.nx-adp-dot[data-state="waiting"],
+.nx-adp-dot[data-state="compacting"] {
+  background: var(--lens-warning);
+}
+
+.nx-adp-state-label {
+  color: var(--lens-text-normal);
+  font-weight: 500;
+}
+
+.nx-adp-last-seen {
+  color: var(--lens-text-muted);
+  font-size: calc(var(--lens-font-ui-size) * 0.76);
+}
+
+.nx-adp-task {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nx-adp-label {
+  font-size: calc(var(--lens-font-ui-size) * 0.74);
+  color: var(--lens-text-muted);
+}
+
+.nx-adp-task-text {
+  color: var(--lens-text-normal);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.nx-adp-meta {
+  margin: 0;
+  padding-top: var(--lens-space-1, 6px);
+  border-top: 1px solid var(--lens-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nx-adp-meta-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--lens-space-2, 8px);
+  margin: 0;
+}
+
+.nx-adp-meta-row dt {
+  flex: none;
+}
+
+.nx-adp-value {
+  margin: 0;
+  text-align: right;
+  color: var(--lens-text-normal);
+  font-size: calc(var(--lens-font-ui-size) * 0.78);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.nx-adp-muted {
+  color: var(--lens-text-muted);
+}

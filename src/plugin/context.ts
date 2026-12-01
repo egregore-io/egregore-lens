@@ -104,6 +104,10 @@ export type PluginNavSurfacePlacement = Readonly<{
   title?: string;
   chatBinding?: ChatPaneBinding;
   placement?: "tab" | "split";
+  /** When true, move an already-open surface for the same chatBinding/session
+   *  into this surface's target region instead of focusing in place or
+   *  opening a duplicate. */
+  moveToRegion?: boolean;
 }>;
 
 export interface PluginNav {

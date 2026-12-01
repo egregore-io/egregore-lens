@@ -6,6 +6,7 @@
 // the gateway read projection.
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -15,7 +16,7 @@ import {
 } from "react";
 import { Clock, RotateCcw, Send, TriangleAlert } from "lucide-react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
-import { useSurfaceFrameUnderAppHeader } from "@/ui/workbench/frame/surfaceHeader";
+import { SurfaceFrameContext, useSurfaceFrameUnderAppHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { ReferenceScope } from "@/ui/features/references/ReferenceLink";
 import { useChatRowReveal } from "@/ui/features/chat/lens-copilot/revealChatRow";
 import { conversationReferenceScope, loadedMessagesOf } from "../nexusReferences";
@@ -229,6 +230,31 @@ function filterActiveCompactionTranscriptRows<
   return filtered;
 }
 
+const activeSessionDrafts = new WeakMap<
+  NexusUi,
+  Map<
+    string,
+    {
+      draft: HeldDraft;
+      transferKey: string | null;
+      viewer: string | null;
+      gateway: string | null;
+    }
+  >
+>();
+
+function sessionDraftTransferKey(input: {
+  gatewayUrl?: string | null;
+  agentId?: string | null;
+  sessionId?: string | null;
+}): string | null {
+  const gatewayUrl = typeof input.gatewayUrl === "string" ? input.gatewayUrl.trim() : "";
+  const agentId = typeof input.agentId === "string" ? input.agentId.trim() : "";
+  const sessionId = typeof input.sessionId === "string" ? input.sessionId.trim() : "";
+  if (!gatewayUrl || !agentId || !sessionId) return null;
+  return JSON.stringify([gatewayUrl, agentId, sessionId]);
+}
+
 export function makeConversation(
   ui: NexusUi,
   surfaceRole: NexusSurfaceRole = "main",
@@ -237,17 +263,65 @@ export function makeConversation(
   return function Conversation(props: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
     const viewer = ui.store.cacheAuthority;
-    const { mode, gatewayUrl, target, agentId, sessionId, me } = props.params;
+    const frameSurfaceId = useContext(SurfaceFrameContext)?.key ?? null;
+    const { mode, gatewayUrl, target, agentId, sessionId, me, sourceSurfaceId } = props.params;
     const member = mode === "session" && !agentId && !sessionId && typeof target === "string"
       ? ui.memberForAgent(target) : null;
-    const drafts = useMemo(() => ({
-      viewer: null as string | null,
-      gateway: null as string | null,
-      current: newDraft(),
-    }), [mode, gatewayUrl, target, agentId, sessionId, me, member?.agentId, member?.sessionId]);
+    const gateway = snapshot.status?.gatewayUrl;
+    const resolvedGateway =
+      typeof gatewayUrl === "string" && gatewayUrl.trim()
+        ? gatewayUrl.trim()
+        : (gateway ?? "");
+    const resolvedAgentId =
+      typeof agentId === "string" && agentId.trim()
+        ? agentId.trim()
+        : (member?.agentId ?? "");
+    const resolvedSessionId =
+      typeof sessionId === "string" && sessionId.trim()
+        ? sessionId.trim()
+        : (member?.sessionId ?? "");
+    const transferKey =
+      mode === "session"
+        ? sessionDraftTransferKey({
+            gatewayUrl: resolvedGateway,
+            agentId: resolvedAgentId,
+            sessionId: resolvedSessionId,
+          })
+        : null;
+    const draftKey = frameSurfaceId
+      ? `surface:${frameSurfaceId}`
+      : transferKey
+        ? `session:${transferKey}`
+        : null;
+    const requestedSourceKey =
+      typeof sourceSurfaceId === "string" && sourceSurfaceId.trim()
+        ? `surface:${sourceSurfaceId.trim()}`
+        : null;
+    const drafts = useMemo(() => {
+      if (transferKey && ui.consumeDraftTransferForSession?.(transferKey, frameSurfaceId)) {
+        const activeMap = activeSessionDrafts.get(ui);
+        const held =
+          (requestedSourceKey ? activeMap?.get(requestedSourceKey) : undefined) ??
+          (draftKey ? activeMap?.get(draftKey) : undefined);
+        const sameSession = held?.transferKey === transferKey;
+        const sameViewer = !held?.viewer || held.viewer === viewer;
+        const sameGateway = !held?.gateway || !gateway || held.gateway === gateway;
+        if (held && sameSession && sameViewer && sameGateway) {
+          return {
+            viewer: held.viewer,
+            gateway: held.gateway,
+            current: held.draft,
+          };
+        }
+      }
+      return {
+        viewer: null as string | null,
+        gateway: null as string | null,
+        current: newDraft(),
+      };
+    }, [mode, gatewayUrl, target, agentId, sessionId, me, member?.agentId, member?.sessionId]);
     // Typing before first sign-in belongs to the open editor. Only replacing
     // a previously verified viewer retires that editor and its held text.
-    const gateway = snapshot.status?.gatewayUrl;
     if ((drafts.viewer && viewer !== drafts.viewer) || (drafts.gateway && gateway && gateway !== drafts.gateway)) {
       drafts.current = newDraft();
       drafts.viewer = null;
@@ -258,12 +332,42 @@ export function makeConversation(
     const draft = drafts.current;
     useEffect(() => {
       draft.mounts++;
+      if (draftKey) {
+        let activeMap = activeSessionDrafts.get(ui);
+        if (!activeMap) {
+          activeMap = new Map();
+          activeSessionDrafts.set(ui, activeMap);
+        }
+        if (
+          requestedSourceKey &&
+          requestedSourceKey !== draftKey &&
+          activeMap.get(requestedSourceKey)?.draft === draft
+        ) {
+          activeMap.delete(requestedSourceKey);
+        }
+        activeMap.set(draftKey, {
+          draft,
+          transferKey,
+          viewer: drafts.viewer,
+          gateway: drafts.gateway,
+        });
+      }
       return () => {
         draft.mounts--;
-        // A StrictMode effect remount immediately reacquires the same pane.
-        queueMicrotask(() => { if (!draft.mounts) draft.store.dispose(); });
+        // A StrictMode effect remount or move handoff immediately reacquires the same draft.
+        queueMicrotask(() => {
+          if (!draft.mounts) {
+            if (draftKey) {
+              const activeMap = activeSessionDrafts.get(ui);
+              if (activeMap?.get(draftKey)?.draft === draft) {
+                activeMap.delete(draftKey);
+              }
+            }
+            draft.store.dispose();
+          }
+        });
       };
-    }, [draft]);
+    }, [draft, draftKey, requestedSourceKey, transferKey]);
     if (snapshot.gatewayOffline) {
       return <OfflineConversation ui={ui} params={props.params} snapshot={snapshot} surfaceRole={surfaceRole} />;
     }

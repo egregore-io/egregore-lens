@@ -340,6 +340,7 @@ export interface PluginContext {
         title?: string;
         chatBinding?: ChatPaneBinding;
         placement?: "tab" | "split";
+        moveToRegion?: boolean;
       },
       paneContextBinding?: PaneContextBinding,
     ): void;

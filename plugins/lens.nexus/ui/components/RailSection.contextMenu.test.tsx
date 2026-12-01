@@ -77,7 +77,13 @@ describe("Nexus agent context actions", () => {
     fireEvent.contextMenu(agentButton(), { clientX: 72, clientY: 144 });
 
     expect(
-      await screen.findByRole("menuitem", { name: "Rename agent" }),
+      await screen.findByRole("menuitem", { name: "Open agent session in main" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("menuitem", { name: "Open agent session in rail" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("menuitem", { name: "Rename agent" }),
     ).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Kill runtime" })).toBeTruthy();
     expect(

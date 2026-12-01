@@ -3,7 +3,7 @@
 // exact identity (Gateway + agent + session) for binding and params, tuple
 // agreement on open and restore, live retitle without identity change, and
 // the tab-inspect gesture scoped to the exact tab.
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import {
@@ -11,7 +11,8 @@ import {
   PROJECT_SIDE_BINDING_MAX_BYTES,
 } from "@/plugin/projectIntegrationSideOpen";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
-import { makeSideChat } from "./components/Conversation";
+import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
+import { makeConversation, makeSideChat } from "./components/Conversation";
 import {
   classifySideChatBinding,
   exactAgentParamsAgree,
@@ -369,5 +370,51 @@ describe("exact agent side chat: render, restore and rename", () => {
         sessionId: "s_2",
       }),
     ).not.toEqual(exact);
+  });
+
+  it("keys active session drafts by surfaceId so moving one split transfers only its own draft and leaves concurrent splits intact (T-638 Hold 2)", async () => {
+    const { ui } = await harness();
+    const Conversation = makeConversation(ui);
+    const SideChat = makeSideChat(ui);
+    const sharedParams = { mode: "session", target: "ada", ...ADA };
+
+    const view = render(
+      <>
+        <SurfaceFrameContext.Provider key="main-split-1" value={{ key: "main-split-1", placement: "main" }}>
+          <Conversation params={sharedParams} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>
+        <SurfaceFrameContext.Provider key="main-split-2" value={{ key: "main-split-2", placement: "split" }}>
+          <Conversation params={sharedParams} updateParams={() => {}} active={false} />
+        </SurfaceFrameContext.Provider>
+      </>,
+    );
+
+    const boxes = screen.getAllByRole("textbox") as HTMLTextAreaElement[];
+    expect(boxes).toHaveLength(2);
+    fireEvent.change(boxes[0]!, { target: { value: "draft from split 1" } });
+    fireEvent.change(boxes[1]!, { target: { value: "draft from split 2" } });
+
+    // Simulate moving split 1 (NOT split 2!) into the right rail:
+    ui.markDraftTransferForSession(ADA);
+    view.rerender(
+      <>
+        <SurfaceFrameContext.Provider key="main-split-2" value={{ key: "main-split-2", placement: "split" }}>
+          <Conversation params={sharedParams} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>
+        <SurfaceFrameContext.Provider key="right-tab-ada" value={{ key: "right-tab-ada", placement: "rail" }}>
+          <SideChat
+            params={{ ...sharedParams, sourceSurfaceId: "main-split-1" }}
+            chatBinding={exactAgentSideChatBinding(ADA, "ada")}
+            updateParams={() => {}}
+            active
+          />
+        </SurfaceFrameContext.Provider>
+      </>,
+    );
+
+    const afterBoxes = screen.getAllByRole("textbox") as HTMLTextAreaElement[];
+    expect(afterBoxes).toHaveLength(2);
+    expect(afterBoxes[0]!.value).toBe("draft from split 2");
+    expect(afterBoxes[1]!.value).toBe("draft from split 1");
   });
 });

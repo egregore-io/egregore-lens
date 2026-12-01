@@ -30,7 +30,9 @@ import {
 } from "@/stores/extensions/extensionHost";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useLayoutPort } from "@/stores/workbench/layout";
+import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import { useSettings } from "@/stores/workbench/appChrome";
+import { regionHasExclusiveOccupant } from "@/ui/workbench/protocol/surfaceCardinality";
 import type { AgentHealthSource, WaitingAgentSource } from "@/ports/attention";
 import { registerAgentHealthSource, registerWaitingAgentSource } from "@/stores/attention";
 import type { PaletteItemSource } from "@/ports/palette";
@@ -51,6 +53,7 @@ import {
   type ProjectSideOpenRequest,
 } from "./projectIntegrationSideOpen";
 import { openTaskDiscussionSide, registerTaskDiscussionResolver } from "./taskDiscussionSideOpen";
+import { openOrMoveBoundChatSurface } from "./sessionSurfaceMove";
 import {
   registerTerminalProvider,
   setTerminalProviderActivationHint,
@@ -625,11 +628,12 @@ export function PluginNavBridge() {
         return;
       }
       const slot = match?.surface.preferredSlot;
+      const navParams = primitiveNavParams(params);
       if (slot && slot !== "main") {
         const inputs = buildExtensionSurfaceOpenInputs({
           extensionId,
           surfaceId,
-          params: primitiveNavParams(params),
+          params: navParams,
           ...(placement?.chatBinding
             ? { chatBinding: placement.chatBinding }
             : {}),
@@ -637,16 +641,54 @@ export function PluginNavBridge() {
           ...(title ? { title } : {}),
           ...(paneContextBinding ? { paneContextBinding } : {}),
         });
+        if (
+          placement?.moveToRegion &&
+          placement.chatBinding &&
+          slot === "right"
+        ) {
+          const moveOutcome = openOrMoveBoundChatSurface({
+            layout,
+            extensionId,
+            targetRegion: "right",
+            params: navParams,
+            chatBinding: placement.chatBinding,
+            ...(title ? { title } : {}),
+            openInputs: inputs,
+          });
+          if (moveOutcome === "moved" || moveOutcome === "refused") {
+            return;
+          }
+          const currentState = layout.getState ? layout.getState() : layout.state;
+          if (
+            getActiveViewSlotLocks().right?.mode === "locked-closed" ||
+            regionHasExclusiveOccupant(currentState, "right")
+          ) {
+            return;
+          }
+        }
         const openedId = inputs.length ? layout.openSurface(inputs[0]!) : null;
         for (const input of inputs.slice(1)) layout.openSurface(input);
         if (openedId && inputs.length > 1) layout.focusSurface(openedId);
         return;
       }
+      if (placement?.moveToRegion && placement.chatBinding) {
+        const moveOutcome = openOrMoveBoundChatSurface({
+          layout,
+          extensionId,
+          targetRegion: "main",
+          params: navParams,
+          chatBinding: placement.chatBinding,
+          ...(title ? { title } : {}),
+        });
+        if (moveOutcome === "moved" || moveOutcome === "refused") {
+          return;
+        }
+      }
       navigation.to({
         kind: "extension-surface",
         extensionId,
         extensionSurfaceId: surfaceId,
-        params: primitiveNavParams(params),
+        params: navParams,
         ...(title ? { title } : {}),
         ...(paneContextBinding ? { paneContextBinding } : {}),
       });

@@ -411,9 +411,21 @@ export class NexusUi {
     requestId: number; reads: number; waitTicks: number; refs: number; inFlight: boolean;
     timer: ReturnType<typeof setInterval> | null;
   }>();
-  private static readonly WARM_OBSERVER_MAX = 6;
-  private static readonly WARM_OBSERVER_TTL_MS = 120_000;
+  private static readonly WARM_OBSERVER_MAX = 5;
+  private static readonly WARM_OBSERVER_TTL_MS = 60_000;
+  private static readonly WARM_CLOSED_CHAT_MAX = 5;
+  private static readonly WARM_CLOSED_ROW_LIMIT = 100;
   private static readonly WARM_MODEL_CATALOG_TTL_MS = 15_000;
+  /** Insertion-ordered LRU of closed exact lanes retaining a trimmed warm page. */
+  private warmTranscriptLanes = new Map<
+    string,
+    {
+      target: string;
+      sessionId: string | null;
+      authority: NexusSessionLaneAuthority;
+      gateway?: string;
+    }
+  >();
   private sessionObserverRefs = new Map<
     string,
     {
@@ -846,6 +858,7 @@ export class NexusUi {
       clearTimeout(warm.timer);
     }
     this.warmSessionObservers.clear();
+    this.warmTranscriptLanes.clear();
     this.sessionObserverRefs.clear();
     this.sessionPageLoads.clear();
     this.sessionDeltaLoads.clear();
@@ -1214,6 +1227,27 @@ export class NexusUi {
     }, 2000);
   }
 
+  private evictClosedTranscriptLane(laneKey: string): void {
+    const stillObserved =
+      this.sessionObserverRefs.has(laneKey) ||
+      [...this.sessionObserverRefs.values()].some(
+        (ref) =>
+          ref.count > 0 &&
+          this.sessionLaneKey(ref.target, ref.authority) === laneKey,
+      );
+    const hasInFlightRead =
+      this.sessionBootstraps.has(laneKey) ||
+      this.sessionPageLoads.has(laneKey) ||
+      this.sessionDeltaLoads.has(laneKey);
+    if (stillObserved || hasInFlightRead) return;
+    this.sessionStream.evictTranscriptCache(laneKey);
+    this.keptSessionLoads.delete(laneKey);
+    this.observedTailRevisions.delete(laneKey);
+    this.observedLiveAnchors.delete(laneKey);
+    this.blockedSessionBeforeCursors.delete(laneKey);
+    this.sessionRecordingWarnings.delete(laneKey);
+  }
+
   private stopReleasedSessionObserver(entry: {
     target: string;
     sessionId: string | null;
@@ -1231,6 +1265,12 @@ export class NexusUi {
       entry.gateway,
       true,
     );
+    // If this closed lane is no longer in the bounded 5-chat warm LRU (e.g.
+    // LRU evicted, gateway moved, or disconnected), drop its transcript cache
+    // so closed chats cannot accumulate unboundedly in V8 heap (T-645).
+    if (!this.warmTranscriptLanes.has(laneKey)) {
+      this.evictClosedTranscriptLane(laneKey);
+    }
     void this.ctx.backend
       .invoke("observe_stop", {
         name: entry.target,
@@ -1255,9 +1295,16 @@ export class NexusUi {
       if (predicate && !predicate(warm)) continue;
       clearTimeout(warm.timer);
       this.warmSessionObservers.delete(key);
+      const laneKey = this.sessionLaneKey(warm.target, warm.authority);
+      this.warmTranscriptLanes.delete(laneKey);
       if (!this.disposed) {
         this.stopReleasedSessionObserver(warm);
       }
+    }
+    for (const [laneKey, warm] of [...this.warmTranscriptLanes.entries()]) {
+      if (predicate && !predicate(warm)) continue;
+      this.warmTranscriptLanes.delete(laneKey);
+      if (!this.disposed) this.evictClosedTranscriptLane(laneKey);
     }
   }
 
@@ -1276,6 +1323,7 @@ export class NexusUi {
     const key = exact
       ? this.sessionLaneKey(target, exact)
       : sessionObserverKey(target, sessionId);
+    this.warmTranscriptLanes.delete(this.sessionLaneKey(target, exact ?? undefined));
     const parked = this.warmSessionObservers.get(key);
     if (parked) {
       clearTimeout(parked.timer);
@@ -1308,6 +1356,9 @@ export class NexusUi {
         retained.gateway !== releaseGateway;
       if (gatewayMoved) {
         this.sessionObserverRefs.delete(key);
+        this.warmTranscriptLanes.delete(
+          this.sessionLaneKey(retained.target, retained.authority),
+        );
         this.stopReleasedSessionObserver(retained);
         return;
       }
@@ -1325,6 +1376,26 @@ export class NexusUi {
         if (canKeepWarm && pending.authority) {
           const laneKey = this.sessionLaneKey(pending.target, pending.authority);
           this.stopFollowingSavedHistory(laneKey);
+          // Bound closed warm cache to the newest page (~100 rows) across the
+          // 5 most recently closed chats (LRU) so switching stays instant
+          // without pinning multi-MB transcripts forever (T-645).
+          this.sessionStream.trimClosedLaneToWarmWindow(
+            laneKey,
+            NexusUi.WARM_CLOSED_ROW_LIMIT,
+          );
+          this.warmTranscriptLanes.delete(laneKey);
+          this.warmTranscriptLanes.set(laneKey, {
+            target: pending.target,
+            sessionId: pending.sessionId,
+            authority: pending.authority,
+            ...(pending.gateway ? { gateway: pending.gateway } : {}),
+          });
+          while (this.warmTranscriptLanes.size > NexusUi.WARM_CLOSED_CHAT_MAX) {
+            const oldestLane = this.warmTranscriptLanes.keys().next().value;
+            if (oldestLane === undefined) break;
+            this.warmTranscriptLanes.delete(oldestLane);
+            this.evictClosedTranscriptLane(oldestLane);
+          }
           const existingWarm = this.warmSessionObservers.get(key);
           if (existingWarm) {
             clearTimeout(existingWarm.timer);
@@ -1359,6 +1430,9 @@ export class NexusUi {
           }
           return;
         }
+        this.warmTranscriptLanes.delete(
+          this.sessionLaneKey(pending.target, pending.authority),
+        );
         this.stopReleasedSessionObserver(pending);
       });
     };

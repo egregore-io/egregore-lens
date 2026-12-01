@@ -3301,3 +3301,83 @@ describe.each(["text", "reasoning", "tool arguments"] as const)("restoring unfin
     expect(content()).toBe("start+");
   });
 });
+
+describe("evictTranscriptCache (T-645)", () => {
+  it("drops rows, canonicalContent, canonicalRows, and session entry when idle with no control state", () => {
+    const store = new NexusSessionStreamStore();
+    store.seed(
+      "lane-a",
+      [
+        { id: "r1", role: "agent", when: 1, text: "hello" },
+        { id: "r2", role: "operator", when: 2, text: "world" },
+      ],
+      false,
+      undefined,
+      {
+        hasBefore: true,
+        beforeCursor: { rowId: "r1", seq: 1 },
+        canonicalRowIds: ["r1", "r2"],
+        canonicalContent: [
+          { id: "r1", role: "agent", when: 1, text: "hello" },
+          { id: "r2", role: "operator", when: 2, text: "world" },
+        ],
+      },
+    );
+    expect(store.getSnapshot("lane-a").rows.size).toBe(2);
+    expect(store.evictTranscriptCache("lane-a")).toBe(true);
+    expect(store.getSnapshot("lane-a").rows.size).toBe(0);
+    expect(store.getSnapshot("lane-a").hasBefore).toBe(false);
+    expect(store.getSnapshot("lane-a").beforeCursor).toBeNull();
+    // Second eviction is a no-op.
+    expect(store.evictTranscriptCache("lane-a")).toBe(false);
+  });
+
+  it("preserves queue control state and dismissals while evicting transcript rows", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("lane-b", "s_b");
+    store.seed(
+      "lane-b",
+      [{ id: "r1", role: "agent", when: 1, text: "heavy transcript" }],
+      false,
+      undefined,
+      {
+        hasBefore: true,
+        beforeCursor: { rowId: "r1", seq: 1 },
+        canonicalRowIds: ["r1"],
+        canonicalContent: [{ id: "r1", role: "agent", when: 1, text: "heavy transcript" }],
+      },
+    );
+    store.apply({
+      session: "lane-b",
+      runtimeSessionId: "s_b",
+      op: "queue_snapshot",
+      queueSequence: 1,
+      queueRevision: 1,
+      correlationCurrent: true,
+      commands: [
+        {
+          commandId: "cmd-1",
+          clientMessageId: "cm-1",
+          sessionId: "s_b",
+          text: "pending work",
+          state: "queued",
+          sequence: 1,
+          revision: 1,
+          createdAt: 1,
+          correlationOwned: true,
+        },
+      ],
+    });
+    expect(store.getSnapshot("lane-b").rows.size).toBe(1);
+    expect(store.getSnapshot("lane-b").queueCommands.size).toBe(1);
+
+    expect(store.evictTranscriptCache("lane-b")).toBe(true);
+    const after = store.getSnapshot("lane-b");
+    expect(after.rows.size).toBe(0);
+    expect(after.hasBefore).toBe(false);
+    expect(after.beforeCursor).toBeNull();
+    expect(after.runtimeSessionId).toBe("s_b");
+    expect(after.queueCommands.size).toBe(1);
+    expect(after.queueCommands.get("cmd-1")?.text).toBe("pending work");
+  });
+});

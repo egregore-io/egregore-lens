@@ -1346,3 +1346,147 @@ test("T-598: moveSurface defensively scrubs stale duplicates from other regions 
   assert.ok(!surfaceIdsInTree(moved.regions.right.tree).includes(nel.surfaceId));
   assert.ok(!surfaceIdsInTree(moved.regions.bottom.previousTree ?? null).includes(nel.surfaceId));
 });
+
+test("T-639: native kind:'chat' with sessionId normalizes onto egregore.session chatBinding and deduplicates across main, floating, and dock-right", () => {
+  const ids = createIdFactory();
+  let state = createDefaultLayout(ids);
+
+  // Opening a native session chat in main attaches canonical egregore.session chatBinding.
+  const openedMain = openSurface(
+    state,
+    {
+      kind: "chat",
+      sessionId: "s-42",
+      title: "Session 42",
+      placement: "tab",
+      navProvenance: markNavDriven("to"),
+    },
+    ids,
+  );
+  state = openedMain.state;
+  assert.deepEqual(state.surfaces[openedMain.surfaceId]?.chatBinding, {
+    resolverId: "egregore.session",
+    target: { sessionId: "s-42" },
+  });
+
+  // Opening the same sessionId in right (or via replaceRegionSurface) reuses the ONE surface.
+  const openedRight = openSurface(
+    state,
+    {
+      kind: "chat",
+      sessionId: "s-42",
+      title: "Session 42",
+      placement: "tab",
+      regionAffinity: "right",
+    },
+    ids,
+  );
+  assert.equal(openedRight.surfaceId, openedMain.surfaceId);
+  assert.equal(
+    Object.values(openedRight.state.surfaces).filter((s) => s.kind === "chat" && s.sessionId === "s-42").length,
+    1,
+  );
+
+  // Pop out to floating, then dock-right via replaceRegionSurface -> still ONE surface, now in right.
+  state = floatSurface(openedRight.state, openedMain.surfaceId, ids);
+  assert.equal(findSurfaceRegion(state, openedMain.surfaceId), null);
+  assert.ok(state.floating.some((f) => f.ref.surfaceId === openedMain.surfaceId));
+  const dockedRight = replaceRegionSurface(
+    state,
+    "right",
+    {
+      kind: "chat",
+      sessionId: "s-42",
+      title: "Session 42",
+      regionAffinity: "right",
+    },
+    ids,
+  );
+  assert.equal(dockedRight.surfaceId, openedMain.surfaceId);
+  assert.equal(findSurfaceRegion(dockedRight.state, openedMain.surfaceId), "right");
+  assert.equal(dockedRight.state.floating.some((f) => f.ref.surfaceId === openedMain.surfaceId), false);
+  assert.equal(
+    Object.values(dockedRight.state.surfaces).filter((s) => s.kind === "chat" && s.sessionId === "s-42").length,
+    1,
+  );
+
+  // Empty/unanchored draft chats (sessionId absent or "") remain unaffected without chatBinding.
+  const draftA = openSurface(
+    dockedRight.state,
+    {
+      kind: "chat",
+      title: "Draft A",
+      placement: "tab",
+      regionAffinity: "main",
+      navProvenance: markNavDriven("to"),
+    },
+    ids,
+  );
+  const draftB = openSurface(
+    draftA.state,
+    { kind: "chat", sessionId: "", title: "Draft B", placement: "tab", regionAffinity: "right" },
+    ids,
+  );
+  assert.equal(draftB.state.surfaces[draftA.surfaceId]?.chatBinding, undefined);
+  assert.equal(draftB.state.surfaces[draftB.surfaceId]?.chatBinding, undefined);
+  assert.notEqual(draftA.surfaceId, draftB.surfaceId);
+});
+
+test("T-639 (Hold 5): keeps kind:'chat' sessionId and egregore.session chatBinding synchronized on clear and rebind", () => {
+  const ids = createIdFactory();
+  let state = createDefaultLayout(ids);
+
+  const bound = openSurface(
+    state,
+    {
+      kind: "chat",
+      navProvenance: markNavDriven("to"),
+      placement: "tab",
+      regionAffinity: "main",
+      sessionId: "s1",
+      title: "Session 1",
+    },
+    ids,
+  );
+  state = bound.state;
+  assert.deepEqual(state.surfaces[bound.surfaceId]?.chatBinding, {
+    resolverId: "egregore.session",
+    target: { sessionId: "s1" },
+  });
+
+  // Clearing sessionId: "" on an existing bound native chat clears both sessionId and stale chatBinding.
+  const cleared = openSurface(
+    state,
+    {
+      kind: "chat",
+      navProvenance: markNavDriven("to"),
+      surfaceId: bound.surfaceId,
+      sessionId: "",
+      regionAffinity: "main",
+    },
+    ids,
+  );
+  assert.equal(cleared.surfaceId, bound.surfaceId);
+  assert.equal(cleared.state.surfaces[bound.surfaceId]?.sessionId, undefined);
+  assert.equal(cleared.state.surfaces[bound.surfaceId]?.chatBinding, undefined);
+
+  // Passing sessionId: "s2" alongside a stale egregore.session chatBinding for "s1" re-syncs onto "s2".
+  const rebound = openSurface(
+    cleared.state,
+    {
+      kind: "chat",
+      navProvenance: markNavDriven("to"),
+      placement: "tab",
+      regionAffinity: "main",
+      sessionId: "s2",
+      chatBinding: { resolverId: "egregore.session", target: { sessionId: "s1" } },
+      title: "Session 2",
+    },
+    ids,
+  );
+  assert.equal(rebound.state.surfaces[rebound.surfaceId]?.sessionId, "s2");
+  assert.deepEqual(rebound.state.surfaces[rebound.surfaceId]?.chatBinding, {
+    resolverId: "egregore.session",
+    target: { sessionId: "s2" },
+  });
+});

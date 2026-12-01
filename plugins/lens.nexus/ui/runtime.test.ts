@@ -113,12 +113,13 @@ it("captures side-chat brief identity in params, binding and restoration", async
   await ui.store.refresh();
   ui.openSideChat("session", "hugo", undefined, "brief");
   const exact = { agentId: "a_hugo", sessionId: "s_hugo", gatewayUrl: "http://g" };
-  expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-side-chat",
-    expect.objectContaining(exact), expect.objectContaining({ chatBinding: expect.objectContaining({ target: expect.objectContaining(exact) }) }));
-  for (const id of ["nexus-side-chat", "nexus-conversation"]) {
-    const surface = manifest.contributes.surfaces.find(surface => surface.id === id)!;
-    expect(surface.restorableParams).toEqual(expect.arrayContaining(Object.keys(exact)));
-  }
+  expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-conversation",
+    expect.objectContaining(exact), expect.objectContaining({
+      regionAffinity: "right",
+      chatBinding: expect.objectContaining({ target: expect.objectContaining(exact) }),
+    }));
+  const surface = manifest.contributes.surfaces.find(surface => surface.id === "nexus-conversation")!;
+  expect(surface.restorableParams).toEqual(expect.arrayContaining([...Object.keys(exact), "view"]));
   ui.dispose();
 });
 
@@ -7385,11 +7386,52 @@ describe("NexusUi session runtime contract", () => {
     };
     expect(ctx.nav.openSurface).toHaveBeenCalledWith(
       "nexus-conversation",
-      { ...params, gatewayUrl: "" },
-      { title: "duplicate" },
+      params,
+      expect.objectContaining({
+        title: "duplicate",
+        chatBinding: expect.objectContaining({
+          resolverId: "lens.nexus.conversation",
+          target: params,
+        }),
+      }),
       nexusPaneContextFromParams(params),
     );
     expect(ui.activeLane()).toEqual(params);
+  });
+
+  it("ignores whitespace-only target and omits empty/whitespace gatewayUrl in session mode", () => {
+    const { ctx } = fakeCtx({
+      status: { configured: true, connected: false, gatewayUrl: "   " },
+      members: {
+        members: [{ name: "hugo", agentId: "a_hugo", sessionId: "s_hugo", agent: "claude", presence: "online" }],
+      },
+    });
+    const ui = new NexusUi(ctx);
+
+    ui.openConversation("session", "   ");
+    ui.openSideChat("thread", "   ");
+    expect(ctx.nav.openSurface).not.toHaveBeenCalled();
+
+    ui.openConversation("session", "  hugo  ", {
+      agentId: " a_hugo ",
+      sessionId: " s_hugo ",
+      gatewayUrl: "   ",
+    });
+    expect(ctx.nav.openSurface).toHaveBeenCalledTimes(1);
+    const [, params, placement] = vi.mocked(ctx.nav.openSurface).mock.calls[0]!;
+    expect(params).toEqual({
+      mode: "session",
+      target: "hugo",
+      agentId: "a_hugo",
+      sessionId: "s_hugo",
+    });
+    expect("gatewayUrl" in params!).toBe(false);
+    expect((placement as { chatBinding?: { target?: Record<string, unknown> } }).chatBinding?.target).toEqual({
+      mode: "session",
+      target: "hugo",
+      agentId: "a_hugo",
+      sessionId: "s_hugo",
+    });
   });
 });
 

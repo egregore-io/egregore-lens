@@ -9,7 +9,13 @@ import { nexusPaneContextFromParams } from "./nexusPaneContext";
 import { RailUnreadTracker } from "./railUnread";
 import { LaneInboxReads } from "./laneInboxReads";
 import { HookRequestStore } from "./hookRequests";
-import { exactAgentSideChatBinding, type ExactAgentIdentity } from "./exactAgentSideChat";
+import {
+  exactAgentSideChatBinding,
+  exactThreadSideChatBinding,
+  NEXUS_CONVERSATION_RESOLVER_ID,
+  NEXUS_CONVERSATION_SURFACE_ID,
+  type ExactAgentIdentity,
+} from "./exactAgentSideChat";
 import {
   compactLane, requestCompact,
   type CompactCommand, type CompactRequestOutcome, type CompactSupport, type ComposerCompactRequest,
@@ -1573,58 +1579,205 @@ export class NexusUi {
     };
   }
 
+  private buildConversationOpenSpec(
+    mode: ConversationMode,
+    target: string,
+    options?: {
+      authority?: NexusSessionLaneAuthority;
+      me?: string;
+      view?: "brief";
+    },
+  ): {
+    params: Record<string, string>;
+    chatBinding: ChatPaneBinding;
+    sessionAuthority: NexusSessionLaneAuthority | null;
+  } {
+    const snapshot = this.store.getSnapshot();
+    const trimmedTarget = target.trim();
+    const statusGatewayUrl = (snapshot.status?.gatewayUrl ?? "").trim();
+    const me = typeof options?.me === "string" && options.me.trim() ? options.me.trim() : undefined;
+    const view = options?.view;
+
+    if (mode === "session") {
+      const explicit = normalizeSessionLaneAuthority(options?.authority);
+      const member =
+        options?.authority === undefined ? this.memberForAgent(trimmedTarget) : null;
+      const sessionAuthority =
+        explicit ??
+        (options?.authority === undefined && member?.agentId && member.sessionId
+          ? normalizeSessionLaneAuthority({
+              agentId: member.agentId,
+              sessionId: member.sessionId,
+            })
+          : null);
+      const gatewayUrl = (sessionAuthority?.gatewayUrl ?? statusGatewayUrl).trim();
+      const exactAgentIdentity: ExactAgentIdentity | null =
+        !me && sessionAuthority && gatewayUrl
+          ? {
+              gatewayUrl,
+              agentId: sessionAuthority.agentId,
+              sessionId: sessionAuthority.sessionId,
+            }
+          : null;
+      const params: Record<string, string> = {
+        mode,
+        target: trimmedTarget,
+        ...(sessionAuthority
+          ? {
+              agentId: sessionAuthority.agentId,
+              sessionId: sessionAuthority.sessionId,
+            }
+          : {}),
+        ...(gatewayUrl ? { gatewayUrl } : {}),
+        ...(me ? { me } : {}),
+        ...(view ? { view } : {}),
+      };
+      const chatBinding: ChatPaneBinding = exactAgentIdentity
+        ? {
+            ...exactAgentSideChatBinding(exactAgentIdentity, trimmedTarget),
+            metadata: {
+              mode,
+              source: "nexus",
+            },
+          }
+        : {
+            resolverId: NEXUS_CONVERSATION_RESOLVER_ID,
+            target: {
+              mode,
+              target: trimmedTarget,
+              ...(sessionAuthority
+                ? {
+                    agentId: sessionAuthority.agentId,
+                    sessionId: sessionAuthority.sessionId,
+                  }
+                : {}),
+              ...(gatewayUrl ? { gatewayUrl } : {}),
+              ...(me ? { me } : {}),
+            },
+            bindingRef: {
+              subject: {
+                kind: nexusBindingKind(mode),
+                id: trimmedTarget,
+                label: nexusBindingLabel(mode, trimmedTarget),
+              },
+              title: conversationTitle(mode, trimmedTarget),
+            },
+            metadata: {
+              mode,
+              ...(me ? { me } : {}),
+              source: "nexus",
+            },
+          };
+      return { params, chatBinding, sessionAuthority };
+    }
+
+    if (mode === "thread") {
+      const gatewayUrl = statusGatewayUrl;
+      const threadRow = snapshot.threads.find((entry) => entry.name === trimmedTarget);
+      const threadId = threadRow?.threadId?.trim() || undefined;
+      const params: Record<string, string> = {
+        mode,
+        target: trimmedTarget,
+        ...(gatewayUrl ? { gatewayUrl } : {}),
+        ...(gatewayUrl && threadId ? { threadId } : {}),
+        ...(view ? { view } : {}),
+      };
+      const chatBinding: ChatPaneBinding = gatewayUrl
+        ? {
+            ...exactThreadSideChatBinding({
+              gatewayUrl,
+              thread: trimmedTarget,
+              ...(threadId ? { threadId } : {}),
+            }),
+            metadata: {
+              mode,
+              source: "nexus",
+            },
+          }
+        : {
+            resolverId: NEXUS_CONVERSATION_RESOLVER_ID,
+            target: {
+              mode,
+              target: trimmedTarget,
+            },
+            bindingRef: {
+              subject: {
+                kind: nexusBindingKind(mode),
+                id: trimmedTarget,
+                label: nexusBindingLabel(mode, trimmedTarget),
+              },
+              title: conversationTitle(mode, trimmedTarget),
+            },
+            metadata: {
+              mode,
+              source: "nexus",
+            },
+          };
+      return { params, chatBinding, sessionAuthority: null };
+    }
+
+    const member = this.memberForAgent(trimmedTarget);
+    const dmAgentId = member?.agentId?.trim() || "";
+    const dmSessionId = member?.sessionId?.trim() || "";
+    const dmBinding = {
+      ...(dmAgentId && dmSessionId
+        ? { agentId: dmAgentId, sessionId: dmSessionId }
+        : {}),
+      ...(statusGatewayUrl ? { gatewayUrl: statusGatewayUrl } : {}),
+    };
+    const params: Record<string, string> = {
+      mode,
+      target: trimmedTarget,
+      ...dmBinding,
+      ...(me ? { me } : {}),
+      ...(view ? { view } : {}),
+    };
+    const chatBinding: ChatPaneBinding = {
+      resolverId: NEXUS_CONVERSATION_RESOLVER_ID,
+      target: {
+        mode,
+        target: trimmedTarget,
+        ...dmBinding,
+        ...(me ? { me } : {}),
+      },
+      bindingRef: {
+        subject: {
+          kind: nexusBindingKind(mode),
+          id: trimmedTarget,
+          label: nexusBindingLabel(mode, trimmedTarget),
+        },
+        title: conversationTitle(mode, trimmedTarget),
+      },
+      metadata: {
+        mode,
+        ...(me ? { me } : {}),
+        source: "nexus",
+      },
+    };
+    return { params, chatBinding, sessionAuthority: null };
+  }
+
   openConversation(
     mode: ConversationMode,
     target: string | undefined,
     authority?: NexusSessionLaneAuthority,
     options?: { moveToRegion?: boolean },
   ): void {
-    if (!target) return;
-    const member = mode === "session" && authority === undefined
-      ? this.memberForAgent(target) : null;
-    const sessionAuthority =
-      mode === "session" ? normalizeSessionLaneAuthority(authority ??
-        (member?.agentId && member.sessionId
-          ? { agentId: member.agentId, sessionId: member.sessionId } : undefined)) : null;
-    const gatewayUrl =
-      mode === "session"
-        ? sessionAuthority?.gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl ?? ""
-        : "";
-    this.setLane(mode, target, sessionAuthority ?? undefined);
-    const params = {
-      mode,
-      target,
-      ...(sessionAuthority
-        ? {
-            agentId: sessionAuthority.agentId,
-            sessionId: sessionAuthority.sessionId,
-          }
-        : {}),
-      ...(mode === "session" ? { gatewayUrl } : {}),
-    };
-    const exactBinding =
-      mode === "session" &&
-      options?.moveToRegion &&
-      sessionAuthority &&
-      gatewayUrl
-        ? exactAgentSideChatBinding(
-            {
-              gatewayUrl,
-              agentId: sessionAuthority.agentId,
-              sessionId: sessionAuthority.sessionId,
-            },
-            target,
-          )
-        : undefined;
+    const trimmedTarget = target?.trim();
+    if (!trimmedTarget) return;
+    const { params, chatBinding, sessionAuthority } =
+      this.buildConversationOpenSpec(mode, trimmedTarget, { authority });
+    this.setLane(mode, trimmedTarget, sessionAuthority ?? undefined);
     // BOTH modes render bare (one header layer = the app-header). The title
     // shows in the app-header via placement.title — # for channels, plain for
     // agent lanes. No ownsHeader: the surface owns no header.
     this.ctx.nav.openSurface(
-      "nexus-conversation",
+      NEXUS_CONVERSATION_SURFACE_ID,
       params,
       {
-        title: conversationTitle(mode, target),
-        ...(exactBinding ? { chatBinding: exactBinding, moveToRegion: true } : {}),
+        title: conversationTitle(mode, trimmedTarget),
+        chatBinding,
+        ...(options?.moveToRegion ? { moveToRegion: true } : {}),
       },
       // C16 source context: derived from THIS call's own {mode,target} params.
       // Must NOT read this.lane/this.activeLane()/activeSession even though they
@@ -4833,9 +4986,7 @@ export class NexusUi {
   }
 
   /** Open a conversation as a SIDE CHAT in the right rail (Earl's "side
-   * chat" — inspect a thread/lane without leaving the current view). The
-   * nexus-side-chat surface is slot:right, so the kernel places it in the
-   * right region. */
+   * chat" — inspect a thread/lane without leaving the current view). */
   openSideChat(
     mode: ConversationMode,
     target: string | undefined,
@@ -4843,62 +4994,17 @@ export class NexusUi {
     view?: "brief",
     options: OpenSideChatOptions = {},
   ): void {
-    if (!target) return;
-    const explicit = normalizeSessionLaneAuthority(options.authority);
-    const member =
-      mode === "thread" ? null : this.memberForAgent(target, explicit ?? undefined);
-    const gatewayUrl =
-      explicit?.gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl ?? "";
-    const agentId = explicit?.agentId ?? member?.agentId?.trim() ?? "";
-    const sessionId = explicit?.sessionId ?? member?.sessionId?.trim() ?? "";
-    const exactAgentIdentity: ExactAgentIdentity | null =
-      mode === "session" && !me && agentId && sessionId && gatewayUrl
-        ? { gatewayUrl, agentId, sessionId }
-        : null;
-    const briefBinding = mode === "thread" ? {} : {
-      ...(agentId && sessionId ? { agentId, sessionId } : {}),
-      gatewayUrl,
-    };
-    const params = {
-      mode,
-      target,
-      ...briefBinding,
-      ...(me ? { me } : {}),
-      ...(view ? { view } : {}),
-    };
-    const chatBinding: ChatPaneBinding = exactAgentIdentity
-      ? {
-          ...exactAgentSideChatBinding(exactAgentIdentity, target),
-          metadata: {
-            mode,
-            source: "nexus",
-          },
-        }
-      : {
-          resolverId: "lens.nexus.conversation",
-          target: {
-            mode,
-            target,
-            ...briefBinding,
-            ...(me ? { me } : {}),
-          },
-          bindingRef: {
-            subject: {
-              kind: nexusBindingKind(mode),
-              id: target,
-              label: nexusBindingLabel(mode, target),
-            },
-            title: conversationTitle(mode, target),
-          },
-          metadata: {
-            mode,
-            ...(me ? { me } : {}),
-            source: "nexus",
-          },
-        };
-    this.ctx.nav.openSurface("nexus-side-chat", params, {
-      title: conversationTitle(mode, target),
+    const trimmedTarget = target?.trim();
+    if (!trimmedTarget) return;
+    const { params, chatBinding } = this.buildConversationOpenSpec(mode, trimmedTarget, {
+      authority: options.authority,
+      me,
+      view,
+    });
+    this.ctx.nav.openSurface(NEXUS_CONVERSATION_SURFACE_ID, params, {
+      title: conversationTitle(mode, trimmedTarget),
       chatBinding,
+      regionAffinity: "right",
       ...(options.placement ? { placement: options.placement } : {}),
       ...(options.moveToRegion ? { moveToRegion: true } : {}),
     });

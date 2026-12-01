@@ -40,6 +40,7 @@ import { registerPaletteItemSource } from "@/stores/palette";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 import {
+  chatPaneBindingEquals,
   createChatPaneBindingResolverLifetime,
   getChatPaneBindingResolverRegistration,
   type ChatPaneBindingResolverLifetime,
@@ -345,7 +346,11 @@ function bindReferenceKinds(
           if ("sideChat" in request) {
             const target = request.sideChat;
             if (target.extensionId !== manifest.id || target.surfaceId !== kind.surface) return false;
-            const surface = manifest.contributes.surfaces?.find(item => item.id === kind.surface && item.slot === "right");
+            const surface = manifest.contributes.surfaces?.find(
+              (item) =>
+                item.id === kind.surface &&
+                (item.slot === "right" || item.presentation === "chat"),
+            );
             const outcome = admitSideChat(target, surface && (surface.restorableParams ?? []));
             return outcome.status === "opened" || outcome.status === "refocused";
           }
@@ -629,11 +634,18 @@ export function PluginNavBridge() {
       }
       const slot = match?.surface.preferredSlot;
       const navParams = primitiveNavParams(params);
-      if (slot && slot !== "main") {
+      const targetSlot =
+        (placement?.regionAffinity === "right" ||
+          placement?.regionAffinity === "bottom") &&
+        (slot !== "main" || match?.surface.presentation === "chat")
+          ? placement.regionAffinity
+          : slot;
+      if (targetSlot && targetSlot !== "main") {
         const inputs = buildExtensionSurfaceOpenInputs({
           extensionId,
           surfaceId,
           params: navParams,
+          regionAffinity: targetSlot,
           ...(placement?.chatBinding
             ? { chatBinding: placement.chatBinding }
             : {}),
@@ -644,7 +656,7 @@ export function PluginNavBridge() {
         if (
           placement?.moveToRegion &&
           placement.chatBinding &&
-          slot === "right"
+          targetSlot === "right"
         ) {
           const moveOutcome = openOrMoveBoundChatSurface({
             layout,
@@ -683,6 +695,21 @@ export function PluginNavBridge() {
         if (moveOutcome === "moved" || moveOutcome === "refused") {
           return;
         }
+      } else if (placement?.chatBinding) {
+        const floatingOverlay = layout.state.floating.find((overlay) => {
+          const surface = layout.state.surfaces[overlay.ref.surfaceId];
+          return (
+            surface?.kind === "extension" &&
+            surface.extensionId === extensionId &&
+            surface.extensionSurfaceId === surfaceId &&
+            surface.chatBinding !== undefined &&
+            chatPaneBindingEquals(surface.chatBinding, placement.chatBinding)
+          );
+        });
+        if (floatingOverlay) {
+          layout.focusFloatingSurface(floatingOverlay.id);
+          return;
+        }
       }
       navigation.to({
         kind: "extension-surface",
@@ -690,6 +717,7 @@ export function PluginNavBridge() {
         extensionSurfaceId: surfaceId,
         params: navParams,
         ...(title ? { title } : {}),
+        ...(placement?.chatBinding ? { chatBinding: placement.chatBinding } : {}),
         ...(paneContextBinding ? { paneContextBinding } : {}),
       });
     };
@@ -1992,11 +2020,11 @@ function makeLazyProjectIntegration(
   const declaredMainSurfaceIds = new Set(
     declaredSurfaces.filter((surface) => surface.slot === "main").map((surface) => surface.id),
   );
-  // C35 side-chat unit: the provider's OWN declared right-slot surfaces and
-  // the params each one restores; nothing else is admitted as a side target.
+  // C35 side-chat unit: the provider's OWN declared right-slot or chat-presentation
+  // surfaces and the params each one restores; nothing else is admitted as a side target.
   const declaredRightSurfaceParams = new Map(
     declaredSurfaces
-      .filter((surface) => surface.slot === "right")
+      .filter((surface) => surface.slot === "right" || surface.presentation === "chat")
       .map((surface) => [surface.id, surface.restorableParams ?? []] as const),
   );
   // C35: ONE host-owned, visible report per refused open; the caller gets

@@ -82,7 +82,7 @@ describe("exact agent side chat: identity", () => {
     const target = exactAgentSideChatTarget(ADA, "ada", "project-7");
     expect(target).toEqual({
       extensionId: "lens.nexus",
-      surfaceId: "nexus-side-chat",
+      surfaceId: "nexus-conversation",
       params: { mode: "session", target: "ada", ...ADA, projectId: "project-7" },
       title: "ada",
       chatBinding: {
@@ -105,12 +105,13 @@ describe("exact agent side chat: identity", () => {
     expect(copyBoundedChatBinding(longest)).toEqual({ ok: true, binding: longest });
   });
 
-  it("names only params the manifest's right-slot side chat restores (projectId included)", async () => {
+  it("names only params the manifest's unified conversation surface restores (projectId included)", async () => {
     const manifest = (await import("../lens-plugin.json")).default as {
-      contributes: { surfaces: Array<{ id: string; slot: string; restorableParams?: string[] }> };
+      contributes: { surfaces: Array<{ id: string; slot: string; presentation?: string; restorableParams?: string[] }> };
     };
-    const surface = manifest.contributes.surfaces.find((candidate) => candidate.id === "nexus-side-chat")!;
-    expect(surface.slot).toBe("right");
+    const surface = manifest.contributes.surfaces.find((candidate) => candidate.id === "nexus-conversation")!;
+    expect(surface.slot).toBe("main");
+    expect(surface.presentation).toBe("chat");
     const params = Object.keys(exactAgentSideChatTarget(ADA, "ada", "project-7").params);
     expect(params.every((key) => surface.restorableParams!.includes(key))).toBe(true);
     expect(surface.restorableParams).toContain("projectId");

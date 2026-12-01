@@ -29,7 +29,7 @@ import type {
 import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBinding";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { ScopedReferenceProvider } from "@/ui/features/references/references";
-import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
+import type { RegionId, SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 import type { TerminalPlaneContract } from "./terminal-plane";
 import type { EditorPlaneContract } from "./editor-plane";
 import type { ProjectIntegrationBinding } from "@/ports";
@@ -108,6 +108,7 @@ export type PluginNavSurfacePlacement = Readonly<{
    *  into this surface's target region instead of focusing in place or
    *  opening a duplicate. */
   moveToRegion?: boolean;
+  regionAffinity?: RegionId;
 }>;
 
 export interface PluginNav {

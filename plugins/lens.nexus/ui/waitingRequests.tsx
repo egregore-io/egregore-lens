@@ -137,7 +137,11 @@ export function createWaitingRequestSource(ui: NexusUi) {
                 const currentMember = ui.memberForAgent(name, request);
                 if (!currentMember) return;
                 const target = exactAgentSideChatTarget(request, currentMember.name, ruleProjectId ?? linkedProjectId);
-                ui.ctx.nav.openSurface(target.surfaceId, target.params, { title: target.title, chatBinding: target.chatBinding });
+                ui.ctx.nav.openSurface(target.surfaceId, target.params, {
+                  title: target.title,
+                  chatBinding: target.chatBinding,
+                  regionAffinity: "right",
+                });
               },
             } : {}),
           };

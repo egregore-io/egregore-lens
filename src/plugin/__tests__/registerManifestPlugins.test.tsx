@@ -120,7 +120,6 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     "nexus-conversation",
     "nexus-pane",
     "nexus-context",
-    "nexus-side-chat",
     "nexus-agent-brief",
     "nexus-thread-brief",
   ]);
@@ -145,7 +144,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     headerRightControls: true,
     presentation: "chat",
     listed: false,
-    restorableParams: ["mode", "target", "me", "projectId", "agentId", "sessionId", "gatewayUrl"],
+    restorableParams: ["mode", "target", "me", "view", "projectId", "agentId", "sessionId", "gatewayUrl", "threadId"],
   });
   expect(byId.get("nexus-pane")).toMatchObject({
     slot: "right",
@@ -154,12 +153,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     regionClaim: "exclusive",
     companionOf: "nexus",
   });
-  expect(byId.get("nexus-side-chat")).toMatchObject({
-    slot: "right",
-    chrome: "inspector",
-    listed: false,
-    restorableParams: ["mode", "target", "me", "view", "agentId", "sessionId", "gatewayUrl", "projectId"],
-  });
+  expect(byId.get("nexus-side-chat")).toBeUndefined();
   expect(byId.get("nexus-agent-brief")).toMatchObject({
     slot: "right",
     chrome: "inspector",
@@ -837,7 +831,6 @@ describe("registerManifestPlugins", () => {
       "nexus-conversation",
       "nexus-pane",
       "nexus-context",
-      "nexus-side-chat",
       "nexus-agent-brief",
       "nexus-thread-brief",
     ]);

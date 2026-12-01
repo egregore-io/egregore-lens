@@ -81,8 +81,8 @@ function transcriptReads(invoke: ReturnType<typeof vi.fn>) {
 it("renders the opened agent link on the exact captured gateway, agent and session", async () => {
   const { ui, invoke, binding } = await harness();
   const target = binding.open({ projectId: "project-7", selectedId: "link-ada", runtimeLinks: [link] });
-  // Changed: the agent's chat opens as its own right-panel tab.
-  expect(target.surfaceId).toBe("nexus-side-chat");
+  // T-639: unified nexus-conversation surface opens in the right region via regionAffinity.
+  expect(target.surfaceId).toBe("nexus-conversation");
 
   const SideChat = makeSideChat(ui);
   render(

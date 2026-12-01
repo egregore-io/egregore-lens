@@ -379,12 +379,19 @@ describe("project link open lands on the captured source", () => {
 });
 
 describe("the plugin's own thread open (not a project link)", () => {
-  it("is unchanged: thread mode by name with no Gateway param", async () => {
+  it("attaches canonical thread gatewayUrl and chatBinding matching Project Fleet", async () => {
     const { ui } = await harness();
     ui.openConversation("thread", "ops");
     const openSurface = (ui.ctx.nav.openSurface as ReturnType<typeof vi.fn>);
     expect(openSurface).toHaveBeenCalledTimes(1);
     expect(openSurface.mock.calls[0]![0]).toBe("nexus-conversation");
-    expect(openSurface.mock.calls[0]![1]).toEqual({ mode: "thread", target: "ops" });
+    expect(openSurface.mock.calls[0]![1]).toEqual({ mode: "thread", target: "ops", gatewayUrl: A });
+    expect(openSurface.mock.calls[0]![2]).toMatchObject({
+      title: "# ops",
+      chatBinding: {
+        resolverId: "lens.nexus.conversation",
+        target: { mode: "thread", gatewayUrl: A, target: "ops" },
+      },
+    });
   });
 });

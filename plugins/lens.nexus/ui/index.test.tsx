@@ -371,7 +371,6 @@ describe("activate", () => {
         "nexus-context",
         "nexus-conversation",
         "nexus-pane",
-        "nexus-side-chat",
         "nexus-thread-brief",
       ].sort(),
     );
@@ -518,13 +517,14 @@ describe("activate", () => {
       );
 
       expect(ctx.nav.openSurface).toHaveBeenCalledWith(
-        "nexus-side-chat",
-        { mode: "thread", target: "ops" },
+        "nexus-conversation",
+        { mode: "thread", target: "ops", gatewayUrl: "http://g" },
         {
           title: "# ops",
+          regionAffinity: "right",
           chatBinding: {
             resolverId: "lens.nexus.conversation",
-            target: { mode: "thread", target: "ops" },
+            target: { mode: "thread", gatewayUrl: "http://g", target: "ops" },
             bindingRef: {
               subject: {
                 kind: "lens.plugins.nexus.thread",
@@ -538,10 +538,11 @@ describe("activate", () => {
         },
       );
       expect(ctx.nav.openSurface).toHaveBeenCalledWith(
-        "nexus-side-chat",
+        "nexus-conversation",
         { mode: "session", target: "hugo", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
         {
           title: "hugo",
+          regionAffinity: "right",
           chatBinding: {
             resolverId: "lens.nexus.conversation",
             target: { mode: "session", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
@@ -558,11 +559,12 @@ describe("activate", () => {
         },
       );
       expect(ctx.nav.openSurface).toHaveBeenCalledWith(
-        "nexus-side-chat",
+        "nexus-conversation",
         { mode: "session", target: "atlas", gatewayUrl: "http://g", agentId: "a2", sessionId: "e_51" },
         expect.objectContaining({
           title: "atlas",
           placement: "split",
+          regionAffinity: "right",
           chatBinding: expect.objectContaining({
             resolverId: "lens.nexus.conversation",
             target: { mode: "session", gatewayUrl: "http://g", agentId: "a2", sessionId: "e_51" },
@@ -631,7 +633,7 @@ describe("activate", () => {
 
     ui.openSideChat("session", "hugo");
     const openCall = (ctx.nav.openSurface as ReturnType<typeof vi.fn>).mock.calls.find(
-      ([surfaceId]) => surfaceId === "nexus-side-chat",
+      ([surfaceId]) => surfaceId === "nexus-conversation",
     );
     expect(openCall).toBeTruthy();
     const openBinding = (openCall![2] as { chatBinding: Parameters<typeof chatPaneBindingSurfaceId>[1] }).chatBinding;
@@ -639,7 +641,7 @@ describe("activate", () => {
       { gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
       "hugo",
     );
-    const baseSurfaceId = "extension:lens.nexus:nexus-side-chat:right";
+    const baseSurfaceId = "extension:lens.nexus:nexus-conversation:right";
     expect(chatPaneBindingSurfaceId(baseSurfaceId, openBinding)).toBe(
       chatPaneBindingSurfaceId(baseSurfaceId, projectTarget.chatBinding!),
     );
@@ -738,8 +740,14 @@ describe("rail", () => {
     );
     expect(ctx.nav.openSurface).toHaveBeenCalledWith(
       "nexus-conversation",
-      { mode: "thread", target: "ops-room" },
-      { title: "# ops-room" },
+      { mode: "thread", target: "ops-room", gatewayUrl: "http://g" },
+      expect.objectContaining({
+        title: "# ops-room",
+        chatBinding: expect.objectContaining({
+          resolverId: "lens.nexus.conversation",
+          target: { mode: "thread", gatewayUrl: "http://g", target: "ops-room" },
+        }),
+      }),
       // C16: openConversation now self-declares its own context (4th arg).
       {
         subject: {

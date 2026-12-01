@@ -16,7 +16,11 @@ import {
 } from "react";
 import { Clock, RotateCcw, Send, TriangleAlert } from "lucide-react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
-import { SurfaceFrameContext, useSurfaceFrameUnderAppHeader } from "@/ui/workbench/frame/surfaceHeader";
+import {
+  SurfaceFrameContext,
+  useSurfaceFramePlacement,
+  useSurfaceFrameUnderAppHeader,
+} from "@/ui/workbench/frame/surfaceHeader";
 import { ReferenceScope } from "@/ui/features/references/ReferenceLink";
 import { useChatRowReveal } from "@/ui/features/chat/lens-copilot/revealChatRow";
 import { conversationReferenceScope, loadedMessagesOf } from "../nexusReferences";
@@ -257,15 +261,44 @@ function sessionDraftTransferKey(input: {
 
 export function makeConversation(
   ui: NexusUi,
-  surfaceRole: NexusSurfaceRole = "main",
+  defaultSurfaceRole: NexusSurfaceRole = "main",
 ) {
-  const LiveConversation = makeLiveConversation(ui, surfaceRole);
+  const LiveConversation = makeLiveConversation(ui);
   return function Conversation(props: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
+    const framePlacement = useSurfaceFramePlacement();
+    const effectiveSurfaceRole: NexusSurfaceRole =
+      defaultSurfaceRole === "side" ||
+      framePlacement === "rail" ||
+      framePlacement === "overlay"
+        ? "side"
+        : "main";
     const viewer = ui.store.cacheAuthority;
     const frameSurfaceId = useContext(SurfaceFrameContext)?.key ?? null;
-    const { mode, gatewayUrl, target, agentId, sessionId, me, sourceSurfaceId } = props.params;
-    const member = mode === "session" && !agentId && !sessionId && typeof target === "string"
+    const params = props.params;
+    const { mode, gatewayUrl, target: rawTarget, agentId, sessionId, me, sourceSurfaceId } = params;
+    const target = typeof rawTarget === "string" ? rawTarget : "";
+    const bindingKind = classifySideChatBinding(props.chatBinding);
+    const exact = bindingKind.kind === "exact" ? bindingKind.identity : null;
+    const exactThread = bindingKind.kind === "exact-thread" ? bindingKind.identity : null;
+    const mismatched =
+      bindingKind.kind === "malformed" ||
+      (exact !== null && !exactAgentParamsAgree(exact, params)) ||
+      (exactThread !== null && !exactThreadParamsAgree(exactThread, params));
+    const currentName =
+      exact &&
+      !mismatched &&
+      snapshot.status?.connected === true &&
+      snapshot.status.gatewayUrl === exact.gatewayUrl
+        ? ui.memberForAgent(target, { agentId: exact.agentId, sessionId: exact.sessionId })?.name.trim() ?? ""
+        : "";
+    const { updateParams } = props;
+    useEffect(() => {
+      if (currentName && currentName !== target) {
+        updateParams({ target: currentName }, { title: conversationTitle("session", currentName) });
+      }
+    }, [currentName, target, updateParams]);
+    const member = mode === "session" && !agentId && !sessionId && target
       ? ui.memberForAgent(target) : null;
     const gateway = snapshot.status?.gatewayUrl;
     const resolvedGateway =
@@ -368,10 +401,22 @@ export function makeConversation(
         });
       };
     }, [draft, draftKey, requestedSourceKey, transferKey]);
-    if (snapshot.gatewayOffline) {
-      return <OfflineConversation ui={ui} params={props.params} snapshot={snapshot} surfaceRole={surfaceRole} />;
+    if (mismatched) {
+      // Nothing loads: no history read, observer, composer or controls.
+      return (
+        <div className="nx-main" data-testid="nexus-side-chat-unavailable">
+          <div className="nx-banner" role="status">
+            {exactThread || mode === "thread"
+              ? "Unavailable. Reopen this thread from its project."
+              : "Unavailable. Reopen this agent from its project."}
+          </div>
+        </div>
+      );
     }
-    return <LiveConversation {...props} snapshot={snapshot} draft={draft} />;
+    if (snapshot.gatewayOffline) {
+      return <OfflineConversation ui={ui} params={params} snapshot={snapshot} surfaceRole={effectiveSurfaceRole} />;
+    }
+    return <LiveConversation {...props} snapshot={snapshot} draft={draft} surfaceRole={effectiveSurfaceRole} />;
   };
 }
 
@@ -445,8 +490,8 @@ function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
   );
 }
 
-function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
-  return function NexusConversation({ params, active, snapshot, draft }: SurfaceRenderProps & { snapshot: NexusSnapshot; draft: HeldDraft }) {
+function makeLiveConversation(ui: NexusUi) {
+  return function NexusConversation({ params, chatBinding, active, snapshot, draft, surfaceRole }: SurfaceRenderProps & { snapshot: NexusSnapshot; draft: HeldDraft; surfaceRole: NexusSurfaceRole }) {
     const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
     const needsAppHeaderInset = frameUnderAppHeader ?? surfaceRole !== "side";
     // In-place sign-in (Paul, dm m_4079e6ae): the human gets blocked HERE,
@@ -741,7 +786,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     // and scoped the members pane to threads no longer on screen.
     // A linked thread claims no lane: the lane's thread brief and members
     // scope read by name on whatever Gateway is connected.
-    const linkedThread = mode === "thread" && linkedGatewayUrl !== null;
+    const linkedThread = mode === "thread" && surfaceRole === "side" && linkedGatewayUrl !== null;
     useEffect(() => {
       if (!active || !target || linkedSourceBlocked || linkedThread) return;
       ui.claimLane(mode, target, sessionAuthority);
@@ -752,17 +797,95 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     // clicking an agent must never hide messages/history). Brief-in-main
     // only on an explicit view:"brief" request.
     const [brief, setBrief] = useState<string | null>(() =>
-      mode === "session" && target && params.view === "brief" ? target : null,
+      (mode === "session" || (surfaceRole === "side" && mode === "dm")) &&
+      target &&
+      params.view === "brief"
+        ? target
+        : null,
     );
     const [briefFromChat, setBriefFromChat] = useState(false);
     const [briefInitialTab, setBriefInitialTab] = useState<"drilldown" | "tasks" | "session" | "details">("drilldown");
     useEffect(() => {
       setBrief(
-        mode === "session" && target && params.view === "brief" ? target : null,
+        (mode === "session" || (surfaceRole === "side" && mode === "dm")) &&
+          target &&
+          params.view === "brief"
+          ? target
+          : null,
       );
       setBriefFromChat(false);
       setBriefInitialTab("drilldown");
-    }, [mode, target, params.view]);
+    }, [mode, surfaceRole, target, params.view]);
+    useEffect(() => {
+      if (surfaceRole !== "side") return;
+      const onInspect = (event: Event) => {
+        if (!(event instanceof CustomEvent)) return;
+        const detail = event.detail as {
+          extensionId?: string;
+          extensionSurfaceId?: string;
+          params?: SurfaceRenderProps["params"];
+          chatBinding?: SurfaceRenderProps["chatBinding"];
+        };
+        if (
+          detail?.extensionSurfaceId !== "nexus-conversation" &&
+          detail?.extensionSurfaceId !== "nexus-side-chat"
+        ) {
+          return;
+        }
+        if (
+          detail.chatBinding &&
+          chatBinding &&
+          detail.chatBinding.resolverId !== chatBinding.resolverId
+        ) {
+          return;
+        }
+        if (
+          detail.params &&
+          (detail.params.mode !== params.mode ||
+            detail.params.target !== params.target ||
+            detail.params.me !== params.me ||
+            detail.params.agentId !== params.agentId ||
+            detail.params.sessionId !== params.sessionId ||
+            detail.params.gatewayUrl !== params.gatewayUrl)
+        ) {
+          return;
+        }
+        if ((mode === "dm" || mode === "session") && target) {
+          setBrief((previous) => {
+            const next = previous ? null : target;
+            setBriefFromChat(next !== null);
+            return next;
+          });
+        }
+      };
+      window.addEventListener("lens:pane-tab-inspect", onInspect);
+      return () => window.removeEventListener("lens:pane-tab-inspect", onInspect);
+    }, [
+      chatBinding,
+      mode,
+      params.agentId,
+      params.gatewayUrl,
+      params.me,
+      params.mode,
+      params.sessionId,
+      params.target,
+      surfaceRole,
+      target,
+    ]);
+    useEffect(() => {
+      if (surfaceRole !== "side") return;
+      const onSessionInspect = (event: Event) => {
+        if (event.defaultPrevented) return;
+        if ((mode === "dm" || mode === "session") && target) {
+          event.preventDefault();
+          setBrief(target);
+          setBriefFromChat(true);
+        }
+      };
+      window.addEventListener("lens:session-inspect", onSessionInspect);
+      return () =>
+        window.removeEventListener("lens:session-inspect", onSessionInspect);
+    }, [mode, surfaceRole, target]);
     const [replyTarget, setReplyTarget] = useState<NexusReplyTarget | null>(
       null,
     );
@@ -2253,7 +2376,10 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
 
     if (brief) {
       return (
-        <div className="nx-main" data-testid="nexus-conversation-brief">
+        <div
+          className={surfaceRole === "side" ? "nx-side" : "nx-main"}
+          data-testid={surfaceRole === "side" ? "nexus-side-chat-brief" : "nexus-conversation-brief"}
+        >
           <AgentBrief
             ui={ui}
             name={brief}
@@ -2744,167 +2870,12 @@ function useDocumentTitle(mode: string, target: string): void {
   }, [mode, target]);
 }
 
-/** The right-rail side chat is binding-scoped: different Nexus conversation
- * targets mount as distinct panes, so this wrapper never retargets by global
- * browser events. */
+/**
+ * Side-role wrapper preserved for isolated component tests; production binds
+ * the single unified `makeConversation(ui)` which adapts by frame placement.
+ */
 export function makeSideChat(ui: NexusUi) {
-  const Inner = makeConversation(ui, "side");
-  return function NexusSideChat(props: SurfaceRenderProps) {
-    // Re-clicking the pane's own ACTIVE tab chip (kernel "inspect" gesture)
-    // opens the AGENT BRIEF for this lane's agent, in place (Earl's access
-    // point for AB — the ⬡✉agent tab). "← Chat" returns to the transcript.
-    const params = props.params;
-    const mode =
-      params.mode === "session" || params.mode === "dm"
-        ? params.mode
-        : "thread";
-    const target = typeof params.target === "string" ? params.target : "";
-    // An exact agent or thread tab (opened from a project): the conversation
-    // reads its authority from params, so they must name exactly the
-    // binding's Gateway and agent session, or Gateway and thread name, on
-    // open and on restore.
-    const bindingKind = classifySideChatBinding(props.chatBinding);
-    const exact = bindingKind.kind === "exact" ? bindingKind.identity : null;
-    const exactThread = bindingKind.kind === "exact-thread" ? bindingKind.identity : null;
-    const mismatched =
-      bindingKind.kind === "malformed" ||
-      (exact !== null && !exactAgentParamsAgree(exact, params)) ||
-      (exactThread !== null && !exactThreadParamsAgree(exactThread, params));
-    // The tab follows the agent's CURRENT name (found by the exact ids on
-    // the same Gateway); identity never changes.
-    const snapshot = useNexusSnapshot(ui.store);
-    const currentName =
-      exact && !mismatched &&
-      snapshot.status?.connected === true && snapshot.status.gatewayUrl === exact.gatewayUrl
-        ? ui.memberForAgent(target, { agentId: exact.agentId, sessionId: exact.sessionId })?.name.trim() ?? ""
-        : "";
-    const { updateParams } = props;
-    useEffect(() => {
-      if (currentName && currentName !== target) {
-        updateParams({ target: currentName }, { title: conversationTitle("session", currentName) });
-      }
-    }, [currentName, target, updateParams]);
-    // view:"brief" in the surface params opens straight onto the agent brief
-    // (the header ⓘ path) — works for a fresh mount and a live retarget.
-    const [brief, setBrief] = useState<string | null>(() =>
-      params.view === "brief" && (mode === "dm" || mode === "session") && target
-        ? target
-        : null,
-    );
-    // Back button only when the brief was reached FROM the transcript (the
-    // ⓘ gestures below) — an entry brief is the destination, not a detour.
-    const [briefFromChat, setBriefFromChat] = useState(false);
-    useEffect(() => {
-      setBrief(
-        params.view === "brief" &&
-          (mode === "dm" || mode === "session") &&
-          target
-          ? target
-          : null,
-      );
-      setBriefFromChat(false);
-    }, [mode, params.view, target]);
-    useEffect(() => {
-      const onInspect = (event: Event) => {
-        if (!(event instanceof CustomEvent)) return;
-        const detail = event.detail as {
-          extensionId?: string;
-          extensionSurfaceId?: string;
-          params?: SurfaceRenderProps["params"];
-          chatBinding?: SurfaceRenderProps["chatBinding"];
-        };
-        if (detail?.extensionSurfaceId !== "nexus-side-chat") return;
-        if (
-          detail.chatBinding &&
-          props.chatBinding &&
-          detail.chatBinding.resolverId !== props.chatBinding.resolverId
-        ) {
-          return;
-        }
-        // The exact ids too: two agents can share a display name.
-        if (
-          detail.params &&
-          (detail.params.mode !== params.mode ||
-            detail.params.target !== params.target ||
-            detail.params.me !== params.me ||
-            detail.params.agentId !== params.agentId ||
-            detail.params.sessionId !== params.sessionId ||
-            detail.params.gatewayUrl !== params.gatewayUrl)
-        ) {
-          return;
-        }
-        // dm/session lanes have a single agent subject; thread lanes drill
-        // via the members pane instead — the tab gesture is a no-op there.
-        if ((mode === "dm" || mode === "session") && target) {
-          setBrief((previous) => {
-            const next = previous ? null : target;
-            setBriefFromChat(next !== null);
-            return next;
-          });
-        }
-      };
-      window.addEventListener("lens:pane-tab-inspect", onInspect);
-      return () =>
-        window.removeEventListener("lens:pane-tab-inspect", onInspect);
-    }, [
-      mode,
-      params.agentId,
-      params.gatewayUrl,
-      params.me,
-      params.mode,
-      params.sessionId,
-      params.target,
-      props.chatBinding,
-      target,
-    ]);
-    useEffect(() => {
-      // The header ⓘ (kernel "session inspect" gesture): when this side chat
-      // shows an agent lane, claim the event and FORCE the brief open (no
-      // toggle — ⓘ means "show me the brief"). Unclaimed events open the
-      // kernel brief in the same right-rail inspector pane (never a modal).
-      const onSessionInspect = (event: Event) => {
-        if (event.defaultPrevented) return;
-        if ((mode === "dm" || mode === "session") && target) {
-          event.preventDefault();
-          setBrief(target);
-          setBriefFromChat(true);
-        }
-      };
-      window.addEventListener("lens:session-inspect", onSessionInspect);
-      return () =>
-        window.removeEventListener("lens:session-inspect", onSessionInspect);
-    }, [mode, target]);
-    if (mismatched) {
-      // Nothing loads: no history read, observer, composer or controls.
-      // Right-rail side chats already sit below the rail's own header chrome,
-      // so do not add the global main-pane floating-header inset here.
-      return (
-        <div className="nx-main" data-testid="nexus-side-chat-unavailable">
-          <div className="nx-banner" role="status">
-            {exactThread || mode === "thread"
-              ? "Unavailable. Reopen this thread from its project."
-              : "Unavailable. Reopen this agent from its project."}
-          </div>
-        </div>
-      );
-    }
-    if (brief && !snapshot.gatewayOffline) {
-      return (
-        <div className="nx-side" data-testid="nexus-side-chat-brief">
-          <AgentBrief
-            ui={ui}
-            name={brief}
-            authority={briefAuthority(params)}
-            gatewayUrl={typeof params.gatewayUrl === "string" ? params.gatewayUrl : undefined}
-            {...(briefFromChat
-              ? { backLabel: "Chat", onBack: () => setBrief(null) }
-              : {})}
-          />
-        </div>
-      );
-    }
-    return <Inner {...props} params={params} />;
-  };
+  return makeConversation(ui, "side");
 }
 
 /** The ⓘ surface: an agent's session brief as a standalone right-rail

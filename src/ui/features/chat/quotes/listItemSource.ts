@@ -14,7 +14,7 @@
 // function checks it again from the message itself when the item is picked.
 import { Lexer, type Token } from "marked";
 import { parseMarkdownIntoBlocks } from "streamdown";
-import { localizeMarkdownFileUrls } from "@/ui/features/chat/rendering/MarkdownPathLink";
+import { linkifyBareLocalFilePaths } from "@/ui/features/chat/rendering/MarkdownPathLink";
 
 /** Lines, 1-based and inclusive. */
 export type LineRange = { start: number; end: number };
@@ -80,7 +80,7 @@ function sectionHoldsHtml(content: string): boolean {
 /** The sections and lines of a message's shown text, exactly as the renderer is given it. */
 export function messageListSource(shown: string): MessageListSource {
   let line = 1;
-  const blocks = parseMarkdownIntoBlocks(localizeMarkdownFileUrls(shown)).map((content) => {
+  const blocks = parseMarkdownIntoBlocks(linkifyBareLocalFilePaths(shown, { provenance: true })).map((content) => {
     const start = line;
     line += content.split(LINE_BREAK).length - 1;
     return { content, start, rawHtml: sectionHoldsHtml(content) };

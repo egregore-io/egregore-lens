@@ -8,9 +8,10 @@
 // source string) or `ReferenceText` (plain text), and opens through
 // `openReference`; nothing else in the app carries its own pattern.
 import {
+  decodeBarePathProvenanceTitle,
+  encodeGeneratedTrailingPunct,
   isLinkableLocalPath,
   parseLocalFileLink,
-  scanBareLocalFilePaths,
   splitTrailingPathPunctuation,
 } from "@/ui/features/chat/rendering/localFileLink";
 
@@ -1132,9 +1133,10 @@ function codeWithLinks(value: string, links: CodeSpanLink[]): MdNode {
       if (punctMatch) trailingPunct = punctMatch[0];
     }
     const node = markedLink(link.url, link.kind, [{ type: "text", value: value.slice(link.start, link.end) }]);
+    const encodedPunct = trailingPunct ? encodeGeneratedTrailingPunct(trailingPunct) : undefined;
     children.push(
-      trailingPunct
-        ? { ...node, data: { ...(node.data ?? {}), hProperties: { "data-trailing-punct": trailingPunct } } }
+      encodedPunct
+        ? { ...node, data: { ...(node.data ?? {}), hProperties: { "data-lens-generated-punct": encodedPunct } } }
         : node,
     );
     at = link.end + (trailingPunct?.length ?? 0);
@@ -1172,9 +1174,10 @@ function pushScannedSegment(
       if (punctMatch) trailingPunct = punctMatch[0];
     }
     const link = linkNode(span.ref, [{ type: "text", value: segment.slice(span.start, span.end) }]);
+    const encodedPunct = trailingPunct ? encodeGeneratedTrailingPunct(trailingPunct) : undefined;
     out.push(
-      trailingPunct
-        ? { ...link, data: { ...(link.data ?? {}), hProperties: { "data-trailing-punct": trailingPunct } } }
+      encodedPunct
+        ? { ...link, data: { ...(link.data ?? {}), hProperties: { "data-lens-generated-punct": encodedPunct } } }
         : link,
     );
     budget.left -= 1;
@@ -1196,46 +1199,65 @@ function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMark
   const labels = unresolvedLabels(children);
   const inLabel = (from: number, to: number) => labels.some(([start, end]) => from >= start && to <= end);
   let offset = 0;
-  for (const child of children) {
+  let stripLeading = 0;
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
     const width = child.type === "text" ? (child.value ?? "").length : 1;
     const at0 = offset;
     offset += width;
     if (child.type !== "text" && inLabel(at0, at0 + width)) {
+      stripLeading = 0;
       next.push(child);
       continue;
     }
     if (raw > 0) {
+      stripLeading = 0;
       if (child.type === "html") raw = rawDepth(raw, child.value ?? "");
       next.push(child);
       continue;
     }
-    if (child.type === "text" && child.value) {
-      const hits = scanBareLocalFilePaths(child.value);
-      if (!hits.length) {
-        pushScannedSegment(child.value, at0, inLabel, budget, next, child);
+    if (child.type === "link") {
+      stripLeading = 0;
+      const provenance = decodeBarePathProvenanceTitle(child.title);
+      if (provenance !== null) {
+        let trailingPunct = provenance.trailingPunct;
+        const sibling = i + 1 < children.length ? children[i + 1] : undefined;
+        if (!trailingPunct && sibling?.type === "text" && sibling.value) {
+          const punctMatch = TRAILING_PATH_PUNCT_START.exec(sibling.value);
+          if (punctMatch) {
+            trailingPunct = punctMatch[0];
+            stripLeading = trailingPunct.length;
+          }
+        }
+        const encodedPunct = trailingPunct ? encodeGeneratedTrailingPunct(trailingPunct) : undefined;
+        const hProperties = encodedPunct
+          ? { ...(child.data?.hProperties ?? {}), "data-lens-generated-punct": encodedPunct }
+          : child.data?.hProperties;
+        next.push({
+          ...child,
+          title: undefined,
+          ...(hProperties ? { data: { ...(child.data ?? {}), hProperties } } : {}),
+        });
         continue;
       }
-      let cursor = 0;
-      for (const hit of hits) {
-        if (inLabel(at0 + hit.start, at0 + hit.start + hit.path.length)) continue;
-        if (hit.start > cursor) {
-          pushScannedSegment(child.value.slice(cursor, hit.start), at0 + cursor, inLabel, budget, next);
-        }
-        next.push({
-          type: "link",
-          url: hit.path,
-          children: [{ type: "text", value: hit.path }],
-          ...(hit.trailingPunct ? { data: { hProperties: { "data-trailing-punct": hit.trailingPunct } } } : {}),
-        });
-        cursor = hit.end;
-      }
-      if (cursor === 0) {
-        pushScannedSegment(child.value, at0, inLabel, budget, next, child);
-      } else if (cursor < child.value.length) {
-        pushScannedSegment(child.value.slice(cursor), at0 + cursor, inLabel, budget, next);
+    }
+    if (child.type === "text" && child.value) {
+      const sliceAt = stripLeading;
+      stripLeading = 0;
+      const textValue = sliceAt > 0 ? child.value.slice(sliceAt) : child.value;
+      if (textValue) {
+        pushScannedSegment(
+          textValue,
+          at0 + sliceAt,
+          inLabel,
+          budget,
+          next,
+          sliceAt > 0 ? undefined : child,
+        );
       }
       continue;
     }
+    stripLeading = 0;
     if (child.type === "inlineCode") {
       if (budget.left <= 0) {
         next.push(child);

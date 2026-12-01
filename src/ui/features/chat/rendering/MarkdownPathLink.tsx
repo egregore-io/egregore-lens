@@ -23,6 +23,9 @@ import {
 } from "./localFileLink";
 
 export {
+  decodeBarePathProvenanceTitle,
+  decodeGeneratedTrailingPunct,
+  encodeGeneratedTrailingPunct,
   exactLocalFileCandidates,
   isLinkableLocalPath,
   linkifyBareLocalFilePaths,

@@ -743,4 +743,51 @@ describe("trailing punctuation and exact-file-exists resolution (T-655)", () => 
     fireEvent.click(chip("file"));
     expect(opened.files).toEqual(["/tmp/note.md"]);
   });
+
+  it("keeps a bare Python dunder filename intact when Markdown parses underscores", async () => {
+    files["/tmp/__init__.py"] = { contents: "# init", size_bytes: 6 };
+    const view = render(<StreamdownMarkdown content="See /tmp/__init__.py." />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(shown(chip("file"))).toBe("tmp/__init__.py");
+    expect(chip("file").getAttribute("href")).toBe("/tmp/__init__.py");
+    expect(view.container.textContent).toBe("See /tmp/__init__.py.");
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/tmp/__init__.py"]);
+  });
+
+  it("does not reinterpret an authored local HTML anchor using a punctuation attribute", async () => {
+    files["/tmp/notes.md"] = { contents: "plain", size_bytes: 5 };
+    files["/tmp/notes.md!"] = { contents: "exact!", size_bytes: 6 };
+    render(
+      <StreamdownMarkdown
+        content={
+          '<a href="/tmp/notes.md" data-trailing-punct="!">Open notes</a> and <a href="/tmp/notes.md" data-lens-generated-punct="!">Forged notes</a>'
+        }
+      />,
+    );
+    await waitFor(() => expect(chips()).toHaveLength(2));
+    await waitFor(() => expect(chips().every((el) => el.dataset.chipState === "ready")).toBe(true));
+    for (const fileChip of chips()) {
+      expect(fileChip.getAttribute("href")).toBe("/tmp/notes.md");
+      fireEvent.click(fileChip);
+    }
+    expect(chips()[0].textContent).toBe("Open notes");
+    expect(chips()[1].textContent).toBe("Forged notes");
+    expect(opened.files).toEqual(["/tmp/notes.md", "/tmp/notes.md"]);
+    expect(readFile.mock.calls.some((call) => call[0] === "/tmp/notes.md!")).toBe(false);
+  });
+
+  it("linkifies angle-wrapped bare paths while keeping raw HTML tags intact", async () => {
+    files["/home/a/x.md"] = { contents: "# x", size_bytes: 3 };
+    const view = render(
+      <StreamdownMarkdown content='See </home/a/x.md> and <img src="/tmp/a.png" />' />,
+    );
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chip("file").getAttribute("href")).toBe("/home/a/x.md");
+    expect(view.container.textContent).toContain("</home/a/x.md>");
+    expect(view.container.querySelector('img[src="/tmp/a.png"]')).not.toBeNull();
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/home/a/x.md"]);
+  });
 });

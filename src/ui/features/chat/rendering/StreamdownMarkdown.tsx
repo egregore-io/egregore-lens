@@ -21,21 +21,31 @@ import { remarkDiscussionBreaks } from "./remarkDiscussionBreaks";
 import { ChatCodeBlock } from "./ChatCodeBlock";
 import { ChatMarkdownTable } from "./ChatMarkdownTable";
 import {
-  localizeMarkdownFileUrls,
+  decodeGeneratedTrailingPunct,
+  linkifyBareLocalFilePaths,
   MarkdownPathLink,
   sanitizeTrailingPathPunctuation,
 } from "./MarkdownPathLink";
 
-type AnchorProps = ComponentProps<typeof MarkdownPathLink>;
+type AnchorProps = ComponentProps<typeof MarkdownPathLink> & {
+  "data-lens-generated-punct"?: string;
+};
 
 /**
  * A link: one the references plugin made counts in its row's budget (live
  * while granted, else its plain text); an author's own link is as before.
  */
-function ReferenceAwareLink(props: AnchorProps) {
-  if (referenceMark(props.title) === "bare-agent") return <BareCodeAgentLink {...props} />;
-  if (referenceMark(props.title)) return <BudgetedReference {...props} />;
-  return <MarkdownPathLink {...props} />;
+function ReferenceAwareLink({
+  "data-lens-generated-punct": rawGeneratedPunct,
+  "data-trailing-punct": _ignoredTrailingPunct,
+  ...props
+}: AnchorProps) {
+  void _ignoredTrailingPunct;
+  const trailingPunct = decodeGeneratedTrailingPunct(rawGeneratedPunct);
+  const nextProps = trailingPunct ? { ...props, "data-trailing-punct": trailingPunct } : props;
+  if (referenceMark(props.title) === "bare-agent") return <BareCodeAgentLink {...nextProps} />;
+  if (referenceMark(props.title)) return <BudgetedReference {...nextProps} />;
+  return <MarkdownPathLink {...nextProps} />;
 }
 
 function BareCodeAgentLink(props: AnchorProps) {
@@ -54,18 +64,20 @@ function generatedFirst(caller: ComponentType<AnchorProps>): ComponentType<Ancho
   let wrapped = withGenerated.get(caller);
   if (!wrapped) {
     wrapped = function CallerLinkAfterReferences({
-      "data-trailing-punct": rawTrailingPunct,
+      "data-lens-generated-punct": rawGeneratedPunct,
+      "data-trailing-punct": _ignoredTrailingPunct,
       ...callerProps
     }: AnchorProps) {
+      void _ignoredTrailingPunct;
       if (referenceMark(callerProps.title)) {
         return (
           <ReferenceAwareLink
             {...callerProps}
-            {...(rawTrailingPunct !== undefined ? { "data-trailing-punct": rawTrailingPunct } : {})}
+            {...(rawGeneratedPunct !== undefined ? { "data-lens-generated-punct": rawGeneratedPunct } : {})}
           />
         );
       }
-      const trailingPunct = sanitizeTrailingPathPunctuation(rawTrailingPunct);
+      const trailingPunct = decodeGeneratedTrailingPunct(rawGeneratedPunct);
       const rendered = createElement(caller, callerProps);
       return trailingPunct ? (
         <>
@@ -83,7 +95,10 @@ function generatedFirst(caller: ComponentType<AnchorProps>): ComponentType<Ancho
 
 function BudgetedReference({ href, children, title, ...anchor }: AnchorProps) {
   const [live, place] = useReferenceSlot<HTMLSpanElement>();
-  const trailingPunct = sanitizeTrailingPathPunctuation(anchor["data-trailing-punct"]);
+  const { "data-lens-generated-punct": rawGeneratedPunct, ...restAnchor } = anchor;
+  const trailingPunct =
+    decodeGeneratedTrailingPunct(rawGeneratedPunct) ??
+    sanitizeTrailingPathPunctuation(restAnchor["data-trailing-punct"]);
   if (!live) {
     return (
       <>
@@ -99,7 +114,17 @@ function BudgetedReference({ href, children, title, ...anchor }: AnchorProps) {
   if (reference && (reference.kind !== "path" || isHomePath(reference))) {
     const written = referenceMark(title) === "bare-agent" ? { ...reference, text: reference.value } : reference;
     link = <ReferenceAnchor reference={written} trailingPunct={trailingPunct}>{children}</ReferenceAnchor>;
-  } else link = <MarkdownPathLink {...anchor} href={href}>{children}</MarkdownPathLink>;
+  } else {
+    link = (
+      <MarkdownPathLink
+        {...restAnchor}
+        href={href}
+        {...(trailingPunct ? { "data-trailing-punct": trailingPunct } : {})}
+      >
+        {children}
+      </MarkdownPathLink>
+    );
+  }
   return <span ref={place} className="lens-ref-slot">{link}</span>;
 }
 
@@ -152,7 +177,7 @@ function sanitizeWithTrailingPunct(): RehypePlugins[number] {
       ...schema,
       attributes: {
         ...schema.attributes,
-        a: [...(schema.attributes?.a ?? []), "dataTrailingPunct"],
+        a: [...(schema.attributes?.a ?? []), "dataLensGeneratedPunct"],
       },
     },
   ] as RehypePlugins[number];
@@ -233,7 +258,7 @@ export default function StreamdownMarkdown({
   const rehypePlugins = relativeLinksAsText
     ? (htmlAsText ? PLAIN_LINKS_HTML_AS_TEXT_REHYPE : PLAIN_LINKS_REHYPE)
     : (htmlAsText ? HTML_AS_TEXT_REHYPE : DEFAULT_REHYPE_PLUGINS);
-  const markdownContent = localizeMarkdownFileUrls(content);
+  const markdownContent = linkifyBareLocalFilePaths(content, { provenance: true });
   const merged = useMemo(() => {
     const caller = components?.a as ComponentType<AnchorProps> | string | undefined;
     return {

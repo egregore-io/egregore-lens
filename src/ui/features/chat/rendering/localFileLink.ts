@@ -15,6 +15,12 @@ export interface LocalFileLinkTarget {
 const LOCATION_RE = /^(.*?)(?::(\d+)(?::(\d+))?:?)$/;
 const FILE_HASH_LOCATION_RE = /^#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?$/i;
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+.-]*:/;
+const GENERATED_PATH_NONCE =
+  typeof globalThis.crypto?.randomUUID === "function"
+    ? globalThis.crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+const BARE_PATH_TITLE_PREFIX = `lens-bare-path:${GENERATED_PATH_NONCE}:`;
+const GENERATED_PUNCT_PREFIX = `${GENERATED_PATH_NONCE}:`;
 
 export function parseLocalFileLink({
   href,
@@ -33,8 +39,10 @@ export function parseLocalFileLink({
 const MARKDOWN_LINK_DEST =
   "(?:<[^>\n]+>|(?:\\\\.|[^()\\n\\\\]|\\((?:\\\\.|[^()\\n\\\\])*\\))+)";
 const MARKDOWN_LINK_LABEL = "(?:\\\\.|[^\\]\\n\\\\])+";
+const HTML_TAG_SPAN =
+  "(?:<[A-Za-z][A-Za-z0-9-]*(?:\\s+(?:[^\"'>\\n]|\"[^\"\\n]*\"|'[^'\\n]*')*)?\\/?>|<\\/[A-Za-z][A-Za-z0-9-]*\\s*>)";
 const MARKDOWN_PROTECTED_SPAN_RE = new RegExp(
-  `(\`+[^\`]*\`+|!?\\[${MARKDOWN_LINK_LABEL}\\]\\(${MARKDOWN_LINK_DEST}\\))`,
+  `(\`+[^\`]*\`+|!?\\[${MARKDOWN_LINK_LABEL}\\]\\(${MARKDOWN_LINK_DEST}\\)|${HTML_TAG_SPAN})`,
   "g",
 );
 const BARE_LOCAL_PATH_RE =
@@ -93,29 +101,33 @@ export function scanBareLocalFilePaths(text: string): BareLocalFilePathMatch[] {
   return matches;
 }
 
-export function linkifyBareLocalFilePaths(content: string): string {
+export function linkifyBareLocalFilePaths(
+  content: string,
+  options?: { provenance?: boolean },
+): string {
   if (!content.includes("/")) return content;
+  const provenance = Boolean(options?.provenance);
   let result = "";
   let at = 0;
   for (const { start, end } of markdownCodeRanges(content)) {
-    result += linkifyMarkdownLine(content.slice(at, start));
+    result += linkifyMarkdownLine(content.slice(at, start), provenance);
     result += localizeMarkdownLink(content.slice(start, end));
     at = end;
   }
-  return result + linkifyMarkdownLine(content.slice(at));
+  return result + linkifyMarkdownLine(content.slice(at), provenance);
 }
 
-function linkifyMarkdownLine(line: string): string {
+function linkifyMarkdownLine(line: string, provenance: boolean): string {
   let next = "";
   let index = 0;
   MARKDOWN_PROTECTED_SPAN_RE.lastIndex = 0;
   for (const match of line.matchAll(MARKDOWN_PROTECTED_SPAN_RE)) {
     const start = match.index ?? 0;
-    next += linkifyPlainTextLocalPaths(line.slice(index, start));
+    next += linkifyPlainTextLocalPaths(line.slice(index, start), provenance);
     next += localizeMarkdownLink(match[0]);
     index = start + match[0].length;
   }
-  next += linkifyPlainTextLocalPaths(line.slice(index));
+  next += linkifyPlainTextLocalPaths(line.slice(index), provenance);
   return next;
 }
 
@@ -157,12 +169,13 @@ function parseLocalFileUrl(source: string): LocalFileLinkTarget | null {
   return parseFileUrl(source);
 }
 
-function linkifyPlainTextLocalPaths(text: string): string {
+function linkifyPlainTextLocalPaths(text: string, provenance: boolean): string {
   BARE_LOCAL_PATH_RE.lastIndex = 0;
   return text.replace(BARE_LOCAL_PATH_RE, (full, prefix: string, token: string) => {
     const [candidate, suffix] = splitTrailingPathPunctuation(token);
     if (!shouldLinkifyBareLocalPath(candidate)) return full;
-    return `${prefix}[${escapeMarkdownLinkText(candidate)}](${escapeMarkdownLinkDestination(candidate)})${suffix}`;
+    const title = provenance ? ` "${BARE_PATH_TITLE_PREFIX}"` : "";
+    return `${prefix}[${escapeMarkdownLinkText(candidate)}](${escapeMarkdownLinkDestination(candidate)}${title})${suffix}`;
   });
 }
 
@@ -272,8 +285,39 @@ export function exactLocalFileCandidates(
   return candidates;
 }
 
+export function encodeGeneratedTrailingPunct(punct: string): string | undefined {
+  const safe = sanitizeTrailingPathPunctuation(punct);
+  return safe ? `${GENERATED_PUNCT_PREFIX}${safe}` : undefined;
+}
+
+export function decodeGeneratedTrailingPunct(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value.startsWith(GENERATED_PUNCT_PREFIX)) return undefined;
+  return sanitizeTrailingPathPunctuation(value.slice(GENERATED_PUNCT_PREFIX.length));
+}
+
+export function decodeBarePathProvenanceTitle(
+  title: string | null | undefined,
+): { trailingPunct: string } | null {
+  if (typeof title !== "string" || !title.startsWith(BARE_PATH_TITLE_PREFIX)) return null;
+  const raw = title.slice(BARE_PATH_TITLE_PREFIX.length);
+  if (!raw) return { trailingPunct: "" };
+  try {
+    const decoded = decodeURIComponent(raw);
+    const safe = sanitizeTrailingPathPunctuation(decoded);
+    return safe ? { trailingPunct: safe } : null;
+  } catch {
+    return null;
+  }
+}
+
 function escapeMarkdownLinkText(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/\[/g, "\\[").replace(/\]/g, "\\]");
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/\[/g, "\\[")
+    .replace(/\]/g, "\\]")
+    .replace(/_/g, "\\_")
+    .replace(/\*/g, "\\*")
+    .replace(/~/g, "\\~");
 }
 
 function escapeMarkdownLinkDestination(value: string): string {

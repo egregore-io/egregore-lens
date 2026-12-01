@@ -60,6 +60,9 @@ def test_workspace_commands_registered():
         "workspace.stage_binary_edit_chunk",
         "workspace.save_binary_file_edit",
         "workspace.save_binary_file_copy",
+        "workspace.begin_staged_binary_file_edit",
+        "workspace.save_staged_binary_file_edit",
+        "workspace.discard_binary_file_edit",
     }
     registered = {k for k in _REGISTRY if k.startswith("workspace.")}
     assert expected == registered

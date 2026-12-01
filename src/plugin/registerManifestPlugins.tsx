@@ -115,6 +115,7 @@ import { cloneAndValidateSurfaceState } from "@/ui/workbench/contracts";
 import { wrapInvokeForWireSnapshot } from "@/testing/wire/snapshot";
 import type {
   CommandRun,
+  FileEditorRender,
   Params,
   PluginContext,
   PluginNavSurfacePlacement,
@@ -122,6 +123,10 @@ import type {
   SurfaceBindOptions,
   SurfaceRender,
 } from "./context";
+import {
+  registerFileEditor,
+  type SeatedFileEditorProps,
+} from "@/ui/features/explorer/fileEditorRegistry";
 import type { LensPlugin } from "./plugin";
 import type { PluginManifest } from "./manifest";
 import { bindPluginAccessReviewNavigation, createPluginInteropHandle, type PluginInteropHandle } from "./interop";
@@ -221,6 +226,7 @@ type Binds = {
   commands: Map<string, CommandRun>;
   projectIntegrations: Map<string, ProjectIntegrationBinding>;
   referenceKinds: Map<string, ScopedReferenceProvider>;
+  fileEditors: Map<string, FileEditorRender>;
   waitingAgentRequests?: WaitingAgentSource;
   agentHealthAlerts?: AgentHealthSource;
   paletteItems?: PaletteItemSource;
@@ -228,6 +234,20 @@ type Binds = {
 
 const waitingRequestBindings = new Map<string, () => void>();
 const paletteItemBindings = new Map<string, () => void>();
+const fileEditorDisposers = new Map<string, Array<() => void>>();
+
+function unregisterManifestFileEditors(pluginId: string): void {
+  const disposers = fileEditorDisposers.get(pluginId);
+  fileEditorDisposers.delete(pluginId);
+  if (!disposers) return;
+  for (const dispose of disposers) {
+    try {
+      dispose();
+    } catch (error) {
+      console.error(`[plugin-gate] ${pluginId}: file editor unbind failed`, error);
+    }
+  }
+}
 
 function unbindWaitingRequests(pluginId: string) {
   const dispose = waitingRequestBindings.get(pluginId);
@@ -885,6 +905,9 @@ function buildCtx(
   const declaredReferenceKinds = new Set(
     (manifest.contributes?.referenceKinds ?? []).map((kind) => kind.id),
   );
+  const declaredFileEditors = new Set(
+    (manifest.contributes?.fileEditors ?? []).map((editor) => editor.id),
+  );
   const bindErrors: string[] = [];
   const assertDeclared = (plane: string, declared: Set<string>, id: string) => {
     if (!declared.has(id)) {
@@ -1006,6 +1029,19 @@ function buildCtx(
           return;
         }
         binds.referenceKinds.set(id, owner);
+      },
+    },
+    fileEditors: {
+      bind: (id, render) => {
+        assertDeclared("fileEditors", declaredFileEditors, id);
+        if (typeof render !== "function") {
+          bindErrors.push(
+            `[plugin-gate] ${manifest.id}: fileEditors.bind(${JSON.stringify(id)})` +
+              ` requires a React component renderer.`,
+          );
+          return;
+        }
+        binds.fileEditors.set(id, render);
       },
     },
     nav: {
@@ -1208,6 +1244,7 @@ async function ensureActivated(
     commands: new Map(),
     projectIntegrations: new Map(),
     referenceKinds: new Map(),
+    fileEditors: new Map(),
   };
   try {
     const loader = entries[manifest.id];
@@ -1306,6 +1343,15 @@ async function ensureActivated(
           `[plugin-gate] ${manifest.id}: reference kind "${kind.id}" is declared` +
             ` in the manifest but activate() never bound it.` +
             ` Call ctx.references.bind(${JSON.stringify(kind.id)}, owner).`,
+        );
+      }
+    }
+    for (const editor of manifest.contributes?.fileEditors ?? []) {
+      if (!binds.fileEditors.has(editor.id)) {
+        errors.push(
+          `[plugin-gate] ${manifest.id}: file editor "${editor.id}" is declared` +
+            ` in the manifest but activate() never bound it.` +
+            ` Call ctx.fileEditors?.bind(${JSON.stringify(editor.id)}, Render).`,
         );
       }
     }
@@ -1812,6 +1858,23 @@ function makeLazyRail(
     const Render = activation.binds.rail.get(railId);
     if (!Render) return null;
     return <Render />;
+  };
+}
+
+function makeLazyFileEditor(
+  manifest: PluginManifest,
+  editorId: string,
+  entries: PluginEntries,
+): ComponentType<SeatedFileEditorProps> {
+  return function ManifestFileEditor(props: SeatedFileEditorProps) {
+    const activation = useActivation(manifest, entries);
+    if (activation.status === "error") {
+      return <GateErrorPanel pluginId={manifest.id} error={activation.error} />;
+    }
+    if (activation.status !== "ready") return null;
+    const Render = activation.binds.fileEditors.get(editorId);
+    if (!Render) return null;
+    return <Render {...props} />;
   };
 }
 
@@ -2708,9 +2771,25 @@ export function registerManifestPlugins(options?: {
       );
       const disposeHost = registeredExtension.dispose;
       registeredExtension.dispose = async () => {
+        unregisterManifestFileEditors(manifest.id);
         await deactivateManifestPlugin(manifest.id);
         await disposeHost();
       };
+      unregisterManifestFileEditors(manifest.id);
+      if (manifest.contributes?.fileEditors?.length && entries[manifest.id]) {
+        const disposers = manifest.contributes.fileEditors.map((editor) =>
+          registerFileEditor({
+            id: `${manifest.id}:${editor.id}`,
+            pluginId: manifest.id,
+            title: editor.title,
+            extensions: editor.extensions,
+            binaryCapable: editor.binaryCapable,
+            maxEditBytes: editor.maxEditBytes,
+            Component: makeLazyFileEditor(manifest, editor.id, entries),
+          }),
+        );
+        fileEditorDisposers.set(manifest.id, disposers);
+      }
       registerManifestSettingsContributions(manifest);
       result.registered.push(manifest.id);
       registeredManifests.set(manifest.id, { manifest, entries });
@@ -2764,6 +2843,7 @@ export function __resetPluginActivations(): void {
   for (const pluginId of [...referenceKindBindings.keys()]) unbindReferenceKinds(pluginId);
   for (const pluginId of [...waitingRequestBindings.keys()]) unbindWaitingRequests(pluginId);
   for (const pluginId of [...paletteItemBindings.keys()]) unbindPaletteItems(pluginId);
+  for (const pluginId of [...fileEditorDisposers.keys()]) unregisterManifestFileEditors(pluginId);
   pluginLifecycleWork.clear();
   for (const cleanup of activationCleanups.values()) void cleanup();
   activationCleanups.clear();

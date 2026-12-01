@@ -22,6 +22,8 @@ from lens.schemas import (
 )
 
 _WORKSPACE_FILE_PREVIEW_MAX_BYTES = 2 * 1024 * 1024
+_BINARY_PREVIEW_PROBE_BYTES = 4096
+_KNOWN_BINARY_EXTENSIONS = frozenset({".pptx", ".ppt"})
 _CREDENTIAL_NAME = re.compile(r"\.(key|pem|p12)\Z|token|secret|credential|^(\.env|id_rsa|id_ed25519)", re.IGNORECASE)
 
 
@@ -130,13 +132,37 @@ def read_workspace_file(
 
     with _open_regular_file(resolved, metadata, expected_path) as f:
         before = _file_stamp(os.fstat(f.fileno())) if stamp is not None else None
-        raw_bytes = f.read(limit + 1)
+        probe_size = min(limit + 1, _BINARY_PREVIEW_PROBE_BYTES)
+        head_bytes = f.read(probe_size)
+        is_binary = (
+            b"\0" in head_bytes
+            or resolved.suffix.lower() in _KNOWN_BINARY_EXTENSIONS
+        )
+        if is_binary:
+            raw_bytes = head_bytes
+        else:
+            remaining = (limit + 1) - len(head_bytes)
+            raw_bytes = head_bytes + (f.read(remaining) if remaining > 0 else b"")
         if before != stamp or (stamp is not None and _file_stamp(os.fstat(f.fileno())) != stamp):
             stamp = None
 
+    if is_binary:
+        return WorkspaceFileReadResult(
+            path=str(resolved),
+            contents="",
+            lines=0,
+            tokens=0,
+            size_bytes=size_bytes,
+            truncated=size_bytes > limit,
+            binary=True,
+            automatic_preview=automatic,
+            content_hash=None,
+            file_stamp=stamp,
+        )
+
     truncated = len(raw_bytes) > limit
     preview_bytes = raw_bytes[:limit]
-    binary = b"\0" in preview_bytes[:4096]
+    binary = False
     contents = preview_bytes.decode("utf-8", errors="replace")
     # Only complete text reads can establish the revision shown in Files.
     content_hash = None

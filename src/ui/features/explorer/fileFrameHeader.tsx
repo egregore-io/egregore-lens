@@ -1,7 +1,9 @@
 // The file viewer's INDIVIDUAL header (docs/contracts/surface-frame.md;
 // surface header v2): path crumb and file name as identity; the saved state
-// while editing, Find and the Read | Edit switch as its items.
-import { Eye, FileText, Pencil, Search } from "lucide-react";
+// while editing, Find, placement, optional seated actions, and the Read | Edit
+// switch as its items.
+import type { ReactNode } from "react";
+import { Download, ExternalLink, Eye, FileText, Pencil, Search } from "lucide-react";
 import type { SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
 
 export function fileFrameDeclaration({
@@ -11,9 +13,12 @@ export function fileFrameDeclaration({
   busy,
   findAvailable,
   editDisabledReason,
+  placementControl,
   onFind,
   onRead,
   onEdit,
+  onExportPdf,
+  onOpenDefault,
 }: {
   path: string;
   editing: boolean;
@@ -22,9 +27,15 @@ export function fileFrameDeclaration({
   findAvailable: boolean;
   /** Why Edit cannot open now; null when it can. */
   editDisabledReason: string | null;
+  /** Optional preview placement dropdown control. */
+  placementControl?: ReactNode;
   onFind: () => void;
   onRead: () => void;
   onEdit: () => void;
+  /** Present when a seated file editor registers an Export PDF handler. */
+  onExportPdf?: (() => void) | null;
+  /** Present when a seated file editor exposes an explicit Open in app action. */
+  onOpenDefault?: (() => void) | null;
 }): SurfaceHeaderDeclaration {
   const segments = path.split(/[\\/]/).filter(Boolean);
   const name = segments.pop() ?? path;
@@ -41,6 +52,35 @@ export function fileFrameDeclaration({
             label: dirty ? "edited" : "saved",
             tone: dirty ? ("warning" as const) : ("neutral" as const),
             icon: <span className="file-frame-saved-dot" aria-hidden="true" />,
+          }]
+        : []),
+      ...(placementControl
+        ? [{
+            id: "placement",
+            label: "Preview placement",
+            kind: "tool" as const,
+            fold: 4,
+            content: placementControl,
+          }]
+        : []),
+      ...(onExportPdf
+        ? [{
+            id: "export-pdf",
+            label: "Export PDF",
+            kind: "tool" as const,
+            fold: 2,
+            icon: <Download aria-hidden="true" />,
+            onSelect: onExportPdf,
+          }]
+        : []),
+      ...(onOpenDefault
+        ? [{
+            id: "open-default",
+            label: "Open in app",
+            kind: "tool" as const,
+            fold: 3,
+            icon: <ExternalLink aria-hidden="true" />,
+            onSelect: onOpenDefault,
           }]
         : []),
       {

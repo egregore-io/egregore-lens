@@ -331,7 +331,7 @@
   .lens-toast-viewport {
     position: fixed;
     right: var(--lens-space-4);
-    bottom: calc(var(--lens-space-4) + 24px);
+    bottom: 64px;
     z-index: var(--lens-z-toast, 70);
     display: flex;
     flex-direction: column;

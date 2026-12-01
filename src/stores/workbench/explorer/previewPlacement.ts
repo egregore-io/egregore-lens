@@ -1,0 +1,599 @@
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import type { WorkspaceFileReadResult } from "@/lib/types";
+import type { LayoutPort } from "@/ports";
+import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
+import {
+  activateSurfaceInTree,
+  closeLeaf,
+  ensureMainInvariant,
+  findLeaf,
+  findSurfaceRegion,
+  isOptionalRegion,
+  leaves,
+  regionHasExclusiveOccupant,
+  removeUnreferencedSurfaces,
+  surfaceIdsInTree,
+  type IdFactory,
+  type SurfaceInstance,
+  type TileLeaf,
+  type TileNode,
+  type WorkbenchLayoutState,
+} from "@/ui/workbench/protocol";
+
+export const PREVIEW_PLACEMENT_STORAGE_KEY = "lens.explorer.previewPlacement";
+
+export type PreviewPlacementMode = "auto" | "left" | "right" | "pinned";
+export type ChatSide = "left" | "right";
+export type ResolvedPreviewSide = "left" | "right" | "pinned";
+
+function isPreviewPlacementMode(value: unknown): value is PreviewPlacementMode {
+  return value === "auto" || value === "left" || value === "right" || value === "pinned";
+}
+
+let currentPlacement: PreviewPlacementMode | null = null;
+const placementListeners = new Set<() => void>();
+
+function readStoredPlacement(): PreviewPlacementMode {
+  if (typeof window === "undefined") return "auto";
+  try {
+    const raw = window.localStorage.getItem(PREVIEW_PLACEMENT_STORAGE_KEY);
+    return isPreviewPlacementMode(raw) ? raw : "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+export function getPreviewPlacement(): PreviewPlacementMode {
+  if (currentPlacement === null) {
+    currentPlacement = readStoredPlacement();
+  }
+  return currentPlacement;
+}
+
+export function setPreviewPlacement(mode: PreviewPlacementMode): void {
+  if (!isPreviewPlacementMode(mode)) return;
+  const previous = getPreviewPlacement();
+  currentPlacement = mode;
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(PREVIEW_PLACEMENT_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage quota or private-mode errors.
+    }
+  }
+  if (previous !== mode) {
+    for (const listener of [...placementListeners]) listener();
+  }
+}
+
+export function subscribePreviewPlacement(listener: () => void): () => void {
+  placementListeners.add(listener);
+  return () => {
+    placementListeners.delete(listener);
+  };
+}
+
+export function usePreviewPlacementMode(): PreviewPlacementMode {
+  return useSyncExternalStore(
+    subscribePreviewPlacement,
+    getPreviewPlacement,
+    getPreviewPlacement,
+  );
+}
+
+// --- Relocation state preservation across region moves/splits ----------------
+
+export type RelocatedExplorerSnapshot = {
+  visitId: string;
+  activeFile: WorkspaceFileReadResult | null;
+  previewCache: Record<string, WorkspaceFileReadResult>;
+  selectedPaths: Array<[string, string]>;
+  fileVisit: number;
+};
+
+export type RelocatedBinaryEditSnapshot = {
+  path: string;
+  visitId: string;
+  grantId: string;
+  stagedPath: string;
+  sha256: string | null;
+  sizeBytes: number | null;
+  dirty: boolean;
+  editCount: number;
+  confirmingSave: boolean;
+  validationError: { title?: string; message: string; errors?: readonly string[] } | null;
+  saveError: string | null;
+};
+
+const relocatingSurfaces = new Map<string, ReturnType<typeof setTimeout> | null>();
+const relocatedExplorerSnapshots = new Map<string, RelocatedExplorerSnapshot>();
+const relocatedBinaryEditSnapshots = new Map<string, RelocatedBinaryEditSnapshot>();
+
+export function markSurfaceRelocating(surfaceId: string): void {
+  const existing = relocatingSurfaces.get(surfaceId);
+  if (existing) clearTimeout(existing);
+  // Auto-expire safety net in case a layout move was refused and did not remount.
+  const timer = setTimeout(() => {
+    relocatingSurfaces.delete(surfaceId);
+  }, 500);
+  relocatingSurfaces.set(surfaceId, timer);
+}
+
+export function isSurfaceRelocating(surfaceId: string | null | undefined): boolean {
+  return Boolean(surfaceId && relocatingSurfaces.has(surfaceId));
+}
+
+export function clearSurfaceRelocating(surfaceId: string | null | undefined): void {
+  if (!surfaceId) return;
+  const timer = relocatingSurfaces.get(surfaceId);
+  if (timer) clearTimeout(timer);
+  relocatingSurfaces.delete(surfaceId);
+}
+
+export function saveRelocatedExplorerSnapshot(
+  surfaceId: string,
+  snapshot: RelocatedExplorerSnapshot,
+): void {
+  relocatedExplorerSnapshots.set(surfaceId, snapshot);
+}
+
+export function peekRelocatedExplorerSnapshot(
+  surfaceId: string | null | undefined,
+): RelocatedExplorerSnapshot | null {
+  if (!surfaceId) return null;
+  return relocatedExplorerSnapshots.get(surfaceId) ?? null;
+}
+
+export function consumeRelocatedExplorerSnapshot(
+  surfaceId: string | null | undefined,
+): RelocatedExplorerSnapshot | null {
+  if (!surfaceId) return null;
+  const snapshot = relocatedExplorerSnapshots.get(surfaceId) ?? null;
+  if (snapshot) relocatedExplorerSnapshots.delete(surfaceId);
+  return snapshot;
+}
+
+export function saveRelocatedBinaryEditSnapshot(
+  surfaceId: string,
+  snapshot: RelocatedBinaryEditSnapshot,
+): void {
+  relocatedBinaryEditSnapshots.set(surfaceId, snapshot);
+}
+
+export function consumeRelocatedBinaryEditSnapshot(
+  surfaceId: string | null | undefined,
+): RelocatedBinaryEditSnapshot | null {
+  if (!surfaceId) return null;
+  const snapshot = relocatedBinaryEditSnapshots.get(surfaceId) ?? null;
+  if (snapshot) relocatedBinaryEditSnapshots.delete(surfaceId);
+  return snapshot;
+}
+
+export function peekRelocatedBinaryEditSnapshot(
+  surfaceId: string | null | undefined,
+): RelocatedBinaryEditSnapshot | null {
+  if (!surfaceId) return null;
+  return relocatedBinaryEditSnapshots.get(surfaceId) ?? null;
+}
+
+export function clearRelocatedSnapshots(surfaceId: string | null | undefined): void {
+  if (!surfaceId) return;
+  clearSurfaceRelocating(surfaceId);
+  relocatedExplorerSnapshots.delete(surfaceId);
+  relocatedBinaryEditSnapshots.delete(surfaceId);
+}
+
+// --- Pure layout inspection & placement helpers ------------------------------
+
+export function isChatSurface(surface: SurfaceInstance | undefined): boolean {
+  if (!surface) return false;
+  return surface.kind === "chat" || Boolean(surface.chatBinding);
+}
+
+function treeContainsChat(
+  state: WorkbenchLayoutState,
+  node: TileNode | null,
+): boolean {
+  if (!node) return false;
+  return surfaceIdsInTree(node).some((id) => isChatSurface(state.surfaces[id]));
+}
+
+function treeContainsOnlyFiles(
+  state: WorkbenchLayoutState,
+  node: TileNode | null,
+): boolean {
+  if (!node) return false;
+  const ids = surfaceIdsInTree(node);
+  return ids.length > 0 && ids.every((id) => state.surfaces[id]?.kind === "files");
+}
+
+/**
+ * Determine which side of the workspace currently holds the active chat
+ * surface (`"left"` when in `main`, `"right"` when in `right`).
+ */
+export function resolveActiveChatSide(layoutState: WorkbenchLayoutState): ChatSide {
+  const activeSurface = layoutState.surfaces[layoutState.activeSurfaceId];
+  if (isChatSurface(activeSurface)) {
+    const region = findSurfaceRegion(layoutState, activeSurface.id);
+    if (region === "right") return "right";
+    if (region === "main") return "left";
+  }
+
+  const right = layoutState.regions.right;
+  const main = layoutState.regions.main;
+  const rightHasChat =
+    right.mode === "open" &&
+    right.tree !== null &&
+    (isChatSurface(layoutState.surfaces[right.activeSurfaceId ?? ""]) ||
+      treeContainsChat(layoutState, right.tree));
+  const mainActiveIsChat = isChatSurface(
+    layoutState.surfaces[main.activeSurfaceId ?? ""],
+  );
+  const mainHasChat = treeContainsChat(layoutState, main.tree);
+
+  if (rightHasChat && (layoutState.activeRegionId === "right" || !mainActiveIsChat)) {
+    if (layoutState.activeRegionId === "right" || !mainHasChat) {
+      return "right";
+    }
+    if (
+      right.activeSurfaceId &&
+      isChatSurface(layoutState.surfaces[right.activeSurfaceId]) &&
+      !mainActiveIsChat
+    ) {
+      return "right";
+    }
+  }
+
+  if (
+    main.tree?.type === "split" &&
+    main.tree.direction === "row" &&
+    treeContainsChat(layoutState, main.tree.children[1]) &&
+    !treeContainsChat(layoutState, main.tree.children[0]) &&
+    !treeContainsOnlyFiles(layoutState, main.tree.children[0])
+  ) {
+    return "right";
+  }
+
+  return "left";
+}
+
+export function resolvePreviewSide(
+  mode: PreviewPlacementMode,
+  activeChatSide: ChatSide,
+): ResolvedPreviewSide {
+  if (mode === "pinned") return "pinned";
+  if (mode === "left" || mode === "right") return mode;
+  return activeChatSide === "left" ? "right" : "left";
+}
+
+export function findFilesSurfaceId(
+  layoutState: WorkbenchLayoutState,
+  preferredSurfaceId?: string | null,
+): string | null {
+  if (
+    preferredSurfaceId &&
+    layoutState.surfaces[preferredSurfaceId]?.kind === "files" &&
+    findSurfaceRegion(layoutState, preferredSurfaceId) !== null
+  ) {
+    return preferredSurfaceId;
+  }
+  for (const regionId of ["right", "main", "bottom"] as const) {
+    const region = layoutState.regions[regionId];
+    if (!region?.tree) continue;
+    for (const id of surfaceIdsInTree(region.tree)) {
+      if (layoutState.surfaces[id]?.kind === "files") return id;
+    }
+  }
+  return null;
+}
+
+export function isFilesDockedLeft(
+  layoutState: WorkbenchLayoutState,
+  filesSurfaceId: string,
+): boolean {
+  const regionId = findSurfaceRegion(layoutState, filesSurfaceId);
+  if (regionId !== "main") return false;
+  const mainTree = layoutState.regions.main.tree;
+  if (!mainTree) return false;
+  if (mainTree.type === "split" && mainTree.direction === "row") {
+    return findLeaf(mainTree.children[0], filesSurfaceId) !== null;
+  }
+  // Alone in main (or tabbed in main while chat is in right).
+  return !treeContainsChat(layoutState, mainTree);
+}
+
+export function isFilesDockedRight(
+  layoutState: WorkbenchLayoutState,
+  filesSurfaceId: string,
+): boolean {
+  return (
+    findSurfaceRegion(layoutState, filesSurfaceId) === "right" &&
+    layoutState.regions.right.mode === "open"
+  );
+}
+
+let placementNodeSeq = 0;
+const defaultPlacementIds: IdFactory = (prefix) =>
+  `${prefix}-place-${(placementNodeSeq += 1)}`;
+
+function addTabToFirstLeaf(node: TileNode, surfaceId: string): TileNode {
+  const first = leaves(node)[0];
+  if (!first) return { id: defaultPlacementIds("leaf"), type: "leaf", surfaceId };
+  const add = (current: TileNode): TileNode => {
+    if (current.type === "leaf") {
+      if (current.id !== first.id) return current;
+      const existing = current.tabSurfaceIds?.length
+        ? [...current.tabSurfaceIds, current.surfaceId]
+        : [current.surfaceId];
+      return {
+        ...current,
+        surfaceId,
+        tabSurfaceIds: [...new Set([...existing, surfaceId])],
+      };
+    }
+    return {
+      ...current,
+      children: [add(current.children[0]), add(current.children[1])],
+    };
+  };
+  return add(node);
+}
+
+/**
+ * Pure layout transform that places the `files` surface on the LEFT side of
+ * `main` (never touching `left` RailRegion). When `main` holds a chat surface,
+ * splits `main` horizontally (`direction: "row"`) with `files` in `children[0]`
+ * and the chat tree in `children[1]`. When chat is in `right`, places `files`
+ * in `main`.
+ */
+export function buildLeftDockedLayout(
+  state: WorkbenchLayoutState,
+  filesSurfaceId: string,
+  ids: IdFactory = defaultPlacementIds,
+): WorkbenchLayoutState {
+  const surface = state.surfaces[filesSurfaceId];
+  if (!surface) return state;
+  if (surface.closePolicy === "locked" || surface.regionClaim === "exclusive") {
+    return state;
+  }
+  if (regionHasExclusiveOccupant(state, "main", filesSurfaceId)) {
+    return state;
+  }
+
+  if (isFilesDockedLeft(state, filesSurfaceId)) {
+    const main = state.regions.main;
+    const nextTree = main.tree
+      ? activateSurfaceInTree(main.tree, filesSurfaceId)
+      : main.tree;
+    if (
+      state.activeRegionId === "main" &&
+      state.activeSurfaceId === filesSurfaceId &&
+      main.activeSurfaceId === filesSurfaceId &&
+      nextTree === main.tree
+    ) {
+      return state;
+    }
+    return {
+      ...state,
+      activeRegionId: "main",
+      activeSurfaceId: filesSurfaceId,
+      regions: {
+        ...state.regions,
+        main: {
+          ...main,
+          tree: nextTree,
+          activeSurfaceId: filesSurfaceId,
+        },
+      },
+    };
+  }
+
+  const sourceRegionId = findSurfaceRegion(state, filesSurfaceId);
+  if (!sourceRegionId) return state;
+
+  let next: WorkbenchLayoutState = {
+    ...state,
+    regions: { ...state.regions },
+    surfaces: {
+      ...state.surfaces,
+      [filesSurfaceId]: { ...surface, regionAffinity: "main" },
+    },
+  };
+
+  // Detach from source region.
+  const sourceRegion = state.regions[sourceRegionId];
+  const detachedSourceTree = sourceRegion.tree
+    ? closeLeaf(sourceRegion.tree, filesSurfaceId)
+    : null;
+  if (detachedSourceTree === null && isOptionalRegion(sourceRegionId)) {
+    next.regions[sourceRegionId] = {
+      ...sourceRegion,
+      capabilities: { ...sourceRegion.capabilities },
+      mode: "closed",
+      tree: null,
+      previousTree: null,
+      activeSurfaceId: null,
+    };
+  } else {
+    const surviving =
+      detachedSourceTree &&
+      sourceRegion.activeSurfaceId &&
+      findLeaf(detachedSourceTree, sourceRegion.activeSurfaceId)
+        ? sourceRegion.activeSurfaceId
+        : leaves(detachedSourceTree)[0]?.surfaceId ?? null;
+    next.regions[sourceRegionId] = {
+      ...sourceRegion,
+      capabilities: { ...sourceRegion.capabilities },
+      tree: detachedSourceTree,
+      activeSurfaceId: surviving,
+    };
+  }
+
+  // Scrub from any preserved previousTrees.
+  for (const regionId of ["main", "right", "bottom"] as const) {
+    const reg = next.regions[regionId];
+    if (!reg.previousTree) continue;
+    const scrubbed = closeLeaf(reg.previousTree, filesSurfaceId);
+    if (scrubbed !== reg.previousTree) {
+      next.regions[regionId] = {
+        ...reg,
+        capabilities: { ...reg.capabilities },
+        previousTree: scrubbed,
+      };
+    }
+  }
+
+  // Place into `main` on the left side.
+  const main = next.regions.main;
+  const existingMainTree = main.tree ? closeLeaf(main.tree, filesSurfaceId) : null;
+  const movedLeaf: TileLeaf = {
+    id: ids("leaf"),
+    type: "leaf",
+    surfaceId: filesSurfaceId,
+  };
+  let nextMainTree: TileNode;
+  if (!existingMainTree) {
+    nextMainTree = movedLeaf;
+  } else if (treeContainsChat(next, existingMainTree)) {
+    nextMainTree = {
+      id: ids("split"),
+      type: "split",
+      direction: "row",
+      children: [movedLeaf, existingMainTree],
+      sizes: [0.5, 0.5],
+    };
+  } else {
+    nextMainTree = addTabToFirstLeaf(existingMainTree, filesSurfaceId);
+  }
+
+  next.regions.main = {
+    ...main,
+    capabilities: { ...main.capabilities },
+    mode: "open",
+    tree: nextMainTree,
+    activeSurfaceId: filesSurfaceId,
+  };
+  next = {
+    ...next,
+    activeRegionId: "main",
+    activeSurfaceId: filesSurfaceId,
+    ...(next.maximized?.surfaceId === filesSurfaceId ? { maximized: null } : {}),
+  };
+
+  return removeUnreferencedSurfaces(ensureMainInvariant(next, ids));
+}
+
+export function applyPreviewPlacementToLayout(
+  port: LayoutPort,
+  filesSurfaceId: string,
+  mode: PreviewPlacementMode,
+): ResolvedPreviewSide {
+  const activeChatSide = resolveActiveChatSide(port.state);
+  const resolved = resolvePreviewSide(mode, activeChatSide);
+
+  if (resolved === "pinned") {
+    const regionId = findSurfaceRegion(port.state, filesSurfaceId);
+    if (regionId === "right" && port.state.regions.right.mode !== "open") {
+      port.openRegion("right");
+    }
+    return "pinned";
+  }
+
+  if (resolved === "right") {
+    if (!isFilesDockedRight(port.state, filesSurfaceId)) {
+      markSurfaceRelocating(filesSurfaceId);
+      const currentRegion = findSurfaceRegion(port.state, filesSurfaceId);
+      if (currentRegion === "right") {
+        port.openRegion("right");
+        port.focusSurface(filesSurfaceId);
+      } else {
+        port.moveSurface(filesSurfaceId, "right");
+      }
+    }
+    return "right";
+  }
+
+  // resolved === "left"
+  if (!isFilesDockedLeft(port.state, filesSurfaceId)) {
+    markSurfaceRelocating(filesSurfaceId);
+    const next = buildLeftDockedLayout(port.state, filesSurfaceId);
+    if (next !== port.state) {
+      port.restoreLayout(next);
+    }
+  }
+  return "left";
+}
+
+export function usePreviewPlacement(surfaceId?: string | null) {
+  const mode = usePreviewPlacementMode();
+  const layout = useLayoutPortOptional();
+  const activeChatSide: ChatSide = layout
+    ? resolveActiveChatSide(layout.state)
+    : "left";
+  const resolvedSide = resolvePreviewSide(mode, activeChatSide);
+  const lastAutoChatSideRef = useRef<ChatSide | null>(null);
+
+  const selectPlacement = useCallback(
+    (nextMode: PreviewPlacementMode) => {
+      setPreviewPlacement(nextMode);
+      if (!layout) return;
+      const targetId = findFilesSurfaceId(layout.state, surfaceId);
+      if (!targetId) return;
+      applyPreviewPlacementToLayout(layout, targetId, nextMode);
+    },
+    [layout, surfaceId],
+  );
+
+  // Reactively re-dock opposite the active chat whenever `mode === "auto"`
+  // and the active chat switches sides (left <-> right).
+  useEffect(() => {
+    if (mode !== "auto" || !layout) {
+      lastAutoChatSideRef.current = null;
+      return;
+    }
+    const targetId = findFilesSurfaceId(layout.state, surfaceId);
+    if (!targetId) return;
+    const prevChatSide = lastAutoChatSideRef.current;
+    lastAutoChatSideRef.current = activeChatSide;
+    // Skip re-docking on initial mount unless chat already switched sides or
+    // files is on the same side as chat.
+    const desiredSide = resolvePreviewSide("auto", activeChatSide);
+    const alreadyAligned =
+      desiredSide === "right"
+        ? isFilesDockedRight(layout.state, targetId)
+        : isFilesDockedLeft(layout.state, targetId);
+    if (alreadyAligned) return;
+    if (prevChatSide !== null && prevChatSide === activeChatSide) return;
+    applyPreviewPlacementToLayout(layout, targetId, "auto");
+  }, [activeChatSide, layout, mode, surfaceId]);
+
+  return useMemo(
+    () => ({
+      mode,
+      activeChatSide,
+      resolvedSide,
+      isPinned: mode === "pinned",
+      selectPlacement,
+    }),
+    [activeChatSide, mode, resolvedSide, selectPlacement],
+  );
+}
+
+/** Tests only. */
+export function resetPreviewPlacementForTest(): void {
+  currentPlacement = "auto";
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.removeItem(PREVIEW_PLACEMENT_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
+  for (const timer of relocatingSurfaces.values()) {
+    if (timer) clearTimeout(timer);
+  }
+  relocatingSurfaces.clear();
+  relocatedExplorerSnapshots.clear();
+  relocatedBinaryEditSnapshots.clear();
+  for (const listener of [...placementListeners]) listener();
+}

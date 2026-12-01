@@ -59,6 +59,8 @@ import { enforceViewSlotLocks, getActiveViewSlotLocks } from "./viewSlotLocks";
 import { paneContributionIdForSurface } from "@/ui/workbench/surfaces/surfacePaneIds";
 import { uiDebug } from "@/lib/uiLog";
 import { validateNativeSurfaceState, type NativeSurfaceStateTransfer } from "@/ui/workbench/contracts/nativeSurfaceState";
+import { getPreviewPlacement } from "@/stores/workbench/explorer/previewPlacement";
+import { surfaceIdsInTree, type SurfaceInstance } from "@/ui/workbench/protocol";
 
 const PERSIST_DEBOUNCE_MS = 250;
 export const LAYOUT_SURFACE_CLOSED_EVENT = "lens:surface-closed";
@@ -397,7 +399,28 @@ export function LayoutStoreProvider({
 
   const cleanTransientRegions = useCallback(() => {
     uiDebug("layout", "cleanTransientRegions (new-chat clean slate)");
-    commit((prev) => cleanTransientRegionsOp(prev));
+    commit((prev) => {
+      const cleaned = cleanTransientRegionsOp(prev);
+      if (getPreviewPlacement() !== "pinned") return cleaned;
+      const prevRight = prev.regions.right;
+      const hasPinnedFilesInRight =
+        prevRight.mode === "open" &&
+        prevRight.tree != null &&
+        surfaceIdsInTree(prevRight.tree).some(
+          (id) => prev.surfaces[id]?.kind === "files",
+        );
+      if (!hasPinnedFilesInRight) return cleaned;
+      const preservedSurfaces: Record<string, SurfaceInstance> = {};
+      for (const id of surfaceIdsInTree(prevRight.tree)) {
+        const surface = prev.surfaces[id];
+        if (surface) preservedSurfaces[id] = surface;
+      }
+      return {
+        ...cleaned,
+        surfaces: { ...cleaned.surfaces, ...preservedSurfaces },
+        regions: { ...cleaned.regions, right: prevRight },
+      };
+    });
   }, [commit]);
 
   const collapseRegion = useCallback(

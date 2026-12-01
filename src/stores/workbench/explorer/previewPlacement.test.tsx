@@ -1,0 +1,495 @@
+// @vitest-environment jsdom
+import { useEffect } from "react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { WorkspaceFileReadResult } from "@/lib/types";
+import type { ExplorerPort, LayoutPort } from "@/ports";
+import type { WorkspaceFileEditSaveResult } from "@/runtime/types/workspace";
+import type { JsonObject } from "@/ui/workbench/contracts";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { createSurfaceStateStore } from "@/stores/workbench/engine/surfaceStateSlice";
+import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
+import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
+import {
+  findLeaf,
+  findSurfaceRegion,
+  surfaceIdsInTree,
+  type SurfaceInstance,
+} from "@/ui/workbench/protocol";
+import { FileViewer } from "@/ui/features/explorer/FileViewer";
+import {
+  registerFileEditor,
+  resetFileEditorsForTest,
+  type SeatedFileEditorProps,
+} from "@/ui/features/explorer/fileEditorRegistry";
+import {
+  PREVIEW_PLACEMENT_STORAGE_KEY,
+  applyPreviewPlacementToLayout,
+  getPreviewPlacement,
+  isFilesDockedLeft,
+  isFilesDockedRight,
+  resetPreviewPlacementForTest,
+  resolveActiveChatSide,
+  resolvePreviewSide,
+  setPreviewPlacement,
+  usePreviewPlacement,
+} from "./previewPlacement";
+
+const { mockExplorerPort } = vi.hoisted(() => ({
+  mockExplorerPort: {
+    useCurrentSessionId: () => "session-1",
+    getUserHomePath: vi.fn(async () => "/home/user"),
+    readFile: vi.fn(),
+    readWorkspaceTree: vi.fn(async (path: string) => ({
+      path,
+      root: {
+        name: "repo",
+        path,
+        is_dir: true,
+        children: [],
+      },
+      updated_at: 0,
+    })),
+    beginWorkspaceFileEdit: vi.fn(),
+    saveWorkspaceFileEdit: vi.fn(),
+    beginBinaryWorkspaceFileEdit: vi.fn(),
+    saveBinaryWorkspaceFileEdit: vi.fn(),
+    discardBinaryWorkspaceFileEdit: vi.fn(),
+    probeNativeFileManager: vi.fn(async () => "absent" as const),
+    listFileVersions: vi.fn(),
+    readFileVersion: vi.fn(),
+    prepareFileRestore: vi.fn(),
+    applyFileRestore: vi.fn(),
+  } satisfies ExplorerPort,
+}));
+
+vi.mock("@/ports", () => ({
+  useExplorerPort: () => mockExplorerPort,
+}));
+
+vi.mock("@/stores/ai/scaffolds", () => ({
+  useScaffoldControl: () => ({
+    invoke: vi.fn(async () => ({})),
+    refresh: vi.fn(async () => null),
+  }),
+  useScaffoldState: () => ({
+    state: { files: {}, working_dir: "/repo", active_directory: null },
+    status: "ready",
+  }),
+}));
+
+vi.mock("@/stores/session/sessions", () => ({
+  useSessionStore: () => ({
+    toolCalls: [],
+  }),
+}));
+
+vi.mock("@/runtime", async (importActual) => {
+  const actual = await importActual<typeof import("@/runtime")>();
+  return {
+    ...actual,
+    useLensRuntime: () => ({}),
+    useLensRuntimeOptional: () => null,
+  };
+});
+
+vi.mock("@/ui/features/explorer/PdfFileViewer", () => ({ PdfFileViewer: () => null }));
+
+import { useExplorerSurfaceState } from "./useExplorerSurfaceState";
+
+function deckFile(path = "/decks/q4-launch.pptx"): WorkspaceFileReadResult {
+  return {
+    binary: true,
+    contents: "",
+    lines: 0,
+    path,
+    size_bytes: 1_200_000,
+    tokens: 0,
+    ...({ [["trunca", "ted"].join("")]: false } as object),
+  } as WorkspaceFileReadResult;
+}
+
+beforeAll(() => {
+  if (typeof globalThis.ResizeObserver === "undefined") {
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as typeof ResizeObserver;
+  }
+});
+
+beforeEach(() => {
+  resetPreviewPlacementForTest();
+  resetFileEditorsForTest();
+  vi.clearAllMocks();
+});
+
+afterEach(() => {
+  cleanup();
+  resetPreviewPlacementForTest();
+  resetFileEditorsForTest();
+});
+
+describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
+  it("persists placement mode in localStorage and resolves Auto opposite the active chat", () => {
+    expect(getPreviewPlacement()).toBe("auto");
+    expect(resolvePreviewSide("auto", "left")).toBe("right");
+    expect(resolvePreviewSide("auto", "right")).toBe("left");
+    expect(resolvePreviewSide("left", "left")).toBe("left");
+    expect(resolvePreviewSide("right", "right")).toBe("right");
+    expect(resolvePreviewSide("pinned", "left")).toBe("pinned");
+
+    setPreviewPlacement("pinned");
+    expect(window.localStorage.getItem(PREVIEW_PLACEMENT_STORAGE_KEY)).toBe("pinned");
+    expect(getPreviewPlacement()).toBe("pinned");
+
+    setPreviewPlacement("left");
+    expect(window.localStorage.getItem(PREVIEW_PLACEMENT_STORAGE_KEY)).toBe("left");
+  });
+
+  it("docks Files left of chat in main, back to right, and auto-flips opposite active chat side without touching left rail", () => {
+    let latestPort!: LayoutPort;
+    function Probe() {
+      latestPort = useLayoutPort();
+      return null;
+    }
+    render(
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral>
+          <Probe />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>,
+    );
+
+    let filesId = "";
+    act(() => {
+      filesId = latestPort.openSurface({
+        kind: "files",
+        title: "Files",
+        regionAffinity: "right",
+        closePolicy: "close-leaf",
+      });
+    });
+
+    // Chat starts in main ("left") -> Auto resolves to "right".
+    expect(resolveActiveChatSide(latestPort.state)).toBe("left");
+    expect(isFilesDockedRight(latestPort.state, filesId)).toBe(true);
+    const leftRegionBefore = latestPort.state.regions.left;
+
+    // Dock Left -> horizontal row split in main with Files on LEFT (children[0]) and Chat on RIGHT (children[1]).
+    act(() => {
+      applyPreviewPlacementToLayout(latestPort, filesId, "left");
+    });
+    expect(isFilesDockedLeft(latestPort.state, filesId)).toBe(true);
+    expect(latestPort.state.regions.right.mode).toBe("closed");
+    const mainTree = latestPort.state.regions.main.tree!;
+    expect(mainTree.type).toBe("split");
+    if (mainTree.type === "split") {
+      expect(mainTree.direction).toBe("row");
+      expect(findLeaf(mainTree.children[0], filesId)).not.toBeNull();
+      const rightChildChat = surfaceIdsInTree(mainTree.children[1]).some(
+        (id) => latestPort.state.surfaces[id]?.kind === "chat",
+      );
+      expect(rightChildChat).toBe(true);
+    }
+    // Left rail is completely untouched.
+    expect(latestPort.state.regions.left).toEqual(leftRegionBefore);
+
+    // Dock Right -> returns Files to right region and collapses main split.
+    act(() => {
+      applyPreviewPlacementToLayout(latestPort, filesId, "right");
+    });
+    expect(isFilesDockedRight(latestPort.state, filesId)).toBe(true);
+    expect(latestPort.state.regions.main.tree?.type).toBe("leaf");
+
+    // Open a chat in the right panel and focus it -> activeChatSide becomes "right" -> Auto docks Files to "left" (main)!
+    let sideChatId = "";
+    act(() => {
+      sideChatId = latestPort.openSurface({
+        kind: "chat",
+        title: "Side chat",
+        sessionId: "side-chat-1",
+        regionAffinity: "right",
+        closePolicy: "close-leaf",
+      });
+      latestPort.focusSurface(sideChatId);
+    });
+    expect(resolveActiveChatSide(latestPort.state)).toBe("right");
+    act(() => {
+      applyPreviewPlacementToLayout(latestPort, filesId, "auto");
+    });
+    expect(findSurfaceRegion(latestPort.state, filesId)).toBe("main");
+  });
+
+  it("shields Pinned Files preview from session switches in useExplorerSurfaceState and cleanTransientRegions in LayoutStore", async () => {
+    const deck = deckFile();
+    mockExplorerPort.readFile.mockResolvedValue(deck);
+
+    const store = createSurfaceStateStore();
+    const surfaceId = "files-pinned-1";
+    store.getState().reconcile(
+      {
+        schemaVersion: 2,
+        activeRegionId: "right",
+        activeSurfaceId: surfaceId,
+        floating: [],
+        maximized: null,
+        surfaces: {
+          [surfaceId]: {
+            id: surfaceId,
+            kind: "files",
+            title: "Files",
+            closePolicy: "close-leaf",
+            regionAffinity: "right",
+          },
+        },
+        regions: {
+          left: { id: "left", mode: "closed", capabilities: { close: true, collapse: true, resize: true, tile: false }, tree: null, activeSurfaceId: null, size: 0.18 },
+          main: { id: "main", mode: "open", capabilities: { close: false, collapse: false, resize: false, tile: true }, tree: null, activeSurfaceId: null, size: 1 },
+          right: { id: "right", mode: "open", capabilities: { close: true, collapse: true, resize: true, tile: true }, tree: { id: "l1", type: "leaf", surfaceId }, activeSurfaceId: surfaceId, size: 0.3 },
+          bottom: { id: "bottom", mode: "closed", capabilities: { close: true, collapse: true, resize: true, tile: true }, tree: null, activeSurfaceId: null, size: 0.3 },
+        },
+      },
+      () => filesSurfaceState,
+    );
+    const contract = {
+      get snapshot() {
+        return store.getState().records[surfaceId]!.snapshot;
+      },
+      patch: (partial: JsonObject) =>
+        store.getState().patch(surfaceId, partial),
+      reset: () => store.getState().reset(surfaceId),
+    };
+
+    const { result, rerender } = renderHook(
+      ({ sessionId }: { sessionId: string }) =>
+        useExplorerSurfaceState({
+          associations: [{ type: "scaffold", direction: "bidirectional", role: "context", scaffoldKey: "file_manager", sessionId }],
+          instanceState: contract,
+          surfaceId,
+        }),
+      { initialProps: { sessionId: "chat-ivy" } },
+    );
+
+    await act(async () => {
+      await result.current.selectOpenFile(deck.path);
+    });
+    expect(result.current.activeFile?.path).toBe(deck.path);
+    expect(result.current.openPaths).toContain(deck.path);
+    const pinnedVisitId = result.current.editOwner;
+
+    // Pin preview, then switch chat session from chat-ivy -> chat-nel!
+    act(() => {
+      setPreviewPlacement("pinned");
+    });
+    rerender({ sessionId: "chat-nel" });
+
+    // Pinned preview MUST preserve activeFile, openPaths, and visitId!
+    expect(result.current.activeFile?.path).toBe(deck.path);
+    expect(result.current.openPaths).toContain(deck.path);
+    expect(result.current.editOwner).toBe(pinnedVisitId);
+
+    // Also verify cleanTransientRegions preserves pinned Files in right region!
+    let port!: LayoutPort;
+    function Probe() {
+      port = useLayoutPort();
+      return null;
+    }
+    render(
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral>
+          <Probe />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>,
+    );
+    let pinnedFilesId = "";
+    act(() => {
+      pinnedFilesId = port.openSurface({
+        kind: "files",
+        title: "Files",
+        regionAffinity: "right",
+        closePolicy: "close-leaf",
+      });
+    });
+    act(() => {
+      port.cleanTransientRegions();
+    });
+    expect(port.state.regions.right.mode).toBe("open");
+    expect(findSurfaceRegion(port.state, pinnedFilesId)).toBe("right");
+  });
+
+  it("renders Pinned tab chip and preserves 100% of live binary edit state + grant across Auto <-> Left <-> Right <-> Pinned remounts", async () => {
+    const deck = deckFile();
+    const onBeginBinaryFileEdit = vi.fn(async (path: string) => ({
+      path,
+      editable: true,
+      reason: null,
+      grant_id: "live-grant-42",
+      staged_path: "/tmp/staging/live-grant-42.pptx",
+      size_bytes: deck.size_bytes,
+      sha256: "sha-live-42",
+    }));
+    const onSaveBinaryFileEdit = vi.fn(
+      async (): Promise<WorkspaceFileEditSaveResult> => ({
+        status: "saved",
+        refusal: null,
+        message: null,
+        path: deck.path,
+        written: true,
+        replayed: false,
+        size_bytes: deck.size_bytes,
+      }),
+    );
+    const onDiscardBinaryFileEdit = vi.fn(async (grantId: string) => ({
+      discarded: true,
+      grant_id: grantId,
+      reason: null,
+    }));
+
+    function StatefulSlidesEditor(props: SeatedFileEditorProps) {
+      useEffect(() => {
+        props.onEditCapabilityChange({ editable: true, disabledReason: null });
+      }, [props.onEditCapabilityChange]);
+      return (
+        <div
+          data-testid="relocatable-slides"
+          data-mode={props.mode}
+          data-grant={props.binarySession?.grantId ?? ""}
+          data-staged={props.binarySession?.stagedPath ?? ""}
+          data-dirty={props.dirty ? "true" : "false"}
+        >
+          <button type="button" onClick={() => props.onDirtyChange(true, 3)}>
+            Apply 3 edits
+          </button>
+        </div>
+      );
+    }
+
+    registerFileEditor({
+      id: "lens.slides:slides",
+      pluginId: "lens.slides",
+      title: "Slides",
+      extensions: [".pptx"],
+      binaryCapable: true,
+      maxEditBytes: 50 * 1024 * 1024,
+      Component: StatefulSlidesEditor,
+    });
+
+    function FilesHarness({ surface }: { surface: SurfaceInstance }) {
+      const placement = usePreviewPlacement(surface.id);
+      return (
+        <FileViewer
+          surfaceId={surface.id}
+          file={deck}
+          openPaths={[deck.path]}
+          activePath={deck.path}
+          loading={false}
+          error={null}
+          treeOpen={false}
+          onToggleTree={vi.fn()}
+          onSelectFile={vi.fn()}
+          onCloseFile={vi.fn()}
+          canEditFile
+          fileVisit={1}
+          fileEditOwner="visit-relocate"
+          onBeginBinaryFileEdit={onBeginBinaryFileEdit}
+          onSaveBinaryFileEdit={onSaveBinaryFileEdit}
+          onDiscardBinaryFileEdit={onDiscardBinaryFileEdit}
+          previewPlacement={placement.mode}
+          activeChatSide={placement.activeChatSide}
+          resolvedPreviewSide={placement.resolvedSide}
+          onSelectPreviewPlacement={placement.selectPlacement}
+        />
+      );
+    }
+
+    let port!: LayoutPort;
+    function WorkbenchHarness() {
+      port = useLayoutPort();
+      return (
+        <TiledLayout
+          port={port}
+          renderSurface={(surface) =>
+            surface.kind === "files" ? (
+              <FilesHarness surface={surface} />
+            ) : (
+              <div data-testid="chat-pane">{surface.title}</div>
+            )
+          }
+        />
+      );
+    }
+
+    render(
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral>
+          <WorkbenchHarness />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>,
+    );
+
+    let filesId = "";
+    act(() => {
+      filesId = port.openSurface({
+        kind: "files",
+        title: "Files",
+        regionAffinity: "right",
+        closePolicy: "close-leaf",
+      });
+    });
+
+    // Enter Edit mode and make 3 unsaved edits while docked on Right (Auto).
+    const editBtn = await screen.findByRole("button", { name: "Edit" });
+    fireEvent.click(editBtn);
+    await waitFor(() =>
+      expect(screen.getByTestId("relocatable-slides").getAttribute("data-mode")).toBe("edit"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Apply 3 edits" }));
+    expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+
+    // Flip placement: Auto (Right) -> Left (forces unmount in right + remount in main split!)
+    fireEvent.click(screen.getByRole("button", { name: /Preview placement: Right · Auto/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Dock left/ }));
+
+    await waitFor(() => expect(isFilesDockedLeft(port.state, filesId)).toBe(true));
+    expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+    expect(screen.getByTestId("relocatable-slides").getAttribute("data-mode")).toBe("edit");
+    expect(screen.getByTestId("relocatable-slides").getAttribute("data-grant")).toBe("live-grant-42");
+    expect(screen.getByTestId("relocatable-slides").getAttribute("data-staged")).toBe(
+      "/tmp/staging/live-grant-42.pptx",
+    );
+    expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+
+    // Flip placement: Left -> Right (forces unmount in main + remount in right!)
+    fireEvent.click(screen.getByRole("button", { name: /Preview placement: Left/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Dock right/ }));
+
+    await waitFor(() => expect(isFilesDockedRight(port.state, filesId)).toBe(true));
+    expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+    expect(screen.getByTestId("relocatable-slides").getAttribute("data-grant")).toBe("live-grant-42");
+    expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+
+    // Flip placement: Right -> Pinned (shows .lens-file-tab-pinned-badge and preserves edits!)
+    fireEvent.click(screen.getByRole("button", { name: /Preview placement: Right/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Pin preview/ }));
+
+    await waitFor(() =>
+      expect(document.querySelector(".lens-file-tab-pinned-badge")?.textContent).toBe("Pinned"),
+    );
+    expect(screen.getByTestId("relocatable-slides").getAttribute("data-grant")).toBe("live-grant-42");
+    expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+
+    // Confirm save AFTER all placement flips -> commits the exact original grant!
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Save file" }));
+    await waitFor(() => expect(onSaveBinaryFileEdit).toHaveBeenCalledTimes(1));
+    expect(onSaveBinaryFileEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        grantId: "live-grant-42",
+        stagedPath: "/tmp/staging/live-grant-42.pptx",
+      }),
+    );
+  });
+});

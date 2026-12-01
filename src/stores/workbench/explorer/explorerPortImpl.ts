@@ -33,6 +33,12 @@ export function useExplorerPortImpl(): ExplorerPort {
       beginWorkspaceFileEdit: (path, visitId) =>
         runtime.workspace.beginFileEdit(path, visitId),
       saveWorkspaceFileEdit: (input) => runtime.workspace.saveFileEdit(input),
+      beginBinaryWorkspaceFileEdit: (path, visitId) =>
+        runtime.workspace.beginStagedBinaryFileEdit(path, visitId),
+      saveBinaryWorkspaceFileEdit: (input) =>
+        runtime.workspace.saveStagedBinaryFileEdit(input),
+      discardBinaryWorkspaceFileEdit: (grantId, visitId = null) =>
+        runtime.workspace.discardBinaryFileEdit(grantId, visitId),
       probeNativeFileManager: async (sessionId) => {
         // Records exist only for a live agent's mounted scaffolds.
         const states = await runtime.scaffolds.listStates(sessionId);

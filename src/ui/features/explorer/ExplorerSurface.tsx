@@ -11,6 +11,7 @@ import {
   useExplorerSurfaceState,
   useFileVersionRecovery,
 } from "@/stores/workbench/explorer";
+import { usePreviewPlacement } from "@/stores/workbench/explorer/previewPlacement";
 import { useContextScopeSnapshot } from "@/stores/workbench/layout";
 import { scaffoldAssociationsFromSurfaceAssociations } from "@/ui/workbench/contracts/scaffoldAssociations";
 import { ResizeHandle } from "@/ui/design/patterns";
@@ -46,7 +47,9 @@ export function ExplorerSurface({
     () => scaffoldAssociationsFromSurfaceAssociations(pane?.associations),
     [pane?.associations],
   );
+  const surfaceId = pane?.surfaceId ?? pane?.id ?? contract?.identity?.surfaceId ?? null;
   const contextScopeSnapshot = useContextScopeSnapshot();
+  const previewPlacement = usePreviewPlacement(surfaceId);
   const explorer = useExplorerSurfaceState({
     associations:
       contract?.capabilities.scaffold.available === true
@@ -58,6 +61,7 @@ export function ExplorerSurface({
     contextScopeSnapshot,
     instanceState: contract?.instanceState,
     preferredScaffoldKey: FILES_SCAFFOLD_KEY,
+    surfaceId,
   });
   const { syncFileToContext, removeFileFromContext, openPaths, readingPaths } = explorer;
   const syncedPaths = explorer.syncedPaths;
@@ -174,6 +178,8 @@ export function ExplorerSurface({
         <FileViewer
           file={explorer.activeFile}
           projectRoot={activeProjectRoot}
+          surfaceId={surfaceId}
+          cwd={explorer.workingDir ?? activeProjectRoot}
           renderReview={(file, kind) => (
             <Suspense fallback={<div role="status" aria-label="Opening file review" />}>
               <FileReviewHost key={file.path} path={file.path} kind={kind} projectRoot={activeProjectRoot} />
@@ -200,6 +206,14 @@ export function ExplorerSurface({
           onOpenWorkspaceFileEdit={explorer.openWorkspaceFileEdit}
           onPrepareBinaryFileEdit={explorer.prepareBinaryFileEdit}
           onSaveFile={explorer.saveFile}
+          onBeginBinaryFileEdit={explorer.beginBinaryFileEdit}
+          onSaveBinaryFileEdit={explorer.saveBinaryFileEdit}
+          onDiscardBinaryFileEdit={explorer.discardBinaryFileEdit}
+          onBinaryFileSaved={explorer.refreshFile}
+          previewPlacement={previewPlacement.mode}
+          activeChatSide={previewPlacement.activeChatSide}
+          resolvedPreviewSide={previewPlacement.resolvedSide}
+          onSelectPreviewPlacement={previewPlacement.selectPlacement}
           onRefreshCleanPreview={explorer.refreshCleanPreview}
           leaveGuardRef={leaveGuardRef}
           fileComments={comments.margin}

@@ -3,6 +3,8 @@ import type {
 } from "@/lib/types";
 import type { ContextSnapshot } from "@/lib/types";
 import type {
+  WorkspaceStagedBinaryFileEditBeginResult,
+  WorkspaceBinaryFileEditDiscardResult,
   WorkspaceFileEditBeginResult,
   WorkspaceFileEditSaveResult,
   WorkspaceTreeResult,
@@ -61,6 +63,27 @@ export interface ExplorerPort {
     actionId: string;
     visitId: string | null;
   }): Promise<WorkspaceFileEditSaveResult>;
+  /**
+   * Session-independent binary edit door (<= 50 MiB): copies the selected
+   * regular file into a private host-owned staging copy and mints a grant.
+   */
+  beginBinaryWorkspaceFileEdit(
+    path: string,
+    visitId: string | null,
+  ): Promise<WorkspaceStagedBinaryFileEditBeginResult>;
+  /** Confirmed atomic save of a verified private binary staging copy. */
+  saveBinaryWorkspaceFileEdit(input: {
+    grantId: string;
+    path: string;
+    stagedPath: string;
+    actionId: string;
+    visitId: string | null;
+  }): Promise<WorkspaceFileEditSaveResult>;
+  /** Delete the private staging copy and revoke a binary edit grant. */
+  discardBinaryWorkspaceFileEdit(
+    grantId: string,
+    visitId?: string | null,
+  ): Promise<WorkspaceBinaryFileEditDiscardResult>;
   /**
    * Whether this session has a live file_manager right now, answered by the
    * backend (never a cached state map). Rejects when the answer is unavailable.

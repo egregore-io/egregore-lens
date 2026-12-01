@@ -23,6 +23,7 @@ import { ChatMarkdownTable } from "./ChatMarkdownTable";
 import {
   linkifyBareLocalFilePaths,
   MarkdownPathLink,
+  sanitizeTrailingPathPunctuation,
 } from "./MarkdownPathLink";
 
 type AnchorProps = ComponentProps<typeof MarkdownPathLink>;
@@ -52,9 +53,28 @@ const withGenerated = new WeakMap<object, ComponentType<AnchorProps>>();
 function generatedFirst(caller: ComponentType<AnchorProps>): ComponentType<AnchorProps> {
   let wrapped = withGenerated.get(caller);
   if (!wrapped) {
-    wrapped = function CallerLinkAfterReferences(props: AnchorProps) {
-      if (referenceMark(props.title)) return <ReferenceAwareLink {...props} />;
-      return createElement(caller, props);
+    wrapped = function CallerLinkAfterReferences({
+      "data-trailing-punct": rawTrailingPunct,
+      ...callerProps
+    }: AnchorProps) {
+      if (referenceMark(callerProps.title)) {
+        return (
+          <ReferenceAwareLink
+            {...callerProps}
+            {...(rawTrailingPunct !== undefined ? { "data-trailing-punct": rawTrailingPunct } : {})}
+          />
+        );
+      }
+      const trailingPunct = sanitizeTrailingPathPunctuation(rawTrailingPunct);
+      const rendered = createElement(caller, callerProps);
+      return trailingPunct ? (
+        <>
+          {rendered}
+          {trailingPunct}
+        </>
+      ) : (
+        rendered
+      );
     };
     withGenerated.set(caller, wrapped);
   }
@@ -63,8 +83,7 @@ function generatedFirst(caller: ComponentType<AnchorProps>): ComponentType<Ancho
 
 function BudgetedReference({ href, children, title, ...anchor }: AnchorProps) {
   const [live, place] = useReferenceSlot<HTMLSpanElement>();
-  const rawTrailingPunct = anchor["data-trailing-punct"];
-  const trailingPunct = typeof rawTrailingPunct === "string" && rawTrailingPunct ? rawTrailingPunct : undefined;
+  const trailingPunct = sanitizeTrailingPathPunctuation(anchor["data-trailing-punct"]);
   if (!live) {
     return (
       <>

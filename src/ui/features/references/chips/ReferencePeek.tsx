@@ -36,7 +36,7 @@ export type PeekTarget =
   | { kind: "question"; ownerKey: string; setId: string; questionId?: string }
   | { kind: "ticket"; alias: string }
   | { kind: "decision"; alias: string }
-  | { kind: "file"; path: string; line?: number; projectId?: string | null }
+  | { kind: "file"; path: string; line?: number; projectId?: string | null; pending?: boolean }
   | {
       kind: "scoped";
       style: "agent" | "channel" | "link";

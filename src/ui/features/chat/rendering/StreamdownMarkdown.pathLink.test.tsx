@@ -15,6 +15,7 @@ import {
   exactLocalFileCandidates,
   linkifyBareLocalFilePaths,
   parseLocalFileLink,
+  sanitizeTrailingPathPunctuation,
   splitTrailingPathPunctuation,
 } from "./MarkdownPathLink";
 
@@ -259,7 +260,15 @@ describe("trailing punctuation, bracket wrappers, and balanced internal brackets
       "/home/user/Downloads/temp/x.md):",
       "/home/user/Downloads/temp/x.md)",
     ]);
-    expect(exactLocalFileCandidates("/tmp/notes.md!", "/tmp/notes.md")).toEqual(["/tmp/notes.md!"]);
+    expect(exactLocalFileCandidates("/tmp/notes.md!", "/tmp/notes.md")).toEqual([]);
+    expect(exactLocalFileCandidates("/tmp/notes.md", "/tmp/notes.md", "!")).toEqual(["/tmp/notes.md!"]);
+    expect(exactLocalFileCandidates("/home/u/notes.md", "/home/u/notes.md", undefined, "!")).toEqual([
+      "/home/u/notes.md!",
+    ]);
+    expect(exactLocalFileCandidates("/tmp/x.md", "/tmp/x.md", "/../secret")).toEqual([]);
+    expect(sanitizeTrailingPathPunctuation("):")).toBe("):");
+    expect(sanitizeTrailingPathPunctuation("/../secret")).toBeUndefined();
+    expect(sanitizeTrailingPathPunctuation(".".repeat(17))).toBeUndefined();
     expect(exactLocalFileCandidates("/tmp/App.tsx:90:", "/tmp/App.tsx")).toEqual([]);
     expect(exactLocalFileCandidates("/tmp/x.md:42", "/tmp/x.md", "):")).toEqual([]);
     expect(exactLocalFileCandidates("/tmp/x.md#L12", "/tmp/x.md", "):")).toEqual([]);
@@ -286,12 +295,13 @@ describe("trailing punctuation, bracket wrappers, and balanced internal brackets
   });
 
   it.each([":", ",", ".", ";", "!", "?", "):", ").", "”", "’", '"', "'"])(
-    "strips trailing %s from bare absolute paths",
+    "strips trailing %s from bare absolute paths while keeping explicit destinations literal",
     (punct) => {
       const path = "/home/a/x.md";
       const out = linkifyBareLocalFilePaths(`See ${path}${punct}`);
       expect(out).toBe(`See [${path}](${path})${punct}`);
-      expect(parseLocalFileLink({ href: `${path}${punct}` })?.path).toBe(path);
+      expect(splitTrailingPathPunctuation(`${path}${punct}`)).toEqual([path, punct]);
+      expect(parseLocalFileLink({ href: `${path}${punct}` })?.path).toBe(`${path}${punct}`);
     },
   );
 

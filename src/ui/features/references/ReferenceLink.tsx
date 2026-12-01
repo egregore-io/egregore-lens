@@ -226,12 +226,11 @@ function HomePathLink({
     !reference.line &&
     rawTrailing.length > 0 &&
     reference.text.slice(0, reference.text.length - rawTrailing.length) === reference.value;
-  const absolute = hasRawTrailingOnPath
-    ? `${home}/${reference.text.slice(2)}`
-    : `${home}/${reference.value.slice(2)}${reference.line ? `:${reference.line}` : ""}`;
+  const absolute = `${home}/${reference.value.slice(2)}${reference.line ? `:${reference.line}` : ""}`;
   return (
     <MarkdownPathLink
       href={absolute}
+      {...(hasRawTrailingOnPath ? { rawTrailing } : {})}
       {...(trailingPunct ? { "data-trailing-punct": trailingPunct } : {})}
     >
       {children}

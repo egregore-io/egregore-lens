@@ -1111,7 +1111,7 @@ function settleOpenCode(tree: MdNode): MdNode | null {
   return node.type === "inlineCode" ? node : null;
 }
 
-const TRAILING_PATH_PUNCT_START = /^[),.;:!?\]}>"'\u201d\u2019\u00bb]+/;
+const TRAILING_PATH_PUNCT_START = /^[),.;:!?\]}>"'\u201d\u2019\u00bb]{1,16}/;
 
 function mdastPlainText(node: MdNode): string {
   if (node.type === "text" || node.type === "inlineCode") return node.value ?? "";

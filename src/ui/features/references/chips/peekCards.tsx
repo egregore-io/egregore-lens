@@ -69,7 +69,18 @@ export default function PeekCard(props: CardProps) {
   if (target.kind === "question") return <QuestionPeek {...props} target={target} />;
   if (target.kind === "ticket") return <TicketPeek {...props} alias={target.alias} />;
   if (target.kind === "decision") return <DecisionPeek {...props} alias={target.alias} />;
-  if (target.kind === "file") return <FilePeekCard key={JSON.stringify([target.path, target.line, target.projectId])} {...props} path={target.path} line={target.line} projectId={target.projectId ?? null} />;
+  if (target.kind === "file") {
+    return (
+      <FilePeekCard
+        key={JSON.stringify([target.path, target.line, target.projectId])}
+        {...props}
+        path={target.path}
+        line={target.line}
+        projectId={target.projectId ?? null}
+        pending={target.pending}
+      />
+    );
+  }
   if (target.kind === "person") return <PersonPeek {...props} name={target.name} role={target.role} state={target.state} />;
   if (target.kind === "scoped" && target.style === "agent") {
     return (
@@ -531,20 +542,33 @@ function sizeText(bytes: number | null | undefined): string | null {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function FilePeekCard({ path, line, projectId, ...props }: CardProps & { path: string; line?: number; projectId: string | null }) {
+function FilePeekCard({
+  path,
+  line,
+  projectId,
+  pending = false,
+  ...props
+}: CardProps & { path: string; line?: number; projectId: string | null; pending?: boolean }) {
   // A permission or a user gesture belongs to this visit, even for a small text preview.
   const runtime = useLensRuntimeOptional();
-  const [reply, setReply] = useState<{ expanded: boolean; state: ReferenceDataState<FilePeek> } | null>(null);
+  const [reply, setReply] = useState<{ path: string; expanded: boolean; state: ReferenceDataState<FilePeek> } | null>(null);
   const { expanded } = props;
   const target = useRef<string | null>(null);
   useEffect(() => {
+    target.current = null;
+    setReply(null);
+  }, [path, line, projectId]);
+  useEffect(() => {
+    if (pending) return;
     const controller = new AbortController();
     void filePeekLoader(path, line, projectId, expanded, target, runtime)(controller.signal).then(result => {
-      if (!controller.signal.aborted) setReply({ expanded, state: result });
+      if (!controller.signal.aborted) setReply({ path, expanded, state: result });
     });
     return () => controller.abort();
-  }, [path, line, projectId, expanded, runtime]);
-  const state = reply?.state;
+  }, [path, line, projectId, expanded, pending, runtime]);
+  if (pending) return <Loading />;
+  const currentReply = reply?.path === path ? reply : null;
+  const state = currentReply?.state;
   const slash = path.lastIndexOf("/");
   const name = path.slice(slash + 1) || path;
   const folder = slash > 0 ? path.slice(0, slash + 1) : "/";
@@ -568,7 +592,7 @@ function FilePeekCard({ path, line, projectId, ...props }: CardProps & { path: s
           <div className="lens-peek-path" title={path}><bdi>{folder}</bdi></div>
         </div>
       </div>
-      {reply?.expanded !== expanded ? <Loading /> : data
+      {currentReply?.expanded !== expanded ? <Loading /> : data
         ? <FileBody data={data} path={path} line={line} />
         : <div className="lens-peek-note">Preview unavailable.</div>}
       <Foot {...props} />

@@ -302,7 +302,13 @@ export function FileChip({
   const state = useReferenceData<FileFacts>(
     fileKey(path, candidates),
     fileLoaderWithCandidates(path, candidates, runtime),
+    candidates.length > 0 ? { abortOnRelease: true } : undefined,
   );
+  const hasRuntimeRead = Boolean(runtime?.workspace?.readFile);
+  const unresolvedCandidates =
+    candidates.length > 0 &&
+    hasRuntimeRead &&
+    (state === null || state.status === "loading" || state.status === "unavailable");
   const resolvedPath = state?.status === "ready" ? state.data.resolvedPath : undefined;
   const effectivePath = resolvedPath ?? path;
   const extraAfterPath =
@@ -321,18 +327,28 @@ export function FileChip({
       : (href ?? path);
   const missing = state?.status === "missing";
   const folder = state?.status === "ready" && state.data.folder;
-  const open = missing ? () => undefined : () => openFileInApp(effectivePath);
+  const open = missing || unresolvedCandidates ? () => undefined : () => openFileInApp(effectivePath);
   return (
     <>
       <ReferencePeek
-        key={JSON.stringify([effectivePath, line, projectId])}
-        target={{ kind: "file", path: effectivePath, projectId, ...(line ? { line } : {}) }}
-        actions={missing ? {} : { open }}
+        key={JSON.stringify([path, line, projectId])}
+        target={{
+          kind: "file",
+          path: effectivePath,
+          projectId,
+          ...(line ? { line } : {}),
+          ...(unresolvedCandidates ? { pending: true } : {}),
+        }}
+        actions={missing || unresolvedCandidates ? {} : { open }}
         label={`${effectivePath} preview`}
         anchor="text"
       >
         <ReferenceMenu
-          source={missing ? null : { kind: "file", path: effectivePath, ...(line ? { line } : {}) }}
+          source={
+            missing || unresolvedCandidates
+              ? null
+              : { kind: "file", path: effectivePath, ...(line ? { line } : {}) }
+          }
           link={effectiveWritten}
           id={effectivePath}
           idLabel="Copy path"
@@ -350,7 +366,7 @@ export function FileChip({
           data-lens-local-path-link="true"
           {...(missing ? { "aria-disabled": true } : { href: effectiveHref })}
           onClick={(event: MouseEvent<HTMLElement>) => {
-            if (missing) {
+            if (missing || unresolvedCandidates) {
               event.preventDefault();
               event.stopPropagation();
               return;

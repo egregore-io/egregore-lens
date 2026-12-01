@@ -171,14 +171,26 @@ export function splitTrailingPathPunctuation(token: string): [string, string] {
   return [token.slice(0, end), token.slice(end)];
 }
 
+const VALID_TRAILING_PATH_PUNCT_RE = /^[),.;:!?\]}>"'\u201d\u2019\u00bb]{1,16}$/;
+
+export function sanitizeTrailingPathPunctuation(value: unknown): string | undefined {
+  return typeof value === "string" && VALID_TRAILING_PATH_PUNCT_RE.test(value)
+    ? value
+    : undefined;
+}
+
 export function exactLocalFileCandidates(
   raw: string,
   parsedPath: string,
   trailingPunct?: string,
+  rawTrailing?: string,
 ): string[] {
   const source = raw.trim();
   if (!source) return [];
-  let combinedTrailing = "";
+  const safeTrailing = sanitizeTrailingPathPunctuation(trailingPunct) ?? "";
+  const safeRawTrailing = sanitizeTrailingPathPunctuation(rawTrailing) ?? "";
+  const combinedTrailing = `${safeRawTrailing}${safeTrailing}`;
+  if (!combinedTrailing) return [];
   if (source.startsWith("file://")) {
     const parsed = parseFileUrl(source);
     if (
@@ -189,15 +201,10 @@ export function exactLocalFileCandidates(
     ) {
       return [];
     }
-    combinedTrailing = trailingPunct ?? "";
   } else {
-    const [withoutPunct, rawTrailing] = splitTrailingPathPunctuation(
-      safeDecode(source),
-    );
-    if (withoutPunct !== parsedPath) return [];
-    combinedTrailing = `${rawTrailing}${trailingPunct ?? ""}`;
+    const decoded = safeDecode(source);
+    if (decoded !== parsedPath) return [];
   }
-  if (!combinedTrailing) return [];
   const max = Math.min(combinedTrailing.length, 16);
   const seen = new Set<string>();
   const candidates: string[] = [];
@@ -234,7 +241,7 @@ function parseRawLocalFileLink(
 
   if (SCHEME_RE.test(source)) return null;
 
-  const [normalized] = splitTrailingPathPunctuation(safeDecode(source));
+  const normalized = safeDecode(source);
   // `/abs/file.ts#L42` (or `#L42C5`, `#L42-L50`): the line is in the fragment.
   const hash = normalized.indexOf("#");
   if (hash > 0) {

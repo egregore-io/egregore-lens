@@ -68,6 +68,7 @@ export function aliasLoader(
 export type FileFacts = { folder: boolean; size: number | null; resolvedPath?: string };
 
 const FOLDER_ERROR = /is a folder|is a directory/i;
+const INVALID_PATH_ERROR = /\bEINVAL\b|invalid path|illegal character/i;
 const message = (error: unknown) => String(error instanceof Error ? error.message : error);
 
 function fileFailure(error: unknown): ReferenceDataState<never> {
@@ -80,16 +81,22 @@ function fileFailure(error: unknown): ReferenceDataState<never> {
 export const fileKey = (path: string, exactCandidates?: readonly string[]) =>
   exactCandidates?.length ? `file:${path}?exact=${JSON.stringify(exactCandidates)}` : `file:${path}`;
 
+type ProbeOutcome = ReferenceDataState<FileFacts> | { status: "invalid" };
+
 async function probeFileMetadata(
   read: NonNullable<NonNullable<LensRuntimeContract["workspace"]>["readFile"]>,
   path: string,
-): Promise<ReferenceDataState<FileFacts>> {
+): Promise<ProbeOutcome> {
   try {
     const file = await read(path, null, 0);
     return { status: "ready", data: { folder: false, size: typeof file?.size_bytes === "number" ? file.size_bytes : null } };
   } catch (error) {
     if (FOLDER_ERROR.test(message(error))) return { status: "ready", data: { folder: true, size: null } };
-    return fileFailure(error);
+    const failure = fileFailure(error);
+    if (failure.status === "unavailable" && INVALID_PATH_ERROR.test(message(error))) {
+      return { status: "invalid" };
+    }
+    return failure;
   }
 }
 
@@ -114,9 +121,13 @@ export function fileLoaderWithCandidates(
       if (result.status === "ready") {
         return { status: "ready", data: { ...result.data, resolvedPath: candidate } };
       }
+      if (result.status === "unavailable") {
+        return result;
+      }
     }
     if (signal.aborted) return { status: "unavailable" };
-    return probeFileMetadata(read, path);
+    const fallback = await probeFileMetadata(read, path);
+    return fallback.status === "invalid" ? { status: "unavailable" } : fallback;
   };
 }
 

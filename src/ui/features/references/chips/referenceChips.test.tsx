@@ -568,4 +568,125 @@ describe("trailing punctuation and exact-file-exists resolution (T-655)", () => 
     expect(shown(chip("file"))).toBe("tmp/notes.md!");
     expect(view.container.textContent).toBe("/tmp/notes.md!:");
   });
+
+  it("does not open a stripped sibling while the exact punctuation probe is pending", async () => {
+    let resolveCandidate!: () => void;
+    let rejectCandidate!: (error: Error) => void;
+    readFile.mockImplementation(async (path: string) => {
+      if (path === "/tmp/notes.md!") {
+        return await new Promise((resolve, reject) => {
+          resolveCandidate = () => resolve({ path, automatic_preview: true, contents: "", lines: 0, tokens: 0, size_bytes: 6, binary: false });
+          rejectCandidate = reject;
+        });
+      }
+      if (path === "/tmp/notes.md") {
+        return { path, automatic_preview: true, contents: "plain", lines: 1, tokens: 0, size_bytes: 5, binary: false };
+      }
+      throw new Error(`No file at ${path}`);
+    });
+
+    render(<StreamdownMarkdown content="See /tmp/notes.md!" />);
+    await waitFor(() => expect(readFile).toHaveBeenCalledWith("/tmp/notes.md!", null, 0));
+
+    const trigger = chip("file");
+    fireEvent.click(trigger);
+    expect(opened.files).toEqual([]);
+
+    hover(trigger);
+    await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    expect(readFile.mock.calls.some((call) => call[0] === "/tmp/notes.md")).toBe(false);
+    leave(trigger);
+
+    fireEvent.contextMenu(trigger);
+    expect(screen.queryByRole("menuitem", { name: "Open in Files" })).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    void resolveCandidate;
+    rejectCandidate(new Error("No file at /tmp/notes.md!"));
+    await waitFor(() => expect(readFile).toHaveBeenCalledWith("/tmp/notes.md", null, 0));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/tmp/notes.md"]);
+  });
+
+  it("keeps an authored Markdown link's explicit punctuated destination", async () => {
+    files["/tmp/notes.md!"] = { contents: "exact!", size_bytes: 6 };
+    files["/tmp/notes.md"] = { contents: "plain", size_bytes: 5 };
+    render(<StreamdownMarkdown content="[Open notes](/tmp/notes.md!)" />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/tmp/notes.md!"]);
+  });
+
+  it("keeps an authored Markdown link missing when its explicit punctuated destination does not exist", async () => {
+    files["/tmp/notes.md"] = { contents: "plain", size_bytes: 5 };
+    render(<StreamdownMarkdown content="[Open notes](/tmp/notes.md!)" />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("missing"));
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual([]);
+  });
+
+  it("keeps keyboard focus on the chip when exact punctuation resolution settles", async () => {
+    let resolveCandidate!: (value: unknown) => void;
+    readFile.mockImplementation(async (path: string) => {
+      if (path === "/tmp/notes.md!") {
+        return await new Promise((resolve) => {
+          resolveCandidate = resolve;
+        });
+      }
+      throw new Error(`No file at ${path}`);
+    });
+
+    render(<StreamdownMarkdown content="See /tmp/notes.md!" />);
+    const trigger = chip("file");
+    act(() => trigger.focus());
+    expect(document.activeElement).toBe(trigger);
+
+    resolveCandidate({ path: "/tmp/notes.md!", automatic_preview: true, contents: "exact!", lines: 1, tokens: 0, size_bytes: 6, binary: false });
+    await waitFor(() => expect(shown(chip("file"))).toBe("tmp/notes.md!"));
+    expect(chip("file")).toBe(trigger);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("keeps sentence punctuation with a caller-owned Markdown link renderer", () => {
+    files["/tmp/notes.md"] = { contents: "plain", size_bytes: 5 };
+    const view = render(
+      <StreamdownMarkdown
+        content="See /tmp/notes.md!"
+        components={{
+          a: ({ href, children, ...rest }) => (
+            <a href={href} {...rest}>
+              {children}
+            </a>
+          ),
+        }}
+      />,
+    );
+    expect(view.container.textContent).toBe("See /tmp/notes.md!");
+    expect(view.container.querySelector("a")?.hasAttribute("data-trailing-punct")).toBe(false);
+  });
+
+  it("rejects author-supplied non-punctuation data-trailing-punct attributes", async () => {
+    const { MarkdownPathLink } = await import("@/ui/features/chat/rendering/MarkdownPathLink");
+    files["/tmp/notes.md"] = { contents: "plain", size_bytes: 5 };
+    const view = render(
+      <MarkdownPathLink href="/tmp/notes.md" data-trailing-punct="/../secret">
+        /tmp/notes.md
+      </MarkdownPathLink>,
+    );
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(readFile.mock.calls.every((call) => call[0] === "/tmp/notes.md")).toBe(true);
+    expect(view.container.textContent).toBe("/tmp/notes.md");
+  });
+
+  it("does not fall back to the stripped sibling when the exact candidate fails with a transient bridge error", async () => {
+    files["/tmp/notes.md!"] = new Error("Bridge disconnected");
+    files["/tmp/notes.md"] = { contents: "plain", size_bytes: 5 };
+    render(<StreamdownMarkdown content="See /tmp/notes.md!" />);
+    await waitFor(() => expect(readFile).toHaveBeenCalledWith("/tmp/notes.md!", null, 0));
+    await settle();
+    expect(readFile.mock.calls.some((call) => call[0] === "/tmp/notes.md")).toBe(false);
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual([]);
+  });
 });

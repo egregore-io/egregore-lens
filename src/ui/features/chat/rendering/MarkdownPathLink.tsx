@@ -19,7 +19,7 @@ import { FileChip } from "@/ui/features/references/chips/kindChips";
 import {
   exactLocalFileCandidates,
   parseLocalFileLink,
-  splitTrailingPathPunctuation,
+  sanitizeTrailingPathPunctuation,
 } from "./localFileLink";
 
 export {
@@ -27,6 +27,7 @@ export {
   isLinkableLocalPath,
   linkifyBareLocalFilePaths,
   parseLocalFileLink,
+  sanitizeTrailingPathPunctuation,
   splitTrailingPathPunctuation,
   type LocalFileLinkTarget,
 } from "./localFileLink";
@@ -34,6 +35,7 @@ export {
 type MarkdownAnchorProps = ComponentPropsWithoutRef<"a"> & {
   node?: unknown;
   "data-trailing-punct"?: string;
+  rawTrailing?: string;
 };
 
 export function MarkdownPathLink({
@@ -43,10 +45,12 @@ export function MarkdownPathLink({
   node,
   onClick,
   "data-trailing-punct": rawTrailingPunct,
+  rawTrailing,
   ...props
 }: MarkdownAnchorProps) {
   void node;
-  const trailingPunct = typeof rawTrailingPunct === "string" && rawTrailingPunct ? rawTrailingPunct : undefined;
+  const trailingPunct = sanitizeTrailingPathPunctuation(rawTrailingPunct);
+  const safeRawTrailing = sanitizeTrailingPathPunctuation(rawTrailing);
   const target = parseLocalFileLink({ href, text: textFromChildren(children) });
 
   if (!target) {
@@ -141,8 +145,12 @@ export function MarkdownPathLink({
   // thumbnail on hover, Files on click. An author's own link text stays its label.
   const written = textFromChildren(children) || target.raw;
   const authored = /^(?:\/|~\/|file:)/i.test(written.trim()) ? undefined : written;
-  const exactCandidates = authored ? [] : exactLocalFileCandidates(target.raw, target.path, trailingPunct);
-  const rawTrailing = authored ? undefined : rawTrailingSuffix(target.raw, target.path);
+  const exactCandidates = exactLocalFileCandidates(
+    target.raw,
+    target.path,
+    trailingPunct,
+    safeRawTrailing,
+  );
   return (
     <FileChip
       path={target.path}
@@ -151,25 +159,12 @@ export function MarkdownPathLink({
       {...(authored ? { label: authored } : {})}
       {...(href ? { href } : {})}
       {...(exactCandidates.length ? { exactCandidates } : {})}
-      {...(rawTrailing ? { rawTrailing } : {})}
+      {...(safeRawTrailing ? { rawTrailing: safeRawTrailing } : {})}
       {...(trailingPunct ? { trailingPunct } : {})}
       {...(className ? { className } : {})}
       {...(onClick ? { onClick } : {})}
     />
   );
-}
-
-function rawTrailingSuffix(raw: string, parsedPath: string): string | undefined {
-  const source = raw.trim();
-  if (!source || source.startsWith("file://")) return undefined;
-  let decoded = source;
-  try {
-    decoded = decodeURI(source);
-  } catch {
-    decoded = source;
-  }
-  const [withoutPunct, trailing] = splitTrailingPathPunctuation(decoded);
-  return withoutPunct === parsedPath && trailing ? trailing : undefined;
 }
 
 function textFromChildren(children: ReactNode): string {

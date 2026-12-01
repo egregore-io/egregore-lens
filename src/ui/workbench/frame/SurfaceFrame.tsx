@@ -29,6 +29,9 @@ export type SurfaceFrameProps = Omit<HTMLAttributes<HTMLElement>, "title"> & {
   policy: (decl: ReturnType<typeof useSurfaceHeaderDeclaration>) => SurfaceFramePolicyInput;
   /** "header": the row is drawn by the app header seat, not here. */
   seat?: "tile" | "header";
+  /** True only when the surface body sits directly beneath the floating global
+   *  app header without an enclosing frame row or body offset. */
+  underAppHeader?: boolean;
   /** Props for the row (drag handlers on an overlay). */
   rowProps?: HTMLAttributes<HTMLElement>;
   generalAlwaysVisible?: boolean;
@@ -44,6 +47,7 @@ export function SurfaceFrame({
   defaultMark,
   policy,
   seat = "tile",
+  underAppHeader = false,
   rowProps,
   generalAlwaysVisible,
   bodyClassName,
@@ -53,7 +57,10 @@ export function SurfaceFrame({
   ...sectionProps
 }: SurfaceFrameProps) {
   const decl = useSurfaceHeaderDeclaration(frameKey);
-  const context = useMemo(() => ({ key: frameKey, placement }), [frameKey, placement]);
+  const context = useMemo(
+    () => ({ key: frameKey, placement, underAppHeader }),
+    [frameKey, placement, underAppHeader],
+  );
   const input = policy(decl);
   const actions = surfaceFrameActions(input);
   const menuActions = surfaceFrameMenuActions(input);

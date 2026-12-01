@@ -15,6 +15,7 @@ import {
 } from "react";
 import { Clock, RotateCcw, Send, TriangleAlert } from "lucide-react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
+import { useSurfaceFrameUnderAppHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { ReferenceScope } from "@/ui/features/references/ReferenceLink";
 import { useChatRowReveal } from "@/ui/features/chat/lens-copilot/revealChatRow";
 import { conversationReferenceScope, loadedMessagesOf } from "../nexusReferences";
@@ -238,6 +239,8 @@ export function makeConversation(
 function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
   ui: NexusUi; params: SurfaceRenderProps["params"]; snapshot: NexusSnapshot; surfaceRole: NexusSurfaceRole;
 }) {
+  const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
+  const needsAppHeaderInset = frameUnderAppHeader ?? surfaceRole !== "side";
   const target = typeof params.target === "string" ? params.target : "";
   const mode = params.mode === "session" || params.mode === "dm" ? params.mode : "thread";
   const gateway = snapshot.status?.gatewayUrl;
@@ -274,14 +277,14 @@ function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
     <div
       className="nx-main"
       data-testid="nexus-conversation"
-      data-standalone={surfaceRole !== "side" && (!contract || !identity) ? "true" : undefined}
+      data-standalone={needsAppHeaderInset && (!contract || !identity) ? "true" : undefined}
     >
       {contract && identity ? (
         <ChatPanel
           contract={contract}
           surfaceId={identity.surfaceId}
           className="nx-chat-plane"
-          topChromeInsetPx={surfaceRole === "side" ? 0 : undefined}
+          topChromeInsetPx={needsAppHeaderInset ? undefined : 0}
           header={
             <div className="nx-conversation-banners" data-testid="nexus-conversation-banners">
               <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
@@ -302,6 +305,8 @@ function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
 
 function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
   return function NexusConversation({ params, active, snapshot, draft }: SurfaceRenderProps & { snapshot: NexusSnapshot; draft: HeldDraft }) {
+    const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
+    const needsAppHeaderInset = frameUnderAppHeader ?? surfaceRole !== "side";
     // In-place sign-in (Paul, dm m_4079e6ae): the human gets blocked HERE,
     // mid-conversation — a dashboard-only affordance doesn't repair the
     // failing surface. Keyed off backend write-auth readiness, never the
@@ -2085,7 +2090,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         <div
           className="nx-main"
           data-testid="nexus-conversation"
-          data-standalone={surfaceRole === "side" ? undefined : "true"}
+          data-standalone={needsAppHeaderInset ? "true" : undefined}
         >
           <div
             className="nx-banner"
@@ -2132,7 +2137,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         <div
           className="nx-main"
           data-testid="nexus-conversation"
-          data-standalone={surfaceRole === "side" ? undefined : "true"}
+          data-standalone={needsAppHeaderInset ? "true" : undefined}
         >
           <div className="nx-banner" role="status">
             Resolving the exact Nexus session…
@@ -2276,7 +2281,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
               contract={contract}
               surfaceId={conversationIdentity.surfaceId}
               className="nx-chat-plane"
-              topChromeInsetPx={surfaceRole === "side" ? 0 : undefined}
+              topChromeInsetPx={needsAppHeaderInset ? undefined : 0}
               // T-470 & T-631: conversation banners and the compacting strip sit in
               // ChatPanel's header slot, pinned directly under the app's floating
               // header; their measured height joins the transcript's top occlusion
@@ -2546,6 +2551,8 @@ function programLabel(harness: string | undefined): string | undefined {
 function KeptSessionPreview({ ui, target, authority, operator, surfaceRole }: {
   ui: NexusUi; target: string; authority: NexusSessionLaneAuthority; operator: string; surfaceRole: NexusSurfaceRole;
 }) {
+  const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
+  const needsAppHeaderInset = frameUnderAppHeader ?? surfaceRole !== "side";
   const key = ui.sessionLaneKey(target, authority);
   const state = useSyncExternalStore(ui.sessionStream.subscribe, () => ui.sessionStream.getSnapshot(key));
   const identity = ui.resolveConversationIdentity("session", target, authority);
@@ -2553,7 +2560,7 @@ function KeptSessionPreview({ ui, target, authority, operator, surfaceRole }: {
     return (
       <div
         className="nx-main"
-        data-standalone={surfaceRole === "side" ? undefined : "true"}
+        data-standalone={needsAppHeaderInset ? "true" : undefined}
         role="status"
       >
         Loading conversation…
@@ -2570,7 +2577,7 @@ function KeptSessionPreview({ ui, target, authority, operator, surfaceRole }: {
       contract={contract}
       surfaceId={identity.surfaceId}
       className="nx-chat-plane"
-      topChromeInsetPx={surfaceRole === "side" ? 0 : undefined}
+      topChromeInsetPx={needsAppHeaderInset ? undefined : 0}
     />
   </div>;
 }

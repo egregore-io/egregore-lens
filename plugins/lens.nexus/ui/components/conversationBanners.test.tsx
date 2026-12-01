@@ -5,6 +5,16 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
+import type { LayoutPort } from "@/ports";
+import { DEFAULT_HEADER_CHROME } from "@/ui/workbench/contracts";
+import { TileFrame } from "@/ui/workbench/layout/TileFrame";
+import { TiledRegion } from "@/ui/workbench/layout/TiledRegion";
+import {
+  createDefaultLayout,
+  createIdFactory,
+  splitSurface,
+  type WorkbenchLayoutState,
+} from "@/ui/workbench/protocol";
 import { makeConversation, makeSideChat } from "./Conversation";
 import {
   bannerDismissKey,
@@ -558,5 +568,132 @@ describe("T-631 R2 host inset, available-space clamp, and A->B->A dismissal poli
       await vi.advanceTimersByTimeAsync(2_000);
     });
     expect(screen.getByTestId("recording-warning-banner").textContent).toContain("warning A");
+  });
+
+  it("drops the global app-header inset when a main conversation is seated in a split or expanded TileFrame and refreshes on move", async () => {
+    const mounted = await mountConversation({ warning: "Gateway recording gap" });
+    const MainChat = makeConversation(mounted.ui, "main");
+    const ids = createIdFactory();
+    const baseState = createDefaultLayout(ids);
+    const mainId = baseState.activeSurfaceId;
+    const aloneState: WorkbenchLayoutState = {
+      ...baseState,
+      surfaces: {
+        ...baseState.surfaces,
+        [mainId]: { ...baseState.surfaces[mainId]!, headerInset: "under" },
+      },
+    };
+    const splitState = splitSurface(
+      aloneState,
+      mainId,
+      "row",
+      { kind: "chat", sessionId: "peer-split", title: "Peer", headerInset: "under" },
+      ids,
+    ).state;
+
+    const noop = () => {};
+    const makePort = (state: WorkbenchLayoutState): LayoutPort =>
+      ({
+        state,
+        focusSurface: noop,
+        restoreLayout: noop,
+        openSurface: () => "",
+        updateSurfaceParams: noop,
+        convertSurface: () => "",
+        replaceRegionSurface: () => "",
+        splitSurface: () => "",
+        closeSurface: noop,
+        moveSurface: noop,
+        resizeSplit: noop,
+        maximizeSurface: noop,
+        restoreMaximized: noop,
+        floatSurface: noop,
+        dockSurface: noop,
+        updateFloatingBounds: noop,
+        focusFloatingSurface: noop,
+        toggleRegion: noop,
+        setRegionSize: noop,
+        setRegionTab: noop,
+        openTakeover: noop,
+        closeTakeover: noop,
+        closeRegion: noop,
+      }) as unknown as LayoutPort;
+
+    const renderContext = {
+      frame: "tile" as const,
+      header: DEFAULT_HEADER_CHROME,
+      regionId: "main" as const,
+      safeAreaClassName: "",
+    };
+
+    const renderTiled = (state: WorkbenchLayoutState) => (
+      <TiledRegion
+        renderContext={renderContext}
+        node={state.regions.main.tree!}
+        port={makePort(state)}
+        activeSurfaceId={mainId}
+        renderSurface={(s) =>
+          s.id === mainId ? (
+            <MainChat
+              params={{ mode: "session", target: "one", ...authority }}
+              active
+              updateParams={noop}
+            />
+          ) : (
+            <div data-testid="split-peer">Peer</div>
+          )
+        }
+      />
+    );
+
+    // 1) Alone in main (header seat, under-header): reserves global app header once (48px).
+    const view = render(renderTiled(aloneState));
+    await act(async () => {});
+    const mainTile = () =>
+      view.container.querySelector(`[data-surface-id="${mainId}"]`) as HTMLElement;
+    const header = () =>
+      mainTile().querySelector(".lens-chat-panel-header") as HTMLElement;
+    expect(mainTile().classList.contains("lens-header-offset")).toBe(false);
+    expect(header().style.top).toBe("48px");
+    expect(header().style.maxHeight).toBe("max(0px, calc(100% - 48px))");
+
+    // 2) Tiled in a real main split (TiledRegion -> TileFrame adds lens-header-offset + row):
+    //    ChatPanel MUST NOT double-count the 48px app header offset.
+    view.rerender(renderTiled(splitState));
+    await act(async () => {});
+    expect(mainTile().classList.contains("lens-header-offset")).toBe(true);
+    expect(header().style.top).toBe("0px");
+    expect(header().style.maxHeight).toBe("max(0px, calc(100% - 0px))");
+
+    // 3) Expanded (maximize layer draws its own offset frame row): stays 0px (no double-count).
+    view.rerender(
+      <TileFrame
+        surface={aloneState.surfaces[mainId]!}
+        active
+        regionId="main"
+        placement="main"
+        port={makePort(aloneState)}
+        seat="tile"
+        expanded
+        onFocus={noop}
+      >
+        <MainChat
+          params={{ mode: "session", target: "one", ...authority }}
+          active
+          updateParams={noop}
+        />
+      </TileFrame>,
+    );
+    await act(async () => {});
+    expect(mainTile().classList.contains("lens-header-offset")).toBe(true);
+    expect(header().style.top).toBe("0px");
+    expect(header().style.maxHeight).toBe("max(0px, calc(100% - 0px))");
+
+    // 4) Moved back to alone in main: immediately restores the 48px under-header inset.
+    view.rerender(renderTiled(aloneState));
+    await act(async () => {});
+    expect(mainTile().classList.contains("lens-header-offset")).toBe(false);
+    expect(header().style.top).toBe("48px");
+    expect(header().style.maxHeight).toBe("max(0px, calc(100% - 48px))");
   });
 });

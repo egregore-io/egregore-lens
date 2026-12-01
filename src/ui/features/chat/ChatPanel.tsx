@@ -18,6 +18,7 @@ import {
   type ReactNode,
 } from "react";
 import { ChatTicketReferenceTarget, TicketReferenceTarget } from "@/ui/features/references/ReferenceScope";
+import { useSurfaceFrameUnderAppHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { PanelSurface } from "@/ui/design/patterns";
 import type { ChatContract, FooterStatusContract } from "@/ui/workbench/contracts";
 import { LENS_HEADER_HEIGHT_VAR } from "@/ui/workbench/contracts";
@@ -98,13 +99,18 @@ export function ChatPanel({
   ...rest
 }: ChatPanelProps) {
   const ticketTarget = useContext(ChatTicketReferenceTarget);
+  const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
   const bottomChromeRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const [chromeTopPx, setChromeTopPx] = useState(48);
   const [headerHeightPx, setHeaderHeightPx] = useState(0);
   const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
   const effectiveTopInsetPx =
-    topChromeInsetPx !== undefined ? topChromeInsetPx : chromeTopPx;
+    topChromeInsetPx !== undefined
+      ? topChromeInsetPx
+      : frameUnderAppHeader === false
+        ? 0
+        : chromeTopPx;
   // The transcript is occluded by the host top inset plus any panel header slot;
   // both are measured, never assumed.
   const topOcclusionPx = effectiveTopInsetPx + headerHeightPx;

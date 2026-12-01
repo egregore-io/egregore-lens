@@ -19,6 +19,7 @@ import {
   type TicketPopupState,
 } from "./actionBoardTicketOpen";
 import { ActionBoardTicketDetail } from "./ActionBoardSurface";
+import "./action-board-list.css";
 import { useTicketOpenCue } from "./actionBoardTicketCue";
 import { TicketFrameControls } from "./actionBoardTicketHeader";
 

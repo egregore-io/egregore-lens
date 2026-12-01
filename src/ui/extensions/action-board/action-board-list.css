@@ -185,7 +185,7 @@
     position: fixed;
     z-index: var(--lens-z-modal);
     inset: 0;
-    display: grid;
+    display: flex;
     justify-content: center;
     align-items: center;
     padding: var(--lens-space-4);
@@ -195,6 +195,8 @@
     container: rt / inline-size;
     display: flex;
     flex-direction: column;
+    flex: 0 1 auto;
+    min-inline-size: 0;
     inline-size: min(860px, 100%);
     max-block-size: min(78dvh, 720px);
     overflow: hidden;

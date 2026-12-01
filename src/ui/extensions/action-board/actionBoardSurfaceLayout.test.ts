@@ -39,6 +39,29 @@ describe("Action Board surface layout", () => {
     expect(css).toMatch(/@container rt \(min-width: 760px\)\s*\{[^@]*\.lens-task-col-side > \.lens-task-section:first-child\s*\{[^}]*border-top:\s*0;[^}]*padding-top:\s*0;/s);
   });
 
+  it("gives .lens-ticket-popup a definite inline containing block and imports action-board-list.css in ActionBoardTicketPopup (T-510)", () => {
+    const layer = cssRule(".lens-ticket-popup-layer", listCss);
+    const popup = cssRule(".lens-ticket-popup", listCss);
+    const popupTsx = readFileSync(new URL("./ActionBoardTicketPopup.tsx", import.meta.url), "utf8");
+
+    expect(popupTsx).toMatch(/import\s+["']\.\/action-board-list\.css["']/);
+    expect(popup).toContain("container: rt / inline-size");
+    expect(popup).toContain("inline-size: min(860px, 100%)");
+
+    // In Chromium, `display: grid` without an explicit non-auto `grid-template-columns`
+    // collapses a child with `contain: inline-size` + `%` `inline-size` to ~2px.
+    const usesGrid = /display:\s*grid/.test(layer);
+    const usesFlex = /display:\s*flex/.test(layer);
+    expect(usesFlex || usesGrid).toBe(true);
+    if (usesGrid) {
+      expect(layer).toMatch(/grid-template-columns:\s*minmax\(/);
+      expect(layer).not.toMatch(/grid-template-columns:\s*(?:auto|min-content|max-content|fit-content)/);
+    }
+    if (usesFlex) {
+      expect(popup).toMatch(/flex:\s*0 1 auto|min-inline-size:\s*0/);
+    }
+  });
+
   it("uses the primary title color for the open compact list ticket", () => {
     const title = cssRule(".lens-abl-row:is([data-selected], :hover) .lens-abl-tt", listCss);
     expect(title).toContain("color: var(--lens-text-primary)");

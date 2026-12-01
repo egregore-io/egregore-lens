@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
@@ -25,8 +27,9 @@ import {
   readTicketPopup,
   resetTicketOpenForTest,
 } from "@/ui/extensions/action-board/actionBoardTicketOpen";
+import { ActionBoardTicketPopupHost } from "@/ui/extensions/action-board/ActionBoardTicketPopup";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
-import { ReferenceScope } from "../ReferenceLink";
+import { ChatTicketReferenceTarget, ReferenceScope, TicketReferenceTarget } from "../ReferenceScope";
 import { registerScopedReferenceKind } from "../references";
 import { resetReferenceDataForTests } from "./referenceData";
 import { ReferenceOverlayRoot, resetReferenceOverlayForTests } from "./referenceOverlay";
@@ -780,6 +783,71 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
       );
     });
     expect(document.activeElement).not.toBe(decisionChip);
+    mounted.unmount();
+  });
+
+  it("clicking a T-### chip inside a chat message surface opens a non-collapsing .lens-ticket-popup with frame and content (T-510)", async () => {
+    const backend = createFakeActionItemsBackend();
+    backend.install();
+    backend.table.set(task242.id, task242);
+    backend.table.set(task243.id, task243);
+    installLensRuntime(
+      createTestRuntime({
+        actionItems: domainActionItemsRuntime(),
+        comments: domainCommentsRuntime(),
+        projects: {
+          lookupRef: async (ref: string) => {
+            if (ref === "T-242") return { ref, kind: "task", task: task242 };
+            if (ref === "T-243") return { ref, kind: "task", task: task243 };
+            throw new Error("reference not found");
+          },
+          list: async () => ({ projects: [{ id: "p1", name: "Nexus" }] }),
+          get: async () => ({ resources: [] }),
+        } as never,
+      }),
+    );
+
+    const mounted = render(
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral>
+          <ChatTicketReferenceTarget.Provider value="popup">
+            <TicketReferenceTarget.Provider value="popup">
+              <ReferenceScope value={{ gateway: "g" }}>
+                <ReferenceOverlayRoot />
+                <ActionBoardTicketPopupHost />
+                <div className="lens-chat-message" data-testid="chat-message-surface">
+                  <StreamdownMarkdown content="Please inspect T-242 in the popup." />
+                </div>
+              </ReferenceScope>
+            </TicketReferenceTarget.Provider>
+          </ChatTicketReferenceTarget.Provider>
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>,
+    );
+
+    const chatSurface = screen.getByTestId("chat-message-surface");
+    const ticketChip = await within(chatSurface).findByRole("button", { name: "T-242" });
+    await waitFor(() => expect(ticketChip.dataset.chipState).toBe("ready"));
+
+    fireEvent.click(ticketChip);
+
+    const dialog = await screen.findByRole("dialog", { name: "T-242" });
+    expect(dialog.classList.contains("lens-ticket-popup")).toBe(true);
+    expect(dialog.closest(".lens-ticket-popup-layer")).toBeTruthy();
+    expect(dialog.querySelector(".lens-ticket-popup-frame")).toBeTruthy();
+    expect(dialog.textContent).toContain("Ticket popup modal outside Action Board");
+    expect(dialog.textContent).toContain("Depends on T-243 for final polish.");
+
+    const listCss = readFileSync(
+      resolve(process.cwd(), "src/ui/extensions/action-board/action-board-list.css"),
+      "utf8",
+    );
+    const layerRule = listCss.match(/\.lens-ticket-popup-layer\s*\{([^}]*)\}/s)?.[1] ?? "";
+    const popupRule = listCss.match(/\.lens-ticket-popup\s*\{([^}]*)\}/s)?.[1] ?? "";
+    expect(popupRule).toContain("container: rt / inline-size");
+    expect(popupRule).toContain("inline-size: min(860px, 100%)");
+    expect(layerRule).toMatch(/display:\s*flex|grid-template-columns:\s*minmax\(/);
+
     mounted.unmount();
   });
 });

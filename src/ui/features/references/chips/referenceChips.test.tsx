@@ -461,3 +461,111 @@ it("recovers a ticket’s unsent reply after a temporary alias lookup failure", 
   const recovered = await screen.findByRole("textbox", { name: "Reply or ask on T-242" }) as HTMLInputElement;
   expect(recovered.value).toBe("Hold until Friday, please.");
 });
+
+describe("trailing punctuation and exact-file-exists resolution (T-655)", () => {
+  it("resolves Earl's real case '(note, /home/user/Downloads/temp/x.md):' as ready with ): outside the chip", async () => {
+    const path = "/home/user/Downloads/temp/x.md";
+    files[path] = { contents: "# notes", size_bytes: 7 };
+    const view = render(<StreamdownMarkdown content={`(note, ${path}):`} />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(shown(chip("file"))).toBe("temp/x.md");
+    expect(chip("file").querySelector(".lens-refchip-tail")?.getAttribute("data-label")).toBe("/x.md");
+    expect(chip("file").getAttribute("aria-description")).toBeNull();
+    expect(view.container.textContent).toBe(`(note, ${path}):`);
+    expect(readFile.mock.calls.every((call) => call[2] === 0)).toBe(true);
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual([path]);
+  });
+
+  it("resolves literal punctuated filenames in prose when ONLY the exact punctuated file exists", async () => {
+    files["/tmp/notes.md!"] = { contents: "exact!", size_bytes: 6 };
+    files["/tmp/weird.md)"] = { contents: "exact)", size_bytes: 6 };
+    const view = render(<StreamdownMarkdown content="See /tmp/notes.md! and (note, /tmp/weird.md)" />);
+    await waitFor(() => expect(chips()).toHaveLength(2));
+    await waitFor(() => expect(chips().every((el) => el.dataset.chipState === "ready")).toBe(true));
+
+    const [bangChip, parenChip] = chips();
+    expect(shown(bangChip)).toBe("tmp/notes.md!");
+    expect(shown(parenChip)).toBe("tmp/weird.md)");
+    expect(bangChip.getAttribute("href")).toBe("/tmp/notes.md!");
+    expect(parenChip.getAttribute("href")).toBe("/tmp/weird.md)");
+    expect(view.container.textContent).toBe("See /tmp/notes.md! and (note, /tmp/weird.md)");
+    expect(readFile.mock.calls.every((call) => call[2] === 0)).toBe(true);
+
+    fireEvent.click(bangChip);
+    fireEvent.click(parenChip);
+    expect(opened.files).toEqual(["/tmp/notes.md!", "/tmp/weird.md)"]);
+  });
+
+  it("resolves literal punctuated filenames inside inline code spans when ONLY the exact file exists", async () => {
+    files["/tmp/notes.md!"] = { contents: "exact!", size_bytes: 6 };
+    const view = render(<StreamdownMarkdown content="Run `/tmp/notes.md!` and `cat /tmp/notes.md!`." />);
+    await waitFor(() => expect(chips()).toHaveLength(2));
+    await waitFor(() => expect(chips().every((el) => el.dataset.chipState === "ready")).toBe(true));
+    for (const fileChip of chips()) {
+      expect(shown(fileChip)).toBe("tmp/notes.md!");
+      fireEvent.click(fileChip);
+    }
+    expect(opened.files).toEqual(["/tmp/notes.md!", "/tmp/notes.md!"]);
+    expect(view.container.textContent).toBe("Run /tmp/notes.md! and cat /tmp/notes.md!.");
+    expect(readFile.mock.calls.every((call) => call[2] === 0)).toBe(true);
+  });
+
+  it("inverse control: when ONLY /tmp/notes.md exists, 'See /tmp/notes.md!' resolves to /tmp/notes.md with ! outside", async () => {
+    files["/tmp/notes.md"] = { contents: "plain", size_bytes: 5 };
+    const view = render(<StreamdownMarkdown content="See /tmp/notes.md!" />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(shown(chip("file"))).toBe("tmp/notes.md");
+    expect(chip("file").getAttribute("href")).toBe("/tmp/notes.md");
+    expect(view.container.textContent).toBe("See /tmp/notes.md!");
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/tmp/notes.md"]);
+  });
+
+  it("issues zero extra probes for paths without trailing punctuation", async () => {
+    files["/tmp/plain.md"] = { contents: "ok", size_bytes: 2 };
+    render(<StreamdownMarkdown content="See /tmp/plain.md in prose" />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(readFile.mock.calls).toHaveLength(1);
+    expect(readFile.mock.calls[0]?.[0]).toBe("/tmp/plain.md");
+    expect(readFile.mock.calls[0]?.[2]).toBe(0);
+  });
+
+  it("falls back to stripped path even when an exact candidate fails with a non-missing error", async () => {
+    const path = "/home/user/Downloads/temp/x.md";
+    files[`${path}):`] = new Error("Invalid path");
+    files[`${path})`] = new Error("Invalid path");
+    files[path] = { contents: "# x", size_bytes: 3 };
+    const view = render(<StreamdownMarkdown content={`(note, ${path}):`} />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(shown(chip("file"))).toBe("temp/x.md");
+    expect(chip("file").getAttribute("href")).toBe(path);
+    expect(view.container.textContent).toBe(`(note, ${path}):`);
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual([path]);
+  });
+
+  it("keeps prose punctuation outside the chip when a backticked exact path already absorbed its own trailing punctuation", async () => {
+    files["/tmp/notes.md!"] = { contents: "exact!", size_bytes: 6 };
+    const view = render(<StreamdownMarkdown content="Check `/tmp/notes.md!`: done" />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(shown(chip("file"))).toBe("tmp/notes.md!");
+    expect(chip("file").getAttribute("href")).toBe("/tmp/notes.md!");
+    expect(view.container.textContent).toBe("Check /tmp/notes.md!: done");
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/tmp/notes.md!"]);
+  });
+
+  it("does not strip unrelated trailingPunct when resolvedPath only absorbed rawTrailing", async () => {
+    const { MarkdownPathLink } = await import("@/ui/features/chat/rendering/MarkdownPathLink");
+    files["/tmp/notes.md!"] = { contents: "exact!", size_bytes: 6 };
+    const view = render(
+      <MarkdownPathLink href="/tmp/notes.md!" data-trailing-punct=":">
+        /tmp/notes.md!
+      </MarkdownPathLink>,
+    );
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(shown(chip("file"))).toBe("tmp/notes.md!");
+    expect(view.container.textContent).toBe("/tmp/notes.md!:");
+  });
+});

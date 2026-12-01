@@ -6,12 +6,13 @@
 // land on the thing. A reference resolves against the surface it appears in;
 // unknown or ambiguous is plain text; code blocks keep their bytes; a click
 // re-validates what it opens.
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
+import { resetReferenceDataForTests } from "./chips/referenceData";
 import * as references from "./references";
 import * as links from "./ReferenceLink";
 
@@ -222,4 +223,34 @@ it("discards a peek that resolves after its provider was unbound", async () => {
   const pending = references.peekScopedReference(ref, entry, { gateway: "g" }, new AbortController().signal);
   unbind();
   await expect(pending).resolves.toBeNull();
+});
+
+it("a ~ path in brackets, quotes, or with trailing punctuation opens the clean path unless the exact punctuated file exists", async () => {
+  resetReferenceDataForTests();
+  const existing = new Set(["/home/u/notes/plan.md", "/home/u/notes/report(1).pdf", "/home/u/notes/weird.md!"]);
+  installLensRuntime(createTestRuntime({
+    projects: { lookupRef: (ref: string) => lookupRef(ref) },
+    workspace: {
+      getUserHomePath: () => getUserHomePath(),
+      readFile: async (path: string) => {
+        if (existing.has(path)) return { path, automatic_preview: true, contents: "", lines: 0, tokens: 0, size_bytes: 5, binary: false };
+        throw new Error(`No file at ${path}`);
+      },
+    },
+  } as never));
+
+  const view = render(
+    <StreamdownMarkdown content={"(~/notes/plan.md):\n\n“~/notes/report(1).pdf”!\n\nSee ~/notes/weird.md!"} />,
+  );
+  await settle();
+  const linksList = await waitFor(() => {
+    const found = screen.getAllByRole("link");
+    expect(found).toHaveLength(3);
+    return found;
+  });
+  await waitFor(() => expect(linksList.every((el) => el.getAttribute("href")?.startsWith("/home/u/"))).toBe(true));
+  for (const link of linksList) fireEvent.click(link);
+  expect(opened.files).toEqual(["/home/u/notes/plan.md", "/home/u/notes/report(1).pdf", "/home/u/notes/weird.md!"]);
+  expect(view.container.textContent).toBe("(~/notes/plan.md):“~/notes/report(1).pdf”!See ~/notes/weird.md!");
+  resetReferenceDataForTests();
 });

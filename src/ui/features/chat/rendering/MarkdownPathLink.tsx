@@ -16,17 +16,24 @@ import { requestBrowserUrlOpen } from "@/stores/workbench/browser";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { BROWSER_SURFACE_ID } from "@/ui/features/browser/browserSurface";
 import { FileChip } from "@/ui/features/references/chips/kindChips";
-import { parseLocalFileLink } from "./localFileLink";
+import {
+  exactLocalFileCandidates,
+  parseLocalFileLink,
+  splitTrailingPathPunctuation,
+} from "./localFileLink";
 
 export {
+  exactLocalFileCandidates,
   isLinkableLocalPath,
   linkifyBareLocalFilePaths,
   parseLocalFileLink,
+  splitTrailingPathPunctuation,
   type LocalFileLinkTarget,
 } from "./localFileLink";
 
 type MarkdownAnchorProps = ComponentPropsWithoutRef<"a"> & {
   node?: unknown;
+  "data-trailing-punct"?: string;
 };
 
 export function MarkdownPathLink({
@@ -35,23 +42,28 @@ export function MarkdownPathLink({
   href,
   node,
   onClick,
+  "data-trailing-punct": rawTrailingPunct,
   ...props
 }: MarkdownAnchorProps) {
   void node;
+  const trailingPunct = typeof rawTrailingPunct === "string" && rawTrailingPunct ? rawTrailingPunct : undefined;
   const target = parseLocalFileLink({ href, text: textFromChildren(children) });
 
   if (!target) {
     const webUrl = parseWebLink(href);
     if (!webUrl) {
       return (
-        <a
-          className={cn("lens-markdown-link", className)}
-          href={href}
-          onClick={onClick}
-          {...props}
-        >
-          {children}
-        </a>
+        <>
+          <a
+            className={cn("lens-markdown-link", className)}
+            href={href}
+            onClick={onClick}
+            {...props}
+          >
+            {children}
+          </a>
+          {trailingPunct}
+        </>
       );
     }
     // Web links mirror the local-file affordance (Earl): default click opens
@@ -64,60 +76,63 @@ export function MarkdownPathLink({
       void window.lensElectron?.openExternal?.(webUrl);
     };
     return (
-      <HoverCard>
-        <HoverCardTrigger asChild>
-          <a
-            className={cn("lens-markdown-link", className)}
-            href={href}
-            onClick={(event) => {
-              onClick?.(event);
-              if (event.defaultPrevented) return;
-              event.preventDefault();
-              openInApp();
-            }}
-            {...props}
-          >
-            {children}
-          </a>
-        </HoverCardTrigger>
-        <HoverCardContent className="lens-path-link-hovercard">
-          <div className="lens-path-link-hovercard-head">
-            <span className="lens-path-link-hovercard-kicker">Web link</span>
-            <span className="lens-path-link-hovercard-meta">
-              {hostnameOf(webUrl)}
-            </span>
-          </div>
-          <div className="lens-path-link-hovercard-path" title={webUrl}>
-            {webUrl}
-          </div>
-          <div className="lens-path-link-hovercard-actions">
-            <Button
-              className="lens-path-link-hovercard-action"
-              onClick={openInApp}
-              size="xs"
-              variant="secondary"
+      <>
+        <HoverCard>
+          <HoverCardTrigger asChild>
+            <a
+              className={cn("lens-markdown-link", className)}
+              href={href}
+              onClick={(event) => {
+                onClick?.(event);
+                if (event.defaultPrevented) return;
+                event.preventDefault();
+                openInApp();
+              }}
+              {...props}
             >
-              <Globe
-                aria-hidden="true"
-                className="lens-path-link-hovercard-icon"
-              />
-              Open in app
-            </Button>
-            <Button
-              className="lens-path-link-hovercard-action"
-              onClick={openExternal}
-              size="xs"
-              variant="outline"
-            >
-              <ExternalLink
-                aria-hidden="true"
-                className="lens-path-link-hovercard-icon"
-              />
-              Open external
-            </Button>
-          </div>
-        </HoverCardContent>
-      </HoverCard>
+              {children}
+            </a>
+          </HoverCardTrigger>
+          <HoverCardContent className="lens-path-link-hovercard">
+            <div className="lens-path-link-hovercard-head">
+              <span className="lens-path-link-hovercard-kicker">Web link</span>
+              <span className="lens-path-link-hovercard-meta">
+                {hostnameOf(webUrl)}
+              </span>
+            </div>
+            <div className="lens-path-link-hovercard-path" title={webUrl}>
+              {webUrl}
+            </div>
+            <div className="lens-path-link-hovercard-actions">
+              <Button
+                className="lens-path-link-hovercard-action"
+                onClick={openInApp}
+                size="xs"
+                variant="secondary"
+              >
+                <Globe
+                  aria-hidden="true"
+                  className="lens-path-link-hovercard-icon"
+                />
+                Open in app
+              </Button>
+              <Button
+                className="lens-path-link-hovercard-action"
+                onClick={openExternal}
+                size="xs"
+                variant="outline"
+              >
+                <ExternalLink
+                  aria-hidden="true"
+                  className="lens-path-link-hovercard-icon"
+                />
+                Open external
+              </Button>
+            </div>
+          </HoverCardContent>
+        </HoverCard>
+        {trailingPunct}
+      </>
     );
   }
 
@@ -126,6 +141,8 @@ export function MarkdownPathLink({
   // thumbnail on hover, Files on click. An author's own link text stays its label.
   const written = textFromChildren(children) || target.raw;
   const authored = /^(?:\/|~\/|file:)/i.test(written.trim()) ? undefined : written;
+  const exactCandidates = authored ? [] : exactLocalFileCandidates(target.raw, target.path, trailingPunct);
+  const rawTrailing = authored ? undefined : rawTrailingSuffix(target.raw, target.path);
   return (
     <FileChip
       path={target.path}
@@ -133,10 +150,26 @@ export function MarkdownPathLink({
       written={written}
       {...(authored ? { label: authored } : {})}
       {...(href ? { href } : {})}
+      {...(exactCandidates.length ? { exactCandidates } : {})}
+      {...(rawTrailing ? { rawTrailing } : {})}
+      {...(trailingPunct ? { trailingPunct } : {})}
       {...(className ? { className } : {})}
       {...(onClick ? { onClick } : {})}
     />
   );
+}
+
+function rawTrailingSuffix(raw: string, parsedPath: string): string | undefined {
+  const source = raw.trim();
+  if (!source || source.startsWith("file://")) return undefined;
+  let decoded = source;
+  try {
+    decoded = decodeURI(source);
+  } catch {
+    decoded = source;
+  }
+  const [withoutPunct, trailing] = splitTrailingPathPunctuation(decoded);
+  return withoutPunct === parsedPath && trailing ? trailing : undefined;
 }
 
 function textFromChildren(children: ReactNode): string {

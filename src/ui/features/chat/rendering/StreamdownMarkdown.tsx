@@ -63,14 +63,23 @@ function generatedFirst(caller: ComponentType<AnchorProps>): ComponentType<Ancho
 
 function BudgetedReference({ href, children, title, ...anchor }: AnchorProps) {
   const [live, place] = useReferenceSlot<HTMLSpanElement>();
-  if (!live) return <span ref={place} className="lens-ref-plain">{children}</span>;
+  const rawTrailingPunct = anchor["data-trailing-punct"];
+  const trailingPunct = typeof rawTrailingPunct === "string" && rawTrailingPunct ? rawTrailingPunct : undefined;
+  if (!live) {
+    return (
+      <>
+        <span ref={place} className="lens-ref-plain">{children}</span>
+        {trailingPunct}
+      </>
+    );
+  }
   const reference = referenceFromHref(href);
   let link;
   // An absolute path or a web link keeps the anchor it was parsed as; every
   // other reference (a `~/` path, a local address, an id) is drawn by its kind.
   if (reference && (reference.kind !== "path" || isHomePath(reference))) {
     const written = referenceMark(title) === "bare-agent" ? { ...reference, text: reference.value } : reference;
-    link = <ReferenceAnchor reference={written}>{children}</ReferenceAnchor>;
+    link = <ReferenceAnchor reference={written} trailingPunct={trailingPunct}>{children}</ReferenceAnchor>;
   } else link = <MarkdownPathLink {...anchor} href={href}>{children}</MarkdownPathLink>;
   return <span ref={place} className="lens-ref-slot">{link}</span>;
 }
@@ -114,7 +123,28 @@ function plainRelativeLinks() {
     node.properties = {};
   });
 }
-const PLAIN_LINKS_REHYPE = [plainRelativeLinks, ...Object.values(defaultRehypePlugins)] as RehypePlugins;
+function sanitizeWithTrailingPunct(): RehypePlugins[number] {
+  const sanitize = defaultRehypePlugins.sanitize;
+  if (!Array.isArray(sanitize)) return sanitize;
+  const [plugin, schema] = sanitize as [unknown, { attributes?: Record<string, unknown[]> } & Record<string, unknown>];
+  return [
+    plugin,
+    {
+      ...schema,
+      attributes: {
+        ...schema.attributes,
+        a: [...(schema.attributes?.a ?? []), "dataTrailingPunct"],
+      },
+    },
+  ] as RehypePlugins[number];
+}
+
+const DEFAULT_REHYPE_PLUGINS = [
+  defaultRehypePlugins.raw,
+  sanitizeWithTrailingPunct(),
+  defaultRehypePlugins.harden,
+] as RehypePlugins;
+const PLAIN_LINKS_REHYPE = [plainRelativeLinks, ...DEFAULT_REHYPE_PLUGINS] as RehypePlugins;
 const PLAIN_LINKS_HTML_AS_TEXT_REHYPE = [plainRelativeLinks, ...HTML_AS_TEXT_REHYPE] as RehypePlugins;
 
 // References are found on the parsed tree, after GFM: prose text and inline
@@ -183,7 +213,7 @@ export default function StreamdownMarkdown({
 }: StreamdownMarkdownProps) {
   const rehypePlugins = relativeLinksAsText
     ? (htmlAsText ? PLAIN_LINKS_HTML_AS_TEXT_REHYPE : PLAIN_LINKS_REHYPE)
-    : (htmlAsText ? HTML_AS_TEXT_REHYPE : undefined);
+    : (htmlAsText ? HTML_AS_TEXT_REHYPE : DEFAULT_REHYPE_PLUGINS);
   const markdownContent = linkifyBareLocalFilePaths(content);
   const merged = useMemo(() => {
     const caller = components?.a as ComponentType<AnchorProps> | string | undefined;

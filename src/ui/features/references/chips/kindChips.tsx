@@ -30,7 +30,7 @@ import {
 } from "../references";
 import { hasAgentPeekDraft, subscribeAgentPeekDraft } from "./agentPeekDrafts";
 import { useReferenceData } from "./referenceData";
-import { useAliasData, fileKey, fileLoader, type FileFacts } from "./referenceLoaders";
+import { useAliasData, fileKey, fileLoaderWithCandidates, type FileFacts } from "./referenceLoaders";
 import {
   AgentMark,
   ChannelMark,
@@ -265,6 +265,8 @@ export function DecisionChip({ alias, written = alias, referenceKind = "decision
 
 export { openFileInApp } from "./referenceSource";
 
+const EMPTY_CANDIDATES: readonly string[] = [];
+
 /**
  * A local file: its name (and telling folder), a type mark, `:line` when one
  * is named; dashed when nothing is at the path now. Opens in Files.
@@ -275,6 +277,9 @@ export function FileChip({
   written,
   label,
   href,
+  exactCandidates,
+  rawTrailing,
+  trailingPunct,
   className,
   onClick,
 }: {
@@ -285,51 +290,82 @@ export function FileChip({
   /** The author's own link text, when it is not the path itself. */
   label?: string;
   href?: string;
+  exactCandidates?: readonly string[];
+  rawTrailing?: string;
+  trailingPunct?: string;
   className?: string;
   onClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
 }) {
   const projectId = useReferenceScope()?.projectId ?? null;
   const runtime = useLensRuntimeOptional();
-  const state = useReferenceData<FileFacts>(fileKey(path), fileLoader(path, runtime));
+  const candidates = exactCandidates?.length ? exactCandidates : EMPTY_CANDIDATES;
+  const state = useReferenceData<FileFacts>(
+    fileKey(path, candidates),
+    fileLoaderWithCandidates(path, candidates, runtime),
+  );
+  const resolvedPath = state?.status === "ready" ? state.data.resolvedPath : undefined;
+  const effectivePath = resolvedPath ?? path;
+  const extraAfterPath =
+    resolvedPath && effectivePath.startsWith(path) ? effectivePath.slice(path.length) : "";
+  const afterRaw =
+    rawTrailing && extraAfterPath.startsWith(rawTrailing)
+      ? extraAfterPath.slice(rawTrailing.length)
+      : extraAfterPath;
+  const absorbedSuffix = trailingPunct && afterRaw && trailingPunct.startsWith(afterRaw) ? afterRaw : "";
+  const remainingTrailingPunct = trailingPunct ? trailingPunct.slice(absorbedSuffix.length) : "";
+  const effectiveWritten = absorbedSuffix && !written.endsWith(absorbedSuffix) ? `${written}${absorbedSuffix}` : written;
+  const effectiveHref = resolvedPath
+    ? effectivePath
+    : href && candidates.includes(href)
+      ? path
+      : (href ?? path);
   const missing = state?.status === "missing";
   const folder = state?.status === "ready" && state.data.folder;
-  const open = missing ? () => undefined : () => openFileInApp(path);
+  const open = missing ? () => undefined : () => openFileInApp(effectivePath);
   return (
-    <ReferencePeek
-      key={JSON.stringify([path, line, projectId])}
-      target={{ kind: "file", path, projectId, ...(line ? { line } : {}) }}
-      actions={missing ? {} : { open }}
-      label={`${path} preview`}
-      anchor="text"
-    >
-      <ReferenceMenu source={missing ? null : { kind: "file", path, ...(line ? { line } : {}) }} link={written} id={path} idLabel="Copy path">
-      <ReferenceChip
-        as="a"
-        kind="file"
-        written={written}
-        label={label ?? fileChipLabel(path)}
-        {...(line && !label ? { suffix: `:${line}` } : {})}
-        mark={<FileMark type={missing ? "missing" : folder ? "folder" : fileMarkType(path)} />}
-        state={missing ? "missing" : null}
-        description={missing ? "not found" : undefined}
-        className={["lens-markdown-link lens-markdown-link-local", className].filter(Boolean).join(" ")}
-        data-lens-local-path-link="true"
-        {...(missing ? { "aria-disabled": true } : { href: href ?? path })}
-        onClick={(event: MouseEvent<HTMLElement>) => {
-          if (missing) {
+    <>
+      <ReferencePeek
+        key={JSON.stringify([effectivePath, line, projectId])}
+        target={{ kind: "file", path: effectivePath, projectId, ...(line ? { line } : {}) }}
+        actions={missing ? {} : { open }}
+        label={`${effectivePath} preview`}
+        anchor="text"
+      >
+        <ReferenceMenu
+          source={missing ? null : { kind: "file", path: effectivePath, ...(line ? { line } : {}) }}
+          link={effectiveWritten}
+          id={effectivePath}
+          idLabel="Copy path"
+        >
+        <ReferenceChip
+          as="a"
+          kind="file"
+          written={effectiveWritten}
+          label={label ?? fileChipLabel(effectivePath)}
+          {...(line && !label ? { suffix: `:${line}` } : {})}
+          mark={<FileMark type={missing ? "missing" : folder ? "folder" : fileMarkType(effectivePath)} />}
+          state={missing ? "missing" : null}
+          description={missing ? "not found" : undefined}
+          className={["lens-markdown-link lens-markdown-link-local", className].filter(Boolean).join(" ")}
+          data-lens-local-path-link="true"
+          {...(missing ? { "aria-disabled": true } : { href: effectiveHref })}
+          onClick={(event: MouseEvent<HTMLElement>) => {
+            if (missing) {
+              event.preventDefault();
+              event.stopPropagation();
+              return;
+            }
+            onClick?.(event as MouseEvent<HTMLAnchorElement>);
+            if (event.defaultPrevented) return;
             event.preventDefault();
             event.stopPropagation();
-            return;
-          }
-          onClick?.(event as MouseEvent<HTMLAnchorElement>);
-          if (event.defaultPrevented) return;
-          event.preventDefault();
-          event.stopPropagation();
-          open();
-        }}
-      />
-      </ReferenceMenu>
-    </ReferencePeek>
+            open();
+          }}
+        />
+        </ReferenceMenu>
+      </ReferencePeek>
+      {remainingTrailingPunct ? <>{remainingTrailingPunct}</> : null}
+    </>
   );
 }
 

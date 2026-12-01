@@ -30,9 +30,15 @@ export function parseLocalFileLink({
   return null;
 }
 
-const MARKDOWN_PROTECTED_SPAN_RE =
-  /(`+[^`]*`+|!?\[[^\]\n]+\]\([^\)\n]+\))/g;
-const BARE_LOCAL_PATH_RE = /(^|[\s([{])(\/[^\s`<>"'[\]{}]+)/g;
+const MARKDOWN_LINK_DEST =
+  "(?:<[^>\n]+>|(?:\\\\.|[^()\\n\\\\]|\\((?:\\\\.|[^()\\n\\\\])*\\))+)";
+const MARKDOWN_LINK_LABEL = "(?:\\\\.|[^\\]\\n\\\\])+";
+const MARKDOWN_PROTECTED_SPAN_RE = new RegExp(
+  `(\`+[^\`]*\`+|!?\\[${MARKDOWN_LINK_LABEL}\\]\\(${MARKDOWN_LINK_DEST}\\))`,
+  "g",
+);
+const BARE_LOCAL_PATH_RE =
+  /(^|[\s([<{'"\u201c\u2018])(\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+(?:[>"'\u201d\u2019\u00bb]+[),.;:!?\]}]*)?)/g;
 export function linkifyBareLocalFilePaths(content: string): string {
   if (!content.includes("/")) return content;
   let result = "";
@@ -59,7 +65,9 @@ function linkifyMarkdownLine(line: string): string {
   return next;
 }
 
-const MARKDOWN_LINK_RE = /^(\[[^\]\n]+\]\()([^\)\n]+)(\))$/;
+const MARKDOWN_LINK_RE = new RegExp(
+  `^(\\[${MARKDOWN_LINK_LABEL}\\]\\()(${MARKDOWN_LINK_DEST})(\\))$`,
+);
 
 /**
  * A Markdown link to a local file written as a file URL (agy writes
@@ -116,10 +124,91 @@ function shouldLinkifyBareLocalPath(candidate: string): boolean {
   );
 }
 
-function splitTrailingPathPunctuation(token: string): [string, string] {
-  const match = /^(.*?)([),.;]*)$/u.exec(token);
-  if (!match) return [token, ""];
-  return [match[1] ?? token, match[2] ?? ""];
+const TRAILING_ALWAYS_STRIP = new Set([
+  ":",
+  ",",
+  ".",
+  ";",
+  "!",
+  "?",
+  '"',
+  "'",
+  "\u201d",
+  "\u2019",
+  "\u00bb",
+]);
+
+const MATCHING_OPEN_BRACKET: Record<string, string> = {
+  ")": "(",
+  "]": "[",
+  "}": "{",
+  ">": "<",
+};
+
+function countChar(text: string, ch: string, end: number): number {
+  let count = 0;
+  for (let i = 0; i < end; i += 1) {
+    if (text[i] === ch) count += 1;
+  }
+  return count;
+}
+
+export function splitTrailingPathPunctuation(token: string): [string, string] {
+  let end = token.length;
+  while (end > 0) {
+    const ch = token[end - 1];
+    if (TRAILING_ALWAYS_STRIP.has(ch)) {
+      end -= 1;
+      continue;
+    }
+    const open = MATCHING_OPEN_BRACKET[ch];
+    if (open && countChar(token, ch, end) > countChar(token, open, end)) {
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  return [token.slice(0, end), token.slice(end)];
+}
+
+export function exactLocalFileCandidates(
+  raw: string,
+  parsedPath: string,
+  trailingPunct?: string,
+): string[] {
+  const source = raw.trim();
+  if (!source) return [];
+  let combinedTrailing = "";
+  if (source.startsWith("file://")) {
+    const parsed = parseFileUrl(source);
+    if (
+      !parsed ||
+      parsed.path !== parsedPath ||
+      parsed.line !== undefined ||
+      parsed.column !== undefined
+    ) {
+      return [];
+    }
+    combinedTrailing = trailingPunct ?? "";
+  } else {
+    const [withoutPunct, rawTrailing] = splitTrailingPathPunctuation(
+      safeDecode(source),
+    );
+    if (withoutPunct !== parsedPath) return [];
+    combinedTrailing = `${rawTrailing}${trailingPunct ?? ""}`;
+  }
+  if (!combinedTrailing) return [];
+  const max = Math.min(combinedTrailing.length, 16);
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+  for (let len = max; len >= 1; len -= 1) {
+    const candidate = `${parsedPath}${combinedTrailing.slice(0, len)}`;
+    if (candidate !== parsedPath && !seen.has(candidate)) {
+      seen.add(candidate);
+      candidates.push(candidate);
+    }
+  }
+  return candidates;
 }
 
 function escapeMarkdownLinkText(value: string): string {
@@ -127,6 +216,9 @@ function escapeMarkdownLinkText(value: string): string {
 }
 
 function escapeMarkdownLinkDestination(value: string): string {
+  if (/[\s<>]/.test(value)) {
+    return `<${value.replace(/\\/g, "\\\\").replace(/</g, "\\<").replace(/>/g, "\\>")}>`;
+  }
   return value.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
 }
 
@@ -142,7 +234,7 @@ function parseRawLocalFileLink(
 
   if (SCHEME_RE.test(source)) return null;
 
-  const normalized = safeDecode(source).replace(/[),.;]+$/u, "");
+  const [normalized] = splitTrailingPathPunctuation(safeDecode(source));
   // `/abs/file.ts#L42` (or `#L42C5`, `#L42-L50`): the line is in the fragment.
   const hash = normalized.indexOf("#");
   if (hash > 0) {

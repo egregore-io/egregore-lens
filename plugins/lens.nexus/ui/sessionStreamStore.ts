@@ -2878,7 +2878,7 @@ type CanonicalRowDigest = {
   resultLen: number;
   resultH1: number;
   resultH2: number;
-  recordingGap?: Record<string, unknown> | null;
+  recordingGap?: NexusStreamRow["recordingGap"];
 };
 
 function dualHashString(value: string): [number, number] {

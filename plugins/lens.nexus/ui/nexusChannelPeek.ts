@@ -69,6 +69,7 @@ function parsePeekMessages(
         from,
         when: typeof row.when === "number" ? row.when : null,
         text: decoded.trim().slice(0, maxChars),
+        decoded: true,
       }),
     );
   }

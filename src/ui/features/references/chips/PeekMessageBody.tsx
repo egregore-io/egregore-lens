@@ -1,17 +1,29 @@
 import { useState, type ReactNode } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, Paperclip } from "lucide-react";
 import {
-  NexusAttachmentCards,
   parseNexusAttachmentRefs,
   stripNexusAttachmentBlock,
 } from "@/ui/features/chat/attachments/NexusAttachmentBlock";
-import { ChatMessageQuotes } from "@/ui/features/chat/quotes/ChatQuoteCards";
+import {
+  ChatMessageQuotes,
+  ChatQuoteNavigationContext,
+  type ChatQuoteNavigation,
+} from "@/ui/features/chat/quotes/ChatQuoteCards";
 import { parseQuotedMessage } from "@/ui/features/chat/quotes/chatQuotes";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import { ReferenceBudget } from "../ReferenceBudget";
 import { ReferenceScope, ReferenceText, useReferenceScope } from "../ReferenceLink";
 import type { ReferenceScope as ReferenceScopeValue } from "../references";
 import { decodePeekMessageText, peekMarkdownMode } from "./peekMessageContent";
+
+/**
+ * Peeks do not own a lane-bound transcript navigator; quotes inside a peek
+ * render as non-navigating citations and never reveal rows in the host chat pane.
+ */
+const INERT_PEEK_QUOTE_NAVIGATION: ChatQuoteNavigation = {
+  canReveal: () => false,
+  reveal() {},
+};
 
 export interface PeekMessageBodyProps {
   content: string;
@@ -21,6 +33,8 @@ export interface PeekMessageBodyProps {
   compact?: boolean;
   showCopy?: boolean;
   whenLabel?: string;
+  /** True when the message was already decoded at the bridge/card boundary. */
+  alreadyDecoded?: boolean;
 }
 
 function ScopedWrap({
@@ -37,9 +51,11 @@ function ScopedWrap({
 }
 
 /**
- * Renders an agent or channel peek message through the real Lens message pipeline:
- * quote cards, rich Markdown with `@agent` / `#channel` / `T-###` / `D-###` / path chips,
- * Nexus attachment cards, and compact copy/timestamp affordances.
+ * Renders an agent or channel peek message through the Lens message pipeline:
+ * non-navigating quote citations, rich Markdown with `@agent` / `#channel` /
+ * `T-###` / `D-###` / path chips, inert attachment labels parsed from message
+ * copy (zero automatic local file/thumbnail reads on hover), and compact
+ * copy/timestamp affordances.
  */
 export function PeekMessageBody({
   content,
@@ -49,10 +65,11 @@ export function PeekMessageBody({
   compact = false,
   showCopy = false,
   whenLabel,
+  alreadyDecoded = false,
 }: PeekMessageBodyProps) {
   const [copied, setCopied] = useState(false);
-  const decoded = decodePeekMessageText(content);
-  if (!decoded) return null;
+  const decoded = alreadyDecoded ? content : decodePeekMessageText(content);
+  if (!decoded || !decoded.trim()) return null;
 
   const attachmentRefs = parseNexusAttachmentRefs(decoded);
   const { quotes, body: visibleContent } = parseQuotedMessage(
@@ -78,7 +95,11 @@ export function PeekMessageBody({
         data-mine={mine ? "true" : undefined}
       >
         <ReferenceBudget>
-          {quotes.length > 0 ? <ChatMessageQuotes quotes={quotes} /> : null}
+          {quotes.length > 0 ? (
+            <ChatQuoteNavigationContext.Provider value={INERT_PEEK_QUOTE_NAVIGATION}>
+              <ChatMessageQuotes quotes={quotes} />
+            </ChatQuoteNavigationContext.Provider>
+          ) : null}
           {trimmedVisible ? (
             mine ? (
               <div className="lens-peek-user-text">
@@ -103,7 +124,19 @@ export function PeekMessageBody({
             <span className="lens-agent-peek-caret" aria-hidden="true" />
           ) : null}
           {attachmentRefs.length > 0 ? (
-            <NexusAttachmentCards attachments={attachmentRefs} />
+            <div className="lens-peek-attachments" role="list" aria-label="Attachments">
+              {attachmentRefs.map((attachment, index) => (
+                <span
+                  key={`${attachment.label}:${index}`}
+                  className="lens-peek-attachment-chip"
+                  role="listitem"
+                  title={attachment.label}
+                >
+                  <Paperclip className="lens-peek-attachment-icon" aria-hidden="true" />
+                  <span className="lens-peek-attachment-label">{attachment.label}</span>
+                </span>
+              ))}
+            </div>
           ) : null}
         </ReferenceBudget>
         {(showCopy || whenLabel) ? (

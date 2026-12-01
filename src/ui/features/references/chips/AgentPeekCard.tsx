@@ -319,9 +319,11 @@ export function AgentPeekCard({
   const composerDisabled = isOffline || data.canSend === false || !hasSendFn;
   const trimmedDraft = draft.trim();
   const messages = data.messages.flatMap((message) => {
-    const decoded = decodePeekMessageText(message.body);
+    const decoded = message.decoded ? message.body : decodePeekMessageText(message.body);
     if (!decoded || !decoded.trim()) return [];
-    return decoded === message.body ? [message] : [{ ...message, body: decoded }];
+    return decoded === message.body && message.decoded
+      ? [message]
+      : [{ ...message, body: decoded, decoded: true }];
   });
   const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
   const settledNotice = !waitingRequest ? data.settledNotice ?? null : null;
@@ -481,7 +483,9 @@ export function AgentPeekCard({
                 onClick={handleExpandAndFocus}
               >
                 <Identicon seed={lastMessage.mine ? "You" : lastMessage.author} className="lens-agent-peek-latest-av" />
-                <span className="lens-agent-peek-latest-text">{peekPreviewSnippet(lastMessage.body)}</span>
+                <span className="lens-agent-peek-latest-text">
+                  {peekPreviewSnippet(lastMessage.body, 240, { alreadyDecoded: true })}
+                </span>
                 {lastMessage.when ? <time className="lens-agent-peek-latest-when">{clock(lastMessage.when)}</time> : null}
               </button>
             </div>
@@ -563,6 +567,7 @@ export function AgentPeekCard({
                     scope={target.scope}
                     mine={message.mine}
                     streaming={message.streaming}
+                    alreadyDecoded
                     showCopy
                     whenLabel={message.when ? clock(message.when) : undefined}
                   />

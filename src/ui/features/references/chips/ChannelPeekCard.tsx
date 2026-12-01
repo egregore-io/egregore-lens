@@ -57,7 +57,13 @@ function ChannelMessageRow({
           <span className="lens-peek-when">{clock(message.when)}</span>
         </div>
         <div className="lens-peek-text">
-          <PeekMessageBody content={message.text} scope={scope} compact={!expanded} showCopy={expanded} />
+          <PeekMessageBody
+            content={message.text}
+            scope={scope}
+            compact={!expanded}
+            showCopy={expanded}
+            alreadyDecoded={message.decoded === true}
+          />
         </div>
       </div>
     </div>
@@ -149,9 +155,11 @@ export function ChannelPeekCard({
   };
 
   const visibleMessages = data.messages.flatMap((message) => {
-    const decoded = decodePeekMessageText(message.text);
+    const decoded = message.decoded ? message.text : decodePeekMessageText(message.text);
     if (!decoded || !decoded.trim()) return [];
-    return decoded === message.text ? [message] : [{ ...message, text: decoded }];
+    return decoded === message.text && message.decoded
+      ? [message]
+      : [{ ...message, text: decoded, decoded: true }];
   });
   const last = visibleMessages[visibleMessages.length - 1];
   const senders = [...new Set(visibleMessages.map((message) => message.from))];

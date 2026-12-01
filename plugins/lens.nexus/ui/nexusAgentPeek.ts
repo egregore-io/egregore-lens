@@ -452,6 +452,7 @@ export function createNexusAgentPeekSession(
         body: decoded,
         when: row.when,
         streaming: false,
+        decoded: true,
       });
     }
     // Include active/pending queued commands not yet echoed into transcript rows:
@@ -479,6 +480,7 @@ export function createNexusAgentPeekSession(
           body: pending.content,
           when: pending.timestamp,
           streaming: false,
+          decoded: true,
         });
       }
     } else {
@@ -507,6 +509,7 @@ export function createNexusAgentPeekSession(
           body: cmd.text,
           when: cmd.createdAt,
           streaming: false,
+          decoded: true,
         });
       }
     }

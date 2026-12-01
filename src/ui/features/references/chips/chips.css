@@ -2144,3 +2144,38 @@ code .lens-refchip .lens-refchip-avatar {
   flex: none;
   font-size: 11px;
 }
+
+.lens-peek-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lens-space-1, 4px);
+  margin-top: var(--lens-space-1, 4px);
+}
+
+.lens-peek-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1, 4px);
+  max-width: 100%;
+  padding: 2px 7px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-sm);
+  background: var(--lens-surface-muted);
+  color: var(--lens-text-secondary);
+  font-size: calc(var(--lens-font-ui-size) * 0.76);
+  line-height: 1.4;
+}
+
+.lens-peek-attachment-icon {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  color: var(--lens-text-muted);
+}
+
+.lens-peek-attachment-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}

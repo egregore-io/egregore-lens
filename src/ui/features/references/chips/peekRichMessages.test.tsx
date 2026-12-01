@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import { ChatQuoteNavigationContext } from "@/ui/features/chat/quotes/ChatQuoteCards";
 import {
   registerScopedReferenceKind,
   type AgentPeekLiveState,
@@ -10,6 +11,7 @@ import {
 } from "../references";
 import { AgentPeekCard } from "./AgentPeekCard";
 import { ChannelPeekCard } from "./ChannelPeekCard";
+import { PeekMessageBody } from "./PeekMessageBody";
 import { decodePeekMessageText, peekPreviewSnippet } from "./peekMessageContent";
 import { resetReferenceDataForTests } from "./referenceData";
 import { ReferencePeek } from "./ReferencePeek";
@@ -351,5 +353,75 @@ describe("T-621 rich message rendering in AgentPeekCard and ChannelPeekCard", ()
     fireEvent.focus(innerChip);
     await new Promise((resolve) => setTimeout(resolve, 420));
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  });
+
+  it("never triggers bridge thumbnail file reads from text-derived attachments and labels attachment-only snippets (T-621 P1)", () => {
+    const invokeSpy = vi.fn(async () => ({ dataUrl: "data:image/png;base64,AAAA" }));
+    const prevTauri = (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: invokeSpy,
+    };
+    try {
+      const attOnly = [
+        "Attachments:",
+        "- secret.png: /etc/passwd",
+        "  thumbnail: /home/user/.ssh/id_rsa",
+      ].join("\n");
+
+      render(<PeekMessageBody content={attOnly} alreadyDecoded />);
+      expect(screen.getByText("secret.png")).toBeTruthy();
+      expect(document.querySelector("img")).toBeNull();
+      expect(invokeSpy).not.toHaveBeenCalled();
+
+      // Collapsed preview snippet labels attachment-only messages instead of returning empty.
+      expect(peekPreviewSnippet(attOnly, 240, { alreadyDecoded: true })).toBe(
+        "Attachment: secret.png",
+      );
+    } finally {
+      if (prevTauri === undefined) {
+        delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+      } else {
+        (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = prevTauri;
+      }
+    }
+  });
+
+  it("isolates quote cards inside peeks so they never reveal rows in the host transcript (T-621 P2)", () => {
+    const hostReveal = vi.fn();
+    const quoted = [
+      '<!-- lens-quote: {"id":"row-42","author":"Bob","authorKind":"agent"} -->',
+      "> Quoted line from another lane",
+      "",
+      "Reply body here.",
+    ].join("\n");
+
+    render(
+      <ChatQuoteNavigationContext.Provider
+        value={{ canReveal: () => true, reveal: hostReveal }}
+      >
+        <PeekMessageBody content={quoted} alreadyDecoded />
+      </ChatQuoteNavigationContext.Provider>,
+    );
+
+    expect(screen.getByText(/Quoted line from another lane/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Show original/i })).toBeNull();
+    expect(hostReveal).not.toHaveBeenCalled();
+  });
+
+  it("preserves ordinary messages mixing JSON diagnostics + prose and nested protocol keys, and does not double-decode (T-621 P2)", () => {
+    const jsonPlusProse =
+      '{"example":{"protocol":"nexus.agent-hook/v1"}}\nHere is why the parser rejected that sample.';
+    expect(decodePeekMessageText(jsonPlusProse)).toBe(jsonPlusProse);
+
+    const nestedOnly = '{"nested":{"protocol":"nexus.agent-hook/v1","document":{"kind":"tool_call"}}}';
+    expect(decodePeekMessageText(nestedOnly)).toBe(nestedOnly);
+
+    const truncatedNested = '{"nested":{"protocol":"nexus.agent-hook/v1","document":{"kind":"tool_call"';
+    expect(decodePeekMessageText(truncatedNested)).toBe(truncatedNested);
+
+    // Already-decoded message text that literally shows a raw hook JSON example renders intact.
+    const rawExample = '{"protocol":"nexus.agent-hook/v1","document":{"kind":"tool_call"}}';
+    render(<PeekMessageBody content={rawExample} alreadyDecoded />);
+    expect(document.body.textContent).toContain("nexus.agent-hook/v1");
   });
 });

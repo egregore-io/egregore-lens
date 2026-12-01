@@ -20,6 +20,7 @@ import {
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 import { readActionBoardItems, refreshActionBoardItems } from "@/ui/extensions/action-board/actionBoardStore";
 import {
+  openLinkedTicketPopup,
   openTicketPopup,
   readTicketPopup,
   resetTicketOpenForTest,
@@ -495,6 +496,91 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
     await act(async () => undefined);
     expect(screen.queryByRole("dialog", { name: "T-243" })).toBeNull();
     expect(readTicketPopup()).toBeNull();
+    mounted.unmount();
+  });
+
+  it("allows keyboard entry into a nested ticket preview inside the popup while keeping background focus trapped", async () => {
+    mountHarness({
+      lookupRef: (ref) => {
+        if (ref === "T-242") return Promise.resolve({ ref, kind: "task", task: task242 });
+        if (ref === "T-243") return Promise.resolve({ ref, kind: "task", task: task243 });
+        return Promise.reject(new Error("reference not found"));
+      },
+    });
+    await waitFor(() => expect(chip("ticket", 0).dataset.chipState).toBe("ready"));
+
+    fireEvent.click(chip("ticket", 0));
+    const parentDialog = await screen.findByRole("dialog", { name: "T-242" });
+    const nestedChip = await within(parentDialog).findByRole("button", { name: "T-243" });
+
+    // Focusing the nested T-243 chip opens its portaled preview; ArrowDown enters its Go to Action Board button.
+    act(() => nestedChip.focus());
+    const preview = await screen.findByRole("dialog", { name: "T-243 preview" }, { timeout: 2000 });
+    const previewButton = await within(preview).findByRole("button", { name: "Go to Action Board" });
+    fireEvent.keyDown(nestedChip, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(previewButton);
+
+    // Tab inside the owned preview is NOT hijacked back into T-242.
+    fireEvent.keyDown(previewButton, { key: "Tab" });
+    expect(preview.contains(document.activeElement)).toBe(true);
+
+    // Background chat chips outside the popup remain trapped out.
+    act(() => chip("ticket", 1).focus());
+    expect(parentDialog.contains(document.activeElement)).toBe(true);
+  });
+
+  it("cancels a late failed lookup after its originating chip detaches, and cancels a slow nested lookup if the popup switches to another ticket", async () => {
+    let rejectPending!: (error: unknown) => void;
+    let resolveSlowNested!: (value: unknown) => void;
+    const task244 = {
+      ...task243,
+      id: "task-244",
+      ref: "T-244",
+      title: "Direct replacement ticket",
+      description: "Opened directly while nested lookup was in flight.",
+    };
+    const mounted = mountHarness({
+      lookupRef: (ref) => {
+        if (ref === "T-242") return Promise.resolve({ ref, kind: "task", task: task242 });
+        if (ref === "T-243") {
+          return new Promise((resolve, reject) => {
+            rejectPending = reject;
+            resolveSlowNested = resolve;
+          });
+        }
+        return Promise.reject(new Error("reference not found"));
+      },
+    });
+    mounted.backend.table.set(task244.id, task244);
+    await waitFor(() => expect(chip("ticket", 0).dataset.chipState).toBe("ready"));
+
+    // 1) Click T-243 from chat, detach chip, then reject lookup -> NO error dialog opens.
+    const secondChip = chip("ticket", 1);
+    fireEvent.click(secondChip);
+    secondChip.remove();
+    act(() => {
+      rejectPending(new Error("reference not found"));
+    });
+    await act(async () => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByRole("dialog", { name: "Ticket T-243" })).toBeNull();
+    expect(readTicketPopup()).toBeNull();
+
+    // 2) Inside popup T-242, click slow nested T-243, then replace popup with T-244 before T-243 resolves -> T-244 stays intact.
+    fireEvent.click(chip("ticket", 0));
+    const parentDialog = await screen.findByRole("dialog", { name: "T-242" });
+    const nestedChip = await within(parentDialog).findByRole("button", { name: "T-243" });
+    fireEvent.click(nestedChip);
+    act(() => {
+      openLinkedTicketPopup(task244, null);
+    });
+    await screen.findByRole("dialog", { name: "T-244" });
+    act(() => {
+      resolveSlowNested({ ref: "T-243", kind: "task", task: task243 });
+    });
+    await act(async () => undefined);
+    expect(screen.getByRole("dialog", { name: "T-244" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "T-243" })).toBeNull();
     mounted.unmount();
   });
 });

@@ -119,9 +119,16 @@ function TicketOpener({ alias, from }: { alias: string; from: Element | null }) 
   const railAvailable = useContext(ReferenceRailAvailable);
   const state = useAliasData(alias, "task");
   const [popupUnavailable, setPopupUnavailable] = useState(false);
+  const [retired, setRetired] = useState(false);
+  const [confirmedError, setConfirmedError] = useState(false);
   const failedRef = useRef(false);
-  failedRef.current = state.status === "missing" || state.status === "unavailable" || popupUnavailable;
   const fromInsidePopup = Boolean(from instanceof HTMLElement && from.closest(".lens-ticket-popup"));
+  const originPopupTaskIdRef = useRef<string | null>(
+    from instanceof HTMLElement
+      ? from.closest("[data-ticket-popup]")?.getAttribute("data-ticket-popup") ?? null
+      : null,
+  );
+  const originPopupObjectRef = useRef<unknown>(undefined);
   const originWasConnectedRef = useRef(Boolean(from?.isConnected) && !fromInsidePopup);
   const triggerElRef = useRef<HTMLElement | null>(
     from instanceof HTMLElement && !fromInsidePopup
@@ -133,6 +140,23 @@ function TicketOpener({ alias, from }: { alias: string; from: Element | null }) 
         : null,
   );
   const [inheritedReturnFocus, setInheritedReturnFocus] = useState<HTMLElement | null>(null);
+  const isOriginDetached = () =>
+    Boolean(originWasConnectedRef.current && from && !from.isConnected);
+  const isRequestRetired = (currentPopup?: { taskId?: string } | null) => {
+    if (isOriginDetached()) return true;
+    if (!fromInsidePopup) return false;
+    if (originPopupObjectRef.current !== undefined) {
+      return currentPopup !== originPopupObjectRef.current;
+    }
+    if (
+      originPopupTaskIdRef.current !== null &&
+      currentPopup !== undefined &&
+      currentPopup?.taskId !== originPopupTaskIdRef.current
+    ) {
+      return true;
+    }
+    return false;
+  };
   useEffect(() => {
     if (from instanceof HTMLElement && !from.closest(".lens-ticket-popup")) {
       triggerElRef.current = from;
@@ -145,14 +169,28 @@ function TicketOpener({ alias, from }: { alias: string; from: Element | null }) 
     void import("@/ui/extensions/action-board/actionBoardTicketOpen")
       .then((open) => {
         if (!active) return;
-        const existingPopup = open.readTicketPopup?.();
-        if (existingPopup) {
+        const existingPopup = open.readTicketPopup?.() ?? null;
+        if (fromInsidePopup) {
+          if (
+            !existingPopup ||
+            (originPopupTaskIdRef.current !== null &&
+              existingPopup.taskId !== originPopupTaskIdRef.current)
+          ) {
+            setRetired(true);
+            closeReferenceOverlay();
+            return;
+          }
+          originPopupObjectRef.current = existingPopup;
           if (existingPopup.returnFocusTo && !triggerElRef.current) {
             triggerElRef.current = existingPopup.returnFocusTo;
             setInheritedReturnFocus(existingPopup.returnFocusTo);
           }
           unsubscribePopup = open.subscribeTicketPopup?.(() => {
-            if (!failedRef.current && !open.readTicketPopup?.()) closeReferenceOverlay();
+            const current = open.readTicketPopup?.() ?? null;
+            if (!failedRef.current && current !== originPopupObjectRef.current) {
+              setRetired(true);
+              closeReferenceOverlay();
+            }
           });
         } else {
           unbindEscape = bindModalEscapeDismissal(closeReferenceOverlay);
@@ -164,24 +202,51 @@ function TicketOpener({ alias, from }: { alias: string; from: Element | null }) 
       unbindEscape?.();
       unsubscribePopup?.();
     };
-  }, [alias]);
+  }, [alias, fromInsidePopup]);
   useEffect(() => {
     setPopupUnavailable(false);
+    setConfirmedError(false);
+    failedRef.current = false;
     const epoch = ++ticketOpenEpoch;
     let live = true;
     const failedRead = state.status === "missing" || state.status === "unavailable";
     if (failedRead) {
+      if (isOriginDetached()) {
+        setRetired(true);
+        closeReferenceOverlay();
+        return () => {
+          live = false;
+        };
+      }
       void import("@/ui/extensions/action-board/actionBoardTicketOpen")
         .then((open) => {
           if (!live || epoch !== ticketOpenEpoch) return;
-          const existing = open.readTicketPopup?.();
+          const existing = open.readTicketPopup?.() ?? null;
+          if (isRequestRetired(existing)) {
+            setRetired(true);
+            closeReferenceOverlay();
+            return;
+          }
+          failedRef.current = true;
           if (existing?.returnFocusTo && !triggerElRef.current) {
             triggerElRef.current = existing.returnFocusTo;
             setInheritedReturnFocus(existing.returnFocusTo);
           }
-          open.closeTicketPopup?.();
+          if (existing) {
+            open.closeTicketPopup?.();
+          }
+          setConfirmedError(true);
         })
-        .catch(() => undefined);
+        .catch(() => {
+          if (!live || epoch !== ticketOpenEpoch) return;
+          if (isOriginDetached()) {
+            setRetired(true);
+            closeReferenceOverlay();
+            return;
+          }
+          failedRef.current = true;
+          setConfirmedError(true);
+        });
       return () => {
         live = false;
       };
@@ -196,13 +261,14 @@ function TicketOpener({ alias, from }: { alias: string; from: Element | null }) 
       try {
         const open = await import("@/ui/extensions/action-board/actionBoardTicketOpen");
         if (!live || epoch !== ticketOpenEpoch) return;
-        // If the originating pane/chip was retired while the lookup was pending,
-        // cancel instead of popping open over the next destination.
-        if (originWasConnectedRef.current && from && !from.isConnected) {
+        const existing = open.readTicketPopup?.() ?? null;
+        // If the originating pane/chip was retired or the parent popup changed
+        // while the lookup was pending, cancel instead of hijacking the new view.
+        if (isRequestRetired(existing)) {
+          setRetired(true);
           closeReferenceOverlay();
           return;
         }
-        const existing = open.readTicketPopup?.();
         const returnFocusTo =
           (triggerElRef.current?.isConnected ? triggerElRef.current : null) ??
           (existing?.returnFocusTo?.isConnected ? existing.returnFocusTo : null) ??
@@ -224,18 +290,26 @@ function TicketOpener({ alias, from }: { alias: string; from: Element | null }) 
           openTaskTab(layout, alias);
           closeReferenceOverlay();
         } else {
-          open.closeTicketPopup?.();
+          failedRef.current = true;
+          if (existing) open.closeTicketPopup?.();
           setPopupUnavailable(true);
         }
       } catch {
-        if (live && epoch === ticketOpenEpoch) setPopupUnavailable(true);
+        if (live && epoch === ticketOpenEpoch && !isOriginDetached()) {
+          failedRef.current = true;
+          setPopupUnavailable(true);
+        }
       }
     })();
     return () => {
       live = false;
     };
-  }, [alias, from, layout, railAvailable, state]);
-  const failed = state.status === "missing" || state.status === "unavailable" || popupUnavailable;
+  }, [alias, from, fromInsidePopup, layout, railAvailable, state]);
+  const failed =
+    !retired &&
+    !isOriginDetached() &&
+    ((confirmedError && (state.status === "missing" || state.status === "unavailable")) ||
+      popupUnavailable);
   if (!failed) return null;
   return createPortal(
     <ReferenceOverlayShell

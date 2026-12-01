@@ -18,7 +18,7 @@ import {
   registerActionBoardExtension,
 } from "@/ui/extensions/action-board/register";
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
-import { readActionBoardItems } from "@/ui/extensions/action-board/actionBoardStore";
+import { readActionBoardItems, refreshActionBoardItems } from "@/ui/extensions/action-board/actionBoardStore";
 import {
   openTicketPopup,
   readTicketPopup,
@@ -124,19 +124,39 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
   function mountHarness({
     lookupRef,
     keepListPending = false,
+    failList = false,
+    seedTable = true,
   }: {
     lookupRef: (ref: string) => Promise<unknown>;
     keepListPending?: boolean;
+    failList?: boolean;
+    seedTable?: boolean;
   }) {
     const backend = createFakeActionItemsBackend();
     backend.install();
-    backend.table.set(task242.id, task242);
-    backend.table.set(task243.id, task243);
+    if (seedTable) {
+      backend.table.set(task242.id, task242);
+      backend.table.set(task243.id, task243);
+    }
+    const pendingLists: Array<() => void> = [];
+    let released = false;
     const actionItemsDomain = domainActionItemsRuntime();
     const runtime = createTestRuntime({
       actionItems: keepListPending
-        ? { ...actionItemsDomain, list: () => new Promise(() => undefined) }
-        : actionItemsDomain,
+        ? {
+            ...actionItemsDomain,
+            list: () =>
+              released
+                ? actionItemsDomain.list()
+                : new Promise((resolve, reject) => {
+                    pendingLists.push(() => {
+                      void actionItemsDomain.list().then(resolve, reject);
+                    });
+                  }),
+          }
+        : failList
+          ? { ...actionItemsDomain, list: () => Promise.reject(new Error("offline")) }
+          : actionItemsDomain,
       comments: domainCommentsRuntime(),
       projects: {
         lookupRef,
@@ -150,14 +170,19 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
       registerActionBoardExtension,
       { source: "legacy-builtin" },
     );
-    extensionDispose = () => extension.dispose();
+    extensionDispose = async () => {
+      released = true;
+      for (const release of pendingLists.splice(0)) release();
+      await refreshActionBoardItems().catch(() => undefined);
+      await extension.dispose();
+    };
 
     function CaptureLayout({ children }: { children: ReactNode }) {
       layout = useLayoutPort();
       return <>{children}</>;
     }
 
-    return render(
+    const mounted = render(
       <WorkbenchEngineProvider>
         <LayoutStoreProvider ephemeral>
           <CaptureLayout>
@@ -169,6 +194,7 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
         </LayoutStoreProvider>
       </WorkbenchEngineProvider>,
     );
+    return { ...mounted, backend };
   }
 
   it("cold start: hover shows ReferencePeek, click dismisses peek and opens real ActionBoardTicketPopup without board mounted, and @agent/#channel remain untouched", async () => {
@@ -353,5 +379,122 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
     fireEvent.click(within(dialog243).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "T-243" })).toBeNull());
     expect(document.activeElement).toBe(originalTrigger);
+  });
+
+  it("contains keyboard focus inside the open ticket modal including background focus attempts and Shift+Tab", async () => {
+    mountHarness({
+      lookupRef: async (ref) => {
+        if (ref === "T-242") return { ref, kind: "task", task: task242 };
+        throw new Error("reference not found");
+      },
+    });
+    await waitFor(() => expect(chip("ticket", 0).dataset.chipState).toBe("ready"));
+    fireEvent.click(chip("ticket", 0));
+    const dialog = await screen.findByRole("dialog", { name: "T-242" });
+    expect(dialog).toBe(document.activeElement);
+
+    // Attempting to focus a background chat chip while open pulls focus back inside the modal.
+    act(() => chip("ticket", 1).focus());
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    // Reverse Tab from the dialog loops focus inside the modal.
+    fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+
+  it("retires the initial lookup snapshot on authoritative deletion or empty read, but not on refresh failure", async () => {
+    const { backend } = mountHarness({
+      lookupRef: async (ref) => {
+        if (ref === "T-242") return { ref, kind: "task", task: task242 };
+        throw new Error("reference not found");
+      },
+    });
+    await waitFor(() => expect(chip("ticket", 0).dataset.chipState).toBe("ready"));
+    fireEvent.click(chip("ticket", 0));
+    const dialog = await screen.findByRole("dialog", { name: "T-242" });
+    await waitFor(() => expect(readActionBoardItems().some((item) => item.id === task242.id)).toBe(true));
+
+    await act(async () => {
+      backend.table.delete(task242.id);
+      await refreshActionBoardItems();
+    });
+    await waitFor(() => expect(readActionBoardItems().some((item) => item.id === task242.id)).toBe(false));
+    expect(within(dialog).getByText("This ticket is no longer on the board.")).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "Edit ticket" })).toBeNull();
+  });
+
+  it("keeps initialTask visible when a cold-start board refresh fails", async () => {
+    mountHarness({
+      failList: true,
+      seedTable: false,
+      lookupRef: async (ref) => {
+        if (ref === "T-242") return { ref, kind: "task", task: task242 };
+        throw new Error("reference not found");
+      },
+    });
+    await waitFor(() => expect(chip("ticket", 0).dataset.chipState).toBe("ready"));
+    fireEvent.click(chip("ticket", 0));
+    const dialog = await screen.findByRole("dialog", { name: "T-242" });
+    await act(async () => {
+      await refreshActionBoardItems();
+    });
+    expect(dialog.textContent).toContain("Depends on T-243 for final polish.");
+    expect(within(dialog).queryByText("This ticket is no longer on the board.")).toBeNull();
+  });
+
+  it("retires initialTask on an authoritative empty board read", async () => {
+    mountHarness({
+      seedTable: false,
+      lookupRef: async (ref) => {
+        if (ref === "T-242") return { ref, kind: "task", task: task242 };
+        throw new Error("reference not found");
+      },
+    });
+    await waitFor(() => expect(chip("ticket", 0).dataset.chipState).toBe("ready"));
+    fireEvent.click(chip("ticket", 0));
+    const emptyDialog = await screen.findByRole("dialog", { name: "T-242" });
+    await waitFor(() => {
+      expect(within(emptyDialog).getByText("This ticket is no longer on the board.")).toBeTruthy();
+    });
+    expect(within(emptyDialog).queryByRole("button", { name: "Edit ticket" })).toBeNull();
+  });
+
+  it("cancels a pending ticket lookup if its originating chip is unmounted, and restores focus to the surviving chat chip after a failed nested lookup", async () => {
+    let resolvePending!: (value: unknown) => void;
+    const task242WithMissingChild = { ...task242, description: "See T-999 missing child." };
+    const mounted = mountHarness({
+      lookupRef: (ref) => {
+        if (ref === "T-242") return Promise.resolve({ ref, kind: "task", task: task242WithMissingChild });
+        if (ref === "T-243") return new Promise((resolve) => { resolvePending = resolve; });
+        return Promise.reject(new Error("reference not found"));
+      },
+    });
+    mounted.backend.table.set(task242.id, task242WithMissingChild);
+    await waitFor(() => expect(chip("ticket", 0).dataset.chipState).toBe("ready"));
+
+    // Click T-242, then click missing nested T-999 inside the popup -> closing the error shell returns focus to the surviving chat chip.
+    const originalChip = chip("ticket", 0);
+    act(() => originalChip.focus());
+    fireEvent.click(originalChip);
+    const parentDialog = await screen.findByRole("dialog", { name: "T-242" });
+    const missingNested = await within(parentDialog).findByRole("button", { name: "T-999" });
+    fireEvent.click(missingNested);
+    const errorDialog = await screen.findByRole("dialog", { name: "Ticket T-999" });
+    expect(screen.queryByRole("dialog", { name: "T-242" })).toBeNull();
+    fireEvent.click(within(errorDialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Ticket T-999" })).toBeNull());
+    expect(document.activeElement).toBe(originalChip);
+
+    // Clicking T-243 and then detaching its originating chip before lookup resolves cancels opening.
+    const secondChip = chip("ticket", 1);
+    fireEvent.click(secondChip);
+    secondChip.remove();
+    act(() => {
+      resolvePending({ ref: "T-243", kind: "task", task: task243 });
+    });
+    await act(async () => undefined);
+    expect(screen.queryByRole("dialog", { name: "T-243" })).toBeNull();
+    expect(readTicketPopup()).toBeNull();
+    mounted.unmount();
   });
 });

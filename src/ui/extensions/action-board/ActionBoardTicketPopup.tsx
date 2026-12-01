@@ -5,6 +5,7 @@
 // pops out", so there is no Dock. Close, Esc or a click outside puts a ticket
 // back in the pane it came from. One centred pop-up at a time, drawn by the
 // latest mounted host (a board instance, the Overview widget).
+import { FocusScope } from "@radix-ui/react-focus-scope";
 import { useCallback, useEffect, useId, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useLensRuntimeOptional } from "@/runtime";
@@ -33,14 +34,40 @@ export function ActionBoardTicketPopupHost() {
     : null;
 }
 
+const MODAL_FOCUSABLE = [
+  'a[href]',
+  'button:not(:disabled)',
+  'input:not(:disabled):not([type="hidden"])',
+  'select:not(:disabled)',
+  'textarea:not(:disabled)',
+  '[tabindex]:not([tabindex="-1"])',
+  '[contenteditable="true"]',
+].join(",");
+
+function modalFocusables(container: HTMLElement): HTMLElement[] {
+  return [...container.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE)].filter(
+    (el) => !el.hasAttribute("inert") && !el.closest("[hidden],[inert]"),
+  );
+}
+
+function insideOwnedPortal(target: Node): boolean {
+  return target instanceof Element && Boolean(
+    target.closest('[data-radix-popper-content-wrapper], [role="menu"], [role="listbox"]'),
+  );
+}
+
 function TicketPopup({ popup }: { popup: TicketPopupState }) {
   const dialog = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLElement | null>(null);
+  const lastInsideFocusRef = useRef<HTMLElement | null>(null);
+  const restoreFocusOnUnmountRef = useRef(false);
+  const returnFocusTargetRef = useRef<HTMLElement | null>(null);
   const layout = useLayoutPortOptional();
   const navigation = useNavigationOptional();
   const runtime = useLensRuntimeOptional();
+  returnFocusTargetRef.current = popup.returnFocusTo ?? trigger.current;
   const close = useCallback(() => {
-    if (!popup.origin) (popup.returnFocusTo ?? trigger.current)?.focus({ preventScroll: true });
+    restoreFocusOnUnmountRef.current = !popup.origin;
     closeTicketPopupToOrigin(popup, dialog.current);
   }, [popup]);
   useEffect(() => {
@@ -52,12 +79,39 @@ function TicketPopup({ popup }: { popup: TicketPopupState }) {
     ) {
       trigger.current = document.activeElement;
     }
+    returnFocusTargetRef.current = popup.returnFocusTo ?? trigger.current;
     dialog.current?.focus({ preventScroll: true });
+    lastInsideFocusRef.current = dialog.current;
   }, [popup.returnFocusTo, popup.taskId]);
+  useEffect(() => {
+    const onFocusIn = (event: FocusEvent) => {
+      const container = dialog.current;
+      if (!container) return;
+      const target = event.target;
+      if (target instanceof Node && (container.contains(target) || insideOwnedPortal(target))) {
+        if (target instanceof HTMLElement && container.contains(target)) {
+          lastInsideFocusRef.current = target;
+        }
+        return;
+      }
+      const fallback =
+        lastInsideFocusRef.current &&
+        lastInsideFocusRef.current.isConnected &&
+        container.contains(lastInsideFocusRef.current)
+          ? lastInsideFocusRef.current
+          : container;
+      fallback.focus({ preventScroll: true });
+    };
+    document.addEventListener("focusin", onFocusIn, true);
+    return () => {
+      document.removeEventListener("focusin", onFocusIn, true);
+    };
+  }, []);
   const goToActionBoard = useMemo(() => {
     if (!popup.outsideBoard) return undefined;
     const alias = popup.taskRef ?? popup.taskId;
     return () => {
+      restoreFocusOnUnmountRef.current = false;
       closeTicketPopup();
       void goToSource(
         { kind: "ticket", alias },
@@ -75,40 +129,79 @@ function TicketPopup({ popup }: { popup: TicketPopupState }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const closeKey = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "w" && !event.altKey && !event.shiftKey;
-      if (!closeKey || event.defaultPrevented) return;
-      event.preventDefault();
-      if (!event.repeat) close();
+      if (closeKey && !event.defaultPrevented) {
+        event.preventDefault();
+        if (!event.repeat) close();
+        return;
+      }
+      if (event.key !== "Tab" || event.defaultPrevented) return;
+      const container = dialog.current;
+      if (!container) return;
+      const items = modalFocusables(container);
+      if (items.length === 0) {
+        event.preventDefault();
+        container.focus({ preventScroll: true });
+        return;
+      }
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const first = items[0]!;
+      const last = items[items.length - 1]!;
+      if (event.shiftKey) {
+        if (!active || active === container || active === first || !container.contains(active)) {
+          event.preventDefault();
+          last.focus({ preventScroll: true });
+        }
+      } else if (!active || active === last || !container.contains(active)) {
+        event.preventDefault();
+        first.focus({ preventScroll: true });
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [close]);
   return (
     <div className="lens-ticket-popup-layer" onPointerDown={(event) => { if (event.target === event.currentTarget) close(); }}>
-      <div ref={dialog} className="lens-ticket-popup" role="dialog" aria-modal="true" aria-label={popup.taskRef ?? "Ticket"} tabIndex={-1}
-        data-ticket-popup={popup.taskId}>
-        <SurfaceFrame
-          frameKey={`ticket-popup:${popup.taskId}`}
-          placement="overlay"
-          title={popup.taskRef ?? "Ticket"}
-          generalAlwaysVisible
-          policy={() => ({ placement: "overlay", title: popup.taskRef ?? "Ticket", handlers: { close } })}
-          className="lens-ticket-popup-frame"
-          data-frame-owns-identity="true"
-        >
-          <TicketFrameControls.Provider value={{ taskId: popup.taskId, ...(goToActionBoard ? { goToActionBoard } : {}) }}>
-            <AgentLaneOpened.Provider value={closeTicketPopup}>
-              <ActionBoardTicketDetail
-                taskId={popup.taskId}
-                initialTask={popup.initialTask}
-                initialThreadRef={popup.origin?.threadRef}
-                showBack={false}
-                outsideBoard={Boolean(popup.outsideBoard)}
-                onClose={close}
-              />
-            </AgentLaneOpened.Provider>
-          </TicketFrameControls.Provider>
-        </SurfaceFrame>
-      </div>
+      <FocusScope
+        asChild
+        trapped
+        loop
+        onMountAutoFocus={(event) => {
+          event.preventDefault();
+          dialog.current?.focus({ preventScroll: true });
+        }}
+        onUnmountAutoFocus={(event) => {
+          event.preventDefault();
+          if (!restoreFocusOnUnmountRef.current) return;
+          const target = returnFocusTargetRef.current;
+          if (target?.isConnected) target.focus({ preventScroll: true });
+        }}
+      >
+        <div ref={dialog} className="lens-ticket-popup" role="dialog" aria-modal="true" aria-label={popup.taskRef ?? "Ticket"} tabIndex={-1}
+          data-ticket-popup={popup.taskId}>
+          <SurfaceFrame
+            frameKey={`ticket-popup:${popup.taskId}`}
+            placement="overlay"
+            title={popup.taskRef ?? "Ticket"}
+            generalAlwaysVisible
+            policy={() => ({ placement: "overlay", title: popup.taskRef ?? "Ticket", handlers: { close } })}
+            className="lens-ticket-popup-frame"
+            data-frame-owns-identity="true"
+          >
+            <TicketFrameControls.Provider value={{ taskId: popup.taskId, ...(goToActionBoard ? { goToActionBoard } : {}) }}>
+              <AgentLaneOpened.Provider value={closeTicketPopup}>
+                <ActionBoardTicketDetail
+                  taskId={popup.taskId}
+                  initialTask={popup.initialTask}
+                  initialThreadRef={popup.origin?.threadRef}
+                  showBack={false}
+                  outsideBoard={Boolean(popup.outsideBoard)}
+                  onClose={close}
+                />
+              </AgentLaneOpened.Provider>
+            </TicketFrameControls.Provider>
+          </SurfaceFrame>
+        </div>
+      </FocusScope>
     </div>
   );
 }

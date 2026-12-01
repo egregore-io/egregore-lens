@@ -66,7 +66,9 @@ import {
   hideActionBoardDetail,
   projectTabBoardScope,
   readActionBoardAssistantSessionId,
+  readActionBoardAuthoritativeReadVersion,
   refreshActionBoardItems,
+  subscribeActionBoardAuthoritativeRead,
   createActionBoardItem,
   currentBoardVisit,
   gestureVisit,
@@ -1074,7 +1076,26 @@ export function ActionBoardTicketDetail({ taskId, initialTask, initialThreadRef,
   onClose(): void;
 }) {
   const [items] = usePersistentActionItems();
+  const authoritativeReadVersion = useSyncExternalStore(
+    subscribeActionBoardAuthoritativeRead,
+    readActionBoardAuthoritativeReadVersion,
+    readActionBoardAuthoritativeReadVersion,
+  );
   const cachedTask = items.find((item) => item.id === taskId) ?? null;
+  const baselineRef = useRef<{ taskId: string; readVersion: number; observedInCache: boolean }>({
+    taskId,
+    readVersion: authoritativeReadVersion,
+    observedInCache: cachedTask !== null,
+  });
+  if (baselineRef.current.taskId !== taskId) {
+    baselineRef.current = {
+      taskId,
+      readVersion: authoritativeReadVersion,
+      observedInCache: cachedTask !== null,
+    };
+  } else if (cachedTask !== null) {
+    baselineRef.current.observedInCache = true;
+  }
   useEffect(() => {
     if (!cachedTask) void refreshActionBoardItems();
   }, [cachedTask, taskId]);
@@ -1082,7 +1103,10 @@ export function ActionBoardTicketDetail({ taskId, initialTask, initialThreadRef,
     () => (initialTask && initialTask.id === taskId ? normalizeActionItem(initialTask) : null),
     [initialTask, taskId],
   );
-  const task = cachedTask ?? fallbackTask;
+  const initialRetired =
+    baselineRef.current.observedInCache ||
+    authoritativeReadVersion > baselineRef.current.readVersion;
+  const task = cachedTask ?? (initialRetired ? null : fallbackTask);
   const selection = useMemo(() => createMemoryBoardScope(taskId).selection, [taskId]);
   if (!task) return <p role="status" className="lens-ticket-popup-status">This ticket is no longer on the board.</p>;
   return (

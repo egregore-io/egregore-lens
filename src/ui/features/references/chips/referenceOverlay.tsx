@@ -121,15 +121,22 @@ function TicketOpener({ alias, from }: { alias: string; from: Element | null }) 
   const [popupUnavailable, setPopupUnavailable] = useState(false);
   const failedRef = useRef(false);
   failedRef.current = state.status === "missing" || state.status === "unavailable" || popupUnavailable;
+  const fromInsidePopup = Boolean(from instanceof HTMLElement && from.closest(".lens-ticket-popup"));
+  const originWasConnectedRef = useRef(Boolean(from?.isConnected) && !fromInsidePopup);
   const triggerElRef = useRef<HTMLElement | null>(
-    from instanceof HTMLElement
+    from instanceof HTMLElement && !fromInsidePopup
       ? from
-      : typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+      : typeof document !== "undefined" &&
+          document.activeElement instanceof HTMLElement &&
+          !document.activeElement.closest(".lens-ticket-popup")
         ? document.activeElement
         : null,
   );
+  const [inheritedReturnFocus, setInheritedReturnFocus] = useState<HTMLElement | null>(null);
   useEffect(() => {
-    if (from instanceof HTMLElement) triggerElRef.current = from;
+    if (from instanceof HTMLElement && !from.closest(".lens-ticket-popup")) {
+      triggerElRef.current = from;
+    }
   }, [from]);
   useEffect(() => {
     let active = true;
@@ -138,8 +145,12 @@ function TicketOpener({ alias, from }: { alias: string; from: Element | null }) 
     void import("@/ui/extensions/action-board/actionBoardTicketOpen")
       .then((open) => {
         if (!active) return;
-        const hadPopup = Boolean(open.readTicketPopup?.());
-        if (hadPopup) {
+        const existingPopup = open.readTicketPopup?.();
+        if (existingPopup) {
+          if (existingPopup.returnFocusTo && !triggerElRef.current) {
+            triggerElRef.current = existingPopup.returnFocusTo;
+            setInheritedReturnFocus(existingPopup.returnFocusTo);
+          }
           unsubscribePopup = open.subscribeTicketPopup?.(() => {
             if (!failedRef.current && !open.readTicketPopup?.()) closeReferenceOverlay();
           });
@@ -162,7 +173,13 @@ function TicketOpener({ alias, from }: { alias: string; from: Element | null }) 
     if (failedRead) {
       void import("@/ui/extensions/action-board/actionBoardTicketOpen")
         .then((open) => {
-          if (live && epoch === ticketOpenEpoch) open.closeTicketPopup?.();
+          if (!live || epoch !== ticketOpenEpoch) return;
+          const existing = open.readTicketPopup?.();
+          if (existing?.returnFocusTo && !triggerElRef.current) {
+            triggerElRef.current = existing.returnFocusTo;
+            setInheritedReturnFocus(existing.returnFocusTo);
+          }
+          open.closeTicketPopup?.();
         })
         .catch(() => undefined);
       return () => {
@@ -179,6 +196,17 @@ function TicketOpener({ alias, from }: { alias: string; from: Element | null }) 
       try {
         const open = await import("@/ui/extensions/action-board/actionBoardTicketOpen");
         if (!live || epoch !== ticketOpenEpoch) return;
+        // If the originating pane/chip was retired while the lookup was pending,
+        // cancel instead of popping open over the next destination.
+        if (originWasConnectedRef.current && from && !from.isConnected) {
+          closeReferenceOverlay();
+          return;
+        }
+        const existing = open.readTicketPopup?.();
+        const returnFocusTo =
+          (triggerElRef.current?.isConnected ? triggerElRef.current : null) ??
+          (existing?.returnFocusTo?.isConnected ? existing.returnFocusTo : null) ??
+          triggerElRef.current;
         if (
           open.openTicketPopup(
             { id: task.id, ref: task.ref ?? alias },
@@ -186,7 +214,7 @@ function TicketOpener({ alias, from }: { alias: string; from: Element | null }) 
             {
               outsideBoard: true,
               initialTask: task,
-              returnFocusTo: triggerElRef.current,
+              returnFocusTo,
             },
           )
         ) {
@@ -210,7 +238,14 @@ function TicketOpener({ alias, from }: { alias: string; from: Element | null }) 
   const failed = state.status === "missing" || state.status === "unavailable" || popupUnavailable;
   if (!failed) return null;
   return createPortal(
-    <ReferenceOverlayShell label={`Ticket ${alias}`} mark={<TicketMark status={null} scope="" />} title={alias} source={null} copy={alias}>
+    <ReferenceOverlayShell
+      label={`Ticket ${alias}`}
+      mark={<TicketMark status={null} scope="" />}
+      title={alias}
+      source={null}
+      copy={alias}
+      returnFocusTo={inheritedReturnFocus ?? triggerElRef.current}
+    >
       <p className="lens-refoverlay-note">{state.status === "missing" ? `No ticket ${alias} on this board now.` : `Could not load ${alias}. Try again.`}</p>
       <Button variant="quiet" size="sm" aria-label={`Retry ${alias}`} onClick={() => refreshReferenceData(aliasKey(alias))}>Retry</Button>
     </ReferenceOverlayShell>,
@@ -224,25 +259,35 @@ function OverlayShellFor({ target }: { target: Exclude<OverlayTarget, { kind: "t
 }
 
 /** The shared shell: the ticket pop-up's shape, a header with Go to source, Copy and Close. */
-export function ReferenceOverlayShell({ label, mark, title, source, copy, children }: {
+export function ReferenceOverlayShell({ label, mark, title, source, copy, returnFocusTo, children }: {
   label: string;
   mark: ReactNode;
   title: string;
   source: SourceTarget | null;
   copy: string;
+  returnFocusTo?: HTMLElement | null;
   children: ReactNode;
 }) {
   const dialog = useRef<HTMLDivElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(returnFocusTo ?? null);
+  returnFocusRef.current = returnFocusTo ?? returnFocusRef.current;
   const layout = useLayoutPortOptional();
   const navigation = useNavigationOptional();
   const runtime = useLensRuntimeOptional();
   useEffect(() => {
-    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const before =
+      document.activeElement instanceof HTMLElement &&
+      !document.activeElement.closest(".lens-ticket-popup")
+        ? document.activeElement
+        : null;
     dialog.current?.focus({ preventScroll: true });
     const unbindEscape = bindModalEscapeDismissal(closeReferenceOverlay);
     return () => {
       unbindEscape();
-      before?.focus({ preventScroll: true });
+      const target =
+        (returnFocusRef.current?.isConnected ? returnFocusRef.current : null) ??
+        (before?.isConnected ? before : null);
+      target?.focus({ preventScroll: true });
     };
   }, []);
   const context = {

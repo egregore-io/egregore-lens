@@ -1065,14 +1065,19 @@ through the port; Projects still imports no Action Board code.
   selected task (`ProjectIntegrationBento` `onGoTo`); it calls no `open`
   and navigates nowhere. Choosing the tab directly hands it nothing. Without
   a `ProjectView`, Go to opens the provider's surface as before.
-- **Ticket activation (T-314).** The Action Board panel and project tab open
+- **Ticket activation (T-314 / T-510).** The Action Board panel and project tab open
   tickets in the right rail. A selected row stays collapsed. A project tab
   receiving `openItemId` opens the ticket once after its project data arrives.
   The optional `openThreadId` selects that ticket's discussion in the rail.
   Ctrl/Cmd-click, middle click and explicit overlay commands request the popup.
-  An ordinary link from a ticket popup reveals the linked ticket in the rail
-  and dismisses the popup, including when the board is closed. Explicit popup
-  navigation keeps the destination in the popup.
+  Outside Action Board surfaces (T-510), a plain click on a `T-<n>` chip
+  dismisses hover peeks and opens the reading-width 2-column dimmed
+  `ActionBoardTicketPopup` modal with `"Go to Action Board"` in its header,
+  keeping subsequent inner `T-<n>` clicks in that outside-board modal. Inside
+  Action Board, an ordinary link from a board- or rail-originated ticket popup
+  reveals the linked ticket in the rail and dismisses the popup, including when
+  the board is closed. Explicit popup navigation keeps the destination in the
+  popup.
 - **Panel views.** `HeaderControls?: ComponentType<ProjectIntegrationHeaderControlsProps>`
   (`{projectId, projectName?, mode}`) on the contribution is drawn by the bento in its
   header between its title (or the expand control, for a host that keeps

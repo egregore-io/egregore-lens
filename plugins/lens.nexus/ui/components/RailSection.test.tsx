@@ -232,6 +232,16 @@ describe("NexusRailSection launch affordance", () => {
         new Error(
           `Error invoking remote method 'plugin:invoke': Error: nexus gateway 409 on /api/v1/threads/egregore-lens: ${JSON.stringify({
             error: {
+              code: "conflict",
+              message: "expectedThreadId mismatch",
+            },
+          })}`,
+        ),
+      )
+      .mockRejectedValueOnce(
+        new Error(
+          `Error invoking remote method 'plugin:invoke': Error: nexus gateway 409 on /api/v1/threads/egregore-lens: ${JSON.stringify({
+            error: {
               code: "name_taken",
               message: "A channel named #test already exists",
               name: "test",
@@ -275,7 +285,7 @@ describe("NexusRailSection launch affordance", () => {
     expect(createDialog.textContent).not.toContain("th_rail_active");
     fireEvent.click(within(createDialog).getByRole("button", { name: "Cancel" }));
 
-    // 2. Inline channel rename in rail
+    // 2. Inline channel rename in rail (name_taken -> field error with aria-invalid/aria-describedby; conflict -> operation alert without invalidating input)
     const channelRow = screen.getByRole("button", { name: /egregore-lens/ });
     fireEvent.contextMenu(channelRow, { clientX: 40, clientY: 40 });
     fireEvent.click(screen.getByRole("menuitem", { name: "Rename channel" }));
@@ -285,11 +295,24 @@ describe("NexusRailSection launch affordance", () => {
 
     const inlineAlert = await screen.findByText("A channel named #test already exists");
     expect(inlineAlert.getAttribute("role")).toBe("alert");
+    expect(inlineAlert.id).toBeTruthy();
     expect(renameInput.getAttribute("aria-invalid")).toBe("true");
+    expect(renameInput.getAttribute("aria-describedby")).toBe(inlineAlert.id);
     expect(inlineAlert.textContent).not.toContain("Error invoking remote method");
 
     fireEvent.change(renameInput, { target: { value: "egregore-lens-2" } });
     expect(screen.queryByText("A channel named #test already exists")).toBeNull();
+    expect(renameInput.getAttribute("aria-invalid")).toBeNull();
+    expect(renameInput.getAttribute("aria-describedby")).toBeNull();
+
+    fireEvent.keyDown(renameInput, { key: "Enter" });
+    const inlineConflictAlert = await screen.findByText("expectedThreadId mismatch");
+    expect(inlineConflictAlert.getAttribute("role")).toBe("alert");
+    expect(renameInput.getAttribute("aria-invalid")).toBeNull();
+    expect(renameInput.getAttribute("aria-describedby")).toBeNull();
+
+    fireEvent.change(renameInput, { target: { value: "egregore-lens-3" } });
+    expect(screen.queryByText("expectedThreadId mismatch")).toBeNull();
     fireEvent.keyDown(renameInput, { key: "Escape" });
 
     // 3. Edit channel modal rename (name_taken -> inline field error; conflict -> form error)

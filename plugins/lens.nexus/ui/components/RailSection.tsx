@@ -76,7 +76,8 @@ type RenameState = {
   name: string;
   value: string;
   busy: boolean;
-  error: string | null;
+  fieldError: string | null;
+  formError: string | null;
 } | null;
 type DeleteState = {
   name: string;
@@ -200,7 +201,13 @@ export function makeRailSection(ui: NexusUi) {
         setRenaming(null);
         return;
       }
-      setRenaming({ ...renaming, value: next, busy: true, error: null });
+      setRenaming({
+        ...renaming,
+        value: next,
+        busy: true,
+        fieldError: null,
+        formError: null,
+      });
       try {
         const renamed = await ui.renameThread(renaming.name, next);
         if (renamed) setRenaming(null);
@@ -211,10 +218,10 @@ export function makeRailSection(ui: NexusUi) {
           ...renaming,
           value: next,
           busy: false,
-          error:
-            formatted.fieldError ??
-            formatted.formError ??
-            "Could not rename channel.",
+          fieldError: formatted.fieldError,
+          formError: formatted.fieldError
+            ? null
+            : (formatted.formError ?? "Could not rename channel."),
         });
       }
     };
@@ -308,7 +315,12 @@ export function makeRailSection(ui: NexusUi) {
                     }}
                     onRenameValue={(value) => {
                       if (renaming?.name === thread.name) {
-                        setRenaming({ ...renaming, value, error: null });
+                        setRenaming({
+                          ...renaming,
+                          value,
+                          fieldError: null,
+                          formError: null,
+                        });
                       }
                     }}
                     onRenameKeyDown={(event) => {
@@ -523,7 +535,8 @@ export function makeRailSection(ui: NexusUi) {
                 name: channelMenu.name,
                 value: channelMenu.name,
                 busy: false,
-                error: null,
+                fieldError: null,
+                formError: null,
               });
               setChannelMenu(null);
             }}
@@ -1016,17 +1029,22 @@ function ChannelRow({
             autoFocus
             className="nx-rename-input"
             aria-label={`Rename ${name}`}
-            aria-invalid={renaming.error ? true : undefined}
-            aria-describedby={renaming.error ? errorId : undefined}
+            aria-invalid={renaming.fieldError ? true : undefined}
+            aria-describedby={renaming.fieldError ? errorId : undefined}
             value={renaming.value}
             disabled={renaming.busy}
             onChange={(event) => onRenameValue(event.target.value)}
             onKeyDown={onRenameKeyDown}
             onBlur={onRenameBlur}
           />
-          {renaming.error ? (
+          {renaming.fieldError ? (
             <span id={errorId} className="nx-rename-error" role="alert">
-              {renaming.error}
+              {renaming.fieldError}
+            </span>
+          ) : null}
+          {renaming.formError ? (
+            <span className="nx-rename-error" role="alert">
+              {renaming.formError}
             </span>
           ) : null}
         </span>

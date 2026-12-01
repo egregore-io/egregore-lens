@@ -695,6 +695,43 @@
   font-size: var(--lens-font-ui-size);
   color: var(--lens-text-normal, #ddd);
 }
+.nx-main[data-standalone="true"] {
+  box-sizing: border-box;
+  padding-top: var(--lens-header-height, 48px);
+}
+.nx-conversation-banners {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-2, 8px);
+  padding: var(--lens-space-2, 8px) var(--lens-space-4, 18px);
+}
+.nx-conversation-banners:empty {
+  display: none;
+  padding: 0;
+}
+.nx-conversation-banners .nx-banner,
+.nx-conversation-banners .nx-conversation-error,
+.nx-conversation-banners .nx-offline-mark {
+  margin: 0;
+}
+.nx-banner-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.nx-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-2, 6px);
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.nx-banner-actions button {
+  margin-left: 0;
+}
 .nx-conversation-error {
   display: flex;
   align-items: center;

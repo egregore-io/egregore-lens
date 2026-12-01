@@ -59,6 +59,17 @@ import { GatewayOfflineMark } from "./StatusBanner";
 import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
 import {
+  bannerDismissKey,
+  formatLoadErrorBanner,
+  formatModelRetryBanner,
+  formatQueueAuthorityBanner,
+  formatRecordingWarningBanner,
+  pruneDismissedCategory,
+  resolveConversationBanners,
+  type ConversationBannerCandidate,
+  type ConversationBannerCategory,
+} from "./conversationBanners";
+import {
   CompactingStrip,
   compactingTooltip,
   isRuntimeCompactionLive,
@@ -260,14 +271,29 @@ function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
     onSubmit: async () => { throw new Error("Gateway offline"); },
   });
   return (
-    <div className="nx-main" data-testid="nexus-conversation">
-      <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
+    <div
+      className="nx-main"
+      data-testid="nexus-conversation"
+      data-standalone={contract && identity ? undefined : "true"}
+    >
       {contract && identity ? (
-        <ChatPanel contract={contract} surfaceId={identity.surfaceId} className="nx-chat-plane" />
+        <ChatPanel
+          contract={contract}
+          surfaceId={identity.surfaceId}
+          className="nx-chat-plane"
+          header={
+            <div className="nx-conversation-banners" data-testid="nexus-conversation-banners">
+              <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
+            </div>
+          }
+        />
       ) : (
-        <span className="nx-rail-empty">
-          {sameGateway ? "No saved messages for this conversation." : "This conversation is linked to another Gateway."}
-        </span>
+        <>
+          <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
+          <span className="nx-rail-empty">
+            {sameGateway ? "No saved messages for this conversation." : "This conversation is linked to another Gateway."}
+          </span>
+        </>
       )}
     </div>
   );
@@ -1953,6 +1979,54 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       [compactionLive, linkedSourceBlocked, mode, sessionLaneKey, streamSnapshot, ui],
     );
 
+    const [dismissedBanners, setDismissedBanners] = useState<Set<string>>(() => new Set());
+    const dismissBannerKeys = useCallback((keys: readonly string[]) => {
+      if (!keys.length) return;
+      setDismissedBanners((prev) => {
+        let changed = false;
+        for (const key of keys) {
+          if (!prev.has(key)) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return prev;
+        const next = new Set(prev);
+        for (const key of keys) next.add(key);
+        return next;
+      });
+    }, []);
+    const clearDismissedCategory = useCallback(
+      (laneKey: string, category: ConversationBannerCategory) => {
+        setDismissedBanners((prev) => pruneDismissedCategory(prev, laneKey, category));
+      },
+      [],
+    );
+
+    useEffect(() => {
+      if (recordingWarning === null) {
+        clearDismissedCategory(sessionLaneKey, "recording-warning");
+      }
+    }, [clearDismissedCategory, recordingWarning, sessionLaneKey]);
+
+    useEffect(() => {
+      if (!loadError || loadError.laneKey !== sessionLaneKey) {
+        clearDismissedCategory(sessionLaneKey, "load-error");
+      }
+    }, [clearDismissedCategory, loadError, sessionLaneKey]);
+
+    useEffect(() => {
+      if (streamSnapshot.queueAuthority.available) {
+        clearDismissedCategory(sessionLaneKey, "queue-authority");
+      }
+    }, [clearDismissedCategory, sessionLaneKey, streamSnapshot.queueAuthority.available]);
+
+    useEffect(() => {
+      if (!sessionModelSnapshot.retryDraft) {
+        clearDismissedCategory(sessionLaneKey, "model-retry");
+      }
+    }, [clearDismissedCategory, sessionLaneKey, sessionModelSnapshot.retryDraft]);
+
     if (waitingForRoster && explicitSessionAuthority) {
       return <KeptSessionPreview ui={ui} target={target} authority={explicitSessionAuthority}
         operator={operator} surfaceRole={surfaceRole} />;
@@ -1960,7 +2034,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
 
     if (linkedGatewayUrl && linkedSourceBlocked) {
       return (
-        <div className="nx-main" data-testid="nexus-conversation">
+        <div className="nx-main" data-testid="nexus-conversation" data-standalone="true">
           <div
             className="nx-banner"
             role="status"
@@ -2003,13 +2077,121 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
 
     if (!contract || !conversationIdentity) {
       return (
-        <div className="nx-main" data-testid="nexus-conversation">
+        <div className="nx-main" data-testid="nexus-conversation" data-standalone="true">
           <div className="nx-banner" role="status">
             Resolving the exact Nexus session…
           </div>
         </div>
       );
     }
+
+    type RenderableBanner = ConversationBannerCandidate &
+      (
+        | { kind: "thread-deleted"; text: string }
+        | { kind: "signin"; text: string }
+        | { kind: "recording-warning"; primary: string; detail: string | null }
+        | { kind: "load-error"; message: string; detail: string | null }
+        | { kind: "queue-authority"; text: string }
+        | { kind: "model-retry"; text: string }
+      );
+
+    const bannerCandidates: RenderableBanner[] = [];
+    if (threadDeleted) {
+      const text = `#${target} is no longer on this Gateway.`;
+      bannerCandidates.push({
+        id: "thread-deleted",
+        kind: "thread-deleted",
+        text,
+        fullText: text,
+        priority: 5,
+      });
+    }
+    if (status?.connected && !writeAuthenticated && !signInOpen) {
+      const text = "Signed out — sending needs a Nexus sign-in for this gateway.";
+      bannerCandidates.push({
+        id: "signin",
+        kind: "signin",
+        text,
+        fullText: text,
+        priority: 5,
+      });
+    }
+    if (mode === "session" && recordingWarning !== null) {
+      const formatted = formatRecordingWarningBanner(recordingWarning);
+      bannerCandidates.push({
+        id: "recording-warning",
+        kind: "recording-warning",
+        primary: formatted.primary,
+        detail: formatted.detail,
+        dismissKey: bannerDismissKey(sessionLaneKey, "recording-warning", recordingWarning),
+        fullText: formatted.detail ? `${formatted.primary} ${formatted.detail}` : formatted.primary,
+        errorDetail: formatted.detail ?? formatted.primary,
+        priority: 10,
+      });
+    }
+    if (loadError?.laneKey === sessionLaneKey) {
+      const formatted = formatLoadErrorBanner(loadError.message, loadError.detail);
+      bannerCandidates.push({
+        id: "load-error",
+        kind: "load-error",
+        message: formatted.message,
+        detail: formatted.detail,
+        dismissKey: bannerDismissKey(
+          sessionLaneKey,
+          "load-error",
+          `${formatted.message}\n${formatted.detail ?? ""}`,
+        ),
+        fullText: formatted.detail ? `${formatted.message} ${formatted.detail}` : formatted.message,
+        errorDetail: formatted.detail ?? formatted.message,
+        priority: 30,
+      });
+    }
+    if (mode === "session" && !streamSnapshot.queueAuthority.available) {
+      // Fail-loud queue-authority affordance (Gateway wire contract):
+      // while the daemon's queue stream is degraded, queued sends and
+      // queue chips may be stale — the human must see that, and the
+      // banner clears automatically only on an explicit restore
+      // (queue.restored / legacy snapshot), never silently (explicit user
+      // dismissal hides the current degradation until it changes or restores).
+      const text = formatQueueAuthorityBanner(
+        streamSnapshot.queueAuthority.phase,
+        streamSnapshot.queueAuthority.error,
+      );
+      bannerCandidates.push({
+        id: "queue-authority",
+        kind: "queue-authority",
+        text,
+        dismissKey: bannerDismissKey(
+          sessionLaneKey,
+          "queue-authority",
+          `${streamSnapshot.queueAuthority.phase ?? ""}\n${streamSnapshot.queueAuthority.error ?? ""}`,
+        ),
+        fullText: text,
+        errorDetail: streamSnapshot.queueAuthority.error ?? null,
+        priority: 20,
+      });
+    }
+    if (mode === "session" && sessionModelSnapshot.retryDraft) {
+      const text = formatModelRetryBanner(
+        sessionModelSnapshot.retryDraft.error.message,
+        retryModelError,
+      );
+      bannerCandidates.push({
+        id: "model-retry",
+        kind: "model-retry",
+        text,
+        dismissKey: bannerDismissKey(
+          sessionLaneKey,
+          "model-retry",
+          `${sessionModelSnapshot.retryDraft.error.message}\n${retryModelError ?? ""}`,
+        ),
+        fullText: text,
+        errorDetail: retryModelError?.trim() || sessionModelSnapshot.retryDraft.error.message,
+        priority: 30,
+      });
+    }
+
+    const visibleBanners = resolveConversationBanners(bannerCandidates, dismissedBanners);
 
     // ONE chrome header layer: the app-header carries the title. The channel
     // hero is TRANSCRIPT content (the channel_intro row) — never a pinned
@@ -2018,100 +2200,6 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       <div className="nx-main" data-testid="nexus-conversation" ref={mainRef}>
         {signInOpen ? (
           <Wizard ui={ui} onDismiss={() => setSignInOpen(false)} />
-        ) : null}
-        {threadDeleted ? (
-          <div className="nx-banner" role="status" data-testid="nexus-thread-deleted">
-            #{target} is no longer on this Gateway.
-          </div>
-        ) : null}
-        {status?.connected && !writeAuthenticated && !signInOpen ? (
-          <div className="nx-banner" role="status" data-testid="nexus-signin">
-            <span>
-              Signed out — sending needs a Nexus sign-in for this gateway.
-            </span>
-            <button type="button" onClick={() => setSignInOpen(true)}>
-              Sign in
-            </button>
-          </div>
-        ) : null}
-        {mode === "session" && recordingWarning !== null ? (
-          <div
-            className="nx-banner"
-            role="status"
-            data-testid="recording-warning-banner"
-          >
-            <span>Recording paused — saved history remains available.</span>
-            <span>{recordingWarning}</span>
-          </div>
-        ) : null}
-        {mode === "session" ? (
-          <RecordingGapNotice
-            ctx={ui.ctx}
-            active={active}
-            lane={sessionAuthority && (linkedGatewayUrl ?? snapshot.status?.gatewayUrl) ? {
-              gateway: (linkedGatewayUrl ?? snapshot.status?.gatewayUrl ?? "").trim(),
-              agentId: sessionAuthority.agentId,
-              sessionId: sessionAuthority.sessionId,
-            } : null}
-            gaps={ui.sessionStream.recordingGapIdentities(sessionLaneKey)}
-          />
-        ) : null}
-        {loadError?.laneKey === sessionLaneKey ? (
-          <div className="nx-conversation-error" role="alert">
-            <span>{loadError.message}</span>
-            {loadError.detail ? (
-              <span className="nx-conversation-error-detail">
-                {loadError.detail}
-              </span>
-            ) : null}
-            {mode === "session" ? (
-              <button type="button" onClick={() => void load()}>
-                Retry history
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-        {mode === "session" && !streamSnapshot.queueAuthority.available ? (
-          // Fail-loud queue-authority affordance (Gateway wire contract):
-          // while the daemon's queue stream is degraded, queued sends and
-          // queue chips may be stale — the human must see that, and the
-          // banner clears only on an explicit restore (queue.restored /
-          // legacy snapshot), never silently.
-          <div
-            className="nx-banner"
-            role="alert"
-            data-testid="queue-authority-banner"
-          >
-            <span>
-              {"Live queue state unavailable"}
-              {streamSnapshot.queueAuthority.phase
-                ? ` (${streamSnapshot.queueAuthority.phase})`
-                : ""}
-              {streamSnapshot.queueAuthority.error
-                ? `: ${streamSnapshot.queueAuthority.error}`
-                : ""}
-              {" — queued sends may be stale; reconnecting."}
-            </span>
-          </div>
-        ) : null}
-        {mode === "session" && sessionModelSnapshot.retryDraft ? (
-          <div
-            className="nx-banner"
-            role="alert"
-            data-testid="session-model-retry"
-          >
-            <span>
-              {`Model application failed: ${sessionModelSnapshot.retryDraft.error.message}`}
-              {retryModelError ? ` — ${retryModelError}` : ""}
-            </span>
-            <button
-              type="button"
-              disabled={retryingModelPrompt}
-              onClick={() => void retryConfiguredPrompt()}
-            >
-              {retryingModelPrompt ? "Retrying…" : "Retry exact prompt"}
-            </button>
-          </div>
         ) : null}
         <InteractiveElementsProvider
           key={conversationIdentity.chatId}
@@ -2128,19 +2216,177 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
               contract={contract}
               surfaceId={conversationIdentity.surfaceId}
               className="nx-chat-plane"
-              // T-470: the compacting strip sits in ChatPanel's header slot, pinned directly under
-              // the app's floating header; its measured height joins the transcript's top
-              // occlusion. As the first row of .nx-main it rendered under the header, unseen.
-              header={mode === "session" && !linkedSourceBlocked ? (
-                <CompactingStrip
-                  compaction={
-                    compactionLive
-                      ? streamSnapshot.compaction
-                      : { active: null, lastCompleted: null }
-                  }
-                  waitingCount={compactionLive ? waitingMessagesCount : 0}
-                />
-              ) : undefined}
+              // T-470 & T-631: conversation banners and the compacting strip sit in
+              // ChatPanel's header slot, pinned directly under the app's floating
+              // header; their measured height joins the transcript's top occlusion
+              // so banners are never clipped behind the header.
+              header={
+                <>
+                  <div className="nx-conversation-banners" data-testid="nexus-conversation-banners">
+                    {visibleBanners.map(({ banner, dismissKeys }) => {
+                      switch (banner.kind) {
+                        case "thread-deleted":
+                          return (
+                            <div
+                              key={banner.id}
+                              className="nx-banner"
+                              role="status"
+                              data-testid="nexus-thread-deleted"
+                            >
+                              {banner.text}
+                            </div>
+                          );
+                        case "signin":
+                          return (
+                            <div
+                              key={banner.id}
+                              className="nx-banner"
+                              role="status"
+                              data-testid="nexus-signin"
+                            >
+                              <span>{banner.text}</span>
+                              <button type="button" onClick={() => setSignInOpen(true)}>
+                                Sign in
+                              </button>
+                            </div>
+                          );
+                        case "recording-warning":
+                          return (
+                            <div
+                              key={banner.id}
+                              className="nx-banner"
+                              role="status"
+                              data-testid="recording-warning-banner"
+                            >
+                              <span className="nx-banner-body">
+                                <span>{banner.primary}</span>
+                                {banner.detail ? <span>{banner.detail}</span> : null}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label="Dismiss recording warning"
+                                onClick={() => dismissBannerKeys(dismissKeys)}
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          );
+                        case "load-error":
+                          return (
+                            <div
+                              key={banner.id}
+                              className="nx-conversation-error"
+                              role="alert"
+                            >
+                              <span className="nx-banner-body">
+                                <span>{banner.message}</span>
+                                {banner.detail ? (
+                                  <span className="nx-conversation-error-detail">
+                                    {banner.detail}
+                                  </span>
+                                ) : null}
+                              </span>
+                              <span className="nx-banner-actions">
+                                {mode === "session" ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      clearDismissedCategory(sessionLaneKey, "load-error");
+                                      void load();
+                                    }}
+                                  >
+                                    Retry history
+                                  </button>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  aria-label="Dismiss error"
+                                  onClick={() => dismissBannerKeys(dismissKeys)}
+                                >
+                                  Dismiss
+                                </button>
+                              </span>
+                            </div>
+                          );
+                        case "queue-authority":
+                          return (
+                            <div
+                              key={banner.id}
+                              className="nx-banner"
+                              role="alert"
+                              data-testid="queue-authority-banner"
+                            >
+                              <span className="nx-banner-body">
+                                <span>{banner.text}</span>
+                              </span>
+                              <button
+                                type="button"
+                                aria-label="Dismiss queue warning"
+                                onClick={() => dismissBannerKeys(dismissKeys)}
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          );
+                        case "model-retry":
+                          return (
+                            <div
+                              key={banner.id}
+                              className="nx-banner"
+                              role="alert"
+                              data-testid="session-model-retry"
+                            >
+                              <span className="nx-banner-body">
+                                <span>{banner.text}</span>
+                              </span>
+                              <span className="nx-banner-actions">
+                                <button
+                                  type="button"
+                                  disabled={retryingModelPrompt}
+                                  onClick={() => {
+                                    clearDismissedCategory(sessionLaneKey, "model-retry");
+                                    void retryConfiguredPrompt();
+                                  }}
+                                >
+                                  {retryingModelPrompt ? "Retrying…" : "Retry exact prompt"}
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Dismiss model retry error"
+                                  onClick={() => dismissBannerKeys(dismissKeys)}
+                                >
+                                  Dismiss
+                                </button>
+                              </span>
+                            </div>
+                          );
+                      }
+                    })}
+                    {mode === "session" ? (
+                      <RecordingGapNotice
+                        ctx={ui.ctx}
+                        active={active}
+                        lane={sessionAuthority && (linkedGatewayUrl ?? snapshot.status?.gatewayUrl) ? {
+                          gateway: (linkedGatewayUrl ?? snapshot.status?.gatewayUrl ?? "").trim(),
+                          agentId: sessionAuthority.agentId,
+                          sessionId: sessionAuthority.sessionId,
+                        } : null}
+                        gaps={ui.sessionStream.recordingGapIdentities(sessionLaneKey)}
+                      />
+                    ) : null}
+                  </div>
+                  {mode === "session" && !linkedSourceBlocked ? (
+                    <CompactingStrip
+                      compaction={
+                        compactionLive
+                          ? streamSnapshot.compaction
+                          : { active: null, lastCompleted: null }
+                      }
+                      waitingCount={compactionLive ? waitingMessagesCount : 0}
+                    />
+                  ) : null}
+                </>
+              }
               overlays={mode === "session" ? (
                 <LaneInbox
                   owner={displayTarget}
@@ -2242,7 +2488,7 @@ function KeptSessionPreview({ ui, target, authority, operator, surfaceRole }: {
   const key = ui.sessionLaneKey(target, authority);
   const state = useSyncExternalStore(ui.sessionStream.subscribe, () => ui.sessionStream.getSnapshot(key));
   const identity = ui.resolveConversationIdentity("session", target, authority);
-  if (!identity || !state.rows.size) return <div className="nx-main" role="status">Loading conversation…</div>;
+  if (!identity || !state.rows.size) return <div className="nx-main" data-standalone="true" role="status">Loading conversation…</div>;
   const contract = buildNexusChatContract({
     chatPlane: ui.ctx.chatPlane!, mode: "session", target, identity, operatorName: operator, surfaceRole,
     rows: ui.sessionConversationRows(target, operator, authority), inFlight: false,
@@ -2397,7 +2643,7 @@ export function makeSideChat(ui: NexusUi) {
     if (mismatched) {
       // Nothing loads: no history read, observer, composer or controls.
       return (
-        <div className="nx-main" data-testid="nexus-side-chat-unavailable">
+        <div className="nx-main" data-testid="nexus-side-chat-unavailable" data-standalone="true">
           <div className="nx-banner" role="status">
             {exactThread || mode === "thread"
               ? "Unavailable. Reopen this thread from its project."

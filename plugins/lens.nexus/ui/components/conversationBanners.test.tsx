@@ -1,0 +1,297 @@
+// @vitest-environment jsdom
+// T-631: Conversation error and recording banners must be dismissible,
+// deduplicated, and placed inside ChatPanel's header slot below the floating
+// app header (never clipped behind it).
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { makeConversation } from "./Conversation";
+import {
+  bannerDismissKey,
+  formatLoadErrorBanner,
+  formatModelRetryBanner,
+  formatRecordingWarningBanner,
+  pruneDismissedCategory,
+  resolveConversationBanners,
+} from "./conversationBanners";
+import { NexusUi } from "../runtime";
+import type { PluginContext } from "../plugin-api";
+
+vi.mock("@/stores/ai/providers", () => ({
+  useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
+}));
+
+const authority = { agentId: "agent", sessionId: "session" };
+const disposers: Array<() => void> = [];
+
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+});
+
+afterEach(() => {
+  cleanup();
+  for (const dispose of disposers.splice(0)) dispose();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+async function mountConversation(options: {
+  warning?: string | null;
+  historyError?: string | null;
+} = {}) {
+  let currentWarning: string | null = options.warning ?? null;
+  let currentHistoryError: string | null = options.historyError ?? null;
+  const ctx = {
+    backend: {
+      invoke: vi.fn(async (verb: string) => {
+        if (verb === "status") {
+          return {
+            configured: true,
+            connected: true,
+            writeAuthenticated: true,
+            gatewayUrl: "http://gateway",
+            recordingMode: "gateway",
+          };
+        }
+        if (verb === "members") {
+          return {
+            members: [{ name: "one", ...authority, agent: "claude", presence: "online" }],
+          };
+        }
+        if (verb === "threads") return { threads: [] };
+        if (verb === "runtimes") return { runtimes: [] };
+        if (verb === "observe_tail") {
+          return {
+            events: [{ id: "live-1", role: "agent", when: 2, text: "live reply" }],
+            turnActive: false,
+          };
+        }
+        if (verb === "session_transcript") {
+          if (currentHistoryError) throw new Error(currentHistoryError);
+          return {
+            events: [{ id: "saved-1", role: "agent", when: 1, text: "saved reply" }],
+            recording_warning: currentWarning,
+          };
+        }
+        if (verb === "history") return { messages: [] };
+        return {};
+      }),
+    },
+    events: { on: () => () => {} },
+    storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
+    fail: vi.fn(),
+    chatPlane: createChatPlaneContract(),
+  } as unknown as PluginContext;
+  const ui = new NexusUi(ctx);
+  disposers.push(() => ui.dispose());
+  await ui.store.refresh();
+  const Conversation = makeConversation(ui);
+  const view = render(
+    <Conversation
+      params={{ mode: "session", target: "one", ...authority }}
+      active
+      updateParams={() => {}}
+    />,
+  );
+  await act(async () => {});
+  return {
+    ui,
+    view,
+    setWarning: (next: string | null) => {
+      currentWarning = next;
+    },
+    setHistoryError: (next: string | null) => {
+      currentHistoryError = next;
+    },
+  };
+}
+
+describe("T-631 conversationBanners helpers", () => {
+  it("avoids repeating prefixes or identical detail strings within a banner", () => {
+    expect(formatRecordingWarningBanner("retained predecessor")).toEqual({
+      primary: "Recording paused — saved history remains available.",
+      detail: "retained predecessor",
+    });
+    expect(
+      formatRecordingWarningBanner("Recording paused — saved history remains available."),
+    ).toEqual({
+      primary: "Recording paused — saved history remains available.",
+      detail: null,
+    });
+    expect(formatRecordingWarningBanner("Recording paused: disk full")).toEqual({
+      primary: "Recording paused: disk full",
+      detail: null,
+    });
+    expect(
+      formatLoadErrorBanner("Could not load history for one", "Could not load history for one."),
+    ).toEqual({
+      message: "Could not load history for one",
+      detail: null,
+    });
+    expect(formatModelRetryBanner("unknown model", "unknown model")).toBe(
+      "Model application failed: unknown model",
+    );
+    expect(formatModelRetryBanner("unknown model", "gateway timeout")).toBe(
+      "Model application failed: unknown model — gateway timeout",
+    );
+  });
+
+  it("deduplicates banners sharing the same error detail and binds dismissal across collapsed duplicates", () => {
+    const recKey = bannerDismissKey("lane-a", "recording-warning", "PACT recording stopped");
+    const errKey = bannerDismissKey("lane-a", "load-error", "Could not load\nPACT recording stopped");
+    const candidates = [
+      {
+        id: "recording-warning",
+        dismissKey: recKey,
+        fullText: "Recording paused — saved history remains available. PACT recording stopped",
+        errorDetail: "PACT recording stopped",
+        priority: 10,
+      },
+      {
+        id: "load-error",
+        dismissKey: errKey,
+        fullText: "Could not load history for one PACT recording stopped",
+        errorDetail: "PACT recording stopped",
+        priority: 30,
+      },
+    ];
+
+    const first = resolveConversationBanners(candidates, new Set());
+    expect(first).toHaveLength(1);
+    expect(first[0].banner.id).toBe("load-error");
+    expect(new Set(first[0].dismissKeys)).toEqual(new Set([recKey, errKey]));
+
+    const afterDismiss = resolveConversationBanners(candidates, new Set(first[0].dismissKeys));
+    expect(afterDismiss).toHaveLength(0);
+
+    // Clearing load-error after recovery leaves the already-dismissed recording warning suppressed
+    // until recording recovers too.
+    const afterLoadRecovery = pruneDismissedCategory(
+      new Set(first[0].dismissKeys),
+      "lane-a",
+      "load-error",
+    );
+    expect(resolveConversationBanners([candidates[0]], afterLoadRecovery)).toHaveLength(0);
+    const afterRecordingRecovery = pruneDismissedCategory(
+      afterLoadRecovery,
+      "lane-a",
+      "recording-warning",
+    );
+    expect(resolveConversationBanners([candidates[0]], afterRecordingRecovery)).toHaveLength(1);
+  });
+});
+
+describe("T-631 mounted Nexus Conversation banners", () => {
+  it("pins recording and error banners inside ChatPanel's header slot below the app header", async () => {
+    const { view } = await mountConversation({ warning: "Gateway recording gap: source_gap" });
+    const banner = screen.getByTestId("recording-warning-banner");
+    const headerSlot = view.container.querySelector(".lens-chat-panel-header") as HTMLElement | null;
+    expect(headerSlot).not.toBeNull();
+    expect(headerSlot!.contains(banner)).toBe(true);
+    expect(headerSlot!.style.top).toBe("48px");
+  });
+
+  it("dismisses recording warning and reappears on a distinct warning or after recovery", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const mounted = await mountConversation({ warning: "retained predecessor" });
+
+    expect(screen.getByTestId("recording-warning-banner")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss recording warning" }));
+    expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
+
+    // Another poll with the exact same warning stays dismissed.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
+
+    // A genuinely different warning reappears.
+    mounted.setWarning("disk full");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(screen.getByTestId("recording-warning-banner").textContent).toContain("disk full");
+
+    // Dismissing then recovering (null) allows a later recurrence to reappear.
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss recording warning" }));
+    expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
+    mounted.setWarning(null);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    mounted.setWarning("disk full");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(screen.getByTestId("recording-warning-banner").textContent).toContain("disk full");
+  });
+
+  it("dismisses load errors and deduplicates identical recording + history errors without revealing a copy on dismiss", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const mounted = await mountConversation({ warning: "PACT recording stopped: uncertain seal" });
+    expect(screen.getByTestId("recording-warning-banner")).toBeTruthy();
+
+    // Now a background history load fails with the EXACT same underlying error detail.
+    mounted.setHistoryError("PACT recording stopped: uncertain seal");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+
+    // Only ONE banner should render (the higher-priority load-error alert carrying Retry history),
+    // never both recording-warning-banner and nx-conversation-error stacked.
+    expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("PACT recording stopped: uncertain seal");
+    const headerSlot = mounted.view.container.querySelector(".lens-chat-panel-header") as HTMLElement;
+    expect(headerSlot.contains(alert)).toBe(true);
+
+    // Dismissing the deduplicated banner clears both so the recording copy does NOT pop up underneath.
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss error" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
+  });
+
+  it("dismisses queue authority warnings and reappears after restore + re-degradation", async () => {
+    const mounted = await mountConversation();
+    const laneKey = mounted.ui.sessionLaneKey("one", authority);
+    act(() => {
+      mounted.ui.sessionStream.apply({
+        session: "one",
+        laneKey,
+        op: "queue_authority",
+        available: false,
+        phase: "events",
+        error: "event page poll failed",
+      });
+    });
+
+    const banner = screen.getByTestId("queue-authority-banner");
+    const headerSlot = mounted.view.container.querySelector(".lens-chat-panel-header") as HTMLElement;
+    expect(headerSlot.contains(banner)).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss queue warning" }));
+    expect(screen.queryByTestId("queue-authority-banner")).toBeNull();
+
+    // Restore then degrade again -> banner reappears.
+    act(() => {
+      mounted.ui.sessionStream.apply({
+        session: "one",
+        laneKey,
+        op: "queue_authority",
+        available: true,
+        seq: 2,
+      });
+    });
+    act(() => {
+      mounted.ui.sessionStream.apply({
+        session: "one",
+        laneKey,
+        op: "queue_authority",
+        available: false,
+        phase: "events",
+        error: "event page poll failed",
+      });
+    });
+    expect(screen.getByTestId("queue-authority-banner")).toBeTruthy();
+  });
+});

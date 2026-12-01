@@ -23,6 +23,22 @@ describe("Action Board surface layout", () => {
     expect(listCss).not.toMatch(/\.lens-ticket-popup\s*\{[^}]*max-block-size:\s*none/);
   });
 
+  it("uses the approved v4 reading-width 2-column dimmed modal layout for the ticket popup", () => {
+    const layer = cssRule(".lens-ticket-popup-layer", listCss);
+    expect(layer).toContain("z-index: var(--lens-z-modal)");
+    expect(layer).toContain("padding: var(--lens-space-4)");
+    expect(layer).toContain("background: color-mix(in srgb, var(--lens-bg-primary) 58%, transparent)");
+    const popup = cssRule(".lens-ticket-popup", listCss);
+    expect(popup).toContain("container: rt / inline-size");
+    expect(popup).toContain("inline-size: min(860px, 100%)");
+    expect(popup).toContain("border: 1px solid var(--lens-border-strong)");
+    expect(popup).toContain("border-radius: var(--lens-radius-lg)");
+    expect(popup).toContain("background: var(--lens-bg-secondary)");
+    expect(popup).toContain("box-shadow: var(--lens-shadow-popover)");
+    expect(css).toMatch(/@container rt \(min-width: 760px\)\s*\{[^@]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s*15rem;[^@]*grid-template-areas:\s*"text side" "disc side";[^@]*gap:\s*var\(--lens-space-6\);/s);
+    expect(css).toMatch(/@container rt \(min-width: 760px\)\s*\{[^@]*\.lens-task-col-side > \.lens-task-section:first-child\s*\{[^}]*border-top:\s*0;[^}]*padding-top:\s*0;/s);
+  });
+
   it.each([
     ".lens-abl-row[data-selected]", ".lens-abc[data-selected]",
     '.lens-abl .lens-abl-smc[aria-pressed="true"]', ".lens-abl .lens-abl-fl[data-set]",

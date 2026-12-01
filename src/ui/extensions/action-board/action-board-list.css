@@ -182,17 +182,33 @@
 
   /* ---------- the pop-up (v4 screens 18 to 24) ---------- */
   .lens-ticket-popup-layer {
-    position: fixed; z-index: 60; inset: 0; display: grid; justify-content: center; align-items: center;
+    position: fixed;
+    z-index: var(--lens-z-modal);
+    inset: 0;
+    display: grid;
+    justify-content: center;
+    align-items: center;
+    padding: var(--lens-space-4);
+    background: color-mix(in srgb, var(--lens-bg-primary) 58%, transparent);
   }
   .lens-ticket-popup {
-    container: rt / inline-size; display: flex; flex-direction: column; inline-size: min(620px, 100%);
-    max-block-size: min(78dvh, 720px); overflow: hidden;
+    container: rt / inline-size;
+    display: flex;
+    flex-direction: column;
+    inline-size: min(860px, 100%);
+    max-block-size: min(78dvh, 720px);
+    overflow: hidden;
+    border: 1px solid var(--lens-border-strong);
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-bg-secondary);
+    box-shadow: var(--lens-shadow-popover);
+    outline: none;
   }
   .lens-ticket-popup-status { padding: var(--lens-space-6); color: var(--lens-text-muted); }
 
   /* ---------- the cue: the travelling outline ---------- */
   /* Composited: only transform and opacity animate (see actionBoardTicketCue.ts). */
-  .lens-ticket-cue { position: fixed; z-index: 70; pointer-events: none; transform-origin: 0 0; will-change: transform, opacity; border-radius: var(--lens-radius-md); background: color-mix(in srgb, var(--lens-text-primary) 14%, transparent); }
+  .lens-ticket-cue { position: fixed; z-index: calc(var(--lens-z-modal) + 1); pointer-events: none; transform-origin: 0 0; will-change: transform, opacity; border-radius: var(--lens-radius-md); background: color-mix(in srgb, var(--lens-text-primary) 14%, transparent); }
 
   .lens-board-project-view-toolbar {
     container: abtb / inline-size; min-block-size: 46px; padding-inline: var(--lens-space-4);

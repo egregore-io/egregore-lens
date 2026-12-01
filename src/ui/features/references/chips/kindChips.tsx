@@ -2,7 +2,7 @@
 // "hover shows, click goes to where the thing lives"; "hover should work for
 // every chip too"). References in text draw these, and so does every place
 // in the app that shows a ticket, decision, channel, agent or file as a chip.
-import { forwardRef, useCallback, useContext, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
+import { forwardRef, useCallback, useContext, useRef, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { AgentLaneOpened, InActionBoardHost, ReferenceRailAvailable, useReferenceScope } from "../ReferenceScope";
 import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
@@ -43,7 +43,7 @@ import {
   TicketMark,
   type ChipState,
 } from "./ReferenceChip";
-import { ReferencePeek, useInsidePeek, usePeekPopout } from "./ReferencePeek";
+import { dismissAllReferencePeeks, ReferencePeek, useInsidePeek } from "./ReferencePeek";
 
 function useOpenContext() {
   const layout = useLayoutPortOptional();
@@ -58,11 +58,11 @@ function useOpenContext() {
 }
 
 /** Inside a card or a row: the chip opens its thing, nothing around it does. */
-function clickOnly(open: () => void) {
+function clickOnly(open: (event: MouseEvent) => void) {
   return (event: MouseEvent) => {
     event.preventDefault();
     event.stopPropagation();
-    open();
+    open(event);
   };
 }
 
@@ -85,17 +85,33 @@ export function ReferenceMenu({ source, openChat, overlay, rail, link, id, idLab
 }) {
   const context = useOpenContext();
   const inside = useInsidePeek();
+  const originRef = useRef<Element | null>(null);
   if (inside) return children;
   const copy = (text: string) => {
     void navigator.clipboard?.writeText(text).catch((error: unknown) => toast({ kind: "error", message: `Could not copy ${text}. ${String(error)}` }));
   };
+  const openOverlayFromMenu = () => {
+    if (!overlay) return;
+    if (!overlay.from && originRef.current) {
+      void openReferenceOverlay({ ...overlay, from: originRef.current });
+      return;
+    }
+    void openReferenceOverlay(overlay);
+  };
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+      <ContextMenuTrigger
+        asChild
+        onContextMenu={(event) => {
+          originRef.current = event.currentTarget;
+        }}
+      >
+        {children}
+      </ContextMenuTrigger>
       <ContextMenuContent>
         {openChat && <ContextMenuItem onSelect={openChat}>Open chat</ContextMenuItem>}
         {source ? <ContextMenuItem onSelect={() => void goToSource(source, context)}>{sourceLabel(source)}</ContextMenuItem> : null}
-        {overlay ? <ContextMenuItem onSelect={() => void openReferenceOverlay(overlay)}>Open in overlay</ContextMenuItem> : null}
+        {overlay ? <ContextMenuItem onSelect={openOverlayFromMenu}>Open in overlay</ContextMenuItem> : null}
         {rail && context.layout ? <ContextMenuItem onSelect={() => context.layout && openTaskTab(context.layout, rail)}>Open in right rail</ContextMenuItem> : null}
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => copy(link)}>Copy link</ContextMenuItem>
@@ -117,7 +133,7 @@ const TicketChipTrigger = forwardRef<HTMLElement, {
   description?: string;
   onBoard: boolean;
   openRail: (from?: HTMLElement | null) => void;
-  fallbackOpen: () => void;
+  openPopup: (from?: HTMLElement | null) => void;
 }>(function TicketChipTrigger({
   alias,
   written,
@@ -128,10 +144,9 @@ const TicketChipTrigger = forwardRef<HTMLElement, {
   description,
   onBoard,
   openRail,
-  fallbackOpen,
+  openPopup,
   ...rest
 }, ref) {
-  const popout = usePeekPopout();
   return (
     <ReferenceChip
       ref={ref}
@@ -144,19 +159,17 @@ const TicketChipTrigger = forwardRef<HTMLElement, {
       description={description}
       referenceKind={referenceKind}
       className="lens-ref-link"
-      data-state={popout?.open ? "open" : undefined}
       {...linkActivation((alternate, from) => {
-        if (alternate) {
-          if (openTicketAnywhere(alias, "popup", from) === "fallback") fallbackOpen();
+        dismissAllReferencePeeks();
+        if (!onBoard) {
+          openPopup(from ?? null);
           return;
         }
-        if (onBoard) {
-          openRail(from);
-        } else if (popout) {
-          popout.toggle(from ?? null);
-        } else {
-          fallbackOpen();
+        if (alternate) {
+          if (openTicketAnywhere(alias, "popup", from) === "fallback") openPopup(from ?? null);
+          return;
         }
+        openRail(from);
       })}
     />
   );
@@ -173,8 +186,9 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
         : stage === "cancelled" ? "cancelled"
           : state?.status === "loading" ? "loading" : null;
   const reference: Reference = { kind: "ticket", text: written, value: alias, alias };
-  const open = () => {
-    if (openReferenceOverlay({ kind: "ticket", alias })) return;
+  const openPopup = (from?: HTMLElement | null) => {
+    if (openReferenceOverlay({ kind: "ticket", alias, ...(from ? { from } : {}) })) return;
+    if (openTicketAnywhere(alias, "popup", from ?? null) !== "fallback") return;
     if (!openReference(reference, context)) void goToSource({ kind: "ticket", alias }, context);
   };
   const inActionBoard = useContext(InActionBoardHost);
@@ -187,7 +201,6 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
       actions={{ label: "Go to Action Board", open: () => void goToSource(source, context) }}
       label={`${alias} preview`}
       anchor="text"
-      popoutOnClick={!onBoard}
     >
       <ReferenceMenu source={source} overlay={{ kind: "ticket", alias }} rail={alias} link={written} id={alias}>
         <TicketChipTrigger
@@ -202,10 +215,10 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
           openRail={(from) => {
             if (openTicketAnywhere(alias, "rail", from) === "fallback") {
               if (context.layout) openTaskTab(context.layout, alias);
-              else open();
+              else openPopup(from ?? null);
             }
           }}
-          fallbackOpen={open}
+          openPopup={openPopup}
         />
       </ReferenceMenu>
     </ReferencePeek>
@@ -224,8 +237,9 @@ export function DecisionChip({ alias, written = alias, referenceKind = "decision
         : state?.status === "loading" ? "loading" : null;
   const reference: Reference = { kind: "decision", text: written, value: alias, alias };
   // A click opens its card over the window (answerable there); else its Decisions tab.
-  const open = () => {
-    if (!openReferenceOverlay({ kind: "decision", alias })) openReference(reference, context);
+  const open = (event?: MouseEvent) => {
+    const from = event?.currentTarget instanceof Element ? event.currentTarget : null;
+    if (!openReferenceOverlay({ kind: "decision", alias, ...(from ? { from } : {}) })) openReference(reference, context);
   };
   const source: SourceTarget = { kind: "decision", alias };
   return (
@@ -376,8 +390,9 @@ export function ScopedChip({
   const source: SourceTarget = { kind: "scoped", reference, entry, scope };
   // A channel opens the channel, an agent its lane; a message opens over the
   // window with the messages around it (else where it was said).
-  const open = () => {
-    if (overlay && openReferenceOverlay(overlay)) return;
+  const open = (event?: MouseEvent) => {
+    const from = event?.currentTarget instanceof Element ? event.currentTarget : null;
+    if (overlay && openReferenceOverlay({ ...overlay, ...(from ? { from } : {}) })) return;
     if (openScopedReference(reference, entry, scope) && style === "agent") laneOpened?.();
   };
   const currentPeekKey = useCallback(() => scopedPeekKey(reference.kind, entry), [entry, reference.kind]);

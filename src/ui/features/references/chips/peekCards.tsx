@@ -342,13 +342,14 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
   const closed = stage === "done" || stage === "cancelled";
   const owner = task.assignee?.id?.trim() ?? "";
   const priority = task.priority && task.priority !== "none" ? task.priority : null;
-  const parts = !closed && task.description.trim() ? parseTicketPopoutParts(task.description) : { now: null, left: [] };
+  const description = typeof task.description === "string" ? task.description : "";
+  const parts = !closed && description.trim() ? parseTicketPopoutParts(description) : { now: null, left: [] };
   const hasParts = Boolean(parts.now || parts.left.length > 0);
   const visibleLeft = props.expanded ? parts.left : parts.left.slice(0, LEFT_COMPACT_LIMIT);
   const overflowLeft = props.expanded ? 0 : Math.max(0, parts.left.length - LEFT_COMPACT_LIMIT);
   const showDesc = closed
-    ? props.expanded && Boolean(task.description.trim())
-    : hasParts || Boolean(task.description.trim());
+    ? props.expanded && Boolean(description.trim())
+    : hasParts || Boolean(description.trim());
 
   return (
     <>

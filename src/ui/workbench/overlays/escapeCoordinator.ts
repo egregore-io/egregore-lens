@@ -104,10 +104,10 @@ export function registerModalEscapeDismissal(
  * window coordinator (e.g. isolated component tests), a LIFO bubble-phase
  * fallback preserves the same defaultPrevented, IME, and overlay guards.
  */
-export function bindModalEscapeDismissal(
+export function bindModalLayer(
   onClose: EscapeDismissalCallback,
   target: EscapeCoordinatorTarget = window,
-): () => void {
+): { dispose: () => void; isTop: () => boolean } {
   const entry: EscapeDismissalEntry = { onClose };
   modalEscapeStack.push(entry);
   function handleFallbackKeyDown(event: KeyboardEvent): void {
@@ -121,11 +121,23 @@ export function bindModalEscapeDismissal(
     entry.onClose();
   }
   target.addEventListener("keydown", handleFallbackKeyDown);
-  return () => {
-    const idx = modalEscapeStack.lastIndexOf(entry);
-    if (idx !== -1) modalEscapeStack.splice(idx, 1);
-    target.removeEventListener("keydown", handleFallbackKeyDown);
+  return {
+    isTop: () =>
+      !peekTopModalOverlay() &&
+      modalEscapeStack[modalEscapeStack.length - 1] === entry,
+    dispose: () => {
+      const idx = modalEscapeStack.lastIndexOf(entry);
+      if (idx !== -1) modalEscapeStack.splice(idx, 1);
+      target.removeEventListener("keydown", handleFallbackKeyDown);
+    },
   };
+}
+
+export function bindModalEscapeDismissal(
+  onClose: EscapeDismissalCallback,
+  target: EscapeCoordinatorTarget = window,
+): () => void {
+  return bindModalLayer(onClose, target).dispose;
 }
 
 export function hasRegisteredModalEscapeDismissal(): boolean {

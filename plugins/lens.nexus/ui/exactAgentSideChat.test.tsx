@@ -418,4 +418,228 @@ describe("exact agent side chat: render, restore and rename", () => {
     expect(afterBoxes[0]!.value).toBe("draft from split 2");
     expect(afterBoxes[1]!.value).toBe("draft from split 1");
   });
+
+  it.each([true, false])("shows a quiet 410 notice with Close (ghost still in roster: %s) (T-601)", async (ghostInRoster) => {
+    vi.useFakeTimers();
+    try {
+      const members: Member[] = [
+        { name: "ada", agentId: "a_ada_live", sessionId: "s_2", agent: "claude", presence: "online" },
+      ];
+      if (ghostInRoster) {
+        members.unshift({ name: "ada", agentId: "a_ada", sessionId: "s_1", agent: "claude", presence: "online" });
+      }
+      const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+        if (verb === "status") {
+          return {
+            configured: true,
+            connected: true,
+            writeAuthenticated: true,
+            gatewayUrl: GATEWAY,
+            recordingMode: "gateway",
+            sourceGeneration: "gen-1",
+          };
+        }
+        if (verb === "members") return { members };
+        if (verb === "threads") return { threads: [] };
+        if (verb === "runtimes") return { runtimes: [] };
+        if (verb === "queue_snapshot") {
+          if (args?.sessionId === "s_1") {
+            return {
+              target: "ada",
+              sessionId: "s_1",
+              sourceGeneration: "gen-1",
+              turnActive: false,
+              steerCapability: "none",
+              seq: 0,
+              revision: 0,
+              commands: [],
+              sessionNotRetained: true,
+              retiredReason: "session_not_retained",
+            };
+          }
+          return { sessionId: args?.sessionId, sourceGeneration: "gen-1", commands: [] };
+        }
+        if (verb === "observe_tail") return { events: [], turnActive: false, sourceGeneration: "gen-1" };
+        if (verb === "session_transcript") return { events: [], recording_warning: null };
+        if (verb === "observe_stop") return { ok: true };
+        return {};
+      });
+      const fail = vi.fn();
+      const ctx = {
+        backend: { invoke },
+        events: { on: () => () => {} },
+        storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
+        fail,
+        chatPlane: createChatPlaneContract(),
+      } as unknown as PluginContext;
+      const ui = new NexusUi(ctx);
+      disposers.push(() => ui.dispose());
+      await ui.store.refresh();
+
+      const ghostTarget = exactAgentSideChatTarget(ADA, "ada", "project-7");
+      const liveIdentity = { gatewayUrl: GATEWAY, agentId: "a_ada_live", sessionId: "s_2" };
+      const liveTarget = exactAgentSideChatTarget(liveIdentity, "ada", "project-7");
+      const closeGhost = vi.fn();
+      const closeLive = vi.fn();
+      const SideChat = makeSideChat(ui);
+
+      render(
+        <>
+          <SideChat
+            params={ghostTarget.params}
+            chatBinding={ghostTarget.chatBinding}
+            active
+            updateParams={() => {}}
+            close={closeGhost}
+          />
+          <SideChat
+            params={liveTarget.params}
+            chatBinding={liveTarget.chatBinding}
+            active={false}
+            updateParams={() => {}}
+            close={closeLive}
+          />
+        </>,
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      const notice = screen.getByTestId("nexus-session-not-retained");
+      expect(notice.textContent).toContain("This session no longer exists");
+      const closeBtn = notice.querySelector("button");
+      expect(closeBtn?.textContent).toBe("Close");
+      expect(ui.store.getSnapshot().gatewayOffline).toBeFalsy();
+      expect(fail).not.toHaveBeenCalled();
+
+      const ghostSnapshots = () =>
+        invoke.mock.calls.filter(
+          ([verb, args]) => verb === "queue_snapshot" && (args as { sessionId?: string })?.sessionId === "s_1",
+        ).length;
+      const ghostTranscripts = () =>
+        invoke.mock.calls.filter(
+          ([verb, args]) => verb === "session_transcript" && (args as { sessionId?: string })?.sessionId === "s_1",
+        ).length;
+      const liveTranscripts = () =>
+        invoke.mock.calls.filter(
+          ([verb, args]) => verb === "session_transcript" && (args as { sessionId?: string })?.sessionId === "s_2",
+        ).length;
+
+      const sCount = ghostSnapshots();
+      const tCount = ghostTranscripts();
+      const lCount = liveTranscripts();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+
+      expect(ghostSnapshots()).toBe(sCount);
+      expect(ghostTranscripts()).toBe(tCount);
+      expect(liveTranscripts()).toBeGreaterThan(lCount);
+      expect(ui.store.getSnapshot().gatewayOffline).toBeFalsy();
+      expect(fail).not.toHaveBeenCalled();
+
+      fireEvent.click(closeBtn!);
+      expect(closeGhost).toHaveBeenCalledTimes(1);
+      expect(closeLive).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { label: "generic 404 error", mode: "error" as const, error: new Error("HTTP 404 Not Found") },
+    { label: "502 error", mode: "error" as const, error: new Error("HTTP 502 Bad Gateway") },
+    { label: "200 active queue snapshot", mode: "ok" as const },
+  ])("does not infer deletion from roster absence when queue_snapshot returns $label (T-601)", async (scenario) => {
+    vi.useFakeTimers();
+    try {
+      const members: Member[] = [
+        { name: "ada", agentId: "a_ada_live", sessionId: "s_2", agent: "claude", presence: "online" },
+      ];
+      const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+        if (verb === "status") {
+          return {
+            configured: true,
+            connected: true,
+            writeAuthenticated: true,
+            gatewayUrl: GATEWAY,
+            recordingMode: "gateway",
+            sourceGeneration: "gen-1",
+          };
+        }
+        if (verb === "members") return { members };
+        if (verb === "threads") return { threads: [] };
+        if (verb === "runtimes") return { runtimes: [] };
+        if (verb === "queue_snapshot") {
+          if (args?.sessionId === "s_1") {
+            if (scenario.mode === "error") {
+              throw scenario.error;
+            }
+            return {
+              target: "ada",
+              sessionId: "s_1",
+              sourceGeneration: "gen-1",
+              turnActive: false,
+              steerCapability: "none",
+              seq: 0,
+              revision: 0,
+              commands: [],
+            };
+          }
+          return { sessionId: args?.sessionId, sourceGeneration: "gen-1", commands: [] };
+        }
+        if (verb === "observe_tail") return { events: [], turnActive: false, sourceGeneration: "gen-1" };
+        if (verb === "session_transcript") return { events: [], recording_warning: null };
+        if (verb === "observe_stop") return { ok: true };
+        return {};
+      });
+      const fail = vi.fn();
+      const ctx = {
+        backend: { invoke },
+        events: { on: () => () => {} },
+        storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
+        fail,
+        chatPlane: createChatPlaneContract(),
+      } as unknown as PluginContext;
+      const ui = new NexusUi(ctx);
+      disposers.push(() => ui.dispose());
+      await ui.store.refresh();
+
+      const ghostTarget = exactAgentSideChatTarget(ADA, "ada", "project-7");
+      const SideChat = makeSideChat(ui);
+
+      render(
+        <SideChat
+          params={ghostTarget.params}
+          chatBinding={ghostTarget.chatBinding}
+          active
+          updateParams={() => {}}
+          close={vi.fn()}
+        />,
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(screen.queryByTestId("nexus-session-not-retained")).toBeNull();
+      expect(ui.isSessionUnretained("ada", ADA)).toBe(false);
+      expect(screen.getByText(/Could not load history for ada/i)).toBeTruthy();
+      expect(invoke.mock.calls.filter(
+        ([verb, args]) => verb === "queue_snapshot" && (args as { sessionId?: string })?.sessionId === "s_1",
+      )).toHaveLength(1);
+      expect(invoke.mock.calls.some(
+        ([verb, args]) => verb === "session_transcript" && (args as { sessionId?: string })?.sessionId === "s_1",
+      )).toBe(false);
+      expect(invoke.mock.calls.some(
+        ([verb, args]) => verb === "observe_tail" && (args as { sessionId?: string })?.sessionId === "s_1",
+      )).toBe(false);
+      await expect(ui.send("session", "ada", "hello", { sessionAuthority: ADA })).rejects.toThrow();
+      expect(invoke.mock.calls.some(([verb]) => verb === "send_agent" || verb === "prompt_session")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

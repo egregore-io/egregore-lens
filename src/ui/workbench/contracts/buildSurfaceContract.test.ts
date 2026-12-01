@@ -10,8 +10,10 @@ import {
   type SurfaceStateStore,
 } from "@/stores/workbench/engine";
 import {
+  closeSurface,
   createDefaultLayout,
   createIdFactory,
+  floatSurface,
   openSurface,
   type SurfaceInstance,
 } from "../protocol";
@@ -204,6 +206,7 @@ describe("surface contract builder", () => {
       },
     });
 
+    expect(contract.actions.canClose).toBe(true);
     contract.actions.focus();
     contract.actions.updateParams({ mode: "review" });
     expect(contract.actions.split?.({ kind: "chat" })).toBe("split-surface");
@@ -219,6 +222,48 @@ describe("surface contract builder", () => {
       "native:editor",
       "close:editor",
     ]);
+
+    const withoutClose = buildSurfaceContractFromInstance({
+      surface: surface({ id: "native-editor", kind: "extension" }),
+      active: true,
+      frame: "native",
+    });
+    expect(withoutClose.actions.canClose).toBe(false);
+
+    const lockedWithLayout = buildSurfaceContractFromInstance({
+      surface: surface({ id: "locked-editor", kind: "extension", closePolicy: "locked" }),
+      active: true,
+      layoutActions: { closeSurface() {} },
+    });
+    expect(lockedWithLayout.actions.canClose).toBe(false);
+  });
+
+  it("does not advertise Close for a floating root unless the delegate can close it", () => {
+    const ids = createIdFactory();
+    const opened = openSurface(createDefaultLayout(ids), {
+      kind: "extension",
+      title: "Nexus",
+      regionAffinity: "right",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+    }, ids);
+    let layout = floatSurface(opened.state, opened.surfaceId, ids);
+    expect(layout.floating.map((overlay) => overlay.ref.surfaceId)).toContain(opened.surfaceId);
+    const contract = buildSurfaceContractFromInstance({
+      surface: layout.surfaces[opened.surfaceId]!,
+      active: true,
+      frame: "floating",
+      layoutActions: {
+        closeSurface(surfaceId) {
+          layout = closeSurface(layout, surfaceId, ids);
+        },
+      },
+    });
+    expect(contract.actions.canClose).toBe(false);
+    if (contract.actions.canClose) {
+      contract.actions.close();
+      expect(layout.floating.map((overlay) => overlay.ref.surfaceId)).not.toContain(opened.surfaceId);
+    }
   });
 
   it("builds a surface contract registry from structural layout state", () => {

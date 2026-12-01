@@ -52,6 +52,7 @@ from lens_nexus.errors import (
     NexusModelConfigureRefused,
     NexusProtocolError,
     NexusUpstreamError,
+    is_session_not_retained_error,
     parse_gateway_error,
 )
 from lens_nexus.resources.agents import (
@@ -1394,10 +1395,10 @@ class NexusBackend:
                 f"nexus gateway unreachable at {url}: {err}", url, kind="upstream"
             ) from err
         if response.status_code >= 400:
-            message = f"nexus gateway {response.status_code} on {path}: {response.text[:200]}"
             if response.status_code >= 500:
+                message = f"nexus gateway {response.status_code} on {path}: {response.text[:200]}"
                 raise _GatewayOffline(message, url, kind="upstream")
-            raise PluginCommandError(message, kind="upstream")
+            raise _gateway_http_error(path, response)
         payload = response.json()
         # Centralized, allowlisted, lab-gated — the ONLY recorder call site.
         self._record_rest_provenance(path, payload, authenticated=authed)
@@ -3733,8 +3734,25 @@ class NexusBackend:
                             reader.reconcile_queue_snapshot(snapshot.model_dump(by_alias=True))
                         entry.update(command=command.model_dump(by_alias=True, exclude_none=True), status="accepted",
                                      lookupSequence=snapshot.seq, lookupRevision=snapshot.revision)
-            except PluginCommandError:
-                raise
+            except (PluginCommandError, NexusUpstreamError) as err:
+                if is_session_not_retained_error(
+                    getattr(err, "status_code", None),
+                    error_code=getattr(err, "error_code", None),
+                    body_text=getattr(err, "gateway_text", None) or str(err),
+                ):
+                    if generation != self._session_source_generation or scope != self._submission_scope(gateway):
+                        raise PluginCommandError("Recovery authentication changed", kind="user") from err
+                    return NexusSubmissionRecoveryResult(
+                        sourceGeneration=generation,
+                        sessionId=body.session_id,
+                        entries=[],
+                        dismissed=[],
+                        sessionNotRetained=True,
+                        retiredReason="session_not_retained",
+                    )
+                if isinstance(err, PluginCommandError):
+                    raise
+                entry["status"] = "unavailable"
             except Exception:
                 entry["status"] = "unavailable"
             entries.append(entry)
@@ -4549,10 +4567,27 @@ class NexusBackend:
         """Read the daemon-owned queue for deterministic conflict repair."""
         client = await self._nexus()
         source_generation = client.sessions.source_generation
-        portable = await client.sessions.queue_snapshot(
-            name=body.name, agent_id=body.agent_id, session_id=body.session_id, gateway=body.gateway,
-            **({"client_message_id": body.client_message_id} if body.client_message_id is not None else {}),
-        )
+        try:
+            portable = await client.sessions.queue_snapshot(
+                name=body.name, agent_id=body.agent_id, session_id=body.session_id, gateway=body.gateway,
+                **({"client_message_id": body.client_message_id} if body.client_message_id is not None else {}),
+            )
+        except (PluginCommandError, NexusUpstreamError) as err:
+            if is_session_not_retained_error(
+                getattr(err, "status_code", None),
+                error_code=getattr(err, "error_code", None),
+                body_text=getattr(err, "gateway_text", None) or str(err),
+            ):
+                if source_generation != self._session_source_generation:
+                    raise PluginCommandError("session source changed during queue read", kind="upstream") from err
+                return NexusQueueSnapshotResult(
+                    sourceGeneration=source_generation,
+                    target=body.name,
+                    sessionId=body.session_id,
+                    sessionNotRetained=True,
+                    retiredReason="session_not_retained",
+                )
+            raise
         if source_generation != self._session_source_generation:
             raise PluginCommandError("session source changed during queue read", kind="upstream")
         try:

@@ -44,13 +44,27 @@ def parse_gateway_error(text: str | None) -> GatewayErrorDetail:
         )
     if isinstance(err, str) and err.strip():
         return GatewayErrorDetail(message=err.strip())
+    code = _nonempty_str(parsed.get("code"))
     message = _nonempty_str(parsed.get("message"))
-    if message:
+    if code or message:
         return GatewayErrorDetail(
-            code=_nonempty_str(parsed.get("code")),
+            code=code,
             message=message,
         )
     return GatewayErrorDetail()
+
+
+def is_session_not_retained_error(
+    status_code: int | None,
+    *,
+    error_code: str | None = None,
+    body_text: str | None = None,
+) -> bool:
+    """True only when HTTP 410 positively identifies an unretained exact session."""
+    if status_code != 410:
+        return False
+    code = (error_code or parse_gateway_error(body_text).code or "").strip().lower()
+    return code == "session_not_retained"
 
 
 class NexusError(RuntimeError):

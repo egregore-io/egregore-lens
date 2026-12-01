@@ -67,6 +67,8 @@ export type SurfaceRenderProps = {
   /** C17 read-only execution/read context, forwarded one-way from the pane. */
   contextScopeBinding?: ContextScopeBinding;
   updateParams: (params: Params, options?: SurfaceUpdateOptions) => void;
+  /** Close this surface/tab through the workbench layout contract (optional in standalone harnesses). */
+  close?: () => void;
   active: boolean;
 };
 export type SurfaceRender = ComponentType<SurfaceRenderProps>;

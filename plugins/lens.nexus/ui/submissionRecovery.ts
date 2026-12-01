@@ -92,6 +92,13 @@ export class SubmissionRecoveryLoop {
     }
   }
 
+  stop(key: string): void {
+    const lane = this.lanes.get(key);
+    if (!lane) return;
+    if (lane.timer !== undefined) clearTimeout(lane.timer);
+    this.lanes.delete(key);
+  }
+
   dispose(): void {
     this.disposed = true;
     for (const lane of this.lanes.values())

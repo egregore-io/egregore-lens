@@ -292,6 +292,15 @@ and HTTP dispatch), refusing any request whose sign-in is in progress or whose
 `sourceGeneration`, Gateway, or operator no longer matches the captured
 admission witness.
 
+For exact-session retirement, `lens_nexus` preserves HTTP `4xx` status codes and
+parsed nested/flat `error_code` values in `_get` without invalidating Gateway
+health. `is_session_not_retained_error` matches strictly HTTP `410` with
+`code == "session_not_retained"` (never generic `404`, `502`, or uncoded text),
+and `queue_snapshot` / `submission_recovery` return typed
+`sessionNotRetained: true` with `retiredReason: "session_not_retained"` fenced
+by `sourceGeneration` so the renderer can retire only that exact
+`(gateway, agentId, sessionId)` lane without marking Nexus offline.
+
 Recording reads retain their independent `message:read` and `agent:read`
 credentials and cannot enable sending. This connection path does not change
 Gateway policy, grant source-management authority, or replace authentication

@@ -286,9 +286,17 @@ function stringParam(params: LaneParams, key: string): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+const NO_UNRETAINED_SUB = () => () => {};
+const NO_UNRETAINED_VERSION = () => 0;
+
 /** The session lane's live header: member, runtime, turn and face. */
 function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRenderProps["chatBinding"]) {
   const snapshot = useNexusSnapshot(ui.store);
+  useSyncExternalStore(
+    ui.onUnretainedSessionChange ?? NO_UNRETAINED_SUB,
+    ui.unretainedSessionVersionSnapshot ?? NO_UNRETAINED_VERSION,
+    ui.unretainedSessionVersionSnapshot ?? NO_UNRETAINED_VERSION,
+  );
   const target = stringParam(params, "target");
   const agentId = stringParam(params, "agentId");
   const sessionId = stringParam(params, "sessionId");
@@ -318,7 +326,10 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     connectedGateway && memberAgentId && memberSessionId
       ? { gatewayUrl: connectedGateway, agentId: memberAgentId, sessionId: memberSessionId }
       : undefined, [connectedGateway, memberAgentId, memberSessionId]);
-  const runtimeSnapshot = useRuntimeSnapshot(ui.ctx, liveAuthority
+  const sessionUnretained = Boolean(
+    liveAuthority && ui.isSessionUnretained?.(target, liveAuthority),
+  );
+  const runtimeSnapshot = useRuntimeSnapshot(ui.ctx, liveAuthority && !sessionUnretained
     ? { gatewayUrl: liveAuthority.gatewayUrl, agentId: liveAuthority.agentId, runtimeId: liveAuthority.sessionId }
     : undefined);
   // Older hosts have no runtime stream. Accept REST evidence only for the
@@ -326,7 +337,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const [restRead, setRestRead] = useState<{ owner: ExactAgentIdentity; runtime: NexusRuntime | null }>();
   const hasWatch = runtimeSnapshot !== undefined;
   useEffect(() => {
-    if (hasWatch || !liveAuthority) return;
+    if (hasWatch || !liveAuthority || sessionUnretained) return;
     let cancelled = false;
     void ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>("agent_runtimes", {
       agentId: liveAuthority.agentId, expectedGatewayUrl: liveAuthority.gatewayUrl,
@@ -429,7 +440,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
       session={member.sessionId || null}
     />
   ) : undefined;
-  const decl = member && authority
+  const decl = member && authority && !sessionUnretained
     ? buildLaneHeader({
         member,
         runtime,
@@ -446,7 +457,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
         card,
       })
     : null;
-  const terminal = terminalOpen ? endpoint : null;
+  const terminal = terminalOpen && !sessionUnretained ? endpoint : null;
   return { decl, terminal, detach: () => setAttached(undefined) };
 }
 

@@ -124,6 +124,16 @@ class NexusSubmissionRecoveryResult(NexusQueueDismissResult):
     source_generation: StrictStr = Field(alias="sourceGeneration")
     session_id: StrictStr = Field(alias="sessionId")
     entries: list[NexusSubmissionInspection]
+    session_not_retained: StrictBool | None = Field(
+        default=None,
+        alias="sessionNotRetained",
+        exclude_if=lambda value: value is None,
+    )
+    retired_reason: Literal["session_not_retained"] | None = Field(
+        default=None,
+        alias="retiredReason",
+        exclude_if=lambda value: value is None,
+    )
 
 
 class NexusThread(_Camel):
@@ -793,6 +803,16 @@ class NexusQueueSnapshotResult(_Camel):
     seq: StrictInt = Field(default=0, ge=0, le=9007199254740991)
     revision: StrictInt = Field(default=0, ge=0, le=9007199254740991)
     commands: list[NexusQueueCommand] = Field(default_factory=list)
+    session_not_retained: StrictBool | None = Field(
+        default=None,
+        alias="sessionNotRetained",
+        exclude_if=lambda value: value is None,
+    )
+    retired_reason: Literal["session_not_retained"] | None = Field(
+        default=None,
+        alias="retiredReason",
+        exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def validate_observation_session(self):

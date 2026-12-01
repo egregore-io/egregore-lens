@@ -5,6 +5,7 @@ import type { ChatPaneBinding, PluginContext } from "./plugin-api";
 import {
   NexusStore,
   isAgentAlreadyGoneError,
+  isRosterCurrentForAuthority,
   membershipThread,
   viewerAuthorityKey,
   type ChannelMembershipSource,
@@ -5278,15 +5279,32 @@ export class NexusUi {
     this.assertGatewayOnline();
     const stableSource = source.trim();
     const name = currentName.trim();
+    if (this.sessionLoginPending) {
+      const error = new Error(
+        "Sign-in is in progress; cannot delete agent until authentication settles.",
+      );
+      this.ctx.fail(`nexus.delete_agent(${stableSource || "unknown"})`, error);
+      throw error;
+    }
+    const before = this.store.getSnapshot();
+    if (before.status !== null && !isRosterCurrentForAuthority(before)) {
+      const error = new Error(
+        "Roster is refreshing after an authority change; cannot delete agent yet.",
+      );
+      this.ctx.fail(`nexus.delete_agent(${stableSource || "unknown"})`, error);
+      throw error;
+    }
     if (!stableSource || !name) {
       const error = new Error("Cannot delete agent without a stable agent id.");
       this.ctx.fail("nexus.delete_agent()", error);
       throw error;
     }
-    const before = this.store.getSnapshot();
     const capturedSourceEpoch = before.sourceEpoch ?? 0;
     const capturedGateway =
       before.status === null ? null : (before.status.gatewayUrl?.trim() ?? "");
+    const capturedSourceGeneration =
+      before.status?.sourceGeneration?.trim() || null;
+    const capturedSessionSourceGeneration = this.sessionSourceGeneration;
     const capturedOperator =
       before.status?.localOperatorName?.trim() &&
       before.status?.localOperatorProject?.trim()
@@ -5332,7 +5350,13 @@ export class NexusUi {
         ? this.lane.sessionId.trim()
         : null);
     const authorityUnchanged = (): boolean => {
-      if (this.disposed) return false;
+      if (this.disposed || this.sessionLoginPending) return false;
+      if (
+        capturedSessionSourceGeneration !== null &&
+        this.sessionSourceGeneration !== capturedSessionSourceGeneration
+      ) {
+        return false;
+      }
       if (before.status === null) return true;
       const snap = this.store.getSnapshot();
       const snapOperatorName = snap.status?.localOperatorName?.trim() ?? "";
@@ -5342,10 +5366,12 @@ export class NexusUi {
           ? !snapOperatorName && !snapOperatorProject
           : snapOperatorName === capturedOperator.localOperatorName &&
             snapOperatorProject === capturedOperator.localOperatorProject;
+      const snapSourceGeneration = snap.status?.sourceGeneration?.trim() || null;
       return (
         (snap.status?.gatewayUrl?.trim() ?? "") === capturedGateway &&
         (snap.sourceEpoch ?? 0) === capturedSourceEpoch &&
-        sameOperator
+        sameOperator &&
+        snapSourceGeneration === capturedSourceGeneration
       );
     };
     try {
@@ -5354,10 +5380,62 @@ export class NexusUi {
           name: durableAgentId,
           ...(capturedGateway ? { expectedGatewayUrl: capturedGateway } : {}),
           ...(capturedOperator ? { expectedOperator: capturedOperator } : {}),
+          ...(capturedGateway && capturedSourceGeneration
+            ? { expectedSourceGeneration: capturedSourceGeneration }
+            : {}),
         });
       } catch (error) {
         if (!isAgentAlreadyGoneError(error)) {
           throw error;
+        }
+      }
+      const provedSessionIds = new Set<string>();
+      if (capturedSessionId) provedSessionIds.add(capturedSessionId);
+      for (const member of matchedMembers) {
+        const sid = member.sessionId?.trim();
+        if (
+          sid &&
+          (!member.agentId?.trim() || member.agentId.trim() === durableAgentId)
+        ) {
+          provedSessionIds.add(sid);
+        }
+      }
+      if (authorityUnchanged()) {
+        for (const member of this.store.getSnapshot().members) {
+          if (member.agentId?.trim() === durableAgentId) {
+            const sid = member.sessionId?.trim();
+            if (sid) provedSessionIds.add(sid);
+          }
+        }
+        if (
+          this.lane?.mode === "session" &&
+          this.lane.agentId?.trim() === durableAgentId &&
+          (!capturedGateway ||
+            !this.lane.gatewayUrl ||
+            this.lane.gatewayUrl.trim() === capturedGateway)
+        ) {
+          const sid = this.lane.sessionId?.trim();
+          if (sid) provedSessionIds.add(sid);
+        }
+        for (const warm of this.warmSessionObservers.values()) {
+          if (
+            warm.authority.agentId === durableAgentId &&
+            (!capturedGateway || !warm.gateway || warm.gateway === capturedGateway)
+          ) {
+            const warmSid = warm.sessionId?.trim();
+            const authSid = warm.authority.sessionId?.trim();
+            if (warmSid) provedSessionIds.add(warmSid);
+            if (authSid) provedSessionIds.add(authSid);
+          }
+        }
+        for (const binding of this.sessionModelBindings.values()) {
+          if (
+            binding.agentId === durableAgentId &&
+            (!capturedGateway || binding.gateway === capturedGateway)
+          ) {
+            const sid = binding.sessionId?.trim();
+            if (sid) provedSessionIds.add(sid);
+          }
         }
       }
       if (matchedMembers.length > 0) {
@@ -5368,11 +5446,19 @@ export class NexusUi {
             sessionId: member.sessionId,
           });
         }
-      } else {
+      }
+      for (const sessionId of provedSessionIds) {
         this.store.retireDeletedAgent({
           gatewayUrl: capturedGateway,
           agentId: durableAgentId,
-          sessionId: capturedSessionId,
+          sessionId,
+        });
+      }
+      if (matchedMembers.length === 0 && provedSessionIds.size === 0) {
+        this.store.retireDeletedAgent({
+          gatewayUrl: capturedGateway,
+          agentId: durableAgentId,
+          sessionId: null,
         });
       }
       if (!authorityUnchanged()) {
@@ -5381,28 +5467,34 @@ export class NexusUi {
       this.flushWarmSessionObservers(
         (warm) =>
           warm.authority.agentId === durableAgentId &&
-          (!capturedSessionId || warm.sessionId === capturedSessionId) &&
           (!capturedGateway ||
             !warm.gateway ||
             warm.gateway === capturedGateway),
       );
-      try {
-        await this.ctx.backend.invoke("observe_stop", {
-          name,
-          agentId: durableAgentId,
-          ...(capturedSessionId ? { sessionId: capturedSessionId } : {}),
-          ...(capturedGateway ? { gateway: capturedGateway } : {}),
-        });
-      } catch (error) {
-        if (!isAgentAlreadyGoneError(error)) {
-          this.ctx.fail(`nexus.observe_stop(${name})`, error);
+      const stopTargets =
+        provedSessionIds.size > 0 ? [...provedSessionIds] : [null];
+      for (const sessionId of stopTargets) {
+        if (!authorityUnchanged()) {
+          return;
+        }
+        try {
+          await this.ctx.backend.invoke("observe_stop", {
+            name,
+            agentId: durableAgentId,
+            ...(sessionId ? { sessionId } : {}),
+            ...(capturedGateway ? { gateway: capturedGateway } : {}),
+          });
+        } catch (error) {
+          if (!isAgentAlreadyGoneError(error)) {
+            this.ctx.fail(`nexus.observe_stop(${name})`, error);
+          }
         }
       }
       if (!authorityUnchanged()) {
         return;
       }
       const after = this.store.getSnapshot();
-      const matchesCapturedIdentity = (
+      const matchesDeletedIdentity = (
         agentId: string | null | undefined,
         sessionId: string | null | undefined,
         gatewayUrl?: string | null | undefined,
@@ -5417,23 +5509,21 @@ export class NexusUi {
         ) {
           return false;
         }
-        if (cleanAgentId && cleanAgentId !== durableAgentId) {
-          return false;
+        if (cleanAgentId) {
+          return cleanAgentId === durableAgentId;
         }
-        if (
-          capturedSessionId &&
-          cleanSessionId &&
-          cleanSessionId !== capturedSessionId
-        ) {
-          return false;
-        }
-        return Boolean(cleanAgentId || cleanSessionId);
+        return Boolean(
+          cleanSessionId && provedSessionIds.has(cleanSessionId),
+        );
       };
+      const boundSessionForName = this.sessionBindings.get(name)?.trim() || null;
+      const streamSessionForName =
+        this.sessionStream.getSnapshot(name).runtimeSessionId?.trim() || null;
       const nameOwnedByOtherIdentity =
         after.members.some(
           (member) =>
             member.name === name &&
-            !matchesCapturedIdentity(
+            !matchesDeletedIdentity(
               member.agentId,
               member.sessionId,
               capturedGateway,
@@ -5442,26 +5532,25 @@ export class NexusUi {
         (this.lane?.mode === "session" &&
           this.lane.target === name &&
           Boolean(this.lane.agentId || this.lane.sessionId) &&
-          !matchesCapturedIdentity(
+          !matchesDeletedIdentity(
             this.lane.agentId,
             this.lane.sessionId,
             this.lane.gatewayUrl,
           )) ||
         Boolean(
-          capturedSessionId &&
-            this.sessionBindings.get(name) &&
-            this.sessionBindings.get(name) !== capturedSessionId,
+          boundSessionForName &&
+            provedSessionIds.size > 0 &&
+            !provedSessionIds.has(boundSessionForName),
         ) ||
         Boolean(
-          capturedSessionId &&
-            this.sessionStream.getSnapshot(name).runtimeSessionId &&
-            this.sessionStream.getSnapshot(name).runtimeSessionId !==
-              capturedSessionId,
+          streamSessionForName &&
+            provedSessionIds.size > 0 &&
+            !provedSessionIds.has(streamSessionForName),
         );
       this.pendingSessionMutations = this.pendingSessionMutations.filter(
         (mutation) => {
           if (mutation.agentId || mutation.runtimeSessionId) {
-            return !matchesCapturedIdentity(
+            return !matchesDeletedIdentity(
               mutation.agentId,
               mutation.runtimeSessionId,
               mutation.gateway,
@@ -5472,14 +5561,16 @@ export class NexusUi {
         },
       );
       const laneKeysToClear = new Set<string>();
-      if (capturedGateway && capturedSessionId) {
-        laneKeysToClear.add(
-          this.sessionLaneKey(name, {
-            agentId: durableAgentId,
-            sessionId: capturedSessionId,
-            gatewayUrl: capturedGateway,
-          }),
-        );
+      if (capturedGateway) {
+        for (const sessionId of provedSessionIds) {
+          laneKeysToClear.add(
+            this.sessionLaneKey(name, {
+              agentId: durableAgentId,
+              sessionId,
+              gatewayUrl: capturedGateway,
+            }),
+          );
+        }
       }
       if (!nameOwnedByOtherIdentity) {
         laneKeysToClear.add(name);
@@ -5492,40 +5583,39 @@ export class NexusUi {
         this.blockedSessionBeforeCursors.delete(laneKey);
         this.sessionStream.discard(laneKey);
       }
-      if (capturedSessionId) {
+      for (const sessionId of provedSessionIds) {
         this.discardSessionModelBinding(
           name,
-          capturedSessionId,
+          sessionId,
           {
             agentId: durableAgentId,
-            sessionId: capturedSessionId,
+            sessionId,
             ...(capturedGateway ? { gatewayUrl: capturedGateway } : {}),
           },
           capturedGateway ?? undefined,
         );
-      } else {
-        for (const binding of [...this.sessionModelBindings.values()]) {
-          if (
-            binding.agentId === durableAgentId &&
-            (!capturedGateway || binding.gateway === capturedGateway)
-          ) {
-            this.discardSessionModelBinding(
-              name,
-              binding.sessionId,
-              {
-                agentId: binding.agentId,
-                sessionId: binding.sessionId,
-                gatewayUrl: binding.gateway,
-              },
-              binding.gateway,
-            );
-          }
+      }
+      for (const binding of [...this.sessionModelBindings.values()]) {
+        if (
+          binding.agentId === durableAgentId &&
+          (!capturedGateway || binding.gateway === capturedGateway)
+        ) {
+          this.discardSessionModelBinding(
+            name,
+            binding.sessionId,
+            {
+              agentId: binding.agentId,
+              sessionId: binding.sessionId,
+              gatewayUrl: binding.gateway,
+            },
+            binding.gateway,
+          );
         }
       }
       const matchesActiveLane =
         this.lane?.mode === "session" &&
         (this.lane.agentId || this.lane.sessionId
-          ? matchesCapturedIdentity(
+          ? matchesDeletedIdentity(
               this.lane.agentId,
               this.lane.sessionId,
               this.lane.gatewayUrl,

@@ -3766,6 +3766,132 @@ describe("NexusUi session runtime contract", () => {
     }
   });
 
+  it("Bob R2: same-Gateway login pending does not allow delete from the old roster", async () => {
+    let installedPrincipal = "old";
+    let releaseLogin!: () => void;
+    const pendingLogin = new Promise<{ sourceGeneration: string }>((resolve) => {
+      releaseLogin = () => resolve({ sourceGeneration: "new-cookie-scope" });
+    });
+    const destructiveDispatches: string[] = [];
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      status: { ...CONNECTED.status, writeAuthenticated: true },
+      runtimes: { runtimes: [] },
+      login: () => {
+        // Cookie installation precedes the real bridge's awaited whoami.
+        installedPrincipal = "new";
+        return pendingLogin;
+      },
+      delete_agent: () => {
+        destructiveDispatches.push(installedPrincipal);
+        return { ok: true };
+      },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const login = ui.completeFirstBoot("new", "fake-password");
+    try {
+      expect(installedPrincipal).toBe("new");
+      await ui.deleteAgent("a_hugo", "hugo").catch(() => undefined);
+      expect(destructiveDispatches).toEqual([]);
+    } finally {
+      releaseLogin();
+      await login;
+      ui.dispose();
+    }
+  });
+
+  it("Bob R2: a durable deletion suppresses a trailing ownerless row for its exact session", async () => {
+    const original = CONNECTED.members.members[0]!;
+    let roster: Array<Omit<typeof original, "agentId"> & { agentId: string | null }> = [original];
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      runtimes: { runtimes: [] },
+      members: () => ({ members: roster }),
+      delete_agent: () => {
+        roster = [{ ...original, agentId: null }];
+        return { ok: true };
+      },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    try {
+      await ui.deleteAgent(original.agentId, original.name);
+      expect(ui.store.getSnapshot().members.map((member) => member.sessionId)).not.toContain(original.sessionId);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("Bob R2: a durable deletion also retires the active rolled-over session of that same agent", async () => {
+    const original = CONNECTED.members.members[0]!;
+    const advanced = { ...original, sessionId: "s_hugo_advanced" };
+    let roster = [original];
+    let finishDelete!: () => void;
+    const pendingDelete = new Promise<{ ok: true }>((resolve) => {
+      finishDelete = () => resolve({ ok: true });
+    });
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      runtimes: { runtimes: [] },
+      members: () => ({ members: roster }),
+      delete_agent: () => pendingDelete,
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const deleting = ui.deleteAgent(original.agentId, original.name);
+    try {
+      roster = [advanced];
+      await ui.store.refresh();
+      ui.openConversation("session", advanced.name, {
+        agentId: advanced.agentId, sessionId: advanced.sessionId, gatewayUrl: "http://g",
+      });
+      finishDelete();
+      await deleting;
+      expect(ui.store.getSnapshot().members).toEqual([]);
+      expect(ui.activeLane()).toBeNull();
+      expect(invoke).toHaveBeenCalledWith("observe_stop", {
+        name: advanced.name,
+        agentId: advanced.agentId,
+        sessionId: advanced.sessionId,
+        gateway: "http://g",
+      });
+    } finally {
+      finishDelete();
+      await deleting.catch(() => undefined);
+      ui.dispose();
+    }
+  });
+
+  it("fences delete_agent with captured sourceGeneration witness when present on status", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      status: {
+        ...CONNECTED.status,
+        writeAuthenticated: true,
+        sourceGeneration: "gen-witness-1",
+      },
+      runtimes: { runtimes: [] },
+      delete_agent: { ok: true },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    try {
+      await ui.deleteAgent("a_hugo", "hugo");
+      expect(invoke).toHaveBeenCalledWith("delete_agent", {
+        name: "a_hugo",
+        expectedGatewayUrl: "http://g",
+        expectedSourceGeneration: "gen-witness-1",
+      });
+    } finally {
+      ui.dispose();
+    }
+  });
+
   it("keeps an unrelated lane open when another agent is deleted", async () => {
     const { ctx } = fakeCtx({
       ...CONNECTED,

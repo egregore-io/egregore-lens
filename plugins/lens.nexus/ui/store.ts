@@ -831,7 +831,10 @@ function matchesDeletedAgentTombstone(
   const memberAgentId = member.agentId?.trim() || null;
   const memberSessionId = member.sessionId?.trim() || null;
   if (tombstone.agentId) {
-    return memberAgentId === tombstone.agentId;
+    if (memberAgentId) return memberAgentId === tombstone.agentId;
+    return Boolean(
+      tombstone.sessionId && memberSessionId === tombstone.sessionId,
+    );
   }
   if (tombstone.sessionId) {
     return !memberAgentId && memberSessionId === tombstone.sessionId;

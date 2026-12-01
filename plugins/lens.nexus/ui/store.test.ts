@@ -780,6 +780,69 @@ describe("T-601 deleted-agent tombstones and error classification", () => {
     expect(store.getSnapshot().members.map((m) => m.agentId)).toEqual(["a_real"]);
   });
 
+  it("keeps a trailing ownerless row for the exact deleted session hidden without hiding other ownerless sessions", async () => {
+    const durableHugo = {
+      agentId: "a_hugo",
+      sessionId: "s_hugo",
+      name: "hugo",
+      agent: "claude",
+      role: null,
+      presence: "offline",
+      currentWork: null,
+    };
+    const trailingOwnerlessSameSession = {
+      agentId: null,
+      sessionId: "s_hugo",
+      name: "hugo",
+      agent: "claude",
+      role: null,
+      presence: "offline",
+      currentWork: null,
+    };
+    const otherOwnerlessSession = {
+      agentId: null,
+      sessionId: "s_other",
+      name: "other",
+      agent: "codex",
+      role: null,
+      presence: "online",
+      currentWork: null,
+    };
+    let serverMembers: Array<Record<string, unknown>> = [durableHugo];
+    const ctx = {
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") return CONNECTED;
+          if (verb === "threads") return { threads: [] };
+          if (verb === "members") return { members: serverMembers };
+          if (verb === "runtimes") return { runtimes: [] };
+          return undefined;
+        }),
+      },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const store = new NexusStore(ctx);
+    await store.refresh();
+
+    store.retireDeletedAgent({
+      gatewayUrl: "http://g",
+      agentId: durableHugo.agentId,
+      sessionId: durableHugo.sessionId,
+    });
+    expect(store.getSnapshot().members).toEqual([]);
+
+    // Ownerless row carrying exact deleted sessionId stays hidden; other ownerless session stays visible.
+    serverMembers = [trailingOwnerlessSameSession, otherOwnerlessSession];
+    await store.refresh();
+    expect(store.getSnapshot().members.map((m) => m.sessionId)).toEqual(["s_other"]);
+
+    // Subsequent refresh still suppresses exact deleted session (tombstone was not pruned).
+    serverMembers = [trailingOwnerlessSameSession];
+    await store.refresh();
+    expect(store.getSnapshot().members).toEqual([]);
+  });
+
   it("classifies only positive agent-specific absence errors as idempotent delete success", () => {
     expect(isAgentAlreadyGoneError(new Error("That agent no longer exists"))).toBe(true);
     expect(

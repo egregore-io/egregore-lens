@@ -790,4 +790,44 @@ describe("trailing punctuation and exact-file-exists resolution (T-655)", () => 
     fireEvent.click(chip("file"));
     expect(opened.files).toEqual(["/home/a/x.md"]);
   });
+
+  it("keeps a raw HTML anchor with a path-shaped label bound to its authored destination", async () => {
+    files["/tmp/linked.md"] = { contents: "linked", size_bytes: 6 };
+    files["/tmp/display.md"] = { contents: "display", size_bytes: 7 };
+    const view = render(<StreamdownMarkdown content='See <a href="/tmp/linked.md">/tmp/display.md</a>.' />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chips()).toHaveLength(1);
+    const labelAnchor = screen.getByText("/tmp/display.md").closest("a");
+    expect(labelAnchor?.getAttribute("href")).toBe("/tmp/linked.md");
+    expect(view.container.textContent).toBe("See /tmp/display.md.");
+    fireEvent.click(labelAnchor!);
+    expect(opened.files).toEqual(["/tmp/linked.md"]);
+  });
+
+  it("keeps raw preformatted and code HTML paths literal", () => {
+    files["/tmp/__init__.py"] = { contents: "# init", size_bytes: 6 };
+    files["/tmp/notes.md"] = { contents: "# notes", size_bytes: 7 };
+    const preView = render(<StreamdownMarkdown content={"<pre>\n/tmp/__init__.py\n</pre>"} />);
+    expect(chips()).toEqual([]);
+    expect(preView.container.textContent?.trim()).toBe("/tmp/__init__.py");
+    expect(preView.container.textContent).not.toContain("lens-bare-path");
+    cleanup();
+
+    const codeView = render(<StreamdownMarkdown content="<code>/tmp/notes.md</code>" />);
+    expect(chips()).toEqual([]);
+    expect(codeView.container.querySelector("code")?.textContent).toBe("/tmp/notes.md");
+    expect(codeView.container.textContent).not.toContain("lens-bare-path");
+    cleanup();
+
+    const dunderCodeView = render(<StreamdownMarkdown content="<code>/tmp/__init__.py</code>" />);
+    expect(chips()).toEqual([]);
+    expect(dunderCodeView.container.querySelector("code")).not.toBeNull();
+    expect(dunderCodeView.container.textContent).not.toContain("lens-bare-path");
+    cleanup();
+
+    const streamingView = render(<StreamdownMarkdown content={"<pre>\n/tmp/__init__.py"} />);
+    expect(chips()).toEqual([]);
+    expect(streamingView.container.textContent).toContain("/tmp/__init__.py");
+    expect(streamingView.container.textContent).not.toContain("lens-bare-path");
+  });
 });

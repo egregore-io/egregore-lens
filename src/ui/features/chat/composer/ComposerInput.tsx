@@ -2492,7 +2492,9 @@ function UsageEvidenceTooltip({
   });
   return (
     <>
-      <Tooltip label={detail}>{trigger}</Tooltip>
+      <Tooltip className="lens-composer-usage-tooltip" label={detail}>
+        {trigger}
+      </Tooltip>
       <span id={descriptionId} className="lens-composer-sr-only">
         {descriptionPrefix ? `${descriptionPrefix}: ${detail}` : detail}
       </span>

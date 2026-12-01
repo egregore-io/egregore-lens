@@ -1173,4 +1173,125 @@ describe("ComposerInput context and usage affordance", () => {
         .some((node) => node.textContent?.includes("Unavailable · Quota endpoint unreachable")),
     ).toBe(true);
   });
+
+  it("paints keyboard-focused usage evidence tooltips above the usage popover via Radix Popper z-index", () => {
+    const nowMs = new Date("2026-12-01T12:00:00.000Z").getTime();
+    vi.useFakeTimers();
+    vi.setSystemTime(nowMs);
+    const nowSec = Math.floor(nowMs / 1000);
+
+    const layerOrderCss = readFileSync(join(process.cwd(), "src/app/layer-order.css"), "utf8");
+    const tokensCss = readFileSync(join(process.cwd(), "src/ui/design/foundations/tokens.css"), "utf8");
+    const primitivesCss = readFileSync(join(process.cwd(), "src/ui/design/primitives/primitives.css"), "utf8");
+    const composerCss = readFileSync(join(process.cwd(), "src/ui/features/chat/composer/composer.css"), "utf8");
+
+    const layerMatch = layerOrderCss.match(/^@layer\s+([^;]+);/m);
+    const layerOrder = (layerMatch?.[1] ?? "").split(",").map((name) => name.trim()).filter(Boolean);
+    expect(layerOrder.indexOf("lens-features")).toBeGreaterThan(layerOrder.indexOf("components"));
+
+    // Extract numeric custom properties from tokens.css and flatten layered z-index
+    // rules in layer-order.css precedence order so jsdom evaluates cross-layer
+    // cascade and Radix Popper copies the resolved computed zIndex onto its wrapper.
+    const cssTokens = new Map<string, number>();
+    postcss.parse(tokensCss).walkDecls((decl) => {
+      if (!decl.prop.startsWith("--")) return;
+      const parsed = Number(decl.value.trim());
+      if (Number.isFinite(parsed)) cssTokens.set(decl.prop, parsed);
+    });
+    const resolveZValue = (raw: string): string => {
+      const substituted = raw.replace(
+        /var\((--[a-z0-9-]+)(?:\s*,\s*([^)]+))?\)/g,
+        (_m, name: string, fallback?: string) => {
+          const resolved = cssTokens.get(name);
+          return resolved !== undefined ? String(resolved) : (fallback?.trim() ?? "");
+        },
+      );
+      const calcMatch = substituted.match(/^calc\(\s*(\d+)\s*([+-])\s*(\d+)\s*\)$/);
+      if (calcMatch) {
+        const left = Number(calcMatch[1]);
+        const right = Number(calcMatch[3]);
+        return String(calcMatch[2] === "+" ? left + right : left - right);
+      }
+      return substituted;
+    };
+
+    const byLayer = new Map<string, string[]>();
+    for (const source of [primitivesCss, composerCss]) {
+      postcss.parse(source).walkAtRules("layer", (atRule) => {
+        const layerName = atRule.params.trim();
+        const rules: string[] = [];
+        atRule.walkRules((rule) => {
+          rule.walkDecls("z-index", (decl) => {
+            rules.push(`${rule.selector} { z-index: ${resolveZValue(decl.value)}; }`);
+          });
+        });
+        if (rules.length > 0) {
+          byLayer.set(layerName, [...(byLayer.get(layerName) ?? []), ...rules]);
+        }
+      });
+    }
+
+    const styleEl = document.createElement("style");
+    styleEl.textContent = layerOrder.flatMap((name) => byLayer.get(name) ?? []).join("\n");
+    document.head.appendChild(styleEl);
+
+    try {
+      usageState.accounts = [vendorAccount("claude", { observed_at: nowSec - 120, stale: false })];
+      render(
+        <ChatContractProvider
+          contract={contract({
+            context: {
+              state: "Estimated",
+              remainingPercent: 75,
+              summary: "50,000 of 200,000 tokens",
+              note: "Last reported estimate",
+            },
+            usage: { state: "Not reported", windows: [] },
+            usageVendor: "claude",
+          })}
+        >
+          <ComposerInput />
+        </ChatContractProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Context remaining · 75% · Estimated" }));
+      const popoverContent = document.querySelector(".lens-composer-usage-popover") as HTMLElement;
+      expect(popoverContent).not.toBeNull();
+      const popoverWrapper = popoverContent.closest<HTMLElement>("[data-radix-popper-content-wrapper]")!;
+      expect(popoverWrapper).not.toBeNull();
+
+      const popoverZ = Number(getComputedStyle(popoverContent).zIndex);
+      expect(popoverZ).toBe(cssTokens.get("--lens-z-popover"));
+      expect(Number(popoverWrapper.style.zIndex)).toBe(popoverZ);
+
+      const accountGroup = screen.getByText("7-day limit").closest(".lens-composer-usage-account") as HTMLElement;
+      const contextBar = screen.getByText("Context").closest(".lens-composer-usage-bar") as HTMLElement;
+
+      for (const [target, expectedText] of [
+        [accountGroup, "Updated 2m ago (2026-12-01T11:58:00.000Z)"],
+        [contextBar, "Estimated · 50,000 of 200,000 tokens · Last reported estimate"],
+      ] as const) {
+        act(() => target.focus());
+        expect(document.activeElement).toBe(target);
+
+        const tooltipRoleNode = screen
+          .getAllByRole("tooltip", { hidden: true })
+          .find((node) => node.textContent?.includes(expectedText)) as HTMLElement | undefined;
+        expect(tooltipRoleNode).toBeDefined();
+        const tooltipContent = tooltipRoleNode!.closest<HTMLElement>(".lens-tooltip-content");
+        expect(tooltipContent).not.toBeNull();
+        expect(tooltipContent!.classList.contains("lens-composer-usage-tooltip")).toBe(true);
+
+        const tooltipZ = Number(getComputedStyle(tooltipContent!).zIndex);
+        expect(tooltipZ).toBeGreaterThan(popoverZ);
+
+        const tooltipWrapper = tooltipContent!.closest<HTMLElement>("[data-radix-popper-content-wrapper]")!;
+        expect(tooltipWrapper).not.toBeNull();
+        expect(Number(tooltipWrapper.style.zIndex)).toBe(tooltipZ);
+        expect(Number(tooltipWrapper.style.zIndex)).toBeGreaterThan(Number(popoverWrapper.style.zIndex));
+      }
+    } finally {
+      styleEl.remove();
+    }
+  });
 });

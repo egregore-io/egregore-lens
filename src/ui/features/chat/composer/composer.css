@@ -1021,6 +1021,13 @@
     width: 288px;
   }
 
+  /* Focus/hover tooltips inside the usage popover portal to document.body just
+     like the popover itself; keep them above --lens-z-popover so Radix Popper
+     copies a higher z-index onto [data-radix-popper-content-wrapper]. */
+  .lens-composer-usage-tooltip {
+    z-index: calc(var(--lens-z-popover) + 10);
+  }
+
   .lens-composer-sr-only {
     position: absolute;
     width: 1px;

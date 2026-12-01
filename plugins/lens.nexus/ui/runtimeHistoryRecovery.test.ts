@@ -31,7 +31,7 @@ function setup(mode: string | null = null) {
     setGateway: (value: string) => { gateway = value; } };
 }
 
-it.each(["removed", "replaced"])("rejects an exact lane %s by capability refresh before dispatching reads", async change => {
+it.each(["removed", "replaced"])("rejects an exact lane %s by capability refresh after only its exact retention probe", async change => {
   // Force the refresh branch; gateway recording already verified now has a fast path.
   const { ui, invoke, setMembers, setMode } = setup(null);
   await ui.store.refresh();
@@ -39,7 +39,10 @@ it.each(["removed", "replaced"])("rejects an exact lane %s by capability refresh
   setMembers(change === "removed" ? [] : [{ name: "one", agentId: "a_other", sessionId: "s_other", agent: "codex", presence: "online" }]);
   invoke.mockClear();
   await expect(ui.bootstrapSession("one", "s_one", true, authority)).rejects.toThrow(/exact selected agent/);
-  expect(invoke.mock.calls.filter(([verb]) => ["queue_snapshot", "observe_tail", "session_transcript"].includes(verb))).toEqual([]);
+  const sessionReads = invoke.mock.calls.filter(([verb]) =>
+    ["queue_snapshot", "observe_tail", "session_transcript"].includes(verb),
+  );
+  expect(sessionReads).toEqual([["queue_snapshot", { name: "one", ...authority }]]);
 });
 
 it.each([null, "local"])("explicit retry refreshes stale capability %s and resumes mounted history polling", async mode => {

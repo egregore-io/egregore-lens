@@ -664,10 +664,10 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
     mounted.unmount();
   });
 
-  it("suspends the ticket popup focus trap when a Decision overlay opens from a D-### chip inside the ticket (T-510 R4)", async () => {
+  it("suspends the ticket popup focus trap when a Decision overlay opens from a D-### chip inside the ticket and closes the full popup stack on Go to board (T-510 R4-R6)", async () => {
     const task242WithDecision = {
       ...task242,
-      description: "Check decision D-7 before proceeding.",
+      description: "Check decision D-7 and D-8 before proceeding.",
     };
     const mounted = mountHarness({
       lookupRef: (ref) => {
@@ -679,9 +679,24 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
             decision: {
               id: "dec-7",
               ref: "D-7",
+              project_id: "p1",
               title: "Approve rollout",
               state: "open",
               question: "Proceed with rollout?",
+              options: [{ id: "opt-1", label: "Yes" }],
+            },
+          });
+        }
+        if (ref === "D-8") {
+          return Promise.resolve({
+            ref,
+            kind: "decision",
+            decision: {
+              id: "dec-8",
+              ref: "D-8",
+              title: "Unscoped decision",
+              state: "open",
+              question: "No project?",
               options: [{ id: "opt-1", label: "Yes" }],
             },
           });
@@ -694,6 +709,16 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
 
     fireEvent.click(chip("ticket", 0));
     const ticketDialog = await screen.findByRole("dialog", { name: "T-242" });
+
+    // A decision with no project_id must not offer a dead "Go to board" handoff action.
+    const unscopedDecisionChip = await within(ticketDialog).findByRole("button", { name: "D-8" });
+    fireEvent.click(unscopedDecisionChip);
+    const unscopedDialog = await screen.findByRole("dialog", { name: "Decision D-8" });
+    await waitFor(() => expect(unscopedDialog.textContent).toContain("Unscoped decision"));
+    expect(within(unscopedDialog).queryByRole("button", { name: "Go to board" })).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Decision D-8" })).toBeNull());
+
     const decisionChip = await within(ticketDialog).findByRole("button", { name: "D-7" });
     act(() => decisionChip.focus());
     expect(document.activeElement).toBe(decisionChip);
@@ -727,13 +752,33 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
     act(() => chip("ticket", 1).focus());
     expect(ticketDialog.contains(document.activeElement)).toBe(true);
 
-    // Re-open D-7 and verify clicking Go to board does NOT steal focus back to D-7.
+    // Re-open D-7 and verify clicking Go to board navigates to p1's Action Board
+    // AND closes the full popup stack (both Decision D-7 and originating T-242).
+    navToSpy.mockClear();
     act(() => decisionChip.focus());
     fireEvent.click(decisionChip);
     const reopenedDecision = await screen.findByRole("dialog", { name: "Decision D-7" });
-    const goToBoardBtn = within(reopenedDecision).getByRole("button", { name: /go to/i });
+    const goToBoardBtn = await within(reopenedDecision).findByRole("button", { name: "Go to board" });
     fireEvent.click(goToBoardBtn);
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Decision D-7" })).toBeNull());
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Decision D-7" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "T-242" })).toBeNull();
+    });
+    expect(document.querySelectorAll(".lens-ticket-popup-layer")).toHaveLength(0);
+    expect(readTicketPopup()).toBeNull();
+    await waitFor(() => {
+      expect(navToSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "extension-surface",
+          params: expect.objectContaining({
+            projectId: "p1",
+            tab: "action-board",
+            decisionRef: "D-7",
+          }),
+        }),
+      );
+    });
     expect(document.activeElement).not.toBe(decisionChip);
     mounted.unmount();
   });

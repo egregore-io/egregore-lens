@@ -11,7 +11,7 @@
 // Decisions and messages share one shell (the pop-up's shape). One overlay
 // at a time; Esc or a click outside closes it.
 import { AgentLaneOpened, ReferenceRailAvailable } from "@/ui/features/references/ReferenceScope";
-import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, Copy, X } from "lucide-react";
 import { Button, IconButton, Identicon } from "@/ui/design/primitives";
@@ -445,6 +445,8 @@ function OverlayShellFor({ target }: { target: Exclude<OverlayTarget, { kind: "t
   return <MessageOverlay reference={target.reference} entry={target.entry} scope={target.scope} returnFocusTo={returnFocusTo} />;
 }
 
+const OverlayNavigationCloseContext = createContext<() => void>(closeReferenceOverlayForNavigation);
+
 /** The shared shell: the ticket pop-up's shape, a header with Go to source, Copy and Close. */
 export function ReferenceOverlayShell({ label, mark, title, source, copy, returnFocusTo, children }: {
   label: string;
@@ -459,6 +461,11 @@ export function ReferenceOverlayShell({ label, mark, title, source, copy, return
   const lastInsideFocusRef = useRef<HTMLElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(returnFocusTo ?? null);
   returnFocusRef.current = returnFocusTo ?? returnFocusRef.current;
+  const originTicketRef = useRef<{
+    version: number | null;
+    taskId: string | null;
+    element: Element | null;
+  } | null>(null);
   const isTopModalRef = useRef<() => boolean>(() => true);
   const layout = useLayoutPortOptional();
   const navigation = useNavigationOptional();
@@ -471,6 +478,19 @@ export function ReferenceOverlayShell({ label, mark, title, source, copy, return
     const initialCandidate = returnFocusRef.current ?? before;
     const openedTicketPopupEl = initialCandidate?.closest(".lens-ticket-popup") ?? null;
     const openedTicketPopupId = openedTicketPopupEl?.getAttribute("data-ticket-popup") ?? null;
+    const activeTicketPopupEl = openedTicketPopupEl ?? document.querySelector(".lens-ticket-popup");
+    const activeTicketPopupId =
+      ticketOpenApi?.readTicketPopup()?.taskId ??
+      activeTicketPopupEl?.getAttribute("data-ticket-popup") ??
+      null;
+    originTicketRef.current =
+      activeTicketPopupId !== null
+        ? {
+            version: openedTicketVersion,
+            taskId: activeTicketPopupId,
+            element: activeTicketPopupEl,
+          }
+        : null;
     // Register this modal layer BEFORE focusing dialog.current so any
     // underlying modal focus trap (e.g. ActionBoardTicketPopup) yields cleanly.
     const layer = bindModalLayer(closeReferenceOverlay);
@@ -560,6 +580,24 @@ export function ReferenceOverlayShell({ label, mark, title, source, copy, return
       target.focus({ preventScroll: true });
     };
   }, []);
+  const closeStackForNavigation = useCallback(() => {
+    const origin = originTicketRef.current;
+    if (origin && origin.taskId !== null) {
+      const retireIfCurrent = (api: TicketOpenApi) => {
+        const activePopup = api.readTicketPopup();
+        if (!activePopup || activePopup.taskId !== origin.taskId) return;
+        if (origin.version !== null && api.readTicketPopupVersion() !== origin.version) return;
+        if (origin.version === null && origin.element && !origin.element.isConnected) return;
+        api.closeTicketPopup();
+      };
+      if (ticketOpenApi) {
+        retireIfCurrent(ticketOpenApi);
+      } else {
+        void loadTicketOpenApi().then(retireIfCurrent);
+      }
+    }
+    closeReferenceOverlayForNavigation();
+  }, []);
   const context = {
     ...(layout ? { layout } : {}),
     ...(navigation ? { navigation } : {}),
@@ -573,7 +611,7 @@ export function ReferenceOverlayShell({ label, mark, title, source, copy, return
           <span className="lens-refoverlay-title">{title}</span>
           {source ? (
             <IconButton type="button" variant="ghost" size="icon" aria-label={sourceLabel(source)} title={sourceLabel(source)}
-              onClick={() => { closeReferenceOverlayForNavigation(); void goToSource(source, context); }}>
+              onClick={() => { closeStackForNavigation(); void goToSource(source, context); }}>
               <ArrowUpRight className="lens-refoverlay-glyph" />
             </IconButton>
           ) : null}
@@ -585,7 +623,11 @@ export function ReferenceOverlayShell({ label, mark, title, source, copy, return
             <X className="lens-refoverlay-glyph" />
           </IconButton>
         </header>
-        <div className="lens-refoverlay-body"><AgentLaneOpened.Provider value={closeReferenceOverlayForNavigation}>{children}</AgentLaneOpened.Provider></div>
+        <div className="lens-refoverlay-body">
+          <OverlayNavigationCloseContext.Provider value={closeStackForNavigation}>
+            <AgentLaneOpened.Provider value={closeStackForNavigation}>{children}</AgentLaneOpened.Provider>
+          </OverlayNavigationCloseContext.Provider>
+        </div>
       </div>
     </div>
   );
@@ -600,13 +642,15 @@ const DecisionSummary = lazy(() => import("./peekCards").then((module) => ({ def
 
 function DecisionOverlay({ alias, returnFocusTo }: { alias: string; returnFocusTo?: HTMLElement | null }) {
   const state = useAliasData(alias, "decision");
+  const navigation = useNavigationOptional();
   const decision = state?.status === "ready" && state.data.kind === "decision" ? state.data.decision : null;
+  const hasBoardDestination = Boolean(decision?.project_id && navigation);
   return (
     <ReferenceOverlayShell
       label={`Decision ${alias}`}
       mark={<DecisionMark state={decision?.state ?? null} />}
       title={decision ? `${alias} · ${decision.title}` : alias}
-      source={{ kind: "decision", alias }}
+      source={hasBoardDestination ? { kind: "decision", alias } : null}
       copy={alias}
       returnFocusTo={returnFocusTo}
     >
@@ -684,18 +728,45 @@ function MessageOverlay({
         </ol>
       ) : null}
       <div className="lens-refoverlay-foot">
-        <button type="button" className="lens-peek-btn"
-          onClick={() => {
-            closeReferenceOverlayForNavigation();
-            void goToSource(source, {
-              ...(layout ? { layout } : {}),
-              ...(navigation ? { navigation } : {}),
-              ...(runtime ? { runtime } : {}),
-            });
-          }}>
-          <ArrowUpRight aria-hidden="true" strokeWidth={1.75} />Go to conversation
-        </button>
+        <MessageGoToConversationButton
+          source={source}
+          context={{
+            ...(layout ? { layout } : {}),
+            ...(navigation ? { navigation } : {}),
+            ...(runtime ? { runtime } : {}),
+          }}
+        />
       </div>
     </ReferenceOverlayShell>
+  );
+}
+
+function MessageGoToConversationButton({
+  source,
+  context,
+}: {
+  source: SourceTarget;
+  context: {
+    layout?: ReturnType<typeof useLayoutPortOptional>;
+    navigation?: ReturnType<typeof useNavigationOptional>;
+    runtime?: ReturnType<typeof useLensRuntimeOptional>;
+  };
+}) {
+  const closeStackForNavigation = useContext(OverlayNavigationCloseContext);
+  return (
+    <button
+      type="button"
+      className="lens-peek-btn"
+      onClick={() => {
+        closeStackForNavigation();
+        void goToSource(source, {
+          ...(context.layout ? { layout: context.layout } : {}),
+          ...(context.navigation ? { navigation: context.navigation } : {}),
+          ...(context.runtime ? { runtime: context.runtime } : {}),
+        });
+      }}
+    >
+      <ArrowUpRight aria-hidden="true" strokeWidth={1.75} />Go to conversation
+    </button>
   );
 }

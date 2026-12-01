@@ -2424,6 +2424,50 @@ export class NexusSessionStreamStore {
     this.compactionTimers.delete(session);
   }
 
+  /**
+   * Fail-closed expiry of a stale active compaction display episode when its
+   * settlement timer elapses without a terminal hook event. Removes only the
+   * active display episode and its unended live row — never touches
+   * independent turn-end authority (`turnEndRevision` / `nativeTurnEvidence`)
+   * and never fabricates `lastCompleted`.
+   */
+  private expireStaleCompaction(
+    session: string,
+    active: NexusCompactionEpisode,
+  ): void {
+    const current = this.currentState(session);
+    const live = current.compaction.active;
+    if (
+      !live ||
+      live.startedEpoch !== active.startedEpoch ||
+      !sameCompactionKey(live, active)
+    ) {
+      return;
+    }
+    let mutatedRows: Map<string, NexusStreamRow> | null = null;
+    for (const [id, row] of current.rows) {
+      if (
+        !row.evidence &&
+        row.channel === "compaction" &&
+        row.compaction?.phase === "started" &&
+        sameCompactionKey(row.compaction, live)
+      ) {
+        mutatedRows ??= new Map(current.rows);
+        mutatedRows.delete(id);
+      }
+    }
+    const nextRows = mutatedRows ?? current.rows;
+    const nextCompaction: NexusLaneCompactionState =
+      current.compaction.lastCompleted !== null
+        ? { active: null, lastCompleted: current.compaction.lastCompleted }
+        : EMPTY_COMPACTION_STATE;
+    this.commit(session, {
+      ...current,
+      rows: nextRows,
+      compaction: nextCompaction,
+    });
+  }
+
   private syncCompactionTimer(
     session: string,
     active: NexusCompactionEpisode | null,
@@ -2447,14 +2491,7 @@ export class NexusSessionStreamStore {
       const currentEntry = this.compactionTimers.get(session);
       if (currentEntry?.handle !== handle) return;
       this.compactionTimers.delete(session);
-      const live = this.currentState(session).compaction.active;
-      if (
-        live &&
-        live.startedEpoch === active.startedEpoch &&
-        sameCompactionKey(live, active)
-      ) {
-        this.clearCompaction(session);
-      }
+      this.expireStaleCompaction(session, active);
     }, COMPACTION_STALE_TIMEOUT_MS);
     this.compactionTimers.set(session, {
       epoch: active.startedEpoch,

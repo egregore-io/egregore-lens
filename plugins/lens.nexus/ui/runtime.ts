@@ -2675,8 +2675,13 @@ export class NexusUi {
     const tools = new Map<string, HistoryRow>();
     const textItems = new Map<string, HistoryRow>();
     const openCompactionsByKey = new Map<string, HistoryRow>();
+    const openKeyedCompactionsInWindow = new Set<string>();
     const terminatedCompactionKeys = new Set<string>();
     const openLegacyCompactionsBySource = new Map<string, HistoryRow>();
+    const legacyLinkedKeyedCompactions = new Map<
+      string,
+      { row: HistoryRow; legacySource: string | null }
+    >();
     // An unread stretch of history before a record marks the next drawn row
     // (the record itself may draw nothing, such as a turn end).
     let gapPending = false;
@@ -2696,6 +2701,8 @@ export class NexusUi {
         textItems.clear();
         // Unkeyed legacy compaction markers cannot be safely correlated across an unread gap.
         openLegacyCompactionsBySource.clear();
+        openKeyedCompactionsInWindow.clear();
+        legacyLinkedKeyedCompactions.clear();
         // Raw overlap rows draw their own divider via raw(); only projected rows need gapPending.
         if (!renderedRaw && rows.length > 0) gapPending = true;
       }
@@ -2776,6 +2783,23 @@ export class NexusUi {
           !a || !b || a === b;
         const triggersCompatible = (a: string | null | undefined, b: string | null | undefined): boolean =>
           !a || !b || a === b;
+        const findLinkedLegacyCompaction = (): {
+          correlationKey: string;
+          row: HistoryRow;
+        } | null => {
+          for (const [k, entry] of legacyLinkedKeyedCompactions) {
+            if (
+              openCompactionsByKey.get(k) === entry.row &&
+              entry.row.compaction?.phase === "started" &&
+              sourcesCompatible(entry.legacySource, source) &&
+              sourcesCompatible(entry.row.compaction.source, source) &&
+              triggersCompatible(entry.row.compaction.trigger, trigger)
+            ) {
+              return { correlationKey: k, row: entry.row };
+            }
+          }
+          return null;
+        };
         if (rawPhase === "pre" || rawPhase === "started") {
           if (correlationKey && terminatedCompactionKeys.has(correlationKey)) {
             continue;
@@ -2785,8 +2809,10 @@ export class NexusUi {
             : openLegacyCompactionsBySource.get(legacySourceKey);
           // T-641: coalesce an unkeyed legacy thinking/compaction "pre" record and
           // a canonical keyed kind="compaction" "started" record for the same
-          // compaction into ONE row rather than stacking two "Compacting…" pills.
+          // compaction within the same contiguous history window rather than
+          // stacking two "Compacting…" pills.
           let upgradedLegacyKey: string | null = null;
+          let matchedKeyedCorrelationKey: string | null = null;
           if (!existingOpen && correlationKey !== null) {
             for (const [legKey, legRow] of openLegacyCompactionsBySource) {
               if (
@@ -2800,13 +2826,15 @@ export class NexusUi {
               }
             }
           } else if (!existingOpen && correlationKey === null) {
-            for (const keyedRow of openCompactionsByKey.values()) {
+            for (const [keyedKey, keyedRow] of openCompactionsByKey) {
               if (
+                openKeyedCompactionsInWindow.has(keyedKey) &&
                 keyedRow.compaction?.phase === "started" &&
                 sourcesCompatible(keyedRow.compaction.source, source) &&
                 triggersCompatible(keyedRow.compaction.trigger, trigger)
               ) {
                 existingOpen = keyedRow;
+                matchedKeyedCorrelationKey = keyedKey;
                 break;
               }
             }
@@ -2831,6 +2859,16 @@ export class NexusUi {
             if (upgradedLegacyKey !== null && correlationKey !== null) {
               openLegacyCompactionsBySource.delete(upgradedLegacyKey);
               openCompactionsByKey.set(correlationKey, existingOpen);
+              openKeyedCompactionsInWindow.add(correlationKey);
+              legacyLinkedKeyedCompactions.set(correlationKey, {
+                row: existingOpen,
+                legacySource: upgradedLegacyKey || null,
+              });
+            } else if (matchedKeyedCorrelationKey !== null) {
+              legacyLinkedKeyedCompactions.set(matchedKeyedCorrelationKey, {
+                row: existingOpen,
+                legacySource: source,
+              });
             }
             continue;
           }
@@ -2851,6 +2889,7 @@ export class NexusUi {
           };
           if (correlationKey) {
             openCompactionsByKey.set(correlationKey, row);
+            openKeyedCompactionsInWindow.add(correlationKey);
           } else {
             openLegacyCompactionsBySource.set(legacySourceKey, row);
           }
@@ -2865,18 +2904,30 @@ export class NexusUi {
           if (correlationKey) {
             terminatedCompactionKeys.add(correlationKey);
           }
+          const linked =
+            correlationKey === null && !openLegacyCompactionsBySource.has(legacySourceKey)
+              ? findLinkedLegacyCompaction()
+              : null;
           const existing = correlationKey
             ? openCompactionsByKey.get(correlationKey)
-            : openLegacyCompactionsBySource.get(legacySourceKey);
+            : openLegacyCompactionsBySource.get(legacySourceKey) ?? linked?.row;
           if (
             existing &&
             (correlationKey !== null ||
+              linked !== null ||
               !existing.compaction?.trigger ||
               !trigger ||
               existing.compaction.trigger === trigger)
           ) {
             if (correlationKey) {
               openCompactionsByKey.delete(correlationKey);
+              openKeyedCompactionsInWindow.delete(correlationKey);
+              legacyLinkedKeyedCompactions.delete(correlationKey);
+            } else if (linked) {
+              openCompactionsByKey.delete(linked.correlationKey);
+              openKeyedCompactionsInWindow.delete(linked.correlationKey);
+              legacyLinkedKeyedCompactions.delete(linked.correlationKey);
+              terminatedCompactionKeys.add(linked.correlationKey);
             } else {
               openLegacyCompactionsBySource.delete(legacySourceKey);
             }
@@ -2899,15 +2950,20 @@ export class NexusUi {
           if (correlationKey && terminatedCompactionKeys.has(correlationKey)) {
             continue;
           }
+          const linked =
+            correlationKey === null && !openLegacyCompactionsBySource.has(legacySourceKey)
+              ? findLinkedLegacyCompaction()
+              : null;
           const existing = correlationKey
             ? openCompactionsByKey.get(correlationKey)
-            : openLegacyCompactionsBySource.get(legacySourceKey);
+            : openLegacyCompactionsBySource.get(legacySourceKey) ?? linked?.row;
           if (!existing || !existing.compaction) {
             // Unmatched completion fails closed: never fabricate a compacted row.
             continue;
           }
           if (
             correlationKey === null &&
+            linked === null &&
             existing.compaction.trigger &&
             trigger &&
             existing.compaction.trigger !== trigger
@@ -2932,7 +2988,14 @@ export class NexusUi {
           };
           if (correlationKey) {
             openCompactionsByKey.delete(correlationKey);
+            openKeyedCompactionsInWindow.delete(correlationKey);
+            legacyLinkedKeyedCompactions.delete(correlationKey);
             terminatedCompactionKeys.add(correlationKey);
+          } else if (linked) {
+            openCompactionsByKey.delete(linked.correlationKey);
+            openKeyedCompactionsInWindow.delete(linked.correlationKey);
+            legacyLinkedKeyedCompactions.delete(linked.correlationKey);
+            terminatedCompactionKeys.add(linked.correlationKey);
           } else {
             openLegacyCompactionsBySource.delete(legacySourceKey);
           }
@@ -7208,7 +7271,7 @@ function dedupeCompactionHistoryRows(rows: HistoryRow[]): HistoryRow[] {
     const merged: NexusCompactionEpisode = {
       ...secondary,
       ...primary,
-      operationId: isKeyedEpisode(second) ? b.operationId : a.operationId,
+      operationId: primary.operationId,
       phase: ended ? "ended" : "started",
       source: primary.source ?? secondary.source ?? null,
       trigger: primary.trigger ?? secondary.trigger ?? null,
@@ -7223,7 +7286,6 @@ function dedupeCompactionHistoryRows(rows: HistoryRow[]): HistoryRow[] {
     };
     return {
       ...first,
-      gapBefore: Boolean(first.gapBefore || second.gapBefore),
       compaction: merged,
     };
   };
@@ -7232,20 +7294,31 @@ function dedupeCompactionHistoryRows(rows: HistoryRow[]): HistoryRow[] {
   const keyedIndex = new Map<string, number>();
   // Tracks adjacent compaction row indices since the last non-compaction message/break.
   let recentCompactionIndices: number[] = [];
+  // Carries an unread-history divider forward when a late duplicate compaction row
+  // is dropped, so the divider stays at the exact boundary instead of jumping back.
+  let carryGap: boolean = false;
 
   for (const row of rows) {
     if (row.channel !== "compaction" || !row.compaction) {
       recentCompactionIndices = [];
-      out.push(row);
+      const emitted =
+        carryGap && !row.gapBefore && out.length > 0
+          ? { ...row, gapBefore: true }
+          : row;
+      carryGap = false;
+      out.push(emitted);
       continue;
     }
-    if (row.gapBefore) {
+    const hasGap: boolean = Boolean(row.gapBefore || carryGap);
+    if (hasGap) {
+      // Unkeyed compaction correlation never crosses an unread-history gap.
       recentCompactionIndices = [];
     }
     const key = canonicalKey(row);
     if (key !== null && keyedIndex.has(key)) {
       const idx = keyedIndex.get(key)!;
       out[idx] = mergeEpisode(out[idx]!, row);
+      carryGap = hasGap;
       continue;
     }
     let mergedIntoRecent = false;
@@ -7253,13 +7326,12 @@ function dedupeCompactionHistoryRows(rows: HistoryRow[]): HistoryRow[] {
       const prev = out[idx]!;
       if (!prev.compaction) continue;
       const prevKey = canonicalKey(prev);
+      // Require exact canonical identity when both sides are keyed; only allow
+      // compatibility collapse when at least one side is unkeyed in the same
+      // contiguous (gap-free) window.
       const canCollapseUnkeyed =
         (key === null || prevKey === null) && compatible(prev.compaction, row.compaction);
-      const canCollapseAdjacentStarted =
-        prev.compaction.phase === "started" &&
-        row.compaction.phase === "started" &&
-        compatible(prev.compaction, row.compaction);
-      if (canCollapseUnkeyed || canCollapseAdjacentStarted) {
+      if (canCollapseUnkeyed) {
         out[idx] = mergeEpisode(prev, row);
         const mergedKey = canonicalKey(out[idx]!);
         if (mergedKey !== null) keyedIndex.set(mergedKey, idx);
@@ -7267,10 +7339,18 @@ function dedupeCompactionHistoryRows(rows: HistoryRow[]): HistoryRow[] {
         break;
       }
     }
-    if (mergedIntoRecent) continue;
+    if (mergedIntoRecent) {
+      carryGap = hasGap;
+      continue;
+    }
 
+    const emitted =
+      hasGap && !row.gapBefore && out.length > 0
+        ? { ...row, gapBefore: true }
+        : row;
+    carryGap = false;
     const nextIdx = out.length;
-    out.push(row);
+    out.push(emitted);
     if (key !== null) keyedIndex.set(key, nextIdx);
     recentCompactionIndices.push(nextIdx);
   }

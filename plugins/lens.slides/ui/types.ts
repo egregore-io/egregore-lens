@@ -37,6 +37,7 @@ export type SlideModel = {
   html: string;
   htmlComplete?: boolean;
   htmlOmittedImages?: number;
+  htmlOmittedReasons?: string[];
   htmlTruncated?: boolean;
   elements: SlideElement[];
 };
@@ -312,13 +313,24 @@ export type SlideExportCompleteness = {
   summary: string;
 };
 
-const DATA_IMAGE_OMITTED_RE = /\bdata-image-omitted\b/i;
+const DATA_IMAGE_OMITTED_ATTR_RE =
+  /\bdata-image-omitted(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/gi;
+
+function formatSlideList(nums: readonly number[]): string {
+  return nums.length === 1 ? `slide ${nums[0]}` : `slides ${nums.join(", ")}`;
+}
 
 export function analyzeExportCompleteness(
   slides: readonly SlideModel[],
 ): SlideExportCompleteness {
   const missingHtmlSlides: number[] = [];
-  const omittedImageSlides: number[] = [];
+  const omittedImageSet = new Set<number>();
+  const oversizeImageSlides: number[] = [];
+  const svgImageSlides: number[] = [];
+  const externalImageSlides: number[] = [];
+  const cssSvgBgSlides: number[] = [];
+  const cssBgSlides: number[] = [];
+  const blockedMediaSlides: number[] = [];
   const truncatedSlides: number[] = [];
   const incompleteSet = new Set<number>();
 
@@ -326,15 +338,81 @@ export function analyzeExportCompleteness(
     const slideNum = slide.index || idx + 1;
     const html = typeof slide.html === "string" ? slide.html.trim() : "";
     let slideIncomplete = false;
+    const reasons = new Set<string>(
+      Array.isArray(slide.htmlOmittedReasons) ? slide.htmlOmittedReasons : [],
+    );
+
+    if (html) {
+      DATA_IMAGE_OMITTED_ATTR_RE.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = DATA_IMAGE_OMITTED_ATTR_RE.exec(html)) !== null) {
+        const marker = (match[1] ?? match[2] ?? match[3] ?? "").trim().toLowerCase();
+        if (marker === "svg") {
+          reasons.add("svg-image");
+        } else if (marker === "blocked") {
+          reasons.add("external-image");
+        } else {
+          reasons.add("oversize-image");
+        }
+      }
+    }
 
     if (!html) {
       missingHtmlSlides.push(slideNum);
       slideIncomplete = true;
     }
-    if ((slide.htmlOmittedImages ?? 0) > 0 || DATA_IMAGE_OMITTED_RE.test(html)) {
-      omittedImageSlides.push(slideNum);
+
+    const hasOversize =
+      reasons.has("oversize-image") || reasons.has("css-oversize-image");
+    const hasSvgImg = reasons.has("svg-image");
+    const hasExternalImg = reasons.has("external-image");
+    const hasCssSvgBg = reasons.has("css-svg-background");
+    const hasCssBg = reasons.has("css-background-image");
+    const hasBlockedMedia = reasons.has("blocked-media");
+
+    if (hasOversize) {
+      oversizeImageSlides.push(slideNum);
+      omittedImageSet.add(slideNum);
       slideIncomplete = true;
     }
+    if (hasSvgImg) {
+      svgImageSlides.push(slideNum);
+      omittedImageSet.add(slideNum);
+      slideIncomplete = true;
+    }
+    if (hasExternalImg) {
+      externalImageSlides.push(slideNum);
+      omittedImageSet.add(slideNum);
+      slideIncomplete = true;
+    }
+    if (hasCssSvgBg) {
+      cssSvgBgSlides.push(slideNum);
+      omittedImageSet.add(slideNum);
+      slideIncomplete = true;
+    }
+    if (hasCssBg) {
+      cssBgSlides.push(slideNum);
+      omittedImageSet.add(slideNum);
+      slideIncomplete = true;
+    }
+    if (hasBlockedMedia) {
+      blockedMediaSlides.push(slideNum);
+      slideIncomplete = true;
+    }
+
+    if (
+      (slide.htmlOmittedImages ?? 0) > 0 &&
+      !hasOversize &&
+      !hasSvgImg &&
+      !hasExternalImg &&
+      !hasCssSvgBg &&
+      !hasCssBg
+    ) {
+      oversizeImageSlides.push(slideNum);
+      omittedImageSet.add(slideNum);
+      slideIncomplete = true;
+    }
+
     if (slide.htmlTruncated === true) {
       truncatedSlides.push(slideNum);
       slideIncomplete = true;
@@ -347,42 +425,52 @@ export function analyzeExportCompleteness(
     }
   });
 
+  const omittedImageSlides = Array.from(omittedImageSet).sort((a, b) => a - b);
   const incompleteSlides = Array.from(incompleteSet).sort((a, b) => a - b);
   const parts: string[] = [];
-  if (omittedImageSlides.length > 0) {
+  if (oversizeImageSlides.length > 0) {
     parts.push(
-      `embedded images were omitted for preview on ${
-        omittedImageSlides.length === 1
-          ? `slide ${omittedImageSlides[0]}`
-          : `slides ${omittedImageSlides.join(", ")}`
-      }`,
+      `oversize embedded images were omitted on ${formatSlideList(oversizeImageSlides)}`,
+    );
+  }
+  if (svgImageSlides.length > 0) {
+    parts.push(
+      `SVG images were omitted on ${formatSlideList(svgImageSlides)}`,
+    );
+  }
+  if (externalImageSlides.length > 0) {
+    parts.push(
+      `blocked external images were omitted on ${formatSlideList(externalImageSlides)}`,
+    );
+  }
+  if (cssSvgBgSlides.length > 0) {
+    parts.push(
+      `CSS SVG background images were omitted on ${formatSlideList(cssSvgBgSlides)}`,
+    );
+  }
+  if (cssBgSlides.length > 0) {
+    parts.push(
+      `CSS background images were omitted on ${formatSlideList(cssBgSlides)}`,
+    );
+  }
+  if (blockedMediaSlides.length > 0) {
+    parts.push(
+      `embedded media elements were omitted on ${formatSlideList(blockedMediaSlides)}`,
     );
   }
   if (truncatedSlides.length > 0) {
     parts.push(
-      `preview HTML was truncated on ${
-        truncatedSlides.length === 1
-          ? `slide ${truncatedSlides[0]}`
-          : `slides ${truncatedSlides.join(", ")}`
-      }`,
+      `preview HTML was truncated on ${formatSlideList(truncatedSlides)}`,
     );
   }
   if (missingHtmlSlides.length > 0) {
     parts.push(
-      `rendered slide HTML is missing on ${
-        missingHtmlSlides.length === 1
-          ? `slide ${missingHtmlSlides[0]}`
-          : `slides ${missingHtmlSlides.join(", ")}`
-      }`,
+      `rendered slide HTML is missing on ${formatSlideList(missingHtmlSlides)}`,
     );
   }
   if (parts.length === 0 && incompleteSlides.length > 0) {
     parts.push(
-      `preview content is incomplete on ${
-        incompleteSlides.length === 1
-          ? `slide ${incompleteSlides[0]}`
-          : `slides ${incompleteSlides.join(", ")}`
-      }`,
+      `preview content is incomplete on ${formatSlideList(incompleteSlides)}`,
     );
   }
 

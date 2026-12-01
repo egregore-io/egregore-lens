@@ -614,3 +614,198 @@ def test_apply_ops_treats_failed_officecli_close_as_unknown_stage_outcome(
             object(),
         )
     )
+
+
+def test_apply_ops_double_close_failure_taints_grant_blocks_mutations_validate_and_save(
+    tmp_path: Path, monkeypatch
+):
+    from lens_slides import backend
+
+    deck_path = tmp_path / "double-close-fail.pptx"
+    _create_fixture_pptx(deck_path)
+    original_bytes = deck_path.read_bytes()
+    _open_in_files(deck_path)
+
+    begin_res = _run(
+        dispatch(
+            "workspace.begin_binary_file_edit",
+            {"path": str(deck_path), "visit_id": VISIT},
+            object(),
+        )
+    )
+    assert begin_res.editable is True
+    grant_id = begin_res.grant_id
+    staged_path = begin_res.staged_path
+    assert grant_id and staged_path
+
+    real_close = backend.close_officecli_session
+    # Allow initial pre-op close, then fail BOTH strict close and rollback close.
+    call_count = {"n": 0}
+
+    def double_fail_close(path, *, binary=None, strict=False):
+        call_count["n"] += 1
+        if call_count["n"] == 1 and not strict:
+            return real_close(path, binary=binary, strict=False)
+        if strict:
+            raise OfficeCliError("officecli close timed out")
+        return False
+
+    monkeypatch.setattr(backend, "close_officecli_session", double_fail_close)
+
+    with pytest.raises(PluginCommandError, match="unknown state"):
+        _run(
+            dispatch(
+                "slides.apply_ops",
+                {
+                    "grant_id": grant_id,
+                    "staged_path": staged_path,
+                    "ops": [{"op": "set_notes", "slideIndex": 1, "notes": "Poisoned edit"}],
+                },
+                object(),
+            )
+        )
+
+    # Restore healthy close so we prove backend authority blocks everything on this grant.
+    monkeypatch.setattr(backend, "close_officecli_session", real_close)
+
+    hist = backend._get_history(grant_id)
+    assert len(hist.undo_stack) == 0
+    assert hist.unknown_stage_reason is not None
+    assert file_edit.get_binary_edit_grant_taint(grant_id) is not None
+
+    # Subsequent apply_ops (mutations, undo, redo) on the same grant are refused.
+    with pytest.raises(PluginCommandError, match="unknown state"):
+        _run(
+            dispatch(
+                "slides.apply_ops",
+                {
+                    "grant_id": grant_id,
+                    "staged_path": staged_path,
+                    "ops": [{"op": "set_notes", "slideIndex": 1, "notes": "Blind retry"}],
+                },
+                object(),
+            )
+        )
+
+    # slides.validate returns valid=False even though OOXML structure on disk may be valid.
+    val_res = _run(
+        dispatch(
+            "slides.validate",
+            {"grant_id": grant_id, "staged_path": staged_path},
+            object(),
+        )
+    ).model_dump()
+    assert val_res["valid"] is False
+    assert val_res["errors"]
+    assert "unknown state" in val_res["errors"][0].lower()
+
+    # workspace.save_binary_file_edit directly refuses the tainted grant & leaves original intact.
+    save_res = _run(
+        dispatch(
+            "workspace.save_binary_file_edit",
+            {
+                "grant_id": grant_id,
+                "path": str(deck_path),
+                "staged_path": staged_path,
+                "action_id": "act-tainted-save",
+                "confirmed": True,
+                "visit_id": VISIT,
+            },
+            object(),
+        )
+    ).model_dump()
+    assert save_res["status"] == "refused"
+    assert save_res["refusal"] == "stage_invalid"
+    assert deck_path.read_bytes() == original_bytes
+
+    # workspace.discard_binary_file_edit cleanly discards the tainted grant & staging dir.
+    discard_res = _run(
+        dispatch(
+            "workspace.discard_binary_file_edit",
+            {"grant_id": grant_id, "visit_id": VISIT},
+            object(),
+        )
+    ).model_dump()
+    assert discard_res["discarded"] is True
+    assert not Path(staged_path).exists()
+
+
+def test_sanitizer_reports_svg_external_and_css_background_omissions_and_preserves_inline_raster_css():
+    svg_img_slide = (
+        '<div class="slide" data-slide="1">'
+        '<img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" alt="vector">'
+        "<span>Slide Text</span>"
+        "</div>"
+    )
+    svg_report = sanitize_slide_html_with_report(svg_img_slide)
+    assert "data:image/svg+xml" not in svg_report.html.lower()
+    assert 'data-image-omitted="svg"' in svg_report.html
+    assert svg_report.complete is False
+    assert svg_report.omitted_images == 1
+    assert "svg-image" in svg_report.omitted_reasons
+
+    ext_img_slide = (
+        '<div class="slide" data-slide="1">'
+        '<img src="https://evil.example/a.png" alt="remote">'
+        "</div>"
+    )
+    ext_report = sanitize_slide_html_with_report(ext_img_slide)
+    assert "https://evil.example" not in ext_report.html.lower()
+    assert 'data-image-omitted="blocked"' in ext_report.html
+    assert ext_report.complete is False
+    assert ext_report.omitted_images == 1
+    assert "external-image" in ext_report.omitted_reasons
+
+    css_svg_slide = (
+        '<div class="slide" data-slide="1" '
+        'style="color:#111;background-image:url(data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=)">'
+        "<span>CSS SVG</span>"
+        "</div>"
+    )
+    css_svg_report = sanitize_slide_html_with_report(css_svg_slide)
+    assert "data:image/svg+xml" not in css_svg_report.html.lower()
+    assert "color:#111" in css_svg_report.html
+    assert css_svg_report.complete is False
+    assert css_svg_report.omitted_images == 1
+    assert "css-svg-background" in css_svg_report.omitted_reasons
+
+    huge_b64 = "A" * 600_000
+    css_oversize_slide = (
+        f'<div class="slide" data-slide="1" '
+        f'style="background-image:url(data:image/png;base64,{huge_b64});color:#222">'
+        "<span>Big BG</span>"
+        "</div>"
+    )
+    css_oversize_report = sanitize_slide_html_with_report(css_oversize_slide)
+    assert huge_b64 not in css_oversize_report.html
+    assert "color:#222" in css_oversize_report.html
+    assert css_oversize_report.complete is False
+    assert css_oversize_report.omitted_images == 1
+    assert "css-oversize-image" in css_oversize_report.omitted_reasons
+
+    # Semicolons inside safe inline raster data URIs must NOT split CSS declarations prematurely.
+    safe_css_bg_slide = (
+        '<div class="slide" data-slide="1" '
+        'style="background-image:url(data:image/png;base64,iVBORw0KGgo=);color:#333">'
+        "<span>Safe BG</span>"
+        "</div>"
+    )
+    safe_css_report = sanitize_slide_html_with_report(safe_css_bg_slide)
+    assert "background-image:url(data:image/png;base64,iVBORw0KGgo=)" in safe_css_report.html
+    assert "color:#333" in safe_css_report.html
+    assert safe_css_report.complete is True
+    assert safe_css_report.omitted_images == 0
+    assert safe_css_report.omitted_reasons == ()
+
+    svg_nested_image_slide = (
+        '<div class="slide" data-slide="1">'
+        '<svg viewBox="0 0 100 100">'
+        '<image href="data:image/png;base64,iVBORw0KGgo=" width="100" height="100"/>'
+        "</svg>"
+        "</div>"
+    )
+    svg_nested_report = sanitize_slide_html_with_report(svg_nested_image_slide)
+    assert "<image" not in svg_nested_report.html.lower()
+    assert svg_nested_report.complete is False
+    assert svg_nested_report.omitted_images >= 1
+    assert "svg-image" in svg_nested_report.omitted_reasons

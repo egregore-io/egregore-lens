@@ -323,3 +323,33 @@ def test_discard_binary_deletes_staging_dir_and_revokes_grant(tmp_path):
     assert retired["status"] == "refused"
     assert retired["refusal"] == "retired"
     assert deck.read_bytes() == original
+
+
+def test_taint_binary_edit_grant_refuses_save_and_allows_discard(tmp_path):
+    deck = tmp_path / "tainted.pptx"
+    original = b"PK\x03\x04\x00\x00clean"
+    deck.write_bytes(original)
+
+    _open_in_files(deck)
+    opened = _begin_binary(deck)
+    grant_id = opened["grant_id"]
+    staged_path = Path(opened["staged_path"])
+    staged_path.write_bytes(b"PK\x03\x04\x00\x00unknown-stage")
+
+    assert file_edit.get_binary_edit_grant_taint(grant_id) is None
+    file_edit.taint_binary_edit_grant(grant_id, "Staged presentation is in an unknown state.")
+    assert (
+        file_edit.get_binary_edit_grant_taint(grant_id)
+        == "Staged presentation is in an unknown state."
+    )
+
+    refused = _save_binary(grant_id, deck, str(staged_path), "act-tainted")
+    assert refused["status"] == "refused"
+    assert refused["refusal"] == "stage_invalid"
+    assert "unknown state" in (refused["message"] or "").lower()
+    assert deck.read_bytes() == original
+
+    discarded = _discard_binary(grant_id, visit_id=VISIT)
+    assert discarded["discarded"] is True
+    assert not staged_path.exists()
+    assert file_edit.get_binary_edit_grant_taint(grant_id) is None

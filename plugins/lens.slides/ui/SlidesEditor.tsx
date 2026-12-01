@@ -64,6 +64,7 @@ type PendingNotesEdit = {
 
 type FailedStageState = {
   message: string;
+  unknownStage: boolean;
   textDraft: PendingTextEdit | null;
   notesDraft: PendingNotesEdit | null;
 };
@@ -71,6 +72,78 @@ type FailedStageState = {
 type DispatchOpsOutcome =
   | { ok: true; result: SlidesApplyOpsResult }
   | { ok: false; stale?: boolean; error: string };
+
+const UNKNOWN_STAGE_ERROR_RE =
+  /unknown\s+stage|unknown\s+state|officecli\s+close|flush\s+outcome|rollback|taint|timed?\s*out|abandon\s+edits/i;
+
+function isUnknownStageError(message: string): boolean {
+  return UNKNOWN_STAGE_ERROR_RE.test(message);
+}
+
+function detectLeakedStageMutation(
+  inspected: SlidesInspectResult,
+  prevDeck: SlidesInspectResult | null,
+  failed: FailedStageState,
+): boolean {
+  if (failed.textDraft) {
+    const { slideIndex, dataPath, text } = failed.textDraft;
+    const inspectedSlide = inspected.slides.find(
+      (s, idx) => (s.index || idx + 1) === slideIndex,
+    );
+    const prevSlide = prevDeck?.slides.find(
+      (s, idx) => (s.index || idx + 1) === slideIndex,
+    );
+    const inspectedEl = inspectedSlide?.elements.find((el) => el.dataPath === dataPath);
+    const prevEl = prevSlide?.elements.find((el) => el.dataPath === dataPath);
+    if (inspectedEl && inspectedEl.text === text && prevEl?.text !== text) {
+      return true;
+    }
+    if (
+      inspectedEl?.kind === "title" &&
+      inspectedSlide?.title === text &&
+      prevSlide?.title !== text
+    ) {
+      return true;
+    }
+  }
+
+  if (failed.notesDraft) {
+    const { slideIndex, notes } = failed.notesDraft;
+    const inspectedSlide = inspected.slides.find(
+      (s, idx) => (s.index || idx + 1) === slideIndex,
+    );
+    const prevSlide = prevDeck?.slides.find(
+      (s, idx) => (s.index || idx + 1) === slideIndex,
+    );
+    if (inspectedSlide && inspectedSlide.notes === notes && prevSlide?.notes !== notes) {
+      return true;
+    }
+  }
+
+  if (prevDeck) {
+    if (
+      inspected.undoDepth !== prevDeck.undoDepth ||
+      inspected.slideCount !== prevDeck.slideCount ||
+      inspected.slides.length !== prevDeck.slides.length
+    ) {
+      return true;
+    }
+    for (let i = 0; i < inspected.slides.length; i += 1) {
+      const nextSl = inspected.slides[i];
+      const prevSl = prevDeck.slides[i];
+      if (!nextSl || !prevSl) return true;
+      if (
+        nextSl.title !== prevSl.title ||
+        nextSl.notes !== prevSl.notes ||
+        JSON.stringify(nextSl.elements) !== JSON.stringify(prevSl.elements)
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
 
 function errorText(cause: unknown, fallback: string): string {
   if (cause instanceof Error && cause.message.trim()) return cause.message.trim();
@@ -126,6 +199,7 @@ export function SlidesEditor({
   const [inlineTextDraft, setInlineTextDraft] = useState<PendingTextEdit | null>(null);
   const [notesDraft, setNotesDraft] = useState<PendingNotesEdit | null>(null);
   const [failedStageError, setFailedStageError] = useState<string | null>(null);
+  const [failedStageUnknown, setFailedStageUnknown] = useState(false);
   const [openPopover, setOpenPopover] = useState<"toolbar" | "zoom" | null>(null);
   const [inspectRetryTick, setInspectRetryTick] = useState(0);
 
@@ -202,6 +276,7 @@ export function SlidesEditor({
       setInlineTextDraft(null);
       setNotesDraft(null);
       setFailedStageError(null);
+      setFailedStageUnknown(false);
     }
   }, []);
 
@@ -356,6 +431,7 @@ export function SlidesEditor({
       // Clear staged failure state and any draft that has no newer keystrokes pending.
       failedStageRef.current = null;
       setFailedStageError(null);
+      setFailedStageUnknown(false);
       if (pendingTextRef.current === null) {
         setInlineTextDraft(null);
       }
@@ -400,6 +476,9 @@ export function SlidesEditor({
       if (!session || ops.length === 0) {
         return Promise.resolve({ ok: false, stale: true, error: "No active edit session." });
       }
+      if (failedStageRef.current?.unknownStage) {
+        return Promise.resolve({ ok: false, error: failedStageRef.current.message });
+      }
 
       const captured = {
         path: activeTargetRef.current.path,
@@ -411,6 +490,9 @@ export function SlidesEditor({
       const task = opChainRef.current.then(async (): Promise<DispatchOpsOutcome> => {
         if (!isTargetStillCurrent(epoch, captured)) {
           return { ok: false, stale: true, error: "Presentation changed." };
+        }
+        if (failedStageRef.current?.unknownStage) {
+          return { ok: false, error: failedStageRef.current.message };
         }
         setBusy(true);
         try {
@@ -446,12 +528,17 @@ export function SlidesEditor({
         } catch (cause) {
           const msg = errorText(cause, "Could not apply slide edit.");
           if (isTargetStillCurrent(epoch, captured)) {
+            const unknownStage = Boolean(
+              failedStageRef.current?.unknownStage || isUnknownStageError(msg),
+            );
             failedStageRef.current = {
               message: msg,
+              unknownStage,
               textDraft: pendingTextRef.current ?? failedStageRef.current?.textDraft ?? null,
               notesDraft: pendingNotesRef.current ?? failedStageRef.current?.notesDraft ?? null,
             };
             setFailedStageError(msg);
+            setFailedStageUnknown(unknownStage);
             const baseCount = deckRef.current?.undoDepth ?? 0;
             onDirtyChangeRef.current(true, Math.max(1, baseCount + 1));
             notifyRef.current?.({ kind: "error", message: msg });
@@ -485,6 +572,10 @@ export function SlidesEditor({
       if (pendingNotesTimerRef.current !== null) {
         clearTimeout(pendingNotesTimerRef.current);
         pendingNotesTimerRef.current = null;
+      }
+
+      if (failedStageRef.current?.unknownStage) {
+        return { ok: false, error: failedStageRef.current.message };
       }
 
       const textPending =
@@ -542,12 +633,17 @@ export function SlidesEditor({
               pendingNotesRef.current = notesPending;
               setNotesDraft(notesPending);
             }
+            const unknownStage = Boolean(
+              failedStageRef.current?.unknownStage || isUnknownStageError(outcome.error),
+            );
             failedStageRef.current = {
               message: outcome.error,
+              unknownStage,
               textDraft: pendingTextRef.current ?? textPending,
               notesDraft: pendingNotesRef.current ?? notesPending,
             };
             setFailedStageError(outcome.error);
+            setFailedStageUnknown(unknownStage);
             const baseCount = deckRef.current?.undoDepth ?? 0;
             onDirtyChangeRef.current(true, Math.max(1, baseCount + 1));
           }
@@ -566,18 +662,87 @@ export function SlidesEditor({
   );
 
   const handleRetryFailedStage = useCallback(() => {
+    if (failedStageRef.current?.unknownStage) return;
     void flushPendingEdits({ retryFailed: true });
   }, [flushPendingEdits]);
 
   const handleDiscardFailedDraft = useCallback(() => {
-    clearPendingTimers(true);
-    const currentSlide = deckRef.current?.slides[activeSlideIndexRef.current] ?? null;
-    if (notesInputRef.current) {
-      notesInputRef.current.value = currentSlide?.notes ?? "";
-    }
-    const baseDepth = deckRef.current?.undoDepth ?? 0;
-    onDirtyChangeRef.current(baseDepth > 0, baseDepth);
-  }, [clearPendingTimers]);
+    const failed = failedStageRef.current;
+    const session = binarySessionRef.current;
+    if (!failed || failed.unknownStage || !session) return;
+
+    const captured = {
+      path: activeTargetRef.current.path,
+      grantId: session.grantId,
+      stagedPath: session.stagedPath,
+    };
+    const epoch = requestEpochRef.current;
+
+    const verifyTask = opChainRef.current.then(async () => {
+      if (!isTargetStillCurrent(epoch, captured)) return;
+      const currentFailed = failedStageRef.current;
+      if (!currentFailed || currentFailed.unknownStage) return;
+      setBusy(true);
+      try {
+        const inspected = await invokeRef.current<SlidesInspectResult>("inspect", {
+          path: captured.path,
+          cwd: cwd ?? null,
+          visit_id: visitId || null,
+          grant_id: captured.grantId,
+          staged_path: captured.stagedPath,
+        });
+        if (!isTargetStillCurrent(epoch, captured)) return;
+
+        if (detectLeakedStageMutation(inspected, deckRef.current, currentFailed)) {
+          const unknownMsg =
+            "Staged presentation reflects the failed edit and is in an unknown state. Discard all edits and reopen Edit from disk.";
+          failedStageRef.current = {
+            ...currentFailed,
+            message: unknownMsg,
+            unknownStage: true,
+          };
+          setFailedStageError(unknownMsg);
+          setFailedStageUnknown(true);
+          const baseCount = deckRef.current?.undoDepth ?? 0;
+          onDirtyChangeRef.current(true, Math.max(1, baseCount + 1));
+          notifyRef.current?.({ kind: "error", message: unknownMsg });
+          return;
+        }
+
+        deckRef.current = inspected;
+        setDeck(inspected);
+        clearPendingTimers(true);
+        const currentSlide = inspected.slides[activeSlideIndexRef.current] ?? null;
+        if (notesInputRef.current) {
+          notesInputRef.current.value = currentSlide?.notes ?? "";
+        }
+        onDirtyChangeRef.current(inspected.undoDepth > 0, inspected.undoDepth);
+      } catch (cause) {
+        if (!isTargetStillCurrent(epoch, captured)) return;
+        const unknownMsg = `Could not verify staged presentation state (${errorText(
+          cause,
+          currentFailed.message,
+        )}). Discard all edits and reopen Edit from disk.`;
+        failedStageRef.current = {
+          ...currentFailed,
+          message: unknownMsg,
+          unknownStage: true,
+        };
+        setFailedStageError(unknownMsg);
+        setFailedStageUnknown(true);
+        const baseCount = deckRef.current?.undoDepth ?? 0;
+        onDirtyChangeRef.current(true, Math.max(1, baseCount + 1));
+        notifyRef.current?.({ kind: "error", message: unknownMsg });
+      } finally {
+        if (mountedRef.current) setBusy(false);
+      }
+    });
+
+    opChainRef.current = verifyTask.then(
+      () => undefined,
+      () => undefined,
+    );
+  }, [clearPendingTimers, cwd, isTargetStillCurrent, visitId]);
 
   // Inspect presentation whenever (file.path, binarySession?.grantId, binarySession?.stagedPath) changes.
   useEffect(() => {
@@ -817,10 +982,13 @@ export function SlidesEditor({
       };
       await opChainRef.current;
       if (failedStageRef.current) {
+        const suffix = failedStageRef.current.unknownStage
+          ? "Discard all edits and reopen Edit from disk."
+          : "Retry sync or discard the failed draft first.";
         return {
           valid: false,
           errors: [
-            `Cannot save: last slide edit failed to stage (${failedStageRef.current.message}). Retry sync or discard the failed draft first.`,
+            `Cannot save: last slide edit failed to stage (${failedStageRef.current.message}). ${suffix}`,
           ],
         };
       }
@@ -831,10 +999,13 @@ export function SlidesEditor({
           postFlushFailure?.message ||
           flush.error ||
           "Could not apply slide edit.";
+        const suffix = postFlushFailure?.unknownStage
+          ? "Discard all edits and reopen Edit from disk."
+          : "Retry sync or discard the failed draft first.";
         return {
           valid: false,
           errors: [
-            `Cannot save: last slide edit failed to stage (${msg}). Retry sync or discard the failed draft first.`,
+            `Cannot save: last slide edit failed to stage (${msg}). ${suffix}`,
           ],
         };
       }
@@ -886,9 +1057,12 @@ export function SlidesEditor({
       if (binarySessionRef.current) {
         await opChainRef.current;
         if (failedStageRef.current) {
+          const suffix = failedStageRef.current.unknownStage
+            ? "Discard all edits and reopen Edit from disk."
+            : "Retry sync or discard the failed draft first.";
           notifyRef.current?.({
             kind: "error",
-            message: `Cannot export PDF: last slide edit failed to stage (${failedStageRef.current.message}). Retry sync or discard the failed draft first.`,
+            message: `Cannot export PDF: last slide edit failed to stage (${failedStageRef.current.message}). ${suffix}`,
           });
           return;
         }
@@ -899,9 +1073,12 @@ export function SlidesEditor({
             postFlushFailure?.message ||
             flush.error ||
             "Could not apply slide edit.";
+          const suffix = postFlushFailure?.unknownStage
+            ? "Discard all edits and reopen Edit from disk."
+            : "Retry sync or discard the failed draft first.";
           notifyRef.current?.({
             kind: "error",
-            message: `Cannot export PDF: last slide edit failed to stage (${msg}). Retry sync or discard the failed draft first.`,
+            message: `Cannot export PDF: last slide edit failed to stage (${msg}). ${suffix}`,
           });
           return;
         }
@@ -977,7 +1154,7 @@ export function SlidesEditor({
 
   const handleInlineTextChange = useCallback(
     (dataPath: string, text: string) => {
-      if (!isEditMode || !activeSlide) return;
+      if (!isEditMode || !activeSlide || failedStageRef.current?.unknownStage) return;
       const slideIdx = activeSlide.index || safeSlideIndex + 1;
       const draft: PendingTextEdit = { dataPath, slideIndex: slideIdx, text };
       pendingTextRef.current = draft;
@@ -1005,7 +1182,7 @@ export function SlidesEditor({
 
   const handleNotesChange = useCallback(
     (nextNotes: string) => {
-      if (!isEditMode || !activeSlide) return;
+      if (!isEditMode || !activeSlide || failedStageRef.current?.unknownStage) return;
       const slideIdx = activeSlide.index || safeSlideIndex + 1;
       const draft: PendingNotesEdit = { slideIndex: slideIdx, notes: nextNotes };
       pendingNotesRef.current = draft;
@@ -1033,7 +1210,7 @@ export function SlidesEditor({
 
   const handleUndo = useCallback(
     async (preserveNotesFocus = false) => {
-      if (!binarySessionRef.current || savingRef.current) return;
+      if (!binarySessionRef.current || savingRef.current || failedStageRef.current?.unknownStage) return;
       const hasPendingDraft = Boolean(pendingTextRef.current || pendingNotesRef.current);
       if (hasPendingDraft) {
         const flush = await flushPendingEdits();
@@ -1047,7 +1224,7 @@ export function SlidesEditor({
 
   const handleRedo = useCallback(
     async (preserveNotesFocus = false) => {
-      if (!binarySessionRef.current || savingRef.current) return;
+      if (!binarySessionRef.current || savingRef.current || failedStageRef.current?.unknownStage) return;
       if (!deckRef.current?.canRedo) return;
       clearPendingTimers(true);
       await dispatchOps([{ op: "redo" }], { preserveNotesFocus });
@@ -1056,7 +1233,7 @@ export function SlidesEditor({
   );
 
   const handleInsertTextbox = useCallback(async () => {
-    if (!isEditMode || !activeSlideNumber) return;
+    if (!isEditMode || !activeSlideNumber || failedStageRef.current?.unknownStage) return;
     await flushPendingEdits();
     await dispatchOps(
       [
@@ -1075,7 +1252,7 @@ export function SlidesEditor({
   }, [activeSlideNumber, dispatchOps, flushPendingEdits, isEditMode]);
 
   const handleInsertShape = useCallback(async () => {
-    if (!isEditMode || !activeSlideNumber) return;
+    if (!isEditMode || !activeSlideNumber || failedStageRef.current?.unknownStage) return;
     await flushPendingEdits();
     await dispatchOps(
       [
@@ -1095,7 +1272,7 @@ export function SlidesEditor({
   }, [activeSlideNumber, dispatchOps, flushPendingEdits, isEditMode]);
 
   const handleInsertImage = useCallback(async () => {
-    if (!isEditMode || !activeSlideNumber) return;
+    if (!isEditMode || !activeSlideNumber || failedStageRef.current?.unknownStage) return;
     const pickImage = window.lensElectron?.pickImageFilePath;
     if (typeof pickImage !== "function") {
       notifyRef.current?.({
@@ -1141,7 +1318,7 @@ export function SlidesEditor({
       color?: string;
     }) => {
       const targetPath = selectedDataPathRef.current;
-      if (!isEditMode || !targetPath) return;
+      if (!isEditMode || !targetPath || failedStageRef.current?.unknownStage) return;
       await flushPendingEdits();
       await dispatchOps([{ op: "set_style", dataPath: targetPath, ...patch }]);
     },
@@ -1153,7 +1330,7 @@ export function SlidesEditor({
       dataPath: string,
       bounds: { x: number; y: number; width: number; height: number },
     ) => {
-      if (!isEditMode) return;
+      if (!isEditMode || failedStageRef.current?.unknownStage) return;
       await flushPendingEdits();
       await dispatchOps([{ op: "set_bounds", dataPath, ...bounds }]);
     },
@@ -1162,13 +1339,13 @@ export function SlidesEditor({
 
   const handleDeleteElement = useCallback(async () => {
     const targetPath = selectedDataPathRef.current;
-    if (!isEditMode || !targetPath) return;
+    if (!isEditMode || !targetPath || failedStageRef.current?.unknownStage) return;
     clearPendingTimers(true);
     await dispatchOps([{ op: "remove_element", dataPath: targetPath }]);
   }, [clearPendingTimers, dispatchOps, isEditMode]);
 
   const handleAddSlide = useCallback(async () => {
-    if (!isEditMode) return;
+    if (!isEditMode || failedStageRef.current?.unknownStage) return;
     await flushPendingEdits();
     const afterIndex = activeSlideNumber;
     const nextIdx = slideCount === 0 ? 0 : safeSlideIndex + 1;
@@ -1179,6 +1356,7 @@ export function SlidesEditor({
   }, [activeSlideNumber, dispatchOps, flushPendingEdits, isEditMode, safeSlideIndex, slideCount]);
 
   const handleAddFirstSlide = useCallback(() => {
+    if (failedStageRef.current?.unknownStage) return;
     if (isEditMode) {
       void handleAddSlide();
       return;
@@ -1189,7 +1367,7 @@ export function SlidesEditor({
 
   const handleMoveSlideUp = useCallback(
     async (slideNumber: number) => {
-      if (!isEditMode || slideNumber <= 1) return;
+      if (!isEditMode || slideNumber <= 1 || failedStageRef.current?.unknownStage) return;
       await flushPendingEdits();
       await dispatchOps(
         [{ op: "move_slide", fromIndex: slideNumber, toIndex: slideNumber - 1 }],
@@ -1201,7 +1379,7 @@ export function SlidesEditor({
 
   const handleMoveSlideDown = useCallback(
     async (slideNumber: number) => {
-      if (!isEditMode || slideNumber >= slideCount) return;
+      if (!isEditMode || slideNumber >= slideCount || failedStageRef.current?.unknownStage) return;
       await flushPendingEdits();
       await dispatchOps(
         [{ op: "move_slide", fromIndex: slideNumber, toIndex: slideNumber + 1 }],
@@ -1213,7 +1391,7 @@ export function SlidesEditor({
 
   const handleDuplicateSlide = useCallback(
     async (slideNumber: number) => {
-      if (!isEditMode) return;
+      if (!isEditMode || failedStageRef.current?.unknownStage) return;
       await flushPendingEdits();
       await dispatchOps([{ op: "duplicate_slide", slideIndex: slideNumber }], {
         nextSlideIndex: slideCount,
@@ -1225,7 +1403,7 @@ export function SlidesEditor({
 
   const handleDeleteSlide = useCallback(
     async (slideNumber: number) => {
-      if (!isEditMode || slideCount <= 1) return;
+      if (!isEditMode || slideCount <= 1 || failedStageRef.current?.unknownStage) return;
       clearPendingTimers(true);
       await dispatchOps([{ op: "delete_slide", slideIndex: slideNumber }], {
         nextSlideIndex: Math.max(0, safeSlideIndex - 1),
@@ -1263,7 +1441,7 @@ export function SlidesEditor({
       );
 
       const mod = ev.ctrlKey || ev.metaKey;
-      if (mod && modeRef.current === "edit" && binarySessionRef.current) {
+      if (mod && modeRef.current === "edit" && binarySessionRef.current && !failedStageRef.current?.unknownStage) {
         const key = ev.key.toLowerCase();
         // Inside inline text editor (other than #notes-input), let native input undo work unless notes is focused or focus is outside inputs.
         if (!isEditableField || isNotesInput) {
@@ -1368,30 +1546,52 @@ export function SlidesEditor({
           className="sl-ro-banner"
           role="alert"
           data-testid="slides-stage-error-banner"
+          data-unknown-stage={failedStageUnknown ? "true" : "false"}
         >
           <div className="sl-ro-banner-left">
             <AlertTriangle size={14} className="sl-ro-banner-icon" aria-hidden="true" />
             <span className="sl-ro-banner-text">
-              <strong>Edit failed to stage</strong> · {failedStageError} — Save and Export are blocked until synced or discarded.
+              {failedStageUnknown ? (
+                <>
+                  <strong>Staged presentation is in an unknown state</strong> · {failedStageError} — Save, Export, and further edits are blocked until all edits are discarded and reopened from disk.
+                </>
+              ) : (
+                <>
+                  <strong>Edit failed to stage</strong> · {failedStageError} — Save and Export are blocked until synced or discarded.
+                </>
+              )}
             </span>
           </div>
           <div className="sl-ro-actions">
-            <button
-              type="button"
-              className="sl-ro-action sl-ro-action--primary"
-              disabled={effectiveBusy}
-              onClick={handleRetryFailedStage}
-            >
-              Retry sync
-            </button>
-            <button
-              type="button"
-              className="sl-ro-action"
-              disabled={effectiveBusy}
-              onClick={handleDiscardFailedDraft}
-            >
-              Discard draft
-            </button>
+            {failedStageUnknown ? (
+              <button
+                type="button"
+                className="sl-ro-action sl-ro-action--primary"
+                disabled={effectiveBusy}
+                onClick={() => onRequestModeChange("read")}
+              >
+                Discard all &amp; reopen
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="sl-ro-action sl-ro-action--primary"
+                  disabled={effectiveBusy}
+                  onClick={handleRetryFailedStage}
+                >
+                  Retry sync
+                </button>
+                <button
+                  type="button"
+                  className="sl-ro-action"
+                  disabled={effectiveBusy}
+                  onClick={handleDiscardFailedDraft}
+                >
+                  Discard draft
+                </button>
+              </>
+            )}
           </div>
         </div>
       ) : null}
@@ -1399,9 +1599,9 @@ export function SlidesEditor({
       {showEditToolbar ? (
         <SlideEditToolbar
           selectedElement={selectedElement}
-          canUndo={canUndoNow}
-          canRedo={canRedoNow}
-          busy={effectiveBusy}
+          canUndo={canUndoNow && !failedStageUnknown}
+          canRedo={canRedoNow && !failedStageUnknown}
+          busy={effectiveBusy || failedStageUnknown}
           overflowOpen={openPopover === "toolbar"}
           onToggleOverflow={() =>
             setOpenPopover((prev) => (prev === "toolbar" ? null : "toolbar"))
@@ -1424,7 +1624,7 @@ export function SlidesEditor({
           open={filmstripOpen}
           loading={loading}
           editable={isEditMode}
-          busy={effectiveBusy}
+          busy={effectiveBusy || failedStageUnknown}
           liveTitleOverride={liveTitleOverride}
           onSelectSlide={handleSelectSlide}
           onAddSlide={() => void handleAddSlide()}
@@ -1444,7 +1644,7 @@ export function SlidesEditor({
             heightPt={deck?.heightPt ?? 540}
             widthPx={deck?.widthPx ?? 1280}
             heightPx={deck?.heightPx ?? 720}
-            editable={isEditMode}
+            editable={isEditMode && !failedStageUnknown}
             zoom={zoom}
             selectedDataPath={selectedDataPath}
             inlineTextDraft={
@@ -1489,7 +1689,7 @@ export function SlidesEditor({
                     className="sl-notes-input"
                     aria-label="Speaker notes"
                     placeholder="Add speaker notes for this slide…"
-                    readOnly={effectiveBusy}
+                    readOnly={effectiveBusy || failedStageUnknown}
                     value={activeNotesValue}
                     onChange={(ev) => handleNotesChange(ev.target.value)}
                     onBlur={handleNotesBlur}

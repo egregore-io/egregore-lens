@@ -435,6 +435,7 @@ def inspect_pptx_file(
                 "html": html_report.html if html_report is not None else "",
                 "htmlComplete": bool(html_report.complete) if html_report is not None else False,
                 "htmlOmittedImages": html_report.omitted_images if html_report is not None else 0,
+                "htmlOmittedReasons": list(html_report.omitted_reasons) if html_report is not None else [],
                 "htmlTruncated": html_report.truncated if html_report is not None else False,
                 "elements": elements,
             })

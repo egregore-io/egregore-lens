@@ -24,10 +24,16 @@ class SanitizedSlideHtml:
     html: str
     omitted_images: int = 0
     truncated: bool = False
+    omitted_reasons: tuple[str, ...] = ()
 
     @property
     def complete(self) -> bool:
-        return bool(self.html.strip()) and self.omitted_images == 0 and not self.truncated
+        return (
+            bool(self.html.strip())
+            and self.omitted_images == 0
+            and not self.truncated
+            and len(self.omitted_reasons) == 0
+        )
 
 _DROP_SUBTREE_TAGS = frozenset({
     "script",
@@ -245,15 +251,59 @@ def _sanitize_data_image_uri(value: str, *, allow_large: bool = True) -> str | N
     return compact
 
 
+def _split_css_declarations(css_text: str) -> list[str]:
+    """Split CSS declarations on ';' only outside parentheses and quoted strings."""
+    decls: list[str] = []
+    buf: list[str] = []
+    paren_depth = 0
+    quote: str | None = None
+    escaped = False
+    for ch in css_text:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if ch == "\\":
+            buf.append(ch)
+            escaped = True
+            continue
+        if quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"'):
+            buf.append(ch)
+            quote = ch
+            continue
+        if ch == "(":
+            paren_depth += 1
+            buf.append(ch)
+            continue
+        if ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+            buf.append(ch)
+            continue
+        if ch == ";" and paren_depth == 0:
+            decls.append("".join(buf))
+            buf.clear()
+            continue
+        buf.append(ch)
+    if buf:
+        decls.append("".join(buf))
+    return decls
+
+
 def _sanitize_css_style(
     style_value: str,
     *,
     allow_large_data_uri: bool = True,
-) -> tuple[str, int]:
+) -> tuple[str, int, list[str]]:
     stripped = _CSS_COMMENT_RE.sub("", style_value)
     safe_decls: list[str] = []
     omitted_images = 0
-    for raw_decl in stripped.split(";"):
+    reasons: list[str] = []
+    for raw_decl in _split_css_declarations(stripped):
         decl = raw_decl.strip()
         if not decl or ":" not in decl:
             continue
@@ -265,6 +315,9 @@ def _sanitize_css_style(
         if prop_clean in _CSS_DANGEROUS_PROPS:
             continue
         if _CSS_DANGEROUS_RE.search(val_clean):
+            if _CSS_URL_RE.search(val_clean):
+                omitted_images += 1
+                reasons.append("css-background-image")
             continue
         # Validate every url(...) inside the declaration: allow ONLY safe inline
         # raster data URIs (block http://, https://, //, file:, svg data URIs, etc.).
@@ -275,8 +328,13 @@ def _sanitize_css_style(
             inner = match.group(1).strip().strip("\"'")
             safe_uri = _sanitize_data_image_uri(inner, allow_large=allow_large_data_uri)
             if safe_uri is None:
+                omitted_images += 1
                 if _SAFE_DATA_IMAGE_RE.match(inner):
-                    omitted_images += 1
+                    reasons.append("css-oversize-image")
+                elif inner.lower().startswith("data:image/svg+xml"):
+                    reasons.append("css-svg-background")
+                else:
+                    reasons.append("css-background-image")
                 unsafe_url = True
                 return ""
             return f"url({safe_uri})"
@@ -285,7 +343,7 @@ def _sanitize_css_style(
         if unsafe_url:
             continue
         safe_decls.append(f"{prop_clean}:{val_sanitized}")
-    return ";".join(safe_decls), omitted_images
+    return ";".join(safe_decls), omitted_images, reasons
 
 
 def _sanitize_attrs(
@@ -293,10 +351,11 @@ def _sanitize_attrs(
     attrs: list[tuple[str, str | None]],
     *,
     allow_large_data_uri: bool = True,
-) -> tuple[list[tuple[str, str]], int]:
+) -> tuple[list[tuple[str, str]], int, list[str]]:
     out: list[tuple[str, str]] = []
-    omitted_image = False
+    omitted_image_marker: str | None = None
     omitted_count = 0
+    omitted_reasons: list[str] = []
     for raw_name, raw_val in attrs:
         if not raw_name:
             continue
@@ -310,11 +369,20 @@ def _sanitize_attrs(
         if name == "src":
             if tag != "img":
                 continue
+            cleaned_src = val.strip()
             safe_uri = _sanitize_data_image_uri(val, allow_large=allow_large_data_uri)
             if safe_uri is None:
-                if _SAFE_DATA_IMAGE_RE.match(val.strip()):
-                    omitted_image = True
+                if cleaned_src:
                     omitted_count += 1
+                    if _SAFE_DATA_IMAGE_RE.match(cleaned_src):
+                        omitted_image_marker = "oversize"
+                        omitted_reasons.append("oversize-image")
+                    elif cleaned_src.lower().startswith("data:image/svg+xml"):
+                        omitted_image_marker = "svg"
+                        omitted_reasons.append("svg-image")
+                    else:
+                        omitted_image_marker = "blocked"
+                        omitted_reasons.append("external-image")
                 continue
             out.append(("src", safe_uri))
             continue
@@ -326,10 +394,11 @@ def _sanitize_attrs(
             continue
 
         if name == "style":
-            safe_style, css_omitted = _sanitize_css_style(
+            safe_style, css_omitted, css_reasons = _sanitize_css_style(
                 val, allow_large_data_uri=allow_large_data_uri
             )
             omitted_count += css_omitted
+            omitted_reasons.extend(css_reasons)
             if safe_style:
                 out.append(("style", safe_style))
             continue
@@ -343,6 +412,7 @@ def _sanitize_attrs(
         if name in {"fill", "stroke", "clip-path", "marker-end", "marker-start"}:
             lowered = val.strip().lower()
             if "url(" in lowered and not _SVG_LOCAL_URL_RE.match(val.strip()):
+                omitted_reasons.append("css-background-image")
                 continue
             if _CSS_DANGEROUS_RE.search(val):
                 continue
@@ -353,9 +423,10 @@ def _sanitize_attrs(
         serialized_name = _SVG_ATTR_CASE.get(name, name)
         out.append((serialized_name, val))
 
-    if omitted_image:
-        out.append(("data-image-omitted", "oversize"))
-    return out, omitted_count
+    if omitted_image_marker is not None:
+        out = [(k, v) for k, v in out if k != "data-image-omitted"]
+        out.append(("data-image-omitted", omitted_image_marker))
+    return out, omitted_count, omitted_reasons
 
 
 class _SanitizingSerializer(HTMLParser):
@@ -366,6 +437,7 @@ class _SanitizingSerializer(HTMLParser):
         self._drop_depth = 0
         self._open_stack: list[str] = []
         self.omitted_image_count = 0
+        self.omitted_reasons: list[str] = []
 
     def _emit_tag(self, tag: str, attrs: list[tuple[str, str | None]], *, self_closing: bool) -> None:
         if self._drop_depth > 0:
@@ -373,15 +445,23 @@ class _SanitizingSerializer(HTMLParser):
                 self._drop_depth += 1
             return
         if tag in _DROP_SUBTREE_TAGS:
+            if tag in {"video", "audio", "object", "embed", "iframe"}:
+                self.omitted_reasons.append("blocked-media")
             if not self_closing and tag not in _VOID_TAGS:
                 self._drop_depth = 1
             return
         if tag not in _ALLOWED_TAGS:
+            if tag == "image":
+                self.omitted_image_count += 1
+                self.omitted_reasons.append("svg-image")
+            elif tag in {"canvas", "use"}:
+                self.omitted_reasons.append("blocked-media")
             return
-        safe_attrs, omitted_count = _sanitize_attrs(
+        safe_attrs, omitted_count, reasons = _sanitize_attrs(
             tag, attrs, allow_large_data_uri=self._allow_large_data_uri
         )
         self.omitted_image_count += omitted_count
+        self.omitted_reasons.extend(reasons)
         attr_str = "".join(
             f' {k}="{html.escape(v, quote=True)}"' for k, v in safe_attrs
         )
@@ -450,6 +530,7 @@ def sanitize_slide_html_with_report(
             html=cleaned,
             omitted_images=parser.omitted_image_count,
             truncated=False,
+            omitted_reasons=tuple(dict.fromkeys(parser.omitted_reasons)),
         )
 
     # Re-sanitize omitting oversized inline base64 images to stay well under
@@ -458,11 +539,13 @@ def sanitize_slide_html_with_report(
     compact_parser.feed(fragment)
     compact_parser.close()
     cleaned = compact_parser.result()
+    compact_reasons = tuple(dict.fromkeys(compact_parser.omitted_reasons))
     if len(cleaned) <= max_chars:
         return SanitizedSlideHtml(
             html=cleaned,
             omitted_images=compact_parser.omitted_image_count,
             truncated=False,
+            omitted_reasons=compact_reasons,
         )
 
     # Final defensive ceiling: never exceed max_chars; explicitly flag truncation.
@@ -470,6 +553,7 @@ def sanitize_slide_html_with_report(
         html=cleaned[:max_chars],
         omitted_images=compact_parser.omitted_image_count,
         truncated=True,
+        omitted_reasons=compact_reasons,
     )
 
 

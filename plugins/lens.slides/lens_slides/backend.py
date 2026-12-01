@@ -118,6 +118,7 @@ class SlideModel(BaseModel):
     html: str = ""
     htmlComplete: bool = True
     htmlOmittedImages: int = 0
+    htmlOmittedReasons: list[str] = Field(default_factory=list)
     htmlTruncated: bool = False
     elements: list[SlideElementModel] = Field(default_factory=list)
 
@@ -201,6 +202,7 @@ class _GrantHistory:
     undo_stack: list[Path] = field(default_factory=list)
     redo_stack: list[Path] = field(default_factory=list)
     seq: int = 0
+    unknown_stage_reason: str | None = None
 
 
 _HISTORY_LOCK = threading.RLock()
@@ -214,6 +216,14 @@ def _get_history(grant_id: str) -> _GrantHistory:
             hist = _GrantHistory()
             _HISTORIES[grant_id] = hist
         return hist
+
+
+def _unknown_stage_reason_for(grant_id: str) -> str | None:
+    with _HISTORY_LOCK:
+        hist = _HISTORIES.get(grant_id)
+        if hist is not None and hist.unknown_stage_reason:
+            return hist.unknown_stage_reason
+    return file_edit.get_binary_edit_grant_taint(grant_id)
 
 
 def _clear_history_state(grant_id: str) -> None:
@@ -783,6 +793,10 @@ def _apply_ops_sync(body: SlidesApplyOpsArgs) -> SlidesApplyOpsResult:
     except PermissionError as exc:
         raise PluginCommandError(str(exc)) from exc
 
+    unknown_reason = _unknown_stage_reason_for(body.grant_id)
+    if unknown_reason:
+        raise PluginCommandError(unknown_reason, kind="io")
+
     exe = resolve_officecli_path()
     if exe is None:
         raise PluginCommandError("officecli binary is not available.", kind="config")
@@ -848,15 +862,28 @@ def _apply_ops_sync(body: SlidesApplyOpsArgs) -> SlidesApplyOpsResult:
         flushed_cleanly = True
     except BaseException as exc:
         if not flushed_cleanly:
-            closed_for_rollback = close_officecli_session(staged, binary=exe)
+            rollback_confirmed = False
             try:
+                closed_for_rollback = close_officecli_session(staged, binary=exe)
                 if closed_for_rollback:
                     rollback_bytes = _read_regular_bytes(pre_snap, MAX_SLIDES_EDIT_BYTES)
                     _overwrite_staged_in_place(staged, rollback_bytes)
-            except OSError:
+                    rollback_confirmed = True
+            except BaseException:
                 logger.exception("Failed to roll back staged pptx after op error")
             finally:
                 _unlink_quiet(pre_snap)
+
+            if not rollback_confirmed:
+                reason = (
+                    f"Staged presentation is in an unknown state after failed OfficeCLI "
+                    f"close/rollback ({exc}). Abandon edits and reopen Edit from disk."
+                )
+                hist = _get_history(body.grant_id)
+                with _HISTORY_LOCK:
+                    hist.unknown_stage_reason = reason
+                file_edit.taint_binary_edit_grant(body.grant_id, reason)
+                raise PluginCommandError(reason, kind="io") from exc
         else:
             _unlink_quiet(pre_snap)
         if isinstance(exc, PluginCommandError):
@@ -886,6 +913,9 @@ def _validate_sync(body: SlidesValidateArgs) -> SlidesValidateResult:
         staged = file_edit.verify_binary_staged_path(body.grant_id, body.staged_path)
     except PermissionError as exc:
         raise PluginCommandError(str(exc)) from exc
+    unknown_reason = _unknown_stage_reason_for(body.grant_id)
+    if unknown_reason:
+        return SlidesValidateResult(valid=False, errors=[unknown_reason])
     exe = resolve_officecli_path()
     if exe is None:
         raise PluginCommandError("officecli binary is not available.", kind="config")

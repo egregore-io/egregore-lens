@@ -137,6 +137,7 @@ class _BinaryGrant:
     staged_path: str
     admitted: bool = False
     published: tuple[int, int, str] | None = None
+    tainted_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1001,6 +1002,22 @@ def binary_staging_dir(grant_id: str, staged_path: str) -> Path:
         return Path(grant.staging_dir)
 
 
+def taint_binary_edit_grant(grant_id: str, reason: str) -> None:
+    """Mark a binary edit grant as tainted so it can never be published."""
+    cleaned = reason.strip() or "Staged file is in an unknown state."
+    with _lock:
+        grant = _state.binary_grants.get(grant_id)
+        if grant is not None and grant.tainted_reason is None:
+            grant.tainted_reason = cleaned
+
+
+def get_binary_edit_grant_taint(grant_id: str) -> str | None:
+    """Return the taint reason for ``grant_id`` if tainted, else ``None``."""
+    with _lock:
+        grant = _state.binary_grants.get(grant_id)
+        return grant.tainted_reason if grant is not None else None
+
+
 def begin_binary_file_edit(
     raw_path: str,
     *,
@@ -1183,6 +1200,12 @@ def save_binary_file_edit(
                 requested,
                 "retired",
                 f"This edit belongs to an earlier visit of {name}. Reopen the file and try again.",
+            )
+        if grant.tainted_reason:
+            return _refused(
+                grant.path,
+                "stage_invalid",
+                grant.tainted_reason,
             )
 
         # Strictly verify staged_path matches the grant's exact host-owned staging file.

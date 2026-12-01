@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
@@ -198,5 +198,126 @@ describe("NexusRailSection launch affordance", () => {
 
     expect(screen.queryByRole("heading", { name: "New agent" })).toBeNull();
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("shows clean name_taken errors inline in Rail New channel, inline Rename channel, and Edit channel modal without leaking IPC/502/JSON text", async () => {
+    const createThread = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error(
+          `Error invoking remote method 'plugin:invoke': Error: nexus gateway 409 on /api/v1/threads: ${JSON.stringify({
+            error: {
+              code: "name_taken",
+              message: "A channel named #test already exists",
+              name: "test",
+              thread_id: "th_rail_active",
+            },
+          })}`,
+        ),
+      );
+    const renameThread = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error(
+          `Error invoking remote method 'plugin:invoke': Error: nexus gateway 409 on /api/v1/threads/egregore-lens: ${JSON.stringify({
+            error: {
+              code: "name_taken",
+              message: "A channel named #test already exists",
+              name: "test",
+            },
+          })}`,
+        ),
+      )
+      .mockRejectedValueOnce(
+        new Error(
+          `Error invoking remote method 'plugin:invoke': Error: nexus gateway 409 on /api/v1/threads/egregore-lens: ${JSON.stringify({
+            error: {
+              code: "name_taken",
+              message: "A channel named #test already exists",
+              name: "test",
+              thread_id: "th_edit_active",
+            },
+          })}`,
+        ),
+      )
+      .mockRejectedValueOnce(
+        new Error(
+          `Error invoking remote method 'plugin:invoke': Error: nexus gateway 409 on /api/v1/threads/egregore-lens: ${JSON.stringify({
+            error: {
+              code: "conflict",
+              message: "expectedThreadId mismatch",
+            },
+          })}`,
+        ),
+      );
+
+    const { ui } = makeUi({
+      createThread,
+      renameThread,
+      threadDescription: vi.fn().mockResolvedValue(""),
+      setThreadDescription: vi.fn().mockResolvedValue(undefined),
+    });
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    // 1. Rail New channel modal
+    fireEvent.click(screen.getByRole("button", { name: "New channel" }));
+    const createDialog = await screen.findByRole("dialog", { name: "New channel" });
+    const createInput = within(createDialog).getByLabelText("Channel name");
+    fireEvent.change(createInput, { target: { value: "test" } });
+    fireEvent.click(within(createDialog).getByRole("button", { name: "Create channel" }));
+
+    expect(
+      await within(createDialog).findByText("A channel named #test already exists"),
+    ).toBeTruthy();
+    expect(createInput.getAttribute("aria-invalid")).toBe("true");
+    expect(createDialog.textContent).not.toContain("Error invoking remote method");
+    expect(createDialog.textContent).not.toContain("th_rail_active");
+    fireEvent.click(within(createDialog).getByRole("button", { name: "Cancel" }));
+
+    // 2. Inline channel rename in rail
+    const channelRow = screen.getByRole("button", { name: /egregore-lens/ });
+    fireEvent.contextMenu(channelRow, { clientX: 40, clientY: 40 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename channel" }));
+    const renameInput = screen.getByLabelText("Rename egregore-lens");
+    fireEvent.change(renameInput, { target: { value: "test" } });
+    fireEvent.keyDown(renameInput, { key: "Enter" });
+
+    const inlineAlert = await screen.findByText("A channel named #test already exists");
+    expect(inlineAlert.getAttribute("role")).toBe("alert");
+    expect(renameInput.getAttribute("aria-invalid")).toBe("true");
+    expect(inlineAlert.textContent).not.toContain("Error invoking remote method");
+
+    fireEvent.change(renameInput, { target: { value: "egregore-lens-2" } });
+    expect(screen.queryByText("A channel named #test already exists")).toBeNull();
+    fireEvent.keyDown(renameInput, { key: "Escape" });
+
+    // 3. Edit channel modal rename (name_taken -> inline field error; conflict -> form error)
+    fireEvent.contextMenu(screen.getByRole("button", { name: /egregore-lens/ }), {
+      clientX: 40,
+      clientY: 40,
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit channel…" }));
+    const editDialog = await screen.findByRole("dialog", { name: "Edit channel" });
+    const editInput = within(editDialog).getByLabelText("Name");
+    fireEvent.change(editInput, { target: { value: "test" } });
+    fireEvent.click(within(editDialog).getByRole("button", { name: "Save changes" }));
+
+    const editFieldError = await within(editDialog).findByText(
+      "A channel named #test already exists",
+    );
+    expect(editFieldError.getAttribute("role")).toBe("alert");
+    expect(editInput.getAttribute("aria-invalid")).toBe("true");
+    expect(editDialog.textContent).not.toContain("Error invoking remote method");
+    expect(editDialog.textContent).not.toContain("th_edit_active");
+
+    fireEvent.change(editInput, { target: { value: "test-renamed" } });
+    expect(within(editDialog).queryByText("A channel named #test already exists")).toBeNull();
+    expect(editInput.getAttribute("aria-invalid")).toBeNull();
+
+    fireEvent.click(within(editDialog).getByRole("button", { name: "Save changes" }));
+    expect(await within(editDialog).findByText("expectedThreadId mismatch")).toBeTruthy();
+    expect(within(editDialog).queryByText(/already exists/i)).toBeNull();
+    expect(editInput.getAttribute("aria-invalid")).toBeNull();
   });
 });

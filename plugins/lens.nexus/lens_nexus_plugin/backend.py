@@ -25,7 +25,7 @@ import time
 import uuid
 from pathlib import Path
 import tomllib
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 from urllib.parse import quote
 
 import httpx
@@ -45,7 +45,14 @@ from lens_nexus.models.hook_requests import (
 from lens_nexus.transport.hook_requests import read_hook_response, send_hook_reply
 from lens_nexus_plugin.hook_rule_commands import RuleGateway, RuleId, RuleList, RuleResult, RuleToggle, apply_offer, management_scope
 from lens_nexus_plugin.hook_watches import HookWatchRegistry
-from lens_nexus.errors import NexusAuthError, NexusError, NexusModelConfigureRefused, NexusProtocolError
+from lens_nexus.errors import (
+    NexusAuthError,
+    NexusError,
+    NexusModelConfigureRefused,
+    NexusProtocolError,
+    NexusUpstreamError,
+    parse_gateway_error,
+)
 from lens_nexus.resources.agents import AGENT_NOT_FOUND_MESSAGE, require_lifecycle_result
 from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, dismissal_viewer, submission_scope
 from lens_nexus_plugin.channel_history import (
@@ -2384,15 +2391,7 @@ class NexusBackend:
                 f"nexus gateway unreachable at {url}: {err}", kind="upstream"
             ) from err
         if response.status_code >= 400:
-            error = PluginCommandError(
-                f"nexus gateway {response.status_code} on {path}:"
-                f" {response.text[:200]}",
-                kind="upstream",
-            )
-            # Read by callers that must tell a refusal from a lost answer.
-            error.status_code = response.status_code
-            error.gateway_text = response.text[:200]
-            raise error
+            raise _gateway_http_error(path, response)
         return response.json() if response.content else {}
 
     async def _patch_json(self, path: str, payload: dict[str, Any], *, captured_scope=None) -> Any:
@@ -2411,11 +2410,7 @@ class NexusBackend:
                 f"nexus gateway unreachable at {url}: {err}", kind="upstream"
             ) from err
         if response.status_code >= 400:
-            raise PluginCommandError(
-                f"nexus gateway {response.status_code} on {path}:"
-                f" {response.text[:200]}",
-                kind="upstream",
-            )
+            raise _gateway_http_error(path, response)
         return response.json() if response.content else {}
 
     async def _delete_json(
@@ -2443,11 +2438,7 @@ class NexusBackend:
         if response.status_code == 404 and not_found_message is not None:
             raise PluginCommandError(not_found_message, kind="user")
         if response.status_code >= 400:
-            raise PluginCommandError(
-                f"nexus gateway {response.status_code} on {path}:"
-                f" {response.text[:200]}",
-                kind="upstream",
-            )
+            raise _gateway_http_error(path, response)
         return response.json() if response.content else {}
 
     async def _mcp_call(self, tool: str, arguments: dict[str, Any]) -> Any:
@@ -2546,7 +2537,10 @@ class NexusBackend:
         """Create a channel: POST /api/v1/threads {name, members?} (requires
         the human cookie).  wire: nexus.create_thread"""
         client = await self._source_client(body.expected_gateway_url)
-        await client.threads.create(body.name, members=body.members)
+        try:
+            await client.threads.create(body.name, members=body.members)
+        except (PluginCommandError, NexusUpstreamError) as error:
+            _raise_thread_mutation_error(error, fallback_name=body.name)
         return NexusOkResult()
 
     async def rename_thread(
@@ -2555,7 +2549,10 @@ class NexusBackend:
         """Rename a channel through the live gateway command route.
         wire: nexus.rename_thread -> PATCH /api/v1/threads/:name"""
         client = await self._source_client(body.expected_gateway_url)
-        await client.threads.rename(body.name, body.new_name)
+        try:
+            await client.threads.rename(body.name, body.new_name)
+        except (PluginCommandError, NexusUpstreamError) as error:
+            _raise_thread_mutation_error(error, fallback_name=body.new_name)
         return NexusOkResult()
 
     async def delete_thread(
@@ -4781,16 +4778,92 @@ def _dm_outcome_for_error(error: PluginCommandError) -> NexusDmAgentResult:
     )
 
 
+def _gateway_http_error(path: str, response: httpx.Response) -> PluginCommandError:
+    text = response.text
+    detail = parse_gateway_error(text)
+    error = PluginCommandError(
+        f"nexus gateway {response.status_code} on {path}: {text[:200]}",
+        kind="upstream",
+    )
+    # Read by callers that must tell a refusal from a lost answer or surface
+    # structured 409 conflicts without truncating JSON error envelopes.
+    error.status_code = response.status_code
+    error.gateway_text = text[:200]
+    error.error_code = detail.code
+    error.error_message = detail.message
+    error.error_name = detail.name
+    error.thread_id = detail.thread_id
+    return error
+
+
+def _raise_thread_mutation_error(
+    error: PluginCommandError | NexusUpstreamError,
+    *,
+    fallback_name: str | None = None,
+) -> NoReturn:
+    status = getattr(error, "status_code", None)
+    error_code = getattr(error, "error_code", None)
+    error_message = getattr(error, "error_message", None)
+    error_name = getattr(error, "error_name", None)
+    thread_id = getattr(error, "thread_id", None)
+    if status == 409:
+        if error_code == "name_taken":
+            clean_name = (error_name or fallback_name or "").strip().lstrip("#")
+            if error_message and (
+                "already exists" in error_message.lower()
+                or "name_taken" in error_message.lower()
+                or "channel" in error_message.lower()
+            ):
+                message = error_message
+            elif clean_name:
+                message = f"A channel named #{clean_name} already exists"
+            else:
+                message = error_message or "A channel with that name already exists"
+            translated = PluginCommandError(message, kind="user")
+            translated.status_code = 409
+            translated.error_code = "name_taken"
+            translated.error_name = clean_name or None
+            if thread_id:
+                translated.thread_id = thread_id
+            raise translated from None
+        raw_text = getattr(error, "gateway_text", None)
+        plain = (
+            raw_text.strip()
+            if isinstance(raw_text, str)
+            and raw_text.strip()
+            and not raw_text.lstrip().startswith("{")
+            else None
+        )
+        message = (
+            error_message
+            or plain
+            or "Channel update conflicted with current state; please try again."
+        )
+        translated = PluginCommandError(message, kind="user")
+        translated.status_code = 409
+        translated.error_code = error_code or "conflict"
+        if error_name:
+            translated.error_name = error_name
+        if thread_id:
+            translated.thread_id = thread_id
+        raise translated from None
+    if isinstance(status, int) and 400 <= status < 500 and error_message:
+        translated = PluginCommandError(error_message, kind="user")
+        translated.status_code = status
+        if error_code:
+            translated.error_code = error_code
+        if error_name:
+            translated.error_name = error_name
+        if thread_id:
+            translated.thread_id = thread_id
+        raise translated from None
+    raise error
+
+
 def _gateway_error_words(text: str) -> str:
-    try:
-        parsed = json.loads(text)
-    except (TypeError, ValueError):
-        parsed = None
-    if isinstance(parsed, dict):
-        for key in ("error", "message"):
-            value = parsed.get(key)
-            if isinstance(value, str) and value.strip():
-                return " ".join(value.split())[:160]
+    detail = parse_gateway_error(text)
+    if detail.message:
+        return " ".join(detail.message.split())[:160]
     return " ".join(str(text or "").split())[:160]
 
 

@@ -60,6 +60,15 @@ export type ChannelMembershipSource = Readonly<{
   threadId?: string;
 }>;
 
+export type DestructiveAgentConsent = Readonly<{
+  gatewayUrl?: string | null;
+  sourceEpoch?: number;
+  rosterEpoch?: number | null;
+  sourceGeneration?: string | null;
+  agentId?: string | null;
+  sessionId?: string | null;
+}>;
+
 /**
  * True when the snapshot's connected authority has a current members roster
  * for its `sourceEpoch` (with no members read error). During an authority
@@ -127,11 +136,32 @@ const EMPTY: NexusSnapshot = {
   rosterEpoch: null,
 };
 
-/** What a source epoch is: connected or not, and to what, as whom. */
+function normalizedSourceGeneration(
+  status: Pick<NexusStatus, "sourceGeneration"> | null | undefined,
+): string {
+  return status?.sourceGeneration?.trim() || "";
+}
+
+/** What a source epoch is: connected or not, to what, as whom, and under which backend sourceGeneration. */
 function sourceAuthorityKey(status: NexusStatus | null): string | null {
   if (status?.connected !== true || !status.gatewayUrl) return null;
-  return viewerAuthorityKey(status.gatewayUrl, status.writeAuthenticated === true,
-    status.localOperatorName, status.localOperatorProject);
+  return JSON.stringify([
+    status.gatewayUrl,
+    status.writeAuthenticated === true,
+    status.localOperatorName ?? null,
+    status.localOperatorProject ?? null,
+    normalizedSourceGeneration(status),
+  ]);
+}
+
+function viewerAuthorityKeyFromStatus(status: NexusStatus | null): string | null {
+  if (status?.connected !== true || !status.gatewayUrl) return null;
+  return viewerAuthorityKey(
+    status.gatewayUrl,
+    status.writeAuthenticated === true,
+    status.localOperatorName,
+    status.localOperatorProject,
+  );
 }
 
 export function viewerAuthorityKey(gateway: string, authenticated: boolean, name?: string | null, project?: string | null): string {
@@ -142,6 +172,7 @@ type DeletedAgentTombstone = {
   gatewayUrl: string | null;
   agentId: string | null;
   sessionId: string | null;
+  sessionIds: Set<string>;
 };
 
 export class NexusStore {
@@ -199,17 +230,27 @@ export class NexusStore {
             ? null
             : (this.snapshot.status.gatewayUrl?.trim() ?? ""))
         : (target.gatewayUrl === null ? null : target.gatewayUrl.trim());
-    const alreadyTracked = this.deletedAgentTombstones.some(
+    const existing = this.deletedAgentTombstones.find(
       (entry) =>
         entry.gatewayUrl === gatewayUrl &&
         entry.agentId === agentId &&
-        entry.sessionId === sessionId,
+        (agentId !== null || entry.sessionId === sessionId),
     );
-    if (!alreadyTracked) {
+    if (existing) {
+      if (sessionId) {
+        existing.sessionId ??= sessionId;
+        existing.sessionIds.add(sessionId);
+      }
+    } else {
       if (this.deletedAgentTombstones.length >= 512) {
         this.deletedAgentTombstones.shift();
       }
-      this.deletedAgentTombstones.push({ gatewayUrl, agentId, sessionId });
+      this.deletedAgentTombstones.push({
+        gatewayUrl,
+        agentId,
+        sessionId,
+        sessionIds: new Set(sessionId ? [sessionId] : []),
+      });
     }
     if (sessionId) {
       this.memberLivePatches.delete(sessionId);
@@ -233,6 +274,38 @@ export class NexusStore {
     });
   }
 
+  hasDeletedAgentTombstone(target: {
+    gatewayUrl?: string | null;
+    agentId?: string | null;
+    sessionId?: string | null;
+  }): boolean {
+    const agentId = target.agentId?.trim() || null;
+    const sessionId = target.sessionId?.trim() || null;
+    if (!agentId && !sessionId) return false;
+    const gatewayUrl =
+      target.gatewayUrl === undefined
+        ? (this.snapshot.status === null
+            ? null
+            : (this.snapshot.status.gatewayUrl?.trim() ?? ""))
+        : (target.gatewayUrl === null ? null : target.gatewayUrl.trim());
+    return this.deletedAgentTombstones.some((tombstone) => {
+      if (
+        tombstone.gatewayUrl !== null &&
+        gatewayUrl !== null &&
+        tombstone.gatewayUrl !== gatewayUrl
+      ) {
+        return false;
+      }
+      if (agentId) {
+        return tombstone.agentId === agentId;
+      }
+      return Boolean(
+        sessionId &&
+          (tombstone.sessionId === sessionId || tombstone.sessionIds.has(sessionId)),
+      );
+    });
+  }
+
   private isMemberTombstoned(member: NexusMember, gatewayUrl: string): boolean {
     return this.deletedAgentTombstones.some((tombstone) =>
       matchesDeletedAgentTombstone(tombstone, gatewayUrl, member),
@@ -251,6 +324,7 @@ export class NexusStore {
         next = { ...next, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
       }
       this.announcedAuthority = undefined;
+      this.announcedViewerAuthority = undefined;
     }
     if (options.rosterRead) next = { ...next, rosterEpoch: next.sourceEpoch ?? 0 };
     this.snapshot = next;
@@ -260,13 +334,14 @@ export class NexusStore {
   // The authority a returned status named, already given its own epoch but
   // not yet published (it is published with its roster).
   private announcedAuthority: string | null | undefined = undefined;
+  private announcedViewerAuthority: string | null | undefined = undefined;
 
   /** The status response retires a different viewer immediately, even before
    * the first roster publishes it. Only a genuinely cold store has no proof yet. */
   get cacheAuthority(): string | null | undefined {
-    if (this.announcedAuthority !== undefined) return this.announcedAuthority;
+    if (this.announcedAuthority !== undefined) return this.announcedViewerAuthority;
     if (!this.snapshot.status && !this.snapshot.sourceEpoch) return undefined;
-    return sourceAuthorityKey(this.offlineViewer ?? this.snapshot.status);
+    return viewerAuthorityKeyFromStatus(this.offlineViewer ?? this.snapshot.status);
   }
 
   /** A published viewer has been retired while the next status awaits its roster. */
@@ -337,6 +412,7 @@ export class NexusStore {
     }
     if (key === sourceAuthorityKey(this.snapshot.status) || key === this.announcedAuthority) return;
     this.announcedAuthority = key;
+    this.announcedViewerAuthority = viewerAuthorityKeyFromStatus(status);
     this.snapshot = { ...this.snapshot, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
     for (const listener of this.listeners) listener();
   }
@@ -347,6 +423,8 @@ export class NexusStore {
     // A refresh requested for the new Gateway/credentials must not join the
     // old authority's in-flight status or queue probe.
     this.refreshInFlight = null;
+    this.announcedAuthority = undefined;
+    this.announcedViewerAuthority = undefined;
     if (this.offlineViewer) { this.revokeOfflineView(); return; }
     this.snapshot = { ...this.snapshot, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
     for (const listener of this.listeners) listener();
@@ -423,7 +501,8 @@ export class NexusStore {
         (tombstone) =>
           (tombstone.gatewayUrl === null ||
             tombstone.gatewayUrl === activeGateway) &&
-          tombstone.sessionId === event.sessionId,
+          (tombstone.sessionId === event.sessionId ||
+            tombstone.sessionIds.has(event.sessionId!)),
       )
     ) {
       return;
@@ -645,6 +724,18 @@ export class NexusStore {
       }
       if (members !== null) {
         const rawMembers = members.members;
+        for (const tombstone of this.deletedAgentTombstones) {
+          if (tombstone.gatewayUrl !== currentGateway || !tombstone.agentId) {
+            continue;
+          }
+          for (const member of rawMembers) {
+            const memberAgentId = member.agentId?.trim() || null;
+            const memberSessionId = member.sessionId?.trim() || null;
+            if (memberAgentId === tombstone.agentId && memberSessionId) {
+              tombstone.sessionIds.add(memberSessionId);
+            }
+          }
+        }
         this.deletedAgentTombstones = this.deletedAgentTombstones.filter(
           (tombstone) =>
             tombstone.gatewayUrl !== currentGateway ||
@@ -833,11 +924,15 @@ function matchesDeletedAgentTombstone(
   if (tombstone.agentId) {
     if (memberAgentId) return memberAgentId === tombstone.agentId;
     return Boolean(
-      tombstone.sessionId && memberSessionId === tombstone.sessionId,
+      memberSessionId && tombstone.sessionIds.has(memberSessionId),
     );
   }
   if (tombstone.sessionId) {
-    return !memberAgentId && memberSessionId === tombstone.sessionId;
+    return (
+      !memberAgentId &&
+      (memberSessionId === tombstone.sessionId ||
+        Boolean(memberSessionId && tombstone.sessionIds.has(memberSessionId)))
+    );
   }
   return false;
 }

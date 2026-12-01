@@ -11,6 +11,8 @@ import { useProjectWidgetSlots } from "@/ui/design/primitives/projectWidgetSlots
 import {
   AgentContextMenuContent,
   AgentLifecycleDialog,
+  agentMenuAuthorityKey,
+  canDispatchAgentMenuAction,
   isRenamingMember,
   resolveCurrentAgentOpenAuthority,
   useAgentMenuActions,
@@ -58,6 +60,7 @@ import {
   avatarForMember,
   isRosterCurrentForAuthority,
   isThreadsCurrentForAuthority,
+  type DestructiveAgentConsent,
   membershipThread,
   type NexusSnapshot,
 } from "./store";
@@ -176,7 +179,16 @@ export type ProjectNexusUi = {
     nextName: string,
   ): Promise<string | null>;
   killAgent?(source: string): Promise<void>;
-  deleteAgent?(source: string, currentName: string): Promise<void>;
+  deleteAgent?(
+    source: string,
+    currentName: string,
+    consent?: DestructiveAgentConsent,
+  ): Promise<void>;
+  deleteAgentConfirmed?(
+    source: string,
+    currentName: string,
+    consent: DestructiveAgentConsent,
+  ): Promise<void>;
 };
 
 export type NexusLinkResolution =
@@ -723,24 +735,22 @@ function ProjectNexusLinksView({
   const source = snapshot.status?.gatewayUrl;
   const sourceEpoch = snapshot.sourceEpoch ?? 0;
   const rosterEpoch = snapshot.rosterEpoch ?? null;
+  const sourceGeneration = snapshot.status?.sourceGeneration?.trim() || null;
   const offline = Boolean(snapshot.gatewayOffline) || snapshot.status?.connected !== true;
   const rosterCurrent = isRosterCurrentForAuthority(snapshot);
   const peekGateway = snapshot.status?.connected === true ? source ?? null : null;
   const agentActionsDisabled = offline || !rosterCurrent || !peekGateway;
-  const sourceKey = !agentActionsDisabled
-    ? `${peekGateway}\0${sourceEpoch}\0${rosterEpoch ?? ""}`
-    : null;
+  const sourceKey = agentActionsDisabled
+    ? null
+    : agentMenuAuthorityKey(snapshot, { requireGateway: true });
   const peekScope = useMemo<ReferenceScope | null>(() => (peekGateway ? { gateway: peekGateway } : null), [peekGateway]);
-  const agentMenu = useAgentMenuActions(ui, agentActionsDisabled, sourceKey, () => {
-    const current = ui.store.getSnapshot();
-    const currentGateway = current.status?.connected ? current.status.gatewayUrl : null;
-    return (
-      !current.gatewayOffline &&
-      isRosterCurrentForAuthority(current) &&
-      currentGateway === peekGateway &&
-      (current.sourceEpoch ?? 0) === sourceEpoch
-    );
-  });
+  const agentMenu = useAgentMenuActions(ui, agentActionsDisabled, sourceKey, () =>
+    canDispatchAgentMenuAction(ui.store.getSnapshot(), {
+      gatewayUrl: peekGateway,
+      sourceEpoch,
+      sourceGeneration,
+    }),
+  );
   const hasAgentActions = Boolean(ui.renameAgent && ui.killAgent && ui.deleteAgent);
   const hasChannelDeleteAction = Boolean(ui.deleteThread);
   const threadsCurrent = isThreadsCurrentForAuthority(snapshot);

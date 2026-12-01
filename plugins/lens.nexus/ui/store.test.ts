@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
-import { NexusStore, isAgentAlreadyGoneError } from "./store";
+import {
+  NexusStore,
+  isAgentAlreadyGoneError,
+  isRosterCurrentForAuthority,
+} from "./store";
 
 function contextWith(
   responses: Record<string, unknown>,
@@ -730,6 +734,16 @@ describe("T-601 deleted-agent tombstones and error classification", () => {
     serverMembers = [rolledOverHugo];
     await store.refresh();
     expect(store.getSnapshot().members).toEqual([]);
+
+    // Once the same deleted durable agent proved the rollover session,
+    // a trailing roster row for that session cannot revive it without its ID.
+    const ownerlessRollover = {
+      ...rolledOverHugo,
+      agentId: null,
+    } as unknown as typeof rolledOverHugo;
+    serverMembers = [ownerlessRollover, replacementHugo];
+    await store.refresh();
+    expect(store.getSnapshot().members.map((m) => m.agentId)).toEqual(["a_hugo_new"]);
   });
 
   it("does not allow an ownerless sessionId tombstone to shadow a real agent with a durable agentId", async () => {
@@ -889,5 +903,73 @@ describe("T-601 deleted-agent tombstones and error classification", () => {
     ).toBe(false);
     expect(isAgentAlreadyGoneError(new Error("Nexus Gateway returned an invalid agent lifecycle result"))).toBe(false);
     expect(isAgentAlreadyGoneError({ status: 403, code: "not_found" })).toBe(false);
+  });
+
+  it("advances sourceEpoch and invalidates stale roster when same-Gateway sourceGeneration rotates", async () => {
+    let sourceGeneration = "gen-1";
+    let holdMembers = false;
+    let releaseMembers: (() => void) | null = null;
+    const ctx = {
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") {
+            return {
+              ...CONNECTED,
+              writeAuthenticated: true,
+              localOperatorName: "earl",
+              localOperatorProject: "default",
+              sourceGeneration,
+            };
+          }
+          if (verb === "threads") return { threads: [] };
+          if (verb === "members") {
+            if (holdMembers) {
+              await new Promise<void>((resolve) => {
+                releaseMembers = resolve;
+              });
+            }
+            return {
+              members: [
+                {
+                  agentId: "a_hugo",
+                  sessionId: "s_hugo",
+                  name: "hugo",
+                  agent: "claude",
+                  role: null,
+                  presence: "online",
+                  currentWork: null,
+                },
+              ],
+            };
+          }
+          if (verb === "runtimes") return { runtimes: [] };
+          return undefined;
+        }),
+      },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const store = new NexusStore(ctx);
+    await store.refresh();
+    const epoch1 = store.getSnapshot().sourceEpoch;
+    expect(epoch1).toBeGreaterThan(0);
+    expect(isRosterCurrentForAuthority(store.getSnapshot())).toBe(true);
+
+    // Same gatewayUrl, writeAuthenticated, localOperatorName, localOperatorProject;
+    // ONLY sourceGeneration rotates.
+    sourceGeneration = "gen-2";
+    holdMembers = true;
+    const refreshing = store.refresh();
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().sourceEpoch).toBeGreaterThan(epoch1!);
+    });
+    expect(store.getSnapshot().rosterEpoch).toBeNull();
+    expect(isRosterCurrentForAuthority(store.getSnapshot())).toBe(false);
+
+    releaseMembers?.();
+    await refreshing;
+    expect(isRosterCurrentForAuthority(store.getSnapshot())).toBe(true);
+    expect(store.getSnapshot().status?.sourceGeneration).toBe("gen-2");
+    expect(store.getSnapshot().rosterEpoch).toBe(store.getSnapshot().sourceEpoch);
   });
 });

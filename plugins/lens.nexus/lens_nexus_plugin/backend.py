@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import OrderedDict
+from collections.abc import Callable
 from contextlib import asynccontextmanager, closing
 import json
 import logging
@@ -2431,21 +2432,46 @@ class NexusBackend:
         *,
         captured_scope=None,
         not_found_message: str | None = None,
+        dispatch_guard: Callable[[], None] | None = None,
     ) -> Any:
         client, url = await self._client()
         # A captured scope is checked first: a request that resolved to another
         # Gateway or credential is refused as a scope change, not as sign-in.
         self._check_captured_http_auth(client, url, captured_scope)
+        if dispatch_guard is not None:
+            dispatch_guard()
         self._require_csrf_for_cookie_writes(url)
+        hooks = getattr(client, "event_hooks", None)
+        request_hooks: list[Any] | None = None
+        guard_hook: Any = None
+        if (
+            dispatch_guard is not None
+            and isinstance(hooks, dict)
+            and isinstance(hooks.get("request"), list)
+        ):
+            async def _guard_request(_request: httpx.Request) -> None:
+                self._check_captured_http_auth(client, url, captured_scope)
+                dispatch_guard()
+
+            request_hooks = hooks["request"]
+            guard_hook = _guard_request
+            request_hooks.append(guard_hook)
         try:
             async with client:
+                # Re-check captured HTTP auth and lifecycle guard right at the
+                # outbound dispatch boundary with no awaits before client.delete.
                 self._check_captured_http_auth(client, url, captured_scope)
+                if dispatch_guard is not None:
+                    dispatch_guard()
                 response = await client.delete(path, params=params or {})
         except httpx.HTTPError as err:
             _invalidate_gateway_health(url)  # contract §2: failure invalidates
             raise PluginCommandError(
                 f"nexus gateway unreachable at {url}: {err}", kind="upstream"
             ) from err
+        finally:
+            if request_hooks is not None and guard_hook in request_hooks:
+                request_hooks.remove(guard_hook)
         if (
             response.status_code == 404
             and not_found_message is not None
@@ -4322,6 +4348,51 @@ class NexusBackend:
                 kind="user",
             )
 
+    def _build_lifecycle_dispatch_guard(
+        self,
+        *,
+        expected_source_generation: str | None,
+        captured_scope: tuple[str, NexusAuth] | None,
+        expected_operator: NexusExpectedViewer | None,
+    ) -> Callable[[], None]:
+        # When expectedGatewayUrl was captured without an explicit
+        # sourceGeneration, pin the settled generation from _captured_source so
+        # a same-Gateway login completing mid-await cannot pass even if cookies
+        # match or revert.
+        pinned_generation = (
+            expected_source_generation
+            if expected_source_generation is not None
+            else (
+                getattr(self, "_session_source_generation", None)
+                if captured_scope is not None
+                else None
+            )
+        )
+        expected_identity = (
+            (
+                expected_operator.local_operator_name,
+                expected_operator.local_operator_project,
+            )
+            if expected_operator is not None
+            else None
+        )
+
+        def _guard() -> None:
+            self._check_lifecycle_source_fence(pinned_generation)
+            if captured_scope is not None and expected_identity is not None:
+                gateway, auth = captured_scope
+                if (
+                    not auth.bearer
+                    or self._scoped_bearer(gateway) != auth.bearer
+                    or self._channel_history_identity(gateway) != expected_identity
+                ):
+                    raise PluginCommandError(
+                        "Gateway operator changed; agent lifecycle action cancelled",
+                        kind="user",
+                    )
+
+        return _guard
+
     async def _agent_lifecycle(
         self,
         name: str,
@@ -4338,28 +4409,20 @@ class NexusBackend:
                 expected_gateway_url,
                 mismatch="agent gateway no longer matches the captured gateway",
             )
-            self._check_lifecycle_source_fence(expected_source_generation)
-            if expected_operator is not None:
-                expected_identity = (
-                    expected_operator.local_operator_name,
-                    expected_operator.local_operator_project,
-                )
-                if (
-                    not auth.bearer
-                    or self._scoped_bearer(gateway) != auth.bearer
-                    or self._channel_history_identity(gateway) != expected_identity
-                ):
-                    raise PluginCommandError(
-                        "Gateway operator changed; agent lifecycle action cancelled",
-                        kind="user",
-                    )
             captured_scope = (gateway, auth)
+        dispatch_guard = self._build_lifecycle_dispatch_guard(
+            expected_source_generation=expected_source_generation,
+            captured_scope=captured_scope,
+            expected_operator=expected_operator,
+        )
+        dispatch_guard()
         try:
             payload = await self._delete_json(
                 f"/api/v1/agents/{quote(name, safe='')}",
                 {action: "1"},
                 captured_scope=captured_scope,
                 not_found_message=AGENT_NOT_FOUND_MESSAGE,
+                dispatch_guard=dispatch_guard,
             )
             require_lifecycle_result(payload, action)
         except NexusError as error:

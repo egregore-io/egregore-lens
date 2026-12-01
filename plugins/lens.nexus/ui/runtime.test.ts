@@ -3892,6 +3892,221 @@ describe("NexusUi session runtime contract", () => {
     }
   });
 
+  it("retires confirmation consent across same-Gateway explicit sign-in rotating sourceGeneration", async () => {
+    let sourceGeneration = "gen-1";
+    let holdMembers = false;
+    let releaseMembers: (() => void) | null = null;
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      status: () => ({
+        ...CONNECTED.status,
+        writeAuthenticated: true,
+        localOperatorName: "earl",
+        localOperatorProject: "default",
+        sourceGeneration,
+      }),
+      login: () => {
+        sourceGeneration = "gen-2";
+        return { sourceGeneration: "gen-2" };
+      },
+      members: async () => {
+        if (holdMembers) {
+          await new Promise<void>((resolve) => {
+            releaseMembers = resolve;
+          });
+        }
+        return CONNECTED.members;
+      },
+      runtimes: { runtimes: [] },
+      delete_agent: { ok: true },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    try {
+      const before = ui.store.getSnapshot();
+      const capturedConsent = {
+        gatewayUrl: before.status?.gatewayUrl ?? "",
+        sourceEpoch: before.sourceEpoch ?? 0,
+        rosterEpoch: before.rosterEpoch ?? null,
+        sourceGeneration: before.status?.sourceGeneration ?? null,
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+      };
+
+      holdMembers = true;
+      const loginPromise = ui.completeFirstBoot("earl", "password");
+      await vi.waitFor(() => {
+        expect(ui.store.getSnapshot().sourceEpoch).toBeGreaterThan(
+          capturedConsent.sourceEpoch,
+        );
+      });
+      // While the new-generation roster is still pending, rosterEpoch is cleared
+      // and prior consent cannot dispatch delete_agent.
+      expect(ui.store.getSnapshot().rosterEpoch).toBeNull();
+      await expect(
+        ui.deleteAgentConfirmed("a_hugo", "hugo", capturedConsent),
+      ).rejects.toThrow(/Sign-in is in progress|Roster is refreshing|authority changed|authentication changed/i);
+
+      releaseMembers?.();
+      await loginPromise;
+      expect(ui.store.getSnapshot().status?.sourceGeneration).toBe("gen-2");
+      expect(ui.store.getSnapshot().rosterEpoch).toBe(
+        ui.store.getSnapshot().sourceEpoch,
+      );
+
+      // Even after the new-generation roster finishes, the prior confirmation's
+      // consent cannot silently capture "gen-2".
+      await expect(
+        ui.deleteAgentConfirmed("a_hugo", "hugo", capturedConsent),
+      ).rejects.toThrow(/authority changed|authentication changed/i);
+      expect(invoke).not.toHaveBeenCalledWith("delete_agent", expect.anything());
+    } finally {
+      releaseMembers?.();
+      ui.dispose();
+    }
+  });
+
+  it("destructive action guard refuses already-tombstoned agent without dispatching delete_agent", async () => {
+    const serverMembers = [...CONNECTED.members.members];
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      status: {
+        ...CONNECTED.status,
+        writeAuthenticated: true,
+        sourceGeneration: "gen-1",
+      },
+      // Simulate a trailing stale Gateway ghost row so the tombstone stays active.
+      members: () => ({ members: serverMembers }),
+      runtimes: { runtimes: [] },
+      delete_agent: { ok: true },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    try {
+      await ui.deleteAgent("a_hugo", "hugo");
+      const deleteCallsAfterFirst = invoke.mock.calls.filter(
+        ([verb]) => verb === "delete_agent",
+      ).length;
+      expect(deleteCallsAfterFirst).toBe(1);
+
+      await expect(ui.deleteAgent("a_hugo", "hugo")).rejects.toThrow(
+        /already been deleted/i,
+      );
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "delete_agent").length,
+      ).toBe(1);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("retires an older mounted side-pane observer in sessionObserverRefs on delete without touching a distinct same-name agent", async () => {
+    vi.useFakeTimers();
+    const original = CONNECTED.members.members[0]!;
+    const currentDeleted = { ...original, sessionId: "s_hugo_current" };
+    const distinctSameName = {
+      ...original,
+      agentId: "a_hugo_other",
+      sessionId: "s_hugo_other",
+    };
+    let serverMembers = [currentDeleted, distinctSameName];
+    const transcriptRequests: string[] = [];
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      status: {
+        ...CONNECTED.status,
+        writeAuthenticated: true,
+        sourceGeneration: "gen-1",
+      },
+      members: () => ({ members: serverMembers }),
+      runtimes: { runtimes: [] },
+      session_transcript: (args: { sessionId?: string }) => {
+        if (args.sessionId) transcriptRequests.push(args.sessionId);
+        return {
+          sessionId: args.sessionId,
+          events: [],
+          liveEvents: [],
+          hasOlder: false,
+        };
+      },
+      delete_agent: () => {
+        serverMembers = [distinctSameName];
+        return { ok: true };
+      },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+
+    const oldSidePaneAuthority = {
+      agentId: "a_hugo",
+      sessionId: "s_hugo_old",
+      gatewayUrl: "http://g",
+    };
+    const otherSidePaneAuthority = {
+      agentId: "a_hugo_other",
+      sessionId: "s_hugo_other",
+      gatewayUrl: "http://g",
+    };
+    const releaseOld = ui.retainSessionObserver(
+      "hugo",
+      "s_hugo_old",
+      oldSidePaneAuthority,
+    );
+    const releaseOther = ui.retainSessionObserver(
+      "hugo",
+      "s_hugo_other",
+      otherSidePaneAuthority,
+    );
+    const oldLaneKey = ui.sessionLaneKey("hugo", oldSidePaneAuthority);
+    const otherLaneKey = ui.sessionLaneKey("hugo", otherSidePaneAuthority);
+    ui.sessionStream.seed(
+      oldLaneKey,
+      [{ id: "m_old", role: "agent", when: 1, text: "old pane" }],
+      true,
+    );
+    ui.sessionStream.seed(
+      otherLaneKey,
+      [{ id: "m_other", role: "agent", when: 2, text: "other pane" }],
+      true,
+    );
+
+    try {
+      await ui.deleteAgent("a_hugo", "hugo");
+
+      expect(invoke).toHaveBeenCalledWith("observe_stop", {
+        name: "hugo",
+        agentId: "a_hugo",
+        sessionId: "s_hugo_old",
+        gateway: "http://g",
+      });
+      expect(invoke).toHaveBeenCalledWith("observe_stop", {
+        name: "hugo",
+        agentId: "a_hugo",
+        sessionId: "s_hugo_current",
+        gateway: "http://g",
+      });
+      expect(invoke).not.toHaveBeenCalledWith(
+        "observe_stop",
+        expect.objectContaining({ agentId: "a_hugo_other" }),
+      );
+      expect(ui.sessionStream.getSnapshot(oldLaneKey).rows.size).toBe(0);
+      expect(ui.sessionStream.getSnapshot(otherLaneKey).rows.size).toBe(1);
+
+      transcriptRequests.length = 0;
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(transcriptRequests).not.toContain("s_hugo_old");
+      expect(transcriptRequests).toContain("s_hugo_other");
+    } finally {
+      releaseOld();
+      releaseOther();
+      ui.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps an unrelated lane open when another agent is deleted", async () => {
     const { ctx } = fakeCtx({
       ...CONNECTED,

@@ -9,6 +9,7 @@ import {
   membershipThread,
   viewerAuthorityKey,
   type ChannelMembershipSource,
+  type DestructiveAgentConsent,
 } from "./store";
 import { SubmissionRecoveryLoop } from "./submissionRecovery";
 import type { RecordingEvidence } from "./recordingEvidence";
@@ -1907,7 +1908,12 @@ export class NexusUi {
     name: string,
     password: string,
   ): Promise<string | null> {
-    if (this.store.getSnapshot().gatewayOffline) this.store.noteAuthorityChange();
+    if (
+      this.store.getSnapshot().gatewayOffline ||
+      this.store.getSnapshot().status !== null
+    ) {
+      this.store.noteAuthorityChange();
+    }
     this.historySourceEpoch = {};
     this.sessionSourceEpoch = {};
     this.sessionAuthFenceEpoch = {};
@@ -1938,6 +1944,13 @@ export class NexusUi {
       return null;
     } catch (error) {
       this.ctx.fail("nexus.login", error);
+      if (
+        !this.disposed &&
+        !this.store.getSnapshot().gatewayOffline &&
+        this.store.getSnapshot().status !== null
+      ) {
+        void this.store.refresh();
+      }
       return error instanceof Error ? error.message : String(error);
     } finally {
       if (epoch === this.sessionSourceEpoch) {
@@ -5274,37 +5287,102 @@ export class NexusUi {
     }
   }
 
-  /** Delete the daemon-owned identity; durable PACT history is not touched. */
-  async deleteAgent(source: string, currentName: string): Promise<void> {
+  private evaluateDestructiveAgentActionGuard(
+    source: string,
+    currentName: string,
+    consent?: DestructiveAgentConsent,
+  ) {
     this.assertGatewayOnline();
     const stableSource = source.trim();
     const name = currentName.trim();
+    const failGuard = (
+      message: string,
+      target = stableSource || "unknown",
+    ): never => {
+      const error = new Error(message);
+      this.ctx.fail(
+        target === "unknown" && !stableSource
+          ? "nexus.delete_agent()"
+          : `nexus.delete_agent(${target})`,
+        error,
+      );
+      throw error;
+    };
+    if (this.disposed) {
+      failGuard("Session runtime was disposed.");
+    }
     if (this.sessionLoginPending) {
-      const error = new Error(
+      failGuard(
         "Sign-in is in progress; cannot delete agent until authentication settles.",
       );
-      this.ctx.fail(`nexus.delete_agent(${stableSource || "unknown"})`, error);
-      throw error;
     }
     const before = this.store.getSnapshot();
     if (before.status !== null && !isRosterCurrentForAuthority(before)) {
-      const error = new Error(
+      failGuard(
         "Roster is refreshing after an authority change; cannot delete agent yet.",
       );
-      this.ctx.fail(`nexus.delete_agent(${stableSource || "unknown"})`, error);
-      throw error;
     }
     if (!stableSource || !name) {
-      const error = new Error("Cannot delete agent without a stable agent id.");
-      this.ctx.fail("nexus.delete_agent()", error);
-      throw error;
+      failGuard("Cannot delete agent without a stable agent id.");
     }
     const capturedSourceEpoch = before.sourceEpoch ?? 0;
+    const capturedRosterEpoch = before.rosterEpoch ?? null;
     const capturedGateway =
       before.status === null ? null : (before.status.gatewayUrl?.trim() ?? "");
     const capturedSourceGeneration =
       before.status?.sourceGeneration?.trim() || null;
     const capturedSessionSourceGeneration = this.sessionSourceGeneration;
+    if (
+      capturedSessionSourceGeneration !== null &&
+      capturedSourceGeneration !== null &&
+      capturedSessionSourceGeneration !== capturedSourceGeneration
+    ) {
+      failGuard(
+        "Gateway session scope changed; cannot delete agent until roster refreshes.",
+      );
+    }
+    if (consent !== undefined) {
+      if (
+        consent.sourceEpoch !== undefined &&
+        consent.sourceEpoch !== capturedSourceEpoch
+      ) {
+        failGuard(
+          "Gateway authority changed since confirmation opened; agent deletion cancelled.",
+        );
+      }
+      if (
+        consent.rosterEpoch !== undefined &&
+        consent.rosterEpoch !== capturedRosterEpoch
+      ) {
+        failGuard(
+          "Roster changed since confirmation opened; agent deletion cancelled.",
+        );
+      }
+      if (
+        consent.gatewayUrl !== undefined &&
+        (consent.gatewayUrl?.trim() ?? "") !== (capturedGateway ?? "")
+      ) {
+        failGuard(
+          "Gateway changed since confirmation opened; agent deletion cancelled.",
+        );
+      }
+      if (consent.sourceGeneration !== undefined) {
+        const consentGeneration = consent.sourceGeneration?.trim() || null;
+        if (consentGeneration !== capturedSourceGeneration) {
+          failGuard(
+            "Gateway authentication changed since confirmation opened; agent deletion cancelled.",
+          );
+        }
+        if (
+          capturedSessionSourceGeneration !== null &&
+          consentGeneration !== capturedSessionSourceGeneration
+        ) {
+          failGuard(
+            "Gateway authentication changed since confirmation opened; agent deletion cancelled.",
+          );
+        }
+      }
+    }
     const capturedOperator =
       before.status?.localOperatorName?.trim() &&
       before.status?.localOperatorProject?.trim()
@@ -5336,9 +5414,16 @@ export class NexusUi {
         ? stableSource
         : null);
     if (!durableAgentId) {
-      const error = new Error("Cannot delete agent without a stable agent id.");
-      this.ctx.fail(`nexus.delete_agent(${stableSource})`, error);
-      throw error;
+      failGuard("Cannot delete agent without a stable agent id.", stableSource);
+    }
+    if (consent?.agentId !== undefined) {
+      const consentAgentId = consent.agentId?.trim() || null;
+      if (!consentAgentId || consentAgentId !== durableAgentId) {
+        failGuard(
+          "Confirmed agent identity no longer matches; agent deletion cancelled.",
+          durableAgentId,
+        );
+      }
     }
     const capturedSessionId =
       matchedMembers
@@ -5349,6 +5434,18 @@ export class NexusUi {
       this.lane.sessionId?.trim()
         ? this.lane.sessionId.trim()
         : null);
+    if (
+      this.store.hasDeletedAgentTombstone({
+        gatewayUrl: capturedGateway,
+        agentId: durableAgentId,
+        sessionId: consent?.sessionId ?? capturedSessionId,
+      })
+    ) {
+      failGuard(
+        "Agent has already been deleted on this Gateway.",
+        durableAgentId,
+      );
+    }
     const authorityUnchanged = (): boolean => {
       if (this.disposed || this.sessionLoginPending) return false;
       if (
@@ -5368,12 +5465,50 @@ export class NexusUi {
             snapOperatorProject === capturedOperator.localOperatorProject;
       const snapSourceGeneration = snap.status?.sourceGeneration?.trim() || null;
       return (
+        !snap.gatewayOffline &&
         (snap.status?.gatewayUrl?.trim() ?? "") === capturedGateway &&
         (snap.sourceEpoch ?? 0) === capturedSourceEpoch &&
         sameOperator &&
         snapSourceGeneration === capturedSourceGeneration
       );
     };
+    return {
+      durableAgentId,
+      name,
+      capturedGateway,
+      capturedSourceGeneration,
+      capturedOperator,
+      matchedMembers,
+      capturedSessionId,
+      authorityUnchanged,
+    };
+  }
+
+  /** Delete an agent from a confirmation dialog carrying its open-time consent witness. */
+  async deleteAgentConfirmed(
+    source: string,
+    currentName: string,
+    consent: DestructiveAgentConsent,
+  ): Promise<void> {
+    return this.deleteAgent(source, currentName, consent);
+  }
+
+  /** Delete the daemon-owned identity; durable PACT history is not touched. */
+  async deleteAgent(
+    source: string,
+    currentName: string,
+    consent?: DestructiveAgentConsent,
+  ): Promise<void> {
+    const {
+      durableAgentId,
+      name,
+      capturedGateway,
+      capturedSourceGeneration,
+      capturedOperator,
+      matchedMembers,
+      capturedSessionId,
+      authorityUnchanged,
+    } = this.evaluateDestructiveAgentActionGuard(source, currentName, consent);
     try {
       try {
         await this.ctx.backend.invoke("delete_agent", {
@@ -5435,6 +5570,26 @@ export class NexusUi {
           ) {
             const sid = binding.sessionId?.trim();
             if (sid) provedSessionIds.add(sid);
+          }
+        }
+        for (const entry of this.sessionObserverRefs.values()) {
+          const refGateway =
+            (entry.authority?.gatewayUrl ?? entry.gateway)?.trim() || null;
+          if (capturedGateway && refGateway && refGateway !== capturedGateway) {
+            continue;
+          }
+          const refAgentId = entry.authority?.agentId?.trim() || null;
+          const entrySessionId = entry.sessionId?.trim() || null;
+          const authSessionId = entry.authority?.sessionId?.trim() || null;
+          const matchesProvedSession =
+            !refAgentId &&
+            Boolean(
+              (entrySessionId && provedSessionIds.has(entrySessionId)) ||
+                (authSessionId && provedSessionIds.has(authSessionId)),
+            );
+          if (refAgentId === durableAgentId || matchesProvedSession) {
+            if (entrySessionId) provedSessionIds.add(entrySessionId);
+            if (authSessionId) provedSessionIds.add(authSessionId);
           }
         }
       }
@@ -5574,6 +5729,39 @@ export class NexusUi {
       }
       if (!nameOwnedByOtherIdentity) {
         laneKeysToClear.add(name);
+      }
+      for (const [refKey, entry] of [...this.sessionObserverRefs.entries()]) {
+        const refGateway =
+          (entry.authority?.gatewayUrl ?? entry.gateway)?.trim() || null;
+        if (capturedGateway && refGateway && refGateway !== capturedGateway) {
+          continue;
+        }
+        const refAgentId = entry.authority?.agentId?.trim() || null;
+        const entrySessionId = entry.sessionId?.trim() || null;
+        const authSessionId = entry.authority?.sessionId?.trim() || null;
+        const matchedRef =
+          refAgentId || entrySessionId || authSessionId
+            ? matchesDeletedIdentity(refAgentId, authSessionId, refGateway) ||
+              (entrySessionId !== authSessionId &&
+                matchesDeletedIdentity(refAgentId, entrySessionId, refGateway))
+            : !nameOwnedByOtherIdentity && entry.target === name;
+        if (!matchedRef) continue;
+        this.sessionObserverRefs.delete(refKey);
+        const observerLaneKey = this.sessionLaneKey(entry.target, entry.authority);
+        laneKeysToClear.add(refKey);
+        laneKeysToClear.add(observerLaneKey);
+        this.stopFollowingSavedHistory(observerLaneKey);
+        this.sessionStream.clearCompaction(observerLaneKey);
+        this.keptSessionLoads.delete(observerLaneKey);
+        this.observedTailRevisions.delete(observerLaneKey);
+        this.observedLiveAnchors.delete(observerLaneKey);
+      }
+      if (
+        this.gatewayHistoryTimer !== null &&
+        ![...this.sessionObserverRefs.values()].some((entry) => entry.count > 0)
+      ) {
+        clearTimeout(this.gatewayHistoryTimer);
+        this.gatewayHistoryTimer = null;
       }
       for (const laneKey of laneKeysToClear) {
         this.sessionBootstraps.delete(laneKey);

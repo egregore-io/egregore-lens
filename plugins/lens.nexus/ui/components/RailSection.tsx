@@ -25,6 +25,8 @@ import {
 import {
   AgentContextMenuContent,
   AgentLifecycleDialog,
+  agentMenuAuthorityKey,
+  canDispatchAgentMenuAction,
   isRenamingMember,
   resolveCurrentAgentOpenAuthority,
   useAgentMenuActions,
@@ -117,25 +119,22 @@ export function makeRailSection(ui: NexusUi) {
     const renameDone = useRef(false);
     const rosterCurrent = isRosterCurrentForAuthority(snapshot);
     const agentActionsDisabled = offline || !rosterCurrent;
-    const agentMenuSourceKey = !agentActionsDisabled
-      ? `${snapshot.status?.gatewayUrl ?? ""}\0${snapshot.sourceEpoch ?? 0}\0${snapshot.rosterEpoch ?? ""}`
-      : null;
+    const agentMenuSourceKey = agentActionsDisabled
+      ? null
+      : agentMenuAuthorityKey(snapshot);
     const capturedSourceEpoch = snapshot.sourceEpoch ?? 0;
+    const capturedSourceGeneration =
+      snapshot.status?.sourceGeneration?.trim() || null;
     const agentMenu = useAgentMenuActions(
       ui,
       agentActionsDisabled,
       agentMenuSourceKey,
-      () => {
-        const current = ui.store.getSnapshot();
-        const currentGateway =
-          current.status?.connected === true ? current.status.gatewayUrl ?? null : null;
-        return (
-          !current.gatewayOffline &&
-          isRosterCurrentForAuthority(current) &&
-          currentGateway === peekGateway &&
-          (current.sourceEpoch ?? 0) === capturedSourceEpoch
-        );
-      },
+      () =>
+        canDispatchAgentMenuAction(ui.store.getSnapshot(), {
+          gatewayUrl: peekGateway,
+          sourceEpoch: capturedSourceEpoch,
+          sourceGeneration: capturedSourceGeneration,
+        }),
     );
     const [filter, setFilter] = useState<AgentRailFilter>(() => ({
       ...DEFAULT_AGENT_RAIL_FILTER,

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { NexusSnapshot } from "../store";
+import type { PluginContext } from "../plugin-api";
+import { NexusStore, type NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import { makeRailSection } from "./RailSection";
 
@@ -230,5 +231,81 @@ describe("Nexus agent context actions", () => {
     expect(
       screen.getByRole("dialog", { name: "Kill dexter's runtime?" }),
     ).toBeTruthy();
+  });
+
+  it("retires an open delete confirmation when same-Gateway sourceGeneration rotates and blocks raced Confirm", async () => {
+    let sourceGeneration = "gen-1";
+    const deleteAgent = vi.fn().mockResolvedValue(undefined);
+    const deleteAgentConfirmed = vi.fn().mockResolvedValue(undefined);
+    const storeCtx = {
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") {
+            return {
+              configured: true,
+              connected: true,
+              gatewayUrl: "http://g",
+              writeAuthenticated: true,
+              localOperatorName: "earl",
+              localOperatorProject: "default",
+              sourceGeneration,
+            };
+          }
+          if (verb === "threads") return { threads: [] };
+          if (verb === "members") return { members: snapshot.members };
+          if (verb === "runtimes") return { runtimes: [] };
+          return undefined;
+        }),
+      },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const store = new NexusStore(storeCtx);
+    await store.refresh();
+
+    const ui = {
+      store,
+      ctx: {
+        storage: {
+          get: (_key: string, fallback: unknown) => fallback,
+          set: vi.fn(),
+        },
+        fail: vi.fn(),
+      },
+      onArchiveChange: () => () => {},
+      archivedThreadNames: () => new Set<string>(),
+      openConversation: vi.fn(),
+      openAgentSession: vi.fn(),
+      renameAgent: vi.fn(),
+      killAgent: vi.fn(),
+      deleteAgent,
+      deleteAgentConfirmed,
+    } as unknown as NexusUi;
+
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    fireEvent.contextMenu(agentButton());
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Delete agent…" }),
+    );
+    expect(screen.getByRole("dialog", { name: "Delete dexter?" })).toBeTruthy();
+    const confirmBtn = screen.getByRole("button", { name: "Delete agent" });
+
+    // Simulate a same-Gateway explicit sign-in rotating sourceGeneration with
+    // identical gatewayUrl, writeAuthenticated, and localOperator fields.
+    await act(async () => {
+      sourceGeneration = "gen-2";
+      await store.refresh();
+    });
+
+    // Even if Confirm is clicked before or during retirement, prior consent
+    // cannot dispatch under the new credential.
+    fireEvent.click(confirmBtn);
+    expect(deleteAgent).not.toHaveBeenCalled();
+    expect(deleteAgentConfirmed).not.toHaveBeenCalled();
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Delete dexter?" })).toBeNull();
+    });
   });
 });

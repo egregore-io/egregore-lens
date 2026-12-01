@@ -60,6 +60,11 @@ function makeUi(overrides: Partial<NexusUi> = {}) {
 describe("NexusRailSection launch affordance", () => {
   it("opens an existing agent through its exact stable-agent and session lane", () => {
     const { ui, openAgentSession } = makeUi();
+    const gatewayUrl = "http://nexus.test";
+    vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
+      ...snapshot,
+      status: { ...snapshot.status!, gatewayUrl },
+    });
     const Rail = makeRailSection(ui);
     render(<Rail />);
 
@@ -68,6 +73,7 @@ describe("NexusRailSection launch affordance", () => {
     expect(openAgentSession).toHaveBeenCalledWith("dexter", {
       agentId: "agent-dexter",
       sessionId: "s_dexter0001",
+      gatewayUrl,
     });
   });
 

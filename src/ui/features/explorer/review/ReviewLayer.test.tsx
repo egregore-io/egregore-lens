@@ -374,21 +374,53 @@ it("preserves minimize and close intent while a new-note Save is pending", async
   fireEvent.click(button("Save"));
   fireEvent.click(button("Minimize"));
   expect(screen.queryByRole("dialog")).toBeNull();
+  expect(
+    (document.activeElement as HTMLElement | null)?.getAttribute(
+      "data-review-minimized-pin",
+    ),
+  ).toBe("draft");
 
   const savedNote = note("new", 3, "Earl");
   view.rerender(<ReviewLayer {...props} notes={[a, b, savedNote]} />);
   finishSave("new");
   await waitFor(() =>
     expect(
-      screen
-        .getByRole("button", { name: "Restore Note 3" })
-        .getAttribute("data-review-minimized-pin"),
+      (document.activeElement as HTMLElement | null)?.getAttribute(
+        "data-review-minimized-pin",
+      ),
     ).toBe("new"),
   );
   expect(screen.queryByRole("dialog")).toBeNull();
 
-  // 2. Close while Save is in flight -> stays closed once saved
+  // 1b. Inverse focus control: if another control took focus before Save resolves, do NOT steal focus
   fireEvent.keyDown(button("Restore Note 3"), { key: "Escape" });
+  fireEvent.click(button("Select region"));
+  fireEvent.change(
+    screen.getByRole("textbox", { name: /what should change/i }),
+    { target: { value: "Pending inverse focus" } },
+  );
+  fireEvent.click(button("Save"));
+  fireEvent.click(button("Minimize"));
+  const noteToolBtn = button("Note");
+  noteToolBtn.focus();
+  expect(document.activeElement).toBe(noteToolBtn);
+
+  const inverseSavedNote = note("new-inv", 4, "Earl");
+  view.rerender(
+    <ReviewLayer {...props} notes={[a, b, savedNote, inverseSavedNote]} />,
+  );
+  finishSave("new-inv");
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole("button", { name: "Restore Note 4" })
+        .getAttribute("data-review-minimized-pin"),
+    ).toBe("new-inv"),
+  );
+  expect(document.activeElement).toBe(noteToolBtn);
+
+  // 2. Close while Save is in flight -> stays closed once saved
+  fireEvent.keyDown(button("Restore Note 4"), { key: "Escape" });
   expect(screen.queryByRole("button", { name: /Restore Note/ })).toBeNull();
   fireEvent.click(button("Select region"));
   fireEvent.change(
@@ -399,12 +431,15 @@ it("preserves minimize and close intent while a new-note Save is pending", async
   fireEvent.click(button("Close"));
   expect(screen.queryByRole("dialog")).toBeNull();
 
-  const secondNote = note("new-2", 4, "Earl");
+  const secondNote = note("new-2", 5, "Earl");
   view.rerender(
-    <ReviewLayer {...props} notes={[a, b, savedNote, secondNote]} />,
+    <ReviewLayer
+      {...props}
+      notes={[a, b, savedNote, inverseSavedNote, secondNote]}
+    />,
   );
   finishSave("new-2");
-  await waitFor(() => expect(onCreateNote).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(onCreateNote).toHaveBeenCalledTimes(3));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.queryByRole("button", { name: /Restore Note/ })).toBeNull();
 });

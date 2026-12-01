@@ -302,9 +302,13 @@ describe("reviewCardPosition", () => {
       { x: 400, y: 20 },
       bounds,
       { width: 296, height: 200 },
-      300,
     );
-    expect(clamped).toEqual({ x: 76, y: 20, maxWidth: 232 });
+    expect(clamped).toEqual({
+      x: 76,
+      y: 20,
+      maxWidth: 232,
+      maxHeight: 488,
+    });
     expect(clamped.x + clamped.maxWidth!).toBeLessThanOrEqual(bounds.right);
   });
 });

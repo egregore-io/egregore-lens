@@ -37,6 +37,8 @@ export function ReviewLayer(props: ReviewLayerProps) {
   const [filterReset, setFilterReset] = useState(0);
   const [id, setId] = useState<string | null>(null);
   const [minimized, setMinimized] = useState(false);
+  const [handoffMinimizedPinFocus, setHandoffMinimizedPinFocus] =
+    useState(false);
   const minimizedRef = useRef(minimized);
   minimizedRef.current = minimized;
   const [draft, setDraft] = useState<{
@@ -157,6 +159,7 @@ export function ReviewLayer(props: ReviewLayerProps) {
     setDraft(null);
     setId(null);
     setMinimized(false);
+    setHandoffMinimizedPinFocus(false);
     setError("");
     if (restoreFocus)
       requestAnimationFrame(() => {
@@ -176,6 +179,7 @@ export function ReviewLayer(props: ReviewLayerProps) {
     setError("");
     setId(noteId);
     setMinimized(false);
+    setHandoffMinimizedPinFocus(false);
     if (jump) setJumpTo({ id: noteId, serial: ++serial.current });
   }
 
@@ -268,8 +272,16 @@ export function ReviewLayer(props: ReviewLayerProps) {
         onReplyDraft={(dirty) => setReplyVersion(dirty ? version : null)}
         busy={busy}
         minimized={minimized}
-        onMinimize={() => setMinimized(true)}
-        onRestore={() => setMinimized(false)}
+        autoFocusMinimizedPin={handoffMinimizedPinFocus}
+        onAutoFocusMinimizedPinHandled={() => setHandoffMinimizedPinFocus(false)}
+        onMinimize={() => {
+          setHandoffMinimizedPinFocus(false);
+          setMinimized(true);
+        }}
+        onRestore={() => {
+          setHandoffMinimizedPinFocus(false);
+          setMinimized(false);
+        }}
         onClose={() => close(true)}
         onDelete={() => {
           if (!active) close(true);
@@ -293,6 +305,13 @@ export function ReviewLayer(props: ReviewLayerProps) {
               const createdId = await props.onCreateNote(draft.anchor, body);
               if (activeDraftSerialRef.current !== submittingSerial) return;
               if (minimizedRef.current) {
+                const activeEl = document.activeElement as HTMLElement | null;
+                const draftPinHadFocus = Boolean(
+                  activeEl &&
+                    root.current?.contains(activeEl) &&
+                    activeEl.dataset.reviewMinimizedPin === "draft",
+                );
+                setHandoffMinimizedPinFocus(draftPinHadFocus);
                 setReplyVersion(null);
                 setDraft(null);
                 setError("");
@@ -491,13 +510,16 @@ export function ReviewLayer(props: ReviewLayerProps) {
               setReplyVersion(null);
               setId(null);
               setMinimized(false);
+              setHandoffMinimizedPinFocus(false);
               setDraft({ anchor, version, serial: ++serial.current });
               setFilterReset(serial.current);
               setError("");
             },
             onOpenNote: (noteId) => {
-              if (noteId === id && minimized) setMinimized(false);
-              else if (noteId === id) close(true);
+              if (noteId === id && minimized) {
+                setHandoffMinimizedPinFocus(false);
+                setMinimized(false);
+              } else if (noteId === id) close(true);
               else open(noteId);
             },
             jumpTo,

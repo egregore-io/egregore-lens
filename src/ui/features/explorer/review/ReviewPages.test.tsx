@@ -1120,3 +1120,89 @@ it("cancels an active drag cleanly when switching active notes on the same file"
     getSpy.mockRestore();
   }
 });
+
+it("maintains stable maxHeight across successive ResizeObserver notifications on a short pane", () => {
+  const note1 = {
+    id: "n1",
+    number: 1,
+    version: 1,
+    anchor,
+    entries: [{ author: "Earl", body: "Short pane resize", time: "now" }],
+    resolved: false,
+    state: "unsent" as const,
+  };
+  setRememberedReviewCardPosition("/docs/short.png", { x: 400, y: 20 });
+
+  const rafQueue: FrameRequestCallback[] = [];
+  const rafSpy = vi
+    .spyOn(window, "requestAnimationFrame")
+    .mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+  const cafSpy = vi
+    .spyOn(window, "cancelAnimationFrame")
+    .mockImplementation(() => {});
+
+  const resizeCallbacks: ResizeObserverCallback[] = [];
+  const OriginalResizeObserver = globalThis.ResizeObserver;
+  class FakeResizeObserver {
+    constructor(cb: ResizeObserverCallback) {
+      resizeCallbacks.push(cb);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  globalThis.ResizeObserver =
+    FakeResizeObserver as unknown as typeof ResizeObserver;
+
+  const getSpy = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains("review-media-stage"))
+        return new DOMRect(0, 0, 800, 200);
+      if (this.classList.contains("review-page-scroll"))
+        return new DOMRect(0, 0, 800, 200);
+      if (this.classList.contains("review-sheet"))
+        return new DOMRect(100, 12, 400, 300);
+      if (this.classList.contains("review-floating-card-slot")) {
+        const h = Math.min(300, parseFloat(this.style.maxHeight) || 300);
+        return new DOMRect(0, 0, 300, h);
+      }
+      return new DOMRect(0, 0, 0, 0);
+    });
+
+  try {
+    const view = render(
+      <ReviewPages
+        {...props()}
+        filePath="/docs/short.png"
+        notes={[note1]}
+        activeNoteId="n1"
+        card={makeCard({ noteId: "n1", number: 1 })}
+      />,
+    );
+    const slot = view.container.querySelector(
+      ".review-floating-card-slot",
+    ) as HTMLElement;
+    const heights: number[] = [parseFloat(slot.style.maxHeight)];
+
+    for (let i = 0; i < 2; i++) {
+      act(() => {
+        for (const cb of resizeCallbacks) {
+          cb([], {} as ResizeObserver);
+        }
+        while (rafQueue.length) rafQueue.shift()!(0);
+      });
+      heights.push(parseFloat(slot.style.maxHeight));
+    }
+
+    expect(heights).toEqual([176, 176, 176]);
+  } finally {
+    globalThis.ResizeObserver = OriginalResizeObserver;
+    rafSpy.mockRestore();
+    cafSpy.mockRestore();
+    getSpy.mockRestore();
+  }
+});

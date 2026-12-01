@@ -24,6 +24,8 @@ interface CardProps {
   missingPageVersion?: number;
   busy: boolean;
   minimized?: boolean;
+  autoFocusMinimizedPin?: boolean;
+  onAutoFocusMinimizedPinHandled?: () => void;
   onMinimize?: () => void;
   onRestore?: () => void;
   onClose: () => void;
@@ -43,6 +45,8 @@ export function ReviewNoteCard({
   missingPageVersion,
   busy,
   minimized = false,
+  autoFocusMinimizedPin = false,
+  onAutoFocusMinimizedPinHandled,
   onMinimize,
   onRestore,
   onClose,
@@ -66,11 +70,12 @@ export function ReviewNoteCard({
   }, [field, minimized]);
 
   useEffect(() => {
-    if (minimized && !wasMinimized.current) {
+    if (minimized && (!wasMinimized.current || autoFocusMinimizedPin)) {
       restoreButton.current?.focus({ preventScroll: true });
+      if (autoFocusMinimizedPin) onAutoFocusMinimizedPinHandled?.();
     }
     wasMinimized.current = minimized;
-  }, [minimized]);
+  }, [minimized, autoFocusMinimizedPin, onAutoFocusMinimizedPinHandled]);
 
   useEffect(() => {
     if (!minimized && history.current)

@@ -484,6 +484,7 @@ function ReviewFloatingCardSlot({
       rawSlot && rawSlot.width > 0 && rawSlot.height > 0,
     );
     const paneInnerW = Math.max(0, bounds.right - bounds.left);
+    const paneInnerH = Math.max(0, bounds.bottom - bounds.top);
     const fallbackCardW = Math.min(
       DEFAULT_CARD_WIDTH,
       paneInnerW || DEFAULT_CARD_WIDTH,
@@ -507,10 +508,16 @@ function ReviewFloatingCardSlot({
       : { width: fallbackCardW, height: DEFAULT_CARD_HEIGHT };
 
     if (hasMeasuredSlot) {
-      if (!slotEl?.style.maxWidth) {
+      if (
+        !slotEl?.style.maxWidth ||
+        (paneInnerW > 0 && rawSlot!.width < paneInnerW - 1)
+      ) {
         unconstrainedSizeRef.current.width = rawSlot!.width;
       }
-      if (!slotEl?.style.maxHeight) {
+      if (
+        !slotEl?.style.maxHeight ||
+        (paneInnerH > 0 && rawSlot!.height < paneInnerH - 1)
+      ) {
         unconstrainedSizeRef.current.height = rawSlot!.height;
       }
     } else {
@@ -566,18 +573,12 @@ function ReviewFloatingCardSlot({
         gap: 8,
       });
     } else if (rememberedPos) {
-      next = clampPlacementToBounds(
-        rememberedPos,
-        bounds,
-        liveSlotSize,
-        DEFAULT_CARD_WIDTH,
-      );
+      next = clampPlacementToBounds(rememberedPos, bounds, liveSlotSize);
     } else if (detached || !markRect) {
       next = clampPlacementToBounds(
         { x: bounds.right - desiredCardSize.width, y: bounds.top },
         bounds,
         desiredCardSize,
-        DEFAULT_CARD_WIDTH,
       );
     } else {
       next = computeBesideMarkCardPosition({
@@ -589,21 +590,11 @@ function ReviewFloatingCardSlot({
       });
       const paneW = Math.max(0, bounds.right - bounds.left);
       const paneH = Math.max(0, bounds.bottom - bounds.top);
-      if (
-        paneW > 0 &&
-        (next.maxWidth === undefined
-          ? desiredCardSize.width > paneW || DEFAULT_CARD_WIDTH > paneW
-          : next.maxWidth > paneW)
-      ) {
-        next = { ...next, maxWidth: paneW };
+      if (paneW > 0) {
+        next = { ...next, maxWidth: Math.min(next.maxWidth ?? paneW, paneW) };
       }
-      if (
-        paneH > 0 &&
-        (next.maxHeight === undefined
-          ? desiredCardSize.height > paneH
-          : next.maxHeight > paneH)
-      ) {
-        next = { ...next, maxHeight: paneH };
+      if (paneH > 0) {
+        next = { ...next, maxHeight: Math.min(next.maxHeight ?? paneH, paneH) };
       }
     }
 
@@ -778,7 +769,6 @@ function ReviewFloatingCardSlot({
         },
         bounds,
         liveSlotSize,
-        DEFAULT_CARD_WIDTH,
       );
       if (Number.isFinite(next.x) && Number.isFinite(next.y)) {
         const point: Point2D = { x: next.x, y: next.y };

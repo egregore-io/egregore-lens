@@ -216,7 +216,6 @@ export function clampPlacementToBounds(
   pos: Point2D,
   bounds: RectBounds,
   size: Size2D,
-  defaultWidth = 300,
 ): CardPlacement {
   const paneW = Math.max(0, bounds.right - bounds.left);
   const paneH = Math.max(0, bounds.bottom - bounds.top);
@@ -226,11 +225,8 @@ export function clampPlacementToBounds(
     width: clampedWidth,
     height: clampedHeight,
   });
-  const maxWidth =
-    paneW > 0 && (size.width > paneW || defaultWidth > paneW)
-      ? paneW
-      : undefined;
-  const maxHeight = paneH > 0 && size.height > paneH ? paneH : undefined;
+  const maxWidth = paneW > 0 ? paneW : undefined;
+  const maxHeight = paneH > 0 ? paneH : undefined;
   return {
     x: origin.x,
     y: origin.y,

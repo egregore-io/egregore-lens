@@ -211,9 +211,37 @@ export function computeBesideMarkCardPosition(options: {
   );
 }
 
+/** Clamp a floating card origin AND rendered dimensions so it never overflows `bounds`. */
+export function clampPlacementToBounds(
+  pos: Point2D,
+  bounds: RectBounds,
+  size: Size2D,
+  defaultWidth = 300,
+): CardPlacement {
+  const paneW = Math.max(0, bounds.right - bounds.left);
+  const paneH = Math.max(0, bounds.bottom - bounds.top);
+  const clampedWidth = paneW > 0 ? Math.min(size.width, paneW) : size.width;
+  const clampedHeight = paneH > 0 ? Math.min(size.height, paneH) : size.height;
+  const origin = clampCardPosition(pos, bounds, {
+    width: clampedWidth,
+    height: clampedHeight,
+  });
+  const maxWidth =
+    paneW > 0 && (size.width > paneW || defaultWidth > paneW)
+      ? paneW
+      : undefined;
+  const maxHeight = paneH > 0 && size.height > paneH ? paneH : undefined;
+  return {
+    x: origin.x,
+    y: origin.y,
+    ...(maxWidth !== undefined ? { maxWidth } : {}),
+    ...(maxHeight !== undefined ? { maxHeight } : {}),
+  };
+}
+
 /**
  * Place the collapsed pill pin beside `markRect` (or at the top-right edge
- * of `bounds` when detached), clamped cleanly inside `bounds`.
+ * of `bounds` when detached), checking all 4 sides before accepting overlap.
  */
 export function computeMinimizedPinPosition(options: {
   bounds: RectBounds;
@@ -229,13 +257,40 @@ export function computeMinimizedPinPosition(options: {
       pinSize,
     );
   }
-  const rightX = markRect.right + gap;
-  const leftX = markRect.left - gap - pinSize.width;
-  const x =
-    rightX + pinSize.width <= bounds.right
-      ? rightX
-      : leftX >= bounds.left
-        ? leftX
-        : rightX;
-  return clampCardPosition({ x, y: markRect.top }, bounds, pinSize);
+  const pinW = Math.max(0, pinSize.width);
+  const pinH = Math.max(0, pinSize.height);
+  const maxX = Math.max(bounds.left, bounds.right - pinW);
+  const maxY = Math.max(bounds.top, bounds.bottom - pinH);
+  const alignedY = clamp(markRect.top, bounds.top, maxY);
+  const alignedX = clamp(markRect.left, bounds.left, maxX);
+
+  const fitsWithoutMarkOverlap = (x: number, y: number) =>
+    x >= bounds.left &&
+    x + pinW <= bounds.right &&
+    y >= bounds.top &&
+    y + pinH <= bounds.bottom &&
+    !rectsOverlap(makeRect(x, y, pinW, pinH), markRect);
+
+  {
+    const x = Math.max(bounds.left, markRect.right + gap);
+    if (fitsWithoutMarkOverlap(x, alignedY)) return { x, y: alignedY };
+  }
+  {
+    const x = Math.min(maxX, markRect.left - gap - pinW);
+    if (fitsWithoutMarkOverlap(x, alignedY)) return { x, y: alignedY };
+  }
+  {
+    const y = Math.max(bounds.top, markRect.bottom + gap);
+    if (fitsWithoutMarkOverlap(alignedX, y)) return { x: alignedX, y };
+  }
+  {
+    const y = Math.min(maxY, markRect.top - gap - pinH);
+    if (fitsWithoutMarkOverlap(alignedX, y)) return { x: alignedX, y };
+  }
+
+  return clampCardPosition(
+    { x: markRect.right + gap, y: markRect.top },
+    bounds,
+    pinSize,
+  );
 }

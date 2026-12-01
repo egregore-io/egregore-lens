@@ -37,11 +37,15 @@ export function ReviewLayer(props: ReviewLayerProps) {
   const [filterReset, setFilterReset] = useState(0);
   const [id, setId] = useState<string | null>(null);
   const [minimized, setMinimized] = useState(false);
+  const minimizedRef = useRef(minimized);
+  minimizedRef.current = minimized;
   const [draft, setDraft] = useState<{
     anchor: ReviewAnchor;
     version: number;
     serial: number;
   } | null>(null);
+  const activeDraftSerialRef = useRef<number | null>(null);
+  activeDraftSerialRef.current = draft?.serial ?? null;
   const serial = useRef(0);
   const [jumpTo, setJumpTo] = useState<ReviewCanvasRenderProps["jumpTo"]>(null);
   const [textDraft, setTextDraft] = useState<ReviewTextDraft>(() => {
@@ -167,7 +171,7 @@ export function ReviewLayer(props: ReviewLayerProps) {
   }
 
   function open(noteId: string, jump = false) {
-    setReplyVersion(null);
+    if (noteId !== id) setReplyVersion(null);
     setDraft(null);
     setError("");
     setId(noteId);
@@ -284,8 +288,21 @@ export function ReviewLayer(props: ReviewLayerProps) {
         }}
         onSubmit={(body) =>
           perform(async () => {
-            if (draft) open(await props.onCreateNote(draft.anchor, body));
-            else if (active) await props.onReply(active.id, body);
+            if (draft) {
+              const submittingSerial = draft.serial;
+              const createdId = await props.onCreateNote(draft.anchor, body);
+              if (activeDraftSerialRef.current !== submittingSerial) return;
+              if (minimizedRef.current) {
+                setReplyVersion(null);
+                setDraft(null);
+                setError("");
+                setId(createdId);
+                return;
+              }
+              open(createdId);
+            } else if (active) {
+              await props.onReply(active.id, body);
+            }
           })
         }
       />

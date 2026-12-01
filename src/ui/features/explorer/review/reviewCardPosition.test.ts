@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   clampCardPosition,
+  clampPlacementToBounds,
   computeBesideMarkCardPosition,
   computeMinimizedPinPosition,
   rectsOverlap,
@@ -267,6 +268,44 @@ describe("reviewCardPosition", () => {
       x: 608,
       y: 12,
     });
+
+    // Wide mark on narrow pane tries below-mark before overlapping
+    const narrowBounds = { left: 12, top: 12, right: 308, bottom: 500 };
+    const wideMark = { left: 45, top: 140, right: 275, bottom: 240 };
+    const widePin = { width: 100, height: 28 };
+    const belowPin = computeMinimizedPinPosition({
+      bounds: narrowBounds,
+      markRect: wideMark,
+      pinSize: widePin,
+    });
+    expect(belowPin).toEqual({ x: 45, y: 248 });
+    expect(
+      rectsOverlap(placementRect(belowPin, widePin), wideMark),
+    ).toBe(false);
+
+    // Falls back to above-mark when right, left, and below are blocked
+    const tightBottomBounds = { left: 12, top: 12, right: 308, bottom: 260 };
+    const abovePin = computeMinimizedPinPosition({
+      bounds: tightBottomBounds,
+      markRect: wideMark,
+      pinSize: widePin,
+    });
+    expect(abovePin).toEqual({ x: 45, y: 104 });
+    expect(
+      rectsOverlap(placementRect(abovePin, widePin), wideMark),
+    ).toBe(false);
+  });
+
+  it("clamps both position and rendered dimensions inside narrow scroll bounds", () => {
+    const bounds = { left: 76, top: 12, right: 308, bottom: 500 };
+    const clamped = clampPlacementToBounds(
+      { x: 400, y: 20 },
+      bounds,
+      { width: 296, height: 200 },
+      300,
+    );
+    expect(clamped).toEqual({ x: 76, y: 20, maxWidth: 232 });
+    expect(clamped.x + clamped.maxWidth!).toBeLessThanOrEqual(bounds.right);
   });
 });
 

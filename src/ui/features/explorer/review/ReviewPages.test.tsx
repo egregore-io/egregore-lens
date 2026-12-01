@@ -9,6 +9,7 @@ import { rectsOverlap } from "./reviewCardPosition";
 import {
   getRememberedReviewCardPosition,
   resetRememberedReviewCardPositionsForTest,
+  setRememberedReviewCardPosition,
 } from "./reviewCardPositionStore";
 import { dragAnchor, pdfTextTarget, closestTarget } from "./reviewGeometry";
 import { TextRunEditor } from "./TextRunEditor";
@@ -968,6 +969,154 @@ it("uses the unified floating card slot across PDF, Image, HTML, and detached mi
       Reflect.deleteProperty(window, "lensElectron");
     }
   } finally {
+    getSpy.mockRestore();
+  }
+});
+
+it("clamps both position and rendered dimensions inside a narrow scroll pane when thumbs rail is present", () => {
+  const note1 = {
+    id: "n1",
+    number: 1,
+    version: 1,
+    anchor,
+    entries: [{ author: "Earl", body: "Narrow clamp", time: "now" }],
+    resolved: false,
+    state: "unsent" as const,
+  };
+  setRememberedReviewCardPosition("/docs/narrow.pdf", { x: 400, y: 20 });
+
+  const getSpy = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains("review-media-stage"))
+        return new DOMRect(0, 0, 320, 500);
+      if (this.classList.contains("review-page-scroll"))
+        return new DOMRect(64, 0, 256, 500);
+      if (this.classList.contains("review-sheet"))
+        return new DOMRect(80, 20, 220, 300);
+      if (this.classList.contains("review-floating-card-slot")) {
+        const w = Math.min(296, parseFloat(this.style.maxWidth) || 296);
+        return new DOMRect(0, 0, w, 200);
+      }
+      return new DOMRect(0, 0, 0, 0);
+    });
+
+  try {
+    const view = render(
+      <ReviewPages
+        {...props()}
+        kind="pdf"
+        filePath="/docs/narrow.pdf"
+        dataUrl="data:application/pdf;v1"
+        notes={[note1]}
+        activeNoteId="n1"
+        card={makeCard({ noteId: "n1", number: 1 })}
+      />,
+    );
+    const stage = view.container.querySelector(
+      ".review-media-stage",
+    ) as HTMLElement;
+    expect(stage.getAttribute("data-has-thumbs")).toBe("true");
+    const slot = view.container.querySelector(
+      ".review-floating-card-slot",
+    ) as HTMLElement;
+    expect(parseFloat(slot.style.left)).toBe(76);
+    expect(parseFloat(slot.style.maxWidth)).toBe(232);
+    expect(
+      parseFloat(slot.style.left) + slot.getBoundingClientRect().width,
+    ).toBeLessThanOrEqual(308);
+  } finally {
+    getSpy.mockRestore();
+  }
+});
+
+it("cancels an active drag cleanly when switching active notes on the same file", () => {
+  const note1 = {
+    id: "n1",
+    number: 1,
+    version: 1,
+    anchor,
+    entries: [{ author: "Earl", body: "First note", time: "now" }],
+    resolved: false,
+    state: "unsent" as const,
+  };
+  const note2 = {
+    ...note1,
+    id: "n2",
+    number: 2,
+    anchor: { page: 1, x: 0.4, y: 0.5, width: 0.2, height: 0.1 },
+  };
+  const rafQueue: FrameRequestCallback[] = [];
+  const rafSpy = vi
+    .spyOn(window, "requestAnimationFrame")
+    .mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+  const cafSpy = vi
+    .spyOn(window, "cancelAnimationFrame")
+    .mockImplementation(() => {});
+  const getSpy = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains("review-media-stage"))
+        return new DOMRect(0, 0, 1200, 720);
+      if (this.classList.contains("review-page-scroll"))
+        return new DOMRect(0, 0, 1200, 720);
+      if (this.classList.contains("review-sheet"))
+        return new DOMRect(100, 20, 500, 400);
+      if (this.classList.contains("review-floating-card-slot"))
+        return new DOMRect(0, 0, 300, 200);
+      return new DOMRect(0, 0, 0, 0);
+    });
+
+  try {
+    const view = render(
+      <ReviewPages
+        {...props()}
+        notes={[note1, note2]}
+        activeNoteId="n1"
+        card={makeCard({ noteId: "n1", number: 1 })}
+      />,
+    );
+    const slot = view.container.querySelector(
+      ".review-floating-card-slot",
+    ) as HTMLElement;
+    const head = view.container.querySelector(
+      ".review-card-head",
+    ) as HTMLElement;
+    Object.defineProperty(head, "setPointerCapture", {
+      value: vi.fn(),
+      configurable: true,
+    });
+
+    fireEvent.pointerDown(head, {
+      pointerId: 7,
+      button: 0,
+      clientX: 650,
+      clientY: 160,
+    });
+    fireEvent.pointerMove(head, { pointerId: 7, clientX: 720, clientY: 220 });
+    while (rafQueue.length) rafQueue.shift()!(0);
+    expect(slot.style.transform).toContain("translate3d");
+    expect(head.dataset.dragging).toBe("true");
+
+    // Switching active note mid-drag cancels drag and clears transform/willChange
+    view.rerender(
+      <ReviewPages
+        {...props()}
+        notes={[note1, note2]}
+        activeNoteId="n2"
+        card={makeCard({ noteId: "n2", number: 2 })}
+      />,
+    );
+    expect(slot.style.transform).toBe("");
+    expect(slot.style.willChange).toBe("");
+    expect(head.dataset.dragging).toBeUndefined();
+    expect(getRememberedReviewCardPosition("/tmp/sample.png")).toBeNull();
+  } finally {
+    rafSpy.mockRestore();
+    cafSpy.mockRestore();
     getSpy.mockRestore();
   }
 });

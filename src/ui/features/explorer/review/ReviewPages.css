@@ -154,6 +154,14 @@
   width: auto;
   max-width: calc(100% - 24px);
 }
+.review-media-stage[data-has-thumbs="true"] .review-floating-card-slot {
+  width: min(300px, calc(100% - 64px - 24px));
+}
+.review-media-stage[data-has-thumbs="true"]
+  .review-floating-card-slot[data-minimized="true"] {
+  width: auto;
+  max-width: calc(100% - 64px - 24px);
+}
 .review-page-text-editor {
   position: absolute;
   z-index: 4;

@@ -30,6 +30,7 @@ import {
 } from "./reviewCardDragContext";
 import {
   clampCardPosition,
+  clampPlacementToBounds,
   computeBesideMarkCardPosition,
   computeMinimizedPinPosition,
   type CardPlacement,
@@ -187,7 +188,11 @@ export function ReviewPages(props: ReviewPagesProps) {
   }, [props.draftAnchor, attachedCard, activeNote, targetMeasure]);
 
   return (
-    <div className="review-media-stage" ref={stage}>
+    <div
+      className="review-media-stage"
+      ref={stage}
+      data-has-thumbs={count > 1 ? "true" : undefined}
+    >
       {count > 1 && (
         <nav aria-label="Document pages" className="review-page-thumbs">
           {pageNumbers.map((n) => {
@@ -261,6 +266,11 @@ export function ReviewPages(props: ReviewPagesProps) {
               ? `${props.projectRoot}::${filePath}`
               : filePath
           }
+          activeCardKey={
+            props.draftAnchor
+              ? `draft:${props.draftAnchor.page}:${props.draftAnchor.x}:${props.draftAnchor.y}`
+              : (activeNote?.id ?? "")
+          }
           count={count}
           displayWidth={displayWidth}
           zoom={zoom}
@@ -282,6 +292,7 @@ interface FloatingCardSlotProps {
   stageRef: RefObject<HTMLDivElement | null>;
   scrollRef: RefObject<HTMLDivElement | null>;
   positionKey: string;
+  activeCardKey: string;
   count: number;
   displayWidth: number;
   zoom: number;
@@ -299,6 +310,7 @@ function ReviewFloatingCardSlot({
   stageRef,
   scrollRef,
   positionKey,
+  activeCardKey,
   count,
   displayWidth,
   zoom,
@@ -373,7 +385,7 @@ function ReviewFloatingCardSlot({
 
   useEffect(() => {
     cancelDrag();
-  }, [cancelDrag, minimized, positionKey]);
+  }, [cancelDrag, minimized, positionKey, activeCardKey]);
 
   const measureGeometry = useCallback(() => {
     const stageEl = stageRef.current;
@@ -554,12 +566,18 @@ function ReviewFloatingCardSlot({
         gap: 8,
       });
     } else if (rememberedPos) {
-      next = clampCardPosition(rememberedPos, bounds, liveSlotSize);
+      next = clampPlacementToBounds(
+        rememberedPos,
+        bounds,
+        liveSlotSize,
+        DEFAULT_CARD_WIDTH,
+      );
     } else if (detached || !markRect) {
-      next = clampCardPosition(
+      next = clampPlacementToBounds(
         { x: bounds.right - desiredCardSize.width, y: bounds.top },
         bounds,
         desiredCardSize,
+        DEFAULT_CARD_WIDTH,
       );
     } else {
       next = computeBesideMarkCardPosition({
@@ -569,6 +587,24 @@ function ReviewFloatingCardSlot({
         cardSize: desiredCardSize,
         gap: 12,
       });
+      const paneW = Math.max(0, bounds.right - bounds.left);
+      const paneH = Math.max(0, bounds.bottom - bounds.top);
+      if (
+        paneW > 0 &&
+        (next.maxWidth === undefined
+          ? desiredCardSize.width > paneW || DEFAULT_CARD_WIDTH > paneW
+          : next.maxWidth > paneW)
+      ) {
+        next = { ...next, maxWidth: paneW };
+      }
+      if (
+        paneH > 0 &&
+        (next.maxHeight === undefined
+          ? desiredCardSize.height > paneH
+          : next.maxHeight > paneH)
+      ) {
+        next = { ...next, maxHeight: paneH };
+      }
     }
 
     currentPosRef.current = { x: next.x, y: next.y };
@@ -735,18 +771,20 @@ function ReviewFloatingCardSlot({
         return;
       }
       const { bounds, liveSlotSize } = measureGeometryRef.current();
-      const next = clampCardPosition(
+      const next = clampPlacementToBounds(
         {
           x: active.base.x + (releaseX - active.startX),
           y: active.base.y + (releaseY - active.startY),
         },
         bounds,
         liveSlotSize,
+        DEFAULT_CARD_WIDTH,
       );
       if (Number.isFinite(next.x) && Number.isFinite(next.y)) {
-        currentPosRef.current = next;
-        setPlacement({ x: next.x, y: next.y });
-        setRememberedReviewCardPosition(positionKey, next);
+        const point: Point2D = { x: next.x, y: next.y };
+        currentPosRef.current = point;
+        setPlacement(next);
+        setRememberedReviewCardPosition(positionKey, point);
       }
     },
     [cancelDrag, positionKey],

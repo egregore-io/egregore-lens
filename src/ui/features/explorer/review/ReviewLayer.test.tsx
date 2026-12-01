@@ -334,3 +334,77 @@ it("minimizes to a pin badge preserving unsent reply and draft text, restores fo
     ).value,
   ).toBe("Keep this draft");
 });
+
+it("preserves unsent reply version pin when restoring the same thread from the Notes rail", () => {
+  const onEditingVersion = vi.fn();
+  setup({ onEditingVersion });
+
+  fireEvent.click(button(/Comment a/));
+  const reply = screen.getByRole("textbox", { name: "Reply" });
+  fireEvent.change(reply, { target: { value: "Keep version pinned" } });
+  expect(onEditingVersion).toHaveBeenLastCalledWith(1);
+
+  fireEvent.click(button("Minimize"));
+  expect(onEditingVersion).toHaveBeenLastCalledWith(1);
+
+  // Clicking the active thread's row in ReviewNotesRail calls open(noteId, true)
+  fireEvent.click(button(/Comment a/));
+  expect(
+    (screen.getByRole("textbox", { name: "Reply" }) as HTMLInputElement).value,
+  ).toBe("Keep version pinned");
+  expect(onEditingVersion).toHaveBeenLastCalledWith(1);
+});
+
+it("preserves minimize and close intent while a new-note Save is pending", async () => {
+  let finishSave!: (id: string) => void;
+  const onCreateNote = vi.fn(
+    () =>
+      new Promise<string>((resolve) => {
+        finishSave = resolve;
+      }),
+  );
+  const { props, view } = setup({ onCreateNote });
+
+  // 1. Minimize while Save is in flight -> stays minimized once saved
+  fireEvent.click(button("Select region"));
+  fireEvent.change(
+    screen.getByRole("textbox", { name: /what should change/i }),
+    { target: { value: "Pending minimize" } },
+  );
+  fireEvent.click(button("Save"));
+  fireEvent.click(button("Minimize"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  const savedNote = note("new", 3, "Earl");
+  view.rerender(<ReviewLayer {...props} notes={[a, b, savedNote]} />);
+  finishSave("new");
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole("button", { name: "Restore Note 3" })
+        .getAttribute("data-review-minimized-pin"),
+    ).toBe("new"),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  // 2. Close while Save is in flight -> stays closed once saved
+  fireEvent.keyDown(button("Restore Note 3"), { key: "Escape" });
+  expect(screen.queryByRole("button", { name: /Restore Note/ })).toBeNull();
+  fireEvent.click(button("Select region"));
+  fireEvent.change(
+    screen.getByRole("textbox", { name: /what should change/i }),
+    { target: { value: "Pending close" } },
+  );
+  fireEvent.click(button("Save"));
+  fireEvent.click(button("Close"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  const secondNote = note("new-2", 4, "Earl");
+  view.rerender(
+    <ReviewLayer {...props} notes={[a, b, savedNote, secondNote]} />,
+  );
+  finishSave("new-2");
+  await waitFor(() => expect(onCreateNote).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Restore Note/ })).toBeNull();
+});

@@ -809,3 +809,252 @@ def test_sanitizer_reports_svg_external_and_css_background_omissions_and_preserv
     assert svg_nested_report.complete is False
     assert svg_nested_report.omitted_images >= 1
     assert "svg-image" in svg_nested_report.omitted_reasons
+
+
+def test_undo_pre_overwrite_close_failure_taints_grant_and_blocks_save(
+    tmp_path: Path, monkeypatch
+):
+    from lens_slides import backend
+
+    deck_path = tmp_path / "undo-preclose-fail.pptx"
+    _create_fixture_pptx(deck_path)
+    original_bytes = deck_path.read_bytes()
+    _open_in_files(deck_path)
+
+    begin_res = _run(
+        dispatch(
+            "workspace.begin_binary_file_edit",
+            {"path": str(deck_path), "visit_id": VISIT},
+            object(),
+        )
+    )
+    assert begin_res.editable is True
+    grant_id = begin_res.grant_id
+    staged_path = begin_res.staged_path
+    assert grant_id and staged_path
+
+    # Perform one valid op so undo_stack depth == 1.
+    applied = _run(
+        dispatch(
+            "slides.apply_ops",
+            {
+                "grant_id": grant_id,
+                "staged_path": staged_path,
+                "ops": [{"op": "set_notes", "slideIndex": 1, "notes": "First edit"}],
+            },
+            object(),
+        )
+    ).model_dump()
+    assert applied["undoDepth"] == 1
+
+    real_close = backend.close_officecli_session
+
+    def fail_strict_close(path, *, binary=None, strict=False):
+        if strict:
+            raise OfficeCliError("officecli close timed out before undo")
+        return real_close(path, binary=binary, strict=False)
+
+    monkeypatch.setattr(backend, "close_officecli_session", fail_strict_close)
+
+    with pytest.raises(PluginCommandError, match="unknown state"):
+        _run(
+            dispatch(
+                "slides.apply_ops",
+                {
+                    "grant_id": grant_id,
+                    "staged_path": staged_path,
+                    "ops": [{"op": "undo"}],
+                },
+                object(),
+            )
+        )
+
+    monkeypatch.setattr(backend, "close_officecli_session", real_close)
+
+    hist = backend._get_history(grant_id)
+    assert len(hist.undo_stack) == 1
+    assert hist.unknown_stage_reason is not None
+    assert file_edit.get_binary_edit_grant_taint(grant_id) is not None
+
+    val_res = _run(
+        dispatch(
+            "slides.validate",
+            {"grant_id": grant_id, "staged_path": staged_path},
+            object(),
+        )
+    ).model_dump()
+    assert val_res["valid"] is False
+    assert val_res["errors"]
+
+    with pytest.raises(PluginCommandError, match="unknown state"):
+        _run(
+            dispatch(
+                "slides.apply_ops",
+                {
+                    "grant_id": grant_id,
+                    "staged_path": staged_path,
+                    "ops": [{"op": "set_notes", "slideIndex": 1, "notes": "After taint"}],
+                },
+                object(),
+            )
+        )
+
+    save_res = _run(
+        dispatch(
+            "workspace.save_binary_file_edit",
+            {
+                "grant_id": grant_id,
+                "path": str(deck_path),
+                "staged_path": staged_path,
+                "action_id": "act-undo-preclose-taint",
+                "confirmed": True,
+                "visit_id": VISIT,
+            },
+            object(),
+        )
+    ).model_dump()
+    assert save_res["status"] == "refused"
+    assert save_res["refusal"] == "stage_invalid"
+    assert deck_path.read_bytes() == original_bytes
+
+    discard_res = _run(
+        dispatch(
+            "workspace.discard_binary_file_edit",
+            {"grant_id": grant_id, "visit_id": VISIT},
+            object(),
+        )
+    ).model_dump()
+    assert discard_res["discarded"] is True
+    assert not Path(staged_path).exists()
+
+
+def test_undo_overwrite_and_rollback_failure_taints_grant_and_blocks_save(
+    tmp_path: Path, monkeypatch
+):
+    from lens_slides import backend
+
+    deck_path = tmp_path / "undo-overwrite-fail.pptx"
+    _create_fixture_pptx(deck_path)
+    original_bytes = deck_path.read_bytes()
+    _open_in_files(deck_path)
+
+    begin_res = _run(
+        dispatch(
+            "workspace.begin_binary_file_edit",
+            {"path": str(deck_path), "visit_id": VISIT},
+            object(),
+        )
+    )
+    assert begin_res.editable is True
+    grant_id = begin_res.grant_id
+    staged_path = begin_res.staged_path
+    assert grant_id and staged_path
+
+    # Perform one valid op so undo_stack depth == 1.
+    applied = _run(
+        dispatch(
+            "slides.apply_ops",
+            {
+                "grant_id": grant_id,
+                "staged_path": staged_path,
+                "ops": [{"op": "set_notes", "slideIndex": 1, "notes": "First edit"}],
+            },
+            object(),
+        )
+    ).model_dump()
+    assert applied["undoDepth"] == 1
+
+    real_overwrite = backend._overwrite_staged_in_place
+    overwrite_calls = {"n": 0}
+
+    def fail_both_overwrites(path: Path, data: bytes) -> None:
+        overwrite_calls["n"] += 1
+        # Simulate a truncated partial write on disk followed by short-write / fsync failure.
+        path.write_bytes(data[:16])
+        raise OSError("simulated short write / sync failure")
+
+    monkeypatch.setattr(backend, "_overwrite_staged_in_place", fail_both_overwrites)
+
+    with pytest.raises(PluginCommandError, match="unknown state"):
+        _run(
+            dispatch(
+                "slides.apply_ops",
+                {
+                    "grant_id": grant_id,
+                    "staged_path": staged_path,
+                    "ops": [{"op": "undo"}],
+                },
+                object(),
+            )
+        )
+
+    # Restore real overwrite; both undo overwrite and rollback overwrite were attempted.
+    monkeypatch.setattr(backend, "_overwrite_staged_in_place", real_overwrite)
+    assert overwrite_calls["n"] == 2
+
+    hist = backend._get_history(grant_id)
+    assert hist.unknown_stage_reason is not None
+    assert file_edit.get_binary_edit_grant_taint(grant_id) is not None
+
+    val_res = _run(
+        dispatch(
+            "slides.validate",
+            {"grant_id": grant_id, "staged_path": staged_path},
+            object(),
+        )
+    ).model_dump()
+    assert val_res["valid"] is False
+    assert val_res["errors"]
+
+    # Subsequent apply_ops / undo / redo must all be refused.
+    for bad_ops in ([{"op": "undo"}], [{"op": "redo"}], [{"op": "set_notes", "slideIndex": 1, "notes": "x"}]):
+        with pytest.raises(PluginCommandError, match="unknown state"):
+            _run(
+                dispatch(
+                    "slides.apply_ops",
+                    {
+                        "grant_id": grant_id,
+                        "staged_path": staged_path,
+                        "ops": bad_ops,
+                    },
+                    object(),
+                )
+            )
+
+    save_res = _run(
+        dispatch(
+            "workspace.save_binary_file_edit",
+            {
+                "grant_id": grant_id,
+                "path": str(deck_path),
+                "staged_path": staged_path,
+                "action_id": "act-undo-overwrite-taint",
+                "confirmed": True,
+                "visit_id": VISIT,
+            },
+            object(),
+        )
+    ).model_dump()
+    assert save_res["status"] == "refused"
+    assert save_res["refusal"] == "stage_invalid"
+    assert deck_path.read_bytes() == original_bytes
+
+    discard_res = _run(
+        dispatch(
+            "workspace.discard_binary_file_edit",
+            {"grant_id": grant_id, "visit_id": VISIT},
+            object(),
+        )
+    ).model_dump()
+    assert discard_res["discarded"] is True
+    assert not Path(staged_path).exists()
+
+
+def test_overwrite_staged_in_place_raises_on_zero_byte_write(tmp_path: Path, monkeypatch):
+    from lens_slides import backend
+
+    target = tmp_path / "staged.pptx"
+    target.write_bytes(b"initial-bytes")
+    monkeypatch.setattr(backend.os, "write", lambda _fd, _buf: 0)
+    with pytest.raises(OSError, match="Short write"):
+        backend._overwrite_staged_in_place(target, b"replacement-bytes")

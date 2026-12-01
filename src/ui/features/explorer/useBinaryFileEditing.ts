@@ -119,6 +119,8 @@ export function useBinaryFileEditing({
 
   const mountedRef = useRef(true);
   const epochRef = useRef(0);
+  const dirtyRevisionRef = useRef(0);
+  const validatedRevisionRef = useRef<number | null>(null);
   const surfaceIdRef = useRef(surfaceId ?? null);
   surfaceIdRef.current = surfaceId ?? null;
   const filePathRef = useRef(file?.path ?? null);
@@ -142,6 +144,7 @@ export function useBinaryFileEditing({
     opening,
     validating,
     savePending,
+    validatedClean,
   });
   stateRef.current = {
     editingPath,
@@ -155,6 +158,7 @@ export function useBinaryFileEditing({
     opening,
     validating,
     savePending,
+    validatedClean,
   };
 
   const filePath = file?.path ?? null;
@@ -181,6 +185,22 @@ export function useBinaryFileEditing({
   );
 
   const clearLocalEditState = useCallback(() => {
+    validatedRevisionRef.current = null;
+    dirtyRevisionRef.current += 1;
+    stateRef.current = {
+      ...stateRef.current,
+      editingPath: null,
+      binarySession: null,
+      sessionVisitId: null,
+      dirty: false,
+      editCount: 0,
+      confirmingSave: false,
+      validating: false,
+      savePending: false,
+      saveError: null,
+      validationError: null,
+      validatedClean: false,
+    };
     setEditingPath(null);
     setBinarySession(null);
     setSessionVisitId(null);
@@ -323,25 +343,49 @@ export function useBinaryFileEditing({
   );
 
   const handleDirtyChange = useCallback((nextDirty: boolean, nextCount?: number) => {
-    setDirty(nextDirty);
-    if (typeof nextCount === "number" && Number.isFinite(nextCount)) {
-      setEditCount(Math.max(0, Math.floor(nextCount)));
-    } else if (!nextDirty) {
-      setEditCount(0);
-    } else {
-      setEditCount((prev) => (prev > 0 ? prev : 1));
+    const normalizedCount =
+      typeof nextCount === "number" && Number.isFinite(nextCount)
+        ? Math.max(0, Math.floor(nextCount))
+        : nextDirty
+          ? stateRef.current.editCount > 0
+            ? stateRef.current.editCount
+            : 1
+          : 0;
+    const countChanged = normalizedCount !== stateRef.current.editCount;
+    if (nextDirty || countChanged) {
+      dirtyRevisionRef.current += 1;
     }
+    stateRef.current.dirty = nextDirty;
+    stateRef.current.editCount = normalizedCount;
+    setDirty(nextDirty);
+    setEditCount(normalizedCount);
     if (nextDirty) {
+      validatedRevisionRef.current = null;
+      stateRef.current.validatedClean = false;
+      stateRef.current.confirmingSave = false;
+      stateRef.current.validationError = null;
+      stateRef.current.saveError = null;
       setValidationError(null);
       setSaveError(null);
       setValidatedClean(false);
+      setConfirmingSave(false);
+    } else if (countChanged) {
+      validatedRevisionRef.current = null;
+      stateRef.current.validatedClean = false;
+      stateRef.current.confirmingSave = false;
+      setValidatedClean(false);
+      setConfirmingSave(false);
     }
   }, []);
 
   const handleValidationErrorChange = useCallback(
     (err: SeatedFileEditorValidationError | null) => {
+      stateRef.current.validationError = err;
       setValidationError(err);
       if (err) {
+        validatedRevisionRef.current = null;
+        stateRef.current.confirmingSave = false;
+        stateRef.current.validatedClean = false;
         setConfirmingSave(false);
         setValidatedClean(false);
       }
@@ -377,11 +421,19 @@ export function useBinaryFileEditing({
     const capturedVisitId = visitIdRef.current;
     const capturedFileVisit = fileVisitRef.current;
 
+    validatedRevisionRef.current = null;
+    dirtyRevisionRef.current += 1;
+    stateRef.current.opening = true;
+    stateRef.current.saveError = null;
+    stateRef.current.validationError = null;
+    stateRef.current.validatedClean = false;
+    stateRef.current.confirmingSave = false;
     setOpening(true);
     setOpenError(null);
     setSaveError(null);
     setValidationError(null);
     setValidatedClean(false);
+    setConfirmingSave(false);
 
     let result: WorkspaceBinaryFileEditBeginResult;
     try {
@@ -393,6 +445,7 @@ export function useBinaryFileEditing({
         filePathRef.current === targetPath &&
         fileVisitRef.current === capturedFileVisit;
       if (stillCurrent) {
+        stateRef.current.opening = false;
         setOpening(false);
         setOpenError(errorMessage(cause, "Could not open file for editing."));
       }
@@ -415,6 +468,7 @@ export function useBinaryFileEditing({
       return false;
     }
 
+    stateRef.current.opening = false;
     setOpening(false);
     if (!result.editable || !result.grant_id || !result.staged_path) {
       setOpenError(result.reason ?? "This file cannot be edited here.");
@@ -427,6 +481,21 @@ export function useBinaryFileEditing({
       sha256: result.sha256 ?? null,
       sizeBytes: result.size_bytes ?? null,
     });
+    validatedRevisionRef.current = null;
+    dirtyRevisionRef.current += 1;
+    stateRef.current = {
+      ...stateRef.current,
+      editingPath: targetPath,
+      binarySession: session,
+      sessionVisitId: capturedVisitId,
+      dirty: false,
+      editCount: 0,
+      confirmingSave: false,
+      savePending: false,
+      saveError: null,
+      validationError: null,
+      validatedClean: false,
+    };
     setAttemptId(epoch);
     setEditingPath(targetPath);
     setBinarySession(session);
@@ -450,6 +519,8 @@ export function useBinaryFileEditing({
   const discard = useCallback(async () => {
     if (stateRef.current.savePending) return;
     epochRef.current += 1;
+    validatedRevisionRef.current = null;
+    dirtyRevisionRef.current += 1;
     const current = stateRef.current;
     const wasDirty = current.dirty;
     try {
@@ -464,6 +535,7 @@ export function useBinaryFileEditing({
       );
     }
     if (!mountedRef.current) return;
+    stateRef.current.opening = false;
     setOpening(false);
     clearLocalEditState();
     if (wasDirty) {
@@ -474,12 +546,19 @@ export function useBinaryFileEditing({
   const runBeforeSaveValidation = useCallback(async (): Promise<boolean> => {
     const validator = beforeSaveValidateRef.current;
     if (!validator) {
+      validatedRevisionRef.current = dirtyRevisionRef.current;
+      stateRef.current.validationError = null;
+      stateRef.current.validatedClean = false;
       setValidationError(null);
       setValidatedClean(false);
       return true;
     }
     const epoch = epochRef.current;
     const targetPath = stateRef.current.editingPath;
+    const revBefore = dirtyRevisionRef.current;
+    stateRef.current.validating = true;
+    stateRef.current.validationError = null;
+    stateRef.current.saveError = null;
     setValidating(true);
     setValidationError(null);
     setSaveError(null);
@@ -492,6 +571,7 @@ export function useBinaryFileEditing({
       ) {
         return false;
       }
+      stateRef.current.validating = false;
       setValidating(false);
       if (!outcome.valid) {
         const errors = Array.isArray(outcome.errors) ? outcome.errors : [];
@@ -499,15 +579,31 @@ export function useBinaryFileEditing({
           errors.length > 0
             ? errors.join(" · ")
             : "Validation failed — original file untouched";
-        setValidationError({
+        const nextErr = {
           title: "officecli validate failed",
           message: detail,
           errors,
-        });
+        };
+        validatedRevisionRef.current = null;
+        stateRef.current.validationError = nextErr;
+        stateRef.current.confirmingSave = false;
+        stateRef.current.validatedClean = false;
+        setValidationError(nextErr);
         setConfirmingSave(false);
         setValidatedClean(false);
         return false;
       }
+      if (dirtyRevisionRef.current !== revBefore) {
+        validatedRevisionRef.current = null;
+        stateRef.current.confirmingSave = false;
+        stateRef.current.validatedClean = false;
+        setConfirmingSave(false);
+        setValidatedClean(false);
+        return false;
+      }
+      validatedRevisionRef.current = revBefore;
+      stateRef.current.validationError = null;
+      stateRef.current.validatedClean = true;
       setValidationError(null);
       setValidatedClean(true);
       return true;
@@ -519,11 +615,17 @@ export function useBinaryFileEditing({
       ) {
         return false;
       }
+      stateRef.current.validating = false;
       setValidating(false);
-      setValidationError({
+      const nextErr = {
         title: "officecli validate failed",
         message: errorMessage(cause, "Validation error — original file untouched"),
-      });
+      };
+      validatedRevisionRef.current = null;
+      stateRef.current.validationError = nextErr;
+      stateRef.current.confirmingSave = false;
+      stateRef.current.validatedClean = false;
+      setValidationError(nextErr);
       setConfirmingSave(false);
       setValidatedClean(false);
       return false;
@@ -544,6 +646,16 @@ export function useBinaryFileEditing({
     }
     const valid = await runBeforeSaveValidation();
     if (!valid || !mountedRef.current) return false;
+    if (
+      beforeSaveValidateRef.current &&
+      (validatedRevisionRef.current === null ||
+        validatedRevisionRef.current !== dirtyRevisionRef.current)
+    ) {
+      stateRef.current.confirmingSave = false;
+      setConfirmingSave(false);
+      return false;
+    }
+    stateRef.current.confirmingSave = true;
     setConfirmingSave(true);
     return true;
   }, [runBeforeSaveValidation]);
@@ -561,11 +673,22 @@ export function useBinaryFileEditing({
     }
     const valid = await runBeforeSaveValidation();
     if (!valid || !mountedRef.current) return false;
+    if (
+      beforeSaveValidateRef.current &&
+      (validatedRevisionRef.current === null ||
+        validatedRevisionRef.current !== dirtyRevisionRef.current)
+    ) {
+      stateRef.current.confirmingSave = false;
+      setConfirmingSave(false);
+      return false;
+    }
+    stateRef.current.confirmingSave = true;
     setConfirmingSave(true);
     return true;
   }, [runBeforeSaveValidation]);
 
   const cancelSaveConfirmation = useCallback(() => {
+    stateRef.current.confirmingSave = false;
     setConfirmingSave(false);
   }, []);
 
@@ -588,17 +711,44 @@ export function useBinaryFileEditing({
       ) {
         return "skipped";
       }
-      if (validateFirst) {
+      const validationStale =
+        validatedRevisionRef.current === null ||
+        validatedRevisionRef.current !== dirtyRevisionRef.current ||
+        !stateRef.current.validatedClean;
+      if (validateFirst || validationStale) {
         const valid = await runBeforeSaveValidation();
-        if (!valid) return "invalid";
+        if (!valid) {
+          stateRef.current.confirmingSave = false;
+          setConfirmingSave(false);
+          return "invalid";
+        }
       }
 
-      const targetPath = current.editingPath;
-      const session = current.binarySession;
-      const grantVisitId = current.sessionVisitId ?? visitIdRef.current;
+      if (
+        validatedRevisionRef.current === null ||
+        validatedRevisionRef.current !== dirtyRevisionRef.current
+      ) {
+        validatedRevisionRef.current = null;
+        stateRef.current.confirmingSave = false;
+        stateRef.current.validatedClean = false;
+        setConfirmingSave(false);
+        setValidatedClean(false);
+        return "invalid";
+      }
+
+      const latest = stateRef.current;
+      if (!latest.editingPath || !latest.binarySession) {
+        return "skipped";
+      }
+
+      const targetPath = latest.editingPath;
+      const session = latest.binarySession;
+      const grantVisitId = latest.sessionVisitId ?? visitIdRef.current;
       const epoch = epochRef.current;
       const actionId = createUserActionId();
 
+      stateRef.current.savePending = true;
+      stateRef.current.saveError = null;
       setSavePending(true);
       setSaveError(null);
 
@@ -617,8 +767,14 @@ export function useBinaryFileEditing({
           cause,
           `Could not save ${basenameOf(targetPath)}. Your edits are still staged.`,
         );
+        validatedRevisionRef.current = null;
+        stateRef.current.savePending = false;
+        stateRef.current.confirmingSave = false;
+        stateRef.current.validatedClean = false;
+        stateRef.current.saveError = message;
         setSavePending(false);
         setConfirmingSave(false);
+        setValidatedClean(false);
         setSaveError(message);
         showToast({ kind: "error", message });
         return "failed";
@@ -630,8 +786,14 @@ export function useBinaryFileEditing({
         const message =
           result.message ??
           `Could not save ${basenameOf(targetPath)}. Your edits are still staged.`;
+        validatedRevisionRef.current = null;
+        stateRef.current.savePending = false;
+        stateRef.current.confirmingSave = false;
+        stateRef.current.validatedClean = false;
+        stateRef.current.saveError = message;
         setSavePending(false);
         setConfirmingSave(false);
+        setValidatedClean(false);
         setSaveError(message);
         showToast({ kind: "error", message });
         return "failed";
@@ -655,6 +817,14 @@ export function useBinaryFileEditing({
       }
 
       // status === "saved"
+      validatedRevisionRef.current = null;
+      dirtyRevisionRef.current += 1;
+      stateRef.current.dirty = false;
+      stateRef.current.editCount = 0;
+      stateRef.current.confirmingSave = false;
+      stateRef.current.validationError = null;
+      stateRef.current.saveError = null;
+      stateRef.current.validatedClean = false;
       setDirty(false);
       setEditCount(0);
       setConfirmingSave(false);
@@ -696,15 +866,18 @@ export function useBinaryFileEditing({
           return "saved";
         }
         if (renewed.editable && renewed.grant_id && renewed.staged_path) {
+          const nextSession = Object.freeze({
+            grantId: renewed.grant_id,
+            stagedPath: renewed.staged_path,
+            sha256: renewed.sha256 ?? null,
+            sizeBytes: renewed.size_bytes ?? null,
+          });
+          validatedRevisionRef.current = null;
+          dirtyRevisionRef.current += 1;
+          stateRef.current.binarySession = nextSession;
+          stateRef.current.savePending = false;
           setAttemptId(rotateEpoch);
-          setBinarySession(
-            Object.freeze({
-              grantId: renewed.grant_id,
-              stagedPath: renewed.staged_path,
-              sha256: renewed.sha256 ?? null,
-              sizeBytes: renewed.size_bytes ?? null,
-            }),
-          );
+          setBinarySession(nextSession);
           setSavePending(false);
           return "saved";
         }

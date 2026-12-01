@@ -63,6 +63,7 @@ function createDeferred<T>() {
 
 type MockSlidesHarness = {
   validateResult: { valid: boolean; errors: string[] };
+  validateFn?: () => Promise<{ valid: boolean; errors: string[] }>;
   onDiscard: () => void;
   onExportPdf: () => void;
   latestProps: SeatedFileEditorProps | null;
@@ -88,7 +89,9 @@ function registerMockSlidesEditor(harness: MockSlidesHarness) {
           : "PPTX · 16:9 widescreen · 1.4 MB · officecli v1.0.87 (surgical OOXML)",
         right: `Slide 2 of 6 · ${props.mode === "edit" ? "Edit mode" : "Read mode"}`,
       });
-      props.registerBeforeSaveValidate(async () => harness.validateResult);
+      props.registerBeforeSaveValidate(async () =>
+        harness.validateFn ? harness.validateFn() : harness.validateResult,
+      );
       props.registerDiscardHandler(harness.onDiscard);
       props.registerExportPdfHandler(harness.onExportPdf);
       return () => {
@@ -580,5 +583,243 @@ describe("FileViewer binary fileEditors seat + C30 binary save flow", () => {
     expect(screen.getByRole("button", { name: "Edit file" }).getAttribute("title")).toContain(
       "50 MiB",
     );
+  });
+
+  it("invalidates open Save confirmation on subsequent dirty edit and never calls writer when re-validation fails", async () => {
+    const harness: MockSlidesHarness = {
+      validateResult: { valid: true, errors: [] },
+      onDiscard: vi.fn(),
+      onExportPdf: vi.fn(),
+      latestProps: null,
+    };
+    registerMockSlidesEditor(harness);
+
+    const onBeginBinaryFileEdit = vi.fn(
+      async (path: string): Promise<WorkspaceBinaryFileEditBeginResult> => ({
+        path,
+        editable: true,
+        reason: null,
+        grant_id: "grant-post-confirm",
+        staged_path: "/tmp/staging/grant-post-confirm.pptx",
+        size_bytes: 1_400_000,
+        sha256: "abc123",
+      }),
+    );
+    const onSaveBinaryFileEdit = vi.fn(
+      async (): Promise<WorkspaceFileEditSaveResult> => saveResult(),
+    );
+
+    const file = deckFile();
+    render(
+      <FileViewer
+        file={file}
+        openPaths={[file.path]}
+        activePath={file.path}
+        loading={false}
+        error={null}
+        treeOpen={false}
+        onToggleTree={vi.fn()}
+        onSelectFile={vi.fn()}
+        onCloseFile={vi.fn()}
+        canEditFile
+        fileVisit={1}
+        fileEditOwner="visit-post-confirm"
+        onBeginBinaryFileEdit={onBeginBinaryFileEdit}
+        onSaveBinaryFileEdit={onSaveBinaryFileEdit}
+        onDiscardBinaryFileEdit={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("mock-slides-editor").getAttribute("data-mode")).toBe("edit"),
+    );
+    expect(harness.latestProps?.saving).toBe(false);
+
+    // Dirty -> Save changes -> validator returns valid -> confirmation opens & seated editor sees saving=true.
+    fireEvent.click(screen.getByRole("button", { name: "Make 2 edits" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    const editBar = await waitFor(() => {
+      const bar = document.querySelector<HTMLElement>(".file-edit-bar")!;
+      expect(bar.getAttribute("data-confirming")).toBe("true");
+      return bar;
+    });
+    expect(within(editBar).getByRole("button", { name: "Save file" })).toBeTruthy();
+    expect(harness.latestProps?.saving).toBe(true);
+
+    // Report a subsequent dirty edit and switch validator to failure.
+    harness.validateResult = { valid: false, errors: ["stage invalid after edit"] };
+    fireEvent.click(screen.getByRole("button", { name: "Make 2 edits" }));
+
+    await waitFor(() => {
+      expect(editBar.getAttribute("data-confirming")).toBe("false");
+    });
+    expect(within(editBar).queryByRole("button", { name: "Save file" })).toBeNull();
+    expect(harness.latestProps?.saving).toBe(false);
+    expect(onSaveBinaryFileEdit).not.toHaveBeenCalled();
+
+    // Re-trigger Save changes -> validator rejects -> writer is NEVER called.
+    fireEvent.click(within(editBar).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => {
+      expect(editBar.getAttribute("data-error")).toBe("true");
+    });
+    expect(within(editBar).getByText(/stage invalid after edit/)).toBeTruthy();
+    expect(onSaveBinaryFileEdit).not.toHaveBeenCalled();
+  });
+
+  it("blocks same-tick dirty edit + confirmSave race via revision fence without calling writer", async () => {
+    const harness: MockSlidesHarness = {
+      validateResult: { valid: true, errors: [] },
+      onDiscard: vi.fn(),
+      onExportPdf: vi.fn(),
+      latestProps: null,
+    };
+    registerMockSlidesEditor(harness);
+
+    const onBeginBinaryFileEdit = vi.fn(
+      async (path: string): Promise<WorkspaceBinaryFileEditBeginResult> => ({
+        path,
+        editable: true,
+        reason: null,
+        grant_id: "grant-race",
+        staged_path: "/tmp/staging/grant-race.pptx",
+        size_bytes: 1_400_000,
+        sha256: "race123",
+      }),
+    );
+    const onSaveBinaryFileEdit = vi.fn(
+      async (): Promise<WorkspaceFileEditSaveResult> => saveResult(),
+    );
+
+    const file = deckFile();
+    render(
+      <FileViewer
+        file={file}
+        openPaths={[file.path]}
+        activePath={file.path}
+        loading={false}
+        error={null}
+        treeOpen={false}
+        onToggleTree={vi.fn()}
+        onSelectFile={vi.fn()}
+        onCloseFile={vi.fn()}
+        canEditFile
+        fileVisit={1}
+        fileEditOwner="visit-race"
+        onBeginBinaryFileEdit={onBeginBinaryFileEdit}
+        onSaveBinaryFileEdit={onSaveBinaryFileEdit}
+        onDiscardBinaryFileEdit={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("mock-slides-editor").getAttribute("data-mode")).toBe("edit"),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Make 2 edits" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    const saveFileBtn = await screen.findByRole("button", { name: "Save file" });
+
+    // Switch validator to failure and fire onDirtyChange + confirmSave in the SAME tick.
+    harness.validateResult = { valid: false, errors: ["stage invalid after same-tick edit"] };
+    await act(async () => {
+      harness.latestProps!.onDirtyChange(true, 3);
+      fireEvent.click(saveFileBtn);
+      await Promise.resolve();
+    });
+
+    const editBar = document.querySelector<HTMLElement>(".file-edit-bar")!;
+    await waitFor(() => {
+      expect(editBar.getAttribute("data-error")).toBe("true");
+    });
+    expect(editBar.getAttribute("data-confirming")).toBe("false");
+    expect(within(editBar).getByText(/stage invalid after same-tick edit/)).toBeTruthy();
+    expect(onSaveBinaryFileEdit).not.toHaveBeenCalled();
+  });
+
+  it("refuses in-flight validation if dirty edit arrives mid-validate and gates Save & Leave on validation", async () => {
+    const deferredValidate = createDeferred<{ valid: boolean; errors: string[] }>();
+    const harness: MockSlidesHarness = {
+      validateResult: { valid: true, errors: [] },
+      validateFn: () => deferredValidate.promise,
+      onDiscard: vi.fn(),
+      onExportPdf: vi.fn(),
+      latestProps: null,
+    };
+    registerMockSlidesEditor(harness);
+
+    const onBeginBinaryFileEdit = vi.fn(
+      async (path: string): Promise<WorkspaceBinaryFileEditBeginResult> => ({
+        path,
+        editable: true,
+        reason: null,
+        grant_id: "grant-inflight",
+        staged_path: "/tmp/staging/grant-inflight.pptx",
+        size_bytes: 1_400_000,
+        sha256: "inflight123",
+      }),
+    );
+    const onSaveBinaryFileEdit = vi.fn(
+      async (): Promise<WorkspaceFileEditSaveResult> => saveResult(),
+    );
+
+    const file = deckFile();
+    render(
+      <FileViewer
+        file={file}
+        openPaths={[file.path]}
+        activePath={file.path}
+        loading={false}
+        error={null}
+        treeOpen={false}
+        onToggleTree={vi.fn()}
+        onSelectFile={vi.fn()}
+        onCloseFile={vi.fn()}
+        canEditFile
+        fileVisit={1}
+        fileEditOwner="visit-inflight"
+        onBeginBinaryFileEdit={onBeginBinaryFileEdit}
+        onSaveBinaryFileEdit={onSaveBinaryFileEdit}
+        onDiscardBinaryFileEdit={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("mock-slides-editor").getAttribute("data-mode")).toBe("edit"),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Make 2 edits" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => {
+      expect(harness.latestProps?.saving).toBe(true);
+    });
+
+    // A dirty change arrives while async validation is in flight.
+    await act(async () => {
+      harness.latestProps!.onDirtyChange(true, 3);
+      deferredValidate.resolve({ valid: true, errors: [] });
+      await Promise.resolve();
+    });
+
+    const editBar = document.querySelector<HTMLElement>(".file-edit-bar")!;
+    expect(editBar.getAttribute("data-confirming")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Save file" })).toBeNull();
+    expect(onSaveBinaryFileEdit).not.toHaveBeenCalled();
+
+    // Now test Save & Leave validation gate: switch validateFn back to harness.validateResult (failing).
+    harness.validateFn = undefined;
+    harness.validateResult = { valid: false, errors: ["stage invalid on leave"] };
+    fireEvent.click(screen.getByRole("button", { name: "Read mode" }));
+    expect(screen.getByText("Unsaved changes in q4-lens-launch.pptx")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save & switch to Read" }));
+
+    await waitFor(() => {
+      expect(editBar.getAttribute("data-error")).toBe("true");
+    });
+    expect(within(editBar).getByText(/stage invalid on leave/)).toBeTruthy();
+    expect(screen.getByTestId("mock-slides-editor").getAttribute("data-mode")).toBe("edit");
+    expect(onSaveBinaryFileEdit).not.toHaveBeenCalled();
   });
 });

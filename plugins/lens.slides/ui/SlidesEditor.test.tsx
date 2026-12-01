@@ -2014,4 +2014,190 @@ describe("T-519 Bob hold controls — stage failure retention & export completen
       ).toBe(false);
     }
   });
+
+  it("freezes SlidesEditor mutations during validation & confirmation, flushes debounced edits cleanly on Save/Export/Save & Leave, and gates undo/redo", async () => {
+    const backend = createFakeSlidesBackend();
+    const validateGate = createDeferred<void>();
+    let gateNextValidate = false;
+    const controlledInvoke = asInvoke(
+      async <T = unknown,>(verb: string, args: Record<string, unknown> = {}): Promise<T> => {
+        if (verb === "validate" && gateNextValidate) {
+          gateNextValidate = false;
+          await validateGate.promise;
+        }
+        return backend.invoke<T>(verb, args);
+      },
+    );
+
+    const notify = vi.fn();
+    const exportSlidesPdf = vi.fn(async () => ({ saved: true, path: "/tmp/synced.pdf" }));
+    window.lensElectron = { exportSlidesPdf } as unknown as Window["lensElectron"];
+
+    registerFileEditor({
+      id: "lens.slides:slides",
+      pluginId: "lens.slides",
+      title: "Slides",
+      extensions: [".pptx", ".ppt"],
+      binaryCapable: true,
+      maxEditBytes: FIFTY_MIB,
+      Component: (seatProps) => (
+        <SlidesEditor {...seatProps} invoke={controlledInvoke} notify={notify} />
+      ),
+    });
+
+    let grantSeq = 0;
+    const onBegin = vi.fn(
+      async (path: string): Promise<WorkspaceBinaryFileEditBeginResult> => ({
+        path,
+        editable: true,
+        reason: null,
+        grant_id: `grant-freeze-${++grantSeq}`,
+        staged_path: `/tmp/staging/freeze-${grantSeq}.pptx`,
+        size_bytes: 1_468_006,
+        sha256: `freeze-${grantSeq}`,
+      }),
+    );
+    const onSave = vi.fn(
+      async (): Promise<WorkspaceFileEditSaveResult> => {
+        backend.commitStagedToSaved();
+        return {
+          status: "saved",
+          refusal: null,
+          message: null,
+          path: "/decks/q4-lens-launch.pptx",
+          written: true,
+          replayed: false,
+          size_bytes: 1_468_006,
+        };
+      },
+    );
+    const onDiscard = vi.fn(
+      async (grantId: string): Promise<WorkspaceBinaryFileEditDiscardResult> => ({
+        discarded: true,
+        grant_id: grantId,
+        reason: null,
+      }),
+    );
+
+    const file = makeDeckFile();
+    render(
+      <FileViewer
+        file={file}
+        openPaths={[file.path]}
+        activePath={file.path}
+        loading={false}
+        error={null}
+        treeOpen={false}
+        onToggleTree={vi.fn()}
+        onSelectFile={vi.fn()}
+        onCloseFile={vi.fn()}
+        canEditFile
+        fileVisit={1}
+        fileEditOwner="visit-freeze"
+        onBeginBinaryFileEdit={onBegin}
+        onSaveBinaryFileEdit={onSave}
+        onDiscardBinaryFileEdit={onDiscard}
+      />,
+    );
+
+    await screen.findByTestId("slides-canvas");
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await screen.findByTestId("slides-edit-toolbar");
+
+    // 1. Type a debounced inline title edit (not yet flushed to backend).
+    const titleEl = document.querySelector<HTMLElement>(
+      '.sl-el[data-path="/slide[1]/shape[@id=2]"]',
+    )!;
+    fireEvent.click(titleEl);
+    const editorInput = await screen.findByTestId("slides-inline-text-editor");
+    fireEvent.change(editorInput, { target: { value: "Flushed On Save" } });
+    expect(backend.getStagedSlides()[0]?.title).toBe("Native Files & Agent Workbench");
+
+    // 2. Click Save changes with validation gated -> debounced set_text flushes, then validating freezes mutations.
+    gateNextValidate = true;
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => {
+      expect(backend.getStagedSlides()[0]?.title).toBe("Flushed On Save");
+    });
+    // While validating, toolbar & filmstrip buttons are frozen (disabled) and keyboard undo does not fire apply_ops.
+    expect((screen.getByRole("button", { name: "Bold" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Add slide" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(true);
+    const applyCallsDuringValidate = backend.calls.filter((c) => c.verb === "apply_ops").length;
+    fireEvent.keyDown(document, { key: "z", ctrlKey: true });
+    expect(backend.calls.filter((c) => c.verb === "apply_ops").length).toBe(applyCallsDuringValidate);
+
+    // Resolve validate -> confirmation opens cleanly and mutations remain frozen!
+    await act(async () => {
+      validateGate.resolve();
+      await Promise.resolve();
+    });
+    const editBar = await waitFor(() => {
+      const bar = document.querySelector<HTMLElement>(".file-edit-bar")!;
+      expect(bar.getAttribute("data-confirming")).toBe("true");
+      return bar;
+    });
+    expect((screen.getByRole("button", { name: "Insert text box" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Add slide" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Speaker notes") as HTMLTextAreaElement).readOnly).toBe(true);
+    fireEvent.change(screen.getByLabelText("Speaker notes"), {
+      target: { value: "Should be blocked while confirming" },
+    });
+    fireEvent.keyDown(document, { key: "z", ctrlKey: true });
+    expect(backend.calls.filter((c) => c.verb === "apply_ops").length).toBe(applyCallsDuringValidate);
+
+    // 3. Cancel confirmation -> undo & redo work again cleanly.
+    fireEvent.click(within(editBar).getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => {
+      expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(false);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => {
+      expect(backend.getStagedSlides()[0]?.title).toBe("Native Files & Agent Workbench");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Redo" }));
+    await waitFor(() => {
+      expect(backend.getStagedSlides()[0]?.title).toBe("Flushed On Save");
+    });
+
+    // 4. Edit speaker notes (debounced) and trigger Export PDF -> ensureStageSyncedForOutput flushes notes first.
+    fireEvent.change(screen.getByLabelText("Speaker notes"), {
+      target: { value: "Notes flushed by Export PDF" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Export PDF" }));
+    await waitFor(() => expect(exportSlidesPdf).toHaveBeenCalledTimes(1));
+    expect(backend.getStagedSlides()[0]?.notes).toBe("Notes flushed by Export PDF");
+
+    // 5. Save & Leave validation gate: fail validation first -> refuses leave, then pass -> saves & switches to Read.
+    backend.setValidateResult({ valid: false, errors: ["broken slide ref on leave"] });
+    fireEvent.click(screen.getByRole("button", { name: "Read mode" }));
+    expect(screen.getByText("Unsaved changes in q4-lens-launch.pptx")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save & switch to Read" }));
+    await waitFor(() => {
+      expect(editBar.getAttribute("data-error")).toBe("true");
+    });
+    expect(onSave).not.toHaveBeenCalled();
+
+    backend.setValidateResult({ valid: true, errors: [] });
+    fireEvent.click(within(editBar).getByRole("button", { name: "Retry validate" }));
+    await waitFor(() => {
+      expect(editBar.getAttribute("data-confirming")).toBe("true");
+    });
+    fireEvent.click(within(editBar).getByRole("button", { name: "Save file" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+
+    // Make a new edit on the rotated session and verify Save & switch to Read succeeds cleanly.
+    await waitFor(() => {
+      expect((screen.getByRole("button", { name: "Bold" }) as HTMLButtonElement).disabled).toBe(false);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Bold" }));
+    await waitFor(() => expect(screen.getByText("Unsaved · 1 edit")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Read mode" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save & switch to Read" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.getByTestId("slides-editor").getAttribute("data-mode")).toBe("read"),
+    );
+  });
 });

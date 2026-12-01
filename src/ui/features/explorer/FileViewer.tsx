@@ -1070,7 +1070,11 @@ export function FileViewer({
             visitId={fileEditOwner ?? ""}
             mode={binaryEditing.editing ? "edit" : "read"}
             dirty={binaryEditing.dirty}
-            saving={binaryEditing.savePending}
+            saving={
+              binaryEditing.savePending ||
+              binaryEditing.validating ||
+              binaryEditing.confirmingSave
+            }
             binarySession={binaryEditing.binarySession}
             onDirtyChange={binaryEditing.handleDirtyChange}
             onValidationErrorChange={binaryEditing.handleValidationErrorChange}

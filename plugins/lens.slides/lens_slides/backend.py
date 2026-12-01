@@ -29,6 +29,7 @@ import re
 import stat
 import tempfile
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -226,6 +227,13 @@ def _unknown_stage_reason_for(grant_id: str) -> str | None:
     return file_edit.get_binary_edit_grant_taint(grant_id)
 
 
+def _taint_unknown_stage(grant_id: str, reason: str) -> None:
+    hist = _get_history(grant_id)
+    with _HISTORY_LOCK:
+        hist.unknown_stage_reason = reason
+    file_edit.taint_binary_edit_grant(grant_id, reason)
+
+
 def _clear_history_state(grant_id: str) -> None:
     with _HISTORY_LOCK:
         _HISTORIES.pop(grant_id, None)
@@ -277,6 +285,8 @@ def _write_private_file(path: Path, data: bytes) -> None:
         view = memoryview(data)
         while view:
             written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("Short write while writing snapshot file.")
             view = view[written:]
         os.fchmod(fd, 0o600)
         os.fsync(fd)
@@ -293,6 +303,8 @@ def _overwrite_staged_in_place(staged_path: Path, data: bytes) -> None:
         view = memoryview(data)
         while view:
             written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("Short write while updating staged presentation.")
             view = view[written:]
         os.fsync(fd)
     finally:
@@ -786,6 +798,71 @@ def _inspect_sync(body: SlidesInspectArgs) -> SlidesInspectResult:
     )
 
 
+def _run_staged_mutation_or_taint(
+    grant_id: str,
+    staged: Path,
+    staging_dir: Path,
+    *,
+    binary: Path,
+    label: str,
+    mutate_fn: Callable[[], None],
+) -> tuple[dict[str, Any], Path]:
+    """Execute a staged pptx mutation behind strict pre/post close + rollback-or-taint."""
+    unknown_reason = _unknown_stage_reason_for(grant_id)
+    if unknown_reason:
+        raise PluginCommandError(unknown_reason, kind="io")
+
+    try:
+        close_officecli_session(staged, binary=binary, strict=True)
+    except OfficeCliError as exc:
+        reason = (
+            f"Staged presentation is in an unknown state before {label} "
+            f"({exc}). Abandon edits and reopen Edit from disk."
+        )
+        _taint_unknown_stage(grant_id, reason)
+        raise PluginCommandError(reason, kind="io") from exc
+
+    pre_snap = _snapshot_staged(grant_id, staged, staging_dir)
+    flushed_cleanly = False
+    try:
+        mutate_fn()
+        deck = inspect_pptx_file(staged, binary=binary, close_after=False)
+        # Flush all mutations to disk strictly: a failed or timed-out close is an
+        # unknown stage outcome, never a positive flush.
+        close_officecli_session(staged, binary=binary, strict=True)
+        flushed_cleanly = True
+    except BaseException as exc:
+        if not flushed_cleanly:
+            rollback_confirmed = False
+            try:
+                closed_for_rollback = close_officecli_session(staged, binary=binary)
+                if closed_for_rollback:
+                    rollback_bytes = _read_regular_bytes(pre_snap, MAX_SLIDES_EDIT_BYTES)
+                    _overwrite_staged_in_place(staged, rollback_bytes)
+                    rollback_confirmed = True
+            except BaseException:
+                logger.exception("Failed to roll back staged pptx after %s error", label)
+            finally:
+                _unlink_quiet(pre_snap)
+
+            if not rollback_confirmed:
+                reason = (
+                    f"Staged presentation is in an unknown state after failed {label} "
+                    f"close/rollback ({exc}). Abandon edits and reopen Edit from disk."
+                )
+                _taint_unknown_stage(grant_id, reason)
+                raise PluginCommandError(reason, kind="io") from exc
+        else:
+            _unlink_quiet(pre_snap)
+        if isinstance(exc, PluginCommandError):
+            raise
+        if isinstance(exc, OfficeCliError):
+            raise PluginCommandError(str(exc)) from exc
+        raise PluginCommandError(f"Could not apply {label}: {exc}", kind="io") from exc
+
+    return deck, pre_snap
+
+
 def _apply_ops_sync(body: SlidesApplyOpsArgs) -> SlidesApplyOpsResult:
     try:
         staged = file_edit.verify_binary_staged_path(body.grant_id, body.staged_path)
@@ -811,34 +888,40 @@ def _apply_ops_sync(body: SlidesApplyOpsArgs) -> SlidesApplyOpsResult:
             **_history_flags(body.grant_id),
         )
 
-    # Single-step undo / redo snapshot restore.
+    # Single-step undo / redo snapshot restore through the shared rollback-or-taint fence.
     if len(ops) == 1 and ops[0].get("op") in {"undo", "redo"}:
-        kind = ops[0]["op"]
+        kind = str(ops[0]["op"])
         hist = _get_history(body.grant_id)
         applied = 0
         with _HISTORY_LOCK:
             src_stack = hist.undo_stack if kind == "undo" else hist.redo_stack
             dst_stack = hist.redo_stack if kind == "undo" else hist.undo_stack
             if src_stack:
-                close_officecli_session(staged, binary=exe)
-                current_snap = _snapshot_staged(body.grant_id, staged, staging_dir)
-                target_snap = src_stack.pop()
-                try:
+                target_snap = src_stack[-1]
+
+                def _apply_history_restore() -> None:
                     target_bytes = _read_regular_bytes(target_snap, MAX_SLIDES_EDIT_BYTES)
                     _overwrite_staged_in_place(staged, target_bytes)
-                except BaseException:
-                    src_stack.append(target_snap)
-                    _unlink_quiet(current_snap)
-                    raise
+
+                deck, current_snap = _run_staged_mutation_or_taint(
+                    body.grant_id,
+                    staged,
+                    staging_dir,
+                    binary=exe,
+                    label=kind,
+                    mutate_fn=_apply_history_restore,
+                )
+                src_stack.pop()
                 dst_stack.append(current_snap)
                 while len(dst_stack) > MAX_UNDO_STEPS:
                     _unlink_quiet(dst_stack.pop(0))
                 _unlink_quiet(target_snap)
                 applied = 1
-        try:
-            deck = inspect_pptx_file(staged, binary=exe, close_after=True)
-        except OfficeCliError as exc:
-            raise PluginCommandError(str(exc)) from exc
+            else:
+                try:
+                    deck = inspect_pptx_file(staged, binary=exe, close_after=True)
+                except OfficeCliError as exc:
+                    raise PluginCommandError(str(exc)) from exc
         return SlidesApplyOpsResult(
             stagedPath=str(staged),
             applied=applied,
@@ -846,51 +929,21 @@ def _apply_ops_sync(body: SlidesApplyOpsArgs) -> SlidesApplyOpsResult:
             **_history_flags(body.grant_id),
         )
 
-    # Normal mutating batch: capture pre-op snapshot for atomic rollback + undo.
-    close_officecli_session(staged, binary=exe)
-    pre_snap = _snapshot_staged(body.grant_id, staged, staging_dir)
-    flushed_cleanly = False
-    try:
+    # Normal mutating batch through the same shared rollback-or-taint fence.
+    def _apply_batch() -> None:
         for op_spec in ops:
             if not isinstance(op_spec, dict):
                 raise PluginCommandError("Each op must be an object.")
             _apply_single_op(staged, op_spec, binary=exe)
-        deck = inspect_pptx_file(staged, binary=exe, close_after=False)
-        # Flush all mutations to disk strictly: a failed or timed-out close is an
-        # unknown stage outcome, never a positive flush.
-        close_officecli_session(staged, binary=exe, strict=True)
-        flushed_cleanly = True
-    except BaseException as exc:
-        if not flushed_cleanly:
-            rollback_confirmed = False
-            try:
-                closed_for_rollback = close_officecli_session(staged, binary=exe)
-                if closed_for_rollback:
-                    rollback_bytes = _read_regular_bytes(pre_snap, MAX_SLIDES_EDIT_BYTES)
-                    _overwrite_staged_in_place(staged, rollback_bytes)
-                    rollback_confirmed = True
-            except BaseException:
-                logger.exception("Failed to roll back staged pptx after op error")
-            finally:
-                _unlink_quiet(pre_snap)
 
-            if not rollback_confirmed:
-                reason = (
-                    f"Staged presentation is in an unknown state after failed OfficeCLI "
-                    f"close/rollback ({exc}). Abandon edits and reopen Edit from disk."
-                )
-                hist = _get_history(body.grant_id)
-                with _HISTORY_LOCK:
-                    hist.unknown_stage_reason = reason
-                file_edit.taint_binary_edit_grant(body.grant_id, reason)
-                raise PluginCommandError(reason, kind="io") from exc
-        else:
-            _unlink_quiet(pre_snap)
-        if isinstance(exc, PluginCommandError):
-            raise
-        if isinstance(exc, OfficeCliError):
-            raise PluginCommandError(str(exc)) from exc
-        raise
+    deck, pre_snap = _run_staged_mutation_or_taint(
+        body.grant_id,
+        staged,
+        staging_dir,
+        binary=exe,
+        label="OfficeCLI",
+        mutate_fn=_apply_batch,
+    )
 
     hist = _get_history(body.grant_id)
     with _HISTORY_LOCK:

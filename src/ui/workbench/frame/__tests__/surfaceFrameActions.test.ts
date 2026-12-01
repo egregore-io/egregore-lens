@@ -19,6 +19,10 @@ const ALL: SurfaceFrameActionId[] = [
   "split-down",
   "move-to-main",
   "move-to-right",
+  "dock-left",
+  "dock-right",
+  "dock-center",
+  "dock-bottom",
   "pop-out",
   "pop-out-window",
   "copy-link",
@@ -98,15 +102,30 @@ describe("one action list, placements differ only by policy", () => {
     }
   });
 
-  it("a popped-out surface only closes; its own window has no extra controls", () => {
+  it("floating overlays offer dock actions in More menu while modal overlays and windows stay clean", () => {
     expect(rowIds("overlay")).toEqual(["close"]);
-    expect(menuIds("overlay")).toEqual([]);
+    expect(menuIds("overlay")).toEqual([
+      "dock-left",
+      "dock-right",
+      "dock-center",
+      "dock-bottom",
+      "copy-link",
+      "close",
+    ]);
+    // Modal overlay with only `close` handler has zero menu items (no More button).
+    expect(
+      surfaceFrameMenuActions({
+        placement: "overlay",
+        title: "Ticket modal",
+        handlers: { close: vi.fn() },
+      }),
+    ).toEqual([]);
     expect(rowIds("window")).toEqual([]);
     expect(menuIds("window")).toEqual([]);
   });
 
-  it("no dock control exists in any placement", () => {
-    for (const placement of ["main", "split", "rail", "overlay", "window"] as const) {
+  it("no dock control exists in tiled or window placements", () => {
+    for (const placement of ["main", "split", "rail", "window"] as const) {
       for (const action of surfaceFrameActions(input(placement))) {
         expect(action.id).not.toMatch(/dock/i);
         expect(action.label).not.toMatch(/dock/i);

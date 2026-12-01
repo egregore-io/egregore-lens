@@ -31,6 +31,61 @@ export function clampFloatingOrigin(
 
 export type Bounds = Point & { width: number; height: number };
 
+export type ResizeEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+
+export const MIN_FLOATING_WIDTH = 360;
+export const MIN_FLOATING_HEIGHT = 240;
+
+/**
+ * Compute resized floating-surface bounds for an 8-direction edge/corner drag.
+ * Enforces minimum width/height without shifting the opposite anchor edge,
+ * and clamps all dragged edges inside the viewport.
+ */
+export function clampResizedBounds(
+  base: Bounds,
+  edge: ResizeEdge,
+  dx: number,
+  dy: number,
+  viewport: Viewport,
+  minSize: { width: number; height: number } = {
+    width: MIN_FLOATING_WIDTH,
+    height: MIN_FLOATING_HEIGHT,
+  },
+): Bounds {
+  const safeDx = Number.isFinite(dx) ? dx : 0;
+  const safeDy = Number.isFinite(dy) ? dy : 0;
+  const minW = Math.min(minSize.width, Math.max(1, viewport.width));
+  const minH = Math.min(minSize.height, Math.max(1, viewport.height));
+
+  let left = base.x;
+  let top = base.y;
+  let right = base.x + base.width;
+  let bottom = base.y + base.height;
+
+  if (edge.includes("w")) {
+    const maxLeft = right - minW;
+    left = Math.max(0, Math.min(maxLeft, base.x + safeDx));
+  } else if (edge.includes("e")) {
+    const minRight = left + minW;
+    right = Math.min(viewport.width, Math.max(minRight, base.x + base.width + safeDx));
+  }
+
+  if (edge.includes("n")) {
+    const maxTop = bottom - minH;
+    top = Math.max(0, Math.min(maxTop, base.y + safeDy));
+  } else if (edge.includes("s")) {
+    const minBottom = top + minH;
+    bottom = Math.min(viewport.height, Math.max(minBottom, base.y + base.height + safeDy));
+  }
+
+  return {
+    x: left,
+    y: top,
+    width: right - left,
+    height: bottom - top,
+  };
+}
+
 /**
  * Clamp floating-surface bounds so the WHOLE window is visible. Parking a
  * float partially off-left is allowed mid-drag (clampFloatingOrigin), but a

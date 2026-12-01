@@ -1,7 +1,9 @@
 import {
   isOptionalRegion,
   TILING_REGION_IDS,
+  type FloatingDockTarget,
   type FloatingOverlay,
+  type FloatingSnapAnchor,
   type MaximizedSurface,
   type OptionalRegionId,
   type RegionId,
@@ -53,6 +55,7 @@ import {
   cardinalOccupant,
   regionHasExclusiveOccupant,
   singletonReturnConflict,
+  surfaceDefinitionKey,
 } from "./surfaceCardinality";
 import { FILES_SCAFFOLD_KEY, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
 import { BROWSER_SURFACE_TITLE } from "@/ui/features/browser/browserSurface";
@@ -2117,6 +2120,16 @@ export function floatSurface(
   if (!regionId) return state;
 
   const region = cloneRegion(state.regions[regionId]);
+  const sourceLeaf = region.tree ? findLeaf(region.tree, surfaceId) : null;
+  const tabIndex = sourceLeaf
+    ? leafSurfaceIds(sourceLeaf).indexOf(surfaceId)
+    : -1;
+  const returnTo: FloatingSnapAnchor = {
+    region: regionId === "left" ? "main" : regionId,
+    ...(sourceLeaf ? { leafId: sourceLeaf.id } : {}),
+    ...(tabIndex >= 0 ? { tabIndex } : {}),
+  };
+
   const nextTree = region.tree ? closeLeaf(region.tree, surfaceId) : null;
   let next: WorkbenchLayoutState;
   if (nextTree === null && isOptionalRegion(regionId)) {
@@ -2138,6 +2151,7 @@ export function floatSurface(
   const overlay: FloatingOverlay = {
     id: ids("overlay"),
     ref: { type: "surface", surfaceId },
+    returnTo,
     bounds: { ...DEFAULT_FLOATING_BOUNDS, ...bounds },
     state: "normal",
     zIndex: nextFloatingZ(next.floating),
@@ -2149,6 +2163,118 @@ export function floatSurface(
     activeSurfaceId: surfaceId,
     activeRegionId: regionId,
   }, ids);
+}
+
+function surfaceMatchesOpenInput(
+  surface: SurfaceInstance,
+  input: SurfaceOpenInput,
+): boolean {
+  if (matchesCrossRegionSurface(surface, input)) return true;
+  if (
+    input.cardinality === 1 &&
+    surface.cardinality === 1 &&
+    surfaceDefinitionKey(surface) === surfaceDefinitionKey(input)
+  ) {
+    return true;
+  }
+  return (
+    matchingSurface(
+      { [surface.id]: surface },
+      { id: "match-probe", type: "leaf", surfaceId: surface.id },
+      input,
+    ) !== null
+  );
+}
+
+/**
+ * Open a surface directly as a floating overlay (with `returnTo: null`).
+ * - If a matching surface is already floating, focus/raise it.
+ * - If a matching surface is already mounted in a tiled region, reveal/focus
+ *   that docked surface without ripping it out of its docked slot.
+ */
+export function openFloatingSurface(
+  state: WorkbenchLayoutState,
+  input: SurfaceOpenInput,
+  ids: IdFactory,
+  bounds?: Partial<WindowBounds>,
+): OpenResult {
+  input = enforceSurfaceOpenInputPolicy(normalizeSurfaceOpenInput(input));
+  if (
+    input.companionOf &&
+    !regionShowsExtensionSurface(state, "main", input.companionOf)
+  ) {
+    return { state, surfaceId: "" };
+  }
+
+  const existingOverlay = state.floating.find((overlay) => {
+    const surface = state.surfaces[overlay.ref.surfaceId];
+    return Boolean(surface && surfaceMatchesOpenInput(surface, input));
+  });
+  if (existingOverlay) {
+    return {
+      state: focusFloatingSurface(state, existingOverlay.id),
+      surfaceId: existingOverlay.ref.surfaceId,
+    };
+  }
+
+  for (const regionId of ["main", "right", "bottom"] as const) {
+    const region = state.regions[regionId];
+    if (region.mode !== "open" || !region.tree) continue;
+    const matchId = surfaceIdsInTree(region.tree).find((id) => {
+      const surface = state.surfaces[id];
+      return Boolean(surface && surfaceMatchesOpenInput(surface, input));
+    });
+    if (!matchId) continue;
+    let next = state;
+    if (next.maximized && next.maximized.surfaceId !== matchId) {
+      next = clearMaximizedState(next);
+    }
+    return {
+      state: focusSurface(next, matchId),
+      surfaceId: matchId,
+    };
+  }
+
+  let baseState = state;
+  for (const regionId of ["right", "bottom", "left"] as const) {
+    const region = baseState.regions[regionId];
+    if (!region.previousTree) continue;
+    let cleanedPrevious: TileNode | null = region.previousTree;
+    for (const id of surfaceIdsInTree(region.previousTree)) {
+      const candidate = baseState.surfaces[id];
+      if (candidate && surfaceMatchesOpenInput(candidate, input)) {
+        cleanedPrevious = cleanedPrevious ? closeLeaf(cleanedPrevious, id) : null;
+      }
+    }
+    if (cleanedPrevious !== region.previousTree) {
+      baseState = withRegion(baseState, regionId, {
+        ...cloneRegion(region),
+        previousTree: cleanedPrevious,
+      });
+    }
+  }
+
+  const regionAffinity = input.regionAffinity ?? defaultRegionForKind(input.kind);
+  const surface = materializeSurface(input, regionAffinity, ids, false);
+  const overlay: FloatingOverlay = {
+    id: ids("overlay"),
+    ref: { type: "surface", surfaceId: surface.id },
+    returnTo: null,
+    bounds: { ...DEFAULT_FLOATING_BOUNDS, ...bounds },
+    state: "normal",
+    zIndex: nextFloatingZ(baseState.floating),
+  };
+  return {
+    state: clearOrphanMaximized(
+      removeUnreferencedSurfaces({
+        ...baseState,
+        surfaces: { ...baseState.surfaces, [surface.id]: surface },
+        floating: [...baseState.floating, overlay],
+        activeSurfaceId: surface.id,
+      }),
+    ),
+    surfaceId: surface.id,
+  };
 }
 
 export function focusFloatingSurface(
@@ -2205,15 +2331,25 @@ export function closeFloatingSurface(
 export function dockFloatingSurface(
   state: WorkbenchLayoutState,
   overlayId: string,
-  targetRegion: Exclude<RegionId, "left">,
+  targetRegion: FloatingDockTarget,
   ids: IdFactory,
 ): WorkbenchLayoutState {
   const overlay = state.floating.find((o) => o.id === overlayId);
   if (!overlay) return state;
   const surfaceId = overlay.ref.surfaceId;
   const surface = state.surfaces[surfaceId];
-  const returning = surface?.regionAffinity === targetRegion;
-  if (surface && !returning) assertRegionHasCapacity(state, targetRegion, surface, surfaceId);
+  const targetTreeRegion: Exclude<RegionId, "left"> =
+    targetRegion === "left" ? "main" : targetRegion;
+  if (
+    surface &&
+    targetRegion === "left" &&
+    (surface.closePolicy === "locked" || surface.regionClaim === "exclusive")
+  ) {
+    return state;
+  }
+  if (regionHasExclusiveOccupant(state, targetTreeRegion, surfaceId)) return state;
+  const returning = surface?.regionAffinity === targetTreeRegion;
+  if (surface && !returning) assertRegionHasCapacity(state, targetTreeRegion, surface, surfaceId);
   let next: WorkbenchLayoutState = {
     ...state,
     floating: state.floating.filter((o) => o.id !== overlayId),
@@ -2221,12 +2357,16 @@ export function dockFloatingSurface(
   const nextSurface = next.surfaces[surfaceId];
   if (!nextSurface) return clearOrphanMaximized(removeUnreferencedSurfaces(ensureMainInvariant(next, ids)));
 
-  let target = cloneRegion(next.regions[targetRegion]);
-  if (target.mode !== "open" && targetRegion !== "main" && (target.tree || target.previousTree)) {
-    next = restoreRegion(next, targetRegion, ids);
-    target = cloneRegion(next.regions[targetRegion]);
+  let target = cloneRegion(next.regions[targetTreeRegion]);
+  if (
+    target.mode !== "open" &&
+    targetTreeRegion !== "main" &&
+    (target.tree || target.previousTree)
+  ) {
+    next = restoreRegion(next, targetTreeRegion, ids);
+    target = cloneRegion(next.regions[targetTreeRegion]);
   }
-  const conflict = singletonReturnConflict(next, targetRegion, nextSurface);
+  const conflict = singletonReturnConflict(next, targetTreeRegion, nextSurface);
   if (conflict) {
     const { occupant, spare } = conflict;
     if (overlay.displacedOnReturn || occupant.closePolicy === "locked") {
@@ -2238,7 +2378,7 @@ export function dockFloatingSurface(
     }
     if (spare) {
       next = moveSurface(next, occupant.id, spare, ids);
-      target = cloneRegion(next.regions[targetRegion]);
+      target = cloneRegion(next.regions[targetTreeRegion]);
     } else {
       target.tree = target.tree && closeLeaf(target.tree, occupant.id);
       target.previousTree = target.previousTree && closeLeaf(target.previousTree, occupant.id);
@@ -2255,6 +2395,14 @@ export function dockFloatingSurface(
   let tree: TileNode;
   if (!baseTree) {
     tree = leaf;
+  } else if (targetRegion === "left") {
+    tree = {
+      id: ids("split"),
+      type: "split",
+      direction: "row",
+      children: [leaf, baseTree],
+      sizes: [0.5, 0.5],
+    };
   } else {
     const active = target.activeSurfaceId;
     const anchor =
@@ -2265,12 +2413,12 @@ export function dockFloatingSurface(
     // (surface frame: "closing a popped-out surface returns it to where it
     // was"); main and bottom keep the side-by-side split.
     tree = anchor
-      ? targetRegion === "right"
+      ? targetTreeRegion === "right"
         ? addTabToLeaf(baseTree, anchor, surfaceId)
         : splitLeaf(baseTree, anchor, "row", leaf, ids("split"))
       : leaf;
   }
-  next = withRegion(next, targetRegion, {
+  next = withRegion(next, targetTreeRegion, {
     ...target,
     mode: "open",
     tree,
@@ -2280,12 +2428,181 @@ export function dockFloatingSurface(
     ...next,
     surfaces: {
       ...next.surfaces,
-      [surfaceId]: { ...nextSurface, regionAffinity: targetRegion },
+      [surfaceId]: { ...nextSurface, regionAffinity: targetTreeRegion },
     },
-    activeRegionId: targetRegion,
+    activeRegionId: targetTreeRegion,
     activeSurfaceId: surfaceId,
   };
+  if (
+    next.maximized &&
+    (next.maximized.surfaceId === surfaceId ||
+      next.maximized.regionId === targetTreeRegion)
+  ) {
+    next = clearMaximizedState(next);
+  }
   return clearOrphanMaximized(ensureMainInvariant(next, ids));
+}
+
+function isSurfaceLeftOfMain(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+): boolean {
+  const mainTree = state.regions.main.tree;
+  if (!mainTree || !findLeaf(mainTree, surfaceId)) return false;
+  if (mainTree.type === "split" && mainTree.direction === "row") {
+    return findLeaf(mainTree.children[0], surfaceId) !== null;
+  }
+  return surfaceIdsInTree(mainTree).length === 1;
+}
+
+/**
+ * Snap a surface (whether currently floating OR tiled in `main`/`right`/`bottom`)
+ * into `"left" | "right" | "main" | "bottom"`.
+ */
+export function snapSurface(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+  target: FloatingDockTarget,
+  ids: IdFactory,
+): WorkbenchLayoutState {
+  const floatingOverlay = state.floating.find(
+    (overlay) => overlay.ref.surfaceId === surfaceId,
+  );
+  if (floatingOverlay) {
+    return dockFloatingSurface(state, floatingOverlay.id, target, ids);
+  }
+  if (target !== "left") {
+    const currentRegion = findSurfaceRegion(state, surfaceId);
+    if (currentRegion === target) {
+      let next = state;
+      if (target !== "main" && next.regions[target].mode !== "open") {
+        next = restoreRegion(next, target, ids);
+      }
+      return focusSurface(next, surfaceId);
+    }
+    return moveSurface(state, surfaceId, target, ids);
+  }
+
+  const surface = state.surfaces[surfaceId];
+  if (
+    !surface ||
+    surface.closePolicy === "locked" ||
+    surface.regionClaim === "exclusive"
+  ) {
+    return state;
+  }
+  if (regionHasExclusiveOccupant(state, "main", surfaceId)) return state;
+  if (isSurfaceLeftOfMain(state, surfaceId)) {
+    return focusSurface(state, surfaceId);
+  }
+
+  const sourceRegionId = findSurfaceRegion(state, surfaceId);
+  const preservedSourceRegionId = sourceRegionId
+    ? null
+    : ((["right", "bottom", "left"] as const).find((id) => {
+        const region = state.regions[id];
+        return (
+          region.mode !== "open" &&
+          Boolean(region.previousTree && findLeaf(region.previousTree, surfaceId))
+        );
+      }) ?? null);
+  if (!sourceRegionId && !preservedSourceRegionId) return state;
+
+  if (sourceRegionId !== "main" && surface.regionAffinity !== "main") {
+    assertRegionHasCapacity(state, "main", surface, surfaceId);
+  }
+
+  let next = state;
+  if (sourceRegionId) {
+    const source = cloneRegion(state.regions[sourceRegionId]);
+    const sourceTree = source.tree ? closeLeaf(source.tree, surfaceId) : null;
+    if (sourceTree === null && isOptionalRegion(sourceRegionId)) {
+      next = withRegion(state, sourceRegionId, {
+        ...source,
+        mode: "closed",
+        tree: null,
+        previousTree: null,
+        activeSurfaceId: null,
+      });
+    } else {
+      next = withRegion(state, sourceRegionId, {
+        ...source,
+        tree: sourceTree,
+        activeSurfaceId: survivingSelection(sourceTree, source.activeSurfaceId),
+      });
+    }
+  }
+
+  for (const region of Object.values(next.regions)) {
+    if (region.id === "main") continue;
+    const cleanedTree =
+      region.id === sourceRegionId || !region.tree
+        ? region.tree
+        : closeLeaf(region.tree, surfaceId);
+    const cleanedPrevious = region.previousTree
+      ? closeLeaf(region.previousTree, surfaceId)
+      : null;
+    if (
+      cleanedTree === region.tree &&
+      cleanedPrevious === (region.previousTree ?? null)
+    ) {
+      continue;
+    }
+    if (cleanedTree === null && isOptionalRegion(region.id)) {
+      next = withRegion(next, region.id, {
+        ...cloneRegion(region),
+        mode: "closed",
+        tree: null,
+        previousTree: cleanedPrevious,
+        activeSurfaceId: null,
+      });
+    } else {
+      next = withRegion(next, region.id, {
+        ...cloneRegion(region),
+        tree: cleanedTree,
+        previousTree: cleanedPrevious,
+        activeSurfaceId: survivingSelection(cleanedTree, region.activeSurfaceId),
+      });
+    }
+  }
+
+  const main = cloneRegion(next.regions.main);
+  const existingMainTree = main.tree ? closeLeaf(main.tree, surfaceId) : null;
+  const movedLeaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId };
+  const nextMainTree: TileNode = existingMainTree
+    ? {
+        id: ids("split"),
+        type: "split",
+        direction: "row",
+        children: [movedLeaf, existingMainTree],
+        sizes: [0.5, 0.5],
+      }
+    : movedLeaf;
+
+  next = withRegion(next, "main", {
+    ...main,
+    mode: "open",
+    tree: nextMainTree,
+    activeSurfaceId: surfaceId,
+  });
+  next = {
+    ...next,
+    surfaces: {
+      ...next.surfaces,
+      [surfaceId]: { ...surface, regionAffinity: "main" },
+    },
+    activeRegionId: "main",
+    activeSurfaceId: surfaceId,
+  };
+  if (
+    next.maximized &&
+    (next.maximized.surfaceId === surfaceId ||
+      next.maximized.regionId === "main")
+  ) {
+    next = clearMaximizedState(next);
+  }
+  next = ensureMainInvariant(next, ids);
+  return clearOrphanMaximized(removeUnreferencedSurfaces(next));
 }
 
 // --- Region mode commands --------------------------------------------------

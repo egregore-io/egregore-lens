@@ -28,6 +28,7 @@ import {
   moveFloatingOverlay as moveFloatingOverlayOp,
   moveSurface as moveSurfaceOp,
   normalizeLayoutChatBindings,
+  openFloatingSurface as openFloatingSurfaceOp,
   openRegion as openRegionOp,
   replaceRegionSurface as replaceRegionSurfaceOp,
   openSurface as openSurfaceOp,
@@ -35,9 +36,11 @@ import {
   resizeSplit as resizeSplitOp,
   restoreMaximizedSurface as restoreMaximizedSurfaceOp,
   restoreRegion as restoreRegionOp,
+  snapSurface as snapSurfaceOp,
   splitSurface as splitSurfaceOp,
   subscribeChatPaneBindingNormalizers,
   updateSurfaceParams as updateSurfaceParamsOp,
+  type FloatingDockTarget,
   type IdFactory,
   type OptionalRegionId,
   type RegionId,
@@ -65,7 +68,11 @@ import { useLayoutStatePort } from "./layoutStatePortAdapter";
 import { paneContributionIdForSurface } from "@/ui/workbench/surfaces/surfacePaneIds";
 import { uiDebug } from "@/lib/uiLog";
 import { validateNativeSurfaceState, type NativeSurfaceStateTransfer } from "@/ui/workbench/contracts/nativeSurfaceState";
-import { getPreviewPlacement } from "@/stores/workbench/explorer/previewPlacement";
+import {
+  clearSurfaceRelocating,
+  getPreviewPlacement,
+  markSurfaceRelocating,
+} from "@/stores/workbench/explorer/previewPlacement";
 import { surfaceIdsInTree, type SurfaceInstance } from "@/ui/workbench/protocol";
 
 const PERSIST_DEBOUNCE_MS = 250;
@@ -365,9 +372,21 @@ export function LayoutStoreProvider({
       ) {
         return;
       }
-      const next = commitSync(
-        moveSurfaceOp(before, surfaceId, targetRegion, layoutIds, targetSurfaceId),
-      );
+      const relocatingId =
+        before.surfaces[surfaceId]?.kind === "files" ? surfaceId : null;
+      if (relocatingId) markSurfaceRelocating(relocatingId);
+      let next: WorkbenchLayoutState;
+      try {
+        next = commitSync(
+          moveSurfaceOp(before, surfaceId, targetRegion, layoutIds, targetSurfaceId),
+        );
+      } catch (err) {
+        if (relocatingId) clearSurfaceRelocating(relocatingId);
+        throw err;
+      }
+      if (relocatingId && next === before) {
+        clearSurfaceRelocating(relocatingId);
+      }
       const nextMainActive = next.regions.main.activeSurfaceId;
       if (nextMainActive) {
         dispatchMainSurfaceFocused(before, next, nextMainActive, {
@@ -587,11 +606,40 @@ export function LayoutStoreProvider({
     [commit],
   );
 
+  const openFloatingSurface = useCallback(
+    (input: SurfaceOpenInput, bounds?: Partial<WindowBounds>) => {
+      uiDebug(
+        "layout",
+        `openFloatingSurface kind=${input.kind} region=${input.regionAffinity ?? "auto"}`,
+      );
+      const before = stateRef.current;
+      const result = openFloatingSurfaceOp(before, input, layoutIds, bounds);
+      if (result.state !== before) {
+        commitSync(result.state);
+      }
+      return result.surfaceId;
+    },
+    [commitSync],
+  );
+
   const floatSurface = useCallback(
     (surfaceId: string, bounds?: Partial<WindowBounds>) => {
-      commit((prev) => floatSurfaceOp(prev, surfaceId, layoutIds, bounds));
+      const before = stateRef.current;
+      const relocatingId =
+        before.surfaces[surfaceId]?.kind === "files" ? surfaceId : null;
+      if (relocatingId) markSurfaceRelocating(relocatingId);
+      let next: WorkbenchLayoutState;
+      try {
+        next = commitSync(floatSurfaceOp(before, surfaceId, layoutIds, bounds));
+      } catch (err) {
+        if (relocatingId) clearSurfaceRelocating(relocatingId);
+        throw err;
+      }
+      if (relocatingId && next === before) {
+        clearSurfaceRelocating(relocatingId);
+      }
     },
-    [commit],
+    [commitSync],
   );
 
   const focusFloatingSurface = useCallback(
@@ -616,18 +664,67 @@ export function LayoutStoreProvider({
   );
 
   const dockFloatingSurface = useCallback(
-    (overlayId: string, targetRegion: Exclude<RegionId, "left">) => {
+    (overlayId: string, targetRegion: FloatingDockTarget) => {
       uiDebug("layout", `dockFloatingSurface ${overlayId} -> ${targetRegion}`);
       const before = stateRef.current;
       if (
-        targetRegion !== "main" &&
+        (targetRegion === "right" || targetRegion === "bottom") &&
         getActiveViewSlotLocks()[targetRegion]?.mode === "locked-closed"
       ) {
         return;
       }
-      const next = commitSync(
-        dockFloatingSurfaceOp(before, overlayId, targetRegion, layoutIds),
-      );
+      const overlay = before.floating.find((o) => o.id === overlayId);
+      const surfaceId = overlay?.ref.surfaceId;
+      const relocatingId =
+        surfaceId && before.surfaces[surfaceId]?.kind === "files"
+          ? surfaceId
+          : null;
+      if (relocatingId) markSurfaceRelocating(relocatingId);
+      let next: WorkbenchLayoutState;
+      try {
+        next = commitSync(
+          dockFloatingSurfaceOp(before, overlayId, targetRegion, layoutIds),
+        );
+      } catch (err) {
+        if (relocatingId) clearSurfaceRelocating(relocatingId);
+        throw err;
+      }
+      if (relocatingId && next === before) {
+        clearSurfaceRelocating(relocatingId);
+      }
+      const nextMainActive = next.regions.main.activeSurfaceId;
+      if (nextMainActive) {
+        dispatchMainSurfaceFocused(before, next, nextMainActive, {
+          allowNewSurface: true,
+        });
+      }
+    },
+    [commitSync],
+  );
+
+  const snapSurface = useCallback(
+    (surfaceId: string, target: FloatingDockTarget) => {
+      uiDebug("layout", `snapSurface ${surfaceId} -> ${target}`);
+      const before = stateRef.current;
+      if (
+        (target === "right" || target === "bottom") &&
+        getActiveViewSlotLocks()[target]?.mode === "locked-closed"
+      ) {
+        return;
+      }
+      const relocatingId =
+        before.surfaces[surfaceId]?.kind === "files" ? surfaceId : null;
+      if (relocatingId) markSurfaceRelocating(relocatingId);
+      let next: WorkbenchLayoutState;
+      try {
+        next = commitSync(snapSurfaceOp(before, surfaceId, target, layoutIds));
+      } catch (err) {
+        if (relocatingId) clearSurfaceRelocating(relocatingId);
+        throw err;
+      }
+      if (relocatingId && next === before) {
+        clearSurfaceRelocating(relocatingId);
+      }
       const nextMainActive = next.regions.main.activeSurfaceId;
       if (nextMainActive) {
         dispatchMainSurfaceFocused(before, next, nextMainActive, {
@@ -720,11 +817,13 @@ export function LayoutStoreProvider({
       collapseRegion,
       restoreRegion,
       resizeRegion,
+      openFloatingSurface,
       floatSurface,
       focusFloatingSurface,
       moveFloatingOverlay,
       closeFloatingSurface,
       dockFloatingSurface,
+      snapSurface,
       openNativeSurfaceWindow,
     }),
     [
@@ -748,11 +847,13 @@ export function LayoutStoreProvider({
       collapseRegion,
       restoreRegion,
       resizeRegion,
+      openFloatingSurface,
       floatSurface,
       focusFloatingSurface,
       moveFloatingOverlay,
       closeFloatingSurface,
       dockFloatingSurface,
+      snapSurface,
       openNativeSurfaceWindow,
     ],
   );

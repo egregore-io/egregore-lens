@@ -43,8 +43,11 @@ function TestCanvas(props: ReviewCanvasRenderProps) {
     <div>
       <button onClick={() => props.onAnchor(anchor)}>Select region</button>
       <button onClick={() => props.onTextEdit(edit)}>Edit paragraph</button>
+      <button onClick={() => props.onOpenNote("a")}>Toggle note a</button>
+      <button onClick={() => props.onOpenNote("b")}>Toggle note b</button>
       <output>
-        {props.jumpTo?.id} {props.tool} {props.zoom}
+        {props.jumpTo?.id} {props.tool} {props.zoom}{" "}
+        {props.cardMinimized ? "minimized" : "expanded"}
       </output>
       {props.card}
     </div>
@@ -275,4 +278,168 @@ it("clears author and status filters when placing another note", () => {
   fireEvent.click(button("Select region"));
   expect(button("All").getAttribute("aria-pressed")).toBe("true");
   expect(button("Only Bob").getAttribute("aria-pressed")).toBe("false");
+});
+
+it("minimizes to a pin badge preserving unsent reply and draft text, restores focus, and expands on pin or rail click", () => {
+  const onEditingVersion = vi.fn();
+  setup({ onEditingVersion });
+
+  // Existing thread: type unsent reply, minimize, verify preserved & restore
+  fireEvent.click(button(/Comment a/));
+  const reply = screen.getByRole("textbox", { name: "Reply" }) as HTMLInputElement;
+  fireEvent.change(reply, { target: { value: "Unsent follow-up" } });
+  expect(onEditingVersion).toHaveBeenLastCalledWith(1);
+
+  fireEvent.click(button("Minimize"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  const restorePin = screen.getByRole("button", { name: "Restore Note 1" });
+  expect(restorePin.getAttribute("data-review-minimized-pin")).toBe("a");
+  expect(document.activeElement).toBe(restorePin);
+  expect(onEditingVersion).toHaveBeenLastCalledWith(1);
+
+  fireEvent.click(restorePin);
+  const restoredReply = screen.getByRole("textbox", { name: "Reply" }) as HTMLInputElement;
+  expect(restoredReply.value).toBe("Unsent follow-up");
+  expect(document.activeElement).toBe(restoredReply);
+
+  // Clicking the page mark pin while minimized restores instead of closing
+  fireEvent.click(button("Minimize"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(button("Toggle note a"));
+  expect(
+    (screen.getByRole("textbox", { name: "Reply" }) as HTMLInputElement).value,
+  ).toBe("Unsent follow-up");
+
+  // Switching to another note opens it expanded
+  fireEvent.click(button("Minimize"));
+  fireEvent.click(button("Toggle note b"));
+  expect(screen.getByRole("dialog", { name: "Note 2" })).toBeTruthy();
+
+  // New draft note: draft text is preserved across minimize -> restore
+  fireEvent.click(button("Select region"));
+  const draftField = screen.getByRole("textbox", {
+    name: /what should change/i,
+  }) as HTMLTextAreaElement;
+  fireEvent.change(draftField, { target: { value: "Keep this draft" } });
+  fireEvent.click(button("Minimize"));
+  const draftPin = screen.getByRole("button", { name: "Restore Note 3" });
+  expect(draftPin.getAttribute("data-review-minimized-pin")).toBe("draft");
+  expect(draftPin.textContent).toContain("Draft");
+  fireEvent.click(draftPin);
+  expect(
+    (
+      screen.getByRole("textbox", {
+        name: /what should change/i,
+      }) as HTMLTextAreaElement
+    ).value,
+  ).toBe("Keep this draft");
+});
+
+it("preserves unsent reply version pin when restoring the same thread from the Notes rail", () => {
+  const onEditingVersion = vi.fn();
+  setup({ onEditingVersion });
+
+  fireEvent.click(button(/Comment a/));
+  const reply = screen.getByRole("textbox", { name: "Reply" });
+  fireEvent.change(reply, { target: { value: "Keep version pinned" } });
+  expect(onEditingVersion).toHaveBeenLastCalledWith(1);
+
+  fireEvent.click(button("Minimize"));
+  expect(onEditingVersion).toHaveBeenLastCalledWith(1);
+
+  // Clicking the active thread's row in ReviewNotesRail calls open(noteId, true)
+  fireEvent.click(button(/Comment a/));
+  expect(
+    (screen.getByRole("textbox", { name: "Reply" }) as HTMLInputElement).value,
+  ).toBe("Keep version pinned");
+  expect(onEditingVersion).toHaveBeenLastCalledWith(1);
+});
+
+it("preserves minimize and close intent while a new-note Save is pending", async () => {
+  let finishSave!: (id: string) => void;
+  const onCreateNote = vi.fn(
+    () =>
+      new Promise<string>((resolve) => {
+        finishSave = resolve;
+      }),
+  );
+  const { props, view } = setup({ onCreateNote });
+
+  // 1. Minimize while Save is in flight -> stays minimized once saved
+  fireEvent.click(button("Select region"));
+  fireEvent.change(
+    screen.getByRole("textbox", { name: /what should change/i }),
+    { target: { value: "Pending minimize" } },
+  );
+  fireEvent.click(button("Save"));
+  fireEvent.click(button("Minimize"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(
+    (document.activeElement as HTMLElement | null)?.getAttribute(
+      "data-review-minimized-pin",
+    ),
+  ).toBe("draft");
+
+  const savedNote = note("new", 3, "Earl");
+  view.rerender(<ReviewLayer {...props} notes={[a, b, savedNote]} />);
+  finishSave("new");
+  await waitFor(() =>
+    expect(
+      (document.activeElement as HTMLElement | null)?.getAttribute(
+        "data-review-minimized-pin",
+      ),
+    ).toBe("new"),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  // 1b. Inverse focus control: if another control took focus before Save resolves, do NOT steal focus
+  fireEvent.keyDown(button("Restore Note 3"), { key: "Escape" });
+  fireEvent.click(button("Select region"));
+  fireEvent.change(
+    screen.getByRole("textbox", { name: /what should change/i }),
+    { target: { value: "Pending inverse focus" } },
+  );
+  fireEvent.click(button("Save"));
+  fireEvent.click(button("Minimize"));
+  const noteToolBtn = button("Note");
+  noteToolBtn.focus();
+  expect(document.activeElement).toBe(noteToolBtn);
+
+  const inverseSavedNote = note("new-inv", 4, "Earl");
+  view.rerender(
+    <ReviewLayer {...props} notes={[a, b, savedNote, inverseSavedNote]} />,
+  );
+  finishSave("new-inv");
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole("button", { name: "Restore Note 4" })
+        .getAttribute("data-review-minimized-pin"),
+    ).toBe("new-inv"),
+  );
+  expect(document.activeElement).toBe(noteToolBtn);
+
+  // 2. Close while Save is in flight -> stays closed once saved
+  fireEvent.keyDown(button("Restore Note 4"), { key: "Escape" });
+  expect(screen.queryByRole("button", { name: /Restore Note/ })).toBeNull();
+  fireEvent.click(button("Select region"));
+  fireEvent.change(
+    screen.getByRole("textbox", { name: /what should change/i }),
+    { target: { value: "Pending close" } },
+  );
+  fireEvent.click(button("Save"));
+  fireEvent.click(button("Close"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  const secondNote = note("new-2", 5, "Earl");
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notes={[a, b, savedNote, inverseSavedNote, secondNote]}
+    />,
+  );
+  finishSave("new-2");
+  await waitFor(() => expect(onCreateNote).toHaveBeenCalledTimes(3));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Restore Note/ })).toBeNull();
 });

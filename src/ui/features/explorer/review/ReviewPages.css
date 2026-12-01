@@ -73,9 +73,6 @@
   background: white;
   color: black;
 }
-.review-sheet:has(.review-page-card-slot) {
-  z-index: 3;
-}
 .review-sheet-html,
 .review-sheet-image {
   --mark: gray;
@@ -147,19 +144,23 @@
   outline: 1px solid currentColor;
   outline-offset: 2px;
 }
-.review-page-card-slot {
+.review-floating-card-slot {
   position: absolute;
-  z-index: 5;
-  width: min(300px, 100%);
+  z-index: 6;
+  width: min(300px, calc(100% - 24px));
   color: var(--lens-text-primary);
 }
-.review-detached-card-slot {
-  position: absolute;
-  top: 16px;
-  right: 16px;
-  z-index: 6;
-  width: min(300px, calc(100% - 32px));
-  color: var(--lens-text-primary);
+.review-floating-card-slot[data-minimized="true"] {
+  width: auto;
+  max-width: calc(100% - 24px);
+}
+.review-media-stage[data-has-thumbs="true"] .review-floating-card-slot {
+  width: min(300px, calc(100% - 64px - 24px));
+}
+.review-media-stage[data-has-thumbs="true"]
+  .review-floating-card-slot[data-minimized="true"] {
+  width: auto;
+  max-width: calc(100% - 64px - 24px);
 }
 .review-page-text-editor {
   position: absolute;

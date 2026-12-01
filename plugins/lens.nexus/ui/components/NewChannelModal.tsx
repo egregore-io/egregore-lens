@@ -11,52 +11,99 @@ import { isLivePresence, visibleMembers } from "../model";
 import { HarnessMark, Presence } from "../shared";
 import type { ChannelMembershipSource } from "../store";
 
-function hasTypedNameTakenReason(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const record = err as Record<string, unknown>;
-  const direct = [record.code, record.reason, record.errorCode];
-  if (direct.some((v) => v === "name_taken")) return true;
-  const data = record.data;
-  if (data && typeof data === "object") {
-    const nested = data as Record<string, unknown>;
-    if (nested.code === "name_taken" || nested.reason === "name_taken") return true;
-  }
-  return false;
+type ExtractedChannelError = {
+  code: string | null;
+  message: string | null;
+  name: string | null;
+};
+
+function nonemptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-/**
- * Normalizes channel-creation errors into user-facing copy, never leaking raw
- * Electron/Tauri IPC wrappers ("Error invoking remote method… 502…") and
- * placing ONLY verified channel-name conflicts directly on the name field (T-640).
- * Generic conflicts (e.g. membership changed, duplicate member selection) stay
- * on the form error with their actual explanation intact.
- */
-export function formatNewChannelError(
-  err: unknown,
-  channelName?: string,
-): { fieldError: string | null; formError: string | null } {
-  const raw = err instanceof Error ? err.message : String(err ?? "");
-  const stripped = raw
-    .replace(/^Error invoking remote method\s+['"][^'"]+['"]:\s*/i, "")
-    .replace(/^(?:Error|TypeError):\s*/i, "")
-    .trim();
-  const cleanName = (channelName ?? "").trim().replace(/^#+\s*/, "");
+function normalizeChannelName(value: string): string {
+  return value.trim().replace(/^#+\s*/, "");
+}
 
-  const isDuplicateChannelName =
-    hasTypedNameTakenReason(err) ||
-    /\bname_taken\b/i.test(stripped) ||
-    /\b(?:channel|thread)[_\s-]+(?:name[_\s-]+)?(?:already[_\s-]+)?(?:exists|taken)\b/i.test(stripped) ||
-    /\b(?:a\s+)?(?:channel|thread)\s+named\s+#?[^\s]+\s+already exists\b/i.test(stripped) ||
-    /\b(?:channel|thread)\b[^.\n]{0,40}\balready exists\b/i.test(stripped);
+function extractChannelNameFromMessage(text: string): string {
+  const match = text.match(/\b(?:channel|thread)\s+named\s+#?([^\s"'.:,;!?]+)/i);
+  return match?.[1] ? normalizeChannelName(match[1]) : "";
+}
 
-  if (isDuplicateChannelName && cleanName) {
-    return {
-      fieldError: `A channel named #${cleanName} already exists`,
-      formError: null,
-    };
+function unwrapTransportWrappers(raw: string): string {
+  let current = raw.trim();
+  while (current) {
+    const next = current
+      .replace(/^Error invoking remote method\s+['"][^'"]+['"]:\s*/i, "")
+      .replace(/^(?:Error|TypeError):\s*/i, "")
+      .replace(/^nexus\.[a-z_]+(?:\([^)]*\))?:\s*/i, "")
+      .replace(/^nexus gateway \d{3} on \/[^\s:]*:\s*/i, "")
+      .trim();
+    if (next === current) break;
+    current = next;
   }
+  return current;
+}
 
-  const withoutStatusPrefix = stripped
+function extractObjectErrorDetail(err: unknown): ExtractedChannelError {
+  if (!err || typeof err !== "object") {
+    return { code: null, message: null, name: null };
+  }
+  const record = err as Record<string, unknown>;
+  const errorObj =
+    record.error && typeof record.error === "object" && !Array.isArray(record.error)
+      ? (record.error as Record<string, unknown>)
+      : null;
+  const dataObj =
+    record.data && typeof record.data === "object" && !Array.isArray(record.data)
+      ? (record.data as Record<string, unknown>)
+      : null;
+
+  const code =
+    nonemptyString(errorObj?.code) ??
+    nonemptyString(dataObj?.code) ??
+    nonemptyString(dataObj?.reason) ??
+    nonemptyString(record.code) ??
+    nonemptyString(record.reason) ??
+    nonemptyString(record.errorCode);
+  const name =
+    nonemptyString(errorObj?.name) ??
+    nonemptyString(dataObj?.name) ??
+    nonemptyString(record.channelName) ??
+    nonemptyString(record.threadName);
+  const message =
+    nonemptyString(errorObj?.message) ??
+    nonemptyString(dataObj?.message) ??
+    (err instanceof Error ? nonemptyString(err.message) : nonemptyString(record.message));
+
+  return { code, message, name };
+}
+
+function parseEmbeddedGatewayJson(text: string): ExtractedChannelError | null {
+  const braceIndex = text.indexOf("{");
+  if (braceIndex < 0) return null;
+  const candidate = text.slice(braceIndex).trim();
+  if (!candidate.endsWith("}")) return null;
+  try {
+    const parsed = JSON.parse(candidate) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    const nested =
+      record.error && typeof record.error === "object" && !Array.isArray(record.error)
+        ? (record.error as Record<string, unknown>)
+        : record;
+    const code = nonemptyString(nested.code);
+    const message = nonemptyString(nested.message);
+    const name = nonemptyString(nested.name);
+    if (!code && !message && !name) return null;
+    return { code, message, name };
+  } catch {
+    return null;
+  }
+}
+
+function cleanStatusMessage(text: string): string {
+  const withoutStatusPrefix = text
     .replace(
       /^(?:request failed|gateway error|gateway returned|http)\s*(?:\(\d{3}\)|\d{3})?:?\s*/i,
       "",
@@ -70,20 +117,83 @@ export function formatNewChannelError(
 
   if (
     !withoutStatusPrefix ||
-    /^\d{3}(?:\s+bad gateway|\s+internal server error|\s+service unavailable)?$/i.test(
+    /^\d{3}(?:\s+bad gateway|\s+internal server error|\s+service unavailable|\s+conflict)?$/i.test(
       withoutStatusPrefix,
     ) ||
-    /error invoking remote method/i.test(withoutStatusPrefix)
+    /error invoking remote method/i.test(withoutStatusPrefix) ||
+    /^nexus gateway \d{3}\b/i.test(withoutStatusPrefix)
   ) {
+    return "Could not complete request. Please try again.";
+  }
+
+  return withoutStatusPrefix;
+}
+
+/**
+ * Normalizes channel-creation and channel-rename errors into user-facing copy,
+ * never leaking raw Electron/Tauri IPC wrappers ("Error invoking remote method… 502…")
+ * or Gateway JSON envelopes, and placing ONLY verified channel-name conflicts
+ * directly on the name field (T-640). Generic conflicts (e.g. `code: "conflict"`,
+ * expectedThreadId mismatch, duplicate member selection) stay on the form error
+ * with their actual explanation intact.
+ */
+export function formatNewChannelError(
+  err: unknown,
+  channelName?: string,
+): { fieldError: string | null; formError: string | null } {
+  const objectDetail = extractObjectErrorDetail(err);
+  const raw = err instanceof Error ? err.message : objectDetail.message ?? String(err ?? "");
+  const unwrapped = unwrapTransportWrappers(raw);
+  const jsonDetail = parseEmbeddedGatewayJson(unwrapped);
+
+  const explicitCode = objectDetail.code ?? jsonDetail?.code ?? null;
+  const cleanName = normalizeChannelName(
+    objectDetail.name ?? jsonDetail?.name ?? channelName ?? "",
+  );
+  const effectiveText = unwrapTransportWrappers(
+    jsonDetail?.message ?? objectDetail.message ?? unwrapped,
+  );
+
+  if (explicitCode === "name_taken") {
+    const resolvedName = cleanName || extractChannelNameFromMessage(effectiveText);
+    return {
+      fieldError: resolvedName
+        ? `A channel named #${resolvedName} already exists`
+        : effectiveText || "A channel with that name already exists",
+      formError: null,
+    };
+  }
+
+  if (explicitCode !== null) {
     return {
       fieldError: null,
-      formError: "Could not complete request. Please try again.",
+      formError: cleanStatusMessage(effectiveText),
     };
+  }
+
+  const isDuplicateChannelName =
+    /\bname_taken\b/i.test(effectiveText) ||
+    /\b(?:channel|thread)[_\s-]+(?:name[_\s-]+)?(?:already[_\s-]+)?(?:exists|taken)\b/i.test(
+      effectiveText,
+    ) ||
+    /\b(?:a\s+)?(?:channel|thread)\s+named\s+#?[^\s]+\s+already exists\b/i.test(
+      effectiveText,
+    ) ||
+    /\b(?:channel|thread)\b[^.\n]{0,40}\balready exists\b/i.test(effectiveText);
+
+  if (isDuplicateChannelName) {
+    const resolvedName = cleanName || extractChannelNameFromMessage(effectiveText);
+    if (resolvedName) {
+      return {
+        fieldError: `A channel named #${resolvedName} already exists`,
+        formError: null,
+      };
+    }
   }
 
   return {
     fieldError: null,
-    formError: withoutStatusPrefix,
+    formError: cleanStatusMessage(effectiveText),
   };
 }
 

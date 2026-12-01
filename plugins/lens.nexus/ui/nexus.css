@@ -1382,7 +1382,8 @@
   flex-direction: column;
   gap: var(--lens-space-1);
 }
-.nx-agent-rename-row .nx-rename-error {
+.nx-agent-rename-row .nx-rename-error,
+.nx-chan-row-edit .nx-rename-error {
   margin-left: 0;
   white-space: normal;
 }

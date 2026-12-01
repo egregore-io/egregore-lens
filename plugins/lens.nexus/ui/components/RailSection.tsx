@@ -32,7 +32,7 @@ import {
 } from "./AgentContextMenu";
 import { AgentDetailsPeek } from "./AgentDetailsPeek";
 import { NewAgentModal } from "./NewAgentModal";
-import { NewChannelModal } from "./NewChannelModal";
+import { formatNewChannelError, NewChannelModal } from "./NewChannelModal";
 import { useNexusSnapshot } from "../hooks";
 import { avatarForMember, isRosterCurrentForAuthority } from "../store";
 import { PeekFor } from "@/ui/features/references/chips/kindChips";
@@ -76,7 +76,8 @@ type RenameState = {
   name: string;
   value: string;
   busy: boolean;
-  error: string | null;
+  fieldError: string | null;
+  formError: string | null;
 } | null;
 type DeleteState = {
   name: string;
@@ -200,17 +201,27 @@ export function makeRailSection(ui: NexusUi) {
         setRenaming(null);
         return;
       }
-      setRenaming({ ...renaming, value: next, busy: true, error: null });
+      setRenaming({
+        ...renaming,
+        value: next,
+        busy: true,
+        fieldError: null,
+        formError: null,
+      });
       try {
         const renamed = await ui.renameThread(renaming.name, next);
         if (renamed) setRenaming(null);
       } catch (error) {
         renameDone.current = false;
+        const formatted = formatNewChannelError(error, next);
         setRenaming({
           ...renaming,
           value: next,
           busy: false,
-          error: errorMessage(error),
+          fieldError: formatted.fieldError,
+          formError: formatted.fieldError
+            ? null
+            : (formatted.formError ?? "Could not rename channel."),
         });
       }
     };
@@ -304,7 +315,12 @@ export function makeRailSection(ui: NexusUi) {
                     }}
                     onRenameValue={(value) => {
                       if (renaming?.name === thread.name) {
-                        setRenaming({ ...renaming, value });
+                        setRenaming({
+                          ...renaming,
+                          value,
+                          fieldError: null,
+                          formError: null,
+                        });
                       }
                     }}
                     onRenameKeyDown={(event) => {
@@ -519,7 +535,8 @@ export function makeRailSection(ui: NexusUi) {
                 name: channelMenu.name,
                 value: channelMenu.name,
                 busy: false,
-                error: null,
+                fieldError: null,
+                formError: null,
               });
               setChannelMenu(null);
             }}
@@ -661,7 +678,14 @@ function EditChannelModal({
   const [channelName, setChannelName] = useState(name);
   const [topic, setTopic] = useState("");
   const [saving, setSaving] = useState(false);
+  const [fieldError, setFieldError] = useState<{
+    forName: string;
+    message: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const cleanName = channelName.trim().replace(/^#+\s*/, "") || name;
+  const activeFieldError =
+    fieldError && fieldError.forName === cleanName ? fieldError.message : null;
 
   useEffect(() => {
     let cancelled = false;
@@ -675,8 +699,9 @@ function EditChannelModal({
 
   const save = async () => {
     if (saving) return;
-    const nextName = channelName.trim().replace(/^#+\s*/, "") || name;
+    const nextName = cleanName;
     setSaving(true);
+    setFieldError(null);
     setError(null);
     try {
       const renamed =
@@ -684,7 +709,16 @@ function EditChannelModal({
       await ui.setThreadDescription(renamed ?? nextName, topic);
       onClose();
     } catch (err) {
-      setError(errorMessage(err));
+      const formatted = formatNewChannelError(
+        err,
+        nextName !== name ? nextName : undefined,
+      );
+      if (formatted.fieldError) {
+        setFieldError({ forName: nextName, message: formatted.fieldError });
+      } else {
+        setFieldError(null);
+      }
+      setError(formatted.formError);
     } finally {
       setSaving(false);
     }
@@ -692,9 +726,14 @@ function EditChannelModal({
 
   return (
     <div className="nx-modal-overlay">
-      <div className="nx-modal-panel lens-modal-panel">
+      <div
+        className="nx-modal-panel lens-modal-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="nx-edit-channel-title"
+      >
         <div className="nx-modal-titlebar">
-          <h2>Edit channel</h2>
+          <h2 id="nx-edit-channel-title">Edit channel</h2>
           <button
             type="button"
             className="nx-modal-x"
@@ -708,15 +747,31 @@ function EditChannelModal({
           <label className="nx-field-label" htmlFor="nx-edit-channel-name">
             Name
           </label>
-          <div className="nx-input">
+          <div className="nx-input" data-invalid={activeFieldError ? "true" : undefined}>
             <span className="nx-input-prefix">#</span>
             <input
               id="nx-edit-channel-name"
               className="nx-input-field"
+              aria-invalid={activeFieldError ? true : undefined}
+              aria-describedby={
+                activeFieldError ? "nx-edit-channel-name-error" : undefined
+              }
               value={channelName}
-              onChange={(event) => setChannelName(event.target.value)}
+              onChange={(event) => {
+                setChannelName(event.target.value);
+                if (fieldError) setFieldError(null);
+              }}
             />
           </div>
+          {activeFieldError ? (
+            <div
+              id="nx-edit-channel-name-error"
+              className="nx-modal-error nx-field-error"
+              role="alert"
+            >
+              {activeFieldError}
+            </div>
+          ) : null}
         </div>
         <div>
           <label className="nx-field-label" htmlFor="nx-edit-channel-topic">
@@ -744,7 +799,11 @@ function EditChannelModal({
             ))}
           </div>
         </div>
-        {error ? <div className="nx-modal-error">{error}</div> : null}
+        {error ? (
+          <div className="nx-modal-error" role="alert">
+            {error}
+          </div>
+        ) : null}
         <div className="nx-modal-actions">
           <button
             type="button"
@@ -961,24 +1020,34 @@ function ChannelRow({
   onRenameBlur: () => void;
 }) {
   if (renaming?.name === name) {
+    const errorId = `nx-chan-rename-error-${name}`;
     return (
       <div className="nx-chan-row nx-chan-row-edit" data-nxv-ch={name}>
         <span className="nx-hash">#</span>
-        <input
-          autoFocus
-          className="nx-rename-input"
-          aria-label={`Rename ${name}`}
-          value={renaming.value}
-          disabled={renaming.busy}
-          onChange={(event) => onRenameValue(event.target.value)}
-          onKeyDown={onRenameKeyDown}
-          onBlur={onRenameBlur}
-        />
-        {renaming.error ? (
-          <span className="nx-rename-error" role="alert">
-            {renaming.error}
-          </span>
-        ) : null}
+        <span className="nx-agent-rename-stack">
+          <input
+            autoFocus
+            className="nx-rename-input"
+            aria-label={`Rename ${name}`}
+            aria-invalid={renaming.fieldError ? true : undefined}
+            aria-describedby={renaming.fieldError ? errorId : undefined}
+            value={renaming.value}
+            disabled={renaming.busy}
+            onChange={(event) => onRenameValue(event.target.value)}
+            onKeyDown={onRenameKeyDown}
+            onBlur={onRenameBlur}
+          />
+          {renaming.fieldError ? (
+            <span id={errorId} className="nx-rename-error" role="alert">
+              {renaming.fieldError}
+            </span>
+          ) : null}
+          {renaming.formError ? (
+            <span className="nx-rename-error" role="alert">
+              {renaming.formError}
+            </span>
+          ) : null}
+        </span>
       </div>
     );
   }
@@ -1177,7 +1246,6 @@ function SectionHead({
 }
 
 function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "string") return error;
-  return "Action failed";
+  const formatted = formatNewChannelError(error);
+  return formatted.fieldError ?? formatted.formError ?? "Action failed";
 }

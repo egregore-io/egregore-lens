@@ -284,6 +284,73 @@ describe("T-600 project rail CHANNELS + and AGENTS context menu", () => {
     expect(actions.add).not.toHaveBeenCalled();
   });
 
+  it("surfaces Electron-wrapped 409 name_taken inline next to the name field in Project Channels + without leaking IPC/thread_id and clears on edit", async () => {
+    const ada = makeMember({ name: "ada", agentId: "a_ada", sessionId: "s_ada" });
+    const harness = makeHarness({ members: [ada], threads: [] });
+    const wrappedActive = new Error(
+      `Error invoking remote method 'plugin:invoke': Error: nexus gateway 409 on /api/v1/threads: ${JSON.stringify({
+        error: {
+          code: "name_taken",
+          message: "A channel named #test already exists",
+          name: "test",
+          thread_id: "th_hidden_id",
+        },
+      })}`,
+    );
+    const wrappedConflict = new Error(
+      `Error invoking remote method 'plugin:invoke': Error: nexus gateway 409 on /api/v1/threads: ${JSON.stringify({
+        error: {
+          code: "conflict",
+          message: "expectedThreadId mismatch",
+        },
+      })}`,
+    );
+    harness.createThread
+      .mockRejectedValueOnce(wrappedActive)
+      .mockRejectedValueOnce(wrappedConflict);
+
+    const actions: ProjectRuntimeLinkActions = {
+      add: vi.fn(),
+      remove: vi.fn(),
+    };
+
+    render(
+      <ProjectNexusIntegrationView
+        mode="summary"
+        projectId="proj-1"
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_ada", "ada")]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        runtimeLinkActions={actions}
+        ui={harness.ui}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("project-channels-add"));
+    const dialog = await screen.findByRole("dialog", { name: "New channel" });
+    const nameInput = within(dialog).getByLabelText("Channel name");
+
+    fireEvent.change(nameInput, { target: { value: "test" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
+
+    const fieldError = await within(dialog).findByText("A channel named #test already exists");
+    expect(fieldError.getAttribute("role")).toBe("alert");
+    expect(nameInput.getAttribute("aria-invalid")).toBe("true");
+    expect(dialog.textContent).not.toContain("Error invoking remote method");
+    expect(dialog.textContent).not.toContain("th_hidden_id");
+    expect(dialog.textContent).not.toContain("409");
+    expect(actions.add).not.toHaveBeenCalled();
+
+    fireEvent.change(nameInput, { target: { value: "other" } });
+    expect(within(dialog).queryByText("A channel named #test already exists")).toBeNull();
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
+    expect(await within(dialog).findByText("expectedThreadId mismatch")).toBeTruthy();
+    expect(within(dialog).queryByText(/already exists/i)).toBeNull();
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+  });
+
   it("opens the existing agent context menu (exact actions and order) on right-click in AGENTS and runs rename/kill/delete", async () => {
     const rook = makeMember({ name: "rook", agentId: "a_rook", sessionId: "s_rook" });
     const harness = makeHarness({ members: [rook], threads: [] });

@@ -4819,3 +4819,89 @@ def test_member_for_agent_finds_offline_session_after_restart(monkeypatch):
     assert (member.agent_id, member.session_id, member.presence) == ("a_sleeping", "s_sleeping", "offline")
     assert len(requests) == 1
     assert dict(requests[0].url.params) == {"includeOffline": "true"}
+
+
+@pytest.mark.parametrize(
+    ("route", "args_fn"),
+    [
+        (
+            "create_thread",
+            lambda: bridge_models_module.NexusCreateThreadArgs(name="test", members=[]),
+        ),
+        (
+            "rename_thread",
+            lambda: bridge_models_module.NexusRenameThreadArgs(name="old", newName="test"),
+        ),
+    ],
+)
+def test_thread_create_and_rename_propagate_409_name_taken_and_conflict_cleanly(
+    monkeypatch, route, args_fn
+):
+    backend = _backend(monkeypatch)
+    long_thread_id = "th_active_" + ("9" * 220)
+    responses = deque(
+        [
+            # Active channel clash: includes thread_id in payload, but user-facing message stays clean.
+            httpx.Response(
+                409,
+                json={
+                    "error": {
+                        "code": "name_taken",
+                        "message": "A channel named #test already exists",
+                        "name": "test",
+                        "thread_id": long_thread_id,
+                    }
+                },
+            ),
+            # Hidden/archived channel clash: thread_id omitted and NEVER fabricated.
+            httpx.Response(
+                409,
+                json={
+                    "error": {
+                        "code": "name_taken",
+                        "message": "A channel named #test already exists",
+                        "name": "test",
+                    }
+                },
+            ),
+            # Generic 409 conflict: stays code="conflict" and keeps its clean message.
+            httpx.Response(
+                409,
+                json={
+                    "error": {
+                        "code": "conflict",
+                        "message": "expectedThreadId mismatch",
+                    }
+                },
+            ),
+        ]
+    )
+
+    _mock_async_client(monkeypatch, lambda _request: responses.popleft())
+
+    with pytest.raises(backend_module.PluginCommandError) as active_err:
+        _run(getattr(backend, route)(args_fn(), object()))
+    assert active_err.value.kind == "user"
+    assert str(active_err.value) == "A channel named #test already exists"
+    assert long_thread_id not in str(active_err.value)
+    assert getattr(active_err.value, "status_code", None) == 409
+    assert getattr(active_err.value, "error_code", None) == "name_taken"
+    assert getattr(active_err.value, "error_name", None) == "test"
+    assert getattr(active_err.value, "thread_id", None) == long_thread_id
+
+    with pytest.raises(backend_module.PluginCommandError) as archived_err:
+        _run(getattr(backend, route)(args_fn(), object()))
+    assert archived_err.value.kind == "user"
+    assert str(archived_err.value) == "A channel named #test already exists"
+    assert getattr(archived_err.value, "status_code", None) == 409
+    assert getattr(archived_err.value, "error_code", None) == "name_taken"
+    assert getattr(archived_err.value, "error_name", None) == "test"
+    assert getattr(archived_err.value, "thread_id", None) is None
+
+    with pytest.raises(backend_module.PluginCommandError) as conflict_err:
+        _run(getattr(backend, route)(args_fn(), object()))
+    assert conflict_err.value.kind == "user"
+    assert str(conflict_err.value) == "expectedThreadId mismatch"
+    assert getattr(conflict_err.value, "status_code", None) == 409
+    assert getattr(conflict_err.value, "error_code", None) == "conflict"
+    assert getattr(conflict_err.value, "thread_id", None) is None

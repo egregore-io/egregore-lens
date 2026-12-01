@@ -528,6 +528,109 @@ describe("T-640 NewChannelModal duplicate and transport error formatting", () =>
     expect(nameInput.getAttribute("aria-invalid")).toBeNull();
     expect(nameInput.getAttribute("aria-describedby")).toBeNull();
   });
+
+  it("handles Electron-wrapped 409 name_taken (active with thread_id and archived without thread_id) and generic conflict cleanly", async () => {
+    const activeJson = JSON.stringify({
+      error: {
+        code: "name_taken",
+        message: "A channel named #test already exists",
+        name: "test",
+        thread_id: "th_secret_123",
+      },
+    });
+    const archivedJson = JSON.stringify({
+      error: {
+        code: "name_taken",
+        message: "A channel named #test already exists",
+        name: "test",
+      },
+    });
+    const conflictJson = JSON.stringify({
+      error: {
+        code: "conflict",
+        message: "expectedThreadId mismatch",
+      },
+    });
+
+    expect(
+      formatNewChannelError(
+        new Error(
+          `Error invoking remote method 'plugin:invoke': Error: nexus gateway 409 on /api/v1/threads: ${activeJson}`,
+        ),
+        "test",
+      ),
+    ).toEqual({
+      fieldError: "A channel named #test already exists",
+      formError: null,
+    });
+    expect(
+      formatNewChannelError(
+        new Error(
+          `Error invoking remote method 'plugin:invoke': Error: nexus gateway 409 on /api/v1/threads: ${archivedJson}`,
+        ),
+        "test",
+      ),
+    ).toEqual({
+      fieldError: "A channel named #test already exists",
+      formError: null,
+    });
+    expect(
+      formatNewChannelError(
+        new Error(
+          `Error invoking remote method 'plugin:invoke': Error: nexus gateway 409 on /api/v1/threads: ${conflictJson}`,
+        ),
+        "test",
+      ),
+    ).toEqual({
+      fieldError: null,
+      formError: "expectedThreadId mismatch",
+    });
+    expect(
+      formatNewChannelError(
+        {
+          error: {
+            code: "conflict",
+            message: "Channel #test is locked by another update",
+          },
+        },
+        "test",
+      ),
+    ).toEqual({
+      fieldError: null,
+      formError: "Channel #test is locked by another update",
+    });
+
+    const onCreate = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error(
+          `Error invoking remote method 'plugin:invoke': Error: nexus gateway 409 on /api/v1/threads: ${activeJson}`,
+        ),
+      )
+      .mockRejectedValueOnce(
+        new Error(
+          "Error invoking remote method 'plugin:invoke': Error: A channel named #archived-room already exists",
+        ),
+      );
+    render(<NewChannelModal open onClose={() => {}} members={[]} onCreate={onCreate} />);
+    const dialog = screen.getByRole("dialog", { name: "New channel" });
+    const nameInput = within(dialog).getByLabelText("Channel name");
+
+    fireEvent.change(nameInput, { target: { value: "test" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
+    expect(await within(dialog).findByText("A channel named #test already exists")).toBeTruthy();
+    expect(dialog.textContent).not.toContain("Error invoking remote method");
+    expect(dialog.textContent).not.toContain("th_secret_123");
+    expect(dialog.textContent).not.toContain("409");
+
+    fireEvent.change(nameInput, { target: { value: "archived-room" } });
+    expect(within(dialog).queryByText("A channel named #test already exists")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
+    expect(
+      await within(dialog).findByText("A channel named #archived-room already exists"),
+    ).toBeTruthy();
+    expect(nameInput.getAttribute("aria-invalid")).toBe("true");
+  });
 });
 
 describe("T-631 R2 host inset, available-space clamp, and A->B->A dismissal policy", () => {

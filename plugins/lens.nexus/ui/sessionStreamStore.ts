@@ -14,6 +14,13 @@ export type NexusStreamTool = {
 
 export type NexusCompactionTrigger = "auto" | "manual";
 
+/**
+ * Quiet fail-closed settlement ceiling when a harness starts compaction but
+ * never delivers an ending or cleared signal (T-641). Clears live compacting
+ * chrome without fabricating a "Context compacted" confirmation.
+ */
+export const COMPACTION_STALE_TIMEOUT_MS = 180_000;
+
 let compactionEpochCounter = 0;
 
 /** Strictly monotonic local counter ordering compaction starts against runtime invalidation transitions. */
@@ -489,6 +496,10 @@ export class NexusSessionStreamStore {
   // windows it holds (record positions, exclusive). Pages that cover a
   // stretch remove it; eviction never needs to touch it (see historyBreaks).
   private historyGaps = new Map<string, HistoryGap[]>();
+  private compactionTimers = new Map<
+    string,
+    { epoch: number | undefined; operationId: string; source: string; handle: ReturnType<typeof setTimeout> }
+  >();
 
   constructor(
     private readonly onCommandReceipt?: (
@@ -707,11 +718,36 @@ export class NexusSessionStreamStore {
 
   /** Fail-closed clear of live compaction state for one lane (no verified completion). */
   clearCompaction(session: string): void {
+    this.clearCompactionTimer(session);
     const current = this.currentState(session);
     const evidence = current.nativeTurnEvidence;
-    if (current.compaction === EMPTY_COMPACTION_STATE && !current.turnEndRevision && !evidence?.liveIdleRevision) return;
+    const active = current.compaction.active;
+    let mutatedRows: Map<string, NexusStreamRow> | null = null;
+    if (active) {
+      for (const [id, row] of current.rows) {
+        if (
+          !row.evidence &&
+          row.channel === "compaction" &&
+          row.compaction?.phase === "started" &&
+          sameCompactionKey(row.compaction, active)
+        ) {
+          mutatedRows ??= new Map(current.rows);
+          mutatedRows.delete(id);
+        }
+      }
+    }
+    const nextRows = mutatedRows ?? current.rows;
+    if (
+      current.compaction === EMPTY_COMPACTION_STATE &&
+      nextRows === current.rows &&
+      !current.turnEndRevision &&
+      !evidence?.liveIdleRevision
+    ) {
+      return;
+    }
     this.commit(session, {
       ...current,
+      rows: nextRows,
       compaction: EMPTY_COMPACTION_STATE,
       turnEndRevision: 0,
       nativeTurnEvidence: evidence && { ...evidence, liveIdleRevision: 0 },
@@ -721,6 +757,14 @@ export class NexusSessionStreamStore {
   /** Fail-closed clear of live compaction state across all lanes (disconnect / swap). */
   clearAllCompactions(): void {
     for (const key of this.sessions.keys()) this.clearCompaction(key);
+    for (const key of [...this.compactionTimers.keys()]) this.clearCompactionTimer(key);
+  }
+
+  /** Cancel any pending compaction settlement timers on teardown. */
+  dispose(): void {
+    for (const key of [...this.compactionTimers.keys()]) {
+      this.clearCompactionTimer(key);
+    }
   }
 
   getCompaction = (session: string): NexusLaneCompactionState =>
@@ -728,6 +772,7 @@ export class NexusSessionStreamStore {
 
   /** Drop only the rebuildable live projection for a deleted daemon identity. */
   discard(session: string): void {
+    this.clearCompactionTimer(session);
     const removed = this.sessions.delete(session);
     this.historyGaps.delete(session);
     this.canonicalRows.delete(session);
@@ -2364,11 +2409,96 @@ export class NexusSessionStreamStore {
       }
     }
     this.sessions.set(session, { ...state, revision: state.revision + 1 });
+    this.syncCompactionTimer(session, state.compaction.active);
     if (this.batchDepth > 0) {
       this.batchDirty = true;
       return;
     }
     this.notify();
+  }
+
+  private clearCompactionTimer(session: string): void {
+    const existing = this.compactionTimers.get(session);
+    if (!existing) return;
+    clearTimeout(existing.handle);
+    this.compactionTimers.delete(session);
+  }
+
+  /**
+   * Fail-closed expiry of a stale active compaction display episode when its
+   * settlement timer elapses without a terminal hook event. Removes only the
+   * active display episode and its unended live row — never touches
+   * independent turn-end authority (`turnEndRevision` / `nativeTurnEvidence`)
+   * and never fabricates `lastCompleted`.
+   */
+  private expireStaleCompaction(
+    session: string,
+    active: NexusCompactionEpisode,
+  ): void {
+    const current = this.currentState(session);
+    const live = current.compaction.active;
+    if (
+      !live ||
+      live.startedEpoch !== active.startedEpoch ||
+      !sameCompactionKey(live, active)
+    ) {
+      return;
+    }
+    let mutatedRows: Map<string, NexusStreamRow> | null = null;
+    for (const [id, row] of current.rows) {
+      if (
+        !row.evidence &&
+        row.channel === "compaction" &&
+        row.compaction?.phase === "started" &&
+        sameCompactionKey(row.compaction, live)
+      ) {
+        mutatedRows ??= new Map(current.rows);
+        mutatedRows.delete(id);
+      }
+    }
+    const nextRows = mutatedRows ?? current.rows;
+    const nextCompaction: NexusLaneCompactionState =
+      current.compaction.lastCompleted !== null
+        ? { active: null, lastCompleted: current.compaction.lastCompleted }
+        : EMPTY_COMPACTION_STATE;
+    this.commit(session, {
+      ...current,
+      rows: nextRows,
+      compaction: nextCompaction,
+    });
+  }
+
+  private syncCompactionTimer(
+    session: string,
+    active: NexusCompactionEpisode | null,
+  ): void {
+    if (!active) {
+      this.clearCompactionTimer(session);
+      return;
+    }
+    const source = active.source ?? "";
+    const existing = this.compactionTimers.get(session);
+    if (
+      existing &&
+      existing.epoch === active.startedEpoch &&
+      existing.operationId === active.operationId &&
+      existing.source === source
+    ) {
+      return;
+    }
+    this.clearCompactionTimer(session);
+    const handle = setTimeout(() => {
+      const currentEntry = this.compactionTimers.get(session);
+      if (currentEntry?.handle !== handle) return;
+      this.compactionTimers.delete(session);
+      this.expireStaleCompaction(session, active);
+    }, COMPACTION_STALE_TIMEOUT_MS);
+    this.compactionTimers.set(session, {
+      epoch: active.startedEpoch,
+      operationId: active.operationId,
+      source,
+      handle,
+    });
   }
 
   private bumpArtifactRevision(session: string): void {

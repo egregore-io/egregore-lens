@@ -181,6 +181,42 @@ function newDraft() {
 }
 type HeldDraft = ReturnType<typeof newDraft>;
 
+/**
+ * T-641: Active compaction is surfaced in the lane chrome (CompactingStrip /
+ * composer cue). Suppressing `phase: "started"` compaction rows from the
+ * rendered transcript prevents duplicate spinning pills stacked above the
+ * composer cue and guarantees no orphaned spinner lingers when an agent is
+ * parked or offline. Completed (`phase: "ended"`) historical markers remain
+ * visible, and any `gapBefore` divider on a suppressed row carries forward.
+ */
+function filterActiveCompactionTranscriptRows<
+  T extends { channel?: "reasoning" | "compaction" | null; compaction?: { phase?: string } | null; gapBefore?: boolean },
+>(rows: readonly T[]): T[] {
+  let hasStartedCompaction = false;
+  for (const row of rows) {
+    if (row.channel === "compaction" && row.compaction?.phase === "started") {
+      hasStartedCompaction = true;
+      break;
+    }
+  }
+  if (!hasStartedCompaction) return rows as T[];
+  const filtered: T[] = [];
+  let carryGap = false;
+  for (const row of rows) {
+    if (row.channel === "compaction" && row.compaction?.phase === "started") {
+      if (row.gapBefore) carryGap = true;
+      continue;
+    }
+    if (carryGap) {
+      filtered.push(row.gapBefore ? row : { ...row, gapBefore: true });
+      carryGap = false;
+    } else {
+      filtered.push(row);
+    }
+  }
+  return filtered;
+}
+
 export function makeConversation(
   ui: NexusUi,
   surfaceRole: NexusSurfaceRole = "main",
@@ -256,7 +292,8 @@ function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
   }
   const identity = rows.length ? ui.resolveConversationIdentity(mode, target, authority) : null;
   const contract = identity && buildNexusChatContract({
-    chatPlane: ui.ctx.chatPlane!, mode, target, identity, operatorName: operator, rows, surfaceRole,
+    chatPlane: ui.ctx.chatPlane!, mode, target, identity, operatorName: operator,
+    rows: filterActiveCompactionTranscriptRows(rows), surfaceRole,
     readOnly: true, inFlight: false,
     onSubmit: async () => { throw new Error("Gateway offline"); },
   });
@@ -1569,7 +1606,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
           target: displayTarget,
           ...(contractIdentity ? { identity: contractIdentity } : {}),
           operatorName: operator,
-          rows: provedRows,
+          rows: filterActiveCompactionTranscriptRows(provedRows),
           ...(threadDeleted ? { readOnly: true } : {}),
           interactive,
           membersCount: thread?.members.length,
@@ -2255,7 +2292,7 @@ function KeptSessionPreview({ ui, target, authority, operator, surfaceRole }: {
   if (!identity || !state.rows.size) return <div className="nx-main" role="status">Loading conversation…</div>;
   const contract = buildNexusChatContract({
     chatPlane: ui.ctx.chatPlane!, mode: "session", target, identity, operatorName: operator, surfaceRole,
-    rows: ui.sessionConversationRows(target, operator, authority), inFlight: false,
+    rows: filterActiveCompactionTranscriptRows(ui.sessionConversationRows(target, operator, authority)), inFlight: false,
     onSubmit: async () => { throw new Error("The live session is still connecting"); },
   });
   return <div className="nx-main" data-testid="nexus-conversation">

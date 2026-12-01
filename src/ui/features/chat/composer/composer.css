@@ -1021,6 +1021,32 @@
     width: 288px;
   }
 
+  /* Focus/hover tooltips inside the usage popover portal to document.body just
+     like the popover itself; keep them above --lens-z-popover so Radix Popper
+     copies a higher z-index onto [data-radix-popper-content-wrapper]. */
+  .lens-composer-usage-tooltip {
+    z-index: calc(var(--lens-z-popover) + 10);
+  }
+
+  .lens-composer-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .lens-composer-usage-popover [tabindex="0"] {
+    border-radius: var(--lens-radius-sm);
+  }
+
+  .lens-composer-usage-popover [tabindex="0"]:focus-visible {
+    outline: 1px solid var(--lens-border-focus);
+    outline-offset: 2px;
+  }
+
   .lens-composer-usage-body {
     font-size: var(--lens-text-xs);
     line-height: 1.35;
@@ -1092,7 +1118,7 @@
     gap: var(--lens-space-2);
   }
 
-  .lens-composer-usage-account + .lens-composer-usage-account {
+  .lens-composer-usage-account ~ .lens-composer-usage-account {
     border-top: 1px solid var(--lens-border-subtle);
     padding-top: var(--lens-space-2);
   }
@@ -1115,22 +1141,6 @@
 
   .lens-composer-telemetry .lens-composer-usage-track {
     height: calc(var(--lens-space-1) * 1.5);
-  }
-
-  .lens-composer-telemetry-details {
-    border-top: 1px solid var(--lens-border-subtle);
-    padding-top: var(--lens-space-2);
-    color: var(--lens-text-muted);
-    font-size: var(--lens-text-tiny);
-    overflow-wrap: anywhere;
-  }
-
-  .lens-composer-telemetry-details > summary {
-    cursor: pointer;
-  }
-
-  .lens-composer-telemetry-details[open] > summary {
-    margin-bottom: var(--lens-space-2);
   }
 
   /* ── AuxiliaryChatBar.tsx ──────────────────────────────────────────── */

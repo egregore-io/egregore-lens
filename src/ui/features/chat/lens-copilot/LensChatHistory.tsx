@@ -1,5 +1,6 @@
 import type { ChatContract } from "@/ui/workbench/contracts";
 import type { AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
+import { useChatComposerOwner } from "@/ui/features/chat/composer/composerRouting";
 import { chatContractToViewModel } from "./adapters/chatContractAdapter";
 import { LensChatView } from "./components/LensChatView";
 
@@ -22,7 +23,11 @@ export function LensChatHistory({
   surfaceId,
   topOcclusionPx,
 }: LensChatHistoryProps) {
-  const viewModel = chatContractToViewModel(contract, { surfaceId });
+  const composerInstanceId = useChatComposerOwner() ?? undefined;
+  const viewModel = chatContractToViewModel(contract, {
+    surfaceId,
+    composerInstanceId,
+  });
   return (
     <LensChatView
       assistantMarkdownComponents={assistantMarkdownComponents}

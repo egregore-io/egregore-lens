@@ -300,6 +300,24 @@ let backendChangeSubscribers = 0;
 let itemSubscribers = 0;
 let readFailure: string | null = null;
 const readStatusListeners = new Set<() => void>();
+let authoritativeReadVersion = 0;
+const authoritativeReadListeners = new Set<() => void>();
+
+export function readActionBoardAuthoritativeReadVersion(): number {
+  return authoritativeReadVersion;
+}
+
+export function subscribeActionBoardAuthoritativeRead(listener: () => void): () => void {
+  authoritativeReadListeners.add(listener);
+  return () => {
+    authoritativeReadListeners.delete(listener);
+  };
+}
+
+function noteAuthoritativeRead() {
+  authoritativeReadVersion += 1;
+  for (const listener of [...authoritativeReadListeners]) listener();
+}
 
 function setReadFailure(next: string | null) {
   if (next === readFailure) return;
@@ -352,7 +370,11 @@ async function readBackendOnce(): Promise<void> {
     return;
   }
   const cacheFailure = writeCachedItems(next);
-  if (cacheFailure) setReadFailure(`local cache write failed: ${failureText(cacheFailure)}`);
+  if (cacheFailure) {
+    setReadFailure(`local cache write failed: ${failureText(cacheFailure)}`);
+  } else if (failure === null) {
+    noteAuthoritativeRead();
+  }
 }
 
 function beginPersist() {

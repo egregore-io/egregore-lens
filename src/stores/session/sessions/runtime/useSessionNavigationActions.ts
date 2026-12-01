@@ -108,16 +108,22 @@ const listRewindSnapshotsAction = useCallback(async () => {
   return result.snapshots;
 }, [applyMountedInit, loadMountedSession, runtime]);
 
-const branchFromMessageAction = useCallback(
+const createBranchFromMessage = useCallback(
   async (
     messageOrdinal: number,
     options: {
       messageId?: string;
       mode?: "before" | "at";
       branchKind?: "manual_fork" | "edit_rerun" | "undo" | string;
+      composerInstanceId?: string;
     } = {},
   ) => {
     const parentSessionId = sessionIdRef.current;
+    const composerInstanceId =
+      typeof options.composerInstanceId === "string" &&
+      options.composerInstanceId.length > 0
+        ? options.composerInstanceId
+        : undefined;
     const branchKind = options.branchKind ?? "manual_fork";
     const branchReason =
       branchKind === "edit_rerun"
@@ -188,7 +194,8 @@ const branchFromMessageAction = useCallback(
     });
 
     clearBackgroundHydrationTimer();
-    navigationEpochRef.current += 1;
+    const branchEpoch = navigationEpochRef.current + 1;
+    navigationEpochRef.current = branchEpoch;
     hydrationPromiseRef.current = null;
     resetLocalSessionState(localSessionResetDeps, {
       sessionId: branchSessionId,
@@ -228,7 +235,28 @@ const branchFromMessageAction = useCallback(
       branchSessionId,
     });
     window.dispatchEvent(new CustomEvent("lens:sessions-refresh"));
-    window.dispatchEvent(new CustomEvent("lens:composer-focus"));
+    const dispatchComposerFocus = () => {
+      if (
+        navigationEpochRef.current !== branchEpoch ||
+        sessionIdRef.current !== branchSessionId
+      ) {
+        return;
+      }
+      window.dispatchEvent(
+        new CustomEvent("lens:composer-focus", {
+          detail: {
+            sessionId: branchSessionId,
+            targetRequired: true,
+            ...(composerInstanceId ? { composerInstanceId } : {}),
+          },
+        }),
+      );
+    };
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(dispatchComposerFocus);
+    } else {
+      dispatchComposerFocus();
+    }
 
     const branchReservation = runtime.sessions.reserveBranch({
       branch_session_id: branchSessionId,
@@ -406,6 +434,7 @@ const branchFromMessageAction = useCallback(
 
     pendingBranchesRef.current.set(branchSessionId, branchPromise);
     branchPromise.catch(() => {});
+    return { branchSessionId, branchEpoch };
   },
   [
     activeProfile,
@@ -418,8 +447,39 @@ const branchFromMessageAction = useCallback(
   ],
 );
 
+const branchFromMessageAction = useCallback(
+  async (
+    messageOrdinal: number,
+    options: {
+      messageId?: string;
+      mode?: "before" | "at";
+      branchKind?: "manual_fork" | "edit_rerun" | "undo" | string;
+      composerInstanceId?: string;
+    } = {},
+  ) => {
+    await createBranchFromMessage(messageOrdinal, options);
+  },
+  [createBranchFromMessage],
+);
+
 const editMessageAction = useCallback(
-  async (messageOrdinal: number, messageId: string, content: string) => {
+  async (
+    messageOrdinal: number,
+    messageId: string,
+    content: string,
+    options: {
+      composerInstanceId?: string;
+    } = {},
+  ) => {
+    const originSessionId = sessionIdRef.current;
+    const originNavEpoch = navigationEpochRef.current;
+    const originTaskId = taskIdRef.current;
+    const originComposerInstanceId =
+      typeof options?.composerInstanceId === "string" &&
+      options.composerInstanceId.length > 0
+        ? options.composerInstanceId
+        : undefined;
+
     const visibleMessages = [
       ...messagesRef.current,
       ...optimisticUserMessagesRef.current,
@@ -436,10 +496,10 @@ const editMessageAction = useCallback(
       inFlightRef.current &&
       isLatestUserMessage &&
       !activeTurnOutputStartedRef.current &&
-      !toolCallsRef.current.some((call) => call.taskId === taskIdRef.current);
+      !toolCallsRef.current.some((call) => call.taskId === originTaskId);
 
     traceWorkspace("edit:request", {
-      sessionId: sessionIdRef.current,
+      sessionId: originSessionId,
       messageOrdinal,
       messageId,
       inFlight: inFlightRef.current,
@@ -447,25 +507,63 @@ const editMessageAction = useCallback(
       canReviseActiveSend,
     });
 
+    let targetSessionId: string | null = null;
+    let targetNavEpoch = originNavEpoch;
+
     if (canReviseActiveSend) {
-      const stoppedSessionId = sessionIdRef.current;
-      const stoppedTaskId = taskIdRef.current;
       try {
-        await runtime.chat.stopSend(stoppedSessionId, { discard_started_turn: true });
+        await runtime.chat.stopSend(originSessionId, { discard_started_turn: true });
       } catch (e) {
         console.error("stop_send for edit failed", e);
       }
-      if (stoppedSessionId) {
-        forgetToolCallAnchor(toolCallAnchorsRef.current, stoppedSessionId, stoppedTaskId);
-        forgetToolCallAnchor(toolCallAnchorsRef.current, stoppedSessionId, null);
+      if (originSessionId && originTaskId) {
+        forgetToolCallAnchor(toolCallAnchorsRef.current, originSessionId, originTaskId);
+      }
+      // Revalidate the originating session, navigation epoch, and target turn
+      // before touching any live state or dispatching composer events.
+      const currentVisibleMessages = [
+        ...messagesRef.current,
+        ...optimisticUserMessagesRef.current,
+      ].sort((a, b) => a.timestamp - b.timestamp);
+      const currentMessageIndex = currentVisibleMessages.findIndex(
+        (message) => message.id === messageId,
+      );
+      const targetStillLatestUserTurn =
+        currentMessageIndex >= 0 &&
+        currentMessageIndex === currentVisibleMessages.length - 1 &&
+        currentVisibleMessages[currentMessageIndex]?.role === "user";
+      const taskSuperseded =
+        taskIdRef.current !== null && taskIdRef.current !== originTaskId;
+      if (
+        sessionIdRef.current !== originSessionId ||
+        navigationEpochRef.current !== originNavEpoch ||
+        !targetStillLatestUserTurn ||
+        taskSuperseded
+      ) {
+        traceWorkspace("edit:aborted-stale", {
+          originSessionId,
+          currentSessionId: sessionIdRef.current,
+          originNavEpoch,
+          currentNavEpoch: navigationEpochRef.current,
+          originTaskId,
+          currentTaskId: taskIdRef.current,
+          messageId,
+          targetStillLatestUserTurn,
+        });
+        return;
+      }
+
+      if (originSessionId) {
+        forgetToolCallAnchor(toolCallAnchorsRef.current, originSessionId, originTaskId);
+        forgetToolCallAnchor(toolCallAnchorsRef.current, originSessionId, null);
       }
       taskIdRef.current = null;
       acceptActiveTurnEventsRef.current = false;
       activeTurnOutputStartedRef.current = false;
       setInFlight(false);
       clearStreaming();
-        updateToolCalls((prev) =>
-        prev.filter((call) => call.taskId !== stoppedTaskId && call.anchorMessageId !== messageId),
+      updateToolCalls((prev) =>
+        prev.filter((call) => call.taskId !== originTaskId && call.anchorMessageId !== messageId),
       );
       setMessages((prev) => {
         let dropIndex = prev.findIndex((message) => message.id === messageId);
@@ -502,21 +600,51 @@ const editMessageAction = useCallback(
         },
       );
       setOptimisticUserMessages(optimisticUserMessagesRef.current);
+      targetSessionId = originSessionId;
+      targetNavEpoch = originNavEpoch;
     } else {
-      await branchFromMessageAction(Math.max(0, messageOrdinal - 1), {
+      const branch = await createBranchFromMessage(Math.max(0, messageOrdinal - 1), {
         messageId,
         mode: "before",
         branchKind: "edit_rerun",
+        ...(originComposerInstanceId
+          ? { composerInstanceId: originComposerInstanceId }
+          : {}),
       });
+      targetSessionId = branch.branchSessionId;
+      targetNavEpoch = branch.branchEpoch;
     }
 
-    window.dispatchEvent(
-      new CustomEvent("lens:composer-set-draft", {
-        detail: { text: content },
-      }),
-    );
+    const dispatchComposerDraft = () => {
+      if (
+        navigationEpochRef.current !== targetNavEpoch ||
+        sessionIdRef.current !== targetSessionId
+      ) {
+        return;
+      }
+      if (!targetSessionId && !originComposerInstanceId) {
+        return;
+      }
+      window.dispatchEvent(
+        new CustomEvent("lens:composer-set-draft", {
+          detail: {
+            text: content,
+            targetRequired: true,
+            ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+            ...(originComposerInstanceId
+              ? { composerInstanceId: originComposerInstanceId }
+              : {}),
+          },
+        }),
+      );
+    };
+    if (canReviseActiveSend || typeof window.requestAnimationFrame !== "function") {
+      dispatchComposerDraft();
+    } else {
+      window.requestAnimationFrame(dispatchComposerDraft);
+    }
   },
-  [branchFromMessageAction, clearStreaming, runtime],
+  [clearStreaming, createBranchFromMessage, runtime],
 );
 
 const rewindToAction = useCallback(
@@ -589,6 +717,8 @@ const newChat = useCallback((options?: { projectId?: string | null }) => {
   );
   // Store the project association so the first send can attach it.
   pendingDraftProjectIdRef.current = options?.projectId ?? null;
+  clearBackgroundHydrationTimer();
+  navigationEpochRef.current += 1;
   // Reset all local chat state to the draft slot (currentSessionId = null).
   // The AG-UI subscription effect will unsubscribe from the old session
   // automatically (sessionId dep changes → cleanup runs).
@@ -616,7 +746,14 @@ const newChat = useCallback((options?: { projectId?: string | null }) => {
     from: outgoingSessionId,
     projectId: options?.projectId ?? null,
   });
-}, [activeProfileRef, localSessionResetDeps, pendingDraftProjectIdRef, sessionIdRef]);
+}, [
+  activeProfileRef,
+  clearBackgroundHydrationTimer,
+  localSessionResetDeps,
+  navigationEpochRef,
+  pendingDraftProjectIdRef,
+  sessionIdRef,
+]);
 
 const loadSessionAction = useCallback(async (id: string) => {
   logInteraction("session", "switch:request", {

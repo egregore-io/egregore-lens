@@ -2,18 +2,25 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
-import type { ChatInput } from "@/ports";
+import type { ChatInput, SessionMeta } from "@/ports";
 import type { ChatMessage, ToolCallChip } from "@/lib/types";
 import {
   buildChatContract,
   createUnavailableChatAddOns,
   type ChatContract,
+  type ControlRequestContract,
 } from "@/ui/workbench/contracts";
 import type { ChatPaneBinding } from "@/ui/workbench/protocol";
+import {
+  respondToControlRequest,
+  useControlRequests,
+} from "@/stores/controlRequests/controlRequests";
+import { buildSessionSettledNotice } from "@/ui/features/chat/controlRequestFormat";
 import {
   buildLiveResponseSegmentMessage,
   loadSessionEventChatMessages,
@@ -56,16 +63,30 @@ function transcriptDurabilityFromBinding(
   return value === "durable" ? "durable" : "ephemeral";
 }
 
+type SessionRefreshPayload = {
+  id?: string | null;
+  running?: boolean;
+  turn_changed?: boolean;
+  task_id?: string | null;
+  deleted?: boolean;
+};
+
+const LENS_SESSIONS_REFRESH_EVENT = "lens:sessions-refresh";
+
 export function useEgregoreSessionChatPane(options: {
   binding: ChatPaneBinding | null | undefined;
   paneId: string;
   title: string;
+  initialRunning?: boolean;
 }): ChatContract {
   const runtime = useLensRuntimeOptional();
   const sessionId = sessionIdFromEgregoreBinding(options.binding);
   const agentId = agentIdFromEgregoreBinding(options.binding);
   useEffect(() => pinAguiSession(sessionId), [sessionId]);
   const transcriptDurability = transcriptDurabilityFromBinding(options.binding);
+  const initialRunning = Boolean(sessionId && !agentId && options.initialRunning);
+  const initialRunningRef = useRef(initialRunning);
+  initialRunningRef.current = initialRunning;
   const hydrateFromPact = Boolean(
     sessionId && (!agentId || transcriptDurability === "durable"),
   );
@@ -107,8 +128,27 @@ export function useEgregoreSessionChatPane(options: {
   const [toolCalls, setToolCalls] = useState<ToolCallChip[]>(
     () => initialHydration.toolCalls,
   );
-  const [inFlight, setInFlight] = useState(false);
+  const [inFlight, setInFlight] = useState(() => initialRunning);
+  const inFlightRef = useRef(initialRunning);
+  const setInFlightState = useCallback((next: boolean) => {
+    inFlightRef.current = next;
+    setInFlight(next);
+  }, []);
+  const [activeSessionMeta, setActiveSessionMeta] = useState<SessionMeta | null>(
+    null,
+  );
   const [bootError, setBootError] = useState<string | null>(null);
+  const activeSessionIdRef = useRef<string | null>(sessionId);
+  activeSessionIdRef.current = sessionId;
+  const activeAgentIdRef = useRef<string | null>(agentId);
+  activeAgentIdRef.current = agentId;
+  const visitEpochRef = useRef(0);
+  const liveEpochRef = useRef(0);
+  const rosterSeqRef = useRef(0);
+  const latestPublishedRosterSeqRef = useRef(0);
+  const lastPublishedRunningRosterSeqRef = useRef(0);
+  const hasAuthoritativeRunningRef = useRef(false);
+  const allControlRequests = useControlRequests();
 
   const refresh = useCallback(async () => {
     if (!sessionId || !runtime) return null;
@@ -156,19 +196,142 @@ export function useEgregoreSessionChatPane(options: {
   }, [viewportIdentity, viewportStore]);
 
   useEffect(() => {
+    visitEpochRef.current += 1;
+    liveEpochRef.current += 1;
+    latestPublishedRosterSeqRef.current = rosterSeqRef.current;
+    lastPublishedRunningRosterSeqRef.current = 0;
+    hasAuthoritativeRunningRef.current = false;
+    setActiveSessionMeta(null);
+    setInFlightState(initialRunningRef.current);
+    return () => {
+      visitEpochRef.current += 1;
+    };
+  }, [agentId, sessionId, setInFlightState]);
+
+  useEffect(() => {
+    if (hasAuthoritativeRunningRef.current) return;
+    setInFlightState(initialRunning);
+  }, [initialRunning, setInFlightState]);
+
+  useEffect(() => {
     const cached = readViewport();
     const hydrated = chatRowsToState(cached.rows);
     setMessages(hydrated.messages);
     setToolCalls(hydrated.toolCalls);
     setBootError(null);
-    setInFlight(false);
     void refresh();
   }, [readViewport, refresh]);
+
+  useEffect(() => {
+    if (!sessionId || agentId || !runtime) return;
+    let disposed = false;
+    let unsubscribe: (() => void) | null = null;
+    const capturedVisitEpoch = visitEpochRef.current;
+
+    const syncFromSessionList = () => {
+      const listSessions = runtime.sessions?.list;
+      if (typeof listSessions !== "function") return;
+      const requestSeq = ++rosterSeqRef.current;
+      const capturedLiveEpoch = liveEpochRef.current;
+      void Promise.resolve(listSessions({ fallback: false }))
+        .then((result) => {
+          if (
+            disposed ||
+            visitEpochRef.current !== capturedVisitEpoch ||
+            activeSessionIdRef.current !== sessionId ||
+            activeAgentIdRef.current !== agentId
+          ) {
+            return;
+          }
+          if (requestSeq <= latestPublishedRosterSeqRef.current) {
+            return;
+          }
+          const matched =
+            result?.sessions?.find((session) => session.id === sessionId) ??
+            null;
+          if (!matched) return;
+          latestPublishedRosterSeqRef.current = requestSeq;
+          setActiveSessionMeta(matched);
+          if (
+            liveEpochRef.current === capturedLiveEpoch &&
+            typeof matched.is_running === "boolean"
+          ) {
+            hasAuthoritativeRunningRef.current = true;
+            setInFlightState(matched.is_running);
+            if (matched.is_running) {
+              lastPublishedRunningRosterSeqRef.current = requestSeq;
+            }
+          }
+        })
+        .catch(() => {});
+    };
+
+    const handleSessionRefresh = (
+      payload: SessionRefreshPayload | null | undefined,
+    ) => {
+      if (
+        disposed ||
+        visitEpochRef.current !== capturedVisitEpoch ||
+        activeSessionIdRef.current !== sessionId ||
+        activeAgentIdRef.current !== agentId
+      ) {
+        return;
+      }
+      const eventSessionId =
+        typeof payload?.id === "string" && payload.id ? payload.id : null;
+      if (eventSessionId && eventSessionId !== sessionId) return;
+      if (eventSessionId === sessionId && typeof payload?.running === "boolean") {
+        liveEpochRef.current += 1;
+        hasAuthoritativeRunningRef.current = true;
+        setInFlightState(payload.running);
+      }
+      syncFromSessionList();
+    };
+
+    syncFromSessionList();
+
+    const onWindowSessionsRefresh = (event: Event) => {
+      const detail = (
+        event as CustomEvent<SessionRefreshPayload | null | undefined>
+      ).detail;
+      handleSessionRefresh(
+        detail && typeof detail === "object" ? detail : undefined,
+      );
+    };
+    window.addEventListener(
+      LENS_SESSIONS_REFRESH_EVENT,
+      onWindowSessionsRefresh,
+    );
+
+    const subscribe = runtime.events?.subscribe;
+    if (typeof subscribe === "function") {
+      void Promise.resolve(
+        subscribe<SessionRefreshPayload>("sessions_changed", (payload) => {
+          handleSessionRefresh(payload);
+        }),
+      )
+        .then((dispose) => {
+          if (disposed) dispose();
+          else unsubscribe = dispose;
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      disposed = true;
+      window.removeEventListener(
+        LENS_SESSIONS_REFRESH_EVENT,
+        onWindowSessionsRefresh,
+      );
+      unsubscribe?.();
+    };
+  }, [agentId, runtime, sessionId, setInFlightState]);
 
   useEffect(() => {
     if (!sessionId) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
+    const capturedVisitEpoch = visitEpochRef.current;
     const baseSink = buildAguiRowSink({
       sessionId,
       upsertLiveResponseSegment: (input) => {
@@ -214,13 +377,19 @@ export function useEgregoreSessionChatPane(options: {
         ]);
       },
       finalizeTurn() {
-        setInFlight(false);
+        if (disposed || visitEpochRef.current !== capturedVisitEpoch) return;
+        liveEpochRef.current += 1;
+        hasAuthoritativeRunningRef.current = true;
+        setInFlightState(false);
       },
     });
     const sink = {
       ...baseSink,
       onRunStart(runId: string) {
-        setInFlight(true);
+        if (disposed || visitEpochRef.current !== capturedVisitEpoch) return;
+        liveEpochRef.current += 1;
+        hasAuthoritativeRunningRef.current = true;
+        setInFlightState(true);
         baseSink.onRunStart(runId);
       },
     };
@@ -236,7 +405,7 @@ export function useEgregoreSessionChatPane(options: {
       disposed = true;
       unlisten?.();
     };
-  }, [agentId, hydrateFromPact, refresh, sessionId]);
+  }, [agentId, hydrateFromPact, refresh, sessionId, setInFlightState]);
 
   useEffect(() => {
     if (!sessionId || !agentId) return;
@@ -265,23 +434,79 @@ export function useEgregoreSessionChatPane(options: {
       const text = input.text.trim();
       const attachments = input.attachments ?? [];
       if (!text && attachments.length === 0) return;
-      setInFlight(true);
-      await runtime.chat.sendMessage(
-        text,
-        input.mode ?? "stream",
-        sessionId,
-        undefined,
-        undefined,
-        attachments,
-      );
+      const originSessionId = sessionId;
+      const originAgentId = agentId;
+      const originVisitEpoch = visitEpochRef.current;
+      const originRosterSeq = rosterSeqRef.current;
+      const wasAlreadyRunning = inFlightRef.current;
+      let originSubmitEpoch: number | null = null;
+      if (!wasAlreadyRunning) {
+        originSubmitEpoch = ++liveEpochRef.current;
+        hasAuthoritativeRunningRef.current = true;
+        setInFlightState(true);
+      }
+      try {
+        await runtime.chat.sendMessage(
+          text,
+          input.mode ?? "stream",
+          originSessionId,
+          undefined,
+          undefined,
+          attachments,
+        );
+      } catch (error) {
+        if (
+          !wasAlreadyRunning &&
+          originSubmitEpoch !== null &&
+          activeSessionIdRef.current === originSessionId &&
+          activeAgentIdRef.current === originAgentId &&
+          visitEpochRef.current === originVisitEpoch &&
+          liveEpochRef.current === originSubmitEpoch &&
+          lastPublishedRunningRosterSeqRef.current <= originRosterSeq
+        ) {
+          liveEpochRef.current += 1;
+          setInFlightState(false);
+        }
+        throw error;
+      }
     },
-    [runtime, sessionId],
+    [agentId, runtime, sessionId, setInFlightState],
   );
 
   const stop = useCallback(async () => {
     if (!sessionId || !runtime) return;
     await runtime.chat.stopSend(sessionId);
   }, [runtime, sessionId]);
+
+  const exactSessionControlRequests = useMemo(() => {
+    if (!sessionId || agentId || !runtime) return null;
+    const requests: ControlRequestContract[] = allControlRequests
+      .filter((entry) => entry.sessionId === sessionId && !entry.resolution)
+      .map((entry) => ({
+        id: entry.requestId,
+        key: entry.key,
+        purpose: entry.purpose,
+        targetId: entry.targetId,
+        sessionId: entry.sessionId,
+        audience: entry.audience,
+        instructions: entry.instructions,
+        allowedActions: entry.allowedActions,
+        metadata: entry.metadata,
+        placement: "dock" as const,
+        resolution: entry.resolution,
+        answering: entry.answering,
+        respond: (action) => respondToControlRequest(runtime, entry, action),
+      }));
+    const settledNotice = buildSessionSettledNotice(
+      allControlRequests,
+      sessionId,
+    );
+    return {
+      available: true as const,
+      requests,
+      settledNotice,
+    };
+  }, [agentId, allControlRequests, runtime, sessionId]);
 
   return useMemo(
     () =>
@@ -346,7 +571,7 @@ export function useEgregoreSessionChatPane(options: {
             inFlight,
             bootError:
               bootError ?? (sessionId && !runtime ? "Lens runtime unavailable" : null),
-            activeSessionMeta: null,
+            activeSessionMeta,
             refresh,
           },
         },
@@ -354,6 +579,9 @@ export function useEgregoreSessionChatPane(options: {
           ...createUnavailableChatAddOns(
             "secondary session pane has no singleton chat add-ons",
           ),
+          ...(exactSessionControlRequests
+            ? { controlRequests: exactSessionControlRequests }
+            : {}),
           attachments: {
             available: true,
             kinds: ["image"],
@@ -361,7 +589,9 @@ export function useEgregoreSessionChatPane(options: {
         },
       }),
     [
+      activeSessionMeta,
       bootError,
+      exactSessionControlRequests,
       inFlight,
       agentId,
       messages,

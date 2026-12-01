@@ -52,13 +52,13 @@ export function useActionCardDrag(
       onDragEnter(event: DragEvent<HTMLElement>) {
         if (!draggedId) return;
         event.preventDefault();
-        setTarget(status);
+        setTarget((current) => (current === status ? current : status));
       },
       onDragOver(event: DragEvent<HTMLElement>) {
         if (!draggedId) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = "move";
-        setTarget(status);
+        setTarget((current) => (current === status ? current : status));
       },
       onDragLeave(event: DragEvent<HTMLElement>) {
         if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;

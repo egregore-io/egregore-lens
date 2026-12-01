@@ -26,6 +26,11 @@ export function useSessionStore(): SessionStoreValue {
   return useSessionRuntime();
 }
 
+/** Narrow selector for consumers that only need the active session ID (no streaming re-renders). */
+export function useActiveChatSessionId(): string | null {
+  return useSessionSliceStore((state) => state.currentSessionId);
+}
+
 export function useChatPort(): ChatPort {
   const session = useSessionStore();
   // Phase 2 (session-store plan): the active profile is read from the per-session store

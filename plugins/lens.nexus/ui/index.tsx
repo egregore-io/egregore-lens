@@ -33,7 +33,6 @@ import { AgentBrief } from "./agentBrief";
 import {
   makeAgentBriefSurface,
   makeConversation,
-  makeSideChat,
   makeThreadBriefSurface,
 } from "./components/Conversation";
 import { makeConversationHeaderRightControls } from "./components/ChannelMembersHeader";
@@ -298,7 +297,6 @@ const plugin: LensPlugin = {
       // C36: the agent's name, avatar, harness and presence in the H0 title.
       header: makeConversationHeader(ui),
     });
-    ctx.surfaces.bind("nexus-side-chat", makeFramedConversation(ui, makeSideChat(ui)));
     ctx.surfaces.bind("nexus-agent-brief", makeAgentBriefSurface(ui));
     ctx.surfaces.bind("nexus-thread-brief", makeThreadBriefSurface(ui));
     ctx.surfaces.bind("nexus-pane", makeNexusPane(ui));

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  COMPACTION_STALE_TIMEOUT_MS,
   NexusSessionStreamStore,
   countWaitingMessagesDuringCompaction,
   type NexusStreamRow,
@@ -290,7 +291,6 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
           branch_id: "main",
           ordinal: 0,
           revision: rev,
-          transaction_id: `tx_${rev}`,
           record: {
             schema: "nexus.recording.hook.v1",
             kind: "nexus.recording.hook.v1",
@@ -412,7 +412,6 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
           branch_id: "main",
           ordinal: 0,
           revision: rev,
-          transaction_id: `tx_${rev}`,
           record: {
             schema: "nexus.recording.hook.v1",
             kind: "nexus.recording.hook.v1",
@@ -520,7 +519,6 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
           branch_id: "main",
           ordinal: 0,
           revision: rev,
-          transaction_id: `tx_${rev}`,
           record: {
             schema: "nexus.recording.hook.v1",
             kind: "nexus.recording.hook.v1",
@@ -620,7 +618,6 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
           branch_id: "main",
           ordinal: 0,
           revision: rev,
-          transaction_id: `tx_${rev}`,
           record: {
             schema: "nexus.recording.hook.v1",
             kind: "nexus.recording.hook.v1",
@@ -655,7 +652,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
         trigger: "auto",
         text: "",
       }),
-      makeSavedDoc("ev-text-2", 11, 1_700_000_105_000, "text", { text: "Already drawn right after gap" }),
+      makeSavedDoc("ev-text-2", 11, 1_700_000_105_000, "text", { itemId: "msg-2", text: "Already drawn right after gap" }),
       makeSavedDoc("ev-cmp-cancel", 12, 1_700_000_110_000, "thinking", {
         status: "compaction",
         operationId: "cmp-gap",
@@ -663,7 +660,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
         phase: "cancelled",
         text: "",
       }),
-      makeSavedDoc("ev-text-3", 13, 1_700_000_115_000, "text", { text: "Later message" }),
+      makeSavedDoc("ev-text-3", 13, 1_700_000_115_000, "text", { itemId: "msg-3", text: "Later message" }),
     ];
     ui.sessionStream.seed(laneKey, page2, false, 0, {
       hasBefore: false,
@@ -685,5 +682,565 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     expect(rows[1]?.gapBefore).toBe(true);
     expect(rows[2]?.gapBefore).toBeFalsy();
     ui.dispose();
+  });
+
+  it("deduplicates overlapping saved and live compaction rows and coalesces legacy pre with keyed started", () => {
+    const ctx = makeFakeCtx();
+    const ui = new NexusUi(ctx);
+    const makeSavedDoc = (
+      id: string,
+      rev: number,
+      when: number,
+      kind: string,
+      data: Record<string, unknown>,
+    ): NexusStreamRow => ({
+      id,
+      occurrenceId: id,
+      role: "evidence",
+      when,
+      text: "",
+      evidence: {
+        binding: { agentId: "a_beacon", gateway: "http://127.0.0.1:4100", sessionId: "s_beacon" },
+        recordingId: "rec_1",
+        nativeVersion: { branchId: "main", fileIdentity: "file_1", revision: rev },
+        entry: {
+          branch_id: "main",
+          ordinal: 0,
+          revision: rev,
+          record: {
+            schema: "nexus.recording.hook.v1",
+            kind: "nexus.recording.hook.v1",
+            record_id: `rec_${rev}`,
+            payload: {
+              event: {
+                document: { kind, data },
+              },
+            },
+          },
+        },
+        kind,
+        label: "agent hook observation",
+      } as unknown as NexusStreamRow["evidence"],
+    });
+
+    const laneKey = ui.sessionLaneKey("beacon");
+    // Seed BOTH a legacy unkeyed thinking/compaction "pre" AND a canonical keyed kind="compaction" "started",
+    // PLUS a live observer compaction row for the exact same compaction episode.
+    ui.sessionStream.seed(
+      laneKey,
+      [
+        makeSavedDoc("ev-1", 1, 1_700_000_000_000, "text", { text: "Status summary" }),
+        makeSavedDoc("ev-2", 2, 1_700_000_001_000, "thinking", {
+          status: "compaction",
+          phase: "pre",
+          trigger: "manual",
+          text: "",
+        }),
+        makeSavedDoc("ev-3", 3, 1_700_000_001_050, "compaction", {
+          operationId: "cmp-beacon-1",
+          source: "claude-hook",
+          phase: "started",
+          trigger: "manual",
+        }),
+      ],
+      false,
+    );
+    ui.sessionStream.apply({
+      session: laneKey,
+      op: "upsert",
+      row: {
+        id: "compaction:claude-hook:cmp-beacon-1",
+        occurrenceId: "compaction:claude-hook:cmp-beacon-1",
+        role: "system",
+        channel: "compaction",
+        when: 1_700_000_001_050,
+        text: "",
+        compaction: {
+          operationId: "cmp-beacon-1",
+          source: "claude-hook",
+          phase: "started",
+          trigger: "manual",
+          startedAt: 1_700_000_001_050,
+        },
+      },
+    });
+
+    const rows = ui.sessionConversationRows("beacon", "Owner");
+    const compactionRows = rows.filter((row) => row.channel === "compaction");
+    expect(compactionRows).toHaveLength(1);
+    expect(compactionRows[0]?.compaction).toMatchObject({
+      operationId: "cmp-beacon-1",
+      source: "claude-hook",
+      phase: "started",
+      trigger: "manual",
+    });
+
+    // When the live observer receives completion, the merged single row upgrades cleanly to "ended".
+    ui.sessionStream.apply({
+      session: laneKey,
+      op: "upsert",
+      row: {
+        id: "compaction:claude-hook:cmp-beacon-1",
+        occurrenceId: "compaction:claude-hook:cmp-beacon-1",
+        role: "system",
+        channel: "compaction",
+        when: 1_700_000_012_000,
+        text: "",
+        compaction: {
+          operationId: "cmp-beacon-1",
+          source: "claude-hook",
+          phase: "ended",
+          trigger: "manual",
+          startedAt: 1_700_000_001_050,
+          endedAt: 1_700_000_012_000,
+        },
+      },
+    });
+    const afterEnd = ui.sessionConversationRows("beacon", "Owner").filter((row) => row.channel === "compaction");
+    expect(afterEnd).toHaveLength(1);
+    expect(afterEnd[0]?.compaction?.phase).toBe("ended");
+    ui.dispose();
+  });
+
+  it("settles an unended active compaction quietly after COMPACTION_STALE_TIMEOUT_MS without fabricating completion", () => {
+    vi.useFakeTimers();
+    try {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("beacon", "s_beacon");
+      store.apply({
+        session: "beacon",
+        runtimeSessionId: "s_beacon",
+        op: "compaction_state",
+        state: "active",
+        compaction: {
+          operationId: "cmp-stuck",
+          phase: "started",
+          source: "claude-hook",
+          trigger: "manual",
+        },
+      });
+      store.apply({
+        session: "beacon",
+        runtimeSessionId: "s_beacon",
+        op: "upsert",
+        row: {
+          id: "compaction:claude-hook:cmp-stuck",
+          role: "system",
+          channel: "compaction",
+          when: Date.now(),
+          text: "",
+          compaction: {
+            operationId: "cmp-stuck",
+            phase: "started",
+            source: "claude-hook",
+            trigger: "manual",
+          },
+        },
+      });
+      expect(store.getSnapshot("beacon").compaction.active?.operationId).toBe("cmp-stuck");
+
+      vi.advanceTimersByTime(COMPACTION_STALE_TIMEOUT_MS - 1);
+      expect(store.getSnapshot("beacon").compaction.active?.operationId).toBe("cmp-stuck");
+
+      vi.advanceTimersByTime(1);
+      expect(store.getSnapshot("beacon").compaction).toEqual({ active: null, lastCompleted: null });
+      expect(store.getSnapshot("beacon").rows.has("compaction:claude-hook:cmp-stuck")).toBe(false);
+      store.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps distinct canonical keyed compaction starts separate and never moves a dropped duplicate's gapBefore backwards", () => {
+    const ctx = makeFakeCtx();
+    const ui = new NexusUi(ctx);
+    const makeSavedDoc = (
+      id: string,
+      rev: number,
+      when: number,
+      kind: string,
+      data: Record<string, unknown>,
+    ): NexusStreamRow => ({
+      id,
+      occurrenceId: id,
+      role: "evidence",
+      when,
+      text: "",
+      evidence: {
+        binding: { agentId: "a_beacon", gateway: "http://127.0.0.1:4100", sessionId: "s_beacon" },
+        recordingId: "rec_1",
+        nativeVersion: { branchId: "main", fileIdentity: "file_1", revision: rev },
+        entry: {
+          branch_id: "main",
+          ordinal: 0,
+          revision: rev,
+          record: {
+            schema: "nexus.recording.hook.v1",
+            kind: "nexus.recording.hook.v1",
+            record_id: `rec_${rev}`,
+            payload: { event: { document: { kind, data } } },
+          },
+        },
+        kind,
+        label: "agent hook observation",
+      } as unknown as NexusStreamRow["evidence"],
+    });
+
+    const laneKey = ui.sessionLaneKey("beacon");
+    // Two distinct canonical operations with same source + manual trigger.
+    ui.sessionStream.seed(
+      laneKey,
+      [
+        makeSavedDoc("ev-1", 1, 1_700_000_000_000, "text", { text: "Before" }),
+        makeSavedDoc("ev-a", 2, 1_700_000_001_000, "compaction", {
+          operationId: "op-a",
+          source: "claude-hook",
+          phase: "started",
+          trigger: "manual",
+        }),
+        makeSavedDoc("ev-b", 3, 1_700_000_002_000, "compaction", {
+          operationId: "op-b",
+          source: "claude-hook",
+          phase: "started",
+          trigger: "manual",
+        }),
+      ],
+      false,
+    );
+
+    const rows = ui.sessionConversationRows("beacon", "Owner");
+    const cmpRows = rows.filter((row) => row.channel === "compaction");
+    expect(cmpRows).toHaveLength(2);
+    expect(cmpRows.map((row) => row.compaction?.operationId)).toEqual(["op-a", "op-b"]);
+
+    // Live completion for op-a must only settle op-a, leaving op-b intact.
+    ui.sessionStream.apply({
+      session: laneKey,
+      op: "upsert",
+      row: {
+        id: "compaction:claude-hook:op-a",
+        occurrenceId: "compaction:claude-hook:op-a",
+        role: "system",
+        channel: "compaction",
+        when: 1_700_000_005_000,
+        text: "",
+        compaction: {
+          operationId: "op-a",
+          source: "claude-hook",
+          phase: "ended",
+          trigger: "manual",
+          startedAt: 1_700_000_001_000,
+          endedAt: 1_700_005_000,
+        },
+      },
+    });
+    const afterEndA = ui.sessionConversationRows("beacon", "Owner").filter((row) => row.channel === "compaction");
+    expect(afterEndA).toHaveLength(2);
+    expect(afterEndA[0]?.compaction).toMatchObject({ operationId: "op-a", phase: "ended" });
+    expect(afterEndA[1]?.compaction).toMatchObject({ operationId: "op-b", phase: "started" });
+
+    // Unkeyed compactions separated by an unread gap must never collapse across the gap,
+    // and dropping a late duplicate with gapBefore keeps the divider at the gap boundary.
+    const noteLane = ui.sessionLaneKey("prism");
+    const page1 = [
+      makeSavedDoc("p-1", 1, 1_700_000_010_000, "text", { text: "First" }),
+      makeSavedDoc("p-leg-1", 2, 1_700_000_011_000, "thinking", {
+        status: "compaction",
+        phase: "pre",
+        trigger: "manual",
+        text: "",
+      }),
+    ];
+    ui.sessionStream.seed(noteLane, page1, false, 0, {
+      hasBefore: false,
+      beforeCursor: null,
+      canonicalRowIds: page1.map((r) => r.id!),
+      headRootId: "root-gap",
+      headRevision: 2,
+    });
+    const page2 = [
+      makeSavedDoc("p-leg-2", 10, 1_700_000_050_000, "thinking", {
+        status: "compaction",
+        phase: "pre",
+        trigger: "manual",
+        text: "",
+      }),
+      makeSavedDoc("p-2", 11, 1_700_000_055_000, "text", { text: "After gap" }),
+    ];
+    ui.sessionStream.seed(noteLane, page2, false, 0, {
+      hasBefore: false,
+      beforeCursor: null,
+      canonicalRowIds: page2.map((r) => r.id!),
+      headRootId: "root-gap",
+      headRevision: 11,
+    });
+    ui.sessionStream.setFollowingHistory(noteLane, true);
+
+    const noteLaneRows = ui.sessionConversationRows("prism", "Owner");
+    const unreadGapLaneCompactions = noteLaneRows.filter((row) => row.channel === "compaction");
+    expect(unreadGapLaneCompactions).toHaveLength(2);
+    expect(unreadGapLaneCompactions[0]?.gapBefore).toBeFalsy();
+    expect(unreadGapLaneCompactions[1]?.gapBefore).toBe(true);
+    ui.dispose();
+  });
+
+  it("lets a compatible legacy post settle an upgraded legacy start in the same contiguous window, never unrelated or across unread gaps", () => {
+    const ctx = makeFakeCtx();
+    const ui = new NexusUi(ctx);
+    const makeSavedDoc = (
+      id: string,
+      rev: number,
+      when: number,
+      kind: string,
+      data: Record<string, unknown>,
+    ): NexusStreamRow => ({
+      id,
+      occurrenceId: id,
+      role: "evidence",
+      when,
+      text: "",
+      evidence: {
+        binding: { agentId: "a_beacon", gateway: "http://127.0.0.1:4100", sessionId: "s_beacon" },
+        recordingId: "rec_1",
+        nativeVersion: { branchId: "main", fileIdentity: "file_1", revision: rev },
+        entry: {
+          branch_id: "main",
+          ordinal: 0,
+          revision: rev,
+          record: {
+            schema: "nexus.recording.hook.v1",
+            kind: "nexus.recording.hook.v1",
+            record_id: `rec_${rev}`,
+            payload: { event: { document: { kind, data } } },
+          },
+        },
+        kind,
+        label: "agent hook observation",
+      } as unknown as NexusStreamRow["evidence"],
+    });
+
+    // 1) Contiguous window: legacy pre -> keyed start -> compatible legacy post MUST settle to "ended".
+    const witnessLane = ui.sessionLaneKey("beacon");
+    ui.sessionStream.seed(
+      witnessLane,
+      [
+        makeSavedDoc("ev-1", 1, 1_700_000_000_000, "thinking", {
+          status: "compaction",
+          phase: "pre",
+          trigger: "manual",
+          text: "",
+        }),
+        makeSavedDoc("ev-2", 2, 1_700_000_000_200, "compaction", {
+          operationId: "cmp-upgraded",
+          source: "claude-hook",
+          phase: "started",
+          trigger: "manual",
+        }),
+        makeSavedDoc("ev-3", 3, 1_700_000_008_000, "thinking", {
+          status: "compaction",
+          phase: "post",
+          trigger: "manual",
+          text: "",
+        }),
+      ],
+      false,
+    );
+    const upgradedRows = ui
+      .sessionConversationRows("beacon", "Owner")
+      .filter((row) => row.channel === "compaction");
+    expect(upgradedRows).toHaveLength(1);
+    expect(upgradedRows[0]?.compaction).toMatchObject({
+      operationId: "cmp-upgraded",
+      source: "claude-hook",
+      phase: "ended",
+      trigger: "manual",
+      durationMs: 8_000,
+    });
+
+    // 2) Purely keyed start (no prior legacy pre) -> unrelated legacy post MUST NOT settle it.
+    const noteLane = ui.sessionLaneKey("prism");
+    ui.sessionStream.seed(
+      noteLane,
+      [
+        makeSavedDoc("p-1", 1, 1_700_000_001_000, "compaction", {
+          operationId: "cmp-keyed-only",
+          source: "claude-hook",
+          phase: "started",
+          trigger: "manual",
+        }),
+        makeSavedDoc("p-2", 2, 1_700_000_009_000, "thinking", {
+          status: "compaction",
+          phase: "post",
+          trigger: "manual",
+          text: "",
+        }),
+      ],
+      false,
+    );
+    const keyedOnlyRows = ui
+      .sessionConversationRows("prism", "Owner")
+      .filter((row) => row.channel === "compaction");
+    expect(keyedOnlyRows).toHaveLength(1);
+    expect(keyedOnlyRows[0]?.compaction).toMatchObject({
+      operationId: "cmp-keyed-only",
+      phase: "started",
+    });
+
+    // 3) Unread gap between upgraded start and legacy post MUST break legacy correlation.
+    const gapCtx = makeFakeCtx();
+    const gapUi = new NexusUi(gapCtx);
+    const gapLane = gapUi.sessionLaneKey("beacon");
+    const beforeGap = [
+      makeSavedDoc("g-1", 1, 1_700_000_000_000, "thinking", {
+        status: "compaction",
+        phase: "pre",
+        trigger: "manual",
+        text: "",
+      }),
+      makeSavedDoc("g-2", 2, 1_700_000_000_200, "compaction", {
+        operationId: "cmp-across-gap",
+        source: "claude-hook",
+        phase: "started",
+        trigger: "manual",
+      }),
+    ];
+    gapUi.sessionStream.seed(gapLane, beforeGap, false, 0, {
+      hasBefore: false,
+      beforeCursor: null,
+      canonicalRowIds: beforeGap.map((r) => r.id!),
+      headRootId: "root-2",
+      headRevision: 2,
+    });
+    const afterGap = [
+      makeSavedDoc("g-3", 10, 1_700_000_020_000, "thinking", {
+        status: "compaction",
+        phase: "post",
+        trigger: "manual",
+        text: "",
+      }),
+      makeSavedDoc("g-4", 11, 1_700_000_021_000, "text", { text: "Later" }),
+    ];
+    gapUi.sessionStream.seed(gapLane, afterGap, false, 0, {
+      hasBefore: false,
+      beforeCursor: null,
+      canonicalRowIds: afterGap.map((r) => r.id!),
+      headRootId: "root-2",
+      headRevision: 11,
+    });
+    gapUi.sessionStream.setFollowingHistory(gapLane, true);
+    const acrossGapRows = gapUi
+      .sessionConversationRows("beacon", "Owner")
+      .filter((row) => row.channel === "compaction");
+    expect(acrossGapRows).toHaveLength(1);
+    expect(acrossGapRows[0]?.compaction).toMatchObject({
+      operationId: "cmp-across-gap",
+      phase: "started",
+    });
+
+    gapUi.dispose();
+    ui.dispose();
+  });
+
+  it("stale compaction timeout preserves independent turnEndRevision and nativeTurnEvidence.liveIdleRevision", () => {
+    vi.useFakeTimers();
+    try {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("beacon", "s_beacon");
+      store.apply({ session: "beacon", op: "turn_active", turnActive: true });
+      store.apply({
+        session: "beacon",
+        runtimeSessionId: "s_beacon",
+        op: "compaction_state",
+        state: "active",
+        compaction: {
+          operationId: "cmp-turn-proof",
+          phase: "started",
+          source: "claude-hook",
+          trigger: "manual",
+        },
+      });
+      store.apply({
+        session: "beacon",
+        runtimeSessionId: "s_beacon",
+        op: "upsert",
+        row: {
+          id: "compaction:claude-hook:cmp-turn-proof",
+          role: "system",
+          channel: "compaction",
+          when: Date.now(),
+          text: "",
+          compaction: {
+            operationId: "cmp-turn-proof",
+            phase: "started",
+            source: "claude-hook",
+            trigger: "manual",
+          },
+        },
+      });
+      // Observe a real turn end during active compaction.
+      store.apply({ session: "beacon", op: "turn_active", turnActive: false });
+      const beforeTimeout = store.getSnapshot("beacon");
+      expect(beforeTimeout.turnEndRevision).toBeGreaterThan(0);
+      const observedTurnEndRevision = beforeTimeout.turnEndRevision;
+
+      vi.advanceTimersByTime(COMPACTION_STALE_TIMEOUT_MS);
+      const afterTimeout = store.getSnapshot("beacon");
+      expect(afterTimeout.compaction).toEqual({ active: null, lastCompleted: null });
+      expect(afterTimeout.rows.has("compaction:claude-hook:cmp-turn-proof")).toBe(false);
+      // Independent turn-end proof MUST survive stale display timeout untouched!
+      expect(afterTimeout.turnEndRevision).toBe(observedTurnEndRevision);
+
+      // Same check under native observation authority (liveIdleRevision).
+      store.bindRuntimeSession("prism", "s_prism");
+      store.apply({
+        session: "prism",
+        runtimeSessionId: "s_prism",
+        op: "queue_snapshot",
+        observation: {
+          sessionId: "s_prism",
+          state: "nativeOpen",
+          owner: "harness",
+          revision: 1,
+          steerCapability: "none",
+        },
+      });
+      store.apply({
+        session: "prism",
+        runtimeSessionId: "s_prism",
+        op: "compaction_state",
+        state: "active",
+        compaction: {
+          operationId: "cmp-native-proof",
+          phase: "started",
+          source: "claude-hook",
+          trigger: "manual",
+        },
+      });
+      store.apply({
+        session: "prism",
+        runtimeSessionId: "s_prism",
+        op: "queue_snapshot",
+        observation: {
+          sessionId: "s_prism",
+          state: "verifiedIdle",
+          owner: "harness",
+          revision: 2,
+          steerCapability: "none",
+        },
+      });
+      const laneBeforeTimeout = store.getSnapshot("prism");
+      expect(laneBeforeTimeout.turnEndRevision).toBeGreaterThan(0);
+      const observedLiveIdleRevision = laneBeforeTimeout.nativeTurnEvidence?.liveIdleRevision ?? 0;
+      expect(observedLiveIdleRevision).toBeGreaterThan(0);
+
+      vi.advanceTimersByTime(COMPACTION_STALE_TIMEOUT_MS);
+      const laneAfterTimeout = store.getSnapshot("prism");
+      expect(laneAfterTimeout.compaction).toEqual({ active: null, lastCompleted: null });
+      expect(laneAfterTimeout.turnEndRevision).toBe(laneBeforeTimeout.turnEndRevision);
+      expect(laneAfterTimeout.nativeTurnEvidence?.liveIdleRevision).toBe(observedLiveIdleRevision);
+      store.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -3020,20 +3020,20 @@ def test_observe_tail_marks_settled_only_after_end_for_text_and_reasoning() -> N
     assert {r["messageId"] for r in attested_upserts} == {"m-text", "m-reason"}
 
 
+def _topic_reader_for_socket_test(monkeypatch, base_url, emit):
+    # Initialize the real loop/stop state, but drive the socket on the test loop.
+    with monkeypatch.context() as setup:
+        setup.setattr(threading.Thread, "start", lambda _thread: None)
+        return observe.TopicEventReader(base_url, {}, ("sys.fleet.status",), emit)
+
+
 def test_idle_topic_socket_loss_reports_gateway_without_a_bus_message(monkeypatch):
-    reader = object.__new__(observe.TopicEventReader)
-    reader.base_url = "http://127.0.0.1:18882"
-    reader.topics = ("sys.fleet.status",)
-    reader._headers = {}
-    reader._after_seq = {"sys.fleet.status": 0}
-    reader._stop = threading.Event()
-    reader.live = False
     emitted = []
 
     async def emit(event):
         emitted.append(event)
 
-    reader._emit = emit
+    reader = _topic_reader_for_socket_test(monkeypatch, "http://127.0.0.1:18882", emit)
     _fake_ws_session(monkeypatch, _ScriptedSocket([]))
     with pytest.raises(RuntimeError, match="websocket ended"):
         asyncio.run(reader._run_ws_once())
@@ -3043,7 +3043,7 @@ def test_idle_topic_socket_loss_reports_gateway_without_a_bus_message(monkeypatc
 
 
 @pytest.mark.loopback
-def test_real_idle_topic_socket_disconnect_emits_loss_without_a_message():
+def test_real_idle_topic_socket_disconnect_emits_loss_without_a_message(monkeypatch):
     from aiohttp import web
 
     async def check():
@@ -3067,18 +3067,10 @@ def test_real_idle_topic_socket_disconnect_emits_loss_without_a_message():
         site = web.TCPSite(runner, "127.0.0.1", 0)
         await site.start()
         port = site._server.sockets[0].getsockname()[1]
-        reader = object.__new__(observe.TopicEventReader)
-        reader.base_url = f"http://127.0.0.1:{port}"
-        reader.topics = ("sys.fleet.status",)
-        reader._headers = {}
-        reader._after_seq = {"sys.fleet.status": 0}
-        reader._stop = threading.Event()
-        reader.live = False
-
         async def emit(event):
             emitted.append(event)
 
-        reader._emit = emit
+        reader = _topic_reader_for_socket_test(monkeypatch, f"http://127.0.0.1:{port}", emit)
         task = asyncio.create_task(reader._run_ws_once())
         try:
             transport = await asyncio.wait_for(accepted, 3)
@@ -3099,3 +3091,46 @@ def test_real_idle_topic_socket_disconnect_emits_loss_without_a_message():
             await runner.cleanup()
 
     asyncio.run(check())
+
+
+def test_input_ack_tags_terminal_receipt_only_when_completed() -> None:
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader.expected_agent_id = "a_osprey"
+    reader.expected_session_id = "s_osprey"
+    reader._pending_inputs = {
+        "client-queued": {"t": "input", "clientMessageId": "client-queued", "text": "queued text"},
+        "client-completed": {"t": "input", "clientMessageId": "client-completed", "text": "completed text"},
+    }
+
+    _feed(
+        reader,
+        {
+            "t": "input.ack",
+            "sessionId": "s_osprey",
+            "clientMessageId": "client-queued",
+            "commandId": "cmd-queued",
+            "state": "queued",
+            "revision": 1,
+            "seq": 1,
+        },
+    )
+    _feed(
+        reader,
+        {
+            "t": "input.ack",
+            "sessionId": "s_osprey",
+            "clientMessageId": "client-completed",
+            "commandId": "cmd-completed",
+            "state": "completed",
+            "revision": 2,
+            "seq": 2,
+        },
+    )
+
+    transitions = [m for m in mutations if m.get("op") == "queue_transition"]
+    assert len(transitions) == 2
+    assert transitions[0]["command"]["commandId"] == "cmd-queued"
+    assert "terminalReceiptOnly" not in transitions[0]
+    assert transitions[1]["command"]["commandId"] == "cmd-completed"
+    assert transitions[1]["terminalReceiptOnly"] is True

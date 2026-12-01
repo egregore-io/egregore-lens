@@ -158,6 +158,42 @@
     "referenceKindSurfaceUnknown": {
       "fix": "Reference a surface declared under contributes.surfaces"
     },
+    "fileEditorObject": {
+      "violation": "file editor contribution must be an object",
+      "fix": "Declare { id, title, extensions, binaryCapable, maxEditBytes }"
+    },
+    "fileEditorIdMissing": {
+      "violation": "file editor without an id",
+      "fix": "Add an id"
+    },
+    "fileEditorIdDuplicate": {
+      "violation": "duplicate file editor id",
+      "fix": "Give each file editor contribution a unique id within the plugin"
+    },
+    "fileEditorTitleMissing": {
+      "violation": "file editor without a title",
+      "fix": "Add a title"
+    },
+    "fileEditorExtensionsInvalid": {
+      "violation": "file editor extensions must be a non-empty array of dotted lowercase file extensions",
+      "fix": "List one or more extensions such as [\".pptx\", \".ppt\"]"
+    },
+    "fileEditorExtensionInvalid": {
+      "violation": "file editor extension must start with a dot followed by lowercase letters, digits, dots, underscores or hyphens",
+      "fix": "Use a lowercase extension such as \".pptx\""
+    },
+    "fileEditorExtensionDuplicate": {
+      "violation": "duplicate file editor extension",
+      "fix": "List each extension once"
+    },
+    "fileEditorBinaryCapableInvalid": {
+      "violation": "binaryCapable must be a boolean",
+      "fix": "Use true or false"
+    },
+    "fileEditorMaxEditBytesInvalid": {
+      "violation": "maxEditBytes must be a positive integer up to 1073741824",
+      "fix": "Use a positive byte ceiling such as 52428800"
+    },
     "panePickerRegionInvalid": {
       "violation": "defaultRegion must be \"main\", \"right\", or \"floating\"",
       "fix": "Use \"main\", \"right\", or \"floating\""

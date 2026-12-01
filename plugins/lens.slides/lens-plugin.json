@@ -1,0 +1,23 @@
+{
+  "id": "lens.slides",
+  "name": "Slides",
+  "version": "0.1.0",
+  "description": "View and surgically edit PowerPoint (.pptx) presentations using officecli.",
+  "kernel": ">=1 <2",
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "slides",
+        "title": "Slides",
+        "extensions": [".pptx", ".ppt"],
+        "binaryCapable": true,
+        "maxEditBytes": 52428800
+      }
+    ]
+  },
+  "capabilities": [],
+  "backend": {
+    "kind": "python",
+    "module": "lens_slides.backend"
+  }
+}

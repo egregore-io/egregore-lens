@@ -6,12 +6,13 @@
 // land on the thing. A reference resolves against the surface it appears in;
 // unknown or ambiguous is plain text; code blocks keep their bytes; a click
 // re-validates what it opens.
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
+import { resetReferenceDataForTests } from "./chips/referenceData";
 import * as references from "./references";
 import * as links from "./ReferenceLink";
 
@@ -159,12 +160,11 @@ it("without a scope, or in another surface's scope, a plugin kind is plain text"
   expect(buttons()).toEqual([]);
 });
 
-it("a click opens the agent peek and opening in right rail re-validates the identity with its owner", async () => {
+it("clicking an agent chip opens only the identity its owner confirms", () => {
   const open = agentKind();
   render(<Scoped value={{ gateway: "http://g" }}><links.ReferenceText text="ask @triage" /></Scoped>);
   fireEvent.click(screen.getByRole("button", { name: /@trisha/ }));
-  expect(open).not.toHaveBeenCalled();
-  fireEvent.click(await screen.findByRole("button", { name: "Open in right rail" }));
+  expect(open).toHaveBeenCalledTimes(1);
   // The confirmed params, and the entry (its label titles the opened tab).
   expect(open).toHaveBeenCalledWith({ target: "triage", agentId: "a_triage" }, { id: "a_triage", label: "triage" });
   cleanup();
@@ -172,7 +172,6 @@ it("a click opens the agent peek and opening in right rail re-validates the iden
   const refused = agentKind(() => null);
   render(<Scoped value={{ gateway: "http://g" }}><links.ReferenceText text="ask @triage" /></Scoped>);
   fireEvent.click(screen.getByRole("button", { name: /@trisha/ }));
-  fireEvent.click(await screen.findByRole("button", { name: "Open in right rail" }));
   expect(refused).not.toHaveBeenCalled();
 });
 
@@ -222,4 +221,34 @@ it("discards a peek that resolves after its provider was unbound", async () => {
   const pending = references.peekScopedReference(ref, entry, { gateway: "g" }, new AbortController().signal);
   unbind();
   await expect(pending).resolves.toBeNull();
+});
+
+it("a ~ path in brackets, quotes, or with trailing punctuation opens the clean path unless the exact punctuated file exists", async () => {
+  resetReferenceDataForTests();
+  const existing = new Set(["/home/u/notes/plan.md", "/home/u/notes/report(1).pdf", "/home/u/notes/weird.md!"]);
+  installLensRuntime(createTestRuntime({
+    projects: { lookupRef: (ref: string) => lookupRef(ref) },
+    workspace: {
+      getUserHomePath: () => getUserHomePath(),
+      readFile: async (path: string) => {
+        if (existing.has(path)) return { path, automatic_preview: true, contents: "", lines: 0, tokens: 0, size_bytes: 5, binary: false };
+        throw new Error(`No file at ${path}`);
+      },
+    },
+  } as never));
+
+  const view = render(
+    <StreamdownMarkdown content={"(~/notes/plan.md):\n\n“~/notes/report(1).pdf”!\n\nSee ~/notes/weird.md!"} />,
+  );
+  await settle();
+  const linksList = await waitFor(() => {
+    const found = screen.getAllByRole("link");
+    expect(found).toHaveLength(3);
+    return found;
+  });
+  await waitFor(() => expect(linksList.every((el) => el.getAttribute("href")?.startsWith("/home/u/"))).toBe(true));
+  for (const link of linksList) fireEvent.click(link);
+  expect(opened.files).toEqual(["/home/u/notes/plan.md", "/home/u/notes/report(1).pdf", "/home/u/notes/weird.md!"]);
+  expect(view.container.textContent).toBe("(~/notes/plan.md):“~/notes/report(1).pdf”!See ~/notes/weird.md!");
+  resetReferenceDataForTests();
 });

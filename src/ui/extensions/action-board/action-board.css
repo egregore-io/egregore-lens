@@ -2954,6 +2954,33 @@
     }
   }
 
+  @container rt (min-width: 760px) {
+    .lens-ticket-popup .lens-task-open:not([data-editing="form"]) > .u-stack > .lens-board-detail-body > .lens-task-read > .lens-task-cols:has(> .lens-task-col-side) {
+      max-inline-size: none;
+      grid-template-columns: minmax(0, 1fr) 15rem;
+      grid-template-rows: auto 1fr;
+      grid-template-areas: "text side" "disc side";
+      gap: var(--lens-space-6);
+    }
+
+    .lens-ticket-popup .lens-task-cols:has(> .lens-task-col-side) > .lens-task-col-text {
+      grid-area: text;
+    }
+
+    .lens-ticket-popup .lens-task-cols:has(> .lens-task-col-side) > .lens-task-col-side {
+      grid-area: side;
+    }
+
+    .lens-ticket-popup .lens-task-cols:has(> .lens-task-col-side) > .lens-task-col-discussion {
+      grid-area: disc;
+    }
+
+    .lens-ticket-popup .lens-task-cols > .lens-task-col-side > .lens-task-section:first-child {
+      border-top: 0;
+      padding-top: 0;
+    }
+  }
+
   /* Long text in a Board card or a nested subtask: six lines, then "Show all". */
   .lens-task-cut-wrap {
     display: grid;

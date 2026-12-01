@@ -1581,4 +1581,56 @@ describe("Nexus agent peek session wiring", () => {
 
     unsub();
   });
+
+  it("filters authorKind=evidence and decodes/suppresses raw nexus.agent-hook/v1 rows", () => {
+    const ctx = setupNexusScope(makeSnapshot());
+    cleanupScope = ctx.dispose;
+    const rawToolEvidence =
+      'Saved evidence · tool_call · agent hook observation\n{"protocol":"nexus.agent-hook/v1","document":{"kind":"tool_call","data":{"id":"call_1","tool":"run_command"}}}';
+    const rawTextHook = JSON.stringify({
+      protocol: "nexus.agent-hook/v1",
+      document: { kind: "text", data: { text: "Decoded reply mentioning T-621 and @prism" } },
+    });
+    const customRuntime: NexusAgentPeekRuntime = {
+      ...ctx.runtime,
+      sessionConversationRows: () => [
+        {
+          key: "ev-kind",
+          author: "Bravo",
+          authorKind: "evidence",
+          mine: false,
+          when: 1000,
+          body: "Evidence row without evidence object",
+        },
+        {
+          key: "ev-raw-json",
+          author: "Bravo",
+          mine: false,
+          when: 1500,
+          body: rawToolEvidence,
+        },
+        {
+          key: "hook-text",
+          author: "Bravo",
+          mine: false,
+          when: 2000,
+          body: rawTextHook,
+        },
+      ],
+    };
+
+    const session = createNexusAgentPeekSession(
+      customRuntime,
+      "Bravo",
+      { gatewayUrl: GATEWAY, agentId: "a_bravo", sessionId: "s_bravo" },
+      (snapshot) => snapshot.members.find((m) => m.name === "Bravo") ?? null,
+    );
+    const unsub = session.subscribe(() => undefined);
+
+    expect(session.getSnapshot()!.messages.map((m) => m.body)).toEqual([
+      "Decoded reply mentioning T-621 and @prism",
+    ]);
+
+    unsub();
+  });
 });

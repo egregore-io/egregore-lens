@@ -30,7 +30,9 @@ import {
 } from "@/stores/extensions/extensionHost";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useLayoutPort } from "@/stores/workbench/layout";
+import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import { useSettings } from "@/stores/workbench/appChrome";
+import { regionHasExclusiveOccupant } from "@/ui/workbench/protocol/surfaceCardinality";
 import type { AgentHealthSource, WaitingAgentSource } from "@/ports/attention";
 import { registerAgentHealthSource, registerWaitingAgentSource } from "@/stores/attention";
 import type { PaletteItemSource } from "@/ports/palette";
@@ -38,6 +40,7 @@ import { registerPaletteItemSource } from "@/stores/palette";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 import {
+  chatPaneBindingEquals,
   createChatPaneBindingResolverLifetime,
   getChatPaneBindingResolverRegistration,
   type ChatPaneBindingResolverLifetime,
@@ -51,6 +54,7 @@ import {
   type ProjectSideOpenRequest,
 } from "./projectIntegrationSideOpen";
 import { openTaskDiscussionSide, registerTaskDiscussionResolver } from "./taskDiscussionSideOpen";
+import { openOrMoveBoundChatSurface } from "./sessionSurfaceMove";
 import {
   registerTerminalProvider,
   setTerminalProviderActivationHint,
@@ -111,6 +115,7 @@ import { cloneAndValidateSurfaceState } from "@/ui/workbench/contracts";
 import { wrapInvokeForWireSnapshot } from "@/testing/wire/snapshot";
 import type {
   CommandRun,
+  FileEditorRender,
   Params,
   PluginContext,
   PluginNavSurfacePlacement,
@@ -118,6 +123,10 @@ import type {
   SurfaceBindOptions,
   SurfaceRender,
 } from "./context";
+import {
+  registerFileEditor,
+  type SeatedFileEditorProps,
+} from "@/ui/features/explorer/fileEditorRegistry";
 import type { LensPlugin } from "./plugin";
 import type { PluginManifest } from "./manifest";
 import { bindPluginAccessReviewNavigation, createPluginInteropHandle, type PluginInteropHandle } from "./interop";
@@ -217,6 +226,7 @@ type Binds = {
   commands: Map<string, CommandRun>;
   projectIntegrations: Map<string, ProjectIntegrationBinding>;
   referenceKinds: Map<string, ScopedReferenceProvider>;
+  fileEditors: Map<string, FileEditorRender>;
   waitingAgentRequests?: WaitingAgentSource;
   agentHealthAlerts?: AgentHealthSource;
   paletteItems?: PaletteItemSource;
@@ -224,6 +234,20 @@ type Binds = {
 
 const waitingRequestBindings = new Map<string, () => void>();
 const paletteItemBindings = new Map<string, () => void>();
+const fileEditorDisposers = new Map<string, Array<() => void>>();
+
+function unregisterManifestFileEditors(pluginId: string): void {
+  const disposers = fileEditorDisposers.get(pluginId);
+  fileEditorDisposers.delete(pluginId);
+  if (!disposers) return;
+  for (const dispose of disposers) {
+    try {
+      dispose();
+    } catch (error) {
+      console.error(`[plugin-gate] ${pluginId}: file editor unbind failed`, error);
+    }
+  }
+}
 
 function unbindWaitingRequests(pluginId: string) {
   const dispose = waitingRequestBindings.get(pluginId);
@@ -342,7 +366,11 @@ function bindReferenceKinds(
           if ("sideChat" in request) {
             const target = request.sideChat;
             if (target.extensionId !== manifest.id || target.surfaceId !== kind.surface) return false;
-            const surface = manifest.contributes.surfaces?.find(item => item.id === kind.surface && item.slot === "right");
+            const surface = manifest.contributes.surfaces?.find(
+              (item) =>
+                item.id === kind.surface &&
+                (item.slot === "right" || item.presentation === "chat"),
+            );
             const outcome = admitSideChat(target, surface && (surface.restorableParams ?? []));
             return outcome.status === "opened" || outcome.status === "refocused";
           }
@@ -625,11 +653,19 @@ export function PluginNavBridge() {
         return;
       }
       const slot = match?.surface.preferredSlot;
-      if (slot && slot !== "main") {
+      const navParams = primitiveNavParams(params);
+      const targetSlot =
+        (placement?.regionAffinity === "right" ||
+          placement?.regionAffinity === "bottom") &&
+        (slot !== "main" || match?.surface.presentation === "chat")
+          ? placement.regionAffinity
+          : slot;
+      if (targetSlot && targetSlot !== "main") {
         const inputs = buildExtensionSurfaceOpenInputs({
           extensionId,
           surfaceId,
-          params: primitiveNavParams(params),
+          params: navParams,
+          regionAffinity: targetSlot,
           ...(placement?.chatBinding
             ? { chatBinding: placement.chatBinding }
             : {}),
@@ -637,17 +673,71 @@ export function PluginNavBridge() {
           ...(title ? { title } : {}),
           ...(paneContextBinding ? { paneContextBinding } : {}),
         });
+        if (
+          placement?.moveToRegion &&
+          placement.chatBinding &&
+          targetSlot === "right"
+        ) {
+          const moveOutcome = openOrMoveBoundChatSurface({
+            layout,
+            extensionId,
+            targetRegion: "right",
+            params: navParams,
+            chatBinding: placement.chatBinding,
+            ...(title ? { title } : {}),
+            openInputs: inputs,
+          });
+          if (moveOutcome === "moved" || moveOutcome === "refused") {
+            return;
+          }
+          const currentState = layout.getState ? layout.getState() : layout.state;
+          if (
+            getActiveViewSlotLocks().right?.mode === "locked-closed" ||
+            regionHasExclusiveOccupant(currentState, "right")
+          ) {
+            return;
+          }
+        }
         const openedId = inputs.length ? layout.openSurface(inputs[0]!) : null;
         for (const input of inputs.slice(1)) layout.openSurface(input);
         if (openedId && inputs.length > 1) layout.focusSurface(openedId);
         return;
       }
+      if (placement?.moveToRegion && placement.chatBinding) {
+        const moveOutcome = openOrMoveBoundChatSurface({
+          layout,
+          extensionId,
+          targetRegion: "main",
+          params: navParams,
+          chatBinding: placement.chatBinding,
+          ...(title ? { title } : {}),
+        });
+        if (moveOutcome === "moved" || moveOutcome === "refused") {
+          return;
+        }
+      } else if (placement?.chatBinding) {
+        const floatingOverlay = layout.state.floating.find((overlay) => {
+          const surface = layout.state.surfaces[overlay.ref.surfaceId];
+          return (
+            surface?.kind === "extension" &&
+            surface.extensionId === extensionId &&
+            surface.extensionSurfaceId === surfaceId &&
+            surface.chatBinding !== undefined &&
+            chatPaneBindingEquals(surface.chatBinding, placement.chatBinding)
+          );
+        });
+        if (floatingOverlay) {
+          layout.focusFloatingSurface(floatingOverlay.id);
+          return;
+        }
+      }
       navigation.to({
         kind: "extension-surface",
         extensionId,
         extensionSurfaceId: surfaceId,
-        params: primitiveNavParams(params),
+        params: navParams,
         ...(title ? { title } : {}),
+        ...(placement?.chatBinding ? { chatBinding: placement.chatBinding } : {}),
         ...(paneContextBinding ? { paneContextBinding } : {}),
       });
     };
@@ -815,6 +905,9 @@ function buildCtx(
   const declaredReferenceKinds = new Set(
     (manifest.contributes?.referenceKinds ?? []).map((kind) => kind.id),
   );
+  const declaredFileEditors = new Set(
+    (manifest.contributes?.fileEditors ?? []).map((editor) => editor.id),
+  );
   const bindErrors: string[] = [];
   const assertDeclared = (plane: string, declared: Set<string>, id: string) => {
     if (!declared.has(id)) {
@@ -936,6 +1029,19 @@ function buildCtx(
           return;
         }
         binds.referenceKinds.set(id, owner);
+      },
+    },
+    fileEditors: {
+      bind: (id, render) => {
+        assertDeclared("fileEditors", declaredFileEditors, id);
+        if (typeof render !== "function") {
+          bindErrors.push(
+            `[plugin-gate] ${manifest.id}: fileEditors.bind(${JSON.stringify(id)})` +
+              ` requires a React component renderer.`,
+          );
+          return;
+        }
+        binds.fileEditors.set(id, render);
       },
     },
     nav: {
@@ -1138,6 +1244,7 @@ async function ensureActivated(
     commands: new Map(),
     projectIntegrations: new Map(),
     referenceKinds: new Map(),
+    fileEditors: new Map(),
   };
   try {
     const loader = entries[manifest.id];
@@ -1236,6 +1343,15 @@ async function ensureActivated(
           `[plugin-gate] ${manifest.id}: reference kind "${kind.id}" is declared` +
             ` in the manifest but activate() never bound it.` +
             ` Call ctx.references.bind(${JSON.stringify(kind.id)}, owner).`,
+        );
+      }
+    }
+    for (const editor of manifest.contributes?.fileEditors ?? []) {
+      if (!binds.fileEditors.has(editor.id)) {
+        errors.push(
+          `[plugin-gate] ${manifest.id}: file editor "${editor.id}" is declared` +
+            ` in the manifest but activate() never bound it.` +
+            ` Call ctx.fileEditors?.bind(${JSON.stringify(editor.id)}, Render).`,
         );
       }
     }
@@ -1504,6 +1620,10 @@ function makeLazySurface(
         updateParams={(next, options) =>
           props.updateParams(next as Record<string, unknown>, options)
         }
+        {...(props.contract?.actions?.canClose === true &&
+        typeof props.contract?.actions?.close === "function"
+          ? { close: () => props.contract.actions.close() }
+          : {})}
       />
     );
   };
@@ -1745,6 +1865,23 @@ function makeLazyRail(
   };
 }
 
+function makeLazyFileEditor(
+  manifest: PluginManifest,
+  editorId: string,
+  entries: PluginEntries,
+): ComponentType<SeatedFileEditorProps> {
+  return function ManifestFileEditor(props: SeatedFileEditorProps) {
+    const activation = useActivation(manifest, entries);
+    if (activation.status === "error") {
+      return <GateErrorPanel pluginId={manifest.id} error={activation.error} />;
+    }
+    if (activation.status !== "ready") return null;
+    const Render = activation.binds.fileEditors.get(editorId);
+    if (!Render) return null;
+    return <Render {...props} />;
+  };
+}
+
 // --- runtime link write fence -------------------------------------------------
 // A ready activation is current while it is still the plugin's published
 // activation and its generation has not been dropped by deactivation.
@@ -1950,11 +2087,11 @@ function makeLazyProjectIntegration(
   const declaredMainSurfaceIds = new Set(
     declaredSurfaces.filter((surface) => surface.slot === "main").map((surface) => surface.id),
   );
-  // C35 side-chat unit: the provider's OWN declared right-slot surfaces and
-  // the params each one restores; nothing else is admitted as a side target.
+  // C35 side-chat unit: the provider's OWN declared right-slot or chat-presentation
+  // surfaces and the params each one restores; nothing else is admitted as a side target.
   const declaredRightSurfaceParams = new Map(
     declaredSurfaces
-      .filter((surface) => surface.slot === "right")
+      .filter((surface) => surface.slot === "right" || surface.presentation === "chat")
       .map((surface) => [surface.id, surface.restorableParams ?? []] as const),
   );
   // C35: ONE host-owned, visible report per refused open; the caller gets
@@ -2638,9 +2775,25 @@ export function registerManifestPlugins(options?: {
       );
       const disposeHost = registeredExtension.dispose;
       registeredExtension.dispose = async () => {
+        unregisterManifestFileEditors(manifest.id);
         await deactivateManifestPlugin(manifest.id);
         await disposeHost();
       };
+      unregisterManifestFileEditors(manifest.id);
+      if (manifest.contributes?.fileEditors?.length && entries[manifest.id]) {
+        const disposers = manifest.contributes.fileEditors.map((editor) =>
+          registerFileEditor({
+            id: `${manifest.id}:${editor.id}`,
+            pluginId: manifest.id,
+            title: editor.title,
+            extensions: editor.extensions,
+            binaryCapable: editor.binaryCapable,
+            maxEditBytes: editor.maxEditBytes,
+            Component: makeLazyFileEditor(manifest, editor.id, entries),
+          }),
+        );
+        fileEditorDisposers.set(manifest.id, disposers);
+      }
       registerManifestSettingsContributions(manifest);
       result.registered.push(manifest.id);
       registeredManifests.set(manifest.id, { manifest, entries });
@@ -2694,6 +2847,7 @@ export function __resetPluginActivations(): void {
   for (const pluginId of [...referenceKindBindings.keys()]) unbindReferenceKinds(pluginId);
   for (const pluginId of [...waitingRequestBindings.keys()]) unbindWaitingRequests(pluginId);
   for (const pluginId of [...paletteItemBindings.keys()]) unbindPaletteItems(pluginId);
+  for (const pluginId of [...fileEditorDisposers.keys()]) unregisterManifestFileEditors(pluginId);
   pluginLifecycleWork.clear();
   for (const cleanup of activationCleanups.values()) void cleanup();
   activationCleanups.clear();

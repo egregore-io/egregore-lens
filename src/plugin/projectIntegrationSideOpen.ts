@@ -189,6 +189,7 @@ export function openDeclaredSideSurface(
     surfaceId: request.surfaceId,
     params: { ...request.params },
     chatBinding: request.chatBinding,
+    regionAffinity: "right",
     ...(request.title ? { title: request.title } : {}),
   });
   const input = inputs[0];

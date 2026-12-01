@@ -18,6 +18,7 @@ from lens.plugin.generated_schema import (
     BackendDecl,
     CommandContribution,
     Contributions,
+    FileEditorContribution,
     GateViolation,
     PluginManifest,
     RailContribution,

@@ -57,7 +57,15 @@ import { surfaceIdsInTree } from "@/ui/workbench/protocol/layoutReducer";
 import { RegionFrame } from "@/ui/workbench/layout/RegionFrame";
 import { MaximizedSurfaceLayer } from "@/ui/workbench/layout/MaximizedSurfaceLayer";
 import { FloatingSurfaceLayer } from "@/ui/workbench/layout/FloatingSurfaceLayer";
-import { buildChromeContract, DEFAULT_HEADER_CHROME } from "@/ui/workbench/contracts";
+import {
+  buildChromeContract,
+  buildSurfaceContract,
+  buildSurfaceContractFromInstance,
+  createNoopCompositionBus,
+  createUnavailableCapabilities,
+  DEFAULT_HEADER_CHROME,
+  memoryCompositionStorage,
+} from "@/ui/workbench/contracts";
 import {
   getChatPaneBindingResolverRegistration,
   registerChatPaneBindingResolver,
@@ -120,7 +128,6 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     "nexus-conversation",
     "nexus-pane",
     "nexus-context",
-    "nexus-side-chat",
     "nexus-agent-brief",
     "nexus-thread-brief",
   ]);
@@ -145,7 +152,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     headerRightControls: true,
     presentation: "chat",
     listed: false,
-    restorableParams: ["mode", "target", "me", "projectId", "agentId", "sessionId", "gatewayUrl"],
+    restorableParams: ["mode", "target", "me", "view", "projectId", "agentId", "sessionId", "gatewayUrl", "threadId"],
   });
   expect(byId.get("nexus-pane")).toMatchObject({
     slot: "right",
@@ -154,12 +161,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     regionClaim: "exclusive",
     companionOf: "nexus",
   });
-  expect(byId.get("nexus-side-chat")).toMatchObject({
-    slot: "right",
-    chrome: "inspector",
-    listed: false,
-    restorableParams: ["mode", "target", "me", "view", "agentId", "sessionId", "gatewayUrl", "projectId"],
-  });
+  expect(byId.get("nexus-side-chat")).toBeUndefined();
   expect(byId.get("nexus-agent-brief")).toMatchObject({
     slot: "right",
     chrome: "inspector",
@@ -837,7 +839,6 @@ describe("registerManifestPlugins", () => {
       "nexus-conversation",
       "nexus-pane",
       "nexus-context",
-      "nexus-side-chat",
       "nexus-agent-brief",
       "nexus-thread-brief",
     ]);
@@ -984,6 +985,231 @@ describe("registerManifestPlugins", () => {
       { mode: "thread", target: "egregore-lens" },
       { title: "# egregore-lens" },
     );
+  });
+
+  it("forwards props.close when a layout-backed SurfaceContract owns a real close delegate", async () => {
+    const hostClose = vi.fn();
+    const CLOSE_PLUGIN: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", (props) => (
+          <button type="button" onClick={() => props.close?.()}>
+            Close tab
+          </button>
+        ));
+        ctx.surfaces.bind("pane", () => <div>pane-content</div>);
+        ctx.rail.bind("home-section", () => <div>rail-content</div>);
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(CLOSE_PLUGIN),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    const base = paneProps();
+    const layoutContract = buildSurfaceContractFromInstance({
+      surface: {
+        id: "surf-layout-1",
+        kind: "extension",
+        title: "Home",
+        closePolicy: "close-leaf",
+        regionAffinity: "main",
+        extensionId: "lens.testnexus",
+        extensionSurfaceId: "home",
+      },
+      active: true,
+      frame: "tile",
+      header: DEFAULT_HEADER_CHROME,
+      layoutActions: {
+        closeSurface: hostClose,
+      },
+    });
+    expect(layoutContract.actions.canClose).toBe(true);
+    render(<Render {...{ ...base, contract: layoutContract }} />);
+
+    fireEvent.click(await screen.findByText("Close tab"));
+    expect(hostClose).toHaveBeenCalledTimes(1);
+    expect(hostClose).toHaveBeenCalledWith("surf-layout-1");
+  });
+
+  it("omits props.close and omits Conversation's Close button for a native host-shaped SurfaceContract with no close delegate", async () => {
+    const prevResizeObserver = globalThis.ResizeObserver;
+    const prevWindowResizeObserver = window.ResizeObserver;
+    class ResizeObserverStub {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
+    window.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
+    try {
+      const { makeSideChat } = await import(
+        "../../../plugins/lens.nexus/ui/components/Conversation"
+      );
+      const { NexusUi } = await import(
+        "../../../plugins/lens.nexus/ui/runtime"
+      );
+      const { exactAgentSideChatTarget } = await import(
+        "../../../plugins/lens.nexus/ui/exactAgentSideChat"
+      );
+      const { createChatPlaneContract } = await import("../chat-plane");
+
+      const gatewayUrl = "http://127.0.0.1:7777";
+      const specialist = { gatewayUrl, agentId: "a_alpha", sessionId: "s_1" };
+      const ui = new NexusUi({
+        backend: {
+          invoke: vi.fn(async (verb: string) => {
+            if (verb === "status") {
+              return {
+                configured: true,
+                connected: true,
+                writeAuthenticated: true,
+                gatewayUrl,
+                recordingMode: "gateway",
+                sourceGeneration: "gen-1",
+              };
+            }
+            if (verb === "members") {
+              return {
+                members: [
+                  {
+                    name: "alpha",
+                    agentId: "a_alpha",
+                    sessionId: "s_1",
+                    agent: "claude",
+                    presence: "online",
+                  },
+                ],
+              };
+            }
+            if (verb === "threads") return { threads: [] };
+            if (verb === "runtimes") return { runtimes: [] };
+            if (verb === "queue_snapshot") {
+              return {
+                target: "alpha",
+                sessionId: "s_1",
+                sourceGeneration: "gen-1",
+                turnActive: false,
+                steerCapability: "none",
+                seq: 0,
+                revision: 0,
+                commands: [],
+                sessionNotRetained: true,
+                retiredReason: "session_not_retained",
+              };
+            }
+            return {};
+          }),
+        },
+        events: { on: () => () => {} },
+        storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
+        fail: vi.fn(),
+        chatPlane: createChatPlaneContract(),
+      } as unknown as ConstructorParameters<typeof NexusUi>[0]);
+      await ui.store.refresh();
+
+      const seenProps: Array<(() => void) | undefined> = [];
+      const SideChat = makeSideChat(ui);
+      const NATIVE_PLUGIN: LensPlugin = {
+        activate(ctx) {
+          ctx.surfaces.bind("home", (props) => {
+            seenProps.push(props.close);
+            return <SideChat {...props} />;
+          });
+          ctx.surfaces.bind("pane", () => <div>pane-content</div>);
+          ctx.rail.bind("home-section", () => <div>rail-content</div>);
+        },
+      };
+      registerManifestPlugins({
+        manifests: loadManifests(() => [
+          { folder: "lens.testnexus", raw: NEXUS_LIKE },
+        ]),
+        entries: entriesWith(NATIVE_PLUGIN),
+      });
+      const registered = listRegisteredExtensions().find(
+        (extension) => extension.id === "lens.testnexus",
+      )!;
+      const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+
+      // Native host-shaped contract matching NativePaneWindow.tsx (no layoutActions)
+      const nativeContract = buildSurfaceContractFromInstance({
+        surface: {
+          id: "surf-native-1",
+          kind: "extension",
+          title: "alpha",
+          closePolicy: "close-leaf",
+          regionAffinity: "right",
+          extensionId: "lens.testnexus",
+          extensionSurfaceId: "home",
+        },
+        active: true,
+        frame: "native",
+        header: DEFAULT_HEADER_CHROME,
+      });
+      expect(typeof nativeContract.actions.close).toBe("function");
+      expect(nativeContract.actions.canClose).toBe(false);
+
+      // Direct buildSurfaceContract without canClose: true also keeps close disabled.
+      const directContract = buildSurfaceContract({
+        identity: {
+          surfaceId: "surf-direct-1",
+          kind: "extension",
+          extensionId: "lens.testnexus",
+          extensionSurfaceId: "home",
+        },
+        title: "alpha",
+        active: true,
+        chrome: {
+          regionId: "right",
+          header: DEFAULT_HEADER_CHROME,
+          frame: "native",
+          safeAreaClassName: DEFAULT_HEADER_CHROME.safeAreaClassName,
+        },
+        capabilities: createUnavailableCapabilities("test"),
+        actions: {
+          updateParams() {},
+          focus() {},
+          close: vi.fn(),
+        },
+        bus: createNoopCompositionBus(),
+        storage: memoryCompositionStorage("surf-direct-1"),
+      });
+      expect(directContract.actions.canClose).toBe(false);
+
+      const ghostTarget = exactAgentSideChatTarget(specialist, "alpha", "project-7");
+      const base = paneProps({
+        params: ghostTarget.params,
+        chatBinding: ghostTarget.chatBinding,
+        active: true,
+      });
+
+      const view = render(
+        <LensRuntimeProvider runtime={testRuntime}>
+          <Render {...{ ...base, contract: nativeContract }} />
+        </LensRuntimeProvider>,
+      );
+      const notice = await screen.findByTestId("nexus-session-not-retained");
+      expect(notice.textContent).toContain("This session no longer exists");
+      expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+      expect(seenProps.every((value) => value === undefined)).toBe(true);
+
+      view.rerender(
+        <LensRuntimeProvider runtime={testRuntime}>
+          <Render {...{ ...base, contract: directContract }} />
+        </LensRuntimeProvider>,
+      );
+      expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+      expect(seenProps.every((value) => value === undefined)).toBe(true);
+      ui.dispose();
+    } finally {
+      cleanup();
+      globalThis.ResizeObserver = prevResizeObserver;
+      window.ResizeObserver = prevWindowResizeObserver;
+    }
   });
 
   it("seats manifest-declared HeaderRightControls through the lazy surface bind", async () => {
@@ -3807,13 +4033,25 @@ describe("project integration open admission (C35)", () => {
 
   it("raises the existing floating chat without docking it or adding a tab", async () => {
     const side = await mountedSide();
+    const mainSurfaceId = side.layout().activeSurfaceId;
     providerOpen = () => sideTarget();
     const first = side.open() as { surfaceId: string };
     await waitFor(() => expect(side.rightIds()).toEqual([first.surfaceId]));
     act(() => side.mounted.current().layout.floatSurface(first.surfaceId));
     await waitFor(() => expect(side.rightIds()).toEqual([]));
 
+    const focused = side.layout();
+    expect(focused.activeSurfaceId).toBe(first.surfaceId);
+    expect(side.open()).toEqual({ status: "refocused", surfaceId: first.surfaceId });
+    expect(side.layout()).toBe(focused);
+
+    act(() => side.mounted.current().layout.restoreLayout({
+      ...focused,
+      activeRegionId: "main",
+      activeSurfaceId: mainSurfaceId,
+    }));
     const before = side.layout().floating[0]!;
+    expect(side.layout().activeSurfaceId).toBe(mainSurfaceId);
     expect(side.open()).toEqual({ status: "refocused", surfaceId: first.surfaceId });
     expect(openReports()).toHaveLength(0);
     expect(side.rightIds()).toEqual([]);

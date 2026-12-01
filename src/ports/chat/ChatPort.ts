@@ -208,6 +208,7 @@ export type ChatPort = {
       messageId?: string;
       mode?: "before" | "at";
       branchKind?: "manual_fork" | "edit_rerun" | "undo" | string;
+      composerInstanceId?: string;
     },
   ): Promise<void>;
   continueSession(): Promise<void>;
@@ -215,6 +216,9 @@ export type ChatPort = {
     messageOrdinal: number,
     messageId: string,
     content: string,
+    options?: {
+      composerInstanceId?: string;
+    },
   ): Promise<void>;
   invokeScaffold(input: ScaffoldInvocation): Promise<unknown>;
   listRewindSnapshots(): Promise<ChatRewindSnapshotMeta[]>;

@@ -16,7 +16,8 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import OrderedDict
-from contextlib import asynccontextmanager
+from collections.abc import Callable
+from contextlib import asynccontextmanager, closing
 import json
 import logging
 import os
@@ -25,7 +26,7 @@ import time
 import uuid
 from pathlib import Path
 import tomllib
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 from urllib.parse import quote
 
 import httpx
@@ -45,8 +46,20 @@ from lens_nexus.models.hook_requests import (
 from lens_nexus.transport.hook_requests import read_hook_response, send_hook_reply
 from lens_nexus_plugin.hook_rule_commands import RuleGateway, RuleId, RuleList, RuleResult, RuleToggle, apply_offer, management_scope
 from lens_nexus_plugin.hook_watches import HookWatchRegistry
-from lens_nexus.errors import NexusAuthError, NexusError, NexusModelConfigureRefused, NexusProtocolError
-from lens_nexus.resources.agents import AGENT_NOT_FOUND_MESSAGE, require_lifecycle_result
+from lens_nexus.errors import (
+    NexusAuthError,
+    NexusError,
+    NexusModelConfigureRefused,
+    NexusProtocolError,
+    NexusUpstreamError,
+    is_session_not_retained_error,
+    parse_gateway_error,
+)
+from lens_nexus.resources.agents import (
+    AGENT_NOT_FOUND_MESSAGE,
+    is_agent_not_found_error,
+    require_lifecycle_result,
+)
 from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, dismissal_viewer, submission_scope
 from lens_nexus_plugin.channel_history import (
     CHANNEL_HISTORY_LIMIT, ChannelHistoryStore, channel_viewer, encode_cursor, is_after,
@@ -105,6 +118,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusAgentLaunchArgs,
     NexusAgentLaunchResult,
     NexusAgentLifecycleArgs,
+    NexusExpectedViewer,
     NexusEmptyArgs,
     NexusHistoryArgs,
     NexusObserveArgs,
@@ -573,9 +587,8 @@ class _CommandIntentClient:
             await self._hrana_execute(sql, params)
             return
         path = self._sqlite_path()
-        with sqlite3.connect(path, timeout=10) as conn:
+        with closing(sqlite3.connect(path, timeout=10)) as conn, conn:
             conn.execute(sql, params)
-            conn.commit()
 
     async def _query_one(
         self, sql: str, params: list[object | None]
@@ -583,7 +596,7 @@ class _CommandIntentClient:
         if self.location.startswith(("http://", "https://")):
             return await self._hrana_query_one(sql, params)
         path = self._sqlite_path()
-        with sqlite3.connect(path, timeout=10) as conn:
+        with closing(sqlite3.connect(path, timeout=10)) as conn, conn:
             row = conn.execute(sql, params).fetchone()
         if row is None:
             return None
@@ -853,6 +866,7 @@ class NexusBackend:
         self._rail_cache: OrderedDict[tuple[str, str], tuple[str, dict]] = OrderedDict()
         self._live_writer_id = uuid.uuid4().hex
         self._live_write_epoch = 0
+        self._login_in_progress = 0
 
     def _invalidate_session_sources(self, *, retire_control: bool = True) -> None:
         # Invalidate before replacement: callbacks and reads from a previous
@@ -1381,10 +1395,10 @@ class NexusBackend:
                 f"nexus gateway unreachable at {url}: {err}", url, kind="upstream"
             ) from err
         if response.status_code >= 400:
-            message = f"nexus gateway {response.status_code} on {path}: {response.text[:200]}"
             if response.status_code >= 500:
+                message = f"nexus gateway {response.status_code} on {path}: {response.text[:200]}"
                 raise _GatewayOffline(message, url, kind="upstream")
-            raise PluginCommandError(message, kind="upstream")
+            raise _gateway_http_error(path, response)
         payload = response.json()
         # Centralized, allowlisted, lab-gated — the ONLY recorder call site.
         self._record_rest_provenance(path, payload, authenticated=authed)
@@ -1560,7 +1574,12 @@ class NexusBackend:
              "error": portable.error or self._control_auth_error,
              "writeAuthenticated": self._write_authenticated(url),
              "localOperatorName": identity[0] if identity else None,
-             "localOperatorProject": identity[1] if identity else None}
+             "localOperatorProject": identity[1] if identity else None,
+             "sourceGeneration": (
+                 getattr(self, "_session_source_generation", None)
+                 if portable.connected
+                 else None
+             )}
         )
 
     async def set_gateway_url(
@@ -2385,15 +2404,7 @@ class NexusBackend:
                 f"nexus gateway unreachable at {url}: {err}", kind="upstream"
             ) from err
         if response.status_code >= 400:
-            error = PluginCommandError(
-                f"nexus gateway {response.status_code} on {path}:"
-                f" {response.text[:200]}",
-                kind="upstream",
-            )
-            # Read by callers that must tell a refusal from a lost answer.
-            error.status_code = response.status_code
-            error.gateway_text = response.text[:200]
-            raise error
+            raise _gateway_http_error(path, response)
         return response.json() if response.content else {}
 
     async def _patch_json(self, path: str, payload: dict[str, Any], *, captured_scope=None) -> Any:
@@ -2412,11 +2423,7 @@ class NexusBackend:
                 f"nexus gateway unreachable at {url}: {err}", kind="upstream"
             ) from err
         if response.status_code >= 400:
-            raise PluginCommandError(
-                f"nexus gateway {response.status_code} on {path}:"
-                f" {response.text[:200]}",
-                kind="upstream",
-            )
+            raise _gateway_http_error(path, response)
         return response.json() if response.content else {}
 
     async def _delete_json(
@@ -2426,29 +2433,54 @@ class NexusBackend:
         *,
         captured_scope=None,
         not_found_message: str | None = None,
+        dispatch_guard: Callable[[], None] | None = None,
     ) -> Any:
         client, url = await self._client()
         # A captured scope is checked first: a request that resolved to another
         # Gateway or credential is refused as a scope change, not as sign-in.
         self._check_captured_http_auth(client, url, captured_scope)
+        if dispatch_guard is not None:
+            dispatch_guard()
         self._require_csrf_for_cookie_writes(url)
+        hooks = getattr(client, "event_hooks", None)
+        request_hooks: list[Any] | None = None
+        guard_hook: Any = None
+        if (
+            dispatch_guard is not None
+            and isinstance(hooks, dict)
+            and isinstance(hooks.get("request"), list)
+        ):
+            async def _guard_request(_request: httpx.Request) -> None:
+                self._check_captured_http_auth(client, url, captured_scope)
+                dispatch_guard()
+
+            request_hooks = hooks["request"]
+            guard_hook = _guard_request
+            request_hooks.append(guard_hook)
         try:
             async with client:
+                # Re-check captured HTTP auth and lifecycle guard right at the
+                # outbound dispatch boundary with no awaits before client.delete.
                 self._check_captured_http_auth(client, url, captured_scope)
+                if dispatch_guard is not None:
+                    dispatch_guard()
                 response = await client.delete(path, params=params or {})
         except httpx.HTTPError as err:
             _invalidate_gateway_health(url)  # contract §2: failure invalidates
             raise PluginCommandError(
                 f"nexus gateway unreachable at {url}: {err}", kind="upstream"
             ) from err
-        if response.status_code == 404 and not_found_message is not None:
+        finally:
+            if request_hooks is not None and guard_hook in request_hooks:
+                request_hooks.remove(guard_hook)
+        if (
+            response.status_code == 404
+            and not_found_message is not None
+            and is_agent_not_found_error(response.text)
+        ):
             raise PluginCommandError(not_found_message, kind="user")
         if response.status_code >= 400:
-            raise PluginCommandError(
-                f"nexus gateway {response.status_code} on {path}:"
-                f" {response.text[:200]}",
-                kind="upstream",
-            )
+            raise _gateway_http_error(path, response)
         return response.json() if response.content else {}
 
     async def _mcp_call(self, tool: str, arguments: dict[str, Any]) -> Any:
@@ -2475,63 +2507,71 @@ class NexusBackend:
         """Web-console login (register-or-login): POST /api/login mints the
         nexus_human session cookie — the identity for attributed posts AND
         the Principal command intents require.  wire: nexus.login"""
-        self._invalidate_session_sources()
-        # An explicit login retires unsigned control authority; its own request
-        # must not bootstrap a replacement while collecting new credentials.
-        self._control_auth_stopped = True
-        client, url = await self._client()
+        self._login_in_progress = getattr(self, "_login_in_progress", 0) + 1
         try:
-            async with client:
-                response = await client.post(
-                    "/api/login",
-                    json={"name": body.name, "password": body.password},
+            self._invalidate_session_sources()
+            # An explicit login retires unsigned control authority; its own request
+            # must not bootstrap a replacement while collecting new credentials.
+            self._control_auth_stopped = True
+            client, url = await self._client()
+            try:
+                async with client:
+                    response = await client.post(
+                        "/api/login",
+                        json={"name": body.name, "password": body.password},
+                    )
+            except httpx.HTTPError as err:
+                _invalidate_gateway_health(url)  # contract §2: failure invalidates
+                raise PluginCommandError(
+                    f"nexus gateway unreachable at {url}: {err}", kind="upstream"
+                ) from err
+            if response.status_code == 401:
+                raise PluginCommandError(
+                    "login rejected — wrong password for this name", kind="user"
                 )
-        except httpx.HTTPError as err:
-            _invalidate_gateway_health(url)  # contract §2: failure invalidates
-            raise PluginCommandError(
-                f"nexus gateway unreachable at {url}: {err}", kind="upstream"
-            ) from err
-        if response.status_code == 401:
-            raise PluginCommandError(
-                "login rejected — wrong password for this name", kind="user"
-            )
-        if response.status_code >= 400:
-            raise PluginCommandError(
-                f"login failed ({response.status_code}): {response.text[:150]}",
-                kind="upstream",
-            )
-        token = response.cookies.get("nexus_human")
-        if not token:
-            raise PluginCommandError(
-                "login succeeded but no session cookie returned",
-                kind="upstream",
-            )
-        # The CSRF twin (double-submit) rotates ATOMICALLY with the session
-        # cookie: the stale twin is dropped BEFORE the new cookie lands, so
-        # no observable storage state ever pairs the new nexus_human with a
-        # previous session's csrf. Intermediate states are fail-closed
-        # (csrf=None → typed missing-token error via
-        # _require_csrf_for_cookie_writes), never a stale twin on the wire.
-        # When this gateway mints no twin, the cleared state simply remains.
-        csrf = response.cookies.get("nexus_csrf")
-        self._host.storage.set("csrfToken", None)
-        self._host.storage.set("humanCookie", token)
-        if csrf:
-            self._host.storage.set("csrfToken", csrf)
-        # Stamp the minting gateway: the pair is only ever presented back to
-        # THIS effective URL (readiness + request/WS dispatch are scoped).
-        self._host.storage.set("authGatewayUrl", url)
-        # Canonical human identity echo (Prism m_9e074404 point 1): the
-        # authenticated /members roster holds agents only — the human
-        # principal is answered by /api/v1/whoami. Read it on the product
-        # path right after the visible login so lab provenance carries it.
-        # Bounded: identity echo is evidence, never a login gate.
-        try:
-            await self._get("/api/v1/whoami")
-        except Exception:  # noqa: BLE001 — login already succeeded
-            logger.exception("post-login whoami read failed")
-        current = await self._nexus()
-        return NexusLoginResult(name=body.name, sourceGeneration=current.sessions.source_generation)
+            if response.status_code >= 400:
+                raise PluginCommandError(
+                    f"login failed ({response.status_code}): {response.text[:150]}",
+                    kind="upstream",
+                )
+            token = response.cookies.get("nexus_human")
+            if not token:
+                raise PluginCommandError(
+                    "login succeeded but no session cookie returned",
+                    kind="upstream",
+                )
+            # Rotate source generation BEFORE installing the replacement
+            # cookie/CSRF so any concurrent lifecycle action carrying a prior
+            # generation fails closed even before whoami finishes.
+            self._invalidate_session_sources()
+            # The CSRF twin (double-submit) rotates ATOMICALLY with the session
+            # cookie: the stale twin is dropped BEFORE the new cookie lands, so
+            # no observable storage state ever pairs the new nexus_human with a
+            # previous session's csrf. Intermediate states are fail-closed
+            # (csrf=None → typed missing-token error via
+            # _require_csrf_for_cookie_writes), never a stale twin on the wire.
+            # When this gateway mints no twin, the cleared state simply remains.
+            csrf = response.cookies.get("nexus_csrf")
+            self._host.storage.set("csrfToken", None)
+            self._host.storage.set("humanCookie", token)
+            if csrf:
+                self._host.storage.set("csrfToken", csrf)
+            # Stamp the minting gateway: the pair is only ever presented back to
+            # THIS effective URL (readiness + request/WS dispatch are scoped).
+            self._host.storage.set("authGatewayUrl", url)
+            # Canonical human identity echo (Prism m_9e074404 point 1): the
+            # authenticated /members roster holds agents only — the human
+            # principal is answered by /api/v1/whoami. Read it on the product
+            # path right after the visible login so lab provenance carries it.
+            # Bounded: identity echo is evidence, never a login gate.
+            try:
+                await self._get("/api/v1/whoami")
+            except Exception:  # noqa: BLE001 — login already succeeded
+                logger.exception("post-login whoami read failed")
+            current = await self._nexus()
+            return NexusLoginResult(name=body.name, sourceGeneration=current.sessions.source_generation)
+        finally:
+            self._login_in_progress = max(0, getattr(self, "_login_in_progress", 1) - 1)
 
     async def register(
         self, body: NexusRegisterArgs, app_handle: "AppHandle"
@@ -2547,7 +2587,10 @@ class NexusBackend:
         """Create a channel: POST /api/v1/threads {name, members?} (requires
         the human cookie).  wire: nexus.create_thread"""
         client = await self._source_client(body.expected_gateway_url)
-        await client.threads.create(body.name, members=body.members)
+        try:
+            await client.threads.create(body.name, members=body.members)
+        except (PluginCommandError, NexusUpstreamError) as error:
+            _raise_thread_mutation_error(error, fallback_name=body.name)
         return NexusOkResult()
 
     async def rename_thread(
@@ -2556,7 +2599,10 @@ class NexusBackend:
         """Rename a channel through the live gateway command route.
         wire: nexus.rename_thread -> PATCH /api/v1/threads/:name"""
         client = await self._source_client(body.expected_gateway_url)
-        await client.threads.rename(body.name, body.new_name)
+        try:
+            await client.threads.rename(body.name, body.new_name)
+        except (PluginCommandError, NexusUpstreamError) as error:
+            _raise_thread_mutation_error(error, fallback_name=body.new_name)
         return NexusOkResult()
 
     async def delete_thread(
@@ -2704,7 +2750,7 @@ class NexusBackend:
             header = None
         try:
             page, append = await lane_history.latest_window(
-                read, header, body.limit, max_catchup=lane_history.MAX_RECORDS
+                read, header, body.limit, max_catchup=lane_history.MAX_CATCHUP_RECORDS
             )
         except RecordingPageTooLargeError as exc:
             raise PluginCommandError(str(exc), kind="unavailable") from exc
@@ -2720,13 +2766,28 @@ class NexusBackend:
             old = await asyncio.to_thread(store.read, lane, "saved") if append else None
             # Another read or window may have replaced the copy during I/O.
             # Never splice across snapshots or publish another viewer's rows.
-            if append and (old is None or lane_history.page_header(old) != header):
+            # An oversized initial page may persist only its validated anchor
+            # header (anchorOnly): allow a held incremental viewer to append
+            # directly when that stored header is unchanged; cold/unheld
+            # viewers or raced headers fall back to a fresh Gateway page.
+            if append and old is None:
+                current_header = await asyncio.to_thread(store.read, lane, "saved", header=True)
+                if not held or current_header != header:
+                    page, append = await lane_history.read_page_adaptive(read, None, body.limit), False
+            elif append and lane_history.page_header(old) != header:
                 page, append = await lane_history.read_page_adaptive(read, None, body.limit), False
             if append and not page["events"]:
-                kept = {**old, "head": page["head"],
-                        "cursors": {**old["cursors"], "after": page["cursors"]["after"]}}
+                if old is not None:
+                    kept = {**old, "head": page["head"],
+                            "cursors": {**old["cursors"], "after": page["cursors"]["after"]}}
+                    kept_header = lane_history.page_header(kept)
+                else:
+                    kept = {"anchorOnly": True}
+                    kept_header = {**header, "head": page["head"],
+                                   "after": lane_history.token(page, "after")}
             else:
                 kept = await asyncio.to_thread(lane_history.join_pages, old, page, append)
+                kept_header = lane_history.page_header(kept)
             # Fit and verify the actual wire reply BEFORE publishing a newer
             # head/cursor into SQLite; if even the newest real cut cannot pass
             # Electron stdio whole, abort before mutating kept state.
@@ -2750,6 +2811,7 @@ class NexusBackend:
                         {**result, **({"_cuts": kept_cuts} if kept_cuts else {})},
                         False,
                     )
+                    kept_header = lane_history.page_header(kept)
             else:
                 result = lane_history.fit_ipc_window(
                     {**page, **kept},
@@ -2768,9 +2830,10 @@ class NexusBackend:
                         {**result, **({"_cuts": kept_cuts} if kept_cuts else {})},
                         False,
                     )
-            if not append or page["events"] or lane_history.page_header(kept) != header:
+                    kept_header = lane_history.page_header(kept)
+            if not append or page["events"] or kept_header != header:
                 await asyncio.to_thread(store.write, lane, "saved", header,
-                                        lane_history.page_header(kept), kept, current)
+                                        kept_header, kept, current)
         except RecordingPageTooLargeError as exc:
             raise PluginCommandError(str(exc), kind="unavailable") from exc
         except lane_history.IpcPayloadTooLargeError as exc:
@@ -3671,8 +3734,25 @@ class NexusBackend:
                             reader.reconcile_queue_snapshot(snapshot.model_dump(by_alias=True))
                         entry.update(command=command.model_dump(by_alias=True, exclude_none=True), status="accepted",
                                      lookupSequence=snapshot.seq, lookupRevision=snapshot.revision)
-            except PluginCommandError:
-                raise
+            except (PluginCommandError, NexusUpstreamError) as err:
+                if is_session_not_retained_error(
+                    getattr(err, "status_code", None),
+                    error_code=getattr(err, "error_code", None),
+                    body_text=getattr(err, "gateway_text", None) or str(err),
+                ):
+                    if generation != self._session_source_generation or scope != self._submission_scope(gateway):
+                        raise PluginCommandError("Recovery authentication changed", kind="user") from err
+                    return NexusSubmissionRecoveryResult(
+                        sourceGeneration=generation,
+                        sessionId=body.session_id,
+                        entries=[],
+                        dismissed=[],
+                        sessionNotRetained=True,
+                        retiredReason="session_not_retained",
+                    )
+                if isinstance(err, PluginCommandError):
+                    raise
+                entry["status"] = "unavailable"
             except Exception:
                 entry["status"] = "unavailable"
             entries.append(entry)
@@ -4233,7 +4313,13 @@ class NexusBackend:
     ) -> NexusOkResult:
         """Kill the live process and keep the durable agent record resumable.
         wire: nexus.kill_agent -> DELETE /api/v1/agents/:name?kill=1"""
-        return await self._agent_lifecycle(body.name, "kill")
+        return await self._agent_lifecycle(
+            body.name,
+            "kill",
+            expected_gateway_url=body.expected_gateway_url,
+            expected_operator=body.expected_operator,
+            expected_source_generation=body.expected_source_generation,
+        )
 
     async def evict_agent(
         self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
@@ -4241,7 +4327,13 @@ class NexusBackend:
         """Evict the agent from runtime/thread seating without purging the
         durable identity.
         wire: nexus.evict_agent -> DELETE /api/v1/agents/:name?evict=1"""
-        return await self._agent_lifecycle(body.name, "evict")
+        return await self._agent_lifecycle(
+            body.name,
+            "evict",
+            expected_gateway_url=body.expected_gateway_url,
+            expected_operator=body.expected_operator,
+            expected_source_generation=body.expected_source_generation,
+        )
 
     async def delete_agent(
         self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
@@ -4249,14 +4341,106 @@ class NexusBackend:
         """Purge the durable agent identity through the gateway lifecycle
         contract.
         wire: nexus.delete_agent -> DELETE /api/v1/agents/:name?delete=1"""
-        return await self._agent_lifecycle(body.name, "delete")
+        return await self._agent_lifecycle(
+            body.name,
+            "delete",
+            expected_gateway_url=body.expected_gateway_url,
+            expected_operator=body.expected_operator,
+            expected_source_generation=body.expected_source_generation,
+        )
 
-    async def _agent_lifecycle(self, name: str, action: str) -> NexusOkResult:
+    def _check_lifecycle_source_fence(
+        self, expected_source_generation: str | None
+    ) -> None:
+        if getattr(self, "_login_in_progress", 0) > 0:
+            raise PluginCommandError(
+                "Sign-in is in progress; agent lifecycle action cancelled",
+                kind="user",
+            )
+        if (
+            expected_source_generation is not None
+            and getattr(self, "_session_source_generation", None) != expected_source_generation
+        ):
+            raise PluginCommandError(
+                "Gateway session scope changed; agent lifecycle action cancelled",
+                kind="user",
+            )
+
+    def _build_lifecycle_dispatch_guard(
+        self,
+        *,
+        expected_source_generation: str | None,
+        captured_scope: tuple[str, NexusAuth] | None,
+        expected_operator: NexusExpectedViewer | None,
+    ) -> Callable[[], None]:
+        # When expectedGatewayUrl was captured without an explicit
+        # sourceGeneration, pin the settled generation from _captured_source so
+        # a same-Gateway login completing mid-await cannot pass even if cookies
+        # match or revert.
+        pinned_generation = (
+            expected_source_generation
+            if expected_source_generation is not None
+            else (
+                getattr(self, "_session_source_generation", None)
+                if captured_scope is not None
+                else None
+            )
+        )
+        expected_identity = (
+            (
+                expected_operator.local_operator_name,
+                expected_operator.local_operator_project,
+            )
+            if expected_operator is not None
+            else None
+        )
+
+        def _guard() -> None:
+            self._check_lifecycle_source_fence(pinned_generation)
+            if captured_scope is not None and expected_identity is not None:
+                gateway, auth = captured_scope
+                if (
+                    not auth.bearer
+                    or self._scoped_bearer(gateway) != auth.bearer
+                    or self._channel_history_identity(gateway) != expected_identity
+                ):
+                    raise PluginCommandError(
+                        "Gateway operator changed; agent lifecycle action cancelled",
+                        kind="user",
+                    )
+
+        return _guard
+
+    async def _agent_lifecycle(
+        self,
+        name: str,
+        action: str,
+        *,
+        expected_gateway_url: str | None = None,
+        expected_operator: NexusExpectedViewer | None = None,
+        expected_source_generation: str | None = None,
+    ) -> NexusOkResult:
+        self._check_lifecycle_source_fence(expected_source_generation)
+        captured_scope = None
+        if expected_gateway_url is not None:
+            _, gateway, auth = await self._captured_source(
+                expected_gateway_url,
+                mismatch="agent gateway no longer matches the captured gateway",
+            )
+            captured_scope = (gateway, auth)
+        dispatch_guard = self._build_lifecycle_dispatch_guard(
+            expected_source_generation=expected_source_generation,
+            captured_scope=captured_scope,
+            expected_operator=expected_operator,
+        )
+        dispatch_guard()
         try:
             payload = await self._delete_json(
                 f"/api/v1/agents/{quote(name, safe='')}",
                 {action: "1"},
+                captured_scope=captured_scope,
                 not_found_message=AGENT_NOT_FOUND_MESSAGE,
+                dispatch_guard=dispatch_guard,
             )
             require_lifecycle_result(payload, action)
         except NexusError as error:
@@ -4383,10 +4567,27 @@ class NexusBackend:
         """Read the daemon-owned queue for deterministic conflict repair."""
         client = await self._nexus()
         source_generation = client.sessions.source_generation
-        portable = await client.sessions.queue_snapshot(
-            name=body.name, agent_id=body.agent_id, session_id=body.session_id, gateway=body.gateway,
-            **({"client_message_id": body.client_message_id} if body.client_message_id is not None else {}),
-        )
+        try:
+            portable = await client.sessions.queue_snapshot(
+                name=body.name, agent_id=body.agent_id, session_id=body.session_id, gateway=body.gateway,
+                **({"client_message_id": body.client_message_id} if body.client_message_id is not None else {}),
+            )
+        except (PluginCommandError, NexusUpstreamError) as err:
+            if is_session_not_retained_error(
+                getattr(err, "status_code", None),
+                error_code=getattr(err, "error_code", None),
+                body_text=getattr(err, "gateway_text", None) or str(err),
+            ):
+                if source_generation != self._session_source_generation:
+                    raise PluginCommandError("session source changed during queue read", kind="upstream") from err
+                return NexusQueueSnapshotResult(
+                    sourceGeneration=source_generation,
+                    target=body.name,
+                    sessionId=body.session_id,
+                    sessionNotRetained=True,
+                    retiredReason="session_not_retained",
+                )
+            raise
         if source_generation != self._session_source_generation:
             raise PluginCommandError("session source changed during queue read", kind="upstream")
         try:
@@ -4548,13 +4749,13 @@ class NexusBackend:
                     body.name,
                     body.session_id,
                     expected_agent_id=body.agent_id,
-                    base_url=body.gateway,
+                    base_url=stop_gateway,
                 )
             else:
                 self._observers.stop(
                     body.name,
                     expected_agent_id=body.agent_id,
-                    base_url=body.gateway,
+                    base_url=stop_gateway,
                 )
         if (
             body.session_id
@@ -4607,7 +4808,7 @@ class NexusBackend:
         clean = name.strip()
         if not clean:
             raise PluginCommandError("terminal attach requires an agent name")
-        payload = await self._get("/api/v1/members")
+        payload = await self._get("/api/v1/members", params={"includeOffline": "true"})
         rows = (
             payload.get("members", payload) if isinstance(payload, dict) else payload
         )
@@ -4765,16 +4966,92 @@ def _dm_outcome_for_error(error: PluginCommandError) -> NexusDmAgentResult:
     )
 
 
+def _gateway_http_error(path: str, response: httpx.Response) -> PluginCommandError:
+    text = response.text
+    detail = parse_gateway_error(text)
+    error = PluginCommandError(
+        f"nexus gateway {response.status_code} on {path}: {text[:200]}",
+        kind="upstream",
+    )
+    # Read by callers that must tell a refusal from a lost answer or surface
+    # structured 409 conflicts without truncating JSON error envelopes.
+    error.status_code = response.status_code
+    error.gateway_text = text[:200]
+    error.error_code = detail.code
+    error.error_message = detail.message
+    error.error_name = detail.name
+    error.thread_id = detail.thread_id
+    return error
+
+
+def _raise_thread_mutation_error(
+    error: PluginCommandError | NexusUpstreamError,
+    *,
+    fallback_name: str | None = None,
+) -> NoReturn:
+    status = getattr(error, "status_code", None)
+    error_code = getattr(error, "error_code", None)
+    error_message = getattr(error, "error_message", None)
+    error_name = getattr(error, "error_name", None)
+    thread_id = getattr(error, "thread_id", None)
+    if status == 409:
+        if error_code == "name_taken":
+            clean_name = (error_name or fallback_name or "").strip().lstrip("#")
+            if error_message and (
+                "already exists" in error_message.lower()
+                or "name_taken" in error_message.lower()
+                or "channel" in error_message.lower()
+            ):
+                message = error_message
+            elif clean_name:
+                message = f"A channel named #{clean_name} already exists"
+            else:
+                message = error_message or "A channel with that name already exists"
+            translated = PluginCommandError(message, kind="user")
+            translated.status_code = 409
+            translated.error_code = "name_taken"
+            translated.error_name = clean_name or None
+            if thread_id:
+                translated.thread_id = thread_id
+            raise translated from None
+        raw_text = getattr(error, "gateway_text", None)
+        plain = (
+            raw_text.strip()
+            if isinstance(raw_text, str)
+            and raw_text.strip()
+            and not raw_text.lstrip().startswith("{")
+            else None
+        )
+        message = (
+            error_message
+            or plain
+            or "Channel update conflicted with current state; please try again."
+        )
+        translated = PluginCommandError(message, kind="user")
+        translated.status_code = 409
+        translated.error_code = error_code or "conflict"
+        if error_name:
+            translated.error_name = error_name
+        if thread_id:
+            translated.thread_id = thread_id
+        raise translated from None
+    if isinstance(status, int) and 400 <= status < 500 and error_message:
+        translated = PluginCommandError(error_message, kind="user")
+        translated.status_code = status
+        if error_code:
+            translated.error_code = error_code
+        if error_name:
+            translated.error_name = error_name
+        if thread_id:
+            translated.thread_id = thread_id
+        raise translated from None
+    raise error
+
+
 def _gateway_error_words(text: str) -> str:
-    try:
-        parsed = json.loads(text)
-    except (TypeError, ValueError):
-        parsed = None
-    if isinstance(parsed, dict):
-        for key in ("error", "message"):
-            value = parsed.get(key)
-            if isinstance(value, str) and value.strip():
-                return " ".join(value.split())[:160]
+    detail = parse_gateway_error(text)
+    if detail.message:
+        return " ".join(detail.message.split())[:160]
     return " ".join(str(text or "").split())[:160]
 
 

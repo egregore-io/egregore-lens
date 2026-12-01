@@ -12,6 +12,7 @@ import sqlite3
 import time
 import uuid
 import zlib
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -1042,7 +1043,7 @@ def _read_cached_scaffolds_sql(session_id: str) -> list[dict[str, Any]] | None:
     """
     session_id = _validate_cache_session_id(session_id)
     try:
-        with _connect_ui_cache_db() as conn:
+        with closing(_connect_ui_cache_db()) as conn, conn:
             hot = _read_cached_scaffolds_hot_sql(conn, session_id)
             if hot is not None:
                 return hot
@@ -1060,7 +1061,7 @@ def _write_cached_scaffolds_sql(
     now = time.time()
     normalized_scaffolds = [item for item in scaffolds if isinstance(item, dict)]
     try:
-        with _connect_ui_cache_db() as conn:
+        with closing(_connect_ui_cache_db()) as conn, conn:
             previous = _read_cached_scaffolds_hot_sql(conn, session_id)
             if previous is None:
                 previous = _materialize_scaffold_state_log_sql(conn, session_id)
@@ -1088,7 +1089,7 @@ def _write_cached_scaffolds_sql(
 def _delete_cached_scaffolds_sql(session_id: str) -> bool:
     session_id = _validate_cache_session_id(session_id)
     try:
-        with _connect_ui_cache_db() as conn:
+        with closing(_connect_ui_cache_db()) as conn, conn:
             conn.execute("DELETE FROM scaffold_cache WHERE session_id = ?", (session_id,))
             conn.execute(
                 "DELETE FROM scaffold_cache_sessions WHERE session_id = ?",

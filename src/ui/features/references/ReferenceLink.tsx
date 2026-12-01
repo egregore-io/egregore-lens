@@ -19,6 +19,7 @@ import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
+import { splitTrailingPathPunctuation } from "@/ui/features/chat/rendering/localFileLink";
 import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
 import { DiscussionChip } from "./chips/DiscussionChip";
 import { DecisionChip, ScopedChip, TicketChip } from "./chips/kindChips";
@@ -202,21 +203,64 @@ function useHome(): string | null {
 }
 
 /** A `~/` path opens as the absolute path under this runtime's home; plain until that is known. */
-function HomePathLink({ reference, children }: { reference: Reference; children: ReactNode }) {
+function HomePathLink({
+  reference,
+  trailingPunct,
+  children,
+}: {
+  reference: Reference;
+  trailingPunct?: string;
+  children: ReactNode;
+}) {
   const home = useHome();
-  if (!home) return <span className="lens-ref-plain">{children}</span>;
+  if (!home) {
+    return (
+      <>
+        <span className="lens-ref-plain">{children}</span>
+        {trailingPunct}
+      </>
+    );
+  }
+  const [, rawTrailing] = splitTrailingPathPunctuation(reference.text);
+  const hasRawTrailingOnPath =
+    !reference.line &&
+    rawTrailing.length > 0 &&
+    reference.text.slice(0, reference.text.length - rawTrailing.length) === reference.value;
   const absolute = `${home}/${reference.value.slice(2)}${reference.line ? `:${reference.line}` : ""}`;
-  return <MarkdownPathLink href={absolute}>{children}</MarkdownPathLink>;
+  return (
+    <MarkdownPathLink
+      href={absolute}
+      {...(hasRawTrailingOnPath ? { rawTrailing } : {})}
+      {...(trailingPunct ? { "data-trailing-punct": trailingPunct } : {})}
+    >
+      {children}
+    </MarkdownPathLink>
+  );
 }
 
 /**
  * Any reference, drawn as what it opens: a path in Files, a local address in
  * the in-app browser, every other kind through its own opener.
  */
-export function ReferenceAnchor({ reference, children }: { reference: Reference; children: ReactNode }) {
-  if (isHomePath(reference)) return <HomePathLink reference={reference}>{children}</HomePathLink>;
+export function ReferenceAnchor({
+  reference,
+  trailingPunct,
+  children,
+}: {
+  reference: Reference;
+  trailingPunct?: string;
+  children: ReactNode;
+}) {
+  if (isHomePath(reference)) return <HomePathLink reference={reference} trailingPunct={trailingPunct}>{children}</HomePathLink>;
   if (reference.kind === "path" || reference.kind === "address") {
-    return <MarkdownPathLink href={hrefForReference(reference)}>{children}</MarkdownPathLink>;
+    return (
+      <MarkdownPathLink
+        href={hrefForReference(reference)}
+        {...(trailingPunct ? { "data-trailing-punct": trailingPunct } : {})}
+      >
+        {children}
+      </MarkdownPathLink>
+    );
   }
   return <ReferenceLink reference={reference}>{children}</ReferenceLink>;
 }

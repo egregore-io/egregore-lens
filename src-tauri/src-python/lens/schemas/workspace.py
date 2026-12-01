@@ -121,6 +121,7 @@ WorkspaceFileEditRefusal = Literal[
     "unencodable",
     "action_reused",
     "incomplete",
+    "stage_invalid",
 ]
 
 
@@ -162,6 +163,45 @@ class SaveWorkspaceFileEditArgs(BaseModel):
     visit_id: str | None = None
 
 
+class BeginBinaryWorkspaceFileEditArgs(BaseModel):
+    # The path as the user selected it in Files (not the resolved preview).
+    path: str
+    cwd: str | None = None
+    visit_id: str | None = None
+
+
+class WorkspaceStagedBinaryFileEditBeginResult(BaseModel):
+    """Host-owned private staging copy of one existing regular binary file (<= 50 MiB)."""
+
+    path: str
+    editable: bool
+    reason: str | None = None
+    grant_id: str | None = None
+    staged_path: str | None = None
+    size_bytes: int | None = None
+    sha256: str | None = None
+
+
+class SaveBinaryWorkspaceFileEditArgs(BaseModel):
+    grant_id: str
+    path: str
+    staged_path: str
+    action_id: str
+    confirmed: bool = False
+    visit_id: str | None = None
+
+
+class DiscardBinaryWorkspaceFileEditArgs(BaseModel):
+    grant_id: str
+    visit_id: str | None = None
+
+
+class WorkspaceBinaryFileEditDiscardResult(BaseModel):
+    discarded: bool
+    grant_id: str
+    reason: str | None = None
+
+
 class WorkspaceFileEditSaveResult(BaseModel):
     """``refused`` and ``failed`` happen before publication: the file on disk is
     unchanged. ``uncertain`` happens after it: the new bytes were published but
@@ -172,5 +212,89 @@ class WorkspaceFileEditSaveResult(BaseModel):
     refusal: WorkspaceFileEditRefusal | None = None
     message: str | None = None
     written: bool = False
+    replayed: bool = False
+    size_bytes: int | None = None
+    sha256: str | None = None
+
+
+# --- Binary workspace file edit (C30 binary-safe seam, 50 MiB cap: T-584 / T-519) ---
+
+
+class BeginWorkspaceBinaryFileEditArgs(BaseModel):
+    path: str
+    cwd: str | None = None
+    visit_id: str | None = None
+
+
+class WorkspaceBinaryFileEditBeginResult(BaseModel):
+    path: str
+    editable: bool
+    reason: str | None = None
+    grant_id: str | None = None
+    size_bytes: int | None = None
+    sha256: str | None = None
+    max_bytes: int | None = None
+
+
+class ReadWorkspaceBinaryChunkArgs(BaseModel):
+    path: str
+    offset: int = 0
+    length: int = 1024 * 1024
+    cwd: str | None = None
+
+
+class WorkspaceBinaryChunkResult(BaseModel):
+    lens_transport: ClassVar[LensTransport] = "whole_or_refused"
+
+    path: str
+    offset: int
+    size_bytes: int
+    total_bytes: int
+    eof: bool
+    data_base64: str
+
+
+class StageWorkspaceBinaryChunkArgs(BaseModel):
+    grant_id: str
+    upload_id: str | None = None
+    offset: int = 0
+    data_base64: str
+    total_bytes: int
+    visit_id: str | None = None
+
+
+class WorkspaceBinaryStageResult(BaseModel):
+    upload_id: str
+    received_bytes: int
+
+
+class SaveWorkspaceBinaryFileEditArgs(BaseModel):
+    grant_id: str
+    path: str
+    action_id: str
+    confirmed: bool = False
+    visit_id: str | None = None
+    content_base64: str | None = None
+    upload_id: str | None = None
+    expected_sha256: str | None = None
+
+
+class SaveWorkspaceBinaryFileCopyArgs(BaseModel):
+    source_path: str
+    copy_path: str | None = None
+    action_id: str
+    confirmed: bool = False
+    visit_id: str | None = None
+    cwd: str | None = None
+    content_base64: str | None = None
+    upload_id: str | None = None
+    expected_sha256: str | None = None
+
+
+class WorkspaceBinaryFileCopyResult(BaseModel):
+    path: str
+    status: Literal["saved", "refused", "failed", "uncertain"]
+    refusal: WorkspaceFileEditRefusal | None = None
+    message: str | None = None
     replayed: bool = False
     size_bytes: int | None = None

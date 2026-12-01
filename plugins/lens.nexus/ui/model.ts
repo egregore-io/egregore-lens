@@ -229,6 +229,8 @@ export type NexusStatus = {
    * (nexus_human + nexus_csrf) pair or a bearer for the CURRENT gateway.
    * Absent (older backend) reads as false — fail closed toward sign-in. */
   writeAuthenticated?: boolean;
+  /** Opaque backend source generation witness for the current Gateway/auth scope. */
+  sourceGeneration?: string | null;
 };
 
 /** Presence values that still represent a connected, event-receiving lane.

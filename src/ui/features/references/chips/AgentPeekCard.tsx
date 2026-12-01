@@ -45,6 +45,8 @@ import {
 } from "./agentPeekDrafts";
 import { AgentMark } from "./ReferenceChip";
 import { HarnessIcon } from "./HarnessIcon";
+import { PeekMessageBody } from "./PeekMessageBody";
+import { decodePeekMessageText, peekPreviewSnippet } from "./peekMessageContent";
 import type { PeekActions, PeekTarget } from "./ReferencePeek";
 
 function clock(when: number | null | undefined): string {
@@ -316,7 +318,13 @@ export function AgentPeekCard({
   const hasSendFn = typeof data.send === "function";
   const composerDisabled = isOffline || data.canSend === false || !hasSendFn;
   const trimmedDraft = draft.trim();
-  const messages = data.messages;
+  const messages = data.messages.flatMap((message) => {
+    const decoded = message.decoded ? message.body : decodePeekMessageText(message.body);
+    if (!decoded || !decoded.trim()) return [];
+    return decoded === message.body && message.decoded
+      ? [message]
+      : [{ ...message, body: decoded, decoded: true }];
+  });
   const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
   const settledNotice = !waitingRequest ? data.settledNotice ?? null : null;
 
@@ -475,7 +483,9 @@ export function AgentPeekCard({
                 onClick={handleExpandAndFocus}
               >
                 <Identicon seed={lastMessage.mine ? "You" : lastMessage.author} className="lens-agent-peek-latest-av" />
-                <span className="lens-agent-peek-latest-text">{lastMessage.body}</span>
+                <span className="lens-agent-peek-latest-text">
+                  {peekPreviewSnippet(lastMessage.body, 240, { alreadyDecoded: true })}
+                </span>
                 {lastMessage.when ? <time className="lens-agent-peek-latest-when">{clock(lastMessage.when)}</time> : null}
               </button>
             </div>
@@ -552,8 +562,15 @@ export function AgentPeekCard({
                   className={message.mine ? "lens-agent-peek-msg is-mine" : "lens-agent-peek-msg"}
                   data-streaming={message.streaming ? "true" : undefined}
                 >
-                  <span>{message.body}</span>
-                  {message.streaming ? <span className="lens-agent-peek-caret" aria-hidden="true" /> : null}
+                  <PeekMessageBody
+                    content={message.body}
+                    scope={target.scope}
+                    mine={message.mine}
+                    streaming={message.streaming}
+                    alreadyDecoded
+                    showCopy
+                    whenLabel={message.when ? clock(message.when) : undefined}
+                  />
                 </div>
               ))
             ) : (

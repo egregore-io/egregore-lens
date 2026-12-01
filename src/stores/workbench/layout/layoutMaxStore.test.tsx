@@ -4,21 +4,18 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SessionUiHydration } from "@/lib/sessionEvents";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, LayoutMaxProvider, useLayoutMax, useLayoutPort } from ".";
 
 const getUiHydration = vi.fn<() => Promise<SessionUiHydration>>();
 const upsertUiState = vi.fn();
+const runtime = { sessions: { getUiHydration, upsertUiState } };
 
 vi.mock("@/runtime", async (importActual) => {
   const actual = await importActual<typeof import("@/runtime")>();
   return {
     ...actual,
-    useLensRuntime: () => ({
-      sessions: {
-        getUiHydration,
-        upsertUiState,
-      },
-    }),
+    useLensRuntime: () => runtime,
   };
 });
 
@@ -84,11 +81,13 @@ describe("LayoutMaxProvider session hydration", () => {
     });
 
     render(
-      <LayoutStoreProvider>
-        <LayoutMaxProvider>
-          <LayoutProbe />
-        </LayoutMaxProvider>
-      </LayoutStoreProvider>,
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider>
+          <LayoutMaxProvider>
+            <LayoutProbe />
+          </LayoutMaxProvider>
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>,
     );
 
     await waitFor(() => {

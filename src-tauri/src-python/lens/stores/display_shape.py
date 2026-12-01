@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -49,11 +50,15 @@ class DisplayShapeStore:
     def connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.db_path, timeout=10)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA foreign_keys=ON")
-        self._migrate(conn)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            self._migrate(conn)
+        except BaseException:
+            conn.close()
+            raise
         return conn
 
     def _migrate(self, conn: sqlite3.Connection) -> None:
@@ -193,7 +198,7 @@ class DisplayShapeStore:
         ts = indexed_at_ms or int(time.time() * 1000)
         row_count = len(rows)
 
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             existing = conn.execute(
                 """
                 SELECT row_count FROM display_shape_revision
@@ -309,7 +314,7 @@ class DisplayShapeStore:
         session_id: str,
         shape_revision: str | None = None,
     ) -> dict[str, Any] | None:
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             if shape_revision is None:
                 row = conn.execute(
                     """
@@ -336,7 +341,7 @@ class DisplayShapeStore:
     # -- row queries --------------------------------------------------------
 
     def list_rows(self, session_id: str, shape_revision: str) -> list[dict[str, Any]]:
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT * FROM display_shape_rows
@@ -355,7 +360,7 @@ class DisplayShapeStore:
         start_order_key: str,
         end_order_key: str,
     ) -> list[dict[str, Any]]:
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT * FROM display_shape_rows
@@ -368,7 +373,7 @@ class DisplayShapeStore:
         return [self._row_to_dict(row) for row in rows]
 
     def count_rows(self, session_id: str, shape_revision: str) -> int:
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             row = conn.execute(
                 """
                 SELECT COUNT(*) AS count FROM display_shape_rows
@@ -384,7 +389,7 @@ class DisplayShapeStore:
         shape_revision: str,
         pact_node_id: str,
     ) -> bool:
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             row = conn.execute(
                 """
                 SELECT 1 FROM display_shape_rows
@@ -411,7 +416,7 @@ class DisplayShapeStore:
         row_count: int,
         padded_row_count: int,
     ) -> None:
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO display_shape_windows (
@@ -450,7 +455,7 @@ class DisplayShapeStore:
         shape_revision: str,
         window_id: str,
     ) -> dict[str, Any] | None:
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             row = conn.execute(
                 """
                 SELECT * FROM display_shape_windows
@@ -477,7 +482,7 @@ class DisplayShapeStore:
             raise ValueError("layout_context_key is required")
         ts = measured_at_ms or int(time.time() * 1000)
         recorded = 0
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             for measurement in measurements:
                 row_id = measurement.get("row_id")
                 if not row_id:
@@ -516,7 +521,7 @@ class DisplayShapeStore:
         *,
         row_ids: Sequence[str] | None = None,
     ) -> dict[str, dict[str, Any]]:
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             if row_ids:
                 placeholders = ",".join("?" for _ in row_ids)
                 rows = conn.execute(

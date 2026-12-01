@@ -1404,9 +1404,9 @@ code .lens-refchip .lens-refchip-avatar {
 
 .lens-agent-peek-msg {
   max-width: 100%;
+  min-width: 0;
   color: var(--lens-text-secondary);
   line-height: 1.5;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
@@ -1417,6 +1417,107 @@ code .lens-refchip .lens-refchip-avatar {
   border: 1px solid var(--lens-border-subtle);
   border-radius: var(--lens-radius-lg);
   background: var(--lens-bg-hover);
+}
+
+.lens-peek-rich-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-1);
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+}
+
+.lens-peek-user-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.lens-peek-markdown {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+  line-height: 1.48;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.lens-peek-markdown[data-compact="true"] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.lens-peek-markdown > :first-child {
+  margin-top: 0;
+}
+
+.lens-peek-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.lens-peek-markdown :is(p, ul, ol, pre, blockquote) {
+  margin-block: var(--lens-space-1);
+}
+
+.lens-peek-markdown :is(h1, h2, h3, h4) {
+  margin-block: var(--lens-space-2) var(--lens-space-1);
+  font-size: var(--lens-text-xs);
+  font-weight: 600;
+  color: var(--lens-text-primary);
+}
+
+.lens-peek-markdown :is(.lens-chat-code, pre, table) {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.lens-peek-msg-meta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--lens-space-1);
+  min-height: 18px;
+}
+
+.lens-peek-msg-time {
+  color: var(--lens-text-faint);
+  font-family: var(--lens-font-mono);
+  font-size: var(--lens-text-micro);
+  font-variant-numeric: tabular-nums;
+}
+
+.lens-peek-msg-copy {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--lens-radius-sm);
+  background: transparent;
+  color: var(--lens-text-faint);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.lens-peek-msg-copy svg {
+  width: 12px;
+  height: 12px;
+}
+
+:is(.lens-agent-peek-msg, .lens-peek-row):is(:hover, :focus-within) .lens-peek-msg-copy,
+.lens-peek-msg-copy:focus-visible {
+  opacity: 1;
+}
+
+.lens-peek-msg-copy:hover {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
 }
 
 .lens-agent-peek-caret {
@@ -2042,4 +2143,39 @@ code .lens-refchip .lens-refchip-avatar {
 .lens-peek-latest .lens-peek-when {
   flex: none;
   font-size: 11px;
+}
+
+.lens-peek-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lens-space-1, 4px);
+  margin-top: var(--lens-space-1, 4px);
+}
+
+.lens-peek-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1, 4px);
+  max-width: 100%;
+  padding: 2px 7px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-sm);
+  background: var(--lens-surface-muted);
+  color: var(--lens-text-secondary);
+  font-size: calc(var(--lens-font-ui-size) * 0.76);
+  line-height: 1.4;
+}
+
+.lens-peek-attachment-icon {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  color: var(--lens-text-muted);
+}
+
+.lens-peek-attachment-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }

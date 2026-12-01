@@ -1,11 +1,22 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  MutableRefObject,
+  ReactNode,
+} from "react";
 import {
   ArrowDown,
   ArrowUp,
   Check,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   Clock,
   ExternalLink,
@@ -23,9 +34,9 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { formatDuration } from "@/ui/design/utils/duration";
 import { Button, IconButton, Input, Spinner } from "@/ui/design/primitives";
-import { PretextText } from "@/ui/components/PretextText";
 import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
 import { useChatPort } from "@/stores/session/sessions";
 import type {
@@ -43,6 +54,7 @@ import {
 } from "@/stores/controlRequests/controlRequests";
 import { useLensRuntime } from "@/runtime";
 import {
+  buildSessionSettledNotice,
   controlActionFormat,
   controlRequestDetail,
   controlRequestKicker,
@@ -51,6 +63,20 @@ import {
   selectVisibleControlRequestsForSession,
   userMayAnswerControlRequest,
 } from "../controlRequestFormat";
+import {
+  AuxActionCardFrame,
+  AuxActionCardPager,
+} from "./AuxActionCardFrame";
+import { AuxNoticeStrip, type AuxNoticeStripTone } from "./AuxNoticeStrip";
+import {
+  ChatItemReplyTray,
+  ChatQuoteTray,
+} from "../quotes/ChatQuoteCards";
+import { useChatQuoteTraySlot } from "../quotes/chatAuxQuoteContext";
+import {
+  ComposerStopProvider,
+  useComposerStopCoordinator,
+} from "./composerStopContext";
 import { ProjectScopeBar } from "./ProjectScopeBar";
 import { WorkingDirectoryScopeBar } from "./WorkingDirectoryScopeBar";
 import { SubagentListPopover, liveSubagentsOf } from "@/ui/features/subagents";
@@ -60,14 +86,14 @@ import "./composer.css";
 const WRITE_IN_PROMPT = "Type your own answer...";
 
 type HeldControlPress = {
-  requestKey: string;
+  requestIdentity: string;
   action: string;
   released: boolean;
 };
 
 type ControlPressGuard = {
-  beginPress(requestKey: string, action: string): void;
-  consumeClick(requestKey: string, action: string): boolean;
+  beginPress(requestIdentity: string, action: string): void;
+  consumeClick(requestIdentity: string, action: string): boolean;
 };
 
 export function useHeldControlPressGuard(): ControlPressGuard {
@@ -106,18 +132,18 @@ export function useHeldControlPressGuard(): ControlPressGuard {
 
   return useMemo<ControlPressGuard>(
     () => ({
-      beginPress(requestKey, action) {
+      beginPress(requestIdentity, action) {
         if (clearTimerRef.current !== null) {
           window.clearTimeout(clearTimerRef.current);
           clearTimerRef.current = null;
         }
-        heldRef.current = { requestKey, action, released: false };
+        heldRef.current = { requestIdentity, action, released: false };
       },
-      consumeClick(requestKey, action) {
+      consumeClick(requestIdentity, action) {
         const held = heldRef.current;
         if (
           held !== null &&
-          (held.requestKey !== requestKey || held.action !== action)
+          (held.requestIdentity !== requestIdentity || held.action !== action)
         ) {
           heldRef.current = null;
           return false;
@@ -132,6 +158,10 @@ export function useHeldControlPressGuard(): ControlPressGuard {
 
 interface AuxiliaryChatBarProps {
   children?: ReactNode;
+  /** Optional docked action card band (e.g. embedded InteractiveElementDock). */
+  actionBand?: ReactNode;
+  /** Optional auxiliary notice strip band (e.g. Nexus compaction cues). */
+  noticeBand?: ReactNode;
   className?: string;
   forceVisible?: boolean;
   showWorkingState?: boolean;
@@ -141,6 +171,168 @@ interface AuxiliaryChatBarProps {
 
 const SETTLED_RETIRE_MS = 2800;
 
+type ControlRequestSectionItem = {
+  key: string;
+  entry: Pick<
+    ControlRequestEntry,
+    | "key"
+    | "requestId"
+    | "purpose"
+    | "metadata"
+    | "audience"
+    | "allowedActions"
+    | "sessionId"
+  > & { answering?: boolean };
+  presentation?: ControlRequestContract["presentation"];
+  respond(action: string, payload?: Record<string, unknown>): Promise<unknown>;
+};
+
+function useControlRequestPager(
+  requests: readonly ControlRequestSectionItem[],
+  settledNotice: ControlRequestSettledNotice | null,
+) {
+  const [selectedRequestKey, setSelectedRequestKey] = useState<string | null>(
+    null,
+  );
+  const [retiredSettledKey, setRetiredSettledKey] = useState<string | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!settledNotice || requests.length > 0) return;
+    if (retiredSettledKey === settledNotice.key) return;
+    const timer = window.setTimeout(() => {
+      setRetiredSettledKey(settledNotice.key);
+    }, SETTLED_RETIRE_MS);
+    return () => window.clearTimeout(timer);
+  }, [settledNotice, requests.length, retiredSettledKey]);
+
+  const selectedIndex =
+    selectedRequestKey !== null
+      ? requests.findIndex((item) => item.key === selectedRequestKey)
+      : -1;
+  const activeIndex = selectedIndex >= 0 ? selectedIndex : 0;
+  const activeRequest = requests[activeIndex] ?? null;
+  const showSettled =
+    activeRequest === null &&
+    settledNotice !== null &&
+    retiredSettledKey !== settledNotice.key;
+
+  const onPrev =
+    activeIndex > 0
+      ? () => setSelectedRequestKey(requests[activeIndex - 1]!.key)
+      : undefined;
+  const onNext =
+    activeIndex < requests.length - 1
+      ? () => setSelectedRequestKey(requests[activeIndex + 1]!.key)
+      : undefined;
+
+  return {
+    activeIndex,
+    activeRequest,
+    queueCount: requests.length,
+    onPrev,
+    onNext,
+    settledNotice: showSettled ? settledNotice : null,
+    hasVisibleSurface: activeRequest !== null || showSettled,
+  };
+}
+
+function ControlRequestActionSection({
+  pager,
+  pressGuard,
+  onToggleTranscript,
+  transcriptOpen = false,
+}: {
+  pager: ReturnType<typeof useControlRequestPager>;
+  pressGuard: ControlPressGuard;
+  onToggleTranscript?: () => void;
+  transcriptOpen?: boolean;
+}) {
+  const pendingPagerFocusRef = useRef<"prev" | "next" | null>(null);
+  if (!pager.activeRequest) return null;
+  return (
+    <ControlRequestRow
+      entry={pager.activeRequest.entry}
+      presentation={pager.activeRequest.presentation}
+      respond={pager.activeRequest.respond}
+      pressGuard={pressGuard}
+      queueIndex={pager.activeIndex}
+      queueCount={pager.queueCount}
+      onPrev={pager.onPrev}
+      onNext={pager.onNext}
+      pendingPagerFocusRef={pendingPagerFocusRef}
+      onToggleTranscript={onToggleTranscript}
+      transcriptOpen={transcriptOpen}
+    />
+  );
+}
+
+function AuxQuoteBand({ chatId }: { chatId: string }) {
+  const quoteSlot = useChatQuoteTraySlot();
+  const claimantId = useId();
+  const canClaim = quoteSlot !== null && quoteSlot.chatId === chatId;
+  const claimQuoteSlot = quoteSlot?.claim;
+
+  useLayoutEffect(() => {
+    if (!canClaim || !claimQuoteSlot) return;
+    return claimQuoteSlot(claimantId);
+  }, [canClaim, claimQuoteSlot, claimantId]);
+
+  if (
+    !canClaim ||
+    !quoteSlot ||
+    quoteSlot.claimedBy !== claimantId ||
+    (quoteSlot.quotes.length === 0 && quoteSlot.items.length === 0)
+  ) {
+    return null;
+  }
+
+  return (
+    <div
+      className="lens-composer-auxbar-quotes"
+      data-aux-quote-band=""
+      data-testid="auxbar-quote-band"
+    >
+      <ChatQuoteTray
+        onRemove={quoteSlot.removeQuote}
+        quotes={quoteSlot.quotes}
+      />
+      <ChatItemReplyTray
+        items={quoteSlot.items}
+        onAdvance={quoteSlot.advanceItem}
+        onAnswer={quoteSlot.setItemAnswer}
+        onRemove={quoteSlot.removeItem}
+      />
+    </div>
+  );
+}
+
+function LiveSubagentsRow({
+  items,
+  onOpenBriefTasks,
+}: {
+  items: ReturnType<typeof liveSubagentsOf>;
+  onOpenBriefTasks?: () => void;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <div
+      className="lens-composer-subagents-row"
+      data-testid="composer-subagents-row"
+    >
+      <SubagentListPopover
+        items={items}
+        triggerVariant="bar"
+        side="top"
+        align="start"
+        onOpenBriefTasks={onOpenBriefTasks}
+        testId="composer-subagents-trigger"
+      />
+    </div>
+  );
+}
+
 // TODO(product): rename this surface to ComposerAffordance once the queue
 // contract migration settles; it now owns composer controls, not auxiliary chat.
 export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
@@ -149,124 +341,141 @@ export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
   // session affordances and never call session hooks for plugin conversations.
   const contract = useChatContract();
   const pressGuard = useHeldControlPressGuard();
-  const [selectedRequestKey, setSelectedRequestKey] = useState<string | null>(
-    null,
-  );
-  const [retiredSettledKey, setRetiredSettledKey] = useState<string | null>(
-    null,
-  );
+  const sessionBacked =
+    contract.addOns.queue.available &&
+    contract.addOns.queue.authority !== "runtime";
+  if (!sessionBacked) {
+    return <ContractAuxiliaryChatBar {...props} pressGuard={pressGuard} />;
+  }
+  return <SessionAuxiliaryChatBar {...props} pressGuard={pressGuard} />;
+}
+
+function ContractAuxiliaryChatBar({
+  children,
+  actionBand,
+  noticeBand,
+  className,
+  showWorkingState = false,
+  transcriptOpen = false,
+  onToggleTranscript,
+  pressGuard,
+}: AuxiliaryChatBarProps & { pressGuard: ControlPressGuard }) {
+  const contract = useChatContract();
   const runtimeQueue =
     contract.addOns.queue.available &&
     contract.addOns.queue.authority === "runtime"
       ? contract.addOns.queue
       : null;
-  const sessionBacked =
-    contract.addOns.queue.available &&
-    contract.addOns.queue.authority !== "runtime";
   const controls = contract.addOns.controlRequests;
-  const visibleRequests = useMemo(
+  const controlItems = useMemo<ControlRequestSectionItem[]>(
     () =>
-      !sessionBacked && controls.available
+      controls.available
         ? selectVisibleControlRequestsForSession(
             controls.requests,
             contract.core.identity.sessionId ?? null,
-          )
+          ).map((request) => ({
+            key: request.key,
+            entry: { ...request, requestId: request.id },
+            presentation: request.presentation,
+            respond: request.respond,
+          }))
         : [],
-    [sessionBacked, controls, contract.core.identity.sessionId],
+    [controls, contract.core.identity.sessionId],
   );
-  const settledNotice =
-    !sessionBacked && controls.available
-      ? (controls.settledNotice ?? null)
-      : null;
+  const settledNotice = controls.available
+    ? (controls.settledNotice ?? null)
+    : null;
+  const controlPager = useControlRequestPager(controlItems, settledNotice);
   const subagentsAddOn = contract.addOns.subagents;
   const liveSubagents = useMemo(
     () => liveSubagentsOf(subagentsAddOn?.items),
     [subagentsAddOn?.items],
   );
+  const inFlight = contract.core.lifecycle.inFlight;
+  const elapsed = useElapsed(Boolean(showWorkingState && inFlight));
+  const stopCoordinator = useComposerStopCoordinator(contract);
+  const showWorkingRow =
+    showWorkingState &&
+    inFlight &&
+    !controlPager.hasVisibleSurface &&
+    !(runtimeQueue && runtimeQueue.pendingMessages.length > 0);
 
-  useEffect(() => {
-    if (!settledNotice || visibleRequests.length > 0) return;
-    if (retiredSettledKey === settledNotice.key) return;
-    const timer = window.setTimeout(() => {
-      setRetiredSettledKey(settledNotice.key);
-    }, SETTLED_RETIRE_MS);
-    return () => window.clearTimeout(timer);
-  }, [settledNotice, visibleRequests.length, retiredSettledKey]);
-
-  if (!sessionBacked) {
-    const selectedIndex =
-      selectedRequestKey !== null
-        ? visibleRequests.findIndex((item) => item.key === selectedRequestKey)
-        : -1;
-    const activeIndex = selectedIndex >= 0 ? selectedIndex : 0;
-    const request = visibleRequests[activeIndex] ?? null;
-    const showSettled =
-      request === null &&
-      settledNotice !== null &&
-      retiredSettledKey !== settledNotice.key;
-    return (
-      <div className={cn("lens-composer-auxbar", props.className)}>
-        {request ? (
-          <ControlRequestRow
-            key={request.key}
-            entry={{ ...request, requestId: request.id }}
-            presentation={request.presentation}
-            respond={request.respond}
-            pressGuard={pressGuard}
-            queueIndex={activeIndex}
-            queueCount={visibleRequests.length}
-            onPrev={
-              activeIndex > 0
-                ? () =>
-                    setSelectedRequestKey(
-                      visibleRequests[activeIndex - 1]!.key,
-                    )
-                : undefined
-            }
-            onNext={
-              activeIndex < visibleRequests.length - 1
-                ? () =>
-                    setSelectedRequestKey(
-                      visibleRequests[activeIndex + 1]!.key,
-                    )
-                : undefined
-            }
-            onToggleTranscript={props.onToggleTranscript}
-            transcriptOpen={props.transcriptOpen ?? false}
-          />
-        ) : showSettled ? (
+  return (
+    <ComposerStopProvider coordinator={stopCoordinator}>
+      <div className={cn("lens-composer-auxbar", className)}>
+        <ControlRequestActionSection
+          pager={controlPager}
+          pressGuard={pressGuard}
+          onToggleTranscript={onToggleTranscript}
+          transcriptOpen={transcriptOpen}
+        />
+        {actionBand ? (
+          <div className="lens-composer-auxbar-action-band">{actionBand}</div>
+        ) : null}
+        {!controlPager.activeRequest && controlPager.settledNotice ? (
           <SettledControlRequestRow
-            key={settledNotice.key}
-            notice={settledNotice}
+            key={controlPager.settledNotice.key}
+            notice={controlPager.settledNotice}
           />
         ) : null}
-        {runtimeQueue ? (
-          <DurableQueueRows key={contract.core.identity.chatId} queue={runtimeQueue} />
+        {noticeBand ? (
+          <div className="lens-composer-auxbar-notice-band">{noticeBand}</div>
         ) : null}
-        {liveSubagents.length > 0 ? (
-          <div className="lens-composer-subagents-row" data-testid="composer-subagents-row">
-            <SubagentListPopover
-              items={liveSubagents}
-              triggerVariant="bar"
-              side="top"
-              align="start"
-              onOpenBriefTasks={subagentsAddOn?.onOpenBriefTasks}
-              testId="composer-subagents-trigger"
-            />
+        <AuxQuoteBand chatId={contract.core.identity.chatId} />
+        {runtimeQueue ? (
+          <DurableQueueRows
+            key={contract.core.identity.chatId}
+            queue={runtimeQueue}
+          />
+        ) : null}
+        {showWorkingRow ? (
+          <div className="lens-composer-auxbar-primary u-row u-gap-2">
+            <AuxIcon state="working" />
+            <div className="lens-composer-auxbar-toggle">
+              <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
+                {`Working for ${formatDuration(elapsed)}`}
+              </span>
+              <span className="lens-composer-auxbar-meta">agent active</span>
+            </div>
+            {contract.core.composer.stop ? (
+              <div className="lens-composer-auxbar-actions u-row u-shrink-0">
+                <Button
+                  type="button"
+                  onClick={() => void stopCoordinator.requestStop()}
+                  disabled={
+                    contract.core.composer.readonly || stopCoordinator.stopping
+                  }
+                  variant="ghost"
+                  size="xs"
+                  className="lens-composer-auxbar-stop"
+                  title="Stop the running turn"
+                >
+                  <Square className="lens-composer-icon-sm" />
+                  <span>Stop</span>
+                </Button>
+              </div>
+            ) : null}
           </div>
         ) : null}
-        {props.children}
+        <LiveSubagentsRow
+          items={liveSubagents}
+          onOpenBriefTasks={subagentsAddOn?.onOpenBriefTasks}
+        />
+        {children}
         {contract.core.composer.workingDirectory ? (
-          <WorkingDirectoryScopeBar directory={contract.core.composer.workingDirectory} />
+          <WorkingDirectoryScopeBar
+            directory={contract.core.composer.workingDirectory}
+          />
         ) : null}
       </div>
-    );
-  }
-  return <SessionAuxiliaryChatBar {...props} pressGuard={pressGuard} />;
+    </ComposerStopProvider>
+  );
 }
 
 function SessionAuxiliaryChatBar({
   children,
+  actionBand,
+  noticeBand,
   className,
   forceVisible = false,
   showWorkingState = false,
@@ -310,15 +519,47 @@ function SessionAuxiliaryChatBar({
   const [detailsOpen, setDetailsOpen] = useState(false);
 
   const allControlRequests = useControlRequests();
-  const visibleControlRequests: ControlRequestEntry[] = useMemo(
-    () => selectVisibleControlRequestsForSession(allControlRequests, sessionId),
-    [allControlRequests, sessionId],
+  const controlItems = useMemo<ControlRequestSectionItem[]>(
+    () =>
+      selectVisibleControlRequestsForSession(allControlRequests, sessionId).map(
+        (entry) => ({
+          key: entry.key,
+          entry,
+          respond: (action) => respondToControlRequest(runtime, entry, action),
+        }),
+      ),
+    [allControlRequests, runtime, sessionId],
   );
-  const activeControlRequest: ControlRequestEntry | null =
-    visibleControlRequests[0] ?? null;
+  const contractSettledNotice = contract.addOns.controlRequests.available
+    ? (contract.addOns.controlRequests.settledNotice ?? null)
+    : null;
+  const settledNotice = useMemo(
+    () =>
+      buildSessionSettledNotice(allControlRequests, sessionId) ??
+      contractSettledNotice,
+    [allControlRequests, contractSettledNotice, sessionId],
+  );
+  const controlPager = useControlRequestPager(controlItems, settledNotice);
+
+  const sessionQueue = useMemo<RuntimeQueueCapability>(
+    () => ({
+      available: true,
+      authority: "client",
+      redirectMode: "native_steer",
+      pendingMessages: pending,
+      cancelQueuedMessage: (id) => chat.removeQueuedMessage(id),
+      removeQueuedMessage: (id) => chat.removeQueuedMessage(id),
+      redirectQueuedMessage: (id) => chat.sendQueuedMessages([id]),
+      sendQueuedMessages: (ids) =>
+        ids !== undefined
+          ? chat.sendQueuedMessages(ids)
+          : chat.sendQueuedMessages(),
+    }),
+    [chat, pending],
+  );
 
   const hasContent =
-    activeControlRequest !== null ||
+    controlPager.hasVisibleSurface ||
     pending.length > 0 ||
     runningTerminals.length > 0 ||
     (showWorkingState && inFlight);
@@ -342,160 +583,147 @@ function SessionAuxiliaryChatBar({
     : null;
   const canShowDetails =
     runningTerminals.length > 0 || modifiedFiles.length > 0 || files.length > 0;
-
-  const sendQueued = async (message: PendingMessage) => {
-    await chat.sendQueuedMessages([message.id]);
-  };
-
-  const sendAllQueued = async () => {
-    await chat.sendQueuedMessages();
-  };
+  const fallbackSessionStop = useCallback(() => chat.stop(), [chat]);
+  const stopCoordinator = useComposerStopCoordinator(
+    contract,
+    fallbackSessionStop,
+  );
 
   return (
-    <div className={cn("lens-composer-auxbar", className)}>
-      {showTop && (
-        <>
-          {activeControlRequest !== null ? (
-            <ControlRequestRow
-              key={activeControlRequest.key}
-              entry={activeControlRequest}
-              pressGuard={pressGuard}
-              onToggleTranscript={onToggleTranscript}
-              transcriptOpen={transcriptOpen}
-              respond={(action) => respondToControlRequest(runtime, activeControlRequest, action)}
-            />
-          ) : pending.length > 0 ? (
-            <div className="lens-composer-auxbar-queue u-stack">
-              {pending.map((message) => (
-                <QueuedMessageRow
-                  key={message.id}
-                  canSend
-                  message={message}
-                  onRemove={() => chat.removeQueuedMessage(message.id)}
-                  onSend={() => sendQueued(message)}
-                />
-              ))}
-              {pending.length > 1 && (
+    <ComposerStopProvider coordinator={stopCoordinator}>
+      <div className={cn("lens-composer-auxbar", className)}>
+        {showTop ? (
+          <ControlRequestActionSection
+            pager={controlPager}
+            pressGuard={pressGuard}
+            onToggleTranscript={onToggleTranscript}
+            transcriptOpen={transcriptOpen}
+          />
+        ) : null}
+        {actionBand ? (
+          <div className="lens-composer-auxbar-action-band">{actionBand}</div>
+        ) : null}
+        {showTop && !controlPager.activeRequest && controlPager.settledNotice ? (
+          <SettledControlRequestRow
+            key={controlPager.settledNotice.key}
+            notice={controlPager.settledNotice}
+          />
+        ) : null}
+        {noticeBand ? (
+          <div className="lens-composer-auxbar-notice-band">{noticeBand}</div>
+        ) : null}
+        <AuxQuoteBand chatId={contract.core.identity.chatId} />
+        {showTop && (
+          <>
+            {pending.length > 0 && !controlPager.activeRequest ? (
+              <DurableQueueRows
+                key={contract.core.identity.chatId}
+                queue={sessionQueue}
+              />
+            ) : !controlPager.hasVisibleSurface ? (
+              <div className="lens-composer-auxbar-primary u-row u-gap-2">
+                <AuxIcon state={primary!.kind} />
                 <Button
                   type="button"
-                  onClick={sendAllQueued}
+                  onClick={onToggleTranscript}
+                  disabled={!onToggleTranscript}
                   variant="ghost"
-                  size="xs"
-                  className="lens-composer-auxbar-send-all"
-                  title="Send all queued messages"
+                  size="sm"
+                  className="lens-composer-auxbar-toggle"
+                  title={primary!.title}
                 >
-                  <Forward className="lens-composer-icon-sm" />
-                  <span>Send all</span>
-                </Button>
-              )}
-            </div>
-          ) : (
-            <div className="lens-composer-auxbar-primary u-row u-gap-2">
-              <AuxIcon state={primary!.kind} />
-              <Button
-                type="button"
-                onClick={onToggleTranscript}
-                disabled={!onToggleTranscript}
-                variant="ghost"
-                size="sm"
-                className="lens-composer-auxbar-toggle"
-                title={primary!.title}
-              >
-                <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
-                  {primary!.label}
-                </span>
-                {primary!.meta && (
-                  <span className="lens-composer-auxbar-meta">
-                    {primary!.meta}
+                  <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
+                    {primary!.label}
                   </span>
-                )}
-              </Button>
+                  {primary!.meta && (
+                    <span className="lens-composer-auxbar-meta">
+                      {primary!.meta}
+                    </span>
+                  )}
+                </Button>
 
-              <div className="lens-composer-auxbar-actions u-row u-shrink-0">
-                {showWorkingState && inFlight && (
-                  <Button
-                    type="button"
-                    onClick={() => chat.stop()}
-                    variant="ghost"
-                    size="xs"
-                    className="lens-composer-auxbar-stop"
-                    title="Stop the running turn"
-                  >
-                    <Square className="lens-composer-icon-sm" />
-                    <span>Stop</span>
-                  </Button>
-                )}
-                {canShowDetails && (
-                  <IconButton
-                    type="button"
-                    onClick={() => setDetailsOpen((open) => !open)}
-                    variant="ghost"
-                    size="icon-xs"
-                    className="lens-composer-auxbar-icon-btn"
-                    title={
-                      detailsOpen
-                        ? "Hide auxiliary details"
-                        : "Show auxiliary details"
-                    }
-                    aria-label="Toggle auxiliary details"
-                  >
-                    <MoreHorizontal className="lens-composer-icon" />
-                  </IconButton>
-                )}
-                {onToggleTranscript && (
-                  <IconButton
-                    type="button"
-                    onClick={onToggleTranscript}
-                    variant="ghost"
-                    size="icon-xs"
-                    className="lens-composer-auxbar-icon-btn"
-                    title={
-                      transcriptOpen ? "Hide transcript" : "Show transcript"
-                    }
-                    aria-label="Toggle transcript"
-                  >
-                    <ChevronRight
-                      className="lens-composer-icon lens-composer-auxbar-chevron"
-                      data-open={transcriptOpen ? "true" : "false"}
-                    />
-                  </IconButton>
-                )}
+                <div className="lens-composer-auxbar-actions u-row u-shrink-0">
+                  {showWorkingState && inFlight && (
+                    <Button
+                      type="button"
+                      onClick={() => void stopCoordinator.requestStop()}
+                      disabled={
+                        contract.core.composer.readonly ||
+                        stopCoordinator.stopping
+                      }
+                      variant="ghost"
+                      size="xs"
+                      className="lens-composer-auxbar-stop"
+                      title="Stop the running turn"
+                    >
+                      <Square className="lens-composer-icon-sm" />
+                      <span>Stop</span>
+                    </Button>
+                  )}
+                  {canShowDetails && (
+                    <IconButton
+                      type="button"
+                      onClick={() => setDetailsOpen((open) => !open)}
+                      variant="ghost"
+                      size="icon-xs"
+                      className="lens-composer-auxbar-icon-btn"
+                      title={
+                        detailsOpen
+                          ? "Hide auxiliary details"
+                          : "Show auxiliary details"
+                      }
+                      aria-label="Toggle auxiliary details"
+                    >
+                      <MoreHorizontal className="lens-composer-icon" />
+                    </IconButton>
+                  )}
+                  {onToggleTranscript && (
+                    <IconButton
+                      type="button"
+                      onClick={onToggleTranscript}
+                      variant="ghost"
+                      size="icon-xs"
+                      className="lens-composer-auxbar-icon-btn"
+                      title={
+                        transcriptOpen ? "Hide transcript" : "Show transcript"
+                      }
+                      aria-label="Toggle transcript"
+                    >
+                      <ChevronRight
+                        className="lens-composer-icon lens-composer-auxbar-chevron"
+                        data-open={transcriptOpen ? "true" : "false"}
+                      />
+                    </IconButton>
+                  )}
+                </div>
+              </div>
+            ) : null}
+
+            <div
+              className="lens-composer-auxbar-details"
+              data-open={detailsOpen ? "true" : "false"}
+            >
+              <div className="lens-composer-auxbar-details-inner u-min-h-0">
+                <AuxDetails
+                  files={files}
+                  modifiedFiles={modifiedFiles}
+                  runningTerminals={runningTerminals}
+                />
               </div>
             </div>
-          )}
+          </>
+        )}
 
-          <div
-            className="lens-composer-auxbar-details"
-            data-open={detailsOpen ? "true" : "false"}
-          >
-            <div className="lens-composer-auxbar-details-inner u-min-h-0">
-              <AuxDetails
-                files={files}
-                modifiedFiles={modifiedFiles}
-                runningTerminals={runningTerminals}
-              />
-            </div>
-          </div>
-        </>
-      )}
+        <LiveSubagentsRow
+          items={liveSubagents}
+          onOpenBriefTasks={subagentsAddOn?.onOpenBriefTasks}
+        />
 
-      {liveSubagents.length > 0 ? (
-        <div className="lens-composer-subagents-row" data-testid="composer-subagents-row">
-          <SubagentListPopover
-            items={liveSubagents}
-            triggerVariant="bar"
-            side="top"
-            align="start"
-            onOpenBriefTasks={subagentsAddOn?.onOpenBriefTasks}
-            testId="composer-subagents-trigger"
-          />
-        </div>
-      ) : null}
+        {children}
 
-      {children}
-
-      <ProjectScopeBar />
-    </div>
+        <ProjectScopeBar />
+      </div>
+    </ComposerStopProvider>
   );
 }
 
@@ -509,6 +737,7 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
   const sendingRef = useRef(false);
   const { sendQueuedNow, sendNowDisabledReason } = queue;
   if (queue.pendingMessages.length === 0) return null;
+  const isClientQueue = queue.authority === "client";
   const hasNativeQueued = queue.pendingMessages.some(
     (message) => message.deliveryEvidence === "native_queued",
   );
@@ -556,6 +785,7 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
           <DurableQueueRow
             key={message.commandId ?? message.clientMessageId ?? message.id}
             message={message}
+            isClientQueue={isClientQueue}
             redirectMode={queue.redirectMode ?? "none"}
             onCancel={
               queue.cancelQueuedMessage
@@ -607,12 +837,41 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
           />
         );
       })}
+      {isClientQueue &&
+      queue.pendingMessages.length > 1 &&
+      queue.sendQueuedMessages ? (
+        <Button
+          type="button"
+          disabled={sending}
+          onClick={() => {
+            if (sendingRef.current) return;
+            sendingRef.current = true;
+            setSending(true);
+            void runUserAction(() => queue.sendQueuedMessages!(), {
+              area: "composer.queue",
+              action: "send_all",
+              message: "Could not send queued messages.",
+            }).finally(() => {
+              sendingRef.current = false;
+              setSending(false);
+            });
+          }}
+          variant="ghost"
+          size="xs"
+          className="lens-composer-auxbar-send-all"
+          title="Send all queued messages"
+        >
+          <Forward className="lens-composer-icon-sm" />
+          <span>{sending ? "Sending…" : "Send all"}</span>
+        </Button>
+      ) : null}
     </div>
   );
 }
 
 function DurableQueueRow({
   message,
+  isClientQueue = false,
   redirectMode,
   onCancel,
   onDismiss,
@@ -623,6 +882,7 @@ function DurableQueueRow({
   canMoveDown,
 }: {
   message: PendingMessage;
+  isClientQueue?: boolean;
   redirectMode: "native_steer" | "interrupt_and_send" | "none";
   onCancel?: () => Promise<void> | void;
   onDismiss?: () => Promise<void> | void;
@@ -637,6 +897,9 @@ function DurableQueueRow({
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [dismissing, setDismissing] = useState(false);
   const pendingActionRef = useRef(false);
+  const editInputRef = useRef<HTMLInputElement>(null);
+  const editButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreEditFocusRef = useRef(false);
   const onDismissRef = useRef(onDismiss);
   onDismissRef.current = onDismiss;
   const state = message.state ?? "queued";
@@ -673,8 +936,26 @@ function DurableQueueRow({
   useEffect(() => {
     if (!canEdit) setEditing(false);
   }, [canEdit]);
+  useEffect(() => {
+    if (effectiveEditing) {
+      editInputRef.current?.focus();
+    } else if (restoreEditFocusRef.current && pendingAction === null) {
+      restoreEditFocusRef.current = false;
+      editButtonRef.current?.focus();
+    }
+  }, [effectiveEditing, pendingAction]);
   const redirectLabel =
-    redirectMode === "interrupt_and_send" ? "Interrupt & send" : "Steer now";
+    redirectMode === "interrupt_and_send"
+      ? "Interrupt & send"
+      : isClientQueue
+        ? "Steer"
+        : "Steer now";
+  const redirectTitle = isClientQueue
+    ? "Steer this queued message into the running turn"
+    : `${redirectLabel} using the runtime's atomic adapter`;
+  const cancelLabel = isClientQueue
+    ? "Remove queued message"
+    : "Cancel queued message";
   useEffect(() => {
     setDismissing(false);
     if (state !== "failed" || uncertain || !onDismissRef.current) return;
@@ -710,6 +991,23 @@ function DurableQueueRow({
     });
   };
 
+  const saveEdit = () => {
+    const content = draft.trim();
+    if (!canEdit || pendingActionRef.current || !content || !onEdit) return;
+    invoke(async () => {
+      await onEdit(content);
+      restoreEditFocusRef.current = true;
+      setEditing(false);
+    }, "edit");
+  };
+
+  const discardEdit = () => {
+    if (pendingActionRef.current) return;
+    setDraft(message.content);
+    restoreEditFocusRef.current = true;
+    setEditing(false);
+  };
+
   return (
     <div
       className="lens-composer-queue-row u-row"
@@ -719,10 +1017,22 @@ function DurableQueueRow({
       <Forward className="lens-composer-icon-sm lens-composer-muted u-shrink-0" />
       {effectiveEditing ? (
         <input
+          ref={editInputRef}
           aria-label="Edit queued message"
           className="lens-composer-queue-text u-min-w-0 u-flex-1"
           disabled={pendingAction !== null}
           onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (isImeComposing(event)) return;
+            if (event.key === "Enter") {
+              event.preventDefault();
+              saveEdit();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              discardEdit();
+            }
+          }}
           value={draft}
         />
       ) : (
@@ -756,15 +1066,7 @@ function DurableQueueRow({
             variant="ghost"
             size="xs"
             disabled={pendingAction !== null || !draft.trim()}
-            onClick={() => {
-              const content = draft.trim();
-              if (!canEdit || pendingActionRef.current || !content || !onEdit)
-                return;
-              invoke(async () => {
-                await onEdit(content);
-                setEditing(false);
-              }, "edit");
-            }}
+            onClick={saveEdit}
           >
             Save
           </Button>
@@ -773,10 +1075,7 @@ function DurableQueueRow({
             variant="ghost"
             size="xs"
             disabled={pendingAction !== null}
-            onClick={() => {
-              setDraft(message.content);
-              setEditing(false);
-            }}
+            onClick={discardEdit}
           >
             Discard
           </Button>
@@ -809,6 +1108,7 @@ function DurableQueueRow({
           ) : null}
           {onEdit ? (
             <IconButton
+              ref={editButtonRef}
               aria-label="Edit queued message"
               disabled={pendingAction !== null}
               onClick={() => {
@@ -830,7 +1130,7 @@ function DurableQueueRow({
               onClick={() => invoke(onRedirect, "redirect")}
               variant="ghost"
               size="xs"
-              title={`${redirectLabel} using the runtime's atomic adapter`}
+              title={redirectTitle}
             >
               {redirectLabel}
             </Button>
@@ -842,7 +1142,7 @@ function DurableQueueRow({
               disabled={pendingAction !== null}
               variant="ghost"
               size="icon-xs"
-              aria-label="Cancel queued message"
+              aria-label={cancelLabel}
             >
               <Trash2 className="lens-composer-icon-sm" />
             </IconButton>
@@ -949,34 +1249,39 @@ function SettledControlRequestRow({
     ) : (
       <Clock className="lens-composer-icon-sm" aria-hidden="true" />
     );
+  const tone: AuxNoticeStripTone =
+    notice.state === "lens"
+      ? "good"
+      : notice.state === "unknown"
+        ? "warn"
+        : "neutral";
+  const detail =
+    notice.state === "tui" || notice.detail ? (
+      <>
+        {notice.state === "tui" ? (
+          <span className="lens-composer-auxbar-settled-meta u-shrink-0">
+            in the terminal
+          </span>
+        ) : null}
+        {notice.detail ? (
+          <span className="lens-composer-auxbar-settled-of u-min-w-0 u-truncate">
+            {notice.detail}
+          </span>
+        ) : null}
+      </>
+    ) : undefined;
 
   return (
-    <div
-      className="lens-composer-auxbar-settled u-row u-gap-2"
+    <AuxNoticeStrip
+      tone={tone}
+      className="lens-composer-auxbar-settled"
       data-settled-state={notice.state}
       role="status"
       aria-live="polite"
-    >
-      <span
-        className="lens-composer-auxbar-settled-icon u-shrink-0"
-        data-state={notice.state}
-      >
-        {icon}
-      </span>
-      <span className="lens-composer-auxbar-settled-what u-shrink-0">
-        {notice.summary}
-      </span>
-      {notice.state === "tui" && (
-        <span className="lens-composer-auxbar-settled-meta u-shrink-0">
-          in the terminal
-        </span>
-      )}
-      {notice.detail && (
-        <span className="lens-composer-auxbar-settled-of u-min-w-0 u-truncate">
-          {notice.detail}
-        </span>
-      )}
-    </div>
+      icon={icon}
+      label={notice.summary}
+      detail={detail}
+    />
   );
 }
 
@@ -999,7 +1304,7 @@ export function WaitingControlRequest({
 }) {
   return (
     <ControlRequestRow
-      key={request.key}
+      key={`${request.key}\u0000${request.id}`}
       entry={{ ...request, requestId: request.id }}
       presentation={request.presentation}
       respond={request.respond}
@@ -1034,6 +1339,7 @@ function ControlRequestRow({
   queueCount = 1,
   onPrev,
   onNext,
+  pendingPagerFocusRef,
   waitingView,
 }: {
   entry: Pick<
@@ -1047,6 +1353,7 @@ function ControlRequestRow({
   queueCount?: number;
   onPrev?: () => void;
   onNext?: () => void;
+  pendingPagerFocusRef?: MutableRefObject<"prev" | "next" | null>;
   onToggleTranscript?: () => void;
   transcriptOpen: boolean;
   waitingView?: {
@@ -1059,33 +1366,71 @@ function ControlRequestRow({
 }) {
   const rowRef = useRef<HTMLDivElement | null>(null);
   const idPrefix = useId();
-  const [detailsOpen, setDetailsOpen] = useState(Boolean(waitingView));
-  const [openedSignIn, setOpenedSignIn] = useState(false);
+  const requestIdentity = `${entry.key}\u0000${entry.requestId}`;
+  const [detailsState, setDetailsState] = useState<{
+    requestIdentity: string;
+    open: boolean;
+  }>(() => ({
+    requestIdentity,
+    open: Boolean(waitingView),
+  }));
+  const detailsOpen =
+    detailsState.requestIdentity === requestIdentity
+      ? detailsState.open
+      : Boolean(waitingView);
+  const setDetailsOpen = useCallback(
+    (next: boolean | ((open: boolean) => boolean)) => {
+      setDetailsState((prev) => {
+        const current =
+          prev.requestIdentity === requestIdentity
+            ? prev.open
+            : Boolean(waitingView);
+        const open = typeof next === "function" ? next(current) : next;
+        return { requestIdentity, open };
+      });
+    },
+    [requestIdentity, waitingView],
+  );
+  const [signInState, setSignInState] = useState<{
+    requestIdentity: string;
+    opened: boolean;
+  }>(() => ({
+    requestIdentity,
+    opened: false,
+  }));
+  const openedSignIn =
+    signInState.requestIdentity === requestIdentity ? signInState.opened : false;
+  const setOpenedSignIn = useCallback(
+    (opened: boolean) => {
+      setSignInState({ requestIdentity, opened });
+    },
+    [requestIdentity],
+  );
   const [formState, setFormState] = useState<{
-    requestKey: string;
+    requestIdentity: string;
     values: Record<string, unknown>;
   }>(() => ({
-    requestKey: entry.key,
+    requestIdentity,
     values: { ...(presentation?.formPrompt?.initialValues ?? {}) },
   }));
   const formValues = useMemo(
     () =>
-      formState.requestKey === entry.key
+      formState.requestIdentity === requestIdentity
         ? formState.values
         : { ...(presentation?.formPrompt?.initialValues ?? {}) },
-    [entry.key, formState, presentation?.formPrompt?.initialValues],
+    [formState, presentation?.formPrompt?.initialValues, requestIdentity],
   );
   const updateFormValues = useCallback(
     (updater: (prev: Record<string, unknown>) => Record<string, unknown>) => {
       setFormState((prev) => {
         const base =
-          prev.requestKey === entry.key
+          prev.requestIdentity === requestIdentity
             ? prev.values
             : { ...(presentation?.formPrompt?.initialValues ?? {}) };
-        return { requestKey: entry.key, values: updater(base) };
+        return { requestIdentity, values: updater(base) };
       });
     },
-    [entry.key, presentation?.formPrompt?.initialValues],
+    [presentation?.formPrompt?.initialValues, requestIdentity],
   );
   const deadlineAtMs = waitingView ? undefined : presentation?.deadlineAtMs;
   const deadlineMs = presentation?.deadlineMs;
@@ -1252,15 +1597,15 @@ function ControlRequestRow({
   ]);
 
   const guardedButtonProps = (action: string, onConfirmed: () => void) => ({
-    onPointerDown: () => pressGuard.beginPress(entry.key, action),
-    onMouseDown: () => pressGuard.beginPress(entry.key, action),
+    onPointerDown: () => pressGuard.beginPress(requestIdentity, action),
+    onMouseDown: () => pressGuard.beginPress(requestIdentity, action),
     onKeyDown: (event: ReactKeyboardEvent) => {
       if (event.key === " " || event.key === "Enter") {
-        pressGuard.beginPress(entry.key, action);
+        pressGuard.beginPress(requestIdentity, action);
       }
     },
     onClick: () => {
-      if (!pressGuard.consumeClick(entry.key, action)) return;
+      if (!pressGuard.consumeClick(requestIdentity, action)) return;
       onConfirmed();
     },
   });
@@ -1290,7 +1635,7 @@ function ControlRequestRow({
     const shortcut = waitingView ? undefined : fmt.shortcut;
     return (
       <Button
-        key={`${entry.key}:${action}`}
+        key={`${requestIdentity}:${action}`}
         type="button"
         size="xs"
         variant="ghost"
@@ -1328,40 +1673,60 @@ function ControlRequestRow({
 
   if (!isPermissionBar) {
     return (
-      <div
+      <AuxActionCardFrame
         ref={rowRef}
         tabIndex={-1}
-        className="lens-composer-auxbar-primary u-row u-gap-2"
-      >
-        <div className="lens-composer-auxbar-control u-min-w-0 u-flex-1 u-row u-gap-2">
-          <span className="lens-composer-auxbar-control-kicker u-shrink-0">
-            {kicker}
-          </span>
-          <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
-            {title}
-          </span>
-          {detail && <span className="lens-composer-auxbar-meta">{detail}</span>}
-        </div>
-        <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
-          {renderActionButtons()}
-          {onToggleTranscript && (
-            <IconButton
-              type="button"
-              onClick={onToggleTranscript}
-              variant="ghost"
-              size="icon-xs"
-              className="lens-composer-auxbar-icon-btn"
-              title={transcriptOpen ? "Hide transcript" : "Show transcript"}
-              aria-label="Toggle transcript"
-            >
-              <ChevronRight
-                className="lens-composer-icon lens-composer-auxbar-chevron"
-                data-open={transcriptOpen ? "true" : "false"}
-              />
-            </IconButton>
-          )}
-        </div>
-      </div>
+        headerClassName="lens-composer-auxbar-primary u-row u-gap-2"
+        trailingClassName="lens-composer-auxbar-control-actions u-row u-shrink-0"
+        expanded={false}
+        leading={
+          <div className="lens-composer-auxbar-control u-min-w-0 u-flex-1 u-row u-gap-2">
+            <span className="lens-composer-auxbar-control-kicker u-shrink-0">
+              {kicker}
+            </span>
+            <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
+              {title}
+            </span>
+            {detail && <span className="lens-composer-auxbar-meta">{detail}</span>}
+          </div>
+        }
+        pager={
+          <AuxActionCardPager
+            index={queueIndex}
+            count={queueCount}
+            onPrev={onPrev}
+            onNext={onNext}
+            prevLabel="Previous request"
+            nextLabel="Next request"
+            pendingFocusRef={pendingPagerFocusRef}
+            className="lens-composer-auxbar-pager"
+            countClassName="lens-composer-auxbar-pager-count"
+            buttonClassName="lens-composer-auxbar-icon-btn"
+            iconClassName="lens-composer-icon-sm"
+          />
+        }
+        actions={
+          <>
+            {renderActionButtons()}
+            {onToggleTranscript && (
+              <IconButton
+                type="button"
+                onClick={onToggleTranscript}
+                variant="ghost"
+                size="icon-xs"
+                className="lens-composer-auxbar-icon-btn"
+                title={transcriptOpen ? "Hide transcript" : "Show transcript"}
+                aria-label="Toggle transcript"
+              >
+                <ChevronRight
+                  className="lens-composer-icon lens-composer-auxbar-chevron"
+                  data-open={transcriptOpen ? "true" : "false"}
+                />
+              </IconButton>
+            )}
+          </>
+        }
+      />
     );
   }
 
@@ -1455,107 +1820,99 @@ function ControlRequestRow({
   const formLayout = waitingView?.answerSingleChoice === false;
 
   return (
-    <div
+    <AuxActionCardFrame
       ref={rowRef}
       tabIndex={-1}
       className="lens-composer-auxbar-perm"
+      headerClassName="lens-composer-auxbar-perm-head u-row u-gap-2"
+      trailingClassName="lens-composer-auxbar-perm-meta u-row u-shrink-0"
       data-request-key={entry.key}
       data-request-kind={kind}
-    >
-      {!waitingView && <div className="lens-composer-auxbar-perm-head u-row u-gap-2">
+      showHeader={!waitingView}
+      expanded
+      leading={
         <span className="lens-composer-auxbar-control-kicker u-shrink-0">
           <KickerIcon className="lens-composer-auxbar-kicker-icon" aria-hidden="true" />
           <span>{kicker}</span>
         </span>
+      }
+      title={
         <span className="lens-composer-auxbar-label u-min-w-0 u-flex-1 u-truncate" title={title}>
           {title}
         </span>
-        <div className="lens-composer-auxbar-perm-meta u-row u-shrink-0">
-          {remainingSec !== null && (
-            <span
-              className="lens-composer-auxbar-countdown"
-              data-low={countdownLow ? "true" : "false"}
-              title="Time left to answer"
-              aria-label={`Time remaining ${formatCountdown(remainingSec)}`}
-            >
-              {countdownFraction !== null && (
-                <svg
-                  className="lens-composer-auxbar-countdown-ring"
-                  viewBox="0 0 14 14"
-                  aria-hidden="true"
-                >
-                  <circle
-                    className="lens-composer-auxbar-countdown-bg"
-                    cx="7"
-                    cy="7"
-                    r={countdownRingRadius}
-                  />
-                  <circle
-                    className="lens-composer-auxbar-countdown-fg"
-                    cx="7"
-                    cy="7"
-                    r={countdownRingRadius}
-                    strokeDasharray={countdownCircumference.toFixed(2)}
-                    strokeDashoffset={(
-                      countdownCircumference *
-                      (1 - countdownFraction)
-                    ).toFixed(2)}
-                  />
-                </svg>
-              )}
-              <span>{formatCountdown(remainingSec)}</span>
-            </span>
-          )}
-          {queueCount > 1 && (
-            <span className="lens-composer-auxbar-pager">
-              <IconButton
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                disabled={!onPrev}
-                onClick={onPrev}
-                className="lens-composer-auxbar-icon-btn"
-                aria-label="Previous request"
-                title="Previous request"
+      }
+      meta={
+        remainingSec !== null ? (
+          <span
+            className="lens-composer-auxbar-countdown"
+            data-low={countdownLow ? "true" : "false"}
+            title="Time left to answer"
+            aria-label={`Time remaining ${formatCountdown(remainingSec)}`}
+          >
+            {countdownFraction !== null && (
+              <svg
+                className="lens-composer-auxbar-countdown-ring"
+                viewBox="0 0 14 14"
+                aria-hidden="true"
               >
-                <ChevronLeft className="lens-composer-icon-sm" />
-              </IconButton>
-              <span className="lens-composer-auxbar-pager-count">
-                {queueIndex + 1}/{queueCount}
-              </span>
-              <IconButton
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                disabled={!onNext}
-                onClick={onNext}
-                className="lens-composer-auxbar-icon-btn"
-                aria-label="Next request"
-                title="Next request"
-              >
-                <ChevronRight className="lens-composer-icon-sm" />
-              </IconButton>
-            </span>
-          )}
-          {hasExpandableDetails && (
-            <IconButton
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => setDetailsOpen((open) => !open)}
-              className="lens-composer-auxbar-icon-btn"
-              aria-expanded={detailsOpen}
-              aria-label={detailsOpen ? "Collapse details" : "Expand details"}
-              title={detailsOpen ? "Collapse details" : "Show full details"}
-            >
-              <ChevronDown
-                className="lens-composer-icon-sm lens-composer-auxbar-expand-chevron"
-                data-open={detailsOpen ? "true" : "false"}
-              />
-            </IconButton>
-          )}
-        </div>
-      </div>}
+                <circle
+                  className="lens-composer-auxbar-countdown-bg"
+                  cx="7"
+                  cy="7"
+                  r={countdownRingRadius}
+                />
+                <circle
+                  className="lens-composer-auxbar-countdown-fg"
+                  cx="7"
+                  cy="7"
+                  r={countdownRingRadius}
+                  strokeDasharray={countdownCircumference.toFixed(2)}
+                  strokeDashoffset={(
+                    countdownCircumference *
+                    (1 - countdownFraction)
+                  ).toFixed(2)}
+                />
+              </svg>
+            )}
+            <span>{formatCountdown(remainingSec)}</span>
+          </span>
+        ) : null
+      }
+      pager={
+        <AuxActionCardPager
+          index={queueIndex}
+          count={queueCount}
+          onPrev={onPrev}
+          onNext={onNext}
+          prevLabel="Previous request"
+          nextLabel="Next request"
+          pendingFocusRef={pendingPagerFocusRef}
+          className="lens-composer-auxbar-pager"
+          countClassName="lens-composer-auxbar-pager-count"
+          buttonClassName="lens-composer-auxbar-icon-btn"
+          iconClassName="lens-composer-icon-sm"
+        />
+      }
+      actions={
+        hasExpandableDetails ? (
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            onClick={() => setDetailsOpen((open) => !open)}
+            className="lens-composer-auxbar-icon-btn"
+            aria-expanded={detailsOpen}
+            aria-label={detailsOpen ? "Collapse details" : "Expand details"}
+            title={detailsOpen ? "Collapse details" : "Show full details"}
+          >
+            <ChevronDown
+              className="lens-composer-icon-sm lens-composer-auxbar-expand-chevron"
+              data-open={detailsOpen ? "true" : "false"}
+            />
+          </IconButton>
+        ) : null
+      }
+    >
 
       {hasExpandableDetails && (
         <div
@@ -1622,6 +1979,7 @@ function ControlRequestRow({
                 </span>
               ) : userMayAnswer ? (
                 <Button
+                  key={`${requestIdentity}:open-sign-in`}
                   type="button"
                   size="xs"
                   variant="ghost"
@@ -1665,7 +2023,7 @@ function ControlRequestRow({
               const otherValue = otherField ? formValues[otherField.id] : undefined;
               const showDesc = Boolean(field.description && field.description !== field.label);
               return (
-                <div key={`${entry.key}:${field.id}`} className="lens-composer-auxbar-field">
+                <div key={`${requestIdentity}:${field.id}`} className="lens-composer-auxbar-field">
                   <div className="lens-composer-auxbar-field-head">
                     <span className="lens-composer-auxbar-field-label">
                       {field.label}
@@ -1706,7 +2064,7 @@ function ControlRequestRow({
                           });
                           return (
                             <button
-                              key={`${entry.key}:${field.id}:${option.value}`}
+                              key={`${requestIdentity}:${field.id}:${option.value}`}
                               type="button"
                               role={multi ? "checkbox" : "radio"}
                               aria-checked={checked}
@@ -1744,7 +2102,7 @@ function ControlRequestRow({
                         <div className="lens-composer-auxbar-write-in-actions">
                           <div className="lens-composer-auxbar-write-in">
                             <Input
-                              key={`${entry.key}:${otherField.id}`}
+                              key={`${requestIdentity}:${otherField.id}`}
                               type={otherField.secret ? "password" : "text"}
                               autoComplete={otherField.secret ? "off" : undefined}
                               aria-label={otherField.label}
@@ -1774,6 +2132,7 @@ function ControlRequestRow({
                             />
                             {inlineAnswer && field.type === "single" && (
                               <IconButton
+                                key={`${requestIdentity}:accept-inline`}
                                 variant="ghost"
                                 size="icon-sm"
                                 aria-label="Send"
@@ -1815,7 +2174,7 @@ function ControlRequestRow({
                         const checked = value === choice.val;
                         return (
                           <button
-                            key={`${entry.key}:${field.id}:${choice.label}`}
+                            key={`${requestIdentity}:${field.id}:${choice.label}`}
                             type="button"
                             role="radio"
                             aria-checked={checked}
@@ -1832,7 +2191,7 @@ function ControlRequestRow({
                     </div>
                   ) : (
                     <Input
-                      key={`${entry.key}:${field.id}`}
+                      key={`${requestIdentity}:${field.id}`}
                       type={field.type === "number" ? "number" : field.secret ? "password" : "text"}
                       autoComplete={field.secret ? "off" : undefined}
                       aria-label={field.label}
@@ -1925,7 +2284,7 @@ function ControlRequestRow({
           </div>
         </div>
       )}
-    </div>
+    </AuxActionCardFrame>
   );
 }
 
@@ -2068,52 +2427,6 @@ function AuxDetails({
           <FilePillList files={files} />
         </section>
       )}
-    </div>
-  );
-}
-
-function QueuedMessageRow({
-  canSend,
-  message,
-  onRemove,
-  onSend,
-}: {
-  canSend: boolean;
-  message: PendingMessage;
-  onRemove: () => void;
-  onSend: () => Promise<void>;
-}) {
-  return (
-    <div className="lens-composer-queue-row u-row">
-      <Forward className="lens-composer-icon-sm lens-composer-muted u-shrink-0" />
-      <PretextText
-        className="lens-composer-queue-text u-min-w-0 u-flex-1"
-        title={message.content}
-      >
-        {message.content}
-      </PretextText>
-      {canSend && (
-        <Button
-          type="button"
-          onClick={onSend}
-          variant="ghost"
-          size="xs"
-          className="lens-composer-queue-send"
-          title="Steer this queued message into the running turn"
-        >
-          Steer
-        </Button>
-      )}
-      <IconButton
-        type="button"
-        onClick={onRemove}
-        variant="ghost"
-        size="icon-xs"
-        className="lens-composer-queue-remove"
-        aria-label="Remove queued message"
-      >
-        <Trash2 className="lens-composer-icon-sm" />
-      </IconButton>
     </div>
   );
 }

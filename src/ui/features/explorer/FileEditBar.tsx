@@ -8,16 +8,26 @@ export type PendingLeavePrompt = {
   saveLabel: string;
 };
 
+export type FileEditValidationError = {
+  title?: string;
+  message: string;
+};
+
 export function FileEditBar({
   confirmingSave,
+  confirmSubtitle = null,
   dirty,
+  editCount,
   error,
+  validationError = null,
+  validating = false,
   fileName,
   savePending,
   onCancel,
   onCancelSave,
   onConfirmSave,
   onRequestSave,
+  onRetryValidate,
   onChooseWorkspaceSave,
   pendingLeave = null,
   onKeepEditing,
@@ -27,14 +37,23 @@ export function FileEditBar({
   writer = null,
 }: {
   confirmingSave: boolean;
+  /** Optional subtitle shown while confirming save (e.g. validation summary). */
+  confirmSubtitle?: string | null;
   dirty: boolean;
+  /** Optional edit count for binary/structured editors (`Unsaved · K edit(s)`). */
+  editCount?: number;
   error: string | null;
+  /** Pre-save validation failure (e.g. officecli validate); switches bar into error state. */
+  validationError?: FileEditValidationError | null;
+  /** True while pre-save validation is running. */
+  validating?: boolean;
   fileName: string;
   savePending: boolean;
   onCancel: () => void;
   onCancelSave: () => void;
   onConfirmSave: () => void;
   onRequestSave: () => void;
+  onRetryValidate?: () => void;
   /** Offered only after a session save failed: an explicit move to the disk writer. */
   onChooseWorkspaceSave?: () => void;
   /** Active unsaved-changes guard when leaving Edit or switching files while dirty. */
@@ -48,20 +67,29 @@ export function FileEditBar({
   writer?: "session" | "workspace" | null;
 }) {
   const keepEditingRef = useRef<HTMLButtonElement | null>(null);
-  const promptingLeave = Boolean(pendingLeave && !confirmingSave);
+  const hasValidationError = Boolean(validationError);
+  const promptingLeave = Boolean(pendingLeave && !confirmingSave && !hasValidationError);
+  const confirming = !hasValidationError && (confirmingSave || promptingLeave);
 
   useEffect(() => {
-    if (confirmingSave || promptingLeave) keepEditingRef.current?.focus();
-  }, [confirmingSave, promptingLeave]);
+    if (confirming) keepEditingRef.current?.focus();
+  }, [confirming]);
+
+  const dirtySummary = dirty
+    ? typeof editCount === "number" && editCount > 0
+      ? `Unsaved · ${editCount} ${editCount === 1 ? "edit" : "edits"}`
+      : "Unsaved changes"
+    : "No changes";
 
   return (
     <div
-      aria-busy={savePending}
+      aria-busy={savePending || validating}
       aria-live="polite"
       className="file-edit-bar"
-      data-confirming={confirmingSave || promptingLeave ? "true" : "false"}
+      data-confirming={confirming ? "true" : "false"}
+      data-error={hasValidationError ? "true" : "false"}
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || savePending) return;
+        if (event.key !== "Escape" || savePending || validating) return;
         if (confirmingSave) {
           event.preventDefault();
           onCancelSave();
@@ -73,18 +101,28 @@ export function FileEditBar({
       role="status"
     >
       <div className="file-edit-label">
-        <Pencil aria-hidden="true" size={13} />
+        {hasValidationError ? (
+          <CircleAlert aria-hidden="true" size={13} />
+        ) : (
+          <Pencil aria-hidden="true" size={13} />
+        )}
         <strong>
-          {confirmingSave
-            ? `Save changes to ${fileName}?`
-            : promptingLeave && pendingLeave
-              ? `Unsaved changes in ${fileName}`
-              : `Editing ${fileName}`}
+          {hasValidationError
+            ? validationError?.title ?? "officecli validate failed"
+            : confirmingSave
+              ? `Save changes to ${fileName}?`
+              : promptingLeave && pendingLeave
+                ? `Unsaved changes in ${fileName}`
+                : `Editing ${fileName}`}
         </strong>
-        {promptingLeave && pendingLeave ? (
+        {hasValidationError && validationError ? (
+          <span>{validationError.message}</span>
+        ) : promptingLeave && pendingLeave ? (
           <span>Save or discard before {pendingLeave.targetLabel}?</span>
+        ) : confirmingSave && confirmSubtitle ? (
+          <span>{confirmSubtitle}</span>
         ) : !confirmingSave ? (
-          <span>{dirty ? "Unsaved changes" : "No changes"}</span>
+          <span>{dirtySummary}</span>
         ) : null}
         {writer ? (
           <span
@@ -107,16 +145,37 @@ export function FileEditBar({
       ) : null}
       <div
         aria-label={
-          confirmingSave
-            ? `Confirm edit to ${fileName}`
-            : promptingLeave
-              ? `Unsaved changes in ${fileName}`
-              : undefined
+          hasValidationError
+            ? `Validation failed for ${fileName}`
+            : confirmingSave
+              ? `Confirm edit to ${fileName}`
+              : promptingLeave
+                ? `Unsaved changes in ${fileName}`
+                : undefined
         }
         className="file-edit-actions"
-        role={confirmingSave || promptingLeave ? "group" : undefined}
+        role={confirming || hasValidationError ? "group" : undefined}
       >
-        {confirmingSave ? (
+        {hasValidationError ? (
+          <>
+            <Button
+              disabled={savePending || validating}
+              onClick={onCancel}
+              size="xs"
+              variant="ghost"
+            >
+              Discard
+            </Button>
+            <Button
+              disabled={savePending || validating || busy || !onRetryValidate}
+              onClick={onRetryValidate}
+              size="xs"
+              variant="primary"
+            >
+              {validating ? "Validating…" : "Retry validate"}
+            </Button>
+          </>
+        ) : confirmingSave ? (
           <>
             <Button
               disabled={savePending}
@@ -134,7 +193,7 @@ export function FileEditBar({
         ) : promptingLeave && pendingLeave ? (
           <>
             <Button
-              disabled={savePending}
+              disabled={savePending || validating}
               onClick={onKeepEditing}
               ref={keepEditingRef}
               size="xs"
@@ -143,7 +202,7 @@ export function FileEditBar({
               Keep editing
             </Button>
             <Button
-              disabled={savePending || busy}
+              disabled={savePending || validating || busy}
               onClick={onDiscardAndLeave}
               size="xs"
               variant="ghost"
@@ -151,17 +210,17 @@ export function FileEditBar({
               {pendingLeave.discardLabel}
             </Button>
             <Button
-              disabled={savePending || busy}
+              disabled={savePending || validating || busy}
               onClick={onSaveAndLeave}
               size="xs"
               variant="primary"
             >
-              {savePending ? "Saving…" : pendingLeave.saveLabel}
+              {validating ? "Validating…" : savePending ? "Saving…" : pendingLeave.saveLabel}
             </Button>
           </>
         ) : (
           <>
-            <Button disabled={savePending} onClick={onCancel} size="xs" variant="ghost">
+            <Button disabled={savePending || validating} onClick={onCancel} size="xs" variant="ghost">
               Discard edits
             </Button>
             {onChooseWorkspaceSave ? (
@@ -175,8 +234,13 @@ export function FileEditBar({
                 Save on disk instead
               </Button>
             ) : null}
-            <Button disabled={!dirty || savePending} onClick={onRequestSave} size="xs" variant="primary">
-              Save changes
+            <Button
+              disabled={!dirty || savePending || validating}
+              onClick={onRequestSave}
+              size="xs"
+              variant="primary"
+            >
+              {validating ? "Validating…" : "Save changes"}
             </Button>
           </>
         )}

@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 
 from ..config import NexusAuth, normalize_gateway_url
-from ..errors import NexusAuthError, NexusUpstreamError
+from ..errors import NexusAuthError, NexusUpstreamError, parse_gateway_error
 
 
 class HttpTransport:
@@ -85,11 +85,16 @@ class HttpTransport:
                 path=path,
             ) from error
         if response.status_code >= 400:
+            detail = parse_gateway_error(response.text)
             raise NexusUpstreamError(
                 f"nexus gateway {response.status_code} on {path}: "
                 f"{response.text[:200]}",
                 status_code=response.status_code,
                 path=path,
+                error_code=detail.code,
+                error_message=detail.message,
+                error_name=detail.name,
+                thread_id=detail.thread_id,
             )
         if not response.content:
             return {}

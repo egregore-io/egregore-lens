@@ -3301,3 +3301,605 @@ describe.each(["text", "reasoning", "tool arguments"] as const)("restoring unfin
     expect(content()).toBe("start+");
   });
 });
+
+describe("evictTranscriptCache", () => {
+  it("drops rows, canonicalContent, canonicalRows, and session entry when idle with no control state", () => {
+    const store = new NexusSessionStreamStore();
+    store.seed(
+      "lane-a",
+      [
+        { id: "r1", role: "agent", when: 1, text: "hello" },
+        { id: "r2", role: "operator", when: 2, text: "world" },
+      ],
+      false,
+      undefined,
+      {
+        hasBefore: true,
+        beforeCursor: { rowId: "r1", seq: 1 },
+        canonicalRowIds: ["r1", "r2"],
+        canonicalContent: [
+          { id: "r1", role: "agent", when: 1, text: "hello" },
+          { id: "r2", role: "operator", when: 2, text: "world" },
+        ],
+      },
+    );
+    expect(store.getSnapshot("lane-a").rows.size).toBe(2);
+    expect(store.evictTranscriptCache("lane-a")).toBe(true);
+    expect(store.getSnapshot("lane-a").rows.size).toBe(0);
+    expect(store.getSnapshot("lane-a").hasBefore).toBe(false);
+    expect(store.getSnapshot("lane-a").beforeCursor).toBeNull();
+    // Second eviction is a no-op.
+    expect(store.evictTranscriptCache("lane-a")).toBe(false);
+  });
+
+  it("preserves queue control state and dismissals while evicting transcript rows", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("lane-b", "s_b");
+    store.seed(
+      "lane-b",
+      [{ id: "r1", role: "agent", when: 1, text: "heavy transcript" }],
+      false,
+      undefined,
+      {
+        hasBefore: true,
+        beforeCursor: { rowId: "r1", seq: 1 },
+        canonicalRowIds: ["r1"],
+        canonicalContent: [{ id: "r1", role: "agent", when: 1, text: "heavy transcript" }],
+      },
+    );
+    store.apply({
+      session: "lane-b",
+      runtimeSessionId: "s_b",
+      op: "queue_snapshot",
+      queueSequence: 1,
+      queueRevision: 1,
+      correlationCurrent: true,
+      commands: [
+        {
+          commandId: "cmd-1",
+          clientMessageId: "cm-1",
+          sessionId: "s_b",
+          text: "pending work",
+          state: "queued",
+          sequence: 1,
+          revision: 1,
+          createdAt: 1,
+          correlationOwned: true,
+        },
+      ],
+    });
+    expect(store.getSnapshot("lane-b").rows.size).toBe(1);
+    expect(store.getSnapshot("lane-b").queueCommands.size).toBe(1);
+
+    expect(store.evictTranscriptCache("lane-b")).toBe(true);
+    const after = store.getSnapshot("lane-b");
+    expect(after.rows.size).toBe(0);
+    expect(after.hasBefore).toBe(false);
+    expect(after.beforeCursor).toBeNull();
+    expect(after.runtimeSessionId).toBe("s_b");
+    expect(after.queueCommands.size).toBe(1);
+    expect(after.queueCommands.get("cmd-1")?.text).toBe("pending work");
+  });
+
+  it("deletes idle lane session map entry with default empty compaction, while preserving active or completed compaction", () => {
+    const store = new NexusSessionStreamStore();
+    const sessionsMap = (store as unknown as { sessions: Map<string, unknown> }).sessions;
+
+    // (a) Idle closed lane with default initialized compaction { active: null, lastCompleted: null }
+    store.bindRuntimeSession("lane-idle", "s_idle");
+    store.seed(
+      "lane-idle",
+      [{ id: "r1", role: "agent", when: 1, text: "idle transcript" }],
+      false,
+    );
+    expect(store.getSnapshot("lane-idle").compaction).toEqual({
+      active: null,
+      lastCompleted: null,
+    });
+    expect(sessionsMap.has("lane-idle")).toBe(true);
+
+    expect(store.evictTranscriptCache("lane-idle")).toBe(true);
+    expect(sessionsMap.has("lane-idle")).toBe(false);
+    expect(store.getSnapshot("lane-idle").revision).toBe(0);
+    expect(store.getSnapshot("lane-idle").rows.size).toBe(0);
+    expect(store.evictTranscriptCache("lane-idle")).toBe(false);
+
+    // (b1) Closed lane with an active compaction preserves compaction state while clearing transcript rows
+    store.seed(
+      "lane-active-compaction",
+      [{ id: "r1", role: "agent", when: 1, text: "compacting transcript" }],
+      false,
+    );
+    store.apply({
+      session: "lane-active-compaction",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "op-active", phase: "started", source: "native" },
+    });
+    expect(store.evictTranscriptCache("lane-active-compaction")).toBe(true);
+    expect(sessionsMap.has("lane-active-compaction")).toBe(true);
+    const activeAfter = store.getSnapshot("lane-active-compaction");
+    expect(activeAfter.rows.size).toBe(0);
+    expect(activeAfter.compaction.active?.operationId).toBe("op-active");
+    expect(activeAfter.compaction.lastCompleted).toBeNull();
+
+    // (b2) Closed lane with a lastCompleted compaction preserves compaction state while clearing transcript rows
+    store.seed(
+      "lane-completed-compaction",
+      [{ id: "r1", role: "agent", when: 1, text: "compacted transcript" }],
+      false,
+    );
+    store.apply({
+      session: "lane-completed-compaction",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "op-done", phase: "started", source: "native" },
+    });
+    store.apply({
+      session: "lane-completed-compaction",
+      op: "compaction_state",
+      state: "completed",
+      compaction: { operationId: "op-done", phase: "ended", source: "native" },
+    });
+    expect(store.evictTranscriptCache("lane-completed-compaction")).toBe(true);
+    expect(sessionsMap.has("lane-completed-compaction")).toBe(true);
+    const completedAfter = store.getSnapshot("lane-completed-compaction");
+    expect(completedAfter.rows.size).toBe(0);
+    expect(completedAfter.compaction.active).toBeNull();
+    expect(completedAfter.compaction.lastCompleted?.operationId).toBe("op-done");
+  });
+});
+
+describe("nativeQueued receipt race and snapshot retention", () => {
+  it("review: a receipt-only completion cannot erase a verified native hold", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "s_osprey");
+    const held: NexusQueueCommand = {
+      commandId: "cmd-1", clientMessageId: "client-1", sessionId: "s_osprey",
+      text: "waiting in agy", state: "completed", nativeQueued: true,
+      mode: "queue", createdAt: 1, sequence: 10, revision: 3, correlationOwned: true,
+    };
+    store.apply({ session: "osprey", runtimeSessionId: "s_osprey", op: "queue_transition",
+      correlationCurrent: true, command: held });
+    const receiptOnly: NexusQueueCommand = {
+      commandId: held.commandId, clientMessageId: held.clientMessageId,
+      sessionId: held.sessionId, text: held.text, state: "completed",
+      createdAt: held.createdAt, sequence: 15, revision: 4, correlationOwned: true,
+    };
+    store.apply({ session: "osprey", runtimeSessionId: "s_osprey", op: "queue_transition",
+      correlationCurrent: true, terminalReceiptOnly: true, command: receiptOnly });
+    expect.soft(store.getSnapshot("osprey").queueCommands.get("cmd-1")?.nativeQueued).toBe(true);
+    store.apply({ session: "osprey", runtimeSessionId: "s_osprey", op: "queue_snapshot",
+      queueSequence: 16, queueRevision: 4, commands: [] });
+    expect.soft(store.getSnapshot("osprey").queueCommands.get("cmd-1")?.nativeQueued).toBe(true);
+
+    // Subsequent canonical same-clock (15, 4) queue_transition without nativeQueued clears it cleanly.
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "queue_transition",
+      correlationCurrent: true,
+      queueSequence: 15,
+      queueRevision: 4,
+      command: receiptOnly,
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("cmd-1")?.nativeQueued).toBeUndefined();
+
+    // A terminalReceiptOnly transition with terminalReceiptProvesDelivered: true clears immediately.
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "queue_transition",
+      correlationCurrent: true,
+      command: { ...held, commandId: "cmd-2", clientMessageId: "client-2" },
+    });
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "queue_transition",
+      correlationCurrent: true,
+      terminalReceiptOnly: true,
+      terminalReceiptProvesDelivered: true,
+      command: {
+        ...receiptOnly,
+        commandId: "cmd-2",
+        clientMessageId: "client-2",
+      },
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("cmd-2")?.nativeQueued).toBeUndefined();
+  });
+
+  const receiptBase = {
+    session: "osprey",
+    runtimeSessionId: "s_osprey",
+    op: "command_receipt" as const,
+    commandKind: "harness.prompt",
+    commandId: "cmd-1",
+    clientId: "client-1",
+    sessionId: "s_osprey",
+    revision: 2,
+    seq: 2,
+    callerId: "s_human",
+    callerKind: "local.human",
+    callerName: "Operator",
+    callerSessionId: "s_human",
+  };
+
+  it.each(["queue_transition", "queue_snapshot"] as const)(
+    "restores nativeQueued: true when command_receipt races ahead of same-clock %s",
+    (followOp) => {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("osprey", "s_osprey");
+      admit(store, "osprey", "s_osprey", "cmd-1", "client-1");
+
+      store.apply({
+        ...receiptBase,
+        state: "completed",
+        result: { delivered: true },
+      });
+      expect(store.getSnapshot("osprey").queueCommands.get("cmd-1")).toMatchObject({
+        state: "completed",
+        sequence: 2,
+        revision: 2,
+      });
+      expect(
+        store.getSnapshot("osprey").queueCommands.get("cmd-1")?.nativeQueued,
+      ).toBeUndefined();
+
+      const nativeCompleted: NexusQueueCommand = {
+        commandId: "cmd-1",
+        clientMessageId: "client-1",
+        sessionId: "s_osprey",
+        text: "fixture admission",
+        state: "completed",
+        nativeQueued: true,
+        mode: "queue",
+        createdAt: 1,
+        sequence: 2,
+        revision: 2,
+        correlationOwned: true,
+      };
+      store.apply({
+        session: "osprey",
+        runtimeSessionId: "s_osprey",
+        op: followOp,
+        correlationCurrent: true,
+        queueSequence: 2,
+        queueRevision: 2,
+        ...(followOp === "queue_snapshot"
+          ? { commands: [nativeCompleted] }
+          : { command: nativeCompleted }),
+      });
+
+      expect(store.getSnapshot("osprey").queueCommands.get("cmd-1")).toMatchObject({
+        state: "completed",
+        nativeQueued: true,
+        sequence: 2,
+        revision: 2,
+      });
+    },
+  );
+
+  it("preserves nativeQueued on later completed receipt and clears it on failed receipt", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "s_osprey");
+    store.applyBatch([
+      {
+        session: "osprey",
+        runtimeSessionId: "s_osprey",
+        op: "queue_transition",
+        correlationCurrent: true,
+        queueSequence: 2,
+        queueRevision: 2,
+        command: {
+          commandId: "cmd-1",
+          clientMessageId: "client-1",
+          sessionId: "s_osprey",
+          text: "waiting",
+          state: "completed",
+          nativeQueued: true,
+          mode: "queue",
+          createdAt: 1,
+          sequence: 2,
+          revision: 2,
+          correlationOwned: true,
+        },
+      },
+      {
+        session: "osprey",
+        runtimeSessionId: "s_osprey",
+        op: "queue_transition",
+        correlationCurrent: true,
+        queueSequence: 3,
+        queueRevision: 3,
+        command: {
+          commandId: "cmd-2",
+          clientMessageId: "client-2",
+          sessionId: "s_osprey",
+          text: "will fail",
+          state: "completed",
+          nativeQueued: true,
+          mode: "queue",
+          createdAt: 2,
+          sequence: 3,
+          revision: 3,
+          correlationOwned: true,
+        },
+      },
+    ]);
+
+    store.apply({
+      ...receiptBase,
+      state: "completed",
+      result: { delivered: true },
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("cmd-1")?.nativeQueued).toBe(
+      true,
+    );
+
+    store.apply({
+      ...receiptBase,
+      commandId: "cmd-2",
+      clientId: "client-2",
+      state: "failed",
+      seq: 4,
+      revision: 4,
+      error: { code: -32001, message: "failed late" },
+    });
+    const failed = store.getSnapshot("osprey").queueCommands.get("cmd-2");
+    expect(failed?.state).toBe("failed");
+    expect(failed?.nativeQueued).toBeUndefined();
+  });
+
+  it.each([
+    { sequence: 3, revision: 3 },
+    { sequence: 2, revision: 3 },
+  ])(
+    "clears nativeQueued immediately when a newer queue_transition ($sequence/$revision) omits nativeQueued",
+    ({ sequence, revision }) => {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("osprey", "s_osprey");
+      store.apply({
+        session: "osprey",
+        runtimeSessionId: "s_osprey",
+        op: "queue_transition",
+        correlationCurrent: true,
+        queueSequence: 2,
+        queueRevision: 2,
+        command: {
+          commandId: "cmd-1",
+          clientMessageId: "client-1",
+          sessionId: "s_osprey",
+          text: "waiting",
+          state: "completed",
+          nativeQueued: true,
+          mode: "queue",
+          createdAt: 1,
+          sequence: 2,
+          revision: 2,
+          correlationOwned: true,
+        },
+      });
+
+      store.apply({
+        session: "osprey",
+        runtimeSessionId: "s_osprey",
+        op: "queue_transition",
+        correlationCurrent: true,
+        queueSequence: sequence,
+        queueRevision: revision,
+        command: {
+          commandId: "cmd-1",
+          clientMessageId: "client-1",
+          sessionId: "s_osprey",
+          text: "waiting",
+          state: "completed",
+          mode: "queue",
+          createdAt: 1,
+          sequence,
+          revision,
+          correlationOwned: true,
+        },
+      });
+
+      const updated = store.getSnapshot("osprey").queueCommands.get("cmd-1");
+      expect(updated?.state).toBe("completed");
+      expect(updated?.nativeQueued).toBeUndefined();
+    },
+  );
+
+  it("retains omitted completed+nativeQueued rows across queue_snapshot until user_input, dismissal, or explicit superseding command", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "s_osprey");
+    const cmd1: NexusQueueCommand = {
+      commandId: "cmd-1",
+      clientMessageId: "client-1",
+      sessionId: "s_osprey",
+      text: "first queued",
+      state: "completed",
+      nativeQueued: true,
+      mode: "queue",
+      createdAt: 1,
+      sequence: 2,
+      revision: 2,
+      correlationOwned: true,
+    };
+    const cmd2: NexusQueueCommand = {
+      commandId: "cmd-2",
+      clientMessageId: "client-2",
+      sessionId: "s_osprey",
+      text: "second queued",
+      state: "completed",
+      nativeQueued: true,
+      mode: "queue",
+      createdAt: 2,
+      sequence: 3,
+      revision: 3,
+      correlationOwned: true,
+    };
+    const cmd3: NexusQueueCommand = {
+      commandId: "cmd-3",
+      clientMessageId: "client-3",
+      sessionId: "s_osprey",
+      text: "third queued",
+      state: "completed",
+      nativeQueued: true,
+      mode: "queue",
+      createdAt: 3,
+      sequence: 4,
+      revision: 4,
+      correlationOwned: true,
+    };
+
+    store.applyBatch([
+      { session: "osprey", runtimeSessionId: "s_osprey", op: "queue_transition", correlationCurrent: true, command: cmd1 },
+      { session: "osprey", runtimeSessionId: "s_osprey", op: "queue_transition", correlationCurrent: true, command: cmd2 },
+      { session: "osprey", runtimeSessionId: "s_osprey", op: "queue_transition", correlationCurrent: true, command: cmd3 },
+    ]);
+
+    // Omitting snapshot retains all three completed+nativeQueued commands while unconfirmed.
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "queue_snapshot",
+      correlationCurrent: true,
+      queueSequence: 5,
+      queueRevision: 5,
+      commands: [],
+    });
+    expect([...store.getSnapshot("osprey").queueCommands.keys()]).toEqual([
+      "cmd-1",
+      "cmd-2",
+      "cmd-3",
+    ]);
+
+    // 1) Matching user_input populates nativeSubmissions -> next omitting snapshot retires cmd-1.
+    store.apply({
+      session: "osprey",
+      op: "upsert",
+      row: {
+        id: "client-1",
+        messageId: "client-1",
+        role: "operator",
+        when: 10,
+        text: "first queued",
+      },
+    });
+    expect(store.getSnapshot("osprey").nativeSubmissions.get("client-1")).toEqual({
+      commandId: "cmd-1",
+      text: "first queued",
+    });
+
+    // 2) Dismissing cmd-2 -> next omitting snapshot stops retaining cmd-2.
+    store.dismissQueueCommand("osprey", "cmd-2");
+
+    // 3) Explicitly returning cmd-3 without nativeQueued at a newer revision supersedes cmd-3.
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "queue_snapshot",
+      correlationCurrent: true,
+      queueSequence: 6,
+      queueRevision: 6,
+      commands: [
+        {
+          ...cmd3,
+          nativeQueued: undefined,
+          sequence: 4,
+          revision: 5,
+        },
+      ],
+    });
+
+    const finalState = store.getSnapshot("osprey");
+    expect(finalState.queueCommands.has("cmd-1")).toBe(false);
+    expect(finalState.queueCommands.has("cmd-2")).toBe(false);
+    expect(finalState.queueCommands.get("cmd-3")?.nativeQueued).toBeUndefined();
+  });
+
+  it.each([
+    { delivered: true, followOp: "queue_transition" as const },
+    { delivered: false, followOp: "queue_transition" as const },
+    { delivered: false, followOp: "queue_snapshot" as const },
+  ])(
+    "closes nativeQueued when a newer completed receipt (delivered=$delivered) races ahead of closing $followOp",
+    ({ delivered, followOp }) => {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("osprey", "s_osprey");
+      store.apply({
+        session: "osprey",
+        runtimeSessionId: "s_osprey",
+        op: "queue_transition",
+        correlationCurrent: true,
+        queueSequence: 10,
+        queueRevision: 3,
+        command: {
+          commandId: "cmd-1",
+          clientMessageId: "client-1",
+          sessionId: "s_osprey",
+          text: "waiting in agy",
+          state: "completed",
+          nativeQueued: true,
+          mode: "queue",
+          createdAt: 1,
+          sequence: 10,
+          revision: 3,
+          correlationOwned: true,
+        },
+      });
+      expect(store.getSnapshot("osprey").queueCommands.get("cmd-1")?.nativeQueued).toBe(
+        true,
+      );
+
+      store.apply({
+        ...receiptBase,
+        state: "completed",
+        seq: 15,
+        revision: 4,
+        result: { delivered },
+      });
+
+      if (delivered) {
+        expect(
+          store.getSnapshot("osprey").queueCommands.get("cmd-1")?.nativeQueued,
+        ).toBeUndefined();
+      } else {
+        expect(
+          store.getSnapshot("osprey").queueCommands.get("cmd-1")?.nativeQueued,
+        ).toBe(true);
+      }
+
+      const closingCommand: NexusQueueCommand = {
+        commandId: "cmd-1",
+        clientMessageId: "client-1",
+        sessionId: "s_osprey",
+        text: "waiting in agy",
+        state: "completed",
+        mode: "queue",
+        createdAt: 1,
+        sequence: 15,
+        revision: 4,
+        correlationOwned: true,
+      };
+      store.apply({
+        session: "osprey",
+        runtimeSessionId: "s_osprey",
+        op: followOp,
+        correlationCurrent: true,
+        queueSequence: 15,
+        queueRevision: 4,
+        ...(followOp === "queue_snapshot"
+          ? { commands: [closingCommand] }
+          : { command: closingCommand }),
+      });
+
+      const finalCommand = store.getSnapshot("osprey").queueCommands.get("cmd-1");
+      expect(finalCommand).toMatchObject({
+        state: "completed",
+        sequence: 15,
+        revision: 4,
+      });
+      expect(finalCommand?.nativeQueued).toBeUndefined();
+    },
+  );
+});

@@ -45,7 +45,11 @@ export type LensChatViewModel = {
 
 export function chatContractToViewModel(
   contract: ChatContract,
-  options: { surfaceId?: string; suggestions?: LensSuggestion[] } = {},
+  options: {
+    surfaceId?: string;
+    suggestions?: LensSuggestion[];
+    composerInstanceId?: string;
+  } = {},
 ): LensChatViewModel {
   const tools =
     contract.addOns.tools.available
@@ -78,12 +82,24 @@ export function chatContractToViewModel(
     toolCalls: tools,
     branchFromMessage: async (messageOrdinal, messageId) => {
       if (history.available) {
-        await history.branchFromMessage(messageOrdinal, { messageId, mode: "at" });
+        await history.branchFromMessage(messageOrdinal, {
+          messageId,
+          mode: "at",
+          ...(options.composerInstanceId
+            ? { composerInstanceId: options.composerInstanceId }
+            : {}),
+        });
       }
     },
     editMessage: async (messageOrdinal, messageId, content) => {
       if (history.available) {
-        await history.editMessage(messageOrdinal, messageId, content);
+        if (options.composerInstanceId) {
+          await history.editMessage(messageOrdinal, messageId, content, {
+            composerInstanceId: options.composerInstanceId,
+          });
+        } else {
+          await history.editMessage(messageOrdinal, messageId, content);
+        }
       }
     },
     inspectAuxiliary: async () => {

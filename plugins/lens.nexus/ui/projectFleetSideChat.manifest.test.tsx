@@ -61,6 +61,7 @@ import type { LensPlugin } from "@/plugin/plugin";
 import type { CommentEntryView, CommentThreadView } from "@/ports/comments/CommentsPort";
 import { CommentCardEntry, CommentEntryRow, CommentRecipientSelection, CommentThreadScope } from "@/ui/features/comments/CommentThreadParts";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
+import { captureLastChatTarget } from "@/ui/features/chat/lastChatTarget";
 import manifest from "../lens-plugin.json";
 import nexus from "./index";
 
@@ -253,7 +254,7 @@ function pickFirstAgent(current: () => Probe) {
 function rightSideChats(current: () => Probe) {
   const state = current().layout.state;
   return surfaceIdsInTree(state.regions.right.tree).filter(
-    (id) => state.surfaces[id]?.extensionSurfaceId === "nexus-side-chat",
+    (id) => state.surfaces[id]?.extensionSurfaceId === "nexus-conversation",
   );
 }
 
@@ -496,7 +497,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     let state = current().layout.state;
     expect(state.surfaces[sideId!]).toMatchObject({
       extensionId: "lens.nexus",
-      extensionSurfaceId: "nexus-side-chat",
+      extensionSurfaceId: "nexus-conversation",
       params: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: A, projectId: PROJECT },
       chatBinding: {
         resolverId: "lens.nexus.conversation",
@@ -594,7 +595,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(rightSideChats(current)).toEqual([]);
     expect(activeMain).toMatchObject({
       extensionId: "lens.nexus",
-      extensionSurfaceId: "nexus-side-chat",
+      extensionSurfaceId: "nexus-conversation",
       regionAffinity: "main",
       chatBinding: binding,
     });
@@ -1020,6 +1021,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     act(() => current().layout.restoreLayout(restoredSnapshot!));
     act(() => current().layout.restoreRegion("right"));
     expect(rightSideChats(current)).toEqual([legacyId]);
+    expect(current().layout.state.surfaces[legacyId]?.extensionSurfaceId).toBe("nexus-conversation");
     expect(current().layout.state.surfaces[legacyId]?.chatBinding?.target).toEqual({
       mode: "session",
       gatewayUrl: A,
@@ -1287,7 +1289,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     let state = current().layout.state;
     expect(state.surfaces[sideId!]).toMatchObject({
       extensionId: "lens.nexus",
-      extensionSurfaceId: "nexus-side-chat",
+      extensionSurfaceId: "nexus-conversation",
       params: { mode: "thread", target: "ops", gatewayUrl: A, projectId: PROJECT },
       chatBinding: {
         resolverId: "lens.nexus.conversation",
@@ -1306,5 +1308,204 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(state.regions.main.activeSurfaceId).toBe(dashboardId);
     expect(spies.to).not.toHaveBeenCalled();
     expect(spies.record).not.toHaveBeenCalled();
+  });
+
+  it("opening the same agent or channel from Nexus rail, Project Fleet, corner button, pop-out, and dock-right is always ONE surface", async () => {
+    await registerAndActivateNexus();
+    registerDashboard();
+    const integration = nexusIntegration();
+    const nexusExt = listRegisteredExtensions().find((ext) => ext.id === "lens.nexus")!;
+    const RailSection = nexusExt.rail[0]!.Render as ComponentType;
+
+    const { current, dashboardId } = await mountOnDashboard(
+      <div data-testid="test-workbench-harness">
+        <div data-testid="nexus-rail-host">
+          <RailSection />
+        </div>
+        <ProjectIntegrationBento
+          state={{ status: "ready", pluginId: "lens.nexus", version: "1", contract: integration }}
+          expanded={false}
+          projectId={PROJECT}
+          runtimeLinks={LINKS}
+          selectedId={null}
+          selection="runtime-link"
+          onSelect={() => undefined}
+          onNavigate={() => undefined}
+        />
+      </div>,
+    );
+
+    await waitFor(() =>
+      expect(current().fleet.members.find((member) => member.label === "alpha")).toMatchObject({ openable: true }),
+    );
+    const railHost = screen.getByTestId("nexus-rail-host");
+    const railAgentButton = await within(railHost).findByRole("button", { name: /^ada/i });
+    const railOpsButton = await within(railHost).findByRole("button", { name: /^#?\s*ops/i });
+
+    const nexusChatSurfaces = () =>
+      Object.values(current().layout.state.surfaces).filter(
+        (s) => s.extensionId === "lens.nexus" && s.extensionSurfaceId === "nexus-conversation",
+      );
+
+    // 1. Open Alpha from Nexus rail -> opens in main with canonical chatBinding.
+    fireEvent.click(railAgentButton);
+    await waitFor(() => expect(nexusChatSurfaces()).toHaveLength(1));
+    const agentSurface = nexusChatSurfaces()[0]!;
+    const agentSurfaceId = agentSurface.id;
+    expect(agentSurface.chatBinding?.target).toEqual({
+      mode: "session",
+      gatewayUrl: A,
+      agentId: "a_alpha",
+      sessionId: "s_1",
+    });
+
+    // 2. Focus dashboard, open Alpha from Project Fleet -> reuses THE SAME surface, never duplicates.
+    act(() => current().layout.focusSurface(dashboardId));
+    pickFirstAgent(current);
+    expect(nexusChatSurfaces()).toHaveLength(1);
+    expect(current().layout.state.activeSurfaceId).toBe(agentSurfaceId);
+
+    // 3. Navigate back to dashboard, capture corner button target, reopen via corner target -> STILL one surface.
+    const cornerTarget = captureLastChatTarget({
+      activeSurface: current().layout.state.surfaces[agentSurfaceId] ?? null,
+      activeContribution: null,
+      activeChatSessionId: null,
+      activeSessionTitle: null,
+      activeProfileName: "Default",
+    });
+    expect(cornerTarget?.kind).toBe("surface");
+    act(() => {
+      current().navigation.to({
+        kind: "extension-surface",
+        extensionId: "lens.projects-test",
+        extensionSurfaceId: "projects-dashboard",
+        params: { projectId: PROJECT },
+      });
+    });
+    expect(current().layout.state.activeSurfaceId).toBe(dashboardId);
+    if (cornerTarget?.kind === "surface") {
+      act(() => {
+        current().navigation.to({
+          kind: "extension-surface",
+          extensionId: cornerTarget.surfaceTarget.surface.extensionId!,
+          extensionSurfaceId: cornerTarget.surfaceTarget.surface.extensionSurfaceId!,
+          params: (cornerTarget.surfaceTarget.surface.params ?? {}) as Record<
+            string,
+            string | number | boolean
+          >,
+          ...(cornerTarget.surfaceTarget.surface.chatBinding
+            ? { chatBinding: cornerTarget.surfaceTarget.surface.chatBinding }
+            : {}),
+        });
+      });
+    }
+    expect(nexusChatSurfaces()).toHaveLength(1);
+    expect(current().layout.state.activeSurfaceId).toBe(agentSurfaceId);
+
+    // 4. Float (pop-out) Alpha, then trigger Nexus rail open again -> docks into main cleanly with zero duplicates (T-638 + T-639).
+    act(() => current().layout.floatSurface(agentSurfaceId));
+    expect(current().layout.state.floating.map((f) => f.ref.surfaceId)).toContain(agentSurfaceId);
+    fireEvent.click(railAgentButton);
+    expect(nexusChatSurfaces()).toHaveLength(1);
+    expect(current().layout.state.floating).toEqual([]);
+    expect(surfaceIdsInTree(current().layout.state.regions.main.tree)).toContain(agentSurfaceId);
+
+    // 5. Float again and dock-right from floating, then trigger Project Fleet + Nexus rail -> STILL one surface.
+    act(() => current().layout.floatSurface(agentSurfaceId));
+    const agentOverlay = current().layout.state.floating.find((f) => f.ref.surfaceId === agentSurfaceId)!;
+    act(() => current().layout.dockFloatingSurface(agentOverlay.id, "right"));
+    expect(rightSideChats(current)).toEqual([agentSurfaceId]);
+    act(() => current().layout.focusSurface(dashboardId));
+    pickFirstAgent(current);
+    expect(nexusChatSurfaces()).toHaveLength(1);
+    expect(current().layout.state.activeSurfaceId).toBe(agentSurfaceId);
+    act(() => current().layout.focusSurface(dashboardId));
+    fireEvent.click(railAgentButton);
+    expect(nexusChatSurfaces().map((s) => s.id)).toEqual([agentSurfaceId]);
+    expect(surfaceIdsInTree(current().layout.state.regions.main.tree)).toContain(agentSurfaceId);
+    expect(rightSideChats(current)).toEqual([]);
+
+    // 6. Repeat across Nexus rail -> Project Fleet -> pop-out -> dock-right for channel #ops.
+    act(() => current().layout.focusSurface(dashboardId));
+    fireEvent.click(railOpsButton);
+    await waitFor(() => expect(nexusChatSurfaces()).toHaveLength(2));
+    const opsSurface = nexusChatSurfaces().find((s) => s.id !== agentSurfaceId)!;
+    const opsId = opsSurface.id;
+    expect(opsSurface.chatBinding?.target).toEqual({
+      mode: "thread",
+      gatewayUrl: A,
+      target: "ops",
+    });
+
+    act(() => current().layout.focusSurface(dashboardId));
+    fireEvent.click(screen.getByRole("button", { name: "#ops, 1 member" }));
+    expect(nexusChatSurfaces()).toHaveLength(2);
+    expect(current().layout.state.activeSurfaceId).toBe(opsId);
+
+    act(() => current().layout.floatSurface(opsId));
+    fireEvent.click(railOpsButton);
+    expect(nexusChatSurfaces()).toHaveLength(2);
+    expect(current().layout.state.floating.map((f) => f.ref.surfaceId)).toContain(opsId);
+
+    const opsOverlay = current().layout.state.floating.find((f) => f.ref.surfaceId === opsId)!;
+    act(() => current().layout.dockFloatingSurface(opsOverlay.id, "right"));
+    expect(rightSideChats(current)).toEqual([opsId]);
+    expect(nexusChatSurfaces().map((s) => s.id).sort()).toEqual([agentSurfaceId, opsId].sort());
+  });
+
+  it("loads a legacy saved nexus-side-chat without chatBinding as nexus-conversation and deduplicates against newly opened entries", async () => {
+    await registerAndActivateNexus();
+    registerDashboard();
+    const { current, dashboardId } = await mountOnDashboard();
+    await waitFor(() =>
+      expect(current().fleet.members.find((member) => member.label === "alpha")).toMatchObject({ openable: true }),
+    );
+
+    const legacyId = "extension:lens.nexus:nexus-side-chat:right|no-binding";
+    const baseState = current().layout.state;
+    const restoredSnapshot = deserializeLayout(
+      serializeLayout({
+        ...baseState,
+        regions: {
+          ...baseState.regions,
+          right: {
+            ...baseState.regions.right,
+            mode: "open",
+            tree: { id: "legacy-right-nobinding", type: "leaf", surfaceId: legacyId },
+            previousTree: null,
+            activeSurfaceId: legacyId,
+          },
+        },
+        surfaces: {
+          ...baseState.surfaces,
+          [legacyId]: {
+            id: legacyId,
+            kind: "extension",
+            title: "alpha",
+            closePolicy: "close-region-if-last",
+            regionAffinity: "right",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus-side-chat",
+            params: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: A },
+          },
+        },
+      }),
+    );
+    expect(restoredSnapshot).not.toBeNull();
+
+    act(() => current().layout.restoreLayout(restoredSnapshot!));
+    expect(current().layout.state.surfaces[legacyId]?.extensionSurfaceId).toBe("nexus-conversation");
+    expect(current().layout.state.surfaces[legacyId]?.chatBinding?.target).toEqual({
+      mode: "session",
+      gatewayUrl: A,
+      agentId: "a_alpha",
+      sessionId: "s_1",
+    });
+
+    // Opening Alpha from Project Fleet reuses the migrated surface rather than creating a second one.
+    act(() => current().layout.focusSurface(dashboardId));
+    pickFirstAgent(current);
+    expect(rightSideChats(current)).toEqual([legacyId]);
+    expect(current().layout.state.activeSurfaceId).toBe(legacyId);
   });
 });

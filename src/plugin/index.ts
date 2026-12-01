@@ -32,6 +32,7 @@ export type {
   PluginRailContribution,
   PluginCommandContribution,
   PluginAgentToolContribution,
+  PluginFileEditorContribution,
   PluginPanePickerContribution,
   PluginSettingContribution,
   PluginSurfaceContribution,
@@ -76,8 +77,20 @@ export type {
   RailRenderProps,
   SurfaceRender,
   RailRender,
+  FileEditorRender,
   CommandRun,
 } from "./context";
+
+export type {
+  BinaryEditSession,
+  SeatedFileEditorCapability,
+  SeatedFileEditorComponent,
+  SeatedFileEditorProps,
+  SeatedFileEditorRegistration,
+  SeatedFileEditorStatus,
+  SeatedFileEditorValidationError,
+  SeatedFileEditorValidationResult,
+} from "@/ui/features/explorer/fileEditorRegistry";
 
 export type { LensPlugin } from "./plugin";
 

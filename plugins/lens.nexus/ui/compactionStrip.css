@@ -244,9 +244,6 @@
 
   /* Subtle held-messages cue above composer during active compaction */
   .nx-compact-held-cue {
-    display: flex;
-    align-items: center;
-    gap: var(--lens-space-2);
     padding: var(--lens-space-1) var(--lens-space-3);
     margin: 0 auto var(--lens-space-1);
     max-width: 100%;
@@ -261,12 +258,16 @@
     text-overflow: ellipsis;
   }
 
+  .nx-compact-held-cue .lens-aux-notice-strip-detail {
+    flex: 0 1 auto;
+  }
+
   .nx-compact-held-cue-icon {
     width: 13px;
     height: 13px;
     flex: none;
     display: block;
-    color: var(--lens-text-muted);
+    color: currentColor;
   }
 
   .nx-compact-held-cue:focus-visible {
@@ -282,16 +283,11 @@
     max-width: calc(100% - 2 * var(--lens-space-4));
   }
 
-  .nx-compact-request-cue > span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
   .nx-compact-request-cue[data-failed] {
     color: var(--lens-text-secondary);
   }
 
-  .nx-compact-request-cue[data-failed] > .nx-compact-held-cue-icon {
+  .nx-compact-request-cue[data-failed] .nx-compact-held-cue-icon {
     color: var(--lens-danger);
   }
 

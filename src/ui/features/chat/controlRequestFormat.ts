@@ -10,6 +10,7 @@ import type { ControlRequestEntry } from "@/stores/controlRequests/controlReques
 import type {
   ControlRequestDetails,
   ControlRequestDiffLine,
+  ControlRequestSettledNotice,
 } from "@/ui/workbench/contracts/types";
 
 type ControlPresentation = Pick<ControlRequestEntry, "purpose" | "metadata">;
@@ -1029,5 +1030,58 @@ export function normalizeControlRequestDetails(
     ...(command ? { command } : {}),
     ...(diffLines ? { diffLines } : {}),
     ...(formattedArgs ? { formattedArgs } : {}),
+  };
+}
+
+export function buildSessionSettledNotice(
+  entries: readonly ControlRequestEntry[],
+  sessionId: string | null,
+): ControlRequestSettledNotice | null {
+  if (sessionId === null) return null;
+  let latest: ControlRequestEntry | null = null;
+  for (const entry of entries) {
+    if (entry.sessionId !== sessionId || !entry.resolution) continue;
+    if (
+      latest === null ||
+      entry.resolution.resolvedAt >= latest.resolution!.resolvedAt
+    ) {
+      latest = entry;
+    }
+  }
+  if (!latest || !latest.resolution) return null;
+  const { resolution } = latest;
+  const state: ControlRequestSettledNotice["state"] = !resolution.success
+    ? "unknown"
+    : resolution.source === "user" || resolution.source === "lens"
+      ? "lens"
+      : resolution.source === "tui" || resolution.source === "terminal"
+        ? "tui"
+        : resolution.action === "expired" ||
+            resolution.source === "expired" ||
+            resolution.source === "timeout"
+          ? "expired"
+          : "neutral";
+  const summary =
+    state === "unknown"
+      ? "Outcome unknown"
+      : state === "expired"
+        ? "Expired"
+        : state === "tui"
+          ? "Answered"
+          : state === "lens"
+            ? "Answered in Lens"
+            : "Request resolved";
+  const title = controlRequestTitle(latest);
+  const detail =
+    resolution.note ??
+    (resolution.action && state !== "expired"
+      ? `${controlActionFormat(latest, resolution.action).label} · ${title}`
+      : title);
+  return {
+    key: `${latest.key}:${latest.requestId}:${resolution.resolvedAt}:${resolution.action ?? ""}:${resolution.source ?? ""}:${resolution.success ? "ok" : "err"}`,
+    state,
+    summary,
+    detail,
+    settledAtMs: resolution.resolvedAt,
   };
 }

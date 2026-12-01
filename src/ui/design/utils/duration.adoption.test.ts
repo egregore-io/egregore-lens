@@ -6,7 +6,6 @@ const repoRoot = resolve(__dirname, "../../../..");
 
 const foldedFiles = [
   "src/ui/features/chat/composer/AuxiliaryChatBar.tsx",
-  "src/ui/features/chat/dock/WorkingDockRow.tsx",
   "src/ui/features/chat/rendering/reasoningRenderers.tsx",
 ];
 

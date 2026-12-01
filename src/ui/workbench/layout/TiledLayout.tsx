@@ -18,6 +18,8 @@ import "./tiling.css";
 
 // Publish only DOM-derived live measurements. Contract builders consume these
 // CSS variables by name; layout state stays structural.
+// T-648: Batch all DOM reads before :root style writes and coalesce observer
+// callbacks to one frame so resizing never forces an interleaved read-write-read reflow.
 function usePublishRegionWidths(
   railRef: React.RefObject<HTMLDivElement | null>,
   sideRef: React.RefObject<HTMLDivElement | null>,
@@ -27,28 +29,43 @@ function usePublishRegionWidths(
   useLayoutEffect(() => {
     if (typeof window === "undefined") return;
     const root = document.documentElement;
+    let rafId: number | null = null;
+    let lastRail: string | null = null;
+    let lastSide: string | null = null;
     const write = () => {
-      root.style.setProperty(
-        "--rail-panel-width-px",
+      const railWidth =
         showLeft && railRef.current
           ? `${Math.round(railRef.current.getBoundingClientRect().width)}px`
-          : "0px",
-      );
-      root.style.setProperty(
-        "--side-panel-width-px",
+          : "0px";
+      const sideWidth =
         showRight && sideRef.current
           ? `${Math.round(sideRef.current.getBoundingClientRect().width)}px`
-          : "0px",
-      );
+          : "0px";
+      if (railWidth !== lastRail) {
+        lastRail = railWidth;
+        root.style.setProperty("--rail-panel-width-px", railWidth);
+      }
+      if (sideWidth !== lastSide) {
+        lastSide = sideWidth;
+        root.style.setProperty("--side-panel-width-px", sideWidth);
+      }
+    };
+    const schedule = () => {
+      if (rafId != null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        write();
+      });
     };
     write();
-    const observer = new ResizeObserver(write);
+    const observer = new ResizeObserver(schedule);
     if (railRef.current) observer.observe(railRef.current);
     if (sideRef.current) observer.observe(sideRef.current);
-    window.addEventListener("resize", write);
+    window.addEventListener("resize", schedule);
     return () => {
+      if (rafId != null) window.cancelAnimationFrame(rafId);
       observer.disconnect();
-      window.removeEventListener("resize", write);
+      window.removeEventListener("resize", schedule);
     };
   }, [railRef, sideRef, showLeft, showRight]);
 }

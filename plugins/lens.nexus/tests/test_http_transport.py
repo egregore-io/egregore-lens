@@ -112,3 +112,77 @@ async def test_inline_exact_agent_query_survives_post_and_explicit_read_params()
     assert dict(requests[0].url.params) == {"agentId": "a/target"}
     assert requests[0].url.raw_path == b"/api/v1/sessions/s%2Ftarget/acp?agentId=a%2Ftarget"
     assert dict(requests[1].url.params) == {"agentId": "a_target"}
+
+
+@pytest.mark.asyncio
+async def test_http_409_structured_error_envelopes_preserve_fields_without_fabricating_thread_id() -> None:
+    def active_dup(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409,
+            json={
+                "error": {
+                    "code": "name_taken",
+                    "message": "A channel named #test already exists",
+                    "name": "test",
+                    "thread_id": "th_" + ("x" * 220),
+                }
+            },
+            request=request,
+        )
+
+    transport = HttpTransport(
+        "http://127.0.0.1:4551",
+        auth=NexusAuth(bearer="token", gateway="http://127.0.0.1:4551"),
+        client_transport=httpx.MockTransport(active_dup),
+    )
+    with pytest.raises(NexusUpstreamError) as active_err:
+        await transport.post("/api/v1/threads", {"name": "test"})
+    assert active_err.value.status_code == 409
+    assert active_err.value.error_code == "name_taken"
+    assert active_err.value.error_message == "A channel named #test already exists"
+    assert active_err.value.error_name == "test"
+    assert active_err.value.thread_id == "th_" + ("x" * 220)
+
+    def archived_dup(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409,
+            json={
+                "error": {
+                    "code": "name_taken",
+                    "message": "A channel named #test already exists",
+                    "name": "test",
+                }
+            },
+            request=request,
+        )
+
+    transport = HttpTransport(
+        "http://127.0.0.1:4551",
+        auth=NexusAuth(bearer="token", gateway="http://127.0.0.1:4551"),
+        client_transport=httpx.MockTransport(archived_dup),
+    )
+    with pytest.raises(NexusUpstreamError) as archived_err:
+        await transport.patch("/api/v1/threads/old", {"name": "test"})
+    assert archived_err.value.status_code == 409
+    assert archived_err.value.error_code == "name_taken"
+    assert archived_err.value.error_name == "test"
+    assert archived_err.value.thread_id is None
+
+    def generic_conflict(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409,
+            json={"error": {"code": "conflict", "message": "expectedThreadId mismatch"}},
+            request=request,
+        )
+
+    transport = HttpTransport(
+        "http://127.0.0.1:4551",
+        auth=NexusAuth(bearer="token", gateway="http://127.0.0.1:4551"),
+        client_transport=httpx.MockTransport(generic_conflict),
+    )
+    with pytest.raises(NexusUpstreamError) as conflict_err:
+        await transport.post("/api/v1/threads", {"name": "test"})
+    assert conflict_err.value.status_code == 409
+    assert conflict_err.value.error_code == "conflict"
+    assert conflict_err.value.error_message == "expectedThreadId mismatch"
+    assert conflict_err.value.thread_id is None

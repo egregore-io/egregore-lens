@@ -85,8 +85,14 @@ describe("ArchivedThreadsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open core-leads" }));
     expect(openSurface).toHaveBeenCalledWith(
       "nexus-conversation",
-      { mode: "thread", target: "core-leads" },
-      { title: "# core-leads" },
+      { mode: "thread", target: "core-leads", gatewayUrl: "http://g" },
+      expect.objectContaining({
+        title: "# core-leads",
+        chatBinding: expect.objectContaining({
+          resolverId: "lens.nexus.conversation",
+          target: { mode: "thread", gatewayUrl: "http://g", target: "core-leads" },
+        }),
+      }),
       // C16: openConversation now self-declares its own context (4th arg).
       { subject: { kind: "lens.plugins.nexus.thread", id: "core-leads", label: "core-leads" }, purpose: "lens.auxiliary" },
     );

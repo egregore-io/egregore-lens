@@ -29,6 +29,8 @@ export type NativeSurfaceWindowInput = {
 
 export type LayoutPort = {
   readonly state: WorkbenchLayoutState;
+  /** Synchronous committed state (unlike `state`, which is the current React render snapshot). */
+  getState?: () => WorkbenchLayoutState;
 
   focusSurface(surfaceId: string): void;
 

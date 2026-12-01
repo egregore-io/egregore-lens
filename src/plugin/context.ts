@@ -29,7 +29,8 @@ import type {
 import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBinding";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { ScopedReferenceProvider } from "@/ui/features/references/references";
-import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
+import type { SeatedFileEditorProps } from "@/ui/features/explorer/fileEditorRegistry";
+import type { RegionId, SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 import type { TerminalPlaneContract } from "./terminal-plane";
 import type { EditorPlaneContract } from "./editor-plane";
 import type { ProjectIntegrationBinding } from "@/ports";
@@ -55,6 +56,8 @@ export interface SurfaceRenderProps {
   contextScopeBinding?: ContextScopeBinding;
   /** Update the surface's params (routes through canonical nav). */
   updateParams(next: Params, options?: SurfaceUpdateOptions): void;
+  /** Close this surface/tab through the workbench layout contract (optional in standalone harnesses). */
+  close?: () => void;
   /**
    * Whether this surface is the active surface of its region (the active main
    * surface, for a main-slot surface). Threaded from `WorkbenchPane.active`
@@ -95,6 +98,9 @@ export type SurfaceBindOptions = {
 /** A rail-section renderer. */
 export type RailRender = ComponentType<RailRenderProps>;
 
+/** A Files `fileEditors` seat renderer. */
+export type FileEditorRender = ComponentType<SeatedFileEditorProps>;
+
 /** A palette command body. `args` carries command invocation params. */
 export type CommandRun = (args?: Params) => void | Promise<void>;
 
@@ -104,6 +110,11 @@ export type PluginNavSurfacePlacement = Readonly<{
   title?: string;
   chatBinding?: ChatPaneBinding;
   placement?: "tab" | "split";
+  /** When true, move an already-open surface for the same chatBinding/session
+   *  into this surface's target region instead of focusing in place or
+   *  opening a duplicate. */
+  moveToRegion?: boolean;
+  regionAffinity?: RegionId;
 }>;
 
 export interface PluginNav {
@@ -137,6 +148,10 @@ export interface PluginContext {
    */
   references: {
     bind(id: string, owner: ScopedReferenceProvider): void;
+  };
+  /** Bind a viewer/editor component to a manifest-declared `contributes.fileEditors` id. */
+  fileEditors?: {
+    bind(id: string, render: FileEditorRender): void;
   };
 
   /** Canonical nav only — self-realization is not expressible. */

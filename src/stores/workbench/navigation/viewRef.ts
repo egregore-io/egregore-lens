@@ -82,8 +82,10 @@ export function viewRefKey(ref: ViewRef): string {
     case "marketplace":
       return `market:${ref.page}:${JSON.stringify(ref.subView)}`;
     case "extension-surface":
-      return `ext:${ref.extensionId}:${ref.extensionSurfaceId}:${canonicalParams(ref.params)}${
-        ref.chatBinding ? `:${canonicalChatBinding(ref.chatBinding)}` : ""
+      return `ext:${ref.extensionId}:${ref.extensionSurfaceId}:${
+        ref.chatBinding
+          ? canonicalChatBinding(ref.chatBinding)
+          : canonicalParams(ref.params)
       }`;
     case "takeover":
       return `take:${ref.viewDefId}:${canonicalParams(ref.params)}`;

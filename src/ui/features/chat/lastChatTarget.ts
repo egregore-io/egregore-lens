@@ -136,11 +136,16 @@ export function captureLastChatTarget(args: {
       typeof activeSurface.chatBinding.target?.sessionId === "string"
         ? activeSurface.chatBinding.target.sessionId.trim()
         : "";
-    const sessionId = boundSessionId || activeChatSessionId?.trim() || "";
+    const surfaceSessionId =
+      typeof activeSurface.sessionId === "string"
+        ? activeSurface.sessionId.trim()
+        : "";
+    const anchoredSessionId = boundSessionId || surfaceSessionId;
+    const sessionId = anchoredSessionId || activeChatSessionId?.trim() || "";
     if (!sessionId) return null;
     if (isConciergeLabel(activeProfileName)) return null;
     const title =
-      (boundSessionId ? activeSurface.title?.trim() : "") ||
+      (anchoredSessionId ? activeSurface.title?.trim() : "") ||
       activeSessionTitle?.trim() ||
       activeSurface.title?.trim() ||
       "Chat";

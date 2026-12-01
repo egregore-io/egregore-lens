@@ -68,6 +68,9 @@ const context = {
   referenceKindGrammars: defs.referenceKind.properties.grammar.enum,
   referenceKindIdPattern: defs.referenceKind.properties.id.pattern,
   referenceKindPrefixPattern: defs.referenceKind.properties.prefix.pattern,
+  fileEditorFields: fieldNames(defs.fileEditor),
+  fileEditorExtensionPattern: defs.fileEditor.properties.extensions.items.pattern,
+  fileEditorMaxEditBytesMax: defs.fileEditor.properties.maxEditBytes.maximum,
   settingFields: fieldNames(defs.setting),
   settingRailFields: fieldNames(defs.setting.properties.rail),
   backendPythonFields: fieldNames(defs.backend.oneOf[0]),
@@ -131,6 +134,9 @@ const REFERENCE_KIND_FIELDS = ${json(c.referenceKindFields)} as const;
 export const REFERENCE_KIND_GRAMMARS = ${json(c.referenceKindGrammars)} as const;
 const REFERENCE_KIND_ID_PATTERN = new RegExp(${q(c.referenceKindIdPattern)});
 const REFERENCE_KIND_PREFIX_PATTERN = new RegExp(${q(c.referenceKindPrefixPattern)});
+const FILE_EDITOR_FIELDS = ${json(c.fileEditorFields)} as const;
+const FILE_EDITOR_EXTENSION_PATTERN = new RegExp(${q(c.fileEditorExtensionPattern)});
+const FILE_EDITOR_MAX_EDIT_BYTES_MAX = ${c.fileEditorMaxEditBytesMax};
 const SETTING_FIELDS = ${json(c.settingFields)} as const;
 const SETTING_RAIL_FIELDS = ${json(c.settingRailFields)} as const;
 const BACKEND_PYTHON_FIELDS = ${json(c.backendPythonFields)} as const;
@@ -234,6 +240,15 @@ export interface PluginReferenceKindContribution {
   surface: string;
 }
 
+/** A file editor/viewer contributed for the Files \`fileEditors\` seat. */
+export interface PluginFileEditorContribution {
+  id: string;
+  title: string;
+  extensions: readonly string[];
+  binaryCapable: boolean;
+  maxEditBytes: number;
+}
+
 export type PluginPanePickerRegion = ${c.panePickerRegions.map((value) => q(value)).join(" | ")};
 export type PluginPanePickerPlacement = ${c.panePickerPlacements.map((value) => q(value)).join(" | ")};
 
@@ -293,6 +308,7 @@ export interface PluginContributes {
   settings?: readonly PluginSettingContribution[];
   panePicker?: readonly PluginPanePickerContribution[];
   referenceKinds?: readonly PluginReferenceKindContribution[];
+  fileEditors?: readonly PluginFileEditorContribution[];
 }
 
 export type SidecarRestartPolicy = (typeof SIDECAR_RESTART_POLICIES)[number];
@@ -344,6 +360,7 @@ export interface RawPluginManifest {
     settings?: PluginSettingContribution[];
     panePicker?: PluginPanePickerContribution[];
     referenceKinds?: PluginReferenceKindContribution[];
+    fileEditors?: PluginFileEditorContribution[];
   };
   capabilities?: string[];
   frontend?: { entry: string };
@@ -787,6 +804,49 @@ export function validateRawPluginManifest(
       }
     }
 
+    const seenFileEditorIds = new Set<string>();
+    for (const [index, editor] of ((raw.contributes.fileEditors ?? []) as unknown[]).entries()) {
+      const locus = \`lens-plugin.json#contributes.fileEditors[\${index}]\`;
+      if (!isRecord(editor)) return fail(folder, locus, "fileEditorObject");
+      const extra = firstExtraKey(editor, FILE_EDITOR_FIELDS);
+      if (extra) return fail(folder, \`\${locus}.\${extra}\`, "extraField");
+      const editorId = stringValue(editor.id);
+      if (!editorId) return fail(folder, \`\${locus}.id\`, "fileEditorIdMissing");
+      if (seenFileEditorIds.has(editorId)) {
+        return fail(folder, locus, "fileEditorIdDuplicate", \`duplicate file editor id "\${editorId}"\`);
+      }
+      seenFileEditorIds.add(editorId);
+      if (!stringValue(editor.title)) {
+        return fail(folder, \`\${locus}.title\`, "fileEditorTitleMissing");
+      }
+      const extensions = editor.extensions;
+      if (!Array.isArray(extensions) || extensions.length === 0) {
+        return fail(folder, \`\${locus}.extensions\`, "fileEditorExtensionsInvalid");
+      }
+      const seenExts = new Set<string>();
+      for (const [extIndex, ext] of (extensions as unknown[]).entries()) {
+        const extLocus = \`\${locus}.extensions[\${extIndex}]\`;
+        if (typeof ext !== "string" || !FILE_EDITOR_EXTENSION_PATTERN.test(ext)) {
+          return fail(folder, extLocus, "fileEditorExtensionInvalid");
+        }
+        if (seenExts.has(ext)) {
+          return fail(folder, extLocus, "fileEditorExtensionDuplicate", \`duplicate file editor extension "\${ext}"\`);
+        }
+        seenExts.add(ext);
+      }
+      if (typeof editor.binaryCapable !== "boolean") {
+        return fail(folder, \`\${locus}.binaryCapable\`, "fileEditorBinaryCapableInvalid");
+      }
+      if (
+        typeof editor.maxEditBytes !== "number" ||
+        !Number.isInteger(editor.maxEditBytes) ||
+        editor.maxEditBytes < 1 ||
+        editor.maxEditBytes > FILE_EDITOR_MAX_EDIT_BYTES_MAX
+      ) {
+        return fail(folder, \`\${locus}.maxEditBytes\`, "fileEditorMaxEditBytesInvalid");
+      }
+    }
+
     for (const [index, rail] of ((raw.contributes.rail ?? []) as unknown[]).entries()) {
       const locus = \`lens-plugin.json#contributes.rail[\${index}]\`;
       if (!isRecord(rail)) return fail(folder, locus, "railObject");
@@ -1162,6 +1222,9 @@ REFERENCE_KIND_FIELDS = frozenset(${pyTuple(c.referenceKindFields)})
 REFERENCE_KIND_GRAMMARS = frozenset(${pyTuple(c.referenceKindGrammars)})
 REFERENCE_KIND_ID_PATTERN = re.compile(${q(c.referenceKindIdPattern)})
 REFERENCE_KIND_PREFIX_PATTERN = re.compile(${q(c.referenceKindPrefixPattern)})
+FILE_EDITOR_FIELDS = frozenset(${pyTuple(c.fileEditorFields)})
+FILE_EDITOR_EXTENSION_PATTERN = re.compile(${q(c.fileEditorExtensionPattern)})
+FILE_EDITOR_MAX_EDIT_BYTES_MAX = ${c.fileEditorMaxEditBytesMax}
 SETTING_FIELDS = frozenset(${pyTuple(c.settingFields)})
 SETTING_RAIL_FIELDS = frozenset(${pyTuple(c.settingRailFields)})
 BACKEND_PYTHON_FIELDS = frozenset(${pyTuple(c.backendPythonFields)})
@@ -1281,6 +1344,14 @@ class ReferenceKindContribution(_Model):
     surface: str
 
 
+class FileEditorContribution(_Model):
+    id: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+    extensions: list[str] = Field(min_length=1)
+    binary_capable: bool = Field(alias="binaryCapable")
+    max_edit_bytes: int = Field(ge=1, le=${c.fileEditorMaxEditBytesMax}, alias="maxEditBytes")
+
+
 class SettingsRailContribution(_Model):
     label: str
     icon: str | None = None
@@ -1315,6 +1386,9 @@ class Contributions(_Model):
     )
     reference_kinds: list[ReferenceKindContribution] = Field(
         default_factory=list, alias="referenceKinds"
+    )
+    file_editors: list[FileEditorContribution] = Field(
+        default_factory=list, alias="fileEditors"
     )
 
 
@@ -1680,6 +1754,55 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     "referenceKindSurfaceUnknown",
                     f'unknown surface "{surface_text if isinstance(surface_text, str) else ""}"',
                 )
+
+        seen_file_editor_ids: set[str] = set()
+        for index, editor in enumerate(contributes_record.get("fileEditors", [])):
+            locus = f"lens-plugin.json#contributes.fileEditors[{index}]"
+            editor_record = _record(editor)
+            if editor_record is None:
+                return _gate(folder, locus, "fileEditorObject")
+            extra = _extra_key(editor_record, FILE_EDITOR_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            editor_id = _string(editor_record.get("id"))
+            if not editor_id:
+                return _gate(folder, f"{locus}.id", "fileEditorIdMissing")
+            if editor_id in seen_file_editor_ids:
+                return _gate(
+                    folder,
+                    locus,
+                    "fileEditorIdDuplicate",
+                    f'duplicate file editor id "{editor_id}"',
+                )
+            seen_file_editor_ids.add(editor_id)
+            if not _string(editor_record.get("title")):
+                return _gate(folder, f"{locus}.title", "fileEditorTitleMissing")
+            extensions = editor_record.get("extensions")
+            if not isinstance(extensions, list) or not extensions:
+                return _gate(folder, f"{locus}.extensions", "fileEditorExtensionsInvalid")
+            seen_exts: set[str] = set()
+            for ext_index, ext in enumerate(extensions):
+                ext_locus = f"{locus}.extensions[{ext_index}]"
+                if not isinstance(ext, str) or not FILE_EDITOR_EXTENSION_PATTERN.fullmatch(ext):
+                    return _gate(folder, ext_locus, "fileEditorExtensionInvalid")
+                if ext in seen_exts:
+                    return _gate(
+                        folder,
+                        ext_locus,
+                        "fileEditorExtensionDuplicate",
+                        f'duplicate file editor extension "{ext}"',
+                    )
+                seen_exts.add(ext)
+            if not isinstance(editor_record.get("binaryCapable"), bool):
+                return _gate(folder, f"{locus}.binaryCapable", "fileEditorBinaryCapableInvalid")
+            max_edit_bytes = editor_record.get("maxEditBytes")
+            if (
+                not isinstance(max_edit_bytes, int)
+                or isinstance(max_edit_bytes, bool)
+                or max_edit_bytes < 1
+                or max_edit_bytes > FILE_EDITOR_MAX_EDIT_BYTES_MAX
+            ):
+                return _gate(folder, f"{locus}.maxEditBytes", "fileEditorMaxEditBytesInvalid")
 
         for index, rail in enumerate(contributes_record.get("rail", [])):
             locus = f"lens-plugin.json#contributes.rail[{index}]"

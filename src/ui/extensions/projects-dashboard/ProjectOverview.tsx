@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { Chip, EmptyState, PanelSurface, ResizeHandle, SectionHeaderCount, StyledRow } from "@/ui/design/patterns";
 import { Button, TooltipProvider } from "@/ui/design/primitives";
+import { setPanelDragActive } from "@/ui/extensions/host";
 import {
   actionItemKind, countedActionItems, createExtensionStorage, isActionItemDone, NeedsYouGroupHeading,
   useActionColumns, WaitingAgentGroup,
@@ -156,9 +157,26 @@ function OverviewGrid({ main, below, rail, railId }: {
   railId: string;
 }) {
   const [width, setWidth] = useState(readRailWidth);
-  const drag = useRef<{ pointer: number; x: number; width: number } | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const drag = useRef<{
+    pointer: number;
+    x: number;
+    lastX: number;
+    width: number;
+    rafId: number | null;
+  } | null>(null);
+  useEffect(() => {
+    return () => {
+      const active = drag.current;
+      if (!active) return;
+      if (active.rafId != null) window.cancelAnimationFrame(active.rafId);
+      setPanelDragActive(false, "vertical");
+      drag.current = null;
+    };
+  }, []);
   const save = (next: number) => {
     const bounded = clampRailWidth(next);
+    gridRef.current?.style.setProperty("--overview-rail-width", `${bounded}px`);
     setWidth(bounded);
     try {
       overviewStorage.writeJson(RAIL_WIDTH_KEY, bounded);
@@ -168,6 +186,7 @@ function OverviewGrid({ main, below, rail, railId }: {
   };
   return (
     <div
+      ref={gridRef}
       className="lens-projects-overview-grid"
       data-rail={rail ? undefined : "none"}
       style={{ "--overview-rail-width": `${width}px` } as CSSProperties}
@@ -200,24 +219,48 @@ function OverviewGrid({ main, below, rail, railId }: {
           onPointerDown={(event) => {
             if (event.button !== 0 || drag.current) return;
             event.currentTarget.setPointerCapture(event.pointerId);
-            drag.current = { pointer: event.pointerId, x: event.clientX, width };
+            setPanelDragActive(true, "vertical");
+            drag.current = {
+              pointer: event.pointerId,
+              x: event.clientX,
+              lastX: event.clientX,
+              width,
+              rafId: null,
+            };
           }}
           onPointerMove={(event) => {
             const start = drag.current;
             if (!start || start.pointer !== event.pointerId) return;
-            setWidth(clampRailWidth(start.width + start.x - event.clientX));
+            start.lastX = event.clientX;
+            if (start.rafId != null) return;
+            start.rafId = window.requestAnimationFrame(() => {
+              const live = drag.current;
+              if (!live) return;
+              live.rafId = null;
+              const next = clampRailWidth(live.width + live.x - live.lastX);
+              gridRef.current?.style.setProperty("--overview-rail-width", `${next}px`);
+            });
           }}
           onPointerUp={(event) => {
             const start = drag.current;
             if (!start || start.pointer !== event.pointerId) return;
+            if (start.rafId != null) window.cancelAnimationFrame(start.rafId);
+            setPanelDragActive(false, "vertical");
             drag.current = null;
-            if (start.x !== event.clientX) save(start.width + start.x - event.clientX);
-            else setWidth(start.width);
+            if (start.x !== event.clientX) {
+              save(start.width + start.x - event.clientX);
+            } else {
+              gridRef.current?.style.setProperty("--overview-rail-width", `${start.width}px`);
+              setWidth(start.width);
+            }
           }}
           onLostPointerCapture={(event) => {
             const start = drag.current;
             if (!start || start.pointer !== event.pointerId) return;
+            if (start.rafId != null) window.cancelAnimationFrame(start.rafId);
+            setPanelDragActive(false, "vertical");
             drag.current = null;
+            gridRef.current?.style.setProperty("--overview-rail-width", `${start.width}px`);
             setWidth(start.width);
           }}
         />

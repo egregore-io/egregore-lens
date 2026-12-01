@@ -42,19 +42,32 @@ the current daemon name used only for a legacy roster row lacking an agent id.
    requires an explicit destructive confirmation before any request and
    removes the daemon-owned identity/runtime/session records only after Nexus
    accepts the operation.
-10. Kill and Delete are addressed by stable agent identity when available.
+10. Delete is gated by a single destructive-action admission witness captured at
+    confirmation open time: the canonical Gateway URL, the store `sourceEpoch` /
+    `rosterEpoch`, the backend's opaque `sourceGeneration` witness (when
+    present), local operator identity, and the stable durable `agentId` (never a
+    mutable display name alone). Any authority handoff — including a
+    same-Gateway explicit sign-in that rotates `sourceGeneration` with unchanged
+    Gateway URL or public operator fields — advances `sourceEpoch`, clears
+    `rosterEpoch` until a roster read completes under the new source, and
+    retires open confirmations so prior consent cannot dispatch under the
+    replacement credential. Already-tombstoned identities on that Gateway are
+    refused without re-dispatching `delete=1`.
+11. Kill and Delete are addressed by stable agent identity when available.
     Lens does not optimistically remove a row and never maintains a second
     lifecycle registry. After gateway acceptance, Lens performs a bounded
     roster reconciliation so an early response cannot leave stale online or
     retained rows when a live fleet removal push is absent.
-11. A lifecycle rejection keeps the confirmation open, re-enables its
+12. A lifecycle rejection keeps the confirmation open, re-enables its
     controls, and exposes the daemon error. A successful Delete clears the
     main pane only when that exact agent lane is active; Kill and unrelated
     Delete operations never navigate.
-12. After accepted Delete, Lens stops the observer and discards that identity's
-    rebuildable live transcript/queue projection so a reused name cannot
-    inherit stale WebStream state.
-13. Historical PACT files are not renamed, deleted, or rewritten by any
+13. After accepted Delete, Lens stops all proved observers (including active
+    lane, warm observers, bindings, and mounted side-pane `sessionObserverRefs`)
+    for the deleted durable identity and discards that identity's rebuildable
+    live transcript/queue projection so a reused name cannot inherit stale
+    WebStream state.
+14. Historical PACT files are not renamed, deleted, or rewritten by any
     context action. Live identity deletion does not claim to erase external
     durable history.
 

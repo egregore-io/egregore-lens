@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -218,18 +219,22 @@ export function LayoutMaxProvider({
     sideOpen,
   ]);
 
-  const toggleCollapsibleSlot = (
-    slot: LayoutSlotKind,
-    setter: (fn: (v: boolean) => boolean) => void,
-  ) => {
-    const target = slot === "side" ? !sideOpen : slot === "dock" ? !dockOpen : !railOpen;
-    const slotId: WorkbenchSlotId =
-      slot === "side" ? "right" : slot === "dock" ? "bottom" : "left";
-    if (!isSlotStateAllowed(slotId, target)) return;
-    setMaximized((cur) => (cur === slot ? null : cur));
-    setter((v) => !v);
-    applyRegionOpen(slotId, target);
-  };
+  const toggleCollapsibleSlot = useCallback(
+    (
+      slot: LayoutSlotKind,
+      setter: (fn: (v: boolean) => boolean) => void,
+    ) => {
+      const target =
+        slot === "side" ? !sideOpen : slot === "dock" ? !dockOpen : !railOpen;
+      const slotId: WorkbenchSlotId =
+        slot === "side" ? "right" : slot === "dock" ? "bottom" : "left";
+      if (!isSlotStateAllowed(slotId, target)) return;
+      setMaximized((cur) => (cur === slot ? null : cur));
+      setter((v) => !v);
+      applyRegionOpen(slotId, target);
+    },
+    [applyRegionOpen, dockOpen, railOpen, sideOpen],
+  );
   const toggleRailWithFade = useCallback(() => {
     if (!isSlotStateAllowed("left", !railOpen)) return;
     setMaximized((cur) => (cur === "rail" ? null : cur));
@@ -294,21 +299,21 @@ export function LayoutMaxProvider({
     [applyRegionOpen, clearRailCloseTimer],
   );
 
-  const value: LayoutMaxValue = {
-    maximized,
-    toggle: (slot) => setMaximized((cur) => (cur === slot ? null : slot)),
-    suppressPanelAnimation,
-    railFadingOut,
-    dockOpen,
-    setSlotOpen,
-    toggleDock: () => toggleCollapsibleSlot("dock", setDockOpen),
-    railOpen,
-    toggleRail: toggleRailWithFade,
-    sideOpen,
-    toggleSide: () => toggleCollapsibleSlot("side", setSideOpen),
-    closeSideAndDockInstantly,
-    panelSizes,
-    setPanelSize: (slot, sizePx) => {
+  const toggle = useCallback(
+    (slot: LayoutSlotKind) =>
+      setMaximized((cur) => (cur === slot ? null : slot)),
+    [],
+  );
+  const toggleDock = useCallback(
+    () => toggleCollapsibleSlot("dock", setDockOpen),
+    [toggleCollapsibleSlot],
+  );
+  const toggleSide = useCallback(
+    () => toggleCollapsibleSlot("side", setSideOpen),
+    [toggleCollapsibleSlot],
+  );
+  const setPanelSize = useCallback(
+    (slot: "left" | "right" | "bottom", sizePx: number) => {
       setPanelSizes((current) => {
         const key =
           slot === "left"
@@ -320,7 +325,43 @@ export function LayoutMaxProvider({
         return { ...current, [key]: sizePx };
       });
     },
-  };
+    [],
+  );
+
+  const value = useMemo<LayoutMaxValue>(
+    () => ({
+      maximized,
+      toggle,
+      suppressPanelAnimation,
+      railFadingOut,
+      dockOpen,
+      setSlotOpen,
+      toggleDock,
+      railOpen,
+      toggleRail: toggleRailWithFade,
+      sideOpen,
+      toggleSide,
+      closeSideAndDockInstantly,
+      panelSizes,
+      setPanelSize,
+    }),
+    [
+      maximized,
+      toggle,
+      suppressPanelAnimation,
+      railFadingOut,
+      dockOpen,
+      setSlotOpen,
+      toggleDock,
+      railOpen,
+      toggleRailWithFade,
+      sideOpen,
+      toggleSide,
+      closeSideAndDockInstantly,
+      panelSizes,
+      setPanelSize,
+    ],
+  );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

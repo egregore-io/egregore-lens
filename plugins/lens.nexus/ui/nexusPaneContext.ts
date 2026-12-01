@@ -16,6 +16,8 @@ const KIND_BY_MODE: Record<string, string> = {
 export function nexusPaneContextFromParams(params: {
   mode?: unknown;
   target?: unknown;
+  agentId?: unknown;
+  threadId?: unknown;
 }): PaneContextBinding | undefined {
   const mode = typeof params.mode === "string" ? params.mode : undefined;
   const target =
@@ -23,8 +25,14 @@ export function nexusPaneContextFromParams(params: {
   if (!mode || !target) return undefined;
   const kind = KIND_BY_MODE[mode];
   if (!kind) return undefined;
+  const id =
+    mode === "session" && typeof params.agentId === "string" && params.agentId.trim()
+      ? params.agentId.trim()
+      : mode === "thread" && typeof params.threadId === "string" && params.threadId.trim()
+        ? params.threadId.trim()
+        : target;
   return {
-    subject: { kind, id: target, label: target },
+    subject: { kind, id, label: target },
     purpose: "lens.auxiliary",
   };
 }

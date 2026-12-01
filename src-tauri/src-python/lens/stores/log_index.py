@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import os
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -311,8 +312,24 @@ class LogIndexStore:
             conn = None
         if conn is None:
             conn = self._connect_sqlite()
-        self._migrate(conn)
+        try:
+            self._migrate(conn)
+        except BaseException:
+            close = getattr(conn, "close", None)
+            if callable(close):
+                close()
+            raise
         return conn
+
+    @contextmanager
+    def _open(self):
+        conn = self.connect()
+        try:
+            yield conn
+        finally:
+            close = getattr(conn, "close", None)
+            if callable(close):
+                close()
 
     def _should_use_turso(self) -> bool:
         driver = os.environ.get("LENS_LOG_INDEX_DRIVER")
@@ -341,9 +358,13 @@ class LogIndexStore:
     def _connect_sqlite(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.db_path, timeout=10)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+        except BaseException:
+            conn.close()
+            raise
         return conn
 
     def _migrate(self, conn: Any) -> None:
@@ -388,18 +409,18 @@ class LogIndexStore:
 
     def capabilities(self) -> LogIndexCapabilities:
         try:
-            conn = self.connect()
-            conn.execute(
-                "CREATE TEMP TABLE lens_log_vector_probe (embedding F32_BLOB(4))"
-            )
-            conn.execute(
-                "INSERT INTO lens_log_vector_probe (embedding) VALUES (vector32(?))",
-                ("[0.1,0.2,0.3,0.4]",),
-            )
-            conn.execute(
-                "SELECT vector_distance_cos(embedding, vector32(?)) FROM lens_log_vector_probe",
-                ("[0.1,0.2,0.3,0.4]",),
-            ).fetchone()
+            with self._open() as conn:
+                conn.execute(
+                    "CREATE TEMP TABLE lens_log_vector_probe (embedding F32_BLOB(4))"
+                )
+                conn.execute(
+                    "INSERT INTO lens_log_vector_probe (embedding) VALUES (vector32(?))",
+                    ("[0.1,0.2,0.3,0.4]",),
+                )
+                conn.execute(
+                    "SELECT vector_distance_cos(embedding, vector32(?)) FROM lens_log_vector_probe",
+                    ("[0.1,0.2,0.3,0.4]",),
+                ).fetchone()
         except Exception as exc:
             return LogIndexCapabilities(
                 driver_available=True,
@@ -435,135 +456,135 @@ class LogIndexStore:
         lines: list[LogLineRecord],
         chunks: list[LogChunkRecord],
     ) -> LogIngestResult:
-        conn = self.connect()
         indexed_lines = 0
         indexed_chunks = 0
-        for line in lines:
-            before = conn.execute(
-                "SELECT id FROM log_lines WHERE id = ?",
-                (line.id,),
-            ).fetchone()
-            conn.execute(
-                """
-                INSERT INTO log_lines (
-                    id, source_id, source_path, line_number, byte_offset, raw,
-                    raw_hash, content_hash, message, level, component, logger,
-                    session_id, agent_id, task_id, branch_id, timestamp_text,
-                    timestamp_sort, sent_at, seen_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    source_path=excluded.source_path,
-                    byte_offset=excluded.byte_offset,
-                    raw=excluded.raw,
-                    raw_hash=excluded.raw_hash,
-                    content_hash=excluded.content_hash,
-                    message=excluded.message,
-                    level=excluded.level,
-                    component=excluded.component,
-                    logger=excluded.logger,
-                    session_id=excluded.session_id,
-                    agent_id=excluded.agent_id,
-                    task_id=excluded.task_id,
-                    branch_id=excluded.branch_id,
-                    timestamp_text=excluded.timestamp_text,
-                    timestamp_sort=excluded.timestamp_sort,
-                    sent_at=excluded.sent_at,
-                    seen_at=excluded.seen_at
-                """,
-                (
-                    line.id,
-                    line.source_id,
-                    line.source_path,
-                    line.line_number,
-                    line.byte_offset,
-                    line.raw,
-                    line.raw_hash,
-                    line.content_hash,
-                    line.message,
-                    line.level,
-                    line.component,
-                    line.logger,
-                    line.session_id,
-                    line.agent_id,
-                    line.task_id,
-                    line.branch_id,
-                    line.timestamp_text,
-                    line.timestamp_sort,
-                    line.sent_at,
-                    line.seen_at,
-                ),
-            )
-            if before is None:
-                indexed_lines += 1
-        for chunk in chunks:
-            before = conn.execute(
-                "SELECT id FROM log_chunks WHERE id = ?",
-                (chunk.id,),
-            ).fetchone()
-            conn.execute(
-                """
-                INSERT INTO log_chunks (
-                    id, session_id, source_id, start_line_id, end_line_id,
-                    text, redaction_version, embedding_model, embedded_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    session_id=excluded.session_id,
-                    source_id=excluded.source_id,
-                    start_line_id=excluded.start_line_id,
-                    end_line_id=excluded.end_line_id,
-                    text=excluded.text,
-                    redaction_version=excluded.redaction_version,
-                    embedding_model=CASE
-                        WHEN log_chunks.text = excluded.text THEN log_chunks.embedding_model
-                        ELSE NULL
-                    END,
-                    embedded_at=CASE
-                        WHEN log_chunks.text = excluded.text THEN log_chunks.embedded_at
-                        ELSE NULL
-                    END,
-                    embedding=CASE
-                        WHEN log_chunks.text = excluded.text THEN log_chunks.embedding
-                        ELSE NULL
-                    END
-                """,
-                (
-                    chunk.id,
-                    chunk.session_id,
-                    chunk.source_id,
-                    chunk.start_line_id,
-                    chunk.end_line_id,
-                    chunk.text,
-                    chunk.redaction_version,
-                    chunk.embedding_model,
-                    chunk.embedded_at,
-                ),
-            )
-            if before is None:
-                indexed_chunks += 1
-            conn.execute(
-                "DELETE FROM log_chunk_lines WHERE chunk_id = ?",
-                (chunk.id,),
-            )
-            for position, line_id in enumerate(_line_ids_for_chunk(lines, chunk)):
+        with self._open() as conn:
+            for line in lines:
+                before = conn.execute(
+                    "SELECT id FROM log_lines WHERE id = ?",
+                    (line.id,),
+                ).fetchone()
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO log_chunk_lines (
-                        chunk_id, line_id, position
-                    ) VALUES (?, ?, ?)
+                    INSERT INTO log_lines (
+                        id, source_id, source_path, line_number, byte_offset, raw,
+                        raw_hash, content_hash, message, level, component, logger,
+                        session_id, agent_id, task_id, branch_id, timestamp_text,
+                        timestamp_sort, sent_at, seen_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        source_path=excluded.source_path,
+                        byte_offset=excluded.byte_offset,
+                        raw=excluded.raw,
+                        raw_hash=excluded.raw_hash,
+                        content_hash=excluded.content_hash,
+                        message=excluded.message,
+                        level=excluded.level,
+                        component=excluded.component,
+                        logger=excluded.logger,
+                        session_id=excluded.session_id,
+                        agent_id=excluded.agent_id,
+                        task_id=excluded.task_id,
+                        branch_id=excluded.branch_id,
+                        timestamp_text=excluded.timestamp_text,
+                        timestamp_sort=excluded.timestamp_sort,
+                        sent_at=excluded.sent_at,
+                        seen_at=excluded.seen_at
                     """,
-                    (chunk.id, line_id, position),
+                    (
+                        line.id,
+                        line.source_id,
+                        line.source_path,
+                        line.line_number,
+                        line.byte_offset,
+                        line.raw,
+                        line.raw_hash,
+                        line.content_hash,
+                        line.message,
+                        line.level,
+                        line.component,
+                        line.logger,
+                        line.session_id,
+                        line.agent_id,
+                        line.task_id,
+                        line.branch_id,
+                        line.timestamp_text,
+                        line.timestamp_sort,
+                        line.sent_at,
+                        line.seen_at,
+                    ),
                 )
-        conn.execute(
-            """
-            INSERT INTO log_sources (id, label, kind, available, updated_at)
-            VALUES (?, ?, 'file', 1, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                available=1,
-                updated_at=excluded.updated_at
-            """,
-            (source_id, source_id, _now_iso()),
-        )
-        conn.commit()
+                if before is None:
+                    indexed_lines += 1
+            for chunk in chunks:
+                before = conn.execute(
+                    "SELECT id FROM log_chunks WHERE id = ?",
+                    (chunk.id,),
+                ).fetchone()
+                conn.execute(
+                    """
+                    INSERT INTO log_chunks (
+                        id, session_id, source_id, start_line_id, end_line_id,
+                        text, redaction_version, embedding_model, embedded_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        session_id=excluded.session_id,
+                        source_id=excluded.source_id,
+                        start_line_id=excluded.start_line_id,
+                        end_line_id=excluded.end_line_id,
+                        text=excluded.text,
+                        redaction_version=excluded.redaction_version,
+                        embedding_model=CASE
+                            WHEN log_chunks.text = excluded.text THEN log_chunks.embedding_model
+                            ELSE NULL
+                        END,
+                        embedded_at=CASE
+                            WHEN log_chunks.text = excluded.text THEN log_chunks.embedded_at
+                            ELSE NULL
+                        END,
+                        embedding=CASE
+                            WHEN log_chunks.text = excluded.text THEN log_chunks.embedding
+                            ELSE NULL
+                        END
+                    """,
+                    (
+                        chunk.id,
+                        chunk.session_id,
+                        chunk.source_id,
+                        chunk.start_line_id,
+                        chunk.end_line_id,
+                        chunk.text,
+                        chunk.redaction_version,
+                        chunk.embedding_model,
+                        chunk.embedded_at,
+                    ),
+                )
+                if before is None:
+                    indexed_chunks += 1
+                conn.execute(
+                    "DELETE FROM log_chunk_lines WHERE chunk_id = ?",
+                    (chunk.id,),
+                )
+                for position, line_id in enumerate(_line_ids_for_chunk(lines, chunk)):
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO log_chunk_lines (
+                            chunk_id, line_id, position
+                        ) VALUES (?, ?, ?)
+                        """,
+                        (chunk.id, line_id, position),
+                    )
+            conn.execute(
+                """
+                INSERT INTO log_sources (id, label, kind, available, updated_at)
+                VALUES (?, ?, 'file', 1, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    available=1,
+                    updated_at=excluded.updated_at
+                """,
+                (source_id, source_id, _now_iso()),
+            )
+            conn.commit()
         return LogIngestResult(
             indexed_lines=indexed_lines,
             indexed_chunks=indexed_chunks,
@@ -576,59 +597,59 @@ class LogIndexStore:
         *,
         limit: int = 10_000,
     ) -> list[LogLineRecord]:
-        conn = self.connect()
-        rows = conn.execute(
-            """
-            SELECT * FROM log_lines
-            WHERE source_id = ?
-            AND (
-                level IS NULL OR level = ''
-                OR component IS NULL OR component = ''
-                OR timestamp_text IS NULL OR timestamp_text = ''
-                OR timestamp_sort IS NULL OR timestamp_sort = ''
-                OR message = raw
-                OR (
-                    agent_id IS NULL
-                    AND (
-                        raw LIKE '%agent_id=%'
-                        OR raw LIKE '%agentId=%'
-                        OR raw LIKE '%agent.id=%'
-                        OR raw LIKE '%Agent % initialized%'
-                        OR raw LIKE '%for agent %'
+        with self._open() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM log_lines
+                WHERE source_id = ?
+                AND (
+                    level IS NULL OR level = ''
+                    OR component IS NULL OR component = ''
+                    OR timestamp_text IS NULL OR timestamp_text = ''
+                    OR timestamp_sort IS NULL OR timestamp_sort = ''
+                    OR message = raw
+                    OR (
+                        agent_id IS NULL
+                        AND (
+                            raw LIKE '%agent_id=%'
+                            OR raw LIKE '%agentId=%'
+                            OR raw LIKE '%agent.id=%'
+                            OR raw LIKE '%Agent % initialized%'
+                            OR raw LIKE '%for agent %'
+                        )
+                    )
+                    OR (
+                        branch_id IS NULL
+                        AND raw LIKE '%branch_id=%'
                     )
                 )
-                OR (
-                    branch_id IS NULL
-                    AND raw LIKE '%branch_id=%'
-                )
-            )
-            ORDER BY seen_at DESC
-            LIMIT ?
-            """,
-            (source_id, limit),
-        ).fetchall()
+                ORDER BY seen_at DESC
+                LIMIT ?
+                """,
+                (source_id, limit),
+            ).fetchall()
         return [self._row_to_line(row) for row in rows]
 
     def delete_lines(self, *, source_id: str, session_id: str) -> None:
-        conn = self.connect()
-        conn.execute(
-            """
-            DELETE FROM log_chunk_lines
-            WHERE chunk_id IN (
-                SELECT id FROM log_chunks WHERE source_id = ? AND session_id = ?
+        with self._open() as conn:
+            conn.execute(
+                """
+                DELETE FROM log_chunk_lines
+                WHERE chunk_id IN (
+                    SELECT id FROM log_chunks WHERE source_id = ? AND session_id = ?
+                )
+                """,
+                (source_id, session_id),
             )
-            """,
-            (source_id, session_id),
-        )
-        conn.execute(
-            "DELETE FROM log_chunks WHERE source_id = ? AND session_id = ?",
-            (source_id, session_id),
-        )
-        conn.execute(
-            "DELETE FROM log_lines WHERE source_id = ? AND session_id = ?",
-            (source_id, session_id),
-        )
-        conn.commit()
+            conn.execute(
+                "DELETE FROM log_chunks WHERE source_id = ? AND session_id = ?",
+                (source_id, session_id),
+            )
+            conn.execute(
+                "DELETE FROM log_lines WHERE source_id = ? AND session_id = ?",
+                (source_id, session_id),
+            )
+            conn.commit()
 
     def search(
         self,
@@ -649,82 +670,82 @@ class LogIndexStore:
                 error=str(exc),
                 capabilities=self.capabilities_dto(),
             )
-        conn = self.connect()
-        use_sql_regex = False
-        try:
-            conn.create_function(
-                "lens_regex_match",
-                1,
-                lambda raw: 1 if compiled.search(str(raw or "")) else 0,
-            )
-            use_sql_regex = True
-        except Exception:
-            use_sql_regex = False
         effective_sources = _effective_sources(source, filters)
         if effective_sources == []:
             return LogSearchResult(
                 lines=[],
                 capabilities=self.capabilities_dto(),
             )
-        scope_mode, fallback_scope = self._scope_mode(
-            conn,
-            scope=scope,
-            session_id=session_id,
-            sources=effective_sources,
-        )
-        query = "SELECT * FROM log_lines"
-        clauses: list[str] = []
-        params: list[object] = []
-        _append_effective_source_filter(
-            clauses,
-            params,
-            column="source_id",
-            sources=effective_sources,
-        )
-        if scope_mode == "strict":
-            clauses.append("session_id = ?")
-            params.append(session_id or "")
-        elif scope_mode == "legacy":
-            clauses.append("(session_id IS NULL OR session_id = '')")
-        _append_column_filters(clauses, params, filters)
-        if use_sql_regex:
-            clauses.append("lens_regex_match(raw) = 1")
-        base_query = query
-        base_clauses = list(clauses)
-        base_params = list(params)
-        batch_size = max(limit * 10, 100)
-        cursor: tuple[str, str] | None = None
-        lines: list[LogLineRecord] = []
-        deduped_lines: list[LogLineRecord] = []
-        while len(deduped_lines) <= limit:
-            batch_query = base_query
-            batch_clauses = list(base_clauses)
-            batch_params = list(base_params)
-            if cursor is not None:
-                batch_clauses.append("(seen_at < ? OR (seen_at = ? AND id < ?))")
-                batch_params.extend([cursor[0], cursor[0], cursor[1]])
-            if batch_clauses:
-                batch_query += " WHERE " + " AND ".join(batch_clauses)
-            batch_query += " ORDER BY seen_at DESC, id DESC"
-            batch_query += " LIMIT ?"
-            batch_params.append(batch_size)
-            rows = conn.execute(
-                batch_query,
-                tuple(batch_params),
-            ).fetchall()
-            if not rows:
-                break
-            for row in rows:
-                data = _row_to_dict(row)
-                if use_sql_regex or compiled.search(str(data["raw"])):
-                    lines.append(self._row_to_line(row))
-                    deduped_lines = _dedupe_lines(lines)
-                    if len(deduped_lines) > limit:
-                        break
-            last = _row_to_dict(rows[-1])
-            cursor = (str(last["seen_at"]), str(last["id"]))
-            if len(rows) < batch_size or len(deduped_lines) > limit:
-                break
+        with self._open() as conn:
+            use_sql_regex = False
+            try:
+                conn.create_function(
+                    "lens_regex_match",
+                    1,
+                    lambda raw: 1 if compiled.search(str(raw or "")) else 0,
+                )
+                use_sql_regex = True
+            except Exception:
+                use_sql_regex = False
+            scope_mode, fallback_scope = self._scope_mode(
+                conn,
+                scope=scope,
+                session_id=session_id,
+                sources=effective_sources,
+            )
+            query = "SELECT * FROM log_lines"
+            clauses: list[str] = []
+            params: list[object] = []
+            _append_effective_source_filter(
+                clauses,
+                params,
+                column="source_id",
+                sources=effective_sources,
+            )
+            if scope_mode == "strict":
+                clauses.append("session_id = ?")
+                params.append(session_id or "")
+            elif scope_mode == "legacy":
+                clauses.append("(session_id IS NULL OR session_id = '')")
+            _append_column_filters(clauses, params, filters)
+            if use_sql_regex:
+                clauses.append("lens_regex_match(raw) = 1")
+            base_query = query
+            base_clauses = list(clauses)
+            base_params = list(params)
+            batch_size = max(limit * 10, 100)
+            cursor: tuple[str, str] | None = None
+            lines: list[LogLineRecord] = []
+            deduped_lines: list[LogLineRecord] = []
+            while len(deduped_lines) <= limit:
+                batch_query = base_query
+                batch_clauses = list(base_clauses)
+                batch_params = list(base_params)
+                if cursor is not None:
+                    batch_clauses.append("(seen_at < ? OR (seen_at = ? AND id < ?))")
+                    batch_params.extend([cursor[0], cursor[0], cursor[1]])
+                if batch_clauses:
+                    batch_query += " WHERE " + " AND ".join(batch_clauses)
+                batch_query += " ORDER BY seen_at DESC, id DESC"
+                batch_query += " LIMIT ?"
+                batch_params.append(batch_size)
+                rows = conn.execute(
+                    batch_query,
+                    tuple(batch_params),
+                ).fetchall()
+                if not rows:
+                    break
+                for row in rows:
+                    data = _row_to_dict(row)
+                    if use_sql_regex or compiled.search(str(data["raw"])):
+                        lines.append(self._row_to_line(row))
+                        deduped_lines = _dedupe_lines(lines)
+                        if len(deduped_lines) > limit:
+                            break
+                last = _row_to_dict(rows[-1])
+                cursor = (str(last["seen_at"]), str(last["id"]))
+                if len(rows) < batch_size or len(deduped_lines) > limit:
+                    break
         deduped_lines = _dedupe_lines(lines)
         return LogSearchResult(
             lines=deduped_lines[:limit],
@@ -758,51 +779,51 @@ class LogIndexStore:
                 capabilities=caps,
             )
         query_embedding = self.embedding_provider.embed([query])[0]
-        conn = self.connect()
-        scope_mode, fallback_scope = self._scope_mode(
-            conn,
-            scope=scope,
-            session_id=session_id,
-            sources=effective_sources,
-        )
-        vector = _vector_literal(query_embedding)
-        sql = (
-            "SELECT *, vector_distance_cos(embedding, vector32(?)) AS distance "
-            "FROM log_chunks WHERE embedding IS NOT NULL"
-        )
-        clauses: list[str] = []
-        params: list[object] = [vector]
-        _append_effective_source_filter(
-            clauses,
-            params,
-            column="source_id",
-            sources=effective_sources,
-        )
-        if scope_mode == "strict":
-            clauses.append("session_id = ?")
-            params.append(session_id or "")
-        elif scope_mode == "legacy":
-            clauses.append("(session_id IS NULL OR session_id = '')")
-        _append_semantic_line_filter_exists(clauses, params, filters)
-        if clauses:
-            sql += " AND " + " AND ".join(clauses)
-        sql += " ORDER BY distance ASC LIMIT ?"
-        params.append(limit)
-        rows = conn.execute(sql, tuple(params)).fetchall()
-        hits = []
-        for row in rows:
-            data = _row_to_dict(row)
-            chunk = self._row_to_chunk(row)
-            lines = self._lines_for_chunk(conn, chunk, filters=filters)
-            if not lines:
-                continue
-            hits.append(
-                LogSemanticSearchHit(
-                    chunk=chunk,
-                    lines=lines,
-                    distance=float(data.get("distance") or 0.0),
-                )
+        with self._open() as conn:
+            scope_mode, fallback_scope = self._scope_mode(
+                conn,
+                scope=scope,
+                session_id=session_id,
+                sources=effective_sources,
             )
+            vector = _vector_literal(query_embedding)
+            sql = (
+                "SELECT *, vector_distance_cos(embedding, vector32(?)) AS distance "
+                "FROM log_chunks WHERE embedding IS NOT NULL"
+            )
+            clauses: list[str] = []
+            params: list[object] = [vector]
+            _append_effective_source_filter(
+                clauses,
+                params,
+                column="source_id",
+                sources=effective_sources,
+            )
+            if scope_mode == "strict":
+                clauses.append("session_id = ?")
+                params.append(session_id or "")
+            elif scope_mode == "legacy":
+                clauses.append("(session_id IS NULL OR session_id = '')")
+            _append_semantic_line_filter_exists(clauses, params, filters)
+            if clauses:
+                sql += " AND " + " AND ".join(clauses)
+            sql += " ORDER BY distance ASC LIMIT ?"
+            params.append(limit)
+            rows = conn.execute(sql, tuple(params)).fetchall()
+            hits = []
+            for row in rows:
+                data = _row_to_dict(row)
+                chunk = self._row_to_chunk(row)
+                lines = self._lines_for_chunk(conn, chunk, filters=filters)
+                if not lines:
+                    continue
+                hits.append(
+                    LogSemanticSearchHit(
+                        chunk=chunk,
+                        lines=lines,
+                        distance=float(data.get("distance") or 0.0),
+                    )
+                )
         return LogSemanticSearchResult(
             hits=hits,
             unavailable_reason=None,
@@ -817,86 +838,86 @@ class LogIndexStore:
         session_id: str | None,
         source: str,
     ) -> LogFacetResult:
-        conn = self.connect()
         effective_sources = _effective_sources(source, None)
         if effective_sources == []:
             return LogFacetResult()
-        scope_mode, _fallback_scope = self._scope_mode(
-            conn,
-            scope=scope,
-            session_id=session_id,
-            sources=effective_sources,
-        )
-        clauses: list[str] = []
-        params: list[object] = []
-        _append_effective_source_filter(
-            clauses,
-            params,
-            column="source_id",
-            sources=effective_sources,
-        )
-        if scope_mode == "strict":
-            clauses.append("session_id = ?")
-            params.append(session_id or "")
-        elif scope_mode == "legacy":
-            clauses.append("(session_id IS NULL OR session_id = '')")
-        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        with self._open() as conn:
+            scope_mode, _fallback_scope = self._scope_mode(
+                conn,
+                scope=scope,
+                session_id=session_id,
+                sources=effective_sources,
+            )
+            clauses: list[str] = []
+            params: list[object] = []
+            _append_effective_source_filter(
+                clauses,
+                params,
+                column="source_id",
+                sources=effective_sources,
+            )
+            if scope_mode == "strict":
+                clauses.append("session_id = ?")
+                params.append(session_id or "")
+            elif scope_mode == "legacy":
+                clauses.append("(session_id IS NULL OR session_id = '')")
+            where = " WHERE " + " AND ".join(clauses) if clauses else ""
 
-        def distinct_values(column: str) -> list[str]:
-            column_clause = f"{column} IS NOT NULL AND {column} != ''"
-            query = f"SELECT DISTINCT {column} AS value FROM log_lines"
-            if where:
-                query += where + f" AND {column_clause}"
-            else:
-                query += f" WHERE {column_clause}"
-            query += f" ORDER BY {column} ASC"
-            rows = conn.execute(query, tuple(params)).fetchall()
-            return [str(_row_to_dict(row)["value"]) for row in rows]
+            def distinct_values(column: str) -> list[str]:
+                column_clause = f"{column} IS NOT NULL AND {column} != ''"
+                query = f"SELECT DISTINCT {column} AS value FROM log_lines"
+                if where:
+                    query += where + f" AND {column_clause}"
+                else:
+                    query += f" WHERE {column_clause}"
+                query += f" ORDER BY {column} ASC"
+                rows = conn.execute(query, tuple(params)).fetchall()
+                return [str(_row_to_dict(row)["value"]) for row in rows]
 
-        time_query = (
-            "SELECT MIN(NULLIF(timestamp_sort, '')) AS min_time, "
-            "MAX(NULLIF(timestamp_sort, '')) AS max_time FROM log_lines"
-            + where
-        )
-        time_row = conn.execute(time_query, tuple(params)).fetchone()
-        time_data = _row_to_dict(time_row) if time_row is not None else {}
-        return LogFacetResult(
-            sources=distinct_values("source_id"),
-            levels=distinct_values("level"),
-            components=distinct_values("component"),
-            min_time=time_data.get("min_time"),
-            max_time=time_data.get("max_time"),
-        )
+            time_query = (
+                "SELECT MIN(NULLIF(timestamp_sort, '')) AS min_time, "
+                "MAX(NULLIF(timestamp_sort, '')) AS max_time FROM log_lines"
+                + where
+            )
+            time_row = conn.execute(time_query, tuple(params)).fetchone()
+            time_data = _row_to_dict(time_row) if time_row is not None else {}
+            return LogFacetResult(
+                sources=distinct_values("source_id"),
+                levels=distinct_values("level"),
+                components=distinct_values("component"),
+                min_time=time_data.get("min_time"),
+                max_time=time_data.get("max_time"),
+            )
 
     def embed_pending_chunks(self, *, limit: int = 100) -> int:
         if not self.capabilities().semantic_available:
             return 0
-        conn = self.connect()
-        rows = conn.execute(
-            "SELECT id, text FROM log_chunks WHERE embedding IS NULL ORDER BY id LIMIT ?",
-            (limit,),
-        ).fetchall()
-        if not rows:
-            return 0
-        embeddings = self.embedding_provider.embed(
-            [str(_row_to_dict(row)["text"]) for row in rows]
-        )
-        for row, embedding in zip(rows, embeddings):
-            conn.execute(
-                """
-                UPDATE log_chunks
-                SET embedding = vector32(?), embedding_model = ?, embedded_at = ?
-                WHERE id = ?
-                """,
-                (
-                    _vector_literal(embedding),
-                    self.embedding_provider.model,
-                    _now_iso(),
-                    _row_to_dict(row)["id"],
-                ),
+        with self._open() as conn:
+            rows = conn.execute(
+                "SELECT id, text FROM log_chunks WHERE embedding IS NULL ORDER BY id LIMIT ?",
+                (limit,),
+            ).fetchall()
+            if not rows:
+                return 0
+            embeddings = self.embedding_provider.embed(
+                [str(_row_to_dict(row)["text"]) for row in rows]
             )
-        conn.commit()
-        return len(rows)
+            for row, embedding in zip(rows, embeddings):
+                conn.execute(
+                    """
+                    UPDATE log_chunks
+                    SET embedding = vector32(?), embedding_model = ?, embedded_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        _vector_literal(embedding),
+                        self.embedding_provider.model,
+                        _now_iso(),
+                        _row_to_dict(row)["id"],
+                    ),
+                )
+            conn.commit()
+            return len(rows)
 
     def window(
         self,
@@ -908,25 +929,25 @@ class LogIndexStore:
         scope: str,
         session_id: str | None,
     ) -> LogWindowResult:
-        conn = self.connect()
-        scope_mode, fallback_scope = self._scope_mode(
-            conn,
-            scope=scope,
-            session_id=session_id,
-            sources=[source_id],
-        )
-        params: list[object] = [source_id, line_number - before, line_number + after]
-        query = (
-            "SELECT * FROM log_lines WHERE source_id = ? "
-            "AND line_number BETWEEN ? AND ?"
-        )
-        if scope_mode == "strict":
-            query += " AND session_id = ?"
-            params.append(session_id or "")
-        elif scope_mode == "legacy":
-            query += " AND (session_id IS NULL OR session_id = '')"
-        query += " ORDER BY line_number ASC"
-        rows = conn.execute(query, tuple(params)).fetchall()
+        with self._open() as conn:
+            scope_mode, fallback_scope = self._scope_mode(
+                conn,
+                scope=scope,
+                session_id=session_id,
+                sources=[source_id],
+            )
+            params: list[object] = [source_id, line_number - before, line_number + after]
+            query = (
+                "SELECT * FROM log_lines WHERE source_id = ? "
+                "AND line_number BETWEEN ? AND ?"
+            )
+            if scope_mode == "strict":
+                query += " AND session_id = ?"
+                params.append(session_id or "")
+            elif scope_mode == "legacy":
+                query += " AND (session_id IS NULL OR session_id = '')"
+            query += " ORDER BY line_number ASC"
+            rows = conn.execute(query, tuple(params)).fetchall()
         lines = _dedupe_window_lines(
             [self._row_to_line(row) for row in rows],
             target_line_number=line_number,

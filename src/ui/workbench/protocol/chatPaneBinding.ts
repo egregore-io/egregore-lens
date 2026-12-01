@@ -400,6 +400,29 @@ export function chatPaneBindingKey(binding: ChatPaneBinding): string {
   return `${binding.resolverId}:${stableStringify(normalizedTargetForBinding(binding))}`;
 }
 
+export const EGREGORE_SESSION_RESOLVER_ID = "egregore.session";
+const LEGACY_NEXUS_SIDE_CHAT_ID_PREFIX = "extension:lens.nexus:nexus-side-chat:";
+
+export function egregoreSessionChatBinding(sessionId: string): ChatPaneBinding {
+  return {
+    resolverId: EGREGORE_SESSION_RESOLVER_ID,
+    target: { sessionId },
+  };
+}
+
+export function egregoreSessionIdFromTargetBinding(
+  binding: ChatPaneBinding | null | undefined,
+): string | null {
+  if (!binding || binding.resolverId !== EGREGORE_SESSION_RESOLVER_ID) {
+    return null;
+  }
+  const target = binding.target;
+  if (!target || typeof target.sessionId !== "string") return null;
+  if (target.agentId !== undefined) return null;
+  const sessionId = target.sessionId.trim();
+  return sessionId || null;
+}
+
 export function chatPaneBindingSurfaceId(
   baseSurfaceId: string,
   binding: ChatPaneBinding,
@@ -410,9 +433,9 @@ export function chatPaneBindingSurfaceId(
 /**
  * Classify whether `surfaceId` was deterministically derived from `binding`
  * via `chatPaneBindingSurfaceId(...)`:
- * - `"canonical"`: suffix matches the normalized binding key hash
- * - `"legacy-alias"`: suffix matches the un-normalized raw binding key hash
- *   (and differs from the canonical hash)
+ * - `"canonical"`: suffix matches the normalized binding key hash (on a non-legacy surface id)
+ * - `"legacy-alias"`: suffix matches the un-normalized raw binding key hash,
+ *   OR uses the retired `extension:lens.nexus:nexus-side-chat:` deterministic prefix
  * - `null`: independently minted surface id (such as an intentional split pane)
  */
 export function chatPaneBindingSurfaceIdKind(
@@ -420,13 +443,14 @@ export function chatPaneBindingSurfaceIdKind(
   binding: ChatPaneBinding,
 ): "canonical" | "legacy-alias" | null {
   if (!isChatPaneBinding(binding)) return null;
+  const isLegacySideChatId = surfaceId.startsWith(LEGACY_NEXUS_SIDE_CHAT_ID_PREFIX);
   const canonicalKey = chatPaneBindingKey(binding);
   const canonicalSuffix = `:chat-${hashString(canonicalKey)}`;
   if (
     surfaceId.length > canonicalSuffix.length &&
     surfaceId.endsWith(canonicalSuffix)
   ) {
-    return "canonical";
+    return isLegacySideChatId ? "legacy-alias" : "canonical";
   }
   const rawKey = `${binding.resolverId}:${stableStringify(binding.target)}`;
   if (rawKey !== canonicalKey) {

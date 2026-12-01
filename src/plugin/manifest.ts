@@ -12,6 +12,7 @@ export type {
   PluginChrome,
   PluginCommandContribution,
   PluginContributes,
+  PluginFileEditorContribution,
   PluginId,
   PluginManifest,
   PluginManifestValidationResult,

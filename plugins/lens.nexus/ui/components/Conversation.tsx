@@ -6,6 +6,7 @@
 // the gateway read projection.
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -15,6 +16,11 @@ import {
 } from "react";
 import { Clock, RotateCcw, Send, TriangleAlert } from "lucide-react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
+import {
+  SurfaceFrameContext,
+  useSurfaceFramePlacement,
+  useSurfaceFrameUnderAppHeader,
+} from "@/ui/workbench/frame/surfaceHeader";
 import { ReferenceScope } from "@/ui/features/references/ReferenceLink";
 import { useChatRowReveal } from "@/ui/features/chat/lens-copilot/revealChatRow";
 import { conversationReferenceScope, loadedMessagesOf } from "../nexusReferences";
@@ -24,6 +30,7 @@ import type { InteractiveElementInstance } from "@/ui/features/chat/interactive/
 import { LaneQuestionStatus } from "../LaneQuestionStatus";
 import { agentTerminalEndpoint } from "../terminalEndpoint";
 import { projectNexusInteractive } from "../interactiveElements";
+import { AuxNoticeStrip } from "@/ui/features/chat/composer/AuxNoticeStrip";
 import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
@@ -58,6 +65,17 @@ import { ThreadBrief } from "../threadBrief";
 import { GatewayOfflineMark } from "./StatusBanner";
 import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
+import {
+  bannerDismissKey,
+  formatLoadErrorBanner,
+  formatModelRetryBanner,
+  formatQueueAuthorityBanner,
+  formatRecordingWarningBanner,
+  pruneDismissedCategory,
+  resolveConversationBanners,
+  type ConversationBannerCandidate,
+  type ConversationBannerCategory,
+} from "./conversationBanners";
 import {
   CompactingStrip,
   compactingTooltip,
@@ -180,25 +198,163 @@ function newDraft() {
 }
 type HeldDraft = ReturnType<typeof newDraft>;
 
+/**
+ * T-641: Active compaction is surfaced in the lane chrome (CompactingStrip /
+ * composer cue). Suppressing `phase: "started"` compaction rows from the
+ * rendered transcript prevents duplicate spinning pills stacked above the
+ * composer cue and guarantees no orphaned spinner lingers when an agent is
+ * parked or offline. Completed (`phase: "ended"`) historical markers remain
+ * visible, and any `gapBefore` divider on a suppressed row carries forward.
+ */
+function filterActiveCompactionTranscriptRows<
+  T extends { channel?: "reasoning" | "compaction" | null; compaction?: { phase?: string } | null; gapBefore?: boolean },
+>(rows: readonly T[]): T[] {
+  let hasStartedCompaction = false;
+  for (const row of rows) {
+    if (row.channel === "compaction" && row.compaction?.phase === "started") {
+      hasStartedCompaction = true;
+      break;
+    }
+  }
+  if (!hasStartedCompaction) return rows as T[];
+  const filtered: T[] = [];
+  let carryGap = false;
+  for (const row of rows) {
+    if (row.channel === "compaction" && row.compaction?.phase === "started") {
+      if (row.gapBefore) carryGap = true;
+      continue;
+    }
+    if (carryGap) {
+      filtered.push(row.gapBefore ? row : { ...row, gapBefore: true });
+      carryGap = false;
+    } else {
+      filtered.push(row);
+    }
+  }
+  return filtered;
+}
+
+const activeSessionDrafts = new WeakMap<
+  NexusUi,
+  Map<
+    string,
+    {
+      draft: HeldDraft;
+      transferKey: string | null;
+      viewer: string | null;
+      gateway: string | null;
+    }
+  >
+>();
+
+function sessionDraftTransferKey(input: {
+  gatewayUrl?: string | null;
+  agentId?: string | null;
+  sessionId?: string | null;
+}): string | null {
+  const gatewayUrl = typeof input.gatewayUrl === "string" ? input.gatewayUrl.trim() : "";
+  const agentId = typeof input.agentId === "string" ? input.agentId.trim() : "";
+  const sessionId = typeof input.sessionId === "string" ? input.sessionId.trim() : "";
+  if (!gatewayUrl || !agentId || !sessionId) return null;
+  return JSON.stringify([gatewayUrl, agentId, sessionId]);
+}
+
 export function makeConversation(
   ui: NexusUi,
-  surfaceRole: NexusSurfaceRole = "main",
+  defaultSurfaceRole: NexusSurfaceRole = "main",
 ) {
-  const LiveConversation = makeLiveConversation(ui, surfaceRole);
+  const LiveConversation = makeLiveConversation(ui);
   return function Conversation(props: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
+    const framePlacement = useSurfaceFramePlacement();
+    const effectiveSurfaceRole: NexusSurfaceRole =
+      defaultSurfaceRole === "side" ||
+      framePlacement === "rail" ||
+      framePlacement === "overlay"
+        ? "side"
+        : "main";
     const viewer = ui.store.cacheAuthority;
-    const { mode, gatewayUrl, target, agentId, sessionId, me } = props.params;
-    const member = mode === "session" && !agentId && !sessionId && typeof target === "string"
+    const frameSurfaceId = useContext(SurfaceFrameContext)?.key ?? null;
+    const params = props.params;
+    const { mode, gatewayUrl, target: rawTarget, agentId, sessionId, me, sourceSurfaceId } = params;
+    const target = typeof rawTarget === "string" ? rawTarget : "";
+    const bindingKind = classifySideChatBinding(props.chatBinding);
+    const exact = bindingKind.kind === "exact" ? bindingKind.identity : null;
+    const exactThread = bindingKind.kind === "exact-thread" ? bindingKind.identity : null;
+    const mismatched =
+      bindingKind.kind === "malformed" ||
+      (exact !== null && !exactAgentParamsAgree(exact, params)) ||
+      (exactThread !== null && !exactThreadParamsAgree(exactThread, params));
+    const currentName =
+      exact &&
+      !mismatched &&
+      snapshot.status?.connected === true &&
+      snapshot.status.gatewayUrl === exact.gatewayUrl
+        ? ui.memberForAgent(target, { agentId: exact.agentId, sessionId: exact.sessionId })?.name.trim() ?? ""
+        : "";
+    const { updateParams } = props;
+    useEffect(() => {
+      if (currentName && currentName !== target) {
+        updateParams({ target: currentName }, { title: conversationTitle("session", currentName) });
+      }
+    }, [currentName, target, updateParams]);
+    const member = mode === "session" && !agentId && !sessionId && target
       ? ui.memberForAgent(target) : null;
-    const drafts = useMemo(() => ({
-      viewer: null as string | null,
-      gateway: null as string | null,
-      current: newDraft(),
-    }), [mode, gatewayUrl, target, agentId, sessionId, me, member?.agentId, member?.sessionId]);
+    const gateway = snapshot.status?.gatewayUrl;
+    const resolvedGateway =
+      typeof gatewayUrl === "string" && gatewayUrl.trim()
+        ? gatewayUrl.trim()
+        : (gateway ?? "");
+    const resolvedAgentId =
+      typeof agentId === "string" && agentId.trim()
+        ? agentId.trim()
+        : (member?.agentId ?? "");
+    const resolvedSessionId =
+      typeof sessionId === "string" && sessionId.trim()
+        ? sessionId.trim()
+        : (member?.sessionId ?? "");
+    const transferKey =
+      mode === "session"
+        ? sessionDraftTransferKey({
+            gatewayUrl: resolvedGateway,
+            agentId: resolvedAgentId,
+            sessionId: resolvedSessionId,
+          })
+        : null;
+    const draftKey = frameSurfaceId
+      ? `surface:${frameSurfaceId}`
+      : transferKey
+        ? `session:${transferKey}`
+        : null;
+    const requestedSourceKey =
+      typeof sourceSurfaceId === "string" && sourceSurfaceId.trim()
+        ? `surface:${sourceSurfaceId.trim()}`
+        : null;
+    const drafts = useMemo(() => {
+      if (transferKey && ui.consumeDraftTransferForSession?.(transferKey, frameSurfaceId)) {
+        const activeMap = activeSessionDrafts.get(ui);
+        const held =
+          (requestedSourceKey ? activeMap?.get(requestedSourceKey) : undefined) ??
+          (draftKey ? activeMap?.get(draftKey) : undefined);
+        const sameSession = held?.transferKey === transferKey;
+        const sameViewer = !held?.viewer || held.viewer === viewer;
+        const sameGateway = !held?.gateway || !gateway || held.gateway === gateway;
+        if (held && sameSession && sameViewer && sameGateway) {
+          return {
+            viewer: held.viewer,
+            gateway: held.gateway,
+            current: held.draft,
+          };
+        }
+      }
+      return {
+        viewer: null as string | null,
+        gateway: null as string | null,
+        current: newDraft(),
+      };
+    }, [mode, gatewayUrl, target, agentId, sessionId, me, member?.agentId, member?.sessionId]);
     // Typing before first sign-in belongs to the open editor. Only replacing
     // a previously verified viewer retires that editor and its held text.
-    const gateway = snapshot.status?.gatewayUrl;
     if ((drafts.viewer && viewer !== drafts.viewer) || (drafts.gateway && gateway && gateway !== drafts.gateway)) {
       drafts.current = newDraft();
       drafts.viewer = null;
@@ -209,16 +365,58 @@ export function makeConversation(
     const draft = drafts.current;
     useEffect(() => {
       draft.mounts++;
+      if (draftKey) {
+        let activeMap = activeSessionDrafts.get(ui);
+        if (!activeMap) {
+          activeMap = new Map();
+          activeSessionDrafts.set(ui, activeMap);
+        }
+        if (
+          requestedSourceKey &&
+          requestedSourceKey !== draftKey &&
+          activeMap.get(requestedSourceKey)?.draft === draft
+        ) {
+          activeMap.delete(requestedSourceKey);
+        }
+        activeMap.set(draftKey, {
+          draft,
+          transferKey,
+          viewer: drafts.viewer,
+          gateway: drafts.gateway,
+        });
+      }
       return () => {
         draft.mounts--;
-        // A StrictMode effect remount immediately reacquires the same pane.
-        queueMicrotask(() => { if (!draft.mounts) draft.store.dispose(); });
+        // A StrictMode effect remount or move handoff immediately reacquires the same draft.
+        queueMicrotask(() => {
+          if (!draft.mounts) {
+            if (draftKey) {
+              const activeMap = activeSessionDrafts.get(ui);
+              if (activeMap?.get(draftKey)?.draft === draft) {
+                activeMap.delete(draftKey);
+              }
+            }
+            draft.store.dispose();
+          }
+        });
       };
-    }, [draft]);
-    if (snapshot.gatewayOffline) {
-      return <OfflineConversation ui={ui} params={props.params} snapshot={snapshot} surfaceRole={surfaceRole} />;
+    }, [draft, draftKey, requestedSourceKey, transferKey]);
+    if (mismatched) {
+      // Nothing loads: no history read, observer, composer or controls.
+      return (
+        <div className="nx-main" data-testid="nexus-side-chat-unavailable">
+          <div className="nx-banner" role="status">
+            {exactThread || mode === "thread"
+              ? "Unavailable. Reopen this thread from its project."
+              : "Unavailable. Reopen this agent from its project."}
+          </div>
+        </div>
+      );
     }
-    return <LiveConversation {...props} snapshot={snapshot} draft={draft} />;
+    if (snapshot.gatewayOffline) {
+      return <OfflineConversation ui={ui} params={params} snapshot={snapshot} surfaceRole={effectiveSurfaceRole} />;
+    }
+    return <LiveConversation {...props} snapshot={snapshot} draft={draft} surfaceRole={effectiveSurfaceRole} />;
   };
 }
 
@@ -227,6 +425,8 @@ export function makeConversation(
 function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
   ui: NexusUi; params: SurfaceRenderProps["params"]; snapshot: NexusSnapshot; surfaceRole: NexusSurfaceRole;
 }) {
+  const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
+  const needsAppHeaderInset = frameUnderAppHeader ?? surfaceRole !== "side";
   const target = typeof params.target === "string" ? params.target : "";
   const mode = params.mode === "session" || params.mode === "dm" ? params.mode : "thread";
   const gateway = snapshot.status?.gatewayUrl;
@@ -255,26 +455,45 @@ function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
   }
   const identity = rows.length ? ui.resolveConversationIdentity(mode, target, authority) : null;
   const contract = identity && buildNexusChatContract({
-    chatPlane: ui.ctx.chatPlane!, mode, target, identity, operatorName: operator, rows, surfaceRole,
+    chatPlane: ui.ctx.chatPlane!, mode, target, identity, operatorName: operator,
+    rows: filterActiveCompactionTranscriptRows(rows), surfaceRole,
     readOnly: true, inFlight: false,
     onSubmit: async () => { throw new Error("Gateway offline"); },
   });
   return (
-    <div className="nx-main" data-testid="nexus-conversation">
-      <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
+    <div
+      className="nx-main"
+      data-testid="nexus-conversation"
+      data-standalone={needsAppHeaderInset && (!contract || !identity) ? "true" : undefined}
+    >
       {contract && identity ? (
-        <ChatPanel contract={contract} surfaceId={identity.surfaceId} className="nx-chat-plane" />
+        <ChatPanel
+          contract={contract}
+          surfaceId={identity.surfaceId}
+          className="nx-chat-plane"
+          topChromeInsetPx={needsAppHeaderInset ? undefined : 0}
+          header={
+            <div className="nx-conversation-banners" data-testid="nexus-conversation-banners">
+              <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
+            </div>
+          }
+        />
       ) : (
-        <span className="nx-rail-empty">
-          {sameGateway ? "No saved messages for this conversation." : "This conversation is linked to another Gateway."}
-        </span>
+        <>
+          <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
+          <span className="nx-rail-empty">
+            {sameGateway ? "No saved messages for this conversation." : "This conversation is linked to another Gateway."}
+          </span>
+        </>
       )}
     </div>
   );
 }
 
-function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
-  return function NexusConversation({ params, active, snapshot, draft }: SurfaceRenderProps & { snapshot: NexusSnapshot; draft: HeldDraft }) {
+function makeLiveConversation(ui: NexusUi) {
+  return function NexusConversation({ params, chatBinding, active, close, snapshot, draft, surfaceRole }: SurfaceRenderProps & { snapshot: NexusSnapshot; draft: HeldDraft; surfaceRole: NexusSurfaceRole }) {
+    const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
+    const needsAppHeaderInset = frameUnderAppHeader ?? surfaceRole !== "side";
     // In-place sign-in (Prism, dm m_4079e6ae): the human gets blocked HERE,
     // mid-conversation — a dashboard-only affordance doesn't repair the
     // failing surface. Keyed off backend write-auth readiness, never the
@@ -387,6 +606,16 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       const sessionId = member?.sessionId?.trim() ?? "";
       return agentId && sessionId ? { agentId, sessionId } : undefined;
     }, [explicitSessionAuthority, linkedGatewayUrl, linkedSourceBlocked, mode, snapshot.members, target, ui]);
+    useSyncExternalStore(
+      ui.onUnretainedSessionChange ?? NO_DELETED_SUB,
+      ui.unretainedSessionVersionSnapshot ?? NO_DELETED_VERSION,
+      ui.unretainedSessionVersionSnapshot ?? NO_DELETED_VERSION,
+    );
+    const sessionUnretained =
+      mode === "session" &&
+      !linkedSourceBlocked &&
+      Boolean(sessionAuthority) &&
+      Boolean(ui.isSessionUnretained?.(target, sessionAuthority));
     const conversationIdentity = useMemo(
       () => ui.resolveConversationIdentity(mode, target, sessionAuthority),
       [
@@ -412,7 +641,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     );
     const runtimeSnapshot = useRuntimeSnapshot(
       ui.ctx,
-      mode === "session" && sessionAuthority && status?.connected && status.gatewayUrl
+      mode === "session" && !sessionUnretained && sessionAuthority && status?.connected && status.gatewayUrl
         ? {
             gatewayUrl: expectedRuntimeGateway,
             agentId: sessionAuthority.agentId,
@@ -567,28 +796,106 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     // and scoped the members pane to threads no longer on screen.
     // A linked thread claims no lane: the lane's thread brief and members
     // scope read by name on whatever Gateway is connected.
-    const linkedThread = mode === "thread" && linkedGatewayUrl !== null;
+    const linkedThread = mode === "thread" && surfaceRole === "side" && linkedGatewayUrl !== null;
     useEffect(() => {
-      if (!active || !target || linkedSourceBlocked || linkedThread) return;
+      if (!active || !target || linkedSourceBlocked || linkedThread || sessionUnretained) return;
       ui.claimLane(mode, target, sessionAuthority);
       return () => ui.releaseLane(mode, target, sessionAuthority);
-    }, [active, linkedSourceBlocked, linkedThread, mode, sessionAuthority, target, ui]);
+    }, [active, linkedSourceBlocked, linkedThread, mode, sessionAuthority, sessionUnretained, target, ui]);
     // Sessions open ON THE TRANSCRIPT in the main lane — the brief rides
     // the right rail (i chip) via openAgentSession (Owner 2026-07-05:
     // clicking an agent must never hide messages/history). Brief-in-main
     // only on an explicit view:"brief" request.
     const [brief, setBrief] = useState<string | null>(() =>
-      mode === "session" && target && params.view === "brief" ? target : null,
+      (mode === "session" || (surfaceRole === "side" && mode === "dm")) &&
+      target &&
+      params.view === "brief"
+        ? target
+        : null,
     );
     const [briefFromChat, setBriefFromChat] = useState(false);
     const [briefInitialTab, setBriefInitialTab] = useState<"drilldown" | "tasks" | "session" | "details">("drilldown");
     useEffect(() => {
       setBrief(
-        mode === "session" && target && params.view === "brief" ? target : null,
+        (mode === "session" || (surfaceRole === "side" && mode === "dm")) &&
+          target &&
+          params.view === "brief"
+          ? target
+          : null,
       );
       setBriefFromChat(false);
       setBriefInitialTab("drilldown");
-    }, [mode, target, params.view]);
+    }, [mode, surfaceRole, target, params.view]);
+    useEffect(() => {
+      if (surfaceRole !== "side") return;
+      const onInspect = (event: Event) => {
+        if (!(event instanceof CustomEvent)) return;
+        const detail = event.detail as {
+          extensionId?: string;
+          extensionSurfaceId?: string;
+          params?: SurfaceRenderProps["params"];
+          chatBinding?: SurfaceRenderProps["chatBinding"];
+        };
+        if (
+          detail?.extensionSurfaceId !== "nexus-conversation" &&
+          detail?.extensionSurfaceId !== "nexus-side-chat"
+        ) {
+          return;
+        }
+        if (
+          detail.chatBinding &&
+          chatBinding &&
+          detail.chatBinding.resolverId !== chatBinding.resolverId
+        ) {
+          return;
+        }
+        if (
+          detail.params &&
+          (detail.params.mode !== params.mode ||
+            detail.params.target !== params.target ||
+            detail.params.me !== params.me ||
+            detail.params.agentId !== params.agentId ||
+            detail.params.sessionId !== params.sessionId ||
+            detail.params.gatewayUrl !== params.gatewayUrl)
+        ) {
+          return;
+        }
+        if ((mode === "dm" || mode === "session") && target) {
+          setBrief((previous) => {
+            const next = previous ? null : target;
+            setBriefFromChat(next !== null);
+            return next;
+          });
+        }
+      };
+      window.addEventListener("lens:pane-tab-inspect", onInspect);
+      return () => window.removeEventListener("lens:pane-tab-inspect", onInspect);
+    }, [
+      chatBinding,
+      mode,
+      params.agentId,
+      params.gatewayUrl,
+      params.me,
+      params.mode,
+      params.sessionId,
+      params.target,
+      surfaceRole,
+      target,
+    ]);
+    useEffect(() => {
+      if (surfaceRole !== "side") return;
+      const onSessionInspect = (event: Event) => {
+        if (event.defaultPrevented) return;
+        if ((mode === "dm" || mode === "session") && target) {
+          event.preventDefault();
+          setBrief(target);
+          setBriefFromChat(true);
+        }
+      };
+      window.addEventListener("lens:session-inspect", onSessionInspect);
+      return () =>
+        window.removeEventListener("lens:session-inspect", onSessionInspect);
+    }, [mode, surfaceRole, target]);
     const [replyTarget, setReplyTarget] = useState<NexusReplyTarget | null>(
       null,
     );
@@ -706,10 +1013,10 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       () => null,
     );
     useEffect(() => {
-      if (sessionAuthority && catalogGateway && !linkedSourceBlocked) {
+      if (sessionAuthority && catalogGateway && !linkedSourceBlocked && !sessionUnretained) {
         ui.ensureCommandCatalog(target, sessionAuthority);
       }
-    }, [catalogGateway, linkedSourceBlocked, sessionAuthority, snapshot.sourceEpoch, target, ui]);
+    }, [catalogGateway, linkedSourceBlocked, sessionAuthority, sessionUnretained, snapshot.sourceEpoch, target, ui]);
     const fleetRuntime = sessionAuthority
       ? snapshot.runtimes.find((row) =>
           row.agentId === sessionAuthority.agentId && row.runtimeId === sessionAuthority.sessionId)
@@ -770,10 +1077,10 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       () => EMPTY_SKILLS,
     );
     useEffect(() => {
-      if (mode === "session" && sessionAuthority && catalogGateway && !linkedSourceBlocked && harness) {
+      if (mode === "session" && sessionAuthority && catalogGateway && !linkedSourceBlocked && !sessionUnretained && harness) {
         ui.ensureSessionSkills(target, sessionAuthority, { harness, cwd: runtimeCwd });
       }
-    }, [catalogGateway, harness, linkedSourceBlocked, mode, runtimeCwd, sessionAuthority, snapshot.sourceEpoch, target, ui]);
+    }, [catalogGateway, harness, linkedSourceBlocked, mode, runtimeCwd, sessionAuthority, sessionUnretained, snapshot.sourceEpoch, target, ui]);
     const recentKey = recentScopeKey(catalogAgentId, harness);
     const recentNames = useSyncExternalStore(
       ui.subscribeRecentCommands,
@@ -865,7 +1172,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     const modelReportPhase = runtimeSnapshot?.phase;
     const lastModelReportRevisionRef = useRef<unknown>(modelReportRevision);
     useEffect(() => {
-      if (linkedSourceBlocked || !catalogAgentId || !catalogSessionId || !catalogGateway || !runtimeSessionId) return;
+      if (linkedSourceBlocked || sessionUnretained || !catalogAgentId || !catalogSessionId || !catalogGateway || !runtimeSessionId) return;
       const revisionChanged =
         modelReportRevision !== undefined &&
         modelReportRevision !== lastModelReportRevisionRef.current;
@@ -882,7 +1189,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         },
         { reuseWarm: !revisionChanged },
       ).catch(() => {});
-    }, [catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, modelReportPhase, modelReportRevision, runtimeSessionId, target, ui]);
+    }, [catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, modelReportPhase, modelReportRevision, runtimeSessionId, sessionUnretained, target, ui]);
     // A bounded read-only confirmation pass. Reconnect/telemetry also refresh
     // the catalog; no timer ever resubmits a model mutation.
     const nativeSwitchId = sessionModelSnapshot.nativeSwitch?.status !== "rejected" ? sessionModelSnapshot.nativeSwitch?.id : undefined;
@@ -1035,7 +1342,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
           ui.sessionLaneKey(target, sessionAuthority) === sessionLaneKey);
       try {
         if (mode === "session") {
-          if (!sessionAuthority) return;
+          if (!sessionAuthority || ui.isSessionUnretained?.(target, sessionAuthority)) return;
           await ui.bootstrapSession(
             target,
             runtimeSessionId,
@@ -1125,7 +1432,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         setRailRowsGateway(mode === "thread" && readFrom !== null && after.gateway === readFrom ? readFrom : null);
         setLoadError(null);
       } catch (error) {
-        if (!isCurrent()) return;
+        if (!isCurrent() || (mode === "session" && ui.isSessionUnretained?.(target, sessionAuthority))) return;
         ui.ctx.fail(`nexus.history(${target})`, error);
         setLoadError({
           laneKey: sessionLaneKey,
@@ -1160,13 +1467,13 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     ]);
 
     useEffect(() => {
-      if (mode !== "session" || !target || !runtimeSessionId) return;
+      if (mode !== "session" || !target || !runtimeSessionId || sessionUnretained) return;
       return ui.retainSessionObserver(
         target,
         runtimeSessionId,
         sessionAuthority,
       );
-    }, [mode, runtimeSessionId, sessionAuthority, sessionLaneKey, target, ui]);
+    }, [mode, runtimeSessionId, sessionAuthority, sessionLaneKey, sessionUnretained, target, ui]);
 
     // Identity changes invalidate local history. A mere focus change does not:
     // opening a right-rail side chat makes the still-visible main thread
@@ -1568,7 +1875,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
           target: displayTarget,
           ...(contractIdentity ? { identity: contractIdentity } : {}),
           operatorName: operator,
-          rows: provedRows,
+          rows: filterActiveCompactionTranscriptRows(provedRows),
           ...(threadDeleted ? { readOnly: true } : {}),
           interactive,
           membersCount: thread?.members.length,
@@ -1953,6 +2260,101 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       [compactionLive, linkedSourceBlocked, mode, sessionLaneKey, streamSnapshot, ui],
     );
 
+    const [dismissedBanners, setDismissedBanners] = useState<Set<string>>(() => new Set());
+    const dismissBannerKeys = useCallback((keys: readonly string[]) => {
+      if (!keys.length) return;
+      setDismissedBanners((prev) => {
+        let changed = false;
+        for (const key of keys) {
+          if (!prev.has(key)) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return prev;
+        const next = new Set(prev);
+        for (const key of keys) next.add(key);
+        return next;
+      });
+    }, []);
+    const clearDismissedCategory = useCallback(
+      (
+        laneKey: string,
+        category: ConversationBannerCategory,
+        keepKey?: string | null,
+      ) => {
+        setDismissedBanners((prev) =>
+          pruneDismissedCategory(prev, laneKey, category, keepKey),
+        );
+      },
+      [],
+    );
+
+    const activeRecordingDismissKey =
+      mode === "session" && recordingWarning !== null
+        ? bannerDismissKey(sessionLaneKey, "recording-warning", recordingWarning)
+        : null;
+    const activeLoadErrorDismissKey = (() => {
+      if (!loadError || loadError.laneKey !== sessionLaneKey) return null;
+      const formatted = formatLoadErrorBanner(loadError.message, loadError.detail);
+      return bannerDismissKey(
+        sessionLaneKey,
+        "load-error",
+        `${formatted.message}\n${formatted.detail ?? ""}`,
+      );
+    })();
+    const activeQueueAuthorityDismissKey =
+      mode === "session" && !streamSnapshot.queueAuthority.available
+        ? bannerDismissKey(
+            sessionLaneKey,
+            "queue-authority",
+            `${streamSnapshot.queueAuthority.phase ?? ""}\n${streamSnapshot.queueAuthority.error ?? ""}`,
+          )
+        : null;
+    const activeModelRetryDismissKey =
+      mode === "session" && sessionModelSnapshot.retryDraft
+        ? bannerDismissKey(
+            sessionLaneKey,
+            "model-retry",
+            `${sessionModelSnapshot.retryDraft.error.message}\n${retryModelError ?? ""}`,
+          )
+        : null;
+
+    // Clear dismissed keys for a category whenever its banner clears OR changes
+    // to a different active signature (so A dismissed -> B visible -> A recurs
+    // re-surfaces the renewed A).
+    useEffect(() => {
+      clearDismissedCategory(
+        sessionLaneKey,
+        "recording-warning",
+        activeRecordingDismissKey,
+      );
+    }, [activeRecordingDismissKey, clearDismissedCategory, sessionLaneKey]);
+
+    useEffect(() => {
+      clearDismissedCategory(
+        sessionLaneKey,
+        "load-error",
+        activeLoadErrorDismissKey,
+      );
+    }, [activeLoadErrorDismissKey, clearDismissedCategory, sessionLaneKey]);
+
+    useEffect(() => {
+      clearDismissedCategory(
+        sessionLaneKey,
+        "queue-authority",
+        activeQueueAuthorityDismissKey,
+      );
+    }, [activeQueueAuthorityDismissKey, clearDismissedCategory, sessionLaneKey]);
+
+    useEffect(() => {
+      clearDismissedCategory(
+        sessionLaneKey,
+        "model-retry",
+        activeModelRetryDismissKey,
+      );
+    }, [activeModelRetryDismissKey, clearDismissedCategory, sessionLaneKey]);
+
     if (waitingForRoster && explicitSessionAuthority) {
       return <KeptSessionPreview ui={ui} target={target} authority={explicitSessionAuthority}
         operator={operator} surfaceRole={surfaceRole} />;
@@ -1960,7 +2362,11 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
 
     if (linkedGatewayUrl && linkedSourceBlocked) {
       return (
-        <div className="nx-main" data-testid="nexus-conversation">
+        <div
+          className="nx-main"
+          data-testid="nexus-conversation"
+          data-standalone={needsAppHeaderInset ? "true" : undefined}
+        >
           <div
             className="nx-banner"
             role="status"
@@ -1978,9 +2384,41 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       );
     }
 
+    if (sessionUnretained) {
+      return (
+        <div
+          className="nx-main"
+          data-testid="nexus-conversation"
+          data-standalone={needsAppHeaderInset ? "true" : undefined}
+        >
+          <div
+            className="nx-session-gone"
+            role="status"
+            data-testid="nexus-session-not-retained"
+          >
+            <span className="nx-session-gone-text">
+              This session no longer exists
+            </span>
+            {close ? (
+              <button
+                type="button"
+                className="nx-session-gone-close"
+                onClick={() => close()}
+              >
+                Close
+              </button>
+            ) : null}
+          </div>
+        </div>
+      );
+    }
+
     if (brief) {
       return (
-        <div className="nx-main" data-testid="nexus-conversation-brief">
+        <div
+          className={surfaceRole === "side" ? "nx-side" : "nx-main"}
+          data-testid={surfaceRole === "side" ? "nexus-side-chat-brief" : "nexus-conversation-brief"}
+        >
           <AgentBrief
             ui={ui}
             name={brief}
@@ -2003,13 +2441,129 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
 
     if (!contract || !conversationIdentity) {
       return (
-        <div className="nx-main" data-testid="nexus-conversation">
+        <div
+          className="nx-main"
+          data-testid="nexus-conversation"
+          data-standalone={needsAppHeaderInset ? "true" : undefined}
+        >
           <div className="nx-banner" role="status">
             Resolving the exact Nexus session…
           </div>
         </div>
       );
     }
+
+    type RenderableBanner = ConversationBannerCandidate &
+      (
+        | { kind: "thread-deleted"; text: string }
+        | { kind: "signin"; text: string }
+        | { kind: "recording-warning"; primary: string; detail: string | null }
+        | { kind: "load-error"; message: string; detail: string | null }
+        | { kind: "queue-authority"; text: string }
+        | { kind: "model-retry"; text: string }
+      );
+
+    const bannerCandidates: RenderableBanner[] = [];
+    if (threadDeleted) {
+      const text = `#${target} is no longer on this Gateway.`;
+      bannerCandidates.push({
+        id: "thread-deleted",
+        kind: "thread-deleted",
+        text,
+        fullText: text,
+        priority: 5,
+      });
+    }
+    if (status?.connected && !writeAuthenticated && !signInOpen) {
+      const text = "Signed out — sending needs a Nexus sign-in for this gateway.";
+      bannerCandidates.push({
+        id: "signin",
+        kind: "signin",
+        text,
+        fullText: text,
+        priority: 5,
+      });
+    }
+    if (mode === "session" && recordingWarning !== null) {
+      const formatted = formatRecordingWarningBanner(recordingWarning);
+      bannerCandidates.push({
+        id: "recording-warning",
+        kind: "recording-warning",
+        dedupeGroup: "history-recording",
+        primary: formatted.primary,
+        detail: formatted.detail,
+        dismissKey: bannerDismissKey(sessionLaneKey, "recording-warning", recordingWarning),
+        fullText: formatted.detail ? `${formatted.primary} ${formatted.detail}` : formatted.primary,
+        errorDetail: formatted.detail ?? formatted.primary,
+        priority: 10,
+      });
+    }
+    if (loadError?.laneKey === sessionLaneKey) {
+      const formatted = formatLoadErrorBanner(loadError.message, loadError.detail);
+      bannerCandidates.push({
+        id: "load-error",
+        kind: "load-error",
+        dedupeGroup: "history-recording",
+        message: formatted.message,
+        detail: formatted.detail,
+        dismissKey: bannerDismissKey(
+          sessionLaneKey,
+          "load-error",
+          `${formatted.message}\n${formatted.detail ?? ""}`,
+        ),
+        fullText: formatted.detail ? `${formatted.message} ${formatted.detail}` : formatted.message,
+        errorDetail: formatted.detail ?? formatted.message,
+        priority: 30,
+      });
+    }
+    if (mode === "session" && !streamSnapshot.queueAuthority.available) {
+      // Fail-loud queue-authority affordance (Gateway wire contract):
+      // while the daemon's queue stream is degraded, queued sends and
+      // queue chips may be stale — the human must see that, and the
+      // banner clears automatically only on an explicit restore
+      // (queue.restored / legacy snapshot), never silently (explicit user
+      // dismissal hides the current degradation until it changes or restores).
+      const text = formatQueueAuthorityBanner(
+        streamSnapshot.queueAuthority.phase,
+        streamSnapshot.queueAuthority.error,
+      );
+      bannerCandidates.push({
+        id: "queue-authority",
+        kind: "queue-authority",
+        dedupeGroup: "queue-authority",
+        text,
+        dismissKey: bannerDismissKey(
+          sessionLaneKey,
+          "queue-authority",
+          `${streamSnapshot.queueAuthority.phase ?? ""}\n${streamSnapshot.queueAuthority.error ?? ""}`,
+        ),
+        fullText: text,
+        errorDetail: streamSnapshot.queueAuthority.error ?? null,
+        priority: 20,
+      });
+    }
+    if (mode === "session" && sessionModelSnapshot.retryDraft) {
+      const text = formatModelRetryBanner(
+        sessionModelSnapshot.retryDraft.error.message,
+        retryModelError,
+      );
+      bannerCandidates.push({
+        id: "model-retry",
+        kind: "model-retry",
+        dedupeGroup: "model-retry",
+        text,
+        dismissKey: bannerDismissKey(
+          sessionLaneKey,
+          "model-retry",
+          `${sessionModelSnapshot.retryDraft.error.message}\n${retryModelError ?? ""}`,
+        ),
+        fullText: text,
+        errorDetail: retryModelError?.trim() || sessionModelSnapshot.retryDraft.error.message,
+        priority: 30,
+      });
+    }
+
+    const visibleBanners = resolveConversationBanners(bannerCandidates, dismissedBanners);
 
     // ONE chrome header layer: the app-header carries the title. The channel
     // hero is TRANSCRIPT content (the channel_intro row) — never a pinned
@@ -2018,100 +2572,6 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       <div className="nx-main" data-testid="nexus-conversation" ref={mainRef}>
         {signInOpen ? (
           <Wizard ui={ui} onDismiss={() => setSignInOpen(false)} />
-        ) : null}
-        {threadDeleted ? (
-          <div className="nx-banner" role="status" data-testid="nexus-thread-deleted">
-            #{target} is no longer on this Gateway.
-          </div>
-        ) : null}
-        {status?.connected && !writeAuthenticated && !signInOpen ? (
-          <div className="nx-banner" role="status" data-testid="nexus-signin">
-            <span>
-              Signed out — sending needs a Nexus sign-in for this gateway.
-            </span>
-            <button type="button" onClick={() => setSignInOpen(true)}>
-              Sign in
-            </button>
-          </div>
-        ) : null}
-        {mode === "session" && recordingWarning !== null ? (
-          <div
-            className="nx-banner"
-            role="status"
-            data-testid="recording-warning-banner"
-          >
-            <span>Recording paused — saved history remains available.</span>
-            <span>{recordingWarning}</span>
-          </div>
-        ) : null}
-        {mode === "session" ? (
-          <RecordingGapNotice
-            ctx={ui.ctx}
-            active={active}
-            lane={sessionAuthority && (linkedGatewayUrl ?? snapshot.status?.gatewayUrl) ? {
-              gateway: (linkedGatewayUrl ?? snapshot.status?.gatewayUrl ?? "").trim(),
-              agentId: sessionAuthority.agentId,
-              sessionId: sessionAuthority.sessionId,
-            } : null}
-            gaps={ui.sessionStream.recordingGapIdentities(sessionLaneKey)}
-          />
-        ) : null}
-        {loadError?.laneKey === sessionLaneKey ? (
-          <div className="nx-conversation-error" role="alert">
-            <span>{loadError.message}</span>
-            {loadError.detail ? (
-              <span className="nx-conversation-error-detail">
-                {loadError.detail}
-              </span>
-            ) : null}
-            {mode === "session" ? (
-              <button type="button" onClick={() => void load()}>
-                Retry history
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-        {mode === "session" && !streamSnapshot.queueAuthority.available ? (
-          // Fail-loud queue-authority affordance (Gateway wire contract):
-          // while the daemon's queue stream is degraded, queued sends and
-          // queue chips may be stale — the human must see that, and the
-          // banner clears only on an explicit restore (queue.restored /
-          // legacy snapshot), never silently.
-          <div
-            className="nx-banner"
-            role="alert"
-            data-testid="queue-authority-banner"
-          >
-            <span>
-              {"Live queue state unavailable"}
-              {streamSnapshot.queueAuthority.phase
-                ? ` (${streamSnapshot.queueAuthority.phase})`
-                : ""}
-              {streamSnapshot.queueAuthority.error
-                ? `: ${streamSnapshot.queueAuthority.error}`
-                : ""}
-              {" — queued sends may be stale; reconnecting."}
-            </span>
-          </div>
-        ) : null}
-        {mode === "session" && sessionModelSnapshot.retryDraft ? (
-          <div
-            className="nx-banner"
-            role="alert"
-            data-testid="session-model-retry"
-          >
-            <span>
-              {`Model application failed: ${sessionModelSnapshot.retryDraft.error.message}`}
-              {retryModelError ? ` — ${retryModelError}` : ""}
-            </span>
-            <button
-              type="button"
-              disabled={retryingModelPrompt}
-              onClick={() => void retryConfiguredPrompt()}
-            >
-              {retryingModelPrompt ? "Retrying…" : "Retry exact prompt"}
-            </button>
-          </div>
         ) : null}
         <InteractiveElementsProvider
           key={conversationIdentity.chatId}
@@ -2128,19 +2588,178 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
               contract={contract}
               surfaceId={conversationIdentity.surfaceId}
               className="nx-chat-plane"
-              // T-470: the compacting strip sits in ChatPanel's header slot, pinned directly under
-              // the app's floating header; its measured height joins the transcript's top
-              // occlusion. As the first row of .nx-main it rendered under the header, unseen.
-              header={mode === "session" && !linkedSourceBlocked ? (
-                <CompactingStrip
-                  compaction={
-                    compactionLive
-                      ? streamSnapshot.compaction
-                      : { active: null, lastCompleted: null }
-                  }
-                  waitingCount={compactionLive ? waitingMessagesCount : 0}
-                />
-              ) : undefined}
+              topChromeInsetPx={needsAppHeaderInset ? undefined : 0}
+              // T-470 & T-631: conversation banners and the compacting strip sit in
+              // ChatPanel's header slot, pinned directly under the app's floating
+              // header; their measured height joins the transcript's top occlusion
+              // so banners are never clipped behind the header.
+              header={
+                <>
+                  <div className="nx-conversation-banners" data-testid="nexus-conversation-banners">
+                    {visibleBanners.map(({ banner, dismissKeys }) => {
+                      switch (banner.kind) {
+                        case "thread-deleted":
+                          return (
+                            <div
+                              key={banner.id}
+                              className="nx-banner"
+                              role="status"
+                              data-testid="nexus-thread-deleted"
+                            >
+                              {banner.text}
+                            </div>
+                          );
+                        case "signin":
+                          return (
+                            <div
+                              key={banner.id}
+                              className="nx-banner"
+                              role="status"
+                              data-testid="nexus-signin"
+                            >
+                              <span>{banner.text}</span>
+                              <button type="button" onClick={() => setSignInOpen(true)}>
+                                Sign in
+                              </button>
+                            </div>
+                          );
+                        case "recording-warning":
+                          return (
+                            <div
+                              key={banner.id}
+                              className="nx-banner"
+                              role="status"
+                              data-testid="recording-warning-banner"
+                            >
+                              <span className="nx-banner-body">
+                                <span>{banner.primary}</span>
+                                {banner.detail ? <span>{banner.detail}</span> : null}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label="Dismiss recording warning"
+                                onClick={() => dismissBannerKeys(dismissKeys)}
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          );
+                        case "load-error":
+                          return (
+                            <div
+                              key={banner.id}
+                              className="nx-conversation-error"
+                              role="alert"
+                            >
+                              <span className="nx-banner-body">
+                                <span>{banner.message}</span>
+                                {banner.detail ? (
+                                  <span className="nx-conversation-error-detail">
+                                    {banner.detail}
+                                  </span>
+                                ) : null}
+                              </span>
+                              <span className="nx-banner-actions">
+                                {mode === "session" ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      clearDismissedCategory(sessionLaneKey, "load-error");
+                                      void load();
+                                    }}
+                                  >
+                                    Retry history
+                                  </button>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  aria-label="Dismiss error"
+                                  onClick={() => dismissBannerKeys(dismissKeys)}
+                                >
+                                  Dismiss
+                                </button>
+                              </span>
+                            </div>
+                          );
+                        case "queue-authority":
+                          return (
+                            <div
+                              key={banner.id}
+                              className="nx-banner"
+                              role="alert"
+                              data-testid="queue-authority-banner"
+                            >
+                              <span className="nx-banner-body">
+                                <span>{banner.text}</span>
+                              </span>
+                              <button
+                                type="button"
+                                aria-label="Dismiss queue warning"
+                                onClick={() => dismissBannerKeys(dismissKeys)}
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          );
+                        case "model-retry":
+                          return (
+                            <div
+                              key={banner.id}
+                              className="nx-banner"
+                              role="alert"
+                              data-testid="session-model-retry"
+                            >
+                              <span className="nx-banner-body">
+                                <span>{banner.text}</span>
+                              </span>
+                              <span className="nx-banner-actions">
+                                <button
+                                  type="button"
+                                  disabled={retryingModelPrompt}
+                                  onClick={() => {
+                                    clearDismissedCategory(sessionLaneKey, "model-retry");
+                                    void retryConfiguredPrompt();
+                                  }}
+                                >
+                                  {retryingModelPrompt ? "Retrying…" : "Retry exact prompt"}
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Dismiss model retry error"
+                                  onClick={() => dismissBannerKeys(dismissKeys)}
+                                >
+                                  Dismiss
+                                </button>
+                              </span>
+                            </div>
+                          );
+                      }
+                    })}
+                    {mode === "session" ? (
+                      <RecordingGapNotice
+                        ctx={ui.ctx}
+                        active={active}
+                        lane={sessionAuthority && (linkedGatewayUrl ?? snapshot.status?.gatewayUrl) ? {
+                          gateway: (linkedGatewayUrl ?? snapshot.status?.gatewayUrl ?? "").trim(),
+                          agentId: sessionAuthority.agentId,
+                          sessionId: sessionAuthority.sessionId,
+                        } : null}
+                        gaps={ui.sessionStream.recordingGapIdentities(sessionLaneKey)}
+                      />
+                    ) : null}
+                  </div>
+                  {mode === "session" && !linkedSourceBlocked ? (
+                    <CompactingStrip
+                      compaction={
+                        compactionLive
+                          ? streamSnapshot.compaction
+                          : { active: null, lastCompleted: null }
+                      }
+                      waitingCount={compactionLive ? waitingMessagesCount : 0}
+                    />
+                  ) : null}
+                </>
+              }
               overlays={mode === "session" ? (
                 <LaneInbox
                   owner={displayTarget}
@@ -2162,63 +2781,72 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                   }}
                 />
               ) : undefined}
-              // A synthetic agent-viewpoint DM or a positively-deleted channel
-              // has no writable human composer.
+              // Synthetic agent-viewpoint DMs and deleted channels have no writable human composer.
               composer={(mode === "dm" && viewAs) || threadDeleted ? undefined : (
-                <>
-                  {/* Any conversation with a composer: an ask-user card can come from a channel or DM too. */}
-                  <InteractiveElementDock />
-                  {compactFailure ? (
-                    <div className="nx-compact-held-cue nx-compact-request-cue" data-failed role="status" title={compactFailure.reason}>
-                      <TriangleAlert className="nx-compact-held-cue-icon" aria-hidden="true" />
-                      <span>Could not compact</span>
-                      <button type="button" onClick={retryCompact} aria-label="Send it again" title="Send it again">
-                        <RotateCcw aria-hidden="true" />
-                      </button>
-                    </div>
-                  ) : request && phase === "requested" ? (
-                    <div className="nx-compact-held-cue nx-compact-request-cue" role="status"
-                      title={compactPrompt?.error ?? (request.dispatchRevision === null
-                        ? "Waiting · sent when the current turn ends" : "/compact is sent.")}>
-                      <Send className="nx-compact-held-cue-icon" aria-hidden="true" />
-                      <span>Compact sent to {displayTarget}</span>
-                    </div>
-                  ) : mode === "session" &&
-                  !linkedSourceBlocked &&
-                  compactionLive &&
-                  streamSnapshot.compaction.active !== null ? (
-                    waitingMessagesCount > 0 ? (
-                      <div
-                        className="nx-compact-held-cue"
-                        data-testid="nexus-compacting-held-cue"
+                <Composer
+                  key={draft.key}
+                  draftStore={draft.store}
+                  // Any conversation with a composer: an ask-user card can come from a channel or DM too.
+                  actionBand={<InteractiveElementDock embedded />}
+                  noticeBand={
+                    compactFailure ? (
+                      <AuxNoticeStrip
+                        tone="danger"
+                        className="nx-compact-held-cue nx-compact-request-cue"
+                        data-failed=""
                         role="status"
-                        title="Waiting · sent when compaction ends"
-                      >
-                        <Clock className="nx-compact-held-cue-icon" aria-hidden="true" />
-                        <span>Waiting · sent when compaction ends</span>
-                      </div>
-                    ) : (
-                      <div
-                        className="nx-compact-held-cue"
-                        data-testid="nexus-compacting-composer-cue"
+                        title={compactFailure.reason}
+                        icon={<TriangleAlert className="nx-compact-held-cue-icon" aria-hidden="true" />}
+                        label="Could not compact"
+                        action={
+                          <button type="button" onClick={retryCompact} aria-label="Send it again" title="Send it again">
+                            <RotateCcw aria-hidden="true" />
+                          </button>
+                        }
+                      />
+                    ) : request && phase === "requested" ? (
+                      <AuxNoticeStrip
+                        tone="neutral"
+                        className="nx-compact-held-cue nx-compact-request-cue"
                         role="status"
-                        title={compactingTooltip(streamSnapshot.compaction.active.trigger)}
-                      >
-                        <span className="nx-compact-spin" aria-hidden="true" />
-                        <span>Compacting context</span>
-                        {streamSnapshot.compaction.active.trigger ? (
-                          <span className="nx-compact-strip-trigger">
-                            {streamSnapshot.compaction.active.trigger}
-                          </span>
-                        ) : null}
-                      </div>
-                    )
-                  ) : null}
-                  <Composer
-                    key={draft.key}
-                    draftStore={draft.store}
-                  />
-                </>
+                        title={compactPrompt?.error ?? (request.dispatchRevision === null
+                          ? "Waiting · sent when the current turn ends" : "/compact is sent.")}
+                        icon={<Send className="nx-compact-held-cue-icon" aria-hidden="true" />}
+                        label={`Compact sent to ${displayTarget}`}
+                      />
+                    ) : mode === "session" &&
+                    !linkedSourceBlocked &&
+                    compactionLive &&
+                    streamSnapshot.compaction.active !== null ? (
+                      waitingMessagesCount > 0 ? (
+                        <AuxNoticeStrip
+                          tone="neutral"
+                          className="nx-compact-held-cue"
+                          data-testid="nexus-compacting-held-cue"
+                          role="status"
+                          title="Waiting · sent when compaction ends"
+                          icon={<Clock className="nx-compact-held-cue-icon" aria-hidden="true" />}
+                          label="Waiting · sent when compaction ends"
+                        />
+                      ) : (
+                        <AuxNoticeStrip
+                          tone="neutral"
+                          className="nx-compact-held-cue"
+                          data-testid="nexus-compacting-composer-cue"
+                          role="status"
+                          title={compactingTooltip(streamSnapshot.compaction.active.trigger)}
+                          icon={<span className="nx-compact-spin" aria-hidden="true" />}
+                          label="Compacting context"
+                          detail={streamSnapshot.compaction.active.trigger ? (
+                            <span className="nx-compact-strip-trigger">
+                              {streamSnapshot.compaction.active.trigger}
+                            </span>
+                          ) : undefined}
+                        />
+                      )
+                    ) : null
+                  }
+                />
               )}
             />
           </ReferenceScope>
@@ -2239,17 +2867,34 @@ function programLabel(harness: string | undefined): string | undefined {
 function KeptSessionPreview({ ui, target, authority, operator, surfaceRole }: {
   ui: NexusUi; target: string; authority: NexusSessionLaneAuthority; operator: string; surfaceRole: NexusSurfaceRole;
 }) {
+  const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
+  const needsAppHeaderInset = frameUnderAppHeader ?? surfaceRole !== "side";
   const key = ui.sessionLaneKey(target, authority);
   const state = useSyncExternalStore(ui.sessionStream.subscribe, () => ui.sessionStream.getSnapshot(key));
   const identity = ui.resolveConversationIdentity("session", target, authority);
-  if (!identity || !state.rows.size) return <div className="nx-main" role="status">Loading conversation…</div>;
+  if (!identity || !state.rows.size) {
+    return (
+      <div
+        className="nx-main"
+        data-standalone={needsAppHeaderInset ? "true" : undefined}
+        role="status"
+      >
+        Loading conversation…
+      </div>
+    );
+  }
   const contract = buildNexusChatContract({
     chatPlane: ui.ctx.chatPlane!, mode: "session", target, identity, operatorName: operator, surfaceRole,
-    rows: ui.sessionConversationRows(target, operator, authority), inFlight: false,
+    rows: filterActiveCompactionTranscriptRows(ui.sessionConversationRows(target, operator, authority)), inFlight: false,
     onSubmit: async () => { throw new Error("The live session is still connecting"); },
   });
   return <div className="nx-main" data-testid="nexus-conversation">
-    <ChatPanel contract={contract} surfaceId={identity.surfaceId} className="nx-chat-plane" />
+    <ChatPanel
+      contract={contract}
+      surfaceId={identity.surfaceId}
+      className="nx-chat-plane"
+      topChromeInsetPx={needsAppHeaderInset ? undefined : 0}
+    />
   </div>;
 }
 
@@ -2264,165 +2909,12 @@ function useDocumentTitle(mode: string, target: string): void {
   }, [mode, target]);
 }
 
-/** The right-rail side chat is binding-scoped: different Nexus conversation
- * targets mount as distinct panes, so this wrapper never retargets by global
- * browser events. */
+/**
+ * Side-role wrapper preserved for isolated component tests; production binds
+ * the single unified `makeConversation(ui)` which adapts by frame placement.
+ */
 export function makeSideChat(ui: NexusUi) {
-  const Inner = makeConversation(ui, "side");
-  return function NexusSideChat(props: SurfaceRenderProps) {
-    // Re-clicking the pane's own ACTIVE tab chip (kernel "inspect" gesture)
-    // opens the AGENT BRIEF for this lane's agent, in place (Owner's access
-    // point for AB — the ⬡✉agent tab). "← Chat" returns to the transcript.
-    const params = props.params;
-    const mode =
-      params.mode === "session" || params.mode === "dm"
-        ? params.mode
-        : "thread";
-    const target = typeof params.target === "string" ? params.target : "";
-    // An exact agent or thread tab (opened from a project): the conversation
-    // reads its authority from params, so they must name exactly the
-    // binding's Gateway and agent session, or Gateway and thread name, on
-    // open and on restore.
-    const bindingKind = classifySideChatBinding(props.chatBinding);
-    const exact = bindingKind.kind === "exact" ? bindingKind.identity : null;
-    const exactThread = bindingKind.kind === "exact-thread" ? bindingKind.identity : null;
-    const mismatched =
-      bindingKind.kind === "malformed" ||
-      (exact !== null && !exactAgentParamsAgree(exact, params)) ||
-      (exactThread !== null && !exactThreadParamsAgree(exactThread, params));
-    // The tab follows the agent's CURRENT name (found by the exact ids on
-    // the same Gateway); identity never changes.
-    const snapshot = useNexusSnapshot(ui.store);
-    const currentName =
-      exact && !mismatched &&
-      snapshot.status?.connected === true && snapshot.status.gatewayUrl === exact.gatewayUrl
-        ? ui.memberForAgent(target, { agentId: exact.agentId, sessionId: exact.sessionId })?.name.trim() ?? ""
-        : "";
-    const { updateParams } = props;
-    useEffect(() => {
-      if (currentName && currentName !== target) {
-        updateParams({ target: currentName }, { title: conversationTitle("session", currentName) });
-      }
-    }, [currentName, target, updateParams]);
-    // view:"brief" in the surface params opens straight onto the agent brief
-    // (the header ⓘ path) — works for a fresh mount and a live retarget.
-    const [brief, setBrief] = useState<string | null>(() =>
-      params.view === "brief" && (mode === "dm" || mode === "session") && target
-        ? target
-        : null,
-    );
-    // Back button only when the brief was reached FROM the transcript (the
-    // ⓘ gestures below) — an entry brief is the destination, not a detour.
-    const [briefFromChat, setBriefFromChat] = useState(false);
-    useEffect(() => {
-      setBrief(
-        params.view === "brief" &&
-          (mode === "dm" || mode === "session") &&
-          target
-          ? target
-          : null,
-      );
-      setBriefFromChat(false);
-    }, [mode, params.view, target]);
-    useEffect(() => {
-      const onInspect = (event: Event) => {
-        if (!(event instanceof CustomEvent)) return;
-        const detail = event.detail as {
-          extensionId?: string;
-          extensionSurfaceId?: string;
-          params?: SurfaceRenderProps["params"];
-          chatBinding?: SurfaceRenderProps["chatBinding"];
-        };
-        if (detail?.extensionSurfaceId !== "nexus-side-chat") return;
-        if (
-          detail.chatBinding &&
-          props.chatBinding &&
-          detail.chatBinding.resolverId !== props.chatBinding.resolverId
-        ) {
-          return;
-        }
-        // The exact ids too: two agents can share a display name.
-        if (
-          detail.params &&
-          (detail.params.mode !== params.mode ||
-            detail.params.target !== params.target ||
-            detail.params.me !== params.me ||
-            detail.params.agentId !== params.agentId ||
-            detail.params.sessionId !== params.sessionId ||
-            detail.params.gatewayUrl !== params.gatewayUrl)
-        ) {
-          return;
-        }
-        // dm/session lanes have a single agent subject; thread lanes drill
-        // via the members pane instead — the tab gesture is a no-op there.
-        if ((mode === "dm" || mode === "session") && target) {
-          setBrief((previous) => {
-            const next = previous ? null : target;
-            setBriefFromChat(next !== null);
-            return next;
-          });
-        }
-      };
-      window.addEventListener("lens:pane-tab-inspect", onInspect);
-      return () =>
-        window.removeEventListener("lens:pane-tab-inspect", onInspect);
-    }, [
-      mode,
-      params.agentId,
-      params.gatewayUrl,
-      params.me,
-      params.mode,
-      params.sessionId,
-      params.target,
-      props.chatBinding,
-      target,
-    ]);
-    useEffect(() => {
-      // The header ⓘ (kernel "session inspect" gesture): when this side chat
-      // shows an agent lane, claim the event and FORCE the brief open (no
-      // toggle — ⓘ means "show me the brief"). Unclaimed events open the
-      // kernel brief in the same right-rail inspector pane (never a modal).
-      const onSessionInspect = (event: Event) => {
-        if (event.defaultPrevented) return;
-        if ((mode === "dm" || mode === "session") && target) {
-          event.preventDefault();
-          setBrief(target);
-          setBriefFromChat(true);
-        }
-      };
-      window.addEventListener("lens:session-inspect", onSessionInspect);
-      return () =>
-        window.removeEventListener("lens:session-inspect", onSessionInspect);
-    }, [mode, target]);
-    if (mismatched) {
-      // Nothing loads: no history read, observer, composer or controls.
-      return (
-        <div className="nx-main" data-testid="nexus-side-chat-unavailable">
-          <div className="nx-banner" role="status">
-            {exactThread || mode === "thread"
-              ? "Unavailable. Reopen this thread from its project."
-              : "Unavailable. Reopen this agent from its project."}
-          </div>
-        </div>
-      );
-    }
-    if (brief && !snapshot.gatewayOffline) {
-      return (
-        <div className="nx-side" data-testid="nexus-side-chat-brief">
-          <AgentBrief
-            ui={ui}
-            name={brief}
-            authority={briefAuthority(params)}
-            gatewayUrl={typeof params.gatewayUrl === "string" ? params.gatewayUrl : undefined}
-            {...(briefFromChat
-              ? { backLabel: "Chat", onBack: () => setBrief(null) }
-              : {})}
-          />
-        </div>
-      );
-    }
-    return <Inner {...props} params={params} />;
-  };
+  return makeConversation(ui, "side");
 }
 
 /** The ⓘ surface: an agent's session brief as a standalone right-rail

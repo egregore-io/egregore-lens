@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within, act } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProjectWidgetManagerContext } from "@/ui/design/primitives/projectWidgetSlots";
 import type {
@@ -8,14 +8,20 @@ import type {
 } from "./plugin-api";
 import type { NexusMember, NexusThread } from "./model";
 import type { NexusSnapshot } from "./store";
+import { NexusSessionStreamStore } from "./sessionStreamStore";
 import {
   NEXUS_AGENT_LINK_KIND,
   NEXUS_THREAD_LINK_KIND,
   ProjectNexusIntegrationView,
   type ProjectNexusUi,
 } from "./ProjectNexusIntegration";
+import telemetryFixture from "../tests/fixtures/runtime.telemetry.json";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 const GATEWAY = "http://127.0.0.1:4100";
 
@@ -109,6 +115,8 @@ function makeHarness({
       for (const fn of listeners) fn();
     },
   );
+  const openAgentSession = vi.fn();
+  const openAgentSessionInRail = vi.fn();
   const renameAgent = vi.fn(
     async (_source: string, _currentName: string, nextName: string) => nextName,
   );
@@ -126,6 +134,8 @@ function makeHarness({
     },
     conversationRows: async () => [],
     createThread,
+    openAgentSession,
+    openAgentSessionInRail,
     renameAgent,
     killAgent,
     deleteAgent,
@@ -136,6 +146,8 @@ function makeHarness({
     setSnapshot,
     refresh,
     createThread,
+    openAgentSession,
+    openAgentSessionInRail,
     renameAgent,
     killAgent,
     deleteAgent,
@@ -268,8 +280,75 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
 
-    expect(await within(dialog).findByText("channel already exists")).toBeTruthy();
+    expect(await within(dialog).findByText("A channel named #dup already exists")).toBeTruthy();
     expect(actions.add).not.toHaveBeenCalled();
+  });
+
+  it("surfaces Electron-wrapped 409 name_taken inline next to the name field in Project Channels + without leaking IPC/thread_id and clears on edit", async () => {
+    const firstAgent = makeMember({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" });
+    const harness = makeHarness({ members: [firstAgent], threads: [] });
+    const wrappedActive = new Error(
+      `Error invoking remote method 'plugin:invoke': Error: nexus gateway 409 on /api/v1/threads: ${JSON.stringify({
+        error: {
+          code: "name_taken",
+          message: "A channel named #test already exists",
+          name: "test",
+          thread_id: "th_hidden_id",
+        },
+      })}`,
+    );
+    const wrappedConflict = new Error(
+      `Error invoking remote method 'plugin:invoke': Error: nexus gateway 409 on /api/v1/threads: ${JSON.stringify({
+        error: {
+          code: "conflict",
+          message: "expectedThreadId mismatch",
+        },
+      })}`,
+    );
+    harness.createThread
+      .mockRejectedValueOnce(wrappedActive)
+      .mockRejectedValueOnce(wrappedConflict);
+
+    const actions: ProjectRuntimeLinkActions = {
+      add: vi.fn(),
+      remove: vi.fn(),
+    };
+
+    render(
+      <ProjectNexusIntegrationView
+        mode="summary"
+        projectId="proj-1"
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_alpha", "alpha")]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        runtimeLinkActions={actions}
+        ui={harness.ui}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("project-channels-add"));
+    const dialog = await screen.findByRole("dialog", { name: "New channel" });
+    const nameInput = within(dialog).getByLabelText("Channel name");
+
+    fireEvent.change(nameInput, { target: { value: "test" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
+
+    const fieldError = await within(dialog).findByText("A channel named #test already exists");
+    expect(fieldError.getAttribute("role")).toBe("alert");
+    expect(nameInput.getAttribute("aria-invalid")).toBe("true");
+    expect(dialog.textContent).not.toContain("Error invoking remote method");
+    expect(dialog.textContent).not.toContain("th_hidden_id");
+    expect(dialog.textContent).not.toContain("409");
+    expect(actions.add).not.toHaveBeenCalled();
+
+    fireEvent.change(nameInput, { target: { value: "other" } });
+    expect(within(dialog).queryByText("A channel named #test already exists")).toBeNull();
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
+    expect(await within(dialog).findByText("expectedThreadId mismatch")).toBeTruthy();
+    expect(within(dialog).queryByText(/already exists/i)).toBeNull();
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
   });
 
   it("opens the existing agent context menu (exact actions and order) on right-click in AGENTS and runs rename/kill/delete", async () => {
@@ -292,14 +371,16 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
 
     const items = await screen.findAllByRole("menuitem");
     expect(items.map((el) => el.textContent?.trim())).toEqual([
+      "Open agent session in main",
+      "Open agent session in rail",
       "Rename agent",
       "Kill runtime",
       "Delete agent…",
     ]);
-    expect(items[2]?.getAttribute("data-variant")).toBe("destructive");
+    expect(items[4]?.getAttribute("data-variant")).toBe("destructive");
 
     // 1. Rename agent
-    fireEvent.click(items[0]!);
+    fireEvent.click(items[2]!);
     const input = await screen.findByLabelText("Rename rover");
     fireEvent.change(input, { target: { value: "rover-2" } });
     fireEvent.keyDown(input, { key: "Enter" });
@@ -814,5 +895,198 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
     expect(screen.queryByText(/linking it to this project failed/i)).toBeNull();
     expect(screen.queryByRole("button", { name: "Link #committed-retired" })).toBeNull();
     expect(harness.createThread).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps Projects hover open across runtime_watch invalidation/disconnect and shows a fresh post-recovery compaction episode instead of hiding it as epoch 0", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    const firstAgent = makeMember({
+      name: "alpha",
+      agentId: "a_alpha",
+      sessionId: "s_alpha",
+      presence: "busy",
+    });
+    const sessionStream = new NexusSessionStreamStore();
+    const laneKey = "alpha:a_alpha/s_alpha";
+    sessionStream.apply({
+      session: laneKey,
+      op: "compaction_state",
+      state: "active",
+      compaction: {
+        operationId: "cmp-proj-1",
+        phase: "started",
+        source: "claude",
+        trigger: "auto",
+      },
+      revision: 1,
+    });
+
+    let listener: ((event: unknown) => void) | null = null;
+    let watchIdCaptured = "";
+    const harness = makeHarness({ members: [firstAgent], threads: [] });
+    harness.setSnapshot({
+      runtimes: [
+        {
+          ...telemetryFixture,
+          agentId: "a_alpha",
+          runtimeId: "s_alpha",
+          active: true,
+          presence: "busy",
+        },
+      ],
+    });
+    const invokeSpy = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "runtime_watch" && typeof args?.watchId === "string") {
+        watchIdCaptured = args.watchId;
+      }
+      return undefined;
+    });
+    const ui: ProjectNexusUi = {
+      ...harness.ui,
+      sessionStream,
+      sessionLaneKey: () => laneKey,
+      ctx: {
+        events: {
+          on: <E,>(_name: string, fn: (event: E) => void) => {
+            listener = fn as (event: unknown) => void;
+            const unsub = (() => {
+              listener = null;
+            }) as (() => void) & { ready: Promise<void> };
+            unsub.ready = Promise.resolve();
+            return unsub;
+          },
+        },
+        backend: {
+          invoke: <T,>(cmd: string, args?: Record<string, unknown>) =>
+            invokeSpy(cmd, args) as Promise<T>,
+        },
+        fail: vi.fn(),
+      },
+    };
+
+    render(
+      <ProjectNexusIntegrationView
+        mode="summary"
+        projectId="proj-1"
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_alpha", "alpha")]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        ui={ui}
+      />,
+    );
+
+    fireEvent.pointerEnter(screen.getByRole("button", { name: /^ada,/i }), {
+      pointerType: "mouse",
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(watchIdCaptured).not.toBe("");
+
+    // Initial live runtime_watch snapshot -> shows initial compaction episode.
+    await act(async () => {
+      listener?.({
+        watchId: watchIdCaptured,
+        gatewayUrl: GATEWAY,
+        agentId: "a_alpha",
+        kind: "connecting",
+        connectionGeneration: 1,
+        subscriptionId: "sub-proj-1",
+      });
+      listener?.({
+        watchId: watchIdCaptured,
+        gatewayUrl: GATEWAY,
+        agentId: "a_alpha",
+        kind: "frame",
+        connectionGeneration: 1,
+        subscriptionId: "sub-proj-1",
+        frame: {
+          t: "runtime.snapshot",
+          subscriptionId: "sub-proj-1",
+          agentId: "a_alpha",
+          sequence: 1,
+          runtimes: [
+            {
+              ...telemetryFixture,
+              agentId: "a_alpha",
+              runtimeId: "s_alpha",
+              active: true,
+              presence: "busy",
+            },
+          ],
+        },
+      });
+    });
+    expect(screen.getByTestId("nexus-agent-details-peek").textContent).toContain("Compacting");
+
+    // Disconnect invalidates the pre-disconnect episode while hover stays open.
+    await act(async () => {
+      listener?.({
+        watchId: watchIdCaptured,
+        gatewayUrl: GATEWAY,
+        agentId: "a_alpha",
+        kind: "disconnected",
+        connectionGeneration: 1,
+        subscriptionId: "sub-proj-1",
+      });
+    });
+    expect(screen.getByTestId("nexus-agent-details-peek").textContent).not.toContain("Compacting");
+
+    // Reconnect/recover -> pre-disconnect episode remains vetoed.
+    await act(async () => {
+      listener?.({
+        watchId: watchIdCaptured,
+        gatewayUrl: GATEWAY,
+        agentId: "a_alpha",
+        kind: "connecting",
+        connectionGeneration: 2,
+        subscriptionId: "sub-proj-2",
+      });
+      listener?.({
+        watchId: watchIdCaptured,
+        gatewayUrl: GATEWAY,
+        agentId: "a_alpha",
+        kind: "frame",
+        connectionGeneration: 2,
+        subscriptionId: "sub-proj-2",
+        frame: {
+          t: "runtime.snapshot",
+          subscriptionId: "sub-proj-2",
+          agentId: "a_alpha",
+          sequence: 1,
+          runtimes: [
+            {
+              ...telemetryFixture,
+              agentId: "a_alpha",
+              runtimeId: "s_alpha",
+              active: true,
+              presence: "busy",
+              modelReport: {
+                ...telemetryFixture.modelReport,
+                reportRevision: 2,
+              },
+            },
+          ],
+        },
+      });
+    });
+    expect(screen.getByTestId("nexus-agent-details-peek").textContent).not.toContain("Compacting");
+
+    // Fresh compaction episode started after recovery -> must appear (not hidden as epoch 0).
+    await act(async () => {
+      sessionStream.apply({
+        session: laneKey,
+        op: "compaction_state",
+        state: "active",
+        compaction: {
+          operationId: "cmp-proj-2",
+          phase: "started",
+          source: "claude",
+          trigger: "manual",
+        },
+        revision: 2,
+      });
+    });
+    expect(screen.getByTestId("nexus-agent-details-peek").textContent).toContain("Compacting");
   });
 });

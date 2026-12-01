@@ -2,10 +2,15 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
+import {
+  CompactionTranscriptMarker,
+  NEXUS_COMPACTION_KIND,
+} from "./components/CompactionTranscriptMarker";
 import { makeConversation } from "./components/Conversation";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi, type NexusCommandCatalog } from "./runtime";
-import type { NexusSessionStreamMutation } from "./sessionStreamStore";
+import { COMPACTION_STALE_TIMEOUT_MS, type NexusSessionStreamMutation } from "./sessionStreamStore";
 
 vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
@@ -70,7 +75,10 @@ it.each([undefined, "Command rejected before execution"])("settles an early bare
   expect(input.value).toBe("");
 
   await act(async () => { release(); await compactAck; });
-  expect(screen.getByText("Could not compact").closest("[title]")?.getAttribute("title")).toBe(compactError ?? detail);
+  const failedCue = screen.getByText("Could not compact").closest("[title]");
+  expect(failedCue?.getAttribute("title")).toBe(compactError ?? detail);
+  expect(failedCue?.hasAttribute("data-aux-notice-strip")).toBe(true);
+  expect(failedCue?.getAttribute("data-tone")).toBe("danger");
   expect(input.value).toBe("/compact");
   fireEvent.click(screen.getByRole("button", { name: "Send it again" }));
   await waitFor(() => expect(calls("compact")).toHaveLength(2));
@@ -730,6 +738,8 @@ it("shows compacting composer cue with 0 waiting messages and held cue when mess
   });
 
   const cue = screen.getByTestId("nexus-compacting-composer-cue");
+  expect(cue.hasAttribute("data-aux-notice-strip")).toBe(true);
+  expect(cue.getAttribute("data-tone")).toBe("neutral");
   expect(cue.getAttribute("role")).toBe("status");
   expect(cue.getAttribute("title")).toBe("Compacting context · auto");
   expect(cue.textContent).toContain("Compacting context");
@@ -749,6 +759,8 @@ it("shows compacting composer cue with 0 waiting messages and held cue when mess
   });
   expect(screen.queryByTestId("nexus-compacting-composer-cue")).toBeNull();
   const held = screen.getByTestId("nexus-compacting-held-cue");
+  expect(held.hasAttribute("data-aux-notice-strip")).toBe(true);
+  expect(held.getAttribute("data-tone")).toBe("neutral");
   expect(held.textContent).toContain("Waiting · sent when compaction ends");
 
   // Completing compaction clears the composer cue.
@@ -967,3 +979,72 @@ it.each(["unavailable", "disconnected", "awaitingSnapshot", "ready-absent", "sto
     expect(screen.getByTestId("nexus-compacting-composer-cue")).toBeTruthy();
   },
 );
+
+it("suppresses spinning transcript pills while active, shows one completed marker on end, and settles quietly on timeout", async () => {
+  const unregister = registerChatRowRenderer(NEXUS_COMPACTION_KIND, CompactionTranscriptMarker);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const { apply } = await mountLane();
+    apply({
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-beacon-live", phase: "started", source: "claude", trigger: "manual" },
+    });
+    apply({
+      op: "upsert",
+      row: {
+        id: "compaction:claude:cmp-beacon-live",
+        role: "system",
+        channel: "compaction",
+        when: 100,
+        text: "",
+        compaction: { operationId: "cmp-beacon-live", phase: "started", source: "claude", trigger: "manual" },
+      },
+    });
+
+    // While active, no spinning "Compacting…" pill renders inside the transcript above the composer cue.
+    expect(screen.queryByTestId("nexus-compaction-marker")).toBeNull();
+    expect(document.querySelector('[data-chat-row-id="compaction:claude:cmp-beacon-live"]')).toBeNull();
+    expect(screen.getByTestId("nexus-compacting-composer-cue")).toBeTruthy();
+    expect(screen.getByTestId("nexus-compacting-strip").getAttribute("data-state")).toBe("active");
+
+    // If the harness never emits completion, the timeout settles all compacting cues quietly.
+    act(() => {
+      vi.advanceTimersByTime(COMPACTION_STALE_TIMEOUT_MS);
+    });
+    expect(screen.queryByTestId("nexus-compacting-composer-cue")).toBeNull();
+    expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
+    expect(screen.queryByTestId("nexus-compaction-marker")).toBeNull();
+    expect(screen.queryByText("Context compacted")).toBeNull();
+    expect(screen.queryByText("Could not compact")).toBeNull();
+
+    // A completed compaction clears the composer cue and leaves one calm completed marker in the transcript.
+    apply({
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-beacon-done", phase: "started", source: "claude", trigger: "manual" },
+    });
+    apply({
+      op: "compaction_state",
+      state: "completed",
+      compaction: { operationId: "cmp-beacon-done", phase: "ended", source: "claude", trigger: "manual" },
+    });
+    apply({
+      op: "upsert",
+      row: {
+        id: "compaction:claude:cmp-beacon-done",
+        role: "system",
+        channel: "compaction",
+        when: 200,
+        text: "",
+        compaction: { operationId: "cmp-beacon-done", phase: "ended", source: "claude", trigger: "manual" },
+      },
+    });
+    expect(screen.queryByTestId("nexus-compacting-composer-cue")).toBeNull();
+    expect(screen.getAllByTestId("nexus-compaction-marker")).toHaveLength(1);
+    expect(screen.getByTestId("nexus-compaction-marker").getAttribute("data-state")).toBe("done");
+  } finally {
+    vi.useRealTimers();
+    unregister();
+  }
+});

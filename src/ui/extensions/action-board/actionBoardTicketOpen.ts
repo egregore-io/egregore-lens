@@ -7,7 +7,7 @@
 // open one. The pop-up is a dedicated overlay over the board (one at a time,
 // drawn by the board instance that opened it: see ActionBoardTicketPopup).
 import { useCallback, useEffect, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from "react";
-import { registerTicketOpener, useOpenTaskTabReplacing } from "@/ui/extensions/host";
+import { registerTicketOpener, useOpenTaskTabReplacing, type PersistedActionItem } from "@/ui/extensions/host";
 import { alternateLinkTarget } from "@/ui/design/utils/linkActivation";
 import type { ActionItem } from "./actionBoardModel";
 import { readActionBoardItems } from "./actionBoardStore";
@@ -72,24 +72,40 @@ type TicketPopupOrigin = {
   focus(): void;
 };
 
+export type TicketPopupOptions = {
+  outsideBoard?: boolean;
+  initialTask?: PersistedActionItem | ActionItem;
+  returnFocusTo?: HTMLElement | null;
+};
+
 export type TicketPopupState = Readonly<{
   taskId: string;
   taskRef: string | null;
   host: string;
   origin?: TicketPopupOrigin;
+  outsideBoard?: boolean;
+  initialTask?: PersistedActionItem | ActionItem;
+  returnFocusTo?: HTMLElement | null;
 }>;
 
 let popup: TicketPopupState | null = null;
+let popupVersion = 0;
 const popupListeners = new Set<() => void>();
 const hosts: string[] = [];
 
 function setPopup(next: TicketPopupState | null) {
   popup = next;
+  popupVersion += 1;
   for (const listener of [...popupListeners]) listener();
 }
 
 export function readTicketPopup(): TicketPopupState | null {
   return popup;
+}
+
+/** Monotonic version incremented on every popup open/close transition. */
+export function readTicketPopupVersion(): number {
+  return popupVersion;
 }
 
 export function subscribeTicketPopup(listener: () => void): () => void {
@@ -116,10 +132,33 @@ export function hasTicketPopupHost(except?: string): boolean {
   return hosts.some((host) => host !== except);
 }
 
-export function openTicketPopup(ticket: Pick<ActionItem, "id" | "ref">, origin?: TicketPopupOrigin): boolean {
+export function openTicketPopup(
+  ticket: Pick<ActionItem, "id" | "ref">,
+  origin?: TicketPopupOrigin,
+  options?: TicketPopupOptions,
+): boolean {
   const host = hosts[hosts.length - 1];
   if (!host) return false;
-  setPopup({ taskId: ticket.id, taskRef: ticket.ref ?? null, host, ...(origin ? { origin } : {}) });
+  const outsideBoard = options?.outsideBoard ?? (origin ? false : Boolean(popup?.outsideBoard));
+  const incomingReturnFocus = options?.returnFocusTo;
+  const insidePopup = Boolean(incomingReturnFocus && incomingReturnFocus.closest(".lens-ticket-popup"));
+  const returnFocusTo =
+    insidePopup && popup?.returnFocusTo !== undefined
+      ? popup.returnFocusTo
+      : incomingReturnFocus !== undefined
+        ? incomingReturnFocus
+        : origin
+          ? undefined
+          : popup?.returnFocusTo;
+  setPopup({
+    taskId: ticket.id,
+    taskRef: ticket.ref ?? null,
+    host,
+    ...(origin ? { origin } : {}),
+    ...(outsideBoard ? { outsideBoard: true } : {}),
+    ...(options?.initialTask ? { initialTask: options.initialTask } : {}),
+    ...(returnFocusTo !== undefined ? { returnFocusTo } : {}),
+  });
   return true;
 }
 
@@ -225,6 +264,7 @@ export function resetTicketOpenForTest(): void {
   railTab = null;
   railDoors.length = 0;
   popup = null;
+  popupVersion = 0;
   hosts.length = 0;
   cueListeners.clear();
   popupListeners.clear();

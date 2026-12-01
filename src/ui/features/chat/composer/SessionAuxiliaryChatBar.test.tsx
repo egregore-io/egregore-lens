@@ -1,0 +1,452 @@
+// @vitest-environment jsdom
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PendingMessage } from "@/ports";
+import type { ControlRequestEntry } from "@/stores/controlRequests/controlRequests";
+import {
+  buildChatContract,
+  createUnavailableChatAddOns,
+  type ChatContract,
+} from "@/ui/workbench/contracts";
+import { ChatContractProvider } from "../chatContractContext";
+
+const state = vi.hoisted(() => ({
+  chat: {
+    sessionId: "sess-1" as string | null,
+    activeSessionMeta: null,
+    inFlight: false,
+    overseerStatus: null,
+    pendingMessages: [] as PendingMessage[],
+    removeQueuedMessage: vi.fn(),
+    sendQueuedMessages: vi.fn(async () => {}),
+    snapshot: null,
+    stop: vi.fn(),
+    toolCalls: [],
+  },
+  controlRequests: [] as ControlRequestEntry[],
+  respondToControlRequest: vi.fn(
+    async (_runtime: unknown, _entry: unknown, _action: unknown) => ({
+      success: true,
+    }),
+  ),
+  surfaceUserActionError: vi.fn(),
+  runtime: { chat: { respondControl: vi.fn() } },
+}));
+
+vi.mock("@/stores/userActions", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/stores/userActions")>();
+  return {
+    ...actual,
+    surfaceUserActionError: (...args: unknown[]) =>
+      state.surfaceUserActionError(...args),
+  };
+});
+
+vi.mock("@/stores/ai/providers", () => ({
+  useProviderPort: () => ({
+    listProviders: vi.fn().mockResolvedValue({ groups: [] }),
+    getSubscriptionUsage: vi
+      .fn()
+      .mockResolvedValue({ available: false, buckets: [] }),
+  }),
+}));
+
+vi.mock("@/runtime", () => ({
+  useLensRuntime: () => state.runtime,
+  useLensRuntimeOptional: () => state.runtime,
+}));
+
+vi.mock("@/stores/session/sessions", () => ({
+  useChatPort: () => state.chat,
+}));
+
+vi.mock("@/stores/ai/scaffolds", () => ({
+  useScaffoldPort: () => ({ getScaffold: () => undefined }),
+}));
+
+vi.mock("@/stores/controlRequests/controlRequests", () => ({
+  useControlRequests: () => state.controlRequests,
+  respondToControlRequest: (
+    runtime: unknown,
+    entry: unknown,
+    action: unknown,
+  ) => state.respondToControlRequest(runtime, entry, action),
+}));
+
+vi.mock("./ProjectScopeBar", () => ({
+  ProjectScopeBar: () => <div data-testid="project-scope-bar" />,
+}));
+
+import { AuxiliaryChatBar } from "./AuxiliaryChatBar";
+import { ComposerInput } from "./ComposerInput";
+
+function makeSessionContract(): ChatContract {
+  const unavailable = createUnavailableChatAddOns("not available");
+  return buildChatContract({
+    core: {
+      identity: {
+        chatId: "session-chat-1",
+        scope: "primary",
+        sessionId: "sess-1",
+      },
+      transcript: {
+        hydrationStatus: "idle",
+        messages: [],
+        projectionMode: "current_surface",
+        rows: [],
+        snapshot: null,
+        toolCalls: [],
+        viewport: null,
+      },
+      composer: {
+        mode: "stream",
+        readonly: false,
+        submit: vi.fn(),
+        stop: state.chat.stop,
+      },
+      lifecycle: {
+        activeSessionMeta: null,
+        bootError: null,
+        inFlight: state.chat.inFlight,
+        ready: true,
+        status: state.chat.inFlight ? "running" : "ready",
+      },
+    },
+    addOns: {
+      ...unavailable,
+      queue: {
+        available: true,
+        authority: "client",
+        pendingMessages: state.chat.pendingMessages,
+        removeQueuedMessage: state.chat.removeQueuedMessage,
+        sendQueuedMessages: state.chat.sendQueuedMessages,
+      },
+    },
+  });
+}
+
+function makeControlEntry(
+  id: string,
+  command: string,
+  resolution: ControlRequestEntry["resolution"] = null,
+): ControlRequestEntry {
+  return {
+    key: `task_wait:${id}`,
+    requestId: id,
+    purpose: "task_wait",
+    targetId: id,
+    audience: "user",
+    instructions: "",
+    allowedActions: ["wait", "cancel"],
+    metadata: { command },
+    sessionId: "sess-1",
+    receivedAt: 1000,
+    answering: false,
+    resolution,
+  };
+}
+
+beforeEach(() => {
+  state.chat.sessionId = "sess-1";
+  state.chat.inFlight = false;
+  state.chat.pendingMessages = [];
+  state.chat.removeQueuedMessage = vi.fn();
+  state.chat.sendQueuedMessages = vi.fn(async () => {});
+  state.chat.stop = vi.fn();
+  state.chat.toolCalls = [];
+  state.controlRequests = [];
+  state.surfaceUserActionError.mockClear();
+  state.respondToControlRequest = vi.fn(
+    async (_runtime: unknown, _entry: unknown, _action: unknown) => ({
+      success: true,
+    }),
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe("SessionAuxiliaryChatBar unified control requests and queue rows", () => {
+  it("pages across multiple session control requests (1/2, 2/2) and responds to the active paged request", () => {
+    const req1 = makeControlEntry("r1", "npm test");
+    const req2 = makeControlEntry("r2", "cargo build");
+    state.controlRequests = [req1, req2];
+
+    render(
+      <ChatContractProvider contract={makeSessionContract()}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>,
+    );
+
+    expect(screen.getByText("Still running: npm test")).toBeTruthy();
+    expect(screen.getByText("1/2")).toBeTruthy();
+
+    const prevButton = screen.getByRole("button", {
+      name: "Previous request",
+    }) as HTMLButtonElement;
+    const nextButton = screen.getByRole("button", {
+      name: "Next request",
+    }) as HTMLButtonElement;
+    expect(prevButton.disabled).toBe(true);
+    expect(nextButton.disabled).toBe(false);
+
+    fireEvent.click(nextButton);
+    expect(screen.getByText("Still running: cargo build")).toBeTruthy();
+    expect(screen.getByText("2/2")).toBeTruthy();
+
+    const waitButton = screen.getByRole("button", { name: "Keep waiting" });
+    fireEvent.pointerDown(waitButton);
+    fireEvent.click(waitButton);
+    expect(state.respondToControlRequest).toHaveBeenCalledWith(
+      state.runtime,
+      req2,
+      "wait",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Previous request" }));
+    expect(screen.getByText("Still running: npm test")).toBeTruthy();
+    expect(screen.getByText("1/2")).toBeTruthy();
+  });
+
+  it("shows SettledControlRequestRow after resolving a session control request and auto-retires after 2800ms", () => {
+    vi.useFakeTimers();
+    const pendingReq = makeControlEntry("r1", "npm test");
+    state.controlRequests = [pendingReq];
+
+    const view = render(
+      <ChatContractProvider contract={makeSessionContract()}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>,
+    );
+    expect(screen.getByText("Still running: npm test")).toBeTruthy();
+
+    state.controlRequests = [
+      makeControlEntry("r1", "npm test", {
+        action: "wait",
+        source: "user",
+        success: true,
+        note: null,
+        resolvedAt: 2000,
+      }),
+    ];
+    view.rerender(
+      <ChatContractProvider contract={makeSessionContract()}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>,
+    );
+
+    const settled = view.container.querySelector("[data-aux-notice-strip]");
+    expect(settled).not.toBeNull();
+    expect(settled?.getAttribute("data-settled-state")).toBe("lens");
+    expect(settled?.getAttribute("data-tone")).toBe("good");
+    expect(screen.getByText("Answered in Lens")).toBeTruthy();
+    expect(screen.getByText(/Keep waiting · Still running: npm test/)).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(2800);
+    });
+    expect(screen.queryByText("Answered in Lens")).toBeNull();
+  });
+
+  it("renders session pendingMessages through unified DurableQueueRows with working Steer, Remove, Send all, and no Edit/Reorder buttons", async () => {
+    state.chat.pendingMessages = [
+      { id: "m1", content: "First queued follow-up", timestamp: 1 },
+      { id: "m2", content: "Second queued follow-up", timestamp: 2 },
+    ];
+
+    render(
+      <ChatContractProvider contract={makeSessionContract()}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>,
+    );
+
+    const queue = screen.getByTestId("durable-command-queue");
+    expect(queue.textContent).toContain("First queued follow-up");
+    expect(queue.textContent).toContain("Second queued follow-up");
+
+    // Edit and Reorder controls must be omitted when session queue does not expose them.
+    expect(
+      screen.queryByRole("button", { name: "Edit queued message" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Move queued message up" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Move queued message down" }),
+    ).toBeNull();
+
+    const steerButtons = screen.getAllByRole("button", { name: "Steer" });
+    expect(steerButtons).toHaveLength(2);
+    fireEvent.click(steerButtons[0]!);
+    expect(state.chat.sendQueuedMessages).toHaveBeenCalledWith(["m1"]);
+
+    const removeButtons = screen.getAllByRole("button", {
+      name: "Remove queued message",
+    });
+    expect(removeButtons).toHaveLength(2);
+    fireEvent.click(removeButtons[1]!);
+    expect(state.chat.removeQueuedMessage).toHaveBeenCalledWith("m2");
+
+    const sendAll = screen.getByRole("button", { name: "Send all" });
+    fireEvent.click(sendAll);
+    expect(state.chat.sendQueuedMessages).toHaveBeenCalledWith();
+  });
+
+  it("keeps pager buttons mounted and retains keyboard focus across boundary and middle paging", () => {
+    const req1 = makeControlEntry("r1", "npm test");
+    const req2 = makeControlEntry("r2", "cargo build");
+    const req3 = makeControlEntry("r3", "pnpm lint");
+    state.controlRequests = [req1, req2, req3];
+
+    render(
+      <ChatContractProvider contract={makeSessionContract()}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>,
+    );
+
+    const prevButton = screen.getByRole("button", {
+      name: "Previous request",
+    }) as HTMLButtonElement;
+    const nextButton = screen.getByRole("button", {
+      name: "Next request",
+    }) as HTMLButtonElement;
+
+    // 1/3 -> 2/3: Next button stays mounted and keeps keyboard focus.
+    nextButton.focus();
+    expect(document.activeElement).toBe(nextButton);
+    fireEvent.click(nextButton);
+    expect(screen.getByText("2/3")).toBeTruthy();
+    expect(nextButton.isConnected).toBe(true);
+    expect(prevButton.isConnected).toBe(true);
+    expect(document.activeElement).toBe(nextButton);
+
+    // 2/3 -> 3/3: Next becomes disabled at the boundary, focus shifts cleanly to enabled Previous button.
+    fireEvent.click(nextButton);
+    expect(screen.getByText("3/3")).toBeTruthy();
+    expect(nextButton.disabled).toBe(true);
+    expect(prevButton.disabled).toBe(false);
+    expect(document.activeElement).toBe(prevButton);
+
+    // 3/3 -> 2/3 -> 1/3: Previous becomes disabled at start boundary, focus shifts cleanly to enabled Next button.
+    fireEvent.click(prevButton);
+    expect(screen.getByText("2/3")).toBeTruthy();
+    expect(document.activeElement).toBe(prevButton);
+    fireEvent.click(prevButton);
+    expect(screen.getByText("1/3")).toBeTruthy();
+    expect(prevButton.disabled).toBe(true);
+    expect(nextButton.disabled).toBe(false);
+    expect(document.activeElement).toBe(nextButton);
+  });
+
+  it("tracks exact requestId in the held-press guard when a successor reuses the same logical key", () => {
+    const req1: ControlRequestEntry = {
+      ...makeControlEntry("req-1", "long task"),
+      key: "task_wait:shared-task",
+    };
+    const req2: ControlRequestEntry = {
+      ...makeControlEntry("req-2", "long task"),
+      key: "task_wait:shared-task",
+    };
+    state.controlRequests = [req1];
+
+    const view = render(
+      <ChatContractProvider contract={makeSessionContract()}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>,
+    );
+
+    const btn1 = screen.getByRole("button", { name: "Keep waiting" });
+    btn1.focus();
+    fireEvent.pointerDown(btn1);
+    fireEvent.mouseDown(btn1);
+
+    // Successor arrives with the same logical key (`task_wait:shared-task`) but a new `requestId`.
+    state.controlRequests = [req2];
+    view.rerender(
+      <ChatContractProvider contract={makeSessionContract()}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>,
+    );
+
+    const btn2 = screen.getByRole("button", { name: "Keep waiting" });
+    expect(btn1.isConnected).toBe(false);
+    expect(btn2).not.toBe(btn1);
+
+    fireEvent.pointerUp(btn2);
+    fireEvent.mouseUp(btn2);
+    fireEvent.click(btn2);
+    expect(state.respondToControlRequest).not.toHaveBeenCalled();
+
+    // A fresh press/click on the successor request succeeds.
+    fireEvent.pointerDown(btn2);
+    fireEvent.mouseDown(btn2);
+    fireEvent.pointerUp(btn2);
+    fireEvent.mouseUp(btn2);
+    fireEvent.click(btn2);
+    expect(state.respondToControlRequest).toHaveBeenCalledTimes(1);
+    expect(state.respondToControlRequest).toHaveBeenCalledWith(
+      state.runtime,
+      req2,
+      "wait",
+    );
+  });
+
+  it("shares one guarded Stop owner across SessionAuxiliaryChatBar and ComposerInput and reports stop rejections", async () => {
+    let resolveStop: (() => void) | null = null;
+    state.chat.inFlight = true;
+    state.chat.stop = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveStop = resolve;
+        }),
+    );
+
+    render(
+      <ChatContractProvider contract={makeSessionContract()}>
+        <AuxiliaryChatBar showWorkingState>
+          <ComposerInput placeholder="Message" />
+        </AuxiliaryChatBar>
+      </ChatContractProvider>,
+    );
+
+    const stopButtons = screen.getAllByRole("button", {
+      name: "Stop",
+    }) as HTMLButtonElement[];
+    expect(stopButtons).toHaveLength(2);
+
+    fireEvent.click(stopButtons[0]!);
+    fireEvent.click(stopButtons[1]!);
+
+    expect(state.chat.stop).toHaveBeenCalledTimes(1);
+    for (const button of stopButtons) {
+      expect(button.disabled).toBe(true);
+    }
+
+    await act(async () => {
+      resolveStop?.();
+    });
+
+    const stopError = new Error("session stop failed");
+    state.chat.stop.mockRejectedValueOnce(stopError);
+    fireEvent.click(stopButtons[0]!);
+
+    await vi.waitFor(() => {
+      expect(state.surfaceUserActionError).toHaveBeenCalledWith(
+        stopError,
+        expect.objectContaining({
+          action: "message.stop",
+          area: "composer",
+        }),
+      );
+    });
+  });
+});

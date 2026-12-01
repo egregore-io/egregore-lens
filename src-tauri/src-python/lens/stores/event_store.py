@@ -10,6 +10,7 @@ import json
 import sqlite3
 import time
 import uuid
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -69,10 +70,14 @@ class SessionEventStore:
     def connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.db_path, timeout=10)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        self._migrate(conn)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            self._migrate(conn)
+        except BaseException:
+            conn.close()
+            raise
         return conn
 
     def _migrate(self, conn: sqlite3.Connection) -> None:
@@ -148,7 +153,7 @@ class SessionEventStore:
         eid = event_id or uuid.uuid4().hex
         ts = timestamp_ms or int(time.time() * 1000)
 
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             existing = conn.execute(
                 "SELECT * FROM session_events WHERE event_id = ?",
                 (eid,),
@@ -200,7 +205,7 @@ class SessionEventStore:
         after_seq: int = 0,
         limit: int = 500,
     ) -> list[StoredSessionEvent]:
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT *
@@ -224,7 +229,7 @@ class SessionEventStore:
         if not kinds:
             return []
         placeholders = ",".join("?" for _ in kinds)
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             rows = conn.execute(
                 f"""
                 SELECT *
@@ -247,7 +252,7 @@ class SessionEventStore:
         before: int = 80,
         after: int = 80,
     ) -> list[StoredSessionEvent]:
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             if anchor_seq is None:
                 rows = conn.execute(
                     """
@@ -275,7 +280,7 @@ class SessionEventStore:
         return [self._row_to_event(row) for row in rows]
 
     def latest_seq(self, session_id: str) -> int:
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             row = conn.execute(
                 """
                 SELECT COALESCE(MAX(seq), 0) AS latest_seq
@@ -290,7 +295,7 @@ class SessionEventStore:
         if not kinds:
             return 0
         placeholders = ",".join("?" for _ in kinds)
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             row = conn.execute(
                 f"""
                 SELECT COUNT(*) AS count
@@ -307,7 +312,7 @@ class SessionEventStore:
 
         if not session_id or not turn_id:
             return 0
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             cursor = conn.execute(
                 """
                 DELETE FROM session_events

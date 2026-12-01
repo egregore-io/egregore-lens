@@ -143,6 +143,13 @@ The SDK checks exact response binding headers/body and uses bounded HTTP pages.
 The adapter discards results when Gateway/auth changes during a read. Renderer
 reads are fenced by Gateway/auth epoch and exact lane, including pagination.
 
+Roster reads explicitly request `includeOffline=true` (T-628). A durable offline
+agent retains its stable agent id and exact session for saved-history and
+session lookup after restart; absence from the online-only roster is not proof
+that this binding was removed. Presence does not grant live control authority:
+active-agent inventory still filters offline members, and history entry still
+requires the exact Gateway, agent and session binding.
+
 History and recording health are independent: a stopped/error/gap writer does
 not hide committed evidence. Mounted exact lanes poll bounded history/status
 every two seconds after the prior read finishes; released/disposed lanes stop.
@@ -264,9 +271,35 @@ requiring other scopes remain subject to Gateway denial; this is not an
 administrative bootstrap. Access lifetime is fifteen minutes, refresh-family
 lifetime one hour, with a separate eight-mints-per-hour process budget.
 Status may expose the proven local operator name/project while current control
-authority is ready. These are presentation facts, not renderer credentials.
+authority is ready, together with the opaque `sourceGeneration` admission
+witness. These are presentation and fencing facts, not renderer credentials.
 The first-boot UI waits for status and skips the password wizard only when
 current connected/write-authenticated local-operator proof is present.
+
+### Lifecycle source-generation admission witness (T-601)
+
+`status` and `login` return the backend's current opaque `sourceGeneration`
+witness so the renderer can bind confirmation consent and roster freshness to
+one concrete Gateway/credential incarnation — including across same-Gateway
+explicit sign-ins where the Gateway URL and public operator fields do not
+change. Explicit `login()` rotates `_session_source_generation` before
+installing replacement credentials (`nexus_human` / `nexus_csrf`), and tracks
+in-flight sign-ins (`_login_in_progress`). Agent lifecycle mutations
+(`kill_agent`, `evict_agent`, `delete_agent`) enforce a dispatch-boundary guard
+alongside captured Gateway URL and HTTP auth headers right before outbound
+`DELETE /api/v1/agents/:id` dispatch (with no awaits between the final check
+and HTTP dispatch), refusing any request whose sign-in is in progress or whose
+`sourceGeneration`, Gateway, or operator no longer matches the captured
+admission witness.
+
+For exact-session retirement, `lens_nexus` preserves HTTP `4xx` status codes and
+parsed nested/flat `error_code` values in `_get` without invalidating Gateway
+health. `is_session_not_retained_error` matches strictly HTTP `410` with
+`code == "session_not_retained"` (never generic `404`, `502`, or uncoded text),
+and `queue_snapshot` / `submission_recovery` return typed
+`sessionNotRetained: true` with `retiredReason: "session_not_retained"` fenced
+by `sourceGeneration` so the renderer can retire only that exact
+`(gateway, agentId, sessionId)` lane without marking Nexus offline.
 
 Recording reads retain their independent `message:read` and `agent:read`
 credentials and cannot enable sending. This connection path does not change

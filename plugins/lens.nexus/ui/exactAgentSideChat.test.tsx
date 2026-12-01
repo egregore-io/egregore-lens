@@ -3,7 +3,7 @@
 // exact identity (Gateway + agent + session) for binding and params, tuple
 // agreement on open and restore, live retitle without identity change, and
 // the tab-inspect gesture scoped to the exact tab.
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import {
@@ -11,7 +11,8 @@ import {
   PROJECT_SIDE_BINDING_MAX_BYTES,
 } from "@/plugin/projectIntegrationSideOpen";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
-import { makeSideChat } from "./components/Conversation";
+import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
+import { makeConversation, makeSideChat } from "./components/Conversation";
 import {
   classifySideChatBinding,
   exactAgentParamsAgree,
@@ -81,7 +82,7 @@ describe("exact agent side chat: identity", () => {
     const target = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
     expect(target).toEqual({
       extensionId: "lens.nexus",
-      surfaceId: "nexus-side-chat",
+      surfaceId: "nexus-conversation",
       params: { mode: "session", target: "alpha", ...AGENT_SESSION, projectId: "project-7" },
       title: "alpha",
       chatBinding: {
@@ -104,12 +105,13 @@ describe("exact agent side chat: identity", () => {
     expect(copyBoundedChatBinding(longest)).toEqual({ ok: true, binding: longest });
   });
 
-  it("names only params the manifest's right-slot side chat restores (projectId included)", async () => {
+  it("names only params the manifest's unified conversation surface restores (projectId included)", async () => {
     const manifest = (await import("../lens-plugin.json")).default as {
-      contributes: { surfaces: Array<{ id: string; slot: string; restorableParams?: string[] }> };
+      contributes: { surfaces: Array<{ id: string; slot: string; presentation?: string; restorableParams?: string[] }> };
     };
-    const surface = manifest.contributes.surfaces.find((candidate) => candidate.id === "nexus-side-chat")!;
-    expect(surface.slot).toBe("right");
+    const surface = manifest.contributes.surfaces.find((candidate) => candidate.id === "nexus-conversation")!;
+    expect(surface.slot).toBe("main");
+    expect(surface.presentation).toBe("chat");
     const params = Object.keys(exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7").params);
     expect(params.every((key) => surface.restorableParams!.includes(key))).toBe(true);
     expect(surface.restorableParams).toContain("projectId");
@@ -369,5 +371,275 @@ describe("exact agent side chat: render, restore and rename", () => {
         sessionId: "s_2",
       }),
     ).not.toEqual(exact);
+  });
+
+  it("keys active session drafts by surfaceId so moving one split transfers only its own draft and leaves concurrent splits intact", async () => {
+    const { ui } = await harness();
+    const Conversation = makeConversation(ui);
+    const SideChat = makeSideChat(ui);
+    const sharedParams = { mode: "session", target: "alpha", ...AGENT_SESSION };
+
+    const view = render(
+      <>
+        <SurfaceFrameContext.Provider key="main-split-1" value={{ key: "main-split-1", placement: "main", underAppHeader: true }}>
+          <Conversation params={sharedParams} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>
+        <SurfaceFrameContext.Provider key="main-split-2" value={{ key: "main-split-2", placement: "split", underAppHeader: false }}>
+          <Conversation params={sharedParams} updateParams={() => {}} active={false} />
+        </SurfaceFrameContext.Provider>
+      </>,
+    );
+
+    const boxes = screen.getAllByRole("textbox") as HTMLTextAreaElement[];
+    expect(boxes).toHaveLength(2);
+    fireEvent.change(boxes[0]!, { target: { value: "draft from split 1" } });
+    fireEvent.change(boxes[1]!, { target: { value: "draft from split 2" } });
+
+    // Simulate moving split 1 (NOT split 2!) into the right rail:
+    ui.markDraftTransferForSession(AGENT_SESSION);
+    view.rerender(
+      <>
+        <SurfaceFrameContext.Provider key="main-split-2" value={{ key: "main-split-2", placement: "split", underAppHeader: false }}>
+          <Conversation params={sharedParams} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>
+        <SurfaceFrameContext.Provider key="right-tab-alpha" value={{ key: "right-tab-alpha", placement: "rail", underAppHeader: false }}>
+          <SideChat
+            params={{ ...sharedParams, sourceSurfaceId: "main-split-1" }}
+            chatBinding={exactAgentSideChatBinding(AGENT_SESSION, "alpha")}
+            updateParams={() => {}}
+            active
+          />
+        </SurfaceFrameContext.Provider>
+      </>,
+    );
+
+    const afterBoxes = screen.getAllByRole("textbox") as HTMLTextAreaElement[];
+    expect(afterBoxes).toHaveLength(2);
+    expect(afterBoxes[0]!.value).toBe("draft from split 2");
+    expect(afterBoxes[1]!.value).toBe("draft from split 1");
+  });
+
+  it.each([true, false])("shows a quiet 410 notice with Close (ghost still in roster: %s)", async (ghostInRoster) => {
+    vi.useFakeTimers();
+    try {
+      const members: Member[] = [
+        { name: "alpha", agentId: "a_alpha_live", sessionId: "s_2", agent: "claude", presence: "online" },
+      ];
+      if (ghostInRoster) {
+        members.unshift({ name: "alpha", agentId: "a_alpha", sessionId: "s_1", agent: "claude", presence: "online" });
+      }
+      const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+        if (verb === "status") {
+          return {
+            configured: true,
+            connected: true,
+            writeAuthenticated: true,
+            gatewayUrl: GATEWAY,
+            recordingMode: "gateway",
+            sourceGeneration: "gen-1",
+          };
+        }
+        if (verb === "members") return { members };
+        if (verb === "threads") return { threads: [] };
+        if (verb === "runtimes") return { runtimes: [] };
+        if (verb === "queue_snapshot") {
+          if (args?.sessionId === "s_1") {
+            return {
+              target: "alpha",
+              sessionId: "s_1",
+              sourceGeneration: "gen-1",
+              turnActive: false,
+              steerCapability: "none",
+              seq: 0,
+              revision: 0,
+              commands: [],
+              sessionNotRetained: true,
+              retiredReason: "session_not_retained",
+            };
+          }
+          return { sessionId: args?.sessionId, sourceGeneration: "gen-1", commands: [] };
+        }
+        if (verb === "observe_tail") return { events: [], turnActive: false, sourceGeneration: "gen-1" };
+        if (verb === "session_transcript") return { events: [], recording_warning: null };
+        if (verb === "observe_stop") return { ok: true };
+        return {};
+      });
+      const fail = vi.fn();
+      const ctx = {
+        backend: { invoke },
+        events: { on: () => () => {} },
+        storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
+        fail,
+        chatPlane: createChatPlaneContract(),
+      } as unknown as PluginContext;
+      const ui = new NexusUi(ctx);
+      disposers.push(() => ui.dispose());
+      await ui.store.refresh();
+
+      const ghostTarget = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
+      const liveIdentity = { gatewayUrl: GATEWAY, agentId: "a_alpha_live", sessionId: "s_2" };
+      const liveTarget = exactAgentSideChatTarget(liveIdentity, "alpha", "project-7");
+      const closeGhost = vi.fn();
+      const closeLive = vi.fn();
+      const SideChat = makeSideChat(ui);
+
+      render(
+        <>
+          <SideChat
+            params={ghostTarget.params}
+            chatBinding={ghostTarget.chatBinding}
+            active
+            updateParams={() => {}}
+            close={closeGhost}
+          />
+          <SideChat
+            params={liveTarget.params}
+            chatBinding={liveTarget.chatBinding}
+            active={false}
+            updateParams={() => {}}
+            close={closeLive}
+          />
+        </>,
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      const notice = screen.getByTestId("nexus-session-not-retained");
+      expect(notice.textContent).toContain("This session no longer exists");
+      const closeBtn = notice.querySelector("button");
+      expect(closeBtn?.textContent).toBe("Close");
+      expect(ui.store.getSnapshot().gatewayOffline).toBeFalsy();
+      expect(fail).not.toHaveBeenCalled();
+
+      const ghostSnapshots = () =>
+        invoke.mock.calls.filter(
+          ([verb, args]) => verb === "queue_snapshot" && (args as { sessionId?: string })?.sessionId === "s_1",
+        ).length;
+      const ghostTranscripts = () =>
+        invoke.mock.calls.filter(
+          ([verb, args]) => verb === "session_transcript" && (args as { sessionId?: string })?.sessionId === "s_1",
+        ).length;
+      const liveTranscripts = () =>
+        invoke.mock.calls.filter(
+          ([verb, args]) => verb === "session_transcript" && (args as { sessionId?: string })?.sessionId === "s_2",
+        ).length;
+
+      const sCount = ghostSnapshots();
+      const tCount = ghostTranscripts();
+      const lCount = liveTranscripts();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+
+      expect(ghostSnapshots()).toBe(sCount);
+      expect(ghostTranscripts()).toBe(tCount);
+      expect(liveTranscripts()).toBeGreaterThan(lCount);
+      expect(ui.store.getSnapshot().gatewayOffline).toBeFalsy();
+      expect(fail).not.toHaveBeenCalled();
+
+      fireEvent.click(closeBtn!);
+      expect(closeGhost).toHaveBeenCalledTimes(1);
+      expect(closeLive).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { label: "generic 404 error", mode: "error" as const, error: new Error("HTTP 404 Not Found") },
+    { label: "502 error", mode: "error" as const, error: new Error("HTTP 502 Bad Gateway") },
+    { label: "200 active queue snapshot", mode: "ok" as const },
+  ])("does not infer deletion from roster absence when queue_snapshot returns $label", async (scenario) => {
+    vi.useFakeTimers();
+    try {
+      const members: Member[] = [
+        { name: "alpha", agentId: "a_alpha_live", sessionId: "s_2", agent: "claude", presence: "online" },
+      ];
+      const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+        if (verb === "status") {
+          return {
+            configured: true,
+            connected: true,
+            writeAuthenticated: true,
+            gatewayUrl: GATEWAY,
+            recordingMode: "gateway",
+            sourceGeneration: "gen-1",
+          };
+        }
+        if (verb === "members") return { members };
+        if (verb === "threads") return { threads: [] };
+        if (verb === "runtimes") return { runtimes: [] };
+        if (verb === "queue_snapshot") {
+          if (args?.sessionId === "s_1") {
+            if (scenario.mode === "error") {
+              throw scenario.error;
+            }
+            return {
+              target: "alpha",
+              sessionId: "s_1",
+              sourceGeneration: "gen-1",
+              turnActive: false,
+              steerCapability: "none",
+              seq: 0,
+              revision: 0,
+              commands: [],
+            };
+          }
+          return { sessionId: args?.sessionId, sourceGeneration: "gen-1", commands: [] };
+        }
+        if (verb === "observe_tail") return { events: [], turnActive: false, sourceGeneration: "gen-1" };
+        if (verb === "session_transcript") return { events: [], recording_warning: null };
+        if (verb === "observe_stop") return { ok: true };
+        return {};
+      });
+      const fail = vi.fn();
+      const ctx = {
+        backend: { invoke },
+        events: { on: () => () => {} },
+        storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
+        fail,
+        chatPlane: createChatPlaneContract(),
+      } as unknown as PluginContext;
+      const ui = new NexusUi(ctx);
+      disposers.push(() => ui.dispose());
+      await ui.store.refresh();
+
+      const ghostTarget = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
+      const SideChat = makeSideChat(ui);
+
+      render(
+        <SideChat
+          params={ghostTarget.params}
+          chatBinding={ghostTarget.chatBinding}
+          active
+          updateParams={() => {}}
+          close={vi.fn()}
+        />,
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(screen.queryByTestId("nexus-session-not-retained")).toBeNull();
+      expect(ui.isSessionUnretained("alpha", AGENT_SESSION)).toBe(false);
+      expect(screen.getByText(/Could not load history for ada/i)).toBeTruthy();
+      expect(invoke.mock.calls.filter(
+        ([verb, args]) => verb === "queue_snapshot" && (args as { sessionId?: string })?.sessionId === "s_1",
+      )).toHaveLength(1);
+      expect(invoke.mock.calls.some(
+        ([verb, args]) => verb === "session_transcript" && (args as { sessionId?: string })?.sessionId === "s_1",
+      )).toBe(false);
+      expect(invoke.mock.calls.some(
+        ([verb, args]) => verb === "observe_tail" && (args as { sessionId?: string })?.sessionId === "s_1",
+      )).toBe(false);
+      await expect(ui.send("session", "alpha", "hello", { sessionAuthority: AGENT_SESSION })).rejects.toThrow();
+      expect(invoke.mock.calls.some(([verb]) => verb === "send_agent" || verb === "prompt_session")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

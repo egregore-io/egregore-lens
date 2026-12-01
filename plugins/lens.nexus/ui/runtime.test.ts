@@ -113,12 +113,13 @@ it("captures side-chat brief identity in params, binding and restoration", async
   await ui.store.refresh();
   ui.openSideChat("session", "harbor", undefined, "brief");
   const exact = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
-  expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-side-chat",
-    expect.objectContaining(exact), expect.objectContaining({ chatBinding: expect.objectContaining({ target: expect.objectContaining(exact) }) }));
-  for (const id of ["nexus-side-chat", "nexus-conversation"]) {
-    const surface = manifest.contributes.surfaces.find(surface => surface.id === id)!;
-    expect(surface.restorableParams).toEqual(expect.arrayContaining(Object.keys(exact)));
-  }
+  expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-conversation",
+    expect.objectContaining(exact), expect.objectContaining({
+      regionAffinity: "right",
+      chatBinding: expect.objectContaining({ target: expect.objectContaining(exact) }),
+    }));
+  const surface = manifest.contributes.surfaces.find(surface => surface.id === "nexus-conversation")!;
+  expect(surface.restorableParams).toEqual(expect.arrayContaining([...Object.keys(exact), "view"]));
   ui.dispose();
 });
 
@@ -1165,6 +1166,426 @@ describe("NexusUi session runtime contract", () => {
           .toBeUndefined();
       } finally {
         ui.dispose();
+      }
+    });
+
+    it("keeps a busy agy prompt visible as native_queued across raced receipt and omitting snapshot until user_input arrives", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("window", {
+        setTimeout: globalThis.setTimeout,
+        clearTimeout: globalThis.clearTimeout,
+      });
+      let snapshotSeq = 0;
+      const { ctx, emit } = fakeCtx({
+        ...CONNECTED,
+        queue_snapshot: () => ({
+          target,
+          sessionId: authority.sessionId,
+          sourceGeneration: "source",
+          turnActive: true,
+          steerCapability: "none",
+          seq: snapshotSeq,
+          revision: snapshotSeq,
+          commands: [],
+        }),
+      });
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        const lane = ui.sessionLaneKey(target, authority);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        await ui.refreshQueueProjection(target, authority);
+
+        const clientMessageId = "cm-agy-1";
+        const commandId = "cmd-agy-1";
+        const text = "follow up for busy agy";
+        ui.markQueueSaving(target, text, clientMessageId, authority);
+
+        // Admission -> queued
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "queue_transition",
+          queueSequence: 1,
+          queueRevision: 1,
+          command: {
+            commandId,
+            clientMessageId,
+            sessionId: authority.sessionId,
+            text,
+            state: "queued",
+            mode: "queue",
+            createdAt: 100,
+            sequence: 1,
+            revision: 1,
+            correlationOwned: true,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(16);
+
+        // command_receipt races ahead of command.transition(nativeQueued: true) in the same 16ms buffer.
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "command_receipt",
+          commandKind: "harness.prompt",
+          commandId,
+          clientId: clientMessageId,
+          sessionId: authority.sessionId,
+          state: "completed",
+          seq: 2,
+          revision: 2,
+          callerId: "s_operator",
+          callerKind: "local.human",
+          callerName: "Operator",
+          callerSessionId: "s_operator",
+          result: { delivered: true },
+        });
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "queue_transition",
+          queueSequence: 2,
+          queueRevision: 2,
+          command: {
+            commandId,
+            clientMessageId,
+            sessionId: authority.sessionId,
+            text,
+            state: "completed",
+            nativeQueued: true,
+            mode: "queue",
+            createdAt: 100,
+            sequence: 2,
+            revision: 2,
+            correlationOwned: true,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(16);
+
+        expect(ui.queueProjection(target, authority).messages).toEqual([
+          expect.objectContaining({
+            commandId,
+            clientMessageId,
+            content: text,
+            state: "completed",
+            deliveryEvidence: "native_queued",
+          }),
+        ]);
+
+        // Subsequent omitting queue_snapshot keeps it visible as native_queued.
+        snapshotSeq = 5;
+        await ui.refreshQueueProjection(target, authority);
+        expect(ui.queueProjection(target, authority).messages).toEqual([
+          expect.objectContaining({
+            commandId,
+            deliveryEvidence: "native_queued",
+          }),
+        ]);
+
+        // Once agy actually posts user_input, it retires from the queue.
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "upsert",
+          row: {
+            id: clientMessageId,
+            messageId: clientMessageId,
+            role: "operator",
+            when: 200,
+            text,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(16);
+
+        expect(ui.queueProjection(target, authority).messages).toEqual([]);
+      } finally {
+        ui.dispose();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps a sendPrompt validTerminal completion visible when buffered queue_transition(nativeQueued: true) arrives at the same clock", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("window", {
+        setTimeout: globalThis.setTimeout,
+        clearTimeout: globalThis.clearTimeout,
+      });
+      let snapshotSeq = 0;
+      const clientMessageId = "cm-valid-terminal";
+      const commandId = "cmd-valid-terminal";
+      const text = "valid terminal prompt";
+      const { ctx, emit } = fakeCtx({
+        ...CONNECTED,
+        commands: { harness: "agy", catalogVersion: "1", commands: [] },
+        submission_recovery: {
+          sessionId: authority.sessionId,
+          sourceGeneration: "source",
+          entries: [],
+          dismissed: [],
+        },
+        prompt: {
+          disposition: "acknowledged",
+          sessionId: authority.sessionId,
+          clientMessageId,
+          sourceGeneration: "source",
+          terminal: {
+            t: "command.receipt",
+            commandKind: "harness.prompt",
+            commandId,
+            clientId: clientMessageId,
+            sessionId: authority.sessionId,
+            state: "completed",
+            revision: 2,
+            seq: 2,
+            callerId: "s_operator",
+            callerKind: "local.human",
+            callerName: "Operator",
+            callerSessionId: "s_operator",
+            result: { delivered: true },
+          },
+        },
+        queue_snapshot: () => ({
+          target,
+          sessionId: authority.sessionId,
+          sourceGeneration: "source",
+          turnActive: true,
+          steerCapability: "none",
+          seq: snapshotSeq,
+          revision: snapshotSeq,
+          commands: [],
+        }),
+      });
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        const lane = ui.sessionLaneKey(target, authority);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        await ui.refreshQueueProjection(target, authority);
+
+        await ui.send("session", target, text, {
+          clientMessageId,
+          sessionAuthority: authority,
+        });
+
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "queue_transition",
+          queueSequence: 2,
+          queueRevision: 2,
+          command: {
+            commandId,
+            clientMessageId,
+            sessionId: authority.sessionId,
+            text,
+            state: "completed",
+            nativeQueued: true,
+            mode: "queue",
+            createdAt: 100,
+            sequence: 2,
+            revision: 2,
+            correlationOwned: true,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(16);
+
+        expect(ui.queueProjection(target, authority).messages).toEqual([
+          expect.objectContaining({
+            commandId,
+            clientMessageId,
+            content: text,
+            state: "completed",
+            deliveryEvidence: "native_queued",
+          }),
+        ]);
+
+        snapshotSeq = 4;
+        await ui.refreshQueueProjection(target, authority);
+        expect(ui.queueProjection(target, authority).messages).toEqual([
+          expect.objectContaining({
+            commandId,
+            deliveryEvidence: "native_queued",
+          }),
+        ]);
+      } finally {
+        ui.dispose();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    });
+
+    it("forwards strict terminalReceiptOnly: true from live stream input.ack mutations so same-clock nativeQueued restores", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("window", {
+        setTimeout: globalThis.setTimeout,
+        clearTimeout: globalThis.clearTimeout,
+      });
+      let snapshotSeq = 0;
+      const { ctx, emit } = fakeCtx({
+        ...CONNECTED,
+        queue_snapshot: () => ({
+          target,
+          sessionId: authority.sessionId,
+          sourceGeneration: "source",
+          turnActive: true,
+          steerCapability: "none",
+          seq: snapshotSeq,
+          revision: snapshotSeq,
+          commands: [],
+        }),
+      });
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        const lane = ui.sessionLaneKey(target, authority);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        await ui.refreshQueueProjection(target, authority);
+
+        // 1) A live stream queue_transition tagged terminalReceiptOnly: true (observe.py input.ack completed)
+        // must survive fenceSessionMutation -> flushSessionMutations intact.
+        const cmd1 = "cmd-input-ack-1";
+        const cm1 = "cm-input-ack-1";
+        const text1 = "input ack completed";
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "queue_transition",
+          terminalReceiptOnly: true,
+          queueSequence: 2,
+          queueRevision: 2,
+          command: {
+            commandId: cmd1,
+            clientMessageId: cm1,
+            sessionId: authority.sessionId,
+            text: text1,
+            state: "completed",
+            mode: "queue",
+            createdAt: 100,
+            sequence: 2,
+            revision: 2,
+            correlationOwned: true,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(16);
+
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "queue_transition",
+          queueSequence: 2,
+          queueRevision: 2,
+          command: {
+            commandId: cmd1,
+            clientMessageId: cm1,
+            sessionId: authority.sessionId,
+            text: text1,
+            state: "completed",
+            nativeQueued: true,
+            mode: "queue",
+            createdAt: 100,
+            sequence: 2,
+            revision: 2,
+            correlationOwned: true,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(16);
+
+        expect(ui.queueProjection(target, authority).messages).toEqual([
+          expect.objectContaining({
+            commandId: cmd1,
+            clientMessageId: cm1,
+            deliveryEvidence: "native_queued",
+          }),
+        ]);
+
+        // 2) Non-boolean terminalReceiptOnly ("true") must NOT be treated as true.
+        const cmd2 = "cmd-input-ack-2";
+        const cm2 = "cm-input-ack-2";
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "queue_transition",
+          terminalReceiptOnly: "true",
+          queueSequence: 3,
+          queueRevision: 3,
+          command: {
+            commandId: cmd2,
+            clientMessageId: cm2,
+            sessionId: authority.sessionId,
+            text: "non-boolean tag",
+            state: "completed",
+            mode: "queue",
+            createdAt: 101,
+            sequence: 3,
+            revision: 3,
+            correlationOwned: true,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(16);
+        emit("session-stream", {
+          session: target,
+          laneKey: lane,
+          gateway: authority.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "queue_transition",
+          queueSequence: 3,
+          queueRevision: 3,
+          command: {
+            commandId: cmd2,
+            clientMessageId: cm2,
+            sessionId: authority.sessionId,
+            text: "non-boolean tag",
+            state: "completed",
+            nativeQueued: true,
+            mode: "queue",
+            createdAt: 101,
+            sequence: 3,
+            revision: 3,
+            correlationOwned: true,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(16);
+        expect(ui.sessionStream.getSnapshot(lane).queueCommands.get(cmd2)?.nativeQueued).toBeUndefined();
+      } finally {
+        ui.dispose();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
       }
     });
   });
@@ -3210,13 +3631,488 @@ describe("NexusUi session runtime contract", () => {
     await ui.deleteAgent("a_harbor", "harbor");
 
     expect(invoke).toHaveBeenCalledWith("delete_agent", { name: "a_harbor" });
-    expect(invoke).toHaveBeenCalledWith("observe_stop", { name: "harbor" });
+    expect(invoke).toHaveBeenCalledWith("observe_stop", {
+      name: "harbor",
+      agentId: "a_harbor",
+    });
     expect(ui.activeLane()).toBeNull();
     expect(ctx.nav.openSurface).toHaveBeenCalledWith(
       "nexus",
       {},
       { title: "Nexus" },
     );
+  });
+
+  it("delayed deletion does not stop a replacement's same-name reader", async () => {
+    const original = CONNECTED.members.members[0]!;
+    const replacement = { ...original, agentId: "a_harbor_new", sessionId: "s_harbor_new" };
+    let roster = [original];
+    let replacementReaderRunning = false;
+    let resolveDelete!: () => void;
+    const deleteResult = new Promise<{ ok: true }>((resolve) => {
+      resolveDelete = () => resolve({ ok: true });
+    });
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      runtimes: { runtimes: [] },
+      members: () => ({ members: roster }),
+      delete_agent: () => deleteResult,
+      observe_stop: (input: { name: string; agentId?: string; sessionId?: string; gateway?: string }) => {
+        // B is the only matching reader left. The real registry matches all
+        // supplied IDs, but a call with only the name matches B.
+        if (input.name === replacement.name &&
+            (input.agentId === undefined || input.agentId === replacement.agentId) &&
+            (input.sessionId === undefined || input.sessionId === replacement.sessionId)) {
+          replacementReaderRunning = false;
+        }
+        return { ok: true };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const deleting = ui.deleteAgent(original.agentId, original.name);
+    roster = [replacement];
+    await ui.store.refresh();
+    ui.openConversation("session", replacement.name, {
+      agentId: replacement.agentId, sessionId: replacement.sessionId, gatewayUrl: "http://g",
+    });
+    replacementReaderRunning = true;
+    try {
+      resolveDelete();
+      await deleting;
+      expect(ui.activeLane()).toMatchObject({ agentId: replacement.agentId, sessionId: replacement.sessionId });
+      expect(replacementReaderRunning).toBe(true);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("an ID-less stale ghost must never dispatch destructive delete by display name", async () => {
+    const legacy = { ...CONNECTED.members.members[0]!, agentId: null };
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      runtimes: { runtimes: [] },
+      members: { members: [legacy] },
+      delete_agent: { ok: true },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    try {
+      await ui.deleteAgent(legacy.name, legacy.name).catch(() => undefined);
+      expect(invoke).not.toHaveBeenCalledWith("delete_agent", expect.objectContaining({ name: legacy.name }));
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("successful durable deletion hides the same agent across stale session rollover", async () => {
+    const original = CONNECTED.members.members[0]!;
+    const advanced = { ...original, sessionId: "s_harbor_new" };
+    let roster = [original];
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      runtimes: { runtimes: [] },
+      members: () => ({ members: roster }),
+      delete_agent: () => {
+        roster = [advanced];
+        return { ok: true };
+      },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    try {
+      await ui.deleteAgent(original.agentId, original.name);
+      expect(ui.store.getSnapshot().members.map((member) => member.agentId)).not.toContain(original.agentId);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("fences delete_agent with captured gateway and operator when connected", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      status: {
+        ...CONNECTED.status,
+        writeAuthenticated: true,
+        localOperatorName: "owner",
+        localOperatorProject: "default",
+      },
+      runtimes: { runtimes: [] },
+      delete_agent: { ok: true },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    try {
+      await ui.deleteAgent("a_harbor", "harbor");
+      expect(invoke).toHaveBeenCalledWith("delete_agent", {
+        name: "a_harbor",
+        expectedGatewayUrl: "http://g",
+        expectedOperator: {
+          localOperatorName: "owner",
+          localOperatorProject: "default",
+        },
+      });
+      expect(invoke).toHaveBeenCalledWith("observe_stop", {
+        name: "harbor",
+        agentId: "a_harbor",
+        sessionId: "s_harbor",
+        gateway: "http://g",
+      });
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("same-Gateway login pending does not allow delete from the old roster", async () => {
+    let installedPrincipal = "old";
+    let releaseLogin!: () => void;
+    const pendingLogin = new Promise<{ sourceGeneration: string }>((resolve) => {
+      releaseLogin = () => resolve({ sourceGeneration: "new-cookie-scope" });
+    });
+    const destructiveDispatches: string[] = [];
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      status: { ...CONNECTED.status, writeAuthenticated: true },
+      runtimes: { runtimes: [] },
+      login: () => {
+        // Cookie installation precedes the real bridge's awaited whoami.
+        installedPrincipal = "new";
+        return pendingLogin;
+      },
+      delete_agent: () => {
+        destructiveDispatches.push(installedPrincipal);
+        return { ok: true };
+      },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const login = ui.completeFirstBoot("new", "fake-password");
+    try {
+      expect(installedPrincipal).toBe("new");
+      await ui.deleteAgent("a_harbor", "harbor").catch(() => undefined);
+      expect(destructiveDispatches).toEqual([]);
+    } finally {
+      releaseLogin();
+      await login;
+      ui.dispose();
+    }
+  });
+
+  it("a durable deletion suppresses a trailing ownerless row for its exact session", async () => {
+    const original = CONNECTED.members.members[0]!;
+    let roster: Array<Omit<typeof original, "agentId"> & { agentId: string | null }> = [original];
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      runtimes: { runtimes: [] },
+      members: () => ({ members: roster }),
+      delete_agent: () => {
+        roster = [{ ...original, agentId: null }];
+        return { ok: true };
+      },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    try {
+      await ui.deleteAgent(original.agentId, original.name);
+      expect(ui.store.getSnapshot().members.map((member) => member.sessionId)).not.toContain(original.sessionId);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("a durable deletion also retires the active rolled-over session of that same agent", async () => {
+    const original = CONNECTED.members.members[0]!;
+    const advanced = { ...original, sessionId: "s_harbor_advanced" };
+    let roster = [original];
+    let finishDelete!: () => void;
+    const pendingDelete = new Promise<{ ok: true }>((resolve) => {
+      finishDelete = () => resolve({ ok: true });
+    });
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      runtimes: { runtimes: [] },
+      members: () => ({ members: roster }),
+      delete_agent: () => pendingDelete,
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const deleting = ui.deleteAgent(original.agentId, original.name);
+    try {
+      roster = [advanced];
+      await ui.store.refresh();
+      ui.openConversation("session", advanced.name, {
+        agentId: advanced.agentId, sessionId: advanced.sessionId, gatewayUrl: "http://g",
+      });
+      finishDelete();
+      await deleting;
+      expect(ui.store.getSnapshot().members).toEqual([]);
+      expect(ui.activeLane()).toBeNull();
+      expect(invoke).toHaveBeenCalledWith("observe_stop", {
+        name: advanced.name,
+        agentId: advanced.agentId,
+        sessionId: advanced.sessionId,
+        gateway: "http://g",
+      });
+    } finally {
+      finishDelete();
+      await deleting.catch(() => undefined);
+      ui.dispose();
+    }
+  });
+
+  it("fences delete_agent with captured sourceGeneration witness when present on status", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      status: {
+        ...CONNECTED.status,
+        writeAuthenticated: true,
+        sourceGeneration: "gen-witness-1",
+      },
+      runtimes: { runtimes: [] },
+      delete_agent: { ok: true },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    try {
+      await ui.deleteAgent("a_harbor", "harbor");
+      expect(invoke).toHaveBeenCalledWith("delete_agent", {
+        name: "a_harbor",
+        expectedGatewayUrl: "http://g",
+        expectedSourceGeneration: "gen-witness-1",
+      });
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("retires confirmation consent across same-Gateway explicit sign-in rotating sourceGeneration", async () => {
+    let sourceGeneration = "gen-1";
+    let holdMembers = false;
+    const pendingMembers: { release?: () => void } = {};
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      status: () => ({
+        ...CONNECTED.status,
+        writeAuthenticated: true,
+        localOperatorName: "owner",
+        localOperatorProject: "default",
+        sourceGeneration,
+      }),
+      login: () => {
+        sourceGeneration = "gen-2";
+        return { sourceGeneration: "gen-2" };
+      },
+      members: async () => {
+        if (holdMembers) {
+          await new Promise<void>((resolve) => {
+            pendingMembers.release = resolve;
+          });
+        }
+        return CONNECTED.members;
+      },
+      runtimes: { runtimes: [] },
+      delete_agent: { ok: true },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    try {
+      const before = ui.store.getSnapshot();
+      const capturedConsent = {
+        gatewayUrl: before.status?.gatewayUrl ?? "",
+        sourceEpoch: before.sourceEpoch ?? 0,
+        rosterEpoch: before.rosterEpoch ?? null,
+        sourceGeneration: before.status?.sourceGeneration ?? null,
+        agentId: "a_harbor",
+        sessionId: "s_harbor",
+      };
+
+      holdMembers = true;
+      const loginPromise = ui.completeFirstBoot("owner", "password");
+      await vi.waitFor(() => {
+        expect(ui.store.getSnapshot().sourceEpoch).toBeGreaterThan(
+          capturedConsent.sourceEpoch,
+        );
+      });
+      // While the new-generation roster is still pending, rosterEpoch is cleared
+      // and prior consent cannot dispatch delete_agent.
+      expect(ui.store.getSnapshot().rosterEpoch).toBeNull();
+      await expect(
+        ui.deleteAgentConfirmed("a_harbor", "harbor", capturedConsent),
+      ).rejects.toThrow(/Sign-in is in progress|Roster is refreshing|authority changed|authentication changed/i);
+
+      pendingMembers.release?.();
+      await loginPromise;
+      expect(ui.store.getSnapshot().status?.sourceGeneration).toBe("gen-2");
+      expect(ui.store.getSnapshot().rosterEpoch).toBe(
+        ui.store.getSnapshot().sourceEpoch,
+      );
+
+      // Even after the new-generation roster finishes, the prior confirmation's
+      // consent cannot silently capture "gen-2".
+      await expect(
+        ui.deleteAgentConfirmed("a_harbor", "harbor", capturedConsent),
+      ).rejects.toThrow(/authority changed|authentication changed/i);
+      expect(invoke).not.toHaveBeenCalledWith("delete_agent", expect.anything());
+    } finally {
+      pendingMembers.release?.();
+      ui.dispose();
+    }
+  });
+
+  it("destructive action guard refuses already-tombstoned agent without dispatching delete_agent", async () => {
+    const serverMembers = [...CONNECTED.members.members];
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      status: {
+        ...CONNECTED.status,
+        writeAuthenticated: true,
+        sourceGeneration: "gen-1",
+      },
+      // Simulate a trailing stale Gateway ghost row so the tombstone stays active.
+      members: () => ({ members: serverMembers }),
+      runtimes: { runtimes: [] },
+      delete_agent: { ok: true },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    try {
+      await ui.deleteAgent("a_harbor", "harbor");
+      const deleteCallsAfterFirst = invoke.mock.calls.filter(
+        ([verb]) => verb === "delete_agent",
+      ).length;
+      expect(deleteCallsAfterFirst).toBe(1);
+
+      await expect(ui.deleteAgent("a_harbor", "harbor")).rejects.toThrow(
+        /already been deleted/i,
+      );
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "delete_agent").length,
+      ).toBe(1);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("retires an older mounted side-pane observer in sessionObserverRefs on delete without touching a distinct same-name agent", async () => {
+    vi.useFakeTimers();
+    const original = CONNECTED.members.members[0]!;
+    const currentDeleted = { ...original, sessionId: "s_harbor_current" };
+    const distinctSameName = {
+      ...original,
+      agentId: "a_harbor_other",
+      sessionId: "s_harbor_other",
+    };
+    let serverMembers = [currentDeleted, distinctSameName];
+    const transcriptRequests: string[] = [];
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      status: {
+        ...CONNECTED.status,
+        writeAuthenticated: true,
+        sourceGeneration: "gen-1",
+      },
+      members: () => ({ members: serverMembers }),
+      runtimes: { runtimes: [] },
+      session_transcript: (args: { sessionId?: string }) => {
+        if (args.sessionId) transcriptRequests.push(args.sessionId);
+        return {
+          sessionId: args.sessionId,
+          events: [],
+          liveEvents: [],
+          hasOlder: false,
+        };
+      },
+      delete_agent: () => {
+        serverMembers = [distinctSameName];
+        return { ok: true };
+      },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+
+    const oldSidePaneAuthority = {
+      agentId: "a_harbor",
+      sessionId: "s_harbor_old",
+      gatewayUrl: "http://g",
+    };
+    const otherSidePaneAuthority = {
+      agentId: "a_harbor_other",
+      sessionId: "s_harbor_other",
+      gatewayUrl: "http://g",
+    };
+    const releaseOld = ui.retainSessionObserver(
+      "harbor",
+      "s_harbor_old",
+      oldSidePaneAuthority,
+    );
+    const releaseOther = ui.retainSessionObserver(
+      "harbor",
+      "s_harbor_other",
+      otherSidePaneAuthority,
+    );
+    const releaseOldLegacy = ui.retainSessionObserver("harbor", "s_harbor_old");
+    const oldLaneKey = ui.sessionLaneKey("harbor", oldSidePaneAuthority);
+    const otherLaneKey = ui.sessionLaneKey("harbor", otherSidePaneAuthority);
+    ui.sessionStream.seed(
+      oldLaneKey,
+      [{ id: "m_old", role: "agent", when: 1, text: "old pane" }],
+      true,
+    );
+    ui.sessionStream.seed(
+      otherLaneKey,
+      [{ id: "m_other", role: "agent", when: 2, text: "other pane" }],
+      true,
+    );
+    ui.sessionStream.seed(
+      "harbor",
+      [{ id: "m_other_legacy", role: "agent", when: 3, text: "replacement name lane" }],
+      true,
+    );
+
+    try {
+      await ui.deleteAgent("a_harbor", "harbor");
+
+      expect(invoke).toHaveBeenCalledWith("observe_stop", {
+        name: "harbor",
+        agentId: "a_harbor",
+        sessionId: "s_harbor_old",
+        gateway: "http://g",
+      });
+      expect(invoke).toHaveBeenCalledWith("observe_stop", {
+        name: "harbor",
+        agentId: "a_harbor",
+        sessionId: "s_harbor_current",
+        gateway: "http://g",
+      });
+      expect(invoke).not.toHaveBeenCalledWith(
+        "observe_stop",
+        expect.objectContaining({ agentId: "a_harbor_other" }),
+      );
+      expect(ui.sessionStream.getSnapshot(oldLaneKey).rows.size).toBe(0);
+      expect(ui.sessionStream.getSnapshot(otherLaneKey).rows.size).toBe(1);
+      expect(ui.sessionStream.getSnapshot("harbor").rows.size).toBe(1);
+
+      transcriptRequests.length = 0;
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(transcriptRequests).not.toContain("s_harbor_old");
+      expect(transcriptRequests).toContain("s_harbor_other");
+    } finally {
+      releaseOld();
+      releaseOther();
+      releaseOldLegacy();
+      ui.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it("keeps an unrelated lane open when another agent is deleted", async () => {
@@ -3236,25 +4132,170 @@ describe("NexusUi session runtime contract", () => {
     expect(ctx.nav.openSurface).not.toHaveBeenCalled();
   });
 
-  it("reports a delete of a vanished agent as a failure and keeps its lane", async () => {
-    const gone = new Error("That agent no longer exists");
+  it.each([
+    ["That agent no longer exists", new Error("That agent no longer exists")],
+    [
+      "IPC-wrapped no longer exists",
+      new Error(
+        "Error invoking remote method 'lens:invoke': Error: nexus.delete_agent: That agent no longer exists",
+      ),
+    ],
+    ["404 gateway error", new Error('nexus gateway 404 on /api/v1/agents/orbit: {"error":"agent absent"}')],
+    ["agent_not_found", new Error("agent_not_found")],
+    ["-32003 RPC error", new Error("RPC error -32003: agent not found")],
+  ])(
+    "treats already-absent delete (%s) as idempotent success, clears lane, and keeps ghost removed on stale refresh",
+    async (_label, gone) => {
+      const ghostOrbit = {
+        agentId: "a_orbit",
+        sessionId: "s_012345678667b818eb37376aa5a3c47f",
+        name: "orbit",
+        agent: "codex",
+        role: null,
+        presence: "offline",
+        currentWork: null,
+      };
+      let serverMembers = [ghostOrbit, ...CONNECTED.members.members];
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED,
+        delete_agent: gone,
+        observe_stop: { ok: true },
+        members: () => ({ members: serverMembers }),
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      expect(ui.store.getSnapshot().members.map((m) => m.name)).toEqual([
+        "orbit",
+        "harbor",
+      ]);
+
+      ui.openConversation("session", "orbit", {
+        agentId: ghostOrbit.agentId,
+        sessionId: ghostOrbit.sessionId,
+        gatewayUrl: "http://g",
+      });
+      vi.mocked(ctx.nav.openSurface).mockClear();
+
+      await expect(ui.deleteAgent("a_orbit", "orbit")).resolves.toBeUndefined();
+
+      expect(ctx.fail).not.toHaveBeenCalled();
+      expect(invoke).toHaveBeenCalledWith("observe_stop", {
+        name: "orbit",
+        agentId: "a_orbit",
+        sessionId: "s_012345678667b818eb37376aa5a3c47f",
+        gateway: "http://g",
+      });
+      expect(ui.activeLane()).toBeNull();
+      expect(ctx.nav.openSurface).toHaveBeenCalledWith(
+        "nexus",
+        {},
+        { title: "Nexus" },
+      );
+      expect(ui.store.getSnapshot().members.map((m) => m.name)).toEqual(["harbor"]);
+
+      // A subsequent refresh that still returns the stale ghost row MUST NOT resurrect it.
+      await ui.store.refresh();
+      expect(ui.store.getSnapshot().members.map((m) => m.name)).toEqual(["harbor"]);
+
+      // A brand-new agent named "orbit" with new IDs MUST NOT be shadowed.
+      const newOrbit = {
+        agentId: "a_orbit_new",
+        sessionId: "s_orbit_new",
+        name: "orbit",
+        agent: "codex",
+        role: null,
+        presence: "online",
+        currentWork: null,
+      };
+      serverMembers = [ghostOrbit, newOrbit, ...CONNECTED.members.members];
+      await ui.store.refresh();
+      expect(
+        ui.store.getSnapshot().members.map((m) => `${m.name}:${m.sessionId}`),
+      ).toEqual(["orbit:s_orbit_new", "harbor:s_harbor"]);
+      ui.dispose();
+    },
+  );
+
+  it("fails closed without dispatching delete_agent for a ghost without agentId", async () => {
+    const ghostOrbit = {
+      agentId: null,
+      sessionId: "s_012345678667b818eb37376aa5a3c47f",
+      name: "orbit",
+      agent: "codex",
+      role: null,
+      presence: "offline",
+      currentWork: null,
+    };
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
-      delete_agent: gone,
+      delete_agent: { ok: true },
       observe_stop: { ok: true },
-      members: { members: [] },
+      members: { members: [ghostOrbit] },
     });
     const ui = new NexusUi(ctx);
-    ui.openConversation("session", "harbor");
-    vi.mocked(ctx.nav.openSurface).mockClear();
+    await ui.store.refresh();
 
-    await expect(ui.deleteAgent("a_gone", "harbor")).rejects.toBe(gone);
-
-    expect(ctx.fail).toHaveBeenCalledWith("nexus.delete_agent(a_gone)", gone);
-    expect(invoke).not.toHaveBeenCalledWith("observe_stop", { name: "harbor" });
-    expect(ui.activeLane()).toEqual({ mode: "session", target: "harbor" });
-    expect(ctx.nav.openSurface).not.toHaveBeenCalled();
+    await expect(ui.deleteAgent("orbit", "orbit")).rejects.toThrow(
+      /stable agent id/i,
+    );
+    expect(invoke).not.toHaveBeenCalledWith("delete_agent", expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("observe_stop", expect.anything());
+    expect(ui.store.getSnapshot().members.map((m) => m.name)).toEqual(["orbit"]);
+    ui.dispose();
   });
+
+  it.each([
+    [
+      "404 missing gateway route",
+      new Error(
+        'nexus gateway 404 on /api/v1/agents/a_orbit: {"error":{"code":"not_found","message":"no route for DELETE /api/v1/agents/a_orbit"}}',
+      ),
+    ],
+    ["bare not_found", new Error("not_found")],
+    ["403 forbidden", new Error("nexus gateway 403 on /api/v1/agents/a_orbit: forbidden")],
+    ["502 bad gateway", new Error("nexus gateway 502 on /api/v1/agents/a_orbit: bad gateway")],
+    [
+      "network error",
+      new Error("nexus gateway unreachable at http://g: connect ECONNREFUSED"),
+    ],
+  ])(
+    "still fails and keeps the row when delete fails with %s",
+    async (_label, failure) => {
+      const orbit = {
+        agentId: "a_orbit",
+        sessionId: "s_012345678667b818eb37376aa5a3c47f",
+        name: "orbit",
+        agent: "codex",
+        role: null,
+        presence: "online",
+        currentWork: null,
+      };
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED,
+        delete_agent: failure,
+        observe_stop: { ok: true },
+        members: { members: [orbit] },
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      ui.openConversation("session", "orbit");
+      vi.mocked(ctx.nav.openSurface).mockClear();
+
+      await expect(ui.deleteAgent("a_orbit", "orbit")).rejects.toBe(failure);
+
+      expect(ctx.fail).toHaveBeenCalledWith("nexus.delete_agent(a_orbit)", failure);
+      expect(invoke).not.toHaveBeenCalledWith("observe_stop", expect.anything());
+      expect(ui.activeLane()).toEqual({
+        mode: "session",
+        target: "orbit",
+        agentId: "a_orbit",
+        sessionId: "s_012345678667b818eb37376aa5a3c47f",
+      });
+      expect(ctx.nav.openSurface).not.toHaveBeenCalled();
+      expect(ui.store.getSnapshot().members.map((m) => m.name)).toEqual(["orbit"]);
+      ui.dispose();
+    },
+  );
 
   it("reports a kill of a vanished agent as a failure", async () => {
     const gone = new Error("That agent no longer exists");
@@ -6965,11 +8006,52 @@ describe("NexusUi session runtime contract", () => {
     };
     expect(ctx.nav.openSurface).toHaveBeenCalledWith(
       "nexus-conversation",
-      { ...params, gatewayUrl: "" },
-      { title: "duplicate" },
+      params,
+      expect.objectContaining({
+        title: "duplicate",
+        chatBinding: expect.objectContaining({
+          resolverId: "lens.nexus.conversation",
+          target: params,
+        }),
+      }),
       nexusPaneContextFromParams(params),
     );
     expect(ui.activeLane()).toEqual(params);
+  });
+
+  it("ignores whitespace-only target and omits empty/whitespace gatewayUrl in session mode", () => {
+    const { ctx } = fakeCtx({
+      status: { configured: true, connected: false, gatewayUrl: "   " },
+      members: {
+        members: [{ name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", agent: "claude", presence: "online" }],
+      },
+    });
+    const ui = new NexusUi(ctx);
+
+    ui.openConversation("session", "   ");
+    ui.openSideChat("thread", "   ");
+    expect(ctx.nav.openSurface).not.toHaveBeenCalled();
+
+    ui.openConversation("session", "  harbor  ", {
+      agentId: " a_harbor ",
+      sessionId: " s_harbor ",
+      gatewayUrl: "   ",
+    });
+    expect(ctx.nav.openSurface).toHaveBeenCalledTimes(1);
+    const [, params, placement] = vi.mocked(ctx.nav.openSurface).mock.calls[0]!;
+    expect(params).toEqual({
+      mode: "session",
+      target: "harbor",
+      agentId: "a_harbor",
+      sessionId: "s_harbor",
+    });
+    expect("gatewayUrl" in params!).toBe(false);
+    expect((placement as { chatBinding?: { target?: Record<string, unknown> } }).chatBinding?.target).toEqual({
+      mode: "session",
+      target: "harbor",
+      agentId: "a_harbor",
+      sessionId: "s_harbor",
+    });
   });
 });
 
@@ -7914,5 +8996,125 @@ describe("exact native model configuration", () => {
       expect(ui.sessionModelSnapshot("harbor", lane).acpCatalog?.runtimeId).toBe("replacement");
       expect(ui.sessionModelSnapshot("harbor", lane).nativeSwitch).toBeUndefined();
     } finally { ui.dispose(); }
+  });
+
+  it("stops polling and isolates a pinned unretained session on 410 session_not_retained without marking Gateway offline or affecting live sessions", async () => {
+    vi.useFakeTimers();
+    try {
+      const ghostLane = { agentId: "a_one", sessionId: "s_old", gatewayUrl: "http://g" };
+      const liveLane = { agentId: "a_two", sessionId: "s_two", gatewayUrl: "http://g" };
+      const freshSameNameLane = { agentId: "a_one", sessionId: "s_new", gatewayUrl: "http://g" };
+      let serverMembers = [
+        { name: "one", agentId: "a_one", sessionId: "s_old", agent: "claude", presence: "online" },
+        { name: "two", agentId: "a_two", sessionId: "s_two", agent: "codex", presence: "online" },
+      ];
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED,
+        status: { ...CONNECTED.status, gatewayUrl: "http://g", recordingMode: "gateway", sourceGeneration: "gen-1" },
+        members: () => ({ members: serverMembers }),
+        queue_snapshot: (args: { sessionId?: string }) => {
+          if (args.sessionId === "s_old") {
+            return {
+              target: "one",
+              sessionId: "s_old",
+              sourceGeneration: "gen-1",
+              turnActive: false,
+              steerCapability: "none",
+              seq: 0,
+              revision: 0,
+              commands: [],
+              sessionNotRetained: true,
+              retiredReason: "session_not_retained",
+            };
+          }
+          return { sessionId: args.sessionId, sourceGeneration: "gen-1", commands: [] };
+        },
+        observe_tail: { events: [], turnActive: false, sourceGeneration: "gen-1" },
+        session_transcript: { events: [], recording_warning: null },
+        observe_stop: { ok: true },
+      });
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        const releaseGhost = ui.retainSessionObserver("one", "s_old", ghostLane);
+        const releaseLive = ui.retainSessionObserver("two", "s_two", liveLane);
+
+        await ui.bootstrapSession("one", "s_old", true, ghostLane);
+        await ui.bootstrapSession("two", "s_two", true, liveLane);
+
+        expect(ui.isSessionUnretained("one", ghostLane)).toBe(true);
+        expect(ui.isSessionUnretained("two", liveLane)).toBe(false);
+        expect(ui.store.getSnapshot().gatewayOffline).toBeFalsy();
+        expect(ctx.fail).not.toHaveBeenCalled();
+
+        const snapshotCountAfterRetire = invoke.mock.calls.filter(
+          ([verb, args]) => verb === "queue_snapshot" && (args as { sessionId?: string })?.sessionId === "s_old",
+        ).length;
+        const transcriptCountAfterRetire = invoke.mock.calls.filter(
+          ([verb, args]) => verb === "session_transcript" && (args as { sessionId?: string })?.sessionId === "s_old",
+        ).length;
+        const observeCountAfterRetire = invoke.mock.calls.filter(
+          ([verb, args]) => verb === "observe_tail" && (args as { sessionId?: string })?.sessionId === "s_old",
+        ).length;
+        const liveBeforeAdvance = invoke.mock.calls.filter(
+          ([verb, args]) => verb === "session_transcript" && (args as { sessionId?: string })?.sessionId === "s_two",
+        ).length;
+
+        await vi.advanceTimersByTimeAsync(10_000);
+
+        // Zero further polls for the retired ghost session.
+        expect(
+          invoke.mock.calls.filter(
+            ([verb, args]) => verb === "queue_snapshot" && (args as { sessionId?: string })?.sessionId === "s_old",
+          ).length,
+        ).toBe(snapshotCountAfterRetire);
+        expect(
+          invoke.mock.calls.filter(
+            ([verb, args]) => verb === "session_transcript" && (args as { sessionId?: string })?.sessionId === "s_old",
+          ).length,
+        ).toBe(transcriptCountAfterRetire);
+        expect(
+          invoke.mock.calls.filter(
+            ([verb, args]) => verb === "observe_tail" && (args as { sessionId?: string })?.sessionId === "s_old",
+          ).length,
+        ).toBe(observeCountAfterRetire);
+
+        // Other live tabs continue polling normally and Gateway stays healthy.
+        expect(
+          invoke.mock.calls.filter(
+            ([verb, args]) => verb === "session_transcript" && (args as { sessionId?: string })?.sessionId === "s_two",
+          ).length,
+        ).toBeGreaterThan(liveBeforeAdvance);
+        expect(ui.store.getSnapshot().gatewayOffline).toBeFalsy();
+        expect(ctx.fail).not.toHaveBeenCalled();
+        expect(invoke).toHaveBeenCalledWith("observe_stop", expect.objectContaining({
+          agentId: "a_one",
+          sessionId: "s_old",
+          gateway: "http://g",
+        }));
+
+        // Opening a brand-new live session for the same display name does NOT inherit retired state.
+        serverMembers = [
+          { name: "one", agentId: "a_one", sessionId: "s_new", agent: "claude", presence: "online" },
+          { name: "two", agentId: "a_two", sessionId: "s_two", agent: "codex", presence: "online" },
+        ];
+        await ui.store.refresh();
+        expect(ui.isSessionUnretained("one", freshSameNameLane)).toBe(false);
+        const releaseFresh = ui.retainSessionObserver("one", "s_new", freshSameNameLane);
+        await ui.bootstrapSession("one", "s_new", true, freshSameNameLane);
+        expect(
+          invoke.mock.calls.some(
+            ([verb, args]) => verb === "queue_snapshot" && (args as { sessionId?: string })?.sessionId === "s_new",
+          ),
+        ).toBe(true);
+        releaseFresh();
+        releaseLive();
+        releaseGhost();
+      } finally {
+        ui.dispose();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

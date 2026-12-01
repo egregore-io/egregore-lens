@@ -65,9 +65,10 @@ export function aliasLoader(
   };
 }
 
-export type FileFacts = { folder: boolean; size: number | null };
+export type FileFacts = { folder: boolean; size: number | null; resolvedPath?: string };
 
 const FOLDER_ERROR = /is a folder|is a directory/i;
+const INVALID_PATH_ERROR = /\bEINVAL\b|invalid path|illegal character/i;
 const message = (error: unknown) => String(error instanceof Error ? error.message : error);
 
 function fileFailure(error: unknown): ReferenceDataState<never> {
@@ -77,22 +78,56 @@ function fileFailure(error: unknown): ReferenceDataState<never> {
 }
 
 /** Ask for metadata only. A message rendering a path never reads its contents. */
-export const fileKey = (path: string) => `file:${path}`;
+export const fileKey = (path: string, exactCandidates?: readonly string[]) =>
+  exactCandidates?.length ? `file:${path}?exact=${JSON.stringify(exactCandidates)}` : `file:${path}`;
+
+type ProbeOutcome = ReferenceDataState<FileFacts> | { status: "invalid" };
+
+async function probeFileMetadata(
+  read: NonNullable<NonNullable<LensRuntimeContract["workspace"]>["readFile"]>,
+  path: string,
+): Promise<ProbeOutcome> {
+  try {
+    const file = await read(path, null, 0);
+    return { status: "ready", data: { folder: false, size: typeof file?.size_bytes === "number" ? file.size_bytes : null } };
+  } catch (error) {
+    if (FOLDER_ERROR.test(message(error))) return { status: "ready", data: { folder: true, size: null } };
+    const failure = fileFailure(error);
+    if (failure.status === "unavailable" && INVALID_PATH_ERROR.test(message(error))) {
+      return { status: "invalid" };
+    }
+    return failure;
+  }
+}
 
 export function fileLoader(
   path: string,
   runtime: LensRuntimeContract | null = null,
 ): ReferenceLoader<FileFacts> {
-  return async () => {
+  return fileLoaderWithCandidates(path, [], runtime);
+}
+
+export function fileLoaderWithCandidates(
+  path: string,
+  exactCandidates: readonly string[],
+  runtime: LensRuntimeContract | null = null,
+): ReferenceLoader<FileFacts> {
+  return async (signal) => {
     const read = runtime?.workspace?.readFile;
     if (!read) return { status: "unavailable" };
-    try {
-      const file = await read(path, null, 0);
-      return { status: "ready", data: { folder: false, size: typeof file?.size_bytes === "number" ? file.size_bytes : null } };
-    } catch (error) {
-      if (FOLDER_ERROR.test(message(error))) return { status: "ready", data: { folder: true, size: null } };
-      return fileFailure(error);
+    for (const candidate of exactCandidates) {
+      if (signal.aborted) return { status: "unavailable" };
+      const result = await probeFileMetadata(read, candidate);
+      if (result.status === "ready") {
+        return { status: "ready", data: { ...result.data, resolvedPath: candidate } };
+      }
+      if (result.status === "unavailable") {
+        return result;
+      }
     }
+    if (signal.aborted) return { status: "unavailable" };
+    const fallback = await probeFileMetadata(read, path);
+    return fallback.status === "invalid" ? { status: "unavailable" } : fallback;
   };
 }
 

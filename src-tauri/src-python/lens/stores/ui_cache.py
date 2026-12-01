@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -66,10 +67,14 @@ class SessionUiCache:
     def connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.db_path, timeout=10)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        self._migrate(conn)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            self._migrate(conn)
+        except BaseException:
+            conn.close()
+            raise
         return conn
 
     def _migrate(self, conn: sqlite3.Connection) -> None:
@@ -225,7 +230,7 @@ class SessionUiCache:
     ) -> dict[str, Any]:
         now = int(time.time() * 1000)
         row_payload = payload or {}
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             existing = conn.execute(
                 "SELECT * FROM session_ui_state WHERE session_id = ?",
                 (session_id,),
@@ -285,7 +290,7 @@ class SessionUiCache:
         return self.get_state(session_id) or {}
 
     def get_state(self, session_id: str) -> dict[str, Any] | None:
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             row = conn.execute(
                 "SELECT * FROM session_ui_state WHERE session_id = ?",
                 (session_id,),
@@ -313,7 +318,7 @@ class SessionUiCache:
         viewport: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         now = int(time.time() * 1000)
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO session_ui_surface_state (
@@ -340,7 +345,7 @@ class SessionUiCache:
         return self.get_surface_state(session_id, surface) or {}
 
     def get_surface_state(self, session_id: str, surface: str) -> dict[str, Any] | None:
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             row = conn.execute(
                 """
                 SELECT *
@@ -373,7 +378,7 @@ class SessionUiCache:
     ) -> UiRow:
         now = int(time.time() * 1000)
         cache_key = _row_cache_key(session_id, surface, row_id)
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             conn.execute(
                 """
                 DELETE FROM session_ui_rows
@@ -445,7 +450,7 @@ class SessionUiCache:
     ) -> list[UiRow]:
         """Replace one materialized surface with exactly these rows."""
         now = int(time.time() * 1000)
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             conn.execute(
                 """
                 DELETE FROM session_ui_rows
@@ -521,7 +526,7 @@ class SessionUiCache:
         before: int = 80,
         after: int = 80,
     ) -> list[UiRow]:
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             resolved_anchor = anchor_seq
             if anchor_row_id is not None:
                 row = conn.execute(

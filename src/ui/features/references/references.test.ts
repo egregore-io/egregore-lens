@@ -137,4 +137,37 @@ describe("references", () => {
     expect(referenceFromHref("https://example.com")).toBeNull();
     expect(referenceFromHref(undefined)).toBeNull();
   });
+
+  it("handles trailing punctuation, bracket/quote wrappers, and balanced internal brackets for ~/ paths", () => {
+    for (const punct of [":", ",", ".", ";", "!", "?", "):", ").", "”", "’", '"', "'"]) {
+      expect(texts(`See ~/notes/plan.md${punct}`)).toEqual(["~/notes/plan.md"]);
+    }
+    expect(texts("(~/notes/plan.md): [~/x[1].md]: {~/a.md} <~/b.md>")).toEqual([
+      "~/notes/plan.md",
+      "~/x[1].md",
+      "~/a.md",
+      "~/b.md",
+    ]);
+    expect(texts(`"~/a.md" '~/b.md' “~/c.md” ‘~/d.md’ ~/report(1).pdf! ~/dir(1))`)).toEqual([
+      "~/a.md",
+      "~/b.md",
+      "~/c.md",
+      "~/d.md",
+      "~/report(1).pdf",
+      "~/dir(1)",
+    ]);
+    expect(referenceFor("~/notes/x.md!")).toEqual({
+      kind: "path",
+      text: "~/notes/x.md!",
+      value: "~/notes/x.md",
+      path: "~/notes/x.md",
+    });
+    expect(referenceFor("~/report(1).pdf:12")).toEqual({
+      kind: "path",
+      text: "~/report(1).pdf:12",
+      value: "~/report(1).pdf",
+      path: "~/report(1).pdf",
+      line: 12,
+    });
+  });
 });

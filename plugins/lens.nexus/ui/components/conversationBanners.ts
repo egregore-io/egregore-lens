@@ -1,0 +1,214 @@
+// T-631: Pure formatting, deduplication, and dismiss-key helpers for Nexus
+// conversation error and recording banners.
+
+export const RECORDING_PAUSED_PREFIX =
+  "Recording paused — saved history remains available.";
+
+export function normalizeBannerText(text: string | null | undefined): string {
+  if (!text) return "";
+  return text
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/[.!?]+$/, "")
+    .toLowerCase();
+}
+
+export function formatRecordingWarningBanner(warning: string): {
+  primary: string;
+  detail: string | null;
+} {
+  const trimmed = warning.trim();
+  if (!trimmed) {
+    return { primary: RECORDING_PAUSED_PREFIX, detail: null };
+  }
+  const normalized = normalizeBannerText(trimmed);
+  if (normalized === normalizeBannerText(RECORDING_PAUSED_PREFIX)) {
+    return { primary: RECORDING_PAUSED_PREFIX, detail: null };
+  }
+  if (normalized.startsWith("recording paused")) {
+    return { primary: trimmed, detail: null };
+  }
+  return { primary: RECORDING_PAUSED_PREFIX, detail: trimmed };
+}
+
+export function formatLoadErrorBanner(
+  message: string,
+  detail: string | null | undefined,
+): { message: string; detail: string | null } {
+  const trimmedDetail = detail?.trim() ?? "";
+  if (
+    !trimmedDetail ||
+    normalizeBannerText(trimmedDetail) === normalizeBannerText(message)
+  ) {
+    return { message, detail: null };
+  }
+  return { message, detail: trimmedDetail };
+}
+
+export function formatQueueAuthorityBanner(
+  phase: string | null | undefined,
+  error: string | null | undefined,
+): string {
+  const trimmedPhase = phase?.trim() ?? "";
+  const trimmedError = error?.trim() ?? "";
+  return (
+    "Live queue state unavailable" +
+    (trimmedPhase ? ` (${trimmedPhase})` : "") +
+    (trimmedError ? `: ${trimmedError}` : "") +
+    " — queued sends may be stale; reconnecting."
+  );
+}
+
+export function formatModelRetryBanner(
+  errorMessage: string,
+  retryError: string | null | undefined,
+): string {
+  const base = `Model application failed: ${errorMessage}`;
+  const trimmedRetry = retryError?.trim() ?? "";
+  if (
+    !trimmedRetry ||
+    normalizeBannerText(trimmedRetry) === normalizeBannerText(errorMessage) ||
+    normalizeBannerText(trimmedRetry) === normalizeBannerText(base)
+  ) {
+    return base;
+  }
+  return `${base} — ${trimmedRetry}`;
+}
+
+export type ConversationBannerCategory =
+  | "recording-warning"
+  | "load-error"
+  | "queue-authority"
+  | "model-retry";
+
+export function bannerDismissKey(
+  laneKey: string,
+  category: ConversationBannerCategory,
+  signature: string,
+): string {
+  return `${laneKey}\0${category}\0${normalizeBannerText(signature)}`;
+}
+
+export function pruneDismissedCategory(
+  dismissed: ReadonlySet<string>,
+  laneKey: string,
+  category: ConversationBannerCategory,
+  keepKey?: string | null,
+): Set<string> {
+  const prefix = `${laneKey}\0${category}\0`;
+  let changed = false;
+  for (const key of dismissed) {
+    if (key.startsWith(prefix) && key !== keepKey) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return dismissed as Set<string>;
+  const next = new Set<string>();
+  for (const key of dismissed) {
+    if (!key.startsWith(prefix) || key === keepKey) next.add(key);
+  }
+  return next;
+}
+
+export interface ConversationBannerCandidate {
+  id: string;
+  dismissKey?: string | null;
+  fullText: string;
+  errorDetail?: string | null;
+  /**
+   * Incident group allowed to collapse duplicate copies that share the same
+   * underlying `errorDetail` (for example, a history load failure and its
+   * matching recording-paused notice). Banners in different groups never
+   * collapse into one another even when they report identical transport text
+   * such as "gateway timeout".
+   */
+  dedupeGroup?: string | null;
+  priority?: number;
+}
+
+export interface ResolvedConversationBanner<T extends ConversationBannerCandidate> {
+  banner: T;
+  dismissKeys: readonly string[];
+}
+
+function effectiveDedupeGroup(candidate: ConversationBannerCandidate): string {
+  if (candidate.dedupeGroup) return candidate.dedupeGroup;
+  if (candidate.id === "recording-warning" || candidate.id === "load-error") {
+    return "history-recording";
+  }
+  return candidate.id;
+}
+
+/**
+ * Deduplicates active conversation banners that represent known copies of the
+ * same incident (same `dedupeGroup` sharing an underlying `errorDetail`, or
+ * identical banner text within the same group), preserving the higher-priority
+ * banner (for example one carrying an explicit retry action) and binding
+ * dismissal only across collapsed copies in that incident group. Independent
+ * operations and warnings (such as configured-prompt retry or live queue
+ * authority) keep their own slots and independent dismissal even if they share
+ * generic error text like "gateway timeout".
+ */
+export function resolveConversationBanners<T extends ConversationBannerCandidate>(
+  candidates: readonly T[],
+  dismissedKeys: ReadonlySet<string>,
+): ResolvedConversationBanner<T>[] {
+  type Slot = {
+    group: string;
+    winner: T;
+    allDismissKeys: Set<string>;
+    textKeys: Set<string>;
+    detailKeys: Set<string>;
+  };
+
+  const slots: Slot[] = [];
+  for (const candidate of candidates) {
+    const group = effectiveDedupeGroup(candidate);
+    const normFull = normalizeBannerText(candidate.fullText);
+    const normDetail = normalizeBannerText(candidate.errorDetail);
+    const match = slots.find(
+      (slot) =>
+        slot.group === group &&
+        ((normFull !== "" &&
+          (slot.textKeys.has(normFull) || slot.detailKeys.has(normFull))) ||
+          (normDetail !== "" &&
+            (slot.detailKeys.has(normDetail) || slot.textKeys.has(normDetail)))),
+    );
+    if (match) {
+      if (candidate.dismissKey) match.allDismissKeys.add(candidate.dismissKey);
+      if (normFull) match.textKeys.add(normFull);
+      if (normDetail) match.detailKeys.add(normDetail);
+      if ((candidate.priority ?? 0) > (match.winner.priority ?? 0)) {
+        match.winner = candidate;
+      }
+      continue;
+    }
+    const allDismissKeys = new Set<string>();
+    if (candidate.dismissKey) allDismissKeys.add(candidate.dismissKey);
+    const textKeys = new Set<string>();
+    if (normFull) textKeys.add(normFull);
+    const detailKeys = new Set<string>();
+    if (normDetail) detailKeys.add(normDetail);
+    slots.push({
+      group,
+      winner: candidate,
+      allDismissKeys,
+      textKeys,
+      detailKeys,
+    });
+  }
+
+  const visible: ResolvedConversationBanner<T>[] = [];
+  for (const slot of slots) {
+    const winnerKey = slot.winner.dismissKey;
+    if (winnerKey && dismissedKeys.has(winnerKey)) {
+      continue;
+    }
+    visible.push({
+      banner: slot.winner,
+      dismissKeys: [...slot.allDismissKeys],
+    });
+  }
+  return visible;
+}

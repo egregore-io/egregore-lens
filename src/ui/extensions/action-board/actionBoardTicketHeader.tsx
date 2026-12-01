@@ -4,7 +4,7 @@
 // first when narrow), the assignee chip, the priority and Edit. Pop out is
 // the frame's control; the ticket supplies only what it does.
 import { createContext, type ReactNode } from "react";
-import { Clock, Pencil, User } from "lucide-react";
+import { ArrowUpRight, Clock, Pencil, User } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import type { SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
 import { actionDisplayTitle, assigneeLabel, type ActionItem } from "./actionBoardModel";
@@ -15,6 +15,7 @@ export const TicketFrameControls = createContext<{
   taskId: string;
   popOut?: () => void;
   keepOpen?: { kept: boolean; onToggle: () => void };
+  goToActionBoard?: () => void;
 } | null>(null);
 
 export function ticketHeaderDeclaration({
@@ -26,6 +27,7 @@ export function ticketHeaderDeclaration({
   age,
   popOut,
   keepOpen,
+  goToActionBoard,
 }: {
   task: ActionItem;
   onEdit: () => void;
@@ -35,6 +37,7 @@ export function ticketHeaderDeclaration({
   age?: { label: string; title: string };
   popOut?: () => void;
   keepOpen?: { kept: boolean; onToggle: () => void };
+  goToActionBoard?: () => void;
 }): SurfaceHeaderDeclaration {
   const owner = assigneeLabel(task.assignee);
   const title = actionDisplayTitle(task);
@@ -65,6 +68,16 @@ export function ticketHeaderDeclaration({
       ...(age ? [{ id: "age", label: age.title, fold: 2, icon: <Clock aria-hidden="true" />,
         content: <span title={age.title}>{age.label}</span> }] : []),
       { id: "edit", disabled: editDisabled, label: "Edit ticket", kind: "tool", display: "icon", icon: <Pencil aria-hidden="true" />, onSelect: onEdit },
+      ...(goToActionBoard
+        ? [{
+            id: "go-to-board",
+            label: "Go to Action Board",
+            kind: "tool" as const,
+            display: "text" as const,
+            icon: <ArrowUpRight aria-hidden="true" />,
+            onSelect: goToActionBoard,
+          }]
+        : []),
     ],
     ...(task.ref ? { link: task.ref } : {}),
     ...(popOut ? { popOut } : {}),

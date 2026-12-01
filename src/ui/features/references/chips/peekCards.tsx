@@ -30,7 +30,10 @@ import {
   subscribeScopedReferences,
   type ReferencePeekData,
   type ReferencePeekMessage,
+  type ReferenceScope as ReferenceScopeValue,
 } from "../references";
+import { PeekMessageBody } from "./PeekMessageBody";
+import { decodePeekMessageText } from "./peekMessageContent";
 import { useReferenceData, type ReferenceDataState } from "./referenceData";
 import {
   useAliasData,
@@ -66,7 +69,19 @@ export default function PeekCard(props: CardProps) {
   if (target.kind === "question") return <QuestionPeek {...props} target={target} />;
   if (target.kind === "ticket") return <TicketPeek {...props} alias={target.alias} />;
   if (target.kind === "decision") return <DecisionPeek {...props} alias={target.alias} />;
-  if (target.kind === "file") return <FilePeekCard key={JSON.stringify([target.path, target.line, target.projectId])} {...props} path={target.path} line={target.line} projectId={target.projectId ?? null} />;
+  if (target.kind === "file") {
+    return (
+      <FilePeekCard
+        key={JSON.stringify([target.path, target.line, target.projectId])}
+        {...props}
+        path={target.path}
+        line={target.line}
+        projectId={target.projectId ?? null}
+        pending={target.pending}
+        unavailable={target.unavailable}
+      />
+    );
+  }
   if (target.kind === "person") return <PersonPeek {...props} name={target.name} role={target.role} state={target.state} />;
   if (target.kind === "scoped" && target.style === "agent") {
     return (
@@ -339,13 +354,14 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
   const closed = stage === "done" || stage === "cancelled";
   const owner = task.assignee?.id?.trim() ?? "";
   const priority = task.priority && task.priority !== "none" ? task.priority : null;
-  const parts = !closed && task.description.trim() ? parseTicketPopoutParts(task.description) : { now: null, left: [] };
+  const description = typeof task.description === "string" ? task.description : "";
+  const parts = !closed && description.trim() ? parseTicketPopoutParts(description) : { now: null, left: [] };
   const hasParts = Boolean(parts.now || parts.left.length > 0);
   const visibleLeft = props.expanded ? parts.left : parts.left.slice(0, LEFT_COMPACT_LIMIT);
   const overflowLeft = props.expanded ? 0 : Math.max(0, parts.left.length - LEFT_COMPACT_LIMIT);
   const showDesc = closed
-    ? props.expanded && Boolean(task.description.trim())
-    : hasParts || Boolean(task.description.trim());
+    ? props.expanded && Boolean(description.trim())
+    : hasParts || Boolean(description.trim());
 
   return (
     <>
@@ -527,23 +543,54 @@ function sizeText(bytes: number | null | undefined): string | null {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function FilePeekCard({ path, line, projectId, ...props }: CardProps & { path: string; line?: number; projectId: string | null }) {
+function FilePeekCard({
+  path,
+  line,
+  projectId,
+  pending = false,
+  unavailable = false,
+  ...props
+}: CardProps & {
+  path: string;
+  line?: number;
+  projectId: string | null;
+  pending?: boolean;
+  unavailable?: boolean;
+}) {
   // A permission or a user gesture belongs to this visit, even for a small text preview.
   const runtime = useLensRuntimeOptional();
-  const [reply, setReply] = useState<{ expanded: boolean; state: ReferenceDataState<FilePeek> } | null>(null);
+  const [reply, setReply] = useState<{ path: string; expanded: boolean; state: ReferenceDataState<FilePeek> } | null>(null);
   const { expanded } = props;
   const target = useRef<string | null>(null);
   useEffect(() => {
+    target.current = null;
+    setReply(null);
+  }, [path, line, projectId]);
+  useEffect(() => {
+    if (pending || unavailable) return;
     const controller = new AbortController();
     void filePeekLoader(path, line, projectId, expanded, target, runtime)(controller.signal).then(result => {
-      if (!controller.signal.aborted) setReply({ expanded, state: result });
+      if (!controller.signal.aborted) setReply({ path, expanded, state: result });
     });
     return () => controller.abort();
-  }, [path, line, projectId, expanded, runtime]);
-  const state = reply?.state;
+  }, [path, line, projectId, expanded, pending, unavailable, runtime]);
   const slash = path.lastIndexOf("/");
   const name = path.slice(slash + 1) || path;
   const folder = slash > 0 ? path.slice(0, slash + 1) : "/";
+  if (pending) return <Loading />;
+  if (unavailable) {
+    return (
+      <UnavailableFile
+        name={name}
+        folder={folder}
+        line={line}
+        state="File unavailable"
+        note="Could not verify this file path right now."
+      />
+    );
+  }
+  const currentReply = reply?.path === path ? reply : null;
+  const state = currentReply?.state;
   if (!state || state.status === "loading") return <Loading />;
   if (state.status === "missing") {
     return <UnavailableFile name={name} folder={folder} line={line} state="Not found" note="No file at this path now." />;
@@ -564,7 +611,7 @@ function FilePeekCard({ path, line, projectId, ...props }: CardProps & { path: s
           <div className="lens-peek-path" title={path}><bdi>{folder}</bdi></div>
         </div>
       </div>
-      {reply?.expanded !== expanded ? <Loading /> : data
+      {currentReply?.expanded !== expanded ? <Loading /> : data
         ? <FileBody data={data} path={path} line={line} />
         : <div className="lens-peek-note">Preview unavailable.</div>}
       <Foot {...props} />
@@ -642,7 +689,17 @@ function firstLines(text: string): string {
   return text.replace(/\s+/g, " ").trim().slice(0, 400);
 }
 
-function MessageRow({ message, scope, expanded }: { message: ReferencePeekMessage; scope?: string; expanded: boolean }) {
+function MessageRow({
+  message,
+  scope,
+  referenceScope,
+  expanded,
+}: {
+  message: ReferencePeekMessage;
+  scope?: string;
+  referenceScope?: ReferenceScopeValue | null;
+  expanded: boolean;
+}) {
   return (
     <div className="lens-peek-row">
       <span className="lens-peek-lead" data-lead="avatar"><Identicon seed={message.from} /></span>
@@ -652,7 +709,15 @@ function MessageRow({ message, scope, expanded }: { message: ReferencePeekMessag
           {scope ? <span className="lens-peek-scope">{scope}</span> : null}
           <span className="lens-peek-when">{clock(message.when)}</span>
         </div>
-        <div className="lens-peek-text"><ReferenceText text={expanded ? message.text : firstLines(message.text)} /></div>
+        <div className="lens-peek-text">
+          <PeekMessageBody
+            content={message.text}
+            scope={referenceScope}
+            compact={!expanded}
+            showCopy={expanded}
+            alreadyDecoded={message.decoded === true}
+          />
+        </div>
       </div>
     </div>
   );
@@ -717,8 +782,15 @@ function ScopedPeek(props: CardProps) {
     );
   }
   if (data.type === "channel") {
-    const last = data.messages[data.messages.length - 1];
-    const senders = [...new Set(data.messages.map((message) => message.from))];
+    const visibleMessages = data.messages.flatMap((message) => {
+      const decoded = message.decoded ? message.text : decodePeekMessageText(message.text);
+      if (!decoded || !decoded.trim()) return [];
+      return decoded === message.text && message.decoded
+        ? [message]
+        : [{ ...message, text: decoded, decoded: true }];
+    });
+    const last = visibleMessages[visibleMessages.length - 1];
+    const senders = [...new Set(visibleMessages.map((message) => message.from))];
     const card = (
       <>
         <div className="lens-peek-row">
@@ -737,9 +809,11 @@ function ScopedPeek(props: CardProps) {
             ) : null}
           </div>
         </div>
-        {data.messages.length ? (
+        {visibleMessages.length ? (
           <div className="lens-peek-msgs">
-            {data.messages.map((message, index) => <MessageRow expanded={props.expanded} key={index} message={message} />)}
+            {visibleMessages.map((message, index) => (
+              <MessageRow expanded={props.expanded} key={index} message={message} referenceScope={target.scope} />
+            ))}
           </div>
         ) : <div className="lens-peek-note">No messages yet.</div>}
         <Foot {...props} />
@@ -749,7 +823,12 @@ function ScopedPeek(props: CardProps) {
   }
   return (
     <>
-      <MessageRow expanded={props.expanded} message={{ from: data.from, when: data.when ?? null, text: data.text }} scope={data.where} />
+      <MessageRow
+        expanded={props.expanded}
+        message={{ from: data.from, when: data.when ?? null, text: data.text }}
+        scope={data.where}
+        referenceScope={target.scope}
+      />
       <Foot {...props} />
     </>
   );

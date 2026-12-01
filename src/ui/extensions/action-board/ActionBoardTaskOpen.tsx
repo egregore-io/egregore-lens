@@ -147,6 +147,7 @@ export function TaskMetaLine({
     task: item,
     popOut: frame.popOut,
     keepOpen: frame.keepOpen,
+    goToActionBoard: frame.goToActionBoard,
     onEdit,
     editDisabled: editBusy || editActions ? "Editing unavailable" : undefined,
     ownerPicker,

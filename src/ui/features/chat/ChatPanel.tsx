@@ -17,7 +17,12 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import {
+  isPanelDragActive,
+  subscribePanelDragActive,
+} from "@/ui/workbench/routing/panelDragSignals";
 import { ChatTicketReferenceTarget, TicketReferenceTarget } from "@/ui/features/references/ReferenceScope";
+import { useSurfaceFrameUnderAppHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { PanelSurface } from "@/ui/design/patterns";
 import type { ChatContract, FooterStatusContract } from "@/ui/workbench/contracts";
 import { LENS_HEADER_HEIGHT_VAR } from "@/ui/workbench/contracts";
@@ -30,6 +35,11 @@ import {
   useChatRowReveal,
 } from "./lens-copilot/revealChatRow";
 import { ChatContractProvider } from "./chatContractContext";
+import {
+  ChatComposerOwnerProvider,
+  createComposerInstanceId,
+  isComposerElementDisplayed,
+} from "./composer/composerRouting";
 import { FooterStatusBar } from "./FooterStatusBar";
 import { ChatQuoteMenu } from "./quotes/ChatQuoteMenu";
 import {
@@ -37,6 +47,10 @@ import {
   ChatQuoteNavigationContext,
   ChatQuoteTray,
 } from "./quotes/ChatQuoteCards";
+import {
+  ChatAuxQuoteProvider,
+  useChatAuxQuoteSlotState,
+} from "./quotes/chatAuxQuoteContext";
 import {
   ChatListItemRepliesContext,
   INERT_LIST_ITEM_REPLIES,
@@ -61,6 +75,12 @@ export type ChatPanelProps = {
   "data-chat-empty"?: string;
   /** Optional panel-top chrome supplied by the surface. */
   header?: ReactNode;
+  /**
+   * Optional explicit top inset (px) above `header` and transcript occlusion.
+   * When omitted, reads `--lens-header-height` (main floating app header).
+   * Side-rail panes whose host already seats its own chrome pass `0`.
+   */
+  topChromeInsetPx?: number;
   /** Render the transcript (false while a pane awaits its session binding). */
   transcriptReady?: boolean;
   /** Shown in the transcript slot while `transcriptReady` is false. */
@@ -81,6 +101,7 @@ export function ChatPanel({
   className = "",
   style,
   header,
+  topChromeInsetPx,
   transcriptReady = true,
   transcriptFallback,
   assistantMarkdownComponents,
@@ -91,29 +112,45 @@ export function ChatPanel({
   ...rest
 }: ChatPanelProps) {
   const ticketTarget = useContext(ChatTicketReferenceTarget);
+  const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
   const bottomChromeRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const [chromeTopPx, setChromeTopPx] = useState(48);
   const [headerHeightPx, setHeaderHeightPx] = useState(0);
   const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
-  // The transcript is occluded by the app header plus any panel header slot;
+  const effectiveTopInsetPx =
+    topChromeInsetPx !== undefined
+      ? topChromeInsetPx
+      : frameUnderAppHeader === false
+        ? 0
+        : chromeTopPx;
+  // The transcript is occluded by the host top inset plus any panel header slot;
   // both are measured, never assumed.
-  const topOcclusionPx = chromeTopPx + headerHeightPx;
+  const topOcclusionPx = effectiveTopInsetPx + headerHeightPx;
   // Jump-to-message requests: the pane's own channel when one is provided
   // above (interactive elements), else one owned by this panel.
   const inheritedReveal = useChatRowReveal();
   const [ownReveal] = useState(createChatRowReveal);
+  const [composerOwnerId] = useState(createComposerInstanceId);
   const rowReveal =
     inheritedReveal === INERT_CHAT_ROW_REVEAL ? ownReveal : inheritedReveal;
   // Quotes taken from this transcript wait above this panel's chat bar and
   // ride its next send (through the contract, never the composer's draft).
   const focusComposer = useCallback(() => {
     window.requestAnimationFrame(() => {
-      // The chat bar's own box, never an answer line in the quote tray above it.
+      // The chat bar's own box, never an answer line in the quote tray or an
+      // interactive action card above it.
       const boxes =
         bottomChromeRef.current?.querySelectorAll<HTMLTextAreaElement>("textarea:not([disabled])") ?? [];
       for (const box of boxes) {
-        if (box.closest(".lens-chat-quote-tray-seat")) continue;
+        if (
+          box.closest(
+            ".lens-chat-quote-tray-seat, .lens-chat-item-reply-tray, [data-aux-quote-band], [data-aux-action-card]",
+          )
+        ) {
+          continue;
+        }
+        if (!isComposerElementDisplayed(box)) continue;
         box.focus();
         return;
       }
@@ -136,6 +173,16 @@ export function ChatPanel({
     [rowReveal],
   );
   const chatQuotes = useChatQuotes({ contract, focusComposer, focusItem, revealRow });
+  const auxQuoteSlot = useChatAuxQuoteSlotState({
+    chatId: contract.core.identity.chatId,
+    ownerId: composerOwnerId,
+    quotes: chatQuotes.quotes,
+    items: chatQuotes.items,
+    removeQuote: chatQuotes.removeQuote,
+    setItemAnswer: chatQuotes.setItemAnswer,
+    removeItem: chatQuotes.removeItem,
+    advanceItem: chatQuotes.advanceItem,
+  });
   const footerStatusNode = footerStatus ? (
     <FooterStatusBar
       contract={footerStatus.contract}
@@ -145,6 +192,7 @@ export function ChatPanel({
   ) : null;
 
   useLayoutEffect(() => {
+    let pendingAfterDrag = false;
     const update = () => {
       const next = resolveCssLengthPx(LENS_HEADER_HEIGHT_VAR, 48);
       setChromeTopPx((previous) => {
@@ -156,13 +204,27 @@ export function ChatPanel({
         return next;
       });
     };
+    const onResize = () => {
+      if (isPanelDragActive()) {
+        pendingAfterDrag = true;
+        return;
+      }
+      update();
+    };
     update();
-    const observer = new ResizeObserver(update);
+    const observer = new ResizeObserver(onResize);
     observer.observe(document.documentElement);
     window.addEventListener("lens:appearance-changed", update);
+    const unsubDrag = subscribePanelDragActive((active) => {
+      if (!active && pendingAfterDrag) {
+        pendingAfterDrag = false;
+        update();
+      }
+    });
     return () => {
       observer.disconnect();
       window.removeEventListener("lens:appearance-changed", update);
+      unsubDrag();
     };
   }, []);
 
@@ -172,18 +234,37 @@ export function ChatPanel({
       setHeaderHeightPx(0);
       return;
     }
+    let pendingAfterDrag = false;
     const update = () => {
-      setHeaderHeightPx(Math.ceil(node.getBoundingClientRect().height));
+      const next = Math.ceil(node.getBoundingClientRect().height);
+      setHeaderHeightPx((previous) => (previous === next ? previous : next));
+    };
+    const onResize = () => {
+      if (isPanelDragActive()) {
+        pendingAfterDrag = true;
+        return;
+      }
+      update();
     };
     update();
-    const observer = new ResizeObserver(update);
+    const observer = new ResizeObserver(onResize);
     observer.observe(node);
-    return () => observer.disconnect();
+    const unsubDrag = subscribePanelDragActive((active) => {
+      if (!active && pendingAfterDrag) {
+        pendingAfterDrag = false;
+        update();
+      }
+    });
+    return () => {
+      observer.disconnect();
+      unsubDrag();
+    };
   }, [header != null]);
 
   useLayoutEffect(() => {
     const node = bottomChromeRef.current;
     if (!node) return;
+    let pendingAfterDrag = false;
     const update = () => {
       const rect = node.getBoundingClientRect();
       setBottomOcclusionPx((previous) => {
@@ -196,16 +277,34 @@ export function ChatPanel({
         return next;
       });
     };
+    const onResize = () => {
+      if (isPanelDragActive()) {
+        pendingAfterDrag = true;
+        return;
+      }
+      update();
+    };
     update();
-    const observer = new ResizeObserver(update);
+    const observer = new ResizeObserver(onResize);
     observer.observe(node);
-    return () => observer.disconnect();
+    const unsubDrag = subscribePanelDragActive((active) => {
+      if (!active && pendingAfterDrag) {
+        pendingAfterDrag = false;
+        update();
+      }
+    });
+    return () => {
+      observer.disconnect();
+      unsubDrag();
+    };
   }, []);
 
   return (
     <TicketReferenceTarget.Provider value={ticketTarget}>
     <ChatRowRevealContext.Provider value={rowReveal}>
     <ChatQuoteNavigationContext.Provider value={chatQuotes.navigation}>
+    <ChatComposerOwnerProvider ownerId={composerOwnerId}>
+    <ChatAuxQuoteProvider slot={auxQuoteSlot}>
     <ChatContractProvider contract={chatQuotes.quotedContract}>
     <PanelSurface
       className={`lens-chat-shell-root u-relative ${className}`.trim()}
@@ -217,7 +316,10 @@ export function ChatPanel({
         <div
           ref={headerRef}
           className="lens-chat-panel-header u-absolute"
-          style={{ top: chromeTopPx }}
+          style={{
+            top: effectiveTopInsetPx,
+            maxHeight: `max(0px, calc(100% - ${effectiveTopInsetPx + bottomOcclusionPx}px))`,
+          }}
         >
           {header}
         </div>
@@ -265,6 +367,7 @@ export function ChatPanel({
           data-reserve-status-space={composer != null && !footerStatus ? "true" : undefined}
         >
           {composer != null &&
+          auxQuoteSlot.claimedBy === null &&
           (chatQuotes.quotes.length > 0 || chatQuotes.items.length > 0) ? (
             <div className="lens-chat-quote-tray-seat">
               <ChatQuoteTray
@@ -290,6 +393,8 @@ export function ChatPanel({
       ) : null}
     </PanelSurface>
     </ChatContractProvider>
+    </ChatAuxQuoteProvider>
+    </ChatComposerOwnerProvider>
     </ChatQuoteNavigationContext.Provider>
     </ChatRowRevealContext.Provider>
     </TicketReferenceTarget.Provider>
@@ -306,12 +411,38 @@ function readCssPx(
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+const cssLengthCache = new Map<string, number>();
+
 /**
- * A CSS length custom property resolved to pixels. The header height is a `clamp()` expression,
- * which parseFloat cannot read (T-470: it always fell back to 48px and the panel header slot
- * overlapped the app header at larger UI sizes). A hidden probe lets the browser compute it.
+ * A CSS length custom property resolved to pixels without mutating document.body
+ * on every mount or resize. Resolves simple px/rem values directly and caches
+ * complex expressions (such as clamp()) per (raw value, root font size, viewport).
  */
 function resolveCssLengthPx(variable: string, fallback: number): number {
+  const rootStyles = getComputedStyle(document.documentElement);
+  const raw = rootStyles.getPropertyValue(variable).trim();
+  if (!raw) return fallback;
+  const pxMatch = /^(-?\d+(?:\.\d+)?)px$/i.exec(raw);
+  if (pxMatch) {
+    const parsed = Number.parseFloat(pxMatch[1]!);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.ceil(parsed) : fallback;
+  }
+  const remMatch = /^(-?\d+(?:\.\d+)?)rem$/i.exec(raw);
+  if (remMatch) {
+    const remPx = Number.parseFloat(rootStyles.fontSize) || 16;
+    const parsed = Number.parseFloat(remMatch[1]!) * remPx;
+    return Number.isFinite(parsed) && parsed > 0 ? Math.ceil(parsed) : fallback;
+  }
+  if (variable === LENS_HEADER_HEIGHT_VAR) {
+    const appHeader = document.querySelector(".lens-app-header");
+    if (appHeader) {
+      const height = appHeader.getBoundingClientRect().height;
+      if (Number.isFinite(height) && height > 0) return Math.ceil(height);
+    }
+  }
+  const cacheKey = `${variable}\0${raw}\0${rootStyles.fontSize}\0${window.innerWidth}\0${window.innerHeight}`;
+  const cached = cssLengthCache.get(cacheKey);
+  if (cached !== undefined) return cached;
   const probe = document.createElement("div");
   probe.setAttribute("aria-hidden", "true");
   probe.style.cssText =
@@ -320,8 +451,13 @@ function resolveCssLengthPx(variable: string, fallback: number): number {
   document.body.appendChild(probe);
   const measured = probe.getBoundingClientRect().height;
   probe.remove();
-  if (Number.isFinite(measured) && measured > 0) return Math.ceil(measured);
-  return readCssPx(getComputedStyle(document.documentElement), variable, fallback);
+  const resolved =
+    Number.isFinite(measured) && measured > 0
+      ? Math.ceil(measured)
+      : readCssPx(rootStyles, variable, fallback);
+  if (cssLengthCache.size > 32) cssLengthCache.clear();
+  cssLengthCache.set(cacheKey, resolved);
+  return resolved;
 }
 
 type CSSDeclarationLike = { getPropertyValue(name: string): string };

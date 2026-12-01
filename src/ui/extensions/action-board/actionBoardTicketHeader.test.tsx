@@ -73,6 +73,18 @@ describe("the ticket's header items", () => {
     expect(decl.popOut).toBe(popOut);
     expect(decl.items!.some((item) => /pop out|dock/i.test(item.label))).toBe(false);
   });
+
+  it("includes Go to Action Board tool item only when goToActionBoard is supplied", () => {
+    const withoutBoard = ticketHeaderDeclaration({ task: ticket, onEdit: () => {} });
+    expect(withoutBoard.items!.some((item) => item.id === "go-to-board")).toBe(false);
+
+    const goToActionBoard = vi.fn();
+    const withBoard = ticketHeaderDeclaration({ task: ticket, onEdit: () => {}, goToActionBoard });
+    const goItem = withBoard.items!.find((item) => item.id === "go-to-board");
+    expect(goItem).toMatchObject({ label: "Go to Action Board", kind: "tool", display: "text" });
+    goItem!.onSelect!();
+    expect(goToActionBoard).toHaveBeenCalledOnce();
+  });
 });
 
 describe("closing the pop-out puts the ticket back where it came from", () => {

@@ -702,12 +702,16 @@ export type ChatHistoryAddOnCapability = {
       messageId?: string;
       mode?: "before" | "at";
       branchKind?: "manual_fork" | "edit_rerun" | "undo" | string;
+      composerInstanceId?: string;
     },
   ): Promise<void> | void;
   editMessage(
     messageOrdinal: number,
     messageId: string,
     content: string,
+    options?: {
+      composerInstanceId?: string;
+    },
   ): Promise<void> | void;
   listRewindSnapshots(): Promise<ChatRewindSnapshotMeta[]>;
   rewindTo(
@@ -878,6 +882,8 @@ export type SurfaceActions = {
   updateParams(params: PaneParams, options?: SurfaceUpdateOptions): void;
   focus(): void;
   close(): void;
+  /** True only when the host owns an executable close delegate for this surface. */
+  canClose?: boolean;
   split?(input: SurfaceOpenInput): string;
   float?(): void;
   openNative?(): Promise<void>;

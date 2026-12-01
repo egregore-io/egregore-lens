@@ -27,6 +27,7 @@ const { createTerminalPtyHost } = require("./terminalPtyHost.cjs");
 const { PendingInvokeRegistry } = require("./pendingInvokes.cjs");
 const { installStorageFlush } = require("./storageFlush.cjs");
 const { openExternalWebUrl } = require("./openExternal.cjs");
+const { exportSlidesPdf } = require("./exportSlidesPdf.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -78,6 +79,10 @@ class PythonBridge {
     const python = resolvePython();
     const env = {
       ...process.env,
+      MALLOC_ARENA_MAX: process.env.MALLOC_ARENA_MAX || "2",
+      // Prevent multi-MB transcript/JSON buffers from raising glibc's dynamic
+      // mmap threshold to 32 MiB and pinning freed buffers on the main heap.
+      MALLOC_MMAP_THRESHOLD_: process.env.MALLOC_MMAP_THRESHOLD_ || "131072",
       PYTHONPATH: [
         path.join(rootDir, "src-tauri", "src-python"),
         process.env.PYTHONPATH || "",
@@ -541,6 +546,11 @@ ipcMain.handle("lens:pick-image-file-path", async (event) => {
   });
   if (result.canceled || result.filePaths.length === 0) return null;
   return result.filePaths[0] || null;
+});
+
+ipcMain.handle("lens:export-slides-pdf", async (event, input) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  return exportSlidesPdf(input || {}, win ?? undefined);
 });
 
 app.whenReady().then(() => {

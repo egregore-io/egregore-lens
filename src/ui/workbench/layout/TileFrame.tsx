@@ -55,6 +55,9 @@ export function TileFrame({
   // pane of a split in main (whatever its inset), and the expand layer.
   const frameOffset =
     seat === "tile" && (regionId === "main" || expanded === true);
+  // Only the lone under-header body in main sits beneath the floating app header.
+  const underAppHeader =
+    seat === "header" && regionId === "main" && !bodyOffset;
   return (
     <SurfaceFrame
       frameKey={surface.id}
@@ -62,6 +65,7 @@ export function TileFrame({
       title={surface.title}
       defaultMark={<SurfaceMark surface={surface} />}
       seat={seat}
+      underAppHeader={underAppHeader}
       policy={(decl) =>
         surfaceFramePolicyFor({ port, surface, placement, decl, expanded })
       }

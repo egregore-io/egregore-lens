@@ -25,14 +25,18 @@ import {
 import {
   AgentContextMenuContent,
   AgentLifecycleDialog,
+  agentMenuAuthorityKey,
+  canDispatchAgentMenuAction,
   isRenamingMember,
+  resolveCurrentAgentOpenAuthority,
   useAgentMenuActions,
   type AgentRenameState,
 } from "./AgentContextMenu";
+import { AgentDetailsPeek } from "./AgentDetailsPeek";
 import { NewAgentModal } from "./NewAgentModal";
-import { NewChannelModal } from "./NewChannelModal";
+import { formatNewChannelError, NewChannelModal } from "./NewChannelModal";
 import { useNexusSnapshot } from "../hooks";
-import { isRosterCurrentForAuthority } from "../store";
+import { avatarForMember, isRosterCurrentForAuthority } from "../store";
 import { PeekFor } from "@/ui/features/references/chips/kindChips";
 import type { ReferenceScope as ReferenceScopeValue } from "@/ui/features/references/references";
 import type { NexusUi } from "../runtime";
@@ -43,11 +47,11 @@ import {
   groupUnlinkedThreads,
   isLivePresence,
   resolveAgentLiveSubagents,
-  runtimeForMember,
   shortSession,
   visibleMembers,
   type AgentRailFilter,
   type NexusMember,
+  type NexusRuntime,
   type NexusSubagent,
 } from "../model";
 import { SubagentListPopover } from "@/ui/features/subagents";
@@ -74,7 +78,8 @@ type RenameState = {
   name: string;
   value: string;
   busy: boolean;
-  error: string | null;
+  fieldError: string | null;
+  formError: string | null;
 } | null;
 type DeleteState = {
   name: string;
@@ -114,17 +119,22 @@ export function makeRailSection(ui: NexusUi) {
     const renameDone = useRef(false);
     const rosterCurrent = isRosterCurrentForAuthority(snapshot);
     const agentActionsDisabled = offline || !rosterCurrent;
-    const agentMenuSourceKey = !agentActionsDisabled
-      ? `${snapshot.status?.gatewayUrl ?? ""}\0${snapshot.sourceEpoch ?? 0}\0${snapshot.rosterEpoch ?? ""}`
-      : null;
+    const agentMenuSourceKey = agentActionsDisabled
+      ? null
+      : agentMenuAuthorityKey(snapshot);
+    const capturedSourceEpoch = snapshot.sourceEpoch ?? 0;
+    const capturedSourceGeneration =
+      snapshot.status?.sourceGeneration?.trim() || null;
     const agentMenu = useAgentMenuActions(
       ui,
       agentActionsDisabled,
       agentMenuSourceKey,
-      () => {
-        const current = ui.store.getSnapshot();
-        return !current.gatewayOffline && isRosterCurrentForAuthority(current);
-      },
+      () =>
+        canDispatchAgentMenuAction(ui.store.getSnapshot(), {
+          gatewayUrl: peekGateway,
+          sourceEpoch: capturedSourceEpoch,
+          sourceGeneration: capturedSourceGeneration,
+        }),
     );
     const [filter, setFilter] = useState<AgentRailFilter>(() => ({
       ...DEFAULT_AGENT_RAIL_FILTER,
@@ -190,17 +200,27 @@ export function makeRailSection(ui: NexusUi) {
         setRenaming(null);
         return;
       }
-      setRenaming({ ...renaming, value: next, busy: true, error: null });
+      setRenaming({
+        ...renaming,
+        value: next,
+        busy: true,
+        fieldError: null,
+        formError: null,
+      });
       try {
         const renamed = await ui.renameThread(renaming.name, next);
         if (renamed) setRenaming(null);
       } catch (error) {
         renameDone.current = false;
+        const formatted = formatNewChannelError(error, next);
         setRenaming({
           ...renaming,
           value: next,
           busy: false,
-          error: errorMessage(error),
+          fieldError: formatted.fieldError,
+          formError: formatted.fieldError
+            ? null
+            : (formatted.formError ?? "Could not rename channel."),
         });
       }
     };
@@ -294,7 +314,12 @@ export function makeRailSection(ui: NexusUi) {
                     }}
                     onRenameValue={(value) => {
                       if (renaming?.name === thread.name) {
-                        setRenaming({ ...renaming, value });
+                        setRenaming({
+                          ...renaming,
+                          value,
+                          fieldError: null,
+                          formError: null,
+                        });
                       }
                     }}
                     onRenameKeyDown={(event) => {
@@ -418,25 +443,62 @@ export function makeRailSection(ui: NexusUi) {
                 offline || !isLivePresence(member.presence)
                   ? []
                   : resolveAgentLiveSubagents({
-                      runtime: runtimeForMember(member, snapshot.runtimes),
+                      runtime: runtime ?? undefined,
                       member,
                     });
+              const exactAuthority = {
+                agentId: member.agentId ?? "",
+                sessionId: member.sessionId,
+                ...(peekGateway ? { gatewayUrl: peekGateway } : {}),
+              };
+              const resolveMenuOpenTarget = () =>
+                resolveCurrentAgentOpenAuthority({
+                  snapshot: ui.store.getSnapshot(),
+                  capturedGatewayUrl: peekGateway,
+                  capturedSourceEpoch,
+                  member,
+                });
               return (
               <AgentRow
                 key={`${member.agentId ?? "agent"}:${member.sessionId}`}
                 member={member}
+                runtime={runtime}
+                avatarSeed={avatarForMember(member, snapshot.avatars).seed}
+                gatewayUrl={peekGateway}
+                sourceEpoch={snapshot.sourceEpoch}
+                ctx={ui.ctx}
                 peekScope={peekScope}
                 readOnly={agentActionsDisabled}
                 compaction={activeCompaction}
                 waitingCount={waitingCount}
                 subagents={subagents}
                 renaming={agentActionsDisabled ? null : agentMenu.agentRenaming}
-                onOpen={() =>
-                  ui.openAgentSession(member.name, {
-                    agentId: member.agentId ?? "",
-                    sessionId: member.sessionId,
-                  })
-                }
+                onOpen={() => {
+                  if (offline) {
+                    ui.openAgentSession(member.name, exactAuthority);
+                    return;
+                  }
+                  const target = resolveMenuOpenTarget();
+                  if (!target) return;
+                  ui.openAgentSession(target.name, target.authority);
+                }}
+                onOpenInMain={() => {
+                  const target = resolveMenuOpenTarget();
+                  if (!target) return;
+                  ui.openAgentSession(target.name, target.authority);
+                }}
+                onOpenInRail={() => {
+                  const target = resolveMenuOpenTarget();
+                  if (!target) return;
+                  if (typeof ui.openAgentSessionInRail === "function") {
+                    ui.openAgentSessionInRail(target.name, target.authority);
+                  } else {
+                    ui.openSideChat?.("session", target.name, undefined, undefined, {
+                      authority: target.authority,
+                      moveToRegion: true,
+                    });
+                  }
+                }}
                 onRename={() => agentMenu.startRename(member)}
                 onKill={() => agentMenu.startKill(member)}
                 onDelete={() => agentMenu.startDelete(member)}
@@ -472,7 +534,8 @@ export function makeRailSection(ui: NexusUi) {
                 name: channelMenu.name,
                 value: channelMenu.name,
                 busy: false,
-                error: null,
+                fieldError: null,
+                formError: null,
               });
               setChannelMenu(null);
             }}
@@ -614,7 +677,14 @@ function EditChannelModal({
   const [channelName, setChannelName] = useState(name);
   const [topic, setTopic] = useState("");
   const [saving, setSaving] = useState(false);
+  const [fieldError, setFieldError] = useState<{
+    forName: string;
+    message: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const cleanName = channelName.trim().replace(/^#+\s*/, "") || name;
+  const activeFieldError =
+    fieldError && fieldError.forName === cleanName ? fieldError.message : null;
 
   useEffect(() => {
     let cancelled = false;
@@ -628,8 +698,9 @@ function EditChannelModal({
 
   const save = async () => {
     if (saving) return;
-    const nextName = channelName.trim().replace(/^#+\s*/, "") || name;
+    const nextName = cleanName;
     setSaving(true);
+    setFieldError(null);
     setError(null);
     try {
       const renamed =
@@ -637,7 +708,16 @@ function EditChannelModal({
       await ui.setThreadDescription(renamed ?? nextName, topic);
       onClose();
     } catch (err) {
-      setError(errorMessage(err));
+      const formatted = formatNewChannelError(
+        err,
+        nextName !== name ? nextName : undefined,
+      );
+      if (formatted.fieldError) {
+        setFieldError({ forName: nextName, message: formatted.fieldError });
+      } else {
+        setFieldError(null);
+      }
+      setError(formatted.formError);
     } finally {
       setSaving(false);
     }
@@ -645,9 +725,14 @@ function EditChannelModal({
 
   return (
     <div className="nx-modal-overlay">
-      <div className="nx-modal-panel lens-modal-panel">
+      <div
+        className="nx-modal-panel lens-modal-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="nx-edit-channel-title"
+      >
         <div className="nx-modal-titlebar">
-          <h2>Edit channel</h2>
+          <h2 id="nx-edit-channel-title">Edit channel</h2>
           <button
             type="button"
             className="nx-modal-x"
@@ -661,15 +746,31 @@ function EditChannelModal({
           <label className="nx-field-label" htmlFor="nx-edit-channel-name">
             Name
           </label>
-          <div className="nx-input">
+          <div className="nx-input" data-invalid={activeFieldError ? "true" : undefined}>
             <span className="nx-input-prefix">#</span>
             <input
               id="nx-edit-channel-name"
               className="nx-input-field"
+              aria-invalid={activeFieldError ? true : undefined}
+              aria-describedby={
+                activeFieldError ? "nx-edit-channel-name-error" : undefined
+              }
               value={channelName}
-              onChange={(event) => setChannelName(event.target.value)}
+              onChange={(event) => {
+                setChannelName(event.target.value);
+                if (fieldError) setFieldError(null);
+              }}
             />
           </div>
+          {activeFieldError ? (
+            <div
+              id="nx-edit-channel-name-error"
+              className="nx-modal-error nx-field-error"
+              role="alert"
+            >
+              {activeFieldError}
+            </div>
+          ) : null}
         </div>
         <div>
           <label className="nx-field-label" htmlFor="nx-edit-channel-topic">
@@ -697,7 +798,11 @@ function EditChannelModal({
             ))}
           </div>
         </div>
-        {error ? <div className="nx-modal-error">{error}</div> : null}
+        {error ? (
+          <div className="nx-modal-error" role="alert">
+            {error}
+          </div>
+        ) : null}
         <div className="nx-modal-actions">
           <button
             type="button"
@@ -722,6 +827,11 @@ function EditChannelModal({
 
 function AgentRow({
   member,
+  runtime = null,
+  avatarSeed,
+  gatewayUrl = null,
+  sourceEpoch,
+  ctx = null,
   readOnly,
   peekScope = null,
   compaction = null,
@@ -729,6 +839,8 @@ function AgentRow({
   subagents = [],
   renaming,
   onOpen,
+  onOpenInMain,
+  onOpenInRail,
   onRename,
   onKill,
   onDelete,
@@ -737,14 +849,21 @@ function AgentRow({
   onRenameBlur,
 }: {
   member: NexusMember;
+  runtime?: NexusRuntime | null;
+  avatarSeed?: string;
+  gatewayUrl?: string | null;
+  sourceEpoch?: number;
+  ctx?: NexusUi["ctx"] | null;
   readOnly: boolean;
-  /** The connected Gateway, so the row's peek reads this agent there. */
+  /** The connected Gateway, used for attention lookup. */
   peekScope?: ReferenceScopeValue | null;
   compaction?: NexusCompactionEpisode | null;
   waitingCount?: number;
   subagents?: readonly NexusSubagent[];
   renaming: AgentRenameState;
   onOpen: () => void;
+  onOpenInMain: () => void;
+  onOpenInRail: () => void;
   onRename: () => void;
   onKill: () => void;
   onDelete: () => void;
@@ -752,6 +871,7 @@ function AgentRow({
   onRenameKeyDown: KeyboardEventHandler<HTMLInputElement>;
   onRenameBlur: () => void;
 }) {
+  const [menuOpen, setMenuOpen] = useState(false);
   const waitingRequests = useLaneWaitingCount(agentAttentionEndpoint(readOnly ? null : peekScope?.gateway, member));
   const waitingOnYou = waitingRequests > 0;
   if (isRenamingMember(renaming, member)) {
@@ -785,14 +905,26 @@ function AgentRow({
 
   return (
     <div className="nx-sess-row">
-      <ContextMenu>
-        {/* Hovering an agent peeks at it (state, current work); click and the menu are unchanged. */}
-        <PeekFor person={{ name: member.name, state: waitingOnYou ? "waiting on you" : member.presence }} scope={peekScope} anchor="row">
+      <ContextMenu onOpenChange={setMenuOpen}>
+        {/* T-638: Hovering a rail agent shows a details-only peek, never the mention chat peek. */}
+        <AgentDetailsPeek
+          member={member}
+          runtime={runtime}
+          avatarSeed={avatarSeed}
+          gatewayUrl={gatewayUrl}
+          offline={readOnly}
+          waitingOnYou={waitingOnYou}
+          waitingRequests={waitingRequests}
+          compaction={readOnly ? null : compaction}
+          subagents={readOnly ? [] : subagents}
+          ctx={ctx}
+          sourceEpoch={sourceEpoch}
+          suppressOpen={menuOpen}
+        >
         <ContextMenuTrigger asChild>
           <button
             type="button"
             className="nx-sess-open nx-agent-card-row"
-            title={peekScope ? undefined : `${member.name} · ${member.agent} · ${member.sessionId}`}
             onClick={onOpen}
           >
             <span className="nx-agent-ident-wrap">
@@ -837,9 +969,11 @@ function AgentRow({
             {waitingOnYou && <AgentWaitingMark count={waitingRequests} />}
           </button>
         </ContextMenuTrigger>
-        </PeekFor>
+        </AgentDetailsPeek>
         {!readOnly && (
           <AgentContextMenuContent
+            onOpenInMain={onOpenInMain}
+            onOpenInRail={onOpenInRail}
             onRename={onRename}
             onKill={onKill}
             onDelete={onDelete}
@@ -885,24 +1019,34 @@ function ChannelRow({
   onRenameBlur: () => void;
 }) {
   if (renaming?.name === name) {
+    const errorId = `nx-chan-rename-error-${name}`;
     return (
       <div className="nx-chan-row nx-chan-row-edit" data-nxv-ch={name}>
         <span className="nx-hash">#</span>
-        <input
-          autoFocus
-          className="nx-rename-input"
-          aria-label={`Rename ${name}`}
-          value={renaming.value}
-          disabled={renaming.busy}
-          onChange={(event) => onRenameValue(event.target.value)}
-          onKeyDown={onRenameKeyDown}
-          onBlur={onRenameBlur}
-        />
-        {renaming.error ? (
-          <span className="nx-rename-error" role="alert">
-            {renaming.error}
-          </span>
-        ) : null}
+        <span className="nx-agent-rename-stack">
+          <input
+            autoFocus
+            className="nx-rename-input"
+            aria-label={`Rename ${name}`}
+            aria-invalid={renaming.fieldError ? true : undefined}
+            aria-describedby={renaming.fieldError ? errorId : undefined}
+            value={renaming.value}
+            disabled={renaming.busy}
+            onChange={(event) => onRenameValue(event.target.value)}
+            onKeyDown={onRenameKeyDown}
+            onBlur={onRenameBlur}
+          />
+          {renaming.fieldError ? (
+            <span id={errorId} className="nx-rename-error" role="alert">
+              {renaming.fieldError}
+            </span>
+          ) : null}
+          {renaming.formError ? (
+            <span className="nx-rename-error" role="alert">
+              {renaming.formError}
+            </span>
+          ) : null}
+        </span>
       </div>
     );
   }
@@ -1101,7 +1245,6 @@ function SectionHead({
 }
 
 function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "string") return error;
-  return "Action failed";
+  const formatted = formatNewChannelError(error);
+  return formatted.fieldError ?? formatted.formError ?? "Action failed";
 }

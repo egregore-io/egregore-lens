@@ -38,10 +38,12 @@ export function TooltipContent({
 
 // Convenience wrapper for the common case: wrap any trigger, pass the label.
 export function Tooltip({
+  className,
   label,
   side,
   children,
 }: {
+  className?: string;
   label: ReactNode;
   side?: ComponentProps<typeof TooltipPrimitive.Content>["side"];
   children: ReactNode;
@@ -49,7 +51,9 @@ export function Tooltip({
   return (
     <TooltipRoot>
       <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent side={side}>{label}</TooltipContent>
+      <TooltipContent className={className} side={side}>
+        {label}
+      </TooltipContent>
     </TooltipRoot>
   );
 }

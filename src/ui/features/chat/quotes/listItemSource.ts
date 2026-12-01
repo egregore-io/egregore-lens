@@ -80,7 +80,7 @@ function sectionHoldsHtml(content: string): boolean {
 /** The sections and lines of a message's shown text, exactly as the renderer is given it. */
 export function messageListSource(shown: string): MessageListSource {
   let line = 1;
-  const blocks = parseMarkdownIntoBlocks(linkifyBareLocalFilePaths(shown)).map((content) => {
+  const blocks = parseMarkdownIntoBlocks(linkifyBareLocalFilePaths(shown, { provenance: true })).map((content) => {
     const start = line;
     line += content.split(LINE_BREAK).length - 1;
     return { content, start, rawHtml: sectionHoldsHtml(content) };

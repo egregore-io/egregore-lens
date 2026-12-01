@@ -37,6 +37,7 @@ import {
 import {
   cardinalOccupant,
   chatPaneBindingEquals,
+  egregoreSessionChatBinding,
   findSurfaceRegion,
   regionHasExclusiveOccupant,
   surfaceIdsInTree,
@@ -101,10 +102,55 @@ const NavigationContext = createContext<Navigation | null>(null);
  * Exported as `focusMainChatForLayout` for unit tests (pure layout port, no
  * React required).
  */
+function clearMaximizeIfCovering(
+  layout: ReturnType<typeof useLayoutPort>,
+  surfaceId?: string,
+): void {
+  const maximized = layout.state.maximized;
+  if (maximized && maximized.surfaceId !== surfaceId) {
+    layout.restoreMaximizedSurface();
+  }
+}
+
+function focusOrMoveSurfaceToMain(
+  layout: ReturnType<typeof useLayoutPort>,
+  surface: SurfaceInstance,
+): void {
+  clearMaximizeIfCovering(layout, surface.id);
+  const floatingOverlay = layout.state.floating.find(
+    (overlay) => overlay.ref.surfaceId === surface.id,
+  );
+  if (floatingOverlay) {
+    layout.dockFloatingSurface(floatingOverlay.id, "main");
+    return;
+  }
+  const existingRegion = findSurfaceRegion(layout.state, surface.id);
+  if (existingRegion && existingRegion !== "main") {
+    layout.moveSurface(surface.id, "main");
+    return;
+  }
+  const preservedRegion = (["right", "bottom", "left"] as const).find((id) => {
+    const region = layout.state.regions[id];
+    return (
+      region.mode !== "open" &&
+      surfaceIdsInTree(region.previousTree ?? null).includes(surface.id)
+    );
+  });
+  if (preservedRegion) {
+    layout.moveSurface(surface.id, "main");
+    return;
+  }
+  layout.focusSurface(surface.id);
+}
+
 export function focusMainChatForLayout(
   layout: ReturnType<typeof useLayoutPort>,
   targetSessionId?: string,
 ): void {
+  const cleanSessionId = targetSessionId?.trim() || undefined;
+  const sessionBinding = cleanSessionId
+    ? egregoreSessionChatBinding(cleanSessionId)
+    : undefined;
   // Guard: inspect the active main surface.
   const mainRegion = layout.state.regions.main;
   const activeSurfaceId = mainRegion?.activeSurfaceId;
@@ -115,25 +161,53 @@ export function focusMainChatForLayout(
         // Exclusive takeover owns its own exit — do not touch main.
         return;
       }
-      // Non-exclusive page: evict it by replacing with a fresh empty chat.
+      clearMaximizeIfCovering(layout);
+      // Non-exclusive page: evict it by replacing with the target/empty chat.
       layout.replaceRegionSurface("main", {
         kind: "chat",
         navProvenance: markNavDriven("to"),
-        title: targetSessionId ? "Chat" : "New conversation",
-        ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+        title: cleanSessionId ? "Chat" : "New conversation",
+        ...(cleanSessionId
+          ? { sessionId: cleanSessionId, chatBinding: sessionBinding }
+          : {}),
       });
       // After replacement, main now holds the new chat — done.
       return;
     }
   }
 
-  if (targetSessionId) {
+  if (cleanSessionId && sessionBinding) {
+    const matchingExisting = Object.values(layout.state.surfaces).find(
+      (surface) =>
+        surface.kind === "chat" &&
+        ((surface.chatBinding &&
+          chatPaneBindingEquals(surface.chatBinding, sessionBinding)) ||
+          (!surface.chatBinding && surface.sessionId === cleanSessionId)),
+    );
+    if (matchingExisting) {
+      focusOrMoveSurfaceToMain(layout, matchingExisting);
+      if (!matchingExisting.chatBinding) {
+        layout.openSurface({
+          kind: "chat",
+          navProvenance: markNavDriven("to"),
+          placement: "tab",
+          regionAffinity: "main",
+          surfaceId: matchingExisting.id,
+          sessionId: cleanSessionId,
+          chatBinding: sessionBinding,
+          title: matchingExisting.title || "Chat",
+        });
+      }
+      return;
+    }
+    clearMaximizeIfCovering(layout);
     layout.openSurface({
       kind: "chat",
       navProvenance: markNavDriven("to"),
       placement: "tab",
       regionAffinity: "main",
-      sessionId: targetSessionId,
+      sessionId: cleanSessionId,
+      chatBinding: sessionBinding,
       title: "Chat",
     });
     return;
@@ -147,9 +221,10 @@ export function focusMainChatForLayout(
       !surface.sessionId,
   );
   if (followActiveChat) {
-    layout.focusSurface(followActiveChat.id);
+    focusOrMoveSurfaceToMain(layout, followActiveChat);
     return;
   }
+  clearMaximizeIfCovering(layout);
   layout.openSurface({
     kind: "chat",
     navProvenance: markNavDriven("to"),
@@ -325,13 +400,6 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
                 return;
               }
             } else {
-              if (
-                mounted.regionId !== "main" &&
-                mounted.regionId !== "left" &&
-                layout.state.regions[mounted.regionId].mode !== "open"
-              ) {
-                layout.restoreRegion(mounted.regionId);
-              }
               if (mounted.regionId !== "main" && wantsMain) {
                 const canMoveToMain =
                   mounted.surface.closePolicy !== "locked" &&
@@ -349,10 +417,23 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
                     return;
                   }
                 } else {
+                  if (
+                    mounted.regionId !== "left" &&
+                    layout.state.regions[mounted.regionId].mode !== "open"
+                  ) {
+                    layout.restoreRegion(mounted.regionId);
+                  }
                   layout.focusSurface(mounted.surface.id);
                   return;
                 }
               } else if (!refreshesThroughOpen) {
+                if (
+                  mounted.regionId !== "main" &&
+                  mounted.regionId !== "left" &&
+                  layout.state.regions[mounted.regionId].mode !== "open"
+                ) {
+                  layout.restoreRegion(mounted.regionId);
+                }
                 layout.focusSurface(mounted.surface.id);
                 return;
               }

@@ -128,6 +128,19 @@
     margin-top: var(--lens-space-1);
   }
 
+  /* Inside .lens-composer-auxbar, the bar already owns the column width and
+     inline padding; let the trays fill the auxbar band cleanly. */
+  .lens-composer-auxbar-quotes .lens-chat-quote-tray,
+  .lens-composer-auxbar-quotes .lens-chat-item-reply-tray {
+    width: 100%;
+    max-width: none;
+    margin-inline: 0;
+  }
+
+  .lens-composer-auxbar-quotes .lens-chat-quote-tray + .lens-chat-item-reply-tray {
+    margin-top: 0;
+  }
+
   .lens-chat-item-reply {
     display: flex;
     min-width: 0;

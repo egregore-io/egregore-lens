@@ -4803,3 +4803,19 @@ def test_configure_model_bridge_bounds_displayed_native_binding(binding):
     from pydantic import ValidationError
     with pytest.raises(ValidationError):
         _configure_model_args(nativeBindingId=binding)
+
+
+def test_member_for_agent_finds_offline_session_after_restart(monkeypatch):
+    backend = _backend(monkeypatch)
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        offline = {**_member_row("sleeping", "agent", presence="offline"), "agentId": "a_sleeping", "sessionId": "s_sleeping"}
+        return httpx.Response(200, json={"members": [offline] if request.url.params.get("includeOffline") == "true" else []})
+
+    _mock_async_client(monkeypatch, handler)
+    member = _run(backend._member_for_agent("sleeping"))
+    assert (member.agent_id, member.session_id, member.presence) == ("a_sleeping", "s_sleeping", "offline")
+    assert len(requests) == 1
+    assert dict(requests[0].url.params) == {"includeOffline": "true"}

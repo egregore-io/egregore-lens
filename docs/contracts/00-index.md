@@ -2480,3 +2480,6 @@ record-free transcript policy.
   select and briefly highlight an exact existing chat in its current tab or
   floating pane instead of opening a duplicate. Actual failures still report once.
   If the target is expanded, focus and highlight go to its visible expanded frame.
+
+- 2026-12-01 — T-628: C32 roster/session lookup requests durable offline members
+  for exact saved-lane recovery; active inventory and binding checks remain.

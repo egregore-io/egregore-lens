@@ -295,3 +295,22 @@ async def test_members_list_preserves_empty_and_legacy_array_formats(payload, ex
     )
     page = await nexus.members.list()
     assert len(page.members) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrapped", [False, True])
+async def test_members_includes_offline_exact_sessions_after_restart(wrapped):
+    seen = []
+    offline = {"name": "Bob", "agentId": "a_bob", "sessionId": "s_bob", "kind": "agent", "presence": "offline"}
+
+    def handler(request):
+        seen.append(request)
+        rows = [offline] if request.url.params.get("includeOffline") == "true" else []
+        return httpx.Response(200, json={"members": rows} if wrapped else rows)
+
+    nexus = Nexus(gateway="http://127.0.0.1:4551", bearer="token",
+                  client_transport=httpx.MockTransport(handler))
+    page = await nexus.members.list()
+    assert [(row.agent_id, row.session_id, row.presence) for row in page.members] == [("a_bob", "s_bob", "offline")]
+    assert len(seen) == 1
+    assert dict(seen[0].url.params) == {"includeOffline": "true"}

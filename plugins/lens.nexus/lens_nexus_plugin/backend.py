@@ -4607,7 +4607,7 @@ class NexusBackend:
         clean = name.strip()
         if not clean:
             raise PluginCommandError("terminal attach requires an agent name")
-        payload = await self._get("/api/v1/members")
+        payload = await self._get("/api/v1/members", params={"includeOffline": "true"})
         rows = (
             payload.get("members", payload) if isinstance(payload, dict) else payload
         )

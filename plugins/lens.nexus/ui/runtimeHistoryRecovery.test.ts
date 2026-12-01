@@ -32,8 +32,10 @@ function setup(mode: string | null = null) {
 }
 
 it.each(["removed", "replaced"])("rejects an exact lane %s by capability refresh before dispatching reads", async change => {
-  const { ui, invoke, setMembers } = setup("gateway");
+  // Force the refresh branch; gateway recording already verified now has a fast path.
+  const { ui, invoke, setMembers, setMode } = setup(null);
   await ui.store.refresh();
+  setMode("gateway");
   setMembers(change === "removed" ? [] : [{ name: "one", agentId: "a_other", sessionId: "s_other", agent: "codex", presence: "online" }]);
   invoke.mockClear();
   await expect(ui.bootstrapSession("one", "s_one", true, authority)).rejects.toThrow(/exact selected agent/);
@@ -65,7 +67,7 @@ it.each([null, "local"])("explicit retry refreshes stale capability %s and resum
 });
 
 it("does not redirect an explicit retry to a replacement Gateway", async () => {
-  const { ui, invoke, setGateway } = setup("gateway");
+  const { ui, invoke, setGateway } = setup(null);
   await ui.store.refresh();
   setGateway("http://replacement");
   invoke.mockClear();
@@ -84,7 +86,7 @@ it("still reports unsupported recording after a fresh check without local histor
 });
 
 it("does not start session reads when disposed during the capability check", async () => {
-  const { ui, invoke } = setup("gateway");
+  const { ui, invoke } = setup(null);
   await ui.store.refresh();
   const original = invoke.getMockImplementation()!;
   let complete!: (value: unknown) => void;
@@ -99,7 +101,7 @@ it("does not start session reads when disposed during the capability check", asy
 });
 
 it("reports failed status refresh instead of reading with stale recording capability", async () => {
-  const { ui, invoke } = setup("gateway");
+  const { ui, invoke } = setup(null);
   await ui.store.refresh();
   const original = invoke.getMockImplementation()!;
   invoke.mockImplementation(verb => verb === "status"
@@ -107,4 +109,24 @@ it("reports failed status refresh instead of reading with stale recording capabi
   invoke.mockClear();
   await expect(ui.bootstrapSession("one", "s_one", true, authority)).rejects.toThrow();
   expect(invoke.mock.calls.some(([verb]) => ["queue_snapshot", "observe_tail", "session_transcript"].includes(verb))).toBe(false);
+});
+
+
+it("opens durable history for an offline exact lane from a cold roster", async () => {
+  const { ui, invoke, setMembers } = setup("gateway");
+  setMembers([{ name: "one", ...authority, agent: "codex", presence: "offline" }]);
+  const original = invoke.getMockImplementation()!;
+  invoke.mockImplementation(verb => {
+    if (verb === "observe_tail") return Promise.resolve({ events: [], turnActive: false });
+    if (verb === "session_transcript") return Promise.resolve({
+      events: [{ id: "saved-offline", role: "agent", text: "Committed before restart", when: 1 }],
+      head: { root_id: "file", revision: 1 }, cursors: {}, has_before: false, has_after: false,
+      recording_warning: null,
+    });
+    return original(verb);
+  });
+  await expect(ui.bootstrapSession("one", "s_one", true, authority)).resolves.toBeUndefined();
+  expect(ui.store.getSnapshot().members).toEqual([expect.objectContaining({ ...authority, presence: "offline" })]);
+  expect(invoke).toHaveBeenCalledWith("session_transcript", expect.objectContaining({ ...authority, expectedGatewayUrl: initialGateway }));
+  expect(ui.sessionConversationRows("one", "me", authority).some(row => row.body === "Committed before restart")).toBe(true);
 });

@@ -12,7 +12,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mockOpenSurface = vi.fn();
 const mockRestoreRegion = vi.fn();
 const mockCloseRegion = vi.fn();
-const mockSetSlotOpen = vi.fn();
 const mockRunNativeWindowCommand = vi.fn();
 const mockOpenNativePaneWindow = vi.fn();
 const { toastMock, logInteractionMock } = vi.hoisted(() => ({
@@ -21,7 +20,6 @@ const { toastMock, logInteractionMock } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/stores/workbench/layout", () => ({
-  useLayoutMax: () => ({ setSlotOpen: mockSetSlotOpen }),
   useLayoutPort: () => ({
     closeRegion: mockCloseRegion,
     openSurface: mockOpenSurface,

@@ -617,7 +617,7 @@ export function useProjectsRailModel() {
     (project?: ProjectMeta | null) => {
       closePage();
       // Layout is NOT touched here: "every new chat is a clean slate" is
-      // owned by the draft-transition watcher in layoutMaxStore (fires on
+      // owned by the draft-transition watcher in LayoutStoreProvider (fires on
       // session→draft for EVERY entry path, not just this button).
       chat.newChat({ projectId: project?.id ?? null });
       navigation.focusMainChat();

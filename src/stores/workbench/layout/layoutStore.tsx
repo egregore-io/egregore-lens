@@ -11,6 +11,7 @@ import {
 import type { LayoutPort } from "@/ports";
 import { useLensRuntime } from "@/runtime";
 import {
+  clearOrphanMaximized,
   closeFloatingSurface as closeFloatingSurfaceOp,
   cleanTransientRegions as cleanTransientRegionsOp,
   closeRegion as closeRegionOp,
@@ -55,7 +56,12 @@ import {
   serializeLayout,
   TILING_LAYOUT_STORAGE_KEY,
 } from "./persistence";
-import { enforceViewSlotLocks, getActiveViewSlotLocks } from "./viewSlotLocks";
+import {
+  enforceViewSlotLocks,
+  getActiveViewSlotLocks,
+  isSlotStateAllowed,
+} from "./viewSlotLocks";
+import { useLayoutStatePort } from "./layoutStatePortAdapter";
 import { paneContributionIdForSurface } from "@/ui/workbench/surfaces/surfacePaneIds";
 import { uiDebug } from "@/lib/uiLog";
 import { validateNativeSurfaceState, type NativeSurfaceStateTransfer } from "@/ui/workbench/contracts/nativeSurfaceState";
@@ -63,6 +69,7 @@ import { getPreviewPlacement } from "@/stores/workbench/explorer/previewPlacemen
 import { surfaceIdsInTree, type SurfaceInstance } from "@/ui/workbench/protocol";
 
 const PERSIST_DEBOUNCE_MS = 250;
+const SESSION_LAYOUT_PERSIST_DEBOUNCE_MS = 140;
 export const LAYOUT_SURFACE_CLOSED_EVENT = "lens:surface-closed";
 export const LAYOUT_MAIN_SURFACE_FOCUSED_EVENT = "lens:main-surface-focused";
 
@@ -73,8 +80,10 @@ function enforceLayoutInvariants(
   state: WorkbenchLayoutState,
   ids: IdFactory,
 ): WorkbenchLayoutState {
-  return assertLayoutCardinality(
-    enforceCompanionSurfaces(enforceViewSlotLocks(state, ids), ids),
+  return clearOrphanMaximized(
+    assertLayoutCardinality(
+      enforceCompanionSurfaces(enforceViewSlotLocks(state, ids), ids),
+    ),
   );
 }
 
@@ -141,6 +150,12 @@ export function LayoutStoreProvider({
 }) {
   const runtime = useLensRuntime();
   const engine = useWorkbenchEngine();
+  const {
+    persistSessionLayout,
+    sessionId,
+    sessionLayout,
+    sessionLayoutHydrated,
+  } = useLayoutStatePort({ enabled: !ephemeral });
   const [state, setState] = useState<WorkbenchLayoutState>(() => {
     if (!ephemeral && (initialLayout || initialSurfaceState)) {
       throw new Error("Native surface transfer requires an ephemeral layout.");
@@ -422,6 +437,132 @@ export function LayoutStoreProvider({
       };
     });
   }, [commit]);
+
+  const dockOpen = state.regions.bottom.mode === "open";
+  const railOpen = state.regions.left.mode === "open";
+  const sideOpen = state.regions.right.mode === "open";
+  const persistSessionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const restoredSessionRef = useRef<string | null>(null);
+  const lastSyncedSessionRef = useRef<string | null>(null);
+  const skipNextLayoutPersistRef = useRef(false);
+  const lastSessionForCleanSlateRef = useRef<string | null>(null);
+
+  useEffect(
+    () => () => {
+      if (persistSessionTimerRef.current != null) {
+        clearTimeout(persistSessionTimerRef.current);
+        persistSessionTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  // Clean slate on draft entry: every NEW CHAT resets the transient regions —
+  // right/bottom close and drop their restorable trees (preserving T-653 pinned
+  // files in right). Fires only when a session hands over to the draft.
+  useEffect(() => {
+    const prev = lastSessionForCleanSlateRef.current;
+    lastSessionForCleanSlateRef.current = sessionId ?? null;
+    if (ephemeral) return;
+    if (!sessionId && prev) {
+      cleanTransientRegions();
+      restoredSessionRef.current = null;
+    }
+  }, [cleanTransientRegions, ephemeral, sessionId]);
+
+  useEffect(() => {
+    if (ephemeral) return;
+    if (!sessionId || restoredSessionRef.current === sessionId) return;
+    if (!sessionLayoutHydrated) return;
+    const saved = sessionLayout ?? undefined;
+    restoredSessionRef.current = sessionId;
+    if (!saved) return;
+
+    let next = stateRef.current;
+    let slotChanged = false;
+    const slots: Array<[OptionalRegionId, unknown]> = [
+      ["bottom", saved.dockOpen],
+      ["left", saved.railOpen],
+      ["right", saved.sideOpen],
+    ];
+    for (const [slot, open] of slots) {
+      if (typeof open !== "boolean" || !isSlotStateAllowed(slot, open)) {
+        continue;
+      }
+      const isOpen = next.regions[slot]?.mode === "open";
+      if (isOpen === open) continue;
+      next = open
+        ? restoreRegionOp(next, slot, layoutIds)
+        : closeRegionOp(next, slot);
+      slotChanged = true;
+    }
+    if (!slotChanged) return;
+
+    const enforced = enforceLayoutInvariants(next, layoutIds);
+    const modeChanged =
+      enforced.regions.bottom.mode !== stateRef.current.regions.bottom.mode ||
+      enforced.regions.left.mode !== stateRef.current.regions.left.mode ||
+      enforced.regions.right.mode !== stateRef.current.regions.right.mode;
+    if (modeChanged) {
+      skipNextLayoutPersistRef.current = true;
+    }
+    if (enforced !== stateRef.current) {
+      engine.stores.surfaceState
+        .getState()
+        .reconcile(enforced, resolveSurfaceInstanceStateDefinition);
+      stateRef.current = enforced;
+      setState(enforced);
+    }
+  }, [engine, ephemeral, sessionId, sessionLayout, sessionLayoutHydrated]);
+
+  useEffect(() => {
+    if (ephemeral || !sessionId || !sessionLayoutHydrated) {
+      if (persistSessionTimerRef.current != null) {
+        clearTimeout(persistSessionTimerRef.current);
+        persistSessionTimerRef.current = null;
+      }
+      lastSyncedSessionRef.current = null;
+      return;
+    }
+    if (restoredSessionRef.current !== sessionId) {
+      if (persistSessionTimerRef.current != null) {
+        clearTimeout(persistSessionTimerRef.current);
+        persistSessionTimerRef.current = null;
+      }
+      return;
+    }
+    if (lastSyncedSessionRef.current !== sessionId) {
+      if (persistSessionTimerRef.current != null) {
+        clearTimeout(persistSessionTimerRef.current);
+        persistSessionTimerRef.current = null;
+      }
+      lastSyncedSessionRef.current = sessionId;
+      return;
+    }
+    if (skipNextLayoutPersistRef.current) {
+      skipNextLayoutPersistRef.current = false;
+      return;
+    }
+    if (persistSessionTimerRef.current != null) {
+      clearTimeout(persistSessionTimerRef.current);
+    }
+    persistSessionTimerRef.current = setTimeout(() => {
+      persistSessionTimerRef.current = null;
+      void persistSessionLayout({
+        dockOpen,
+        railOpen,
+        sideOpen,
+      }).catch(() => {});
+    }, SESSION_LAYOUT_PERSIST_DEBOUNCE_MS);
+  }, [
+    dockOpen,
+    ephemeral,
+    persistSessionLayout,
+    railOpen,
+    sessionId,
+    sessionLayoutHydrated,
+    sideOpen,
+  ]);
 
   const collapseRegion = useCallback(
     (regionId: OptionalRegionId) => {

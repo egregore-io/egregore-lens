@@ -27,7 +27,6 @@ import {
 } from "@/ui/workbench/protocol";
 import { DEFAULT_HEADER_CHROME, buildChromeContract } from "@/ui/workbench/contracts";
 import { TiledRegion } from "@/ui/workbench/layout/TiledRegion";
-import { MaximizedSurfaceLayer } from "@/ui/workbench/layout/MaximizedSurfaceLayer";
 import { FloatingSurfaceLayer } from "@/ui/workbench/layout/FloatingSurfaceLayer";
 import { RailRegion } from "@/ui/workbench/layout/RailRegion";
 import { SurfaceFrame } from "../SurfaceFrame";
@@ -215,7 +214,15 @@ describe("the general header: same controls in every placement, by policy", () =
     const filesId = state.regions.right.activeSurfaceId!;
     state = { ...state, maximized: { surfaceId: filesId, regionId: "right", restore: null } as never };
     const port = mockPort(state);
-    render(<MaximizedSurfaceLayer port={port} renderSurface={(s) => <DeclaringSurface id={s.id} />} />);
+    render(
+      <TiledRegion
+        renderContext={renderContext("right")}
+        node={state.regions.right.tree!}
+        port={port}
+        renderSurface={(s) => <DeclaringSurface id={s.id} />}
+        activeSurfaceId={filesId}
+      />,
+    );
     const restore = screen.getByRole("button", { name: "Restore" });
     fireEvent.click(restore);
     expect(port.restoreMaximizedSurface).toHaveBeenCalled();

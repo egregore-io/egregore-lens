@@ -100,7 +100,7 @@ export {
 // so extension UI never imports @/stores directly.
 export { useNavigation, useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 export type { ViewRef } from "@/stores/workbench/navigation/viewRef";
-export { useLayoutMax, useLayoutPortOptional } from "@/stores/workbench/layout";
+export { isSlotStateAllowed, useLayoutPortOptional } from "@/stores/workbench/layout";
 // Board columns (C37 "Columns"): what a ticket's column means (its kind), for every surface that counts or groups tickets.
 export {
   ACTION_COLUMN_COLOURS,

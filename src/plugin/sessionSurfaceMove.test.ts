@@ -8,7 +8,6 @@ import { SessionStoreProvider } from "@/stores/session/sessions";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import {
-  LayoutMaxProvider,
   LayoutStoreProvider,
   setActiveViewSlotLocks,
   useLayoutPort,
@@ -515,17 +514,13 @@ describe("T-638 openOrMoveBoundChatSurface", () => {
                 createElement(LayoutStoreProvider, {
                   ephemeral: true,
                   children: createElement(
-                    LayoutMaxProvider,
+                    SettingsProvider,
                     null,
                     createElement(
-                      SettingsProvider,
+                      NavigationProvider,
                       null,
-                      createElement(
-                        NavigationProvider,
-                        null,
-                        createElement(PluginNavBridge),
-                        createElement(Probe),
-                      ),
+                      createElement(PluginNavBridge),
+                      createElement(Probe),
                     ),
                   ),
                 }),
@@ -931,17 +926,13 @@ describe("T-638 openOrMoveBoundChatSurface", () => {
                   createElement(LayoutStoreProvider, {
                     ephemeral: true,
                     children: createElement(
-                      LayoutMaxProvider,
+                      SettingsProvider,
                       null,
                       createElement(
-                        SettingsProvider,
+                        NavigationProvider,
                         null,
-                        createElement(
-                          NavigationProvider,
-                          null,
-                          createElement(PluginNavBridge),
-                          createElement(Probe),
-                        ),
+                        createElement(PluginNavBridge),
+                        createElement(Probe),
                       ),
                     ),
                   }),

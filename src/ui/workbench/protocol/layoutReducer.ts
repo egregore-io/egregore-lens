@@ -1544,6 +1544,7 @@ export function convertSurface(
   next = {
     ...next,
     surfaces,
+    ...(next.maximized?.surfaceId === surfaceId ? { maximized: null } : {}),
     activeSurfaceId:
       next.activeSurfaceId === surfaceId ? surface.id : next.activeSurfaceId,
   };
@@ -1682,7 +1683,7 @@ export function closeSurface(
     next = { ...next, surfaces: { ...next.surfaces, [replacement.id]: replacement } };
     next = refocusAfterRemovalReplacing(next, surfaceId, replacement.id, regionId);
     next = ensureMainInvariant(next, ids);
-    return purgeSurfaceFromPreservedTrees(next, surfaceId);
+    return clearOrphanMaximized(purgeSurfaceFromPreservedTrees(next, surfaceId));
   }
 
   const prevTree = region.tree;
@@ -1714,7 +1715,7 @@ export function closeSurface(
 
   next = refocusAfterRemoval(next, surfaceId);
   next = ensureMainInvariant(next, ids);
-  return purgeSurfaceFromPreservedTrees(next, surfaceId);
+  return clearOrphanMaximized(purgeSurfaceFromPreservedTrees(next, surfaceId));
 }
 
 /** Companion invariant: every surface declaring `companionOf` must have its
@@ -1774,7 +1775,7 @@ function purgeSurfaceFromPreservedTrees(
       previousTree: scrubbed,
     });
   }
-  return removeUnreferencedSurfaces(next);
+  return clearOrphanMaximized(removeUnreferencedSurfaces(next));
 }
 
 function refocusAfterRemovalReplacing(
@@ -1933,7 +1934,7 @@ export function moveSurface(
     next = { ...next, maximized: null };
   }
   next = ensureMainInvariant(next, ids);
-  return removeUnreferencedSurfaces(next);
+  return clearOrphanMaximized(removeUnreferencedSurfaces(next));
 }
 
 export function focusSurface(
@@ -1970,7 +1971,7 @@ export function maximizeSurface(
   surfaceId: string,
 ): WorkbenchLayoutState {
   const regionId = findSurfaceRegion(state, surfaceId);
-  if (!regionId) return state;
+  if (!regionId || regionId === "left") return state;
   const region = state.regions[regionId];
   const maximized: MaximizedSurface = {
     surfaceId,
@@ -1983,6 +1984,39 @@ export function maximizeSurface(
     activeRegionId: regionId,
     activeSurfaceId: surfaceId,
   };
+}
+
+function regionOwnsSurfaceForMaximize(
+  region: RegionLayout | undefined,
+  surfaceId: string,
+): boolean {
+  if (!region || region.id === "left") return false;
+  return (
+    surfaceIdsInTree(region.tree).includes(surfaceId) ||
+    surfaceIdsInTree(region.previousTree ?? null).includes(surfaceId)
+  );
+}
+
+/**
+ * In-place maximize renders inside the owning region's `RegionFrame` /
+ * `TiledRegion` (`main`, `right`, `bottom`). Clear any `maximized` reference
+ * whose surface no longer exists in any of those regions' `tree` or
+ * `previousTree` so no orphan maximized surface can stay unmounted.
+ */
+export function clearOrphanMaximized(
+  state: WorkbenchLayoutState,
+): WorkbenchLayoutState {
+  if (!state.maximized) return state;
+  const { regionId, surfaceId } = state.maximized;
+  const owner = state.regions[regionId];
+  const isMounted =
+    Boolean(state.surfaces[surfaceId]) &&
+    (regionOwnsSurfaceForMaximize(owner, surfaceId) ||
+      (["main", "right", "bottom"] as const).some((id) =>
+        regionOwnsSurfaceForMaximize(state.regions[id], surfaceId),
+      ));
+  if (isMounted) return state;
+  return removeUnreferencedSurfaces({ ...state, maximized: null });
 }
 
 function clearMaximizedState(
@@ -2045,7 +2079,7 @@ export function restoreMaximizedSurface(
   // GC: the maximize snapshot may have been the last reference to a surface
   // (e.g. its region was closed while maximized after the surface was closed).
   // Drop orphans on restore.
-  return removeUnreferencedSurfaces(next);
+  return clearOrphanMaximized(removeUnreferencedSurfaces(next));
 }
 
 // --- Floating overlays -----------------------------------------------------
@@ -2101,6 +2135,7 @@ export function floatSurface(
   };
   return ensureMainInvariant({
     ...next,
+    ...(next.maximized?.surfaceId === surfaceId ? { maximized: null } : {}),
     floating: [...next.floating, overlay],
     activeSurfaceId: surfaceId,
     activeRegionId: regionId,
@@ -2284,7 +2319,7 @@ export function cleanTransientRegions(
         firstSurfaceId(next.regions.main.tree) ?? next.activeSurfaceId,
     };
   }
-  return removeUnreferencedSurfaces(next);
+  return clearOrphanMaximized(removeUnreferencedSurfaces(next));
 }
 
 export function closeRegion(
@@ -2308,7 +2343,7 @@ export function closeRegion(
         firstSurfaceId(next.regions.main.tree) ?? next.activeSurfaceId,
     };
   }
-  return removeUnreferencedSurfaces(next);
+  return clearOrphanMaximized(removeUnreferencedSurfaces(next));
 }
 
 export function collapseRegion(
@@ -2614,13 +2649,15 @@ export function normalizeLayoutChatBindings(
     }
   }
 
-  if (!normalizedSurfaces && duplicates.size === 0) return state;
+  if (!normalizedSurfaces && duplicates.size === 0) {
+    return clearOrphanMaximized(state);
+  }
 
   let next: WorkbenchLayoutState = normalizedSurfaces
     ? { ...state, surfaces: normalizedSurfaces }
     : state;
 
-  if (duplicates.size === 0) return next;
+  if (duplicates.size === 0) return clearOrphanMaximized(next);
 
   const nextFloating = next.floating.filter(
     (overlay) => !duplicates.has(overlay.ref.surfaceId),
@@ -2685,5 +2722,5 @@ export function normalizeLayoutChatBindings(
     }
   }
 
-  return removeUnreferencedSurfaces(next);
+  return clearOrphanMaximized(removeUnreferencedSurfaces(next));
 }

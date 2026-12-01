@@ -7,7 +7,7 @@
  *
  * The "empty stack" test mounts the full provider chain:
  *   WorkbenchEngineProvider > WindowStoreProvider >
- *   LayoutStoreProvider > LayoutMaxProvider > SettingsProvider >
+ *   LayoutStoreProvider > SettingsProvider >
  *   SessionStoreProvider > NavigationProvider
  *
  * A minimal stub runtime is installed via vi.mock so the deep
@@ -219,7 +219,6 @@ import { act, render, renderHook } from "@testing-library/react";
 import React from "react";
 import {
   LayoutStoreProvider,
-  LayoutMaxProvider,
   useLayoutPort,
 } from "@/stores/workbench/layout";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
@@ -237,13 +236,11 @@ function FullProviderWrapper({ children }: { children: React.ReactNode }) {
       <WindowStoreProvider>
         <SessionStoreProvider>
           <LayoutStoreProvider>
-            <LayoutMaxProvider>
-              <SettingsProvider>
-                <NavigationProvider>
-                  {children}
-                </NavigationProvider>
-              </SettingsProvider>
-            </LayoutMaxProvider>
+            <SettingsProvider>
+              <NavigationProvider>
+                {children}
+              </NavigationProvider>
+            </SettingsProvider>
           </LayoutStoreProvider>
         </SessionStoreProvider>
       </WindowStoreProvider>

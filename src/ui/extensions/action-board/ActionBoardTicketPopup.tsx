@@ -10,7 +10,7 @@ import { createPortal } from "react-dom";
 import { useLensRuntimeOptional } from "@/runtime";
 import { AgentLaneOpened, goToSource, useLayoutPortOptional, useNavigationOptional } from "@/ui/extensions/host";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
-import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
+import { bindModalLayer } from "@/ui/workbench/overlays/escapeCoordinator";
 import {
   closeTicketPopup,
   closeTicketPopupToOrigin,
@@ -51,7 +51,7 @@ function modalFocusables(container: HTMLElement): HTMLElement[] {
 
 function insideOwnedPortal(target: Node): boolean {
   return target instanceof Element && Boolean(
-    target.closest('[data-radix-popper-content-wrapper], [role="menu"], [role="listbox"], .lens-peek-card'),
+    target.closest('[data-radix-popper-content-wrapper], .lens-peek-card'),
   );
 }
 
@@ -61,6 +61,7 @@ function TicketPopup({ popup }: { popup: TicketPopupState }) {
   const lastInsideFocusRef = useRef<HTMLElement | null>(null);
   const restoreFocusOnUnmountRef = useRef(false);
   const returnFocusTargetRef = useRef<HTMLElement | null>(null);
+  const isTopModalRef = useRef<() => boolean>(() => true);
   const layout = useLayoutPortOptional();
   const navigation = useNavigationOptional();
   const runtime = useLensRuntimeOptional();
@@ -91,6 +92,9 @@ function TicketPopup({ popup }: { popup: TicketPopupState }) {
   }, []);
   useEffect(() => {
     const onFocusIn = (event: FocusEvent) => {
+      // Yield focus management while a higher-layer modal (e.g. Decision overlay
+      // opened from a D-### chip inside the ticket, or an OverlayHost modal) owns the top layer.
+      if (!isTopModalRef.current()) return;
       const container = dialog.current;
       if (!container) return;
       const target = event.target;
@@ -131,9 +135,17 @@ function TicketPopup({ popup }: { popup: TicketPopupState }) {
   }, [layout, navigation, popup.outsideBoard, popup.taskId, popup.taskRef, runtime]);
   const closeRef = useRef(close);
   closeRef.current = close;
-  useEffect(() => bindModalEscapeDismissal(() => closeRef.current()), []);
+  useEffect(() => {
+    const layer = bindModalLayer(() => closeRef.current());
+    isTopModalRef.current = layer.isTop;
+    return () => {
+      isTopModalRef.current = () => false;
+      layer.dispose();
+    };
+  }, []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (!isTopModalRef.current()) return;
       const closeKey = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "w" && !event.altKey && !event.shiftKey;
       if (closeKey && !event.defaultPrevented) {
         event.preventDefault();
@@ -144,7 +156,7 @@ function TicketPopup({ popup }: { popup: TicketPopupState }) {
       const container = dialog.current;
       if (!container) return;
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      // Allow Tab navigation inside owned portaled popovers (nested ticket previews, menus, listboxes).
+      // Allow Tab navigation inside owned portaled popovers (nested ticket previews, Radix poppers).
       if (active && insideOwnedPortal(active)) return;
       const items = modalFocusables(container);
       if (items.length === 0) {

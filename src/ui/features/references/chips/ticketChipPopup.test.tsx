@@ -530,8 +530,19 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
   });
 
   it("cancels a late failed lookup after its originating chip detaches, and cancels a slow nested lookup if the popup switches to another ticket", async () => {
-    let rejectPending!: (error: unknown) => void;
+    let rejectDetached!: (error: unknown) => void;
     let resolveSlowNested!: (value: unknown) => void;
+    const task245 = {
+      ...task243,
+      id: "task-245",
+      ref: "T-245",
+      title: "Slow nested ticket",
+      description: "Nested lookup that resolves after a direct switch.",
+    };
+    const task242WithNested245 = {
+      ...task242,
+      description: "Inspect T-245 from inside this popup.",
+    };
     const task244 = {
       ...task243,
       id: "task-244",
@@ -541,17 +552,23 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
     };
     const mounted = mountHarness({
       lookupRef: (ref) => {
-        if (ref === "T-242") return Promise.resolve({ ref, kind: "task", task: task242 });
+        if (ref === "T-242") return Promise.resolve({ ref, kind: "task", task: task242WithNested245 });
         if (ref === "T-243") {
-          return new Promise((resolve, reject) => {
-            rejectPending = reject;
+          return new Promise((_resolve, reject) => {
+            rejectDetached = reject;
+          });
+        }
+        if (ref === "T-245") {
+          return new Promise((resolve) => {
             resolveSlowNested = resolve;
           });
         }
         return Promise.reject(new Error("reference not found"));
       },
     });
+    mounted.backend.table.set(task242.id, task242WithNested245);
     mounted.backend.table.set(task244.id, task244);
+    mounted.backend.table.set(task245.id, task245);
     await waitFor(() => expect(chip("ticket", 0).dataset.chipState).toBe("ready"));
 
     // 1) Click T-243 from chat, detach chip, then reject lookup -> NO error dialog opens.
@@ -559,28 +576,140 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
     fireEvent.click(secondChip);
     secondChip.remove();
     act(() => {
-      rejectPending(new Error("reference not found"));
+      rejectDetached(new Error("reference not found"));
     });
     await act(async () => undefined);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(screen.queryByRole("dialog", { name: "Ticket T-243" })).toBeNull();
     expect(readTicketPopup()).toBeNull();
 
-    // 2) Inside popup T-242, click slow nested T-243, then replace popup with T-244 before T-243 resolves -> T-244 stays intact.
+    // 2) Inside popup T-242, click slow nested T-245 (independent promise), then replace popup with T-244 before T-245 resolves -> T-244 stays intact.
     fireEvent.click(chip("ticket", 0));
     const parentDialog = await screen.findByRole("dialog", { name: "T-242" });
-    const nestedChip = await within(parentDialog).findByRole("button", { name: "T-243" });
+    const nestedChip = await within(parentDialog).findByRole("button", { name: "T-245" });
     fireEvent.click(nestedChip);
     act(() => {
       openLinkedTicketPopup(task244, null);
     });
     await screen.findByRole("dialog", { name: "T-244" });
     act(() => {
-      resolveSlowNested({ ref: "T-243", kind: "task", task: task243 });
+      resolveSlowNested({ ref: "T-245", kind: "task", task: task245 });
     });
     await act(async () => undefined);
     expect(screen.getByRole("dialog", { name: "T-244" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "T-245" })).toBeNull();
+    mounted.unmount();
+  });
+
+  it("recovers a failed nested ticket lookup on Retry and opens the recovered ticket (T-510 R4)", async () => {
+    let attempts = 0;
+    const mounted = mountHarness({
+      lookupRef: (ref) => {
+        if (ref === "T-242") return Promise.resolve({ ref, kind: "task", task: task242 });
+        if (ref === "T-243") {
+          attempts += 1;
+          if (attempts === 1) return Promise.reject(new Error("temporary network error"));
+          return Promise.resolve({ ref, kind: "task", task: task243 });
+        }
+        return Promise.reject(new Error("reference not found"));
+      },
+    });
+    await waitFor(() => expect(chip("ticket", 0).dataset.chipState).toBe("ready"));
+
+    fireEvent.click(chip("ticket", 0));
+    const parentDialog = await screen.findByRole("dialog", { name: "T-242" });
+    const nestedChip = await within(parentDialog).findByRole("button", { name: "T-243" });
+    fireEvent.click(nestedChip);
+
+    const errorDialog = await screen.findByRole("dialog", { name: "Ticket T-243" });
+    expect(screen.queryByRole("dialog", { name: "T-242" })).toBeNull();
+    fireEvent.click(within(errorDialog).getByRole("button", { name: "Retry T-243" }));
+
+    const recovered = await screen.findByRole("dialog", { name: "T-243" });
+    expect(recovered).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Ticket T-243" })).toBeNull();
+    expect(attempts).toBe(2);
+    mounted.unmount();
+  });
+
+  it("prevents a late mounted chat lookup from replacing a newer direct ticket popup (T-510 R4)", async () => {
+    let resolveSlowChat!: (value: unknown) => void;
+    const mounted = mountHarness({
+      lookupRef: (ref) => {
+        if (ref === "T-242") return Promise.resolve({ ref, kind: "task", task: task242 });
+        if (ref === "T-243") {
+          return new Promise((resolve) => {
+            resolveSlowChat = resolve;
+          });
+        }
+        return Promise.reject(new Error("reference not found"));
+      },
+    });
+    await waitFor(() => expect(chip("ticket", 0).dataset.chipState).toBe("ready"));
+
+    // Start slow T-243 lookup from connected chat chip, then open T-242 directly.
+    fireEvent.click(chip("ticket", 1));
+    act(() => {
+      openLinkedTicketPopup(task242, null);
+    });
+    await screen.findByRole("dialog", { name: "T-242" });
+
+    // Resolving slow T-243 must NOT replace T-242 even though T-243's chat chip is still mounted.
+    act(() => {
+      resolveSlowChat({ ref: "T-243", kind: "task", task: task243 });
+    });
+    await act(async () => undefined);
+    expect(screen.getByRole("dialog", { name: "T-242" })).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "T-243" })).toBeNull();
+    mounted.unmount();
+  });
+
+  it("suspends the ticket popup focus trap when a Decision overlay opens from a D-### chip inside the ticket (T-510 R4)", async () => {
+    const task242WithDecision = {
+      ...task242,
+      description: "Check decision D-7 before proceeding.",
+    };
+    const mounted = mountHarness({
+      lookupRef: (ref) => {
+        if (ref === "T-242") return Promise.resolve({ ref, kind: "task", task: task242WithDecision });
+        if (ref === "D-7") {
+          return Promise.resolve({
+            ref,
+            kind: "decision",
+            decision: {
+              id: "dec-7",
+              ref: "D-7",
+              title: "Approve rollout",
+              state: "open",
+              question: "Proceed with rollout?",
+              options: [{ id: "opt-1", label: "Yes" }],
+            },
+          });
+        }
+        return Promise.reject(new Error("reference not found"));
+      },
+    });
+    mounted.backend.table.set(task242.id, task242WithDecision);
+    await waitFor(() => expect(chip("ticket", 0).dataset.chipState).toBe("ready"));
+
+    fireEvent.click(chip("ticket", 0));
+    const ticketDialog = await screen.findByRole("dialog", { name: "T-242" });
+    const decisionChip = await within(ticketDialog).findByRole("button", { name: "D-7" });
+    fireEvent.click(decisionChip);
+
+    const decisionDialog = await screen.findByRole("dialog", { name: "Decision D-7" });
+    await waitFor(() => {
+      expect(decisionDialog.contains(document.activeElement)).toBe(true);
+    });
+    const decisionClose = within(decisionDialog).getByRole("button", { name: "Close" });
+    act(() => decisionClose.focus());
+    expect(document.activeElement).toBe(decisionClose);
+
+    // Closing the decision returns to T-242 where the trap resumes cleanly.
+    fireEvent.click(decisionClose);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Decision D-7" })).toBeNull());
+    act(() => chip("ticket", 1).focus());
+    expect(ticketDialog.contains(document.activeElement)).toBe(true);
     mounted.unmount();
   });
 });

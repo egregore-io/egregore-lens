@@ -89,16 +89,23 @@ export type TicketPopupState = Readonly<{
 }>;
 
 let popup: TicketPopupState | null = null;
+let popupVersion = 0;
 const popupListeners = new Set<() => void>();
 const hosts: string[] = [];
 
 function setPopup(next: TicketPopupState | null) {
   popup = next;
+  popupVersion += 1;
   for (const listener of [...popupListeners]) listener();
 }
 
 export function readTicketPopup(): TicketPopupState | null {
   return popup;
+}
+
+/** Monotonic version incremented on every popup open/close transition. */
+export function readTicketPopupVersion(): number {
+  return popupVersion;
 }
 
 export function subscribeTicketPopup(listener: () => void): () => void {
@@ -257,6 +264,7 @@ export function resetTicketOpenForTest(): void {
   railTab = null;
   railDoors.length = 0;
   popup = null;
+  popupVersion = 0;
   hosts.length = 0;
   cueListeners.clear();
   popupListeners.clear();

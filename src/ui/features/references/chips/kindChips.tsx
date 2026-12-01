@@ -2,7 +2,7 @@
 // "hover shows, click goes to where the thing lives"; "hover should work for
 // every chip too"). References in text draw these, and so does every place
 // in the app that shows a ticket, decision, channel, agent or file as a chip.
-import { forwardRef, useCallback, useContext, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
+import { forwardRef, useCallback, useContext, useRef, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { AgentLaneOpened, InActionBoardHost, ReferenceRailAvailable, useReferenceScope } from "../ReferenceScope";
 import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
@@ -85,17 +85,33 @@ export function ReferenceMenu({ source, openChat, overlay, rail, link, id, idLab
 }) {
   const context = useOpenContext();
   const inside = useInsidePeek();
+  const originRef = useRef<Element | null>(null);
   if (inside) return children;
   const copy = (text: string) => {
     void navigator.clipboard?.writeText(text).catch((error: unknown) => toast({ kind: "error", message: `Could not copy ${text}. ${String(error)}` }));
   };
+  const openOverlayFromMenu = () => {
+    if (!overlay) return;
+    if (overlay.kind === "ticket" && !overlay.from && originRef.current) {
+      void openReferenceOverlay({ ...overlay, from: originRef.current });
+      return;
+    }
+    void openReferenceOverlay(overlay);
+  };
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+      <ContextMenuTrigger
+        asChild
+        onContextMenu={(event) => {
+          originRef.current = event.currentTarget;
+        }}
+      >
+        {children}
+      </ContextMenuTrigger>
       <ContextMenuContent>
         {openChat && <ContextMenuItem onSelect={openChat}>Open chat</ContextMenuItem>}
         {source ? <ContextMenuItem onSelect={() => void goToSource(source, context)}>{sourceLabel(source)}</ContextMenuItem> : null}
-        {overlay ? <ContextMenuItem onSelect={() => void openReferenceOverlay(overlay)}>Open in overlay</ContextMenuItem> : null}
+        {overlay ? <ContextMenuItem onSelect={openOverlayFromMenu}>Open in overlay</ContextMenuItem> : null}
         {rail && context.layout ? <ContextMenuItem onSelect={() => context.layout && openTaskTab(context.layout, rail)}>Open in right rail</ContextMenuItem> : null}
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => copy(link)}>Copy link</ContextMenuItem>

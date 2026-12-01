@@ -19,7 +19,7 @@ import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { useLensRuntimeOptional } from "@/runtime";
-import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
+import { bindModalEscapeDismissal, bindModalLayer } from "@/ui/workbench/overlays/escapeCoordinator";
 import { toast } from "@/stores/toasts";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { ReferenceText } from "../ReferenceLink";
@@ -37,13 +37,14 @@ import { goToSource, sourceLabel, type SourceTarget } from "./referenceSource";
 
 export type OverlayTarget =
   | { kind: "ticket"; alias: string; from?: Element | null }
-  | { kind: "decision"; alias: string }
-  | { kind: "message"; reference: Reference; entry: ScopedReferenceEntry; scope: ReferenceScope | null };
+  | { kind: "decision"; alias: string; from?: Element | null }
+  | { kind: "message"; reference: Reference; entry: ScopedReferenceEntry; scope: ReferenceScope | null; from?: Element | null };
 
 let current: OverlayTarget | null = null;
 let overlaySeq = 0;
 let roots = 0;
 let ticketOpenEpoch = 0;
+let skipNextOverlayFocusRestore = false;
 const listeners = new Set<() => void>();
 
 function set(next: OverlayTarget | null) {
@@ -56,12 +57,18 @@ function set(next: OverlayTarget | null) {
 /** Open a reference in the overlay. False where no overlay root is mounted (the caller falls back). */
 export function openReferenceOverlay(target: OverlayTarget): boolean {
   if (roots <= 0) return false;
+  skipNextOverlayFocusRestore = false;
   set(target);
   return true;
 }
 
 export function closeReferenceOverlay(): void {
   if (current) set(null);
+}
+
+function closeReferenceOverlayForNavigation(): void {
+  skipNextOverlayFocusRestore = true;
+  closeReferenceOverlay();
 }
 
 export function readReferenceOverlay(): OverlayTarget | null {
@@ -78,6 +85,7 @@ export function resetReferenceOverlayForTests(): void {
   current = null;
   overlaySeq = 0;
   ticketOpenEpoch = 0;
+  skipNextOverlayFocusRestore = false;
   listeners.clear();
 }
 
@@ -130,7 +138,7 @@ export function ReferenceOverlayRoot() {
         />
       ) : null}
       {target && target.kind !== "ticket" && typeof document !== "undefined"
-        ? createPortal(<OverlayShellFor target={target} />, document.body)
+        ? createPortal(<OverlayShellFor key={overlaySeq} target={target} />, document.body)
         : null}
     </>
   );
@@ -409,9 +417,32 @@ function TicketOpener({ alias, from }: { alias: string; from: Element | null }) 
   );
 }
 
+const OVERLAY_FOCUSABLE = [
+  'a[href]',
+  'button:not(:disabled)',
+  'input:not(:disabled):not([type="hidden"])',
+  'select:not(:disabled)',
+  'textarea:not(:disabled)',
+  '[tabindex]:not([tabindex="-1"])',
+  '[contenteditable="true"]',
+].join(",");
+
+function overlayFocusables(container: HTMLElement): HTMLElement[] {
+  return [...container.querySelectorAll<HTMLElement>(OVERLAY_FOCUSABLE)].filter(
+    (el) => !el.hasAttribute("inert") && !el.closest("[hidden],[inert]"),
+  );
+}
+
+function insideOwnedPortal(target: Node): boolean {
+  return target instanceof Element && Boolean(
+    target.closest('[data-radix-popper-content-wrapper], .lens-peek-card'),
+  );
+}
+
 function OverlayShellFor({ target }: { target: Exclude<OverlayTarget, { kind: "ticket" }> }) {
-  if (target.kind === "decision") return <DecisionOverlay alias={target.alias} />;
-  return <MessageOverlay reference={target.reference} entry={target.entry} scope={target.scope} />;
+  const returnFocusTo = target.from instanceof HTMLElement ? target.from : null;
+  if (target.kind === "decision") return <DecisionOverlay alias={target.alias} returnFocusTo={returnFocusTo} />;
+  return <MessageOverlay reference={target.reference} entry={target.entry} scope={target.scope} returnFocusTo={returnFocusTo} />;
 }
 
 /** The shared shell: the ticket pop-up's shape, a header with Go to source, Copy and Close. */
@@ -425,27 +456,108 @@ export function ReferenceOverlayShell({ label, mark, title, source, copy, return
   children: ReactNode;
 }) {
   const dialog = useRef<HTMLDivElement>(null);
+  const lastInsideFocusRef = useRef<HTMLElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(returnFocusTo ?? null);
   returnFocusRef.current = returnFocusTo ?? returnFocusRef.current;
+  const isTopModalRef = useRef<() => boolean>(() => true);
   const layout = useLayoutPortOptional();
   const navigation = useNavigationOptional();
   const runtime = useLensRuntimeOptional();
   useEffect(() => {
     const before =
-      document.activeElement instanceof HTMLElement &&
-      !document.activeElement.closest(".lens-ticket-popup")
-        ? document.activeElement
-        : null;
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const openedWithOverlay = readReferenceOverlay() !== null;
+    const openedTicketVersion = ticketOpenApi?.readTicketPopupVersion() ?? null;
+    const initialCandidate = returnFocusRef.current ?? before;
+    const openedTicketPopupEl = initialCandidate?.closest(".lens-ticket-popup") ?? null;
+    const openedTicketPopupId = openedTicketPopupEl?.getAttribute("data-ticket-popup") ?? null;
     // Register this modal layer BEFORE focusing dialog.current so any
     // underlying modal focus trap (e.g. ActionBoardTicketPopup) yields cleanly.
-    const unbindEscape = bindModalEscapeDismissal(closeReferenceOverlay);
+    const layer = bindModalLayer(closeReferenceOverlay);
+    isTopModalRef.current = layer.isTop;
     dialog.current?.focus({ preventScroll: true });
+    lastInsideFocusRef.current = dialog.current;
+
+    const onFocusIn = (event: FocusEvent) => {
+      if (!isTopModalRef.current()) return;
+      const container = dialog.current;
+      if (!container) return;
+      const target = event.target;
+      if (target instanceof Node && (container.contains(target) || insideOwnedPortal(target))) {
+        if (target instanceof HTMLElement && container.contains(target)) {
+          lastInsideFocusRef.current = target;
+        }
+        return;
+      }
+      const fallback =
+        lastInsideFocusRef.current &&
+        lastInsideFocusRef.current.isConnected &&
+        container.contains(lastInsideFocusRef.current)
+          ? lastInsideFocusRef.current
+          : container;
+      fallback.focus({ preventScroll: true });
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isTopModalRef.current()) return;
+      if (event.key !== "Tab" || event.defaultPrevented) return;
+      const container = dialog.current;
+      if (!container) return;
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (active && insideOwnedPortal(active)) return;
+      const items = overlayFocusables(container);
+      if (items.length === 0) {
+        event.preventDefault();
+        container.focus({ preventScroll: true });
+        return;
+      }
+      const first = items[0]!;
+      const last = items[items.length - 1]!;
+      if (event.shiftKey) {
+        if (!active || active === container || active === first || !container.contains(active)) {
+          event.preventDefault();
+          last.focus({ preventScroll: true });
+        }
+      } else if (!active || active === last || !container.contains(active)) {
+        event.preventDefault();
+        first.focus({ preventScroll: true });
+      }
+    };
+
+    document.addEventListener("focusin", onFocusIn, true);
+    window.addEventListener("keydown", onKeyDown);
     return () => {
-      unbindEscape();
+      document.removeEventListener("focusin", onFocusIn, true);
+      window.removeEventListener("keydown", onKeyDown);
+      const wasTop = layer.isTop();
+      isTopModalRef.current = () => false;
+      layer.dispose();
+      const skipForNav = skipNextOverlayFocusRestore;
+      skipNextOverlayFocusRestore = false;
+      if (skipForNav || !wasTop) return;
+      if (openedWithOverlay && readReferenceOverlay() !== null) return;
+      const currentTicketVersion = ticketOpenApi?.readTicketPopupVersion() ?? null;
+      if (
+        openedTicketVersion !== null &&
+        currentTicketVersion !== null &&
+        currentTicketVersion !== openedTicketVersion
+      ) {
+        return;
+      }
       const target =
         (returnFocusRef.current?.isConnected ? returnFocusRef.current : null) ??
         (before?.isConnected ? before : null);
-      target?.focus({ preventScroll: true });
+      if (!target) return;
+      const targetTicketPopupEl = target.closest(".lens-ticket-popup");
+      if (targetTicketPopupEl) {
+        if (
+          targetTicketPopupEl !== openedTicketPopupEl ||
+          targetTicketPopupEl.getAttribute("data-ticket-popup") !== openedTicketPopupId
+        ) {
+          return;
+        }
+      }
+      target.focus({ preventScroll: true });
     };
   }, []);
   const context = {
@@ -461,7 +573,7 @@ export function ReferenceOverlayShell({ label, mark, title, source, copy, return
           <span className="lens-refoverlay-title">{title}</span>
           {source ? (
             <IconButton type="button" variant="ghost" size="icon" aria-label={sourceLabel(source)} title={sourceLabel(source)}
-              onClick={() => { closeReferenceOverlay(); void goToSource(source, context); }}>
+              onClick={() => { closeReferenceOverlayForNavigation(); void goToSource(source, context); }}>
               <ArrowUpRight className="lens-refoverlay-glyph" />
             </IconButton>
           ) : null}
@@ -473,7 +585,7 @@ export function ReferenceOverlayShell({ label, mark, title, source, copy, return
             <X className="lens-refoverlay-glyph" />
           </IconButton>
         </header>
-        <div className="lens-refoverlay-body"><AgentLaneOpened.Provider value={closeReferenceOverlay}>{children}</AgentLaneOpened.Provider></div>
+        <div className="lens-refoverlay-body"><AgentLaneOpened.Provider value={closeReferenceOverlayForNavigation}>{children}</AgentLaneOpened.Provider></div>
       </div>
     </div>
   );
@@ -486,7 +598,7 @@ const DecisionOverlayCard = lazy(() =>
 );
 const DecisionSummary = lazy(() => import("./peekCards").then((module) => ({ default: module.DecisionSummary })));
 
-function DecisionOverlay({ alias }: { alias: string }) {
+function DecisionOverlay({ alias, returnFocusTo }: { alias: string; returnFocusTo?: HTMLElement | null }) {
   const state = useAliasData(alias, "decision");
   const decision = state?.status === "ready" && state.data.kind === "decision" ? state.data.decision : null;
   return (
@@ -496,6 +608,7 @@ function DecisionOverlay({ alias }: { alias: string }) {
       title={decision ? `${alias} · ${decision.title}` : alias}
       source={{ kind: "decision", alias }}
       copy={alias}
+      returnFocusTo={returnFocusTo}
     >
       {!state || state.status === "loading" ? <div className="lens-peek-loading" aria-hidden="true" /> : null}
       {state && state.status !== "loading" && !decision ? <p className="lens-refoverlay-note">No decision {alias} on this board now.</p> : null}
@@ -520,7 +633,17 @@ function clock(when: number | null | undefined): string {
     : new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
-function MessageOverlay({ reference, entry, scope }: { reference: Reference; entry: ScopedReferenceEntry; scope: ReferenceScope | null }) {
+function MessageOverlay({
+  reference,
+  entry,
+  scope,
+  returnFocusTo,
+}: {
+  reference: Reference;
+  entry: ScopedReferenceEntry;
+  scope: ReferenceScope | null;
+  returnFocusTo?: HTMLElement | null;
+}) {
   const [context, setContext] = useState<ReferenceMessageContext | null | undefined>(undefined);
   useEffect(() => {
     const controller = new AbortController();
@@ -540,6 +663,7 @@ function MessageOverlay({ reference, entry, scope }: { reference: Reference; ent
       title={context?.where ?? entry.label}
       source={null}
       copy={reference.text}
+      returnFocusTo={returnFocusTo}
     >
       {context === undefined ? <div className="lens-peek-loading" aria-hidden="true" /> : null}
       {context === null ? <p className="lens-refoverlay-note">This message cannot be shown here.</p> : null}
@@ -562,7 +686,7 @@ function MessageOverlay({ reference, entry, scope }: { reference: Reference; ent
       <div className="lens-refoverlay-foot">
         <button type="button" className="lens-peek-btn"
           onClick={() => {
-            closeReferenceOverlay();
+            closeReferenceOverlayForNavigation();
             void goToSource(source, {
               ...(layout ? { layout } : {}),
               ...(navigation ? { navigation } : {}),

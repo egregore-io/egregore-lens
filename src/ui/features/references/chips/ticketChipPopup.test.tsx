@@ -695,21 +695,46 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
     fireEvent.click(chip("ticket", 0));
     const ticketDialog = await screen.findByRole("dialog", { name: "T-242" });
     const decisionChip = await within(ticketDialog).findByRole("button", { name: "D-7" });
+    act(() => decisionChip.focus());
+    expect(document.activeElement).toBe(decisionChip);
     fireEvent.click(decisionChip);
 
     const decisionDialog = await screen.findByRole("dialog", { name: "Decision D-7" });
     await waitFor(() => {
       expect(decisionDialog.contains(document.activeElement)).toBe(true);
     });
-    const decisionClose = within(decisionDialog).getByRole("button", { name: "Close" });
-    act(() => decisionClose.focus());
-    expect(document.activeElement).toBe(decisionClose);
 
-    // Closing the decision returns to T-242 where the trap resumes cleanly.
-    fireEvent.click(decisionClose);
+    // While Decision owns the top layer, background chat chips cannot steal focus.
+    act(() => chip("ticket", 1).focus());
+    expect(decisionDialog.contains(document.activeElement)).toBe(true);
+
+    // Tab and Shift+Tab loop cleanly within the top Decision dialog.
+    const decisionButtons = within(decisionDialog).getAllByRole("button");
+    const firstBtn = decisionButtons[0]!;
+    const lastBtn = decisionButtons[decisionButtons.length - 1]!;
+    act(() => lastBtn.focus());
+    expect(document.activeElement).toBe(lastBtn);
+    fireEvent.keyDown(lastBtn, { key: "Tab" });
+    expect(document.activeElement).toBe(firstBtn);
+    fireEvent.keyDown(firstBtn, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(lastBtn);
+
+    // Closing the Decision via Escape restores focus directly to the D-7 chip inside T-242,
+    // and T-242's focus trap resumes cleanly.
+    fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Decision D-7" })).toBeNull());
+    expect(document.activeElement).toBe(decisionChip);
     act(() => chip("ticket", 1).focus());
     expect(ticketDialog.contains(document.activeElement)).toBe(true);
+
+    // Re-open D-7 and verify clicking Go to board does NOT steal focus back to D-7.
+    act(() => decisionChip.focus());
+    fireEvent.click(decisionChip);
+    const reopenedDecision = await screen.findByRole("dialog", { name: "Decision D-7" });
+    const goToBoardBtn = within(reopenedDecision).getByRole("button", { name: /go to/i });
+    fireEvent.click(goToBoardBtn);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Decision D-7" })).toBeNull());
+    expect(document.activeElement).not.toBe(decisionChip);
     mounted.unmount();
   });
 });

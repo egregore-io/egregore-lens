@@ -58,11 +58,11 @@ function useOpenContext() {
 }
 
 /** Inside a card or a row: the chip opens its thing, nothing around it does. */
-function clickOnly(open: () => void) {
+function clickOnly(open: (event: MouseEvent) => void) {
   return (event: MouseEvent) => {
     event.preventDefault();
     event.stopPropagation();
-    open();
+    open(event);
   };
 }
 
@@ -92,7 +92,7 @@ export function ReferenceMenu({ source, openChat, overlay, rail, link, id, idLab
   };
   const openOverlayFromMenu = () => {
     if (!overlay) return;
-    if (overlay.kind === "ticket" && !overlay.from && originRef.current) {
+    if (!overlay.from && originRef.current) {
       void openReferenceOverlay({ ...overlay, from: originRef.current });
       return;
     }
@@ -237,8 +237,9 @@ export function DecisionChip({ alias, written = alias, referenceKind = "decision
         : state?.status === "loading" ? "loading" : null;
   const reference: Reference = { kind: "decision", text: written, value: alias, alias };
   // A click opens its card over the window (answerable there); else its Decisions tab.
-  const open = () => {
-    if (!openReferenceOverlay({ kind: "decision", alias })) openReference(reference, context);
+  const open = (event?: MouseEvent) => {
+    const from = event?.currentTarget instanceof Element ? event.currentTarget : null;
+    if (!openReferenceOverlay({ kind: "decision", alias, ...(from ? { from } : {}) })) openReference(reference, context);
   };
   const source: SourceTarget = { kind: "decision", alias };
   return (
@@ -389,8 +390,9 @@ export function ScopedChip({
   const source: SourceTarget = { kind: "scoped", reference, entry, scope };
   // A channel opens the channel, an agent its lane; a message opens over the
   // window with the messages around it (else where it was said).
-  const open = () => {
-    if (overlay && openReferenceOverlay(overlay)) return;
+  const open = (event?: MouseEvent) => {
+    const from = event?.currentTarget instanceof Element ? event.currentTarget : null;
+    if (overlay && openReferenceOverlay({ ...overlay, ...(from ? { from } : {}) })) return;
     if (openScopedReference(reference, entry, scope) && style === "agent") laneOpened?.();
   };
   const currentPeekKey = useCallback(() => scopedPeekKey(reference.kind, entry), [entry, reference.kind]);

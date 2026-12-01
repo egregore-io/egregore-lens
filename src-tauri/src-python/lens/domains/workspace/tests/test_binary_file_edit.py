@@ -573,3 +573,432 @@ def test_concurrent_discard_during_active_save_defers_cleanup_to_save_finalizer(
     retired = _save_binary(grant_id, deck, str(staged_path), "act-after-failed-save-discard")
     assert retired["status"] == "refused"
     assert retired["refusal"] == "retired"
+
+
+def test_discard_before_save_rename_never_allows_overwrite(tmp_path, monkeypatch):
+    """P1 control 1: Discard before Save enters commit lock refuses Save as retired;
+    conversely, once Save enters commit lock and reaches os.replace, Discard cannot win."""
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+
+    deck = tmp_path / "discard-vs-save.pptx"
+    original = b"PK\x03\x04\x00\x00original-bytes"
+    updated = b"PK\x03\x04\x00\x00updated-bytes"
+    deck.write_bytes(original)
+
+    # Part A: Pause Save inside _after_staging (just before commit with _lock / rename).
+    _open_in_files(deck)
+    opened = _begin_binary(deck)
+    assert opened["editable"] is True
+    grant_id = opened["grant_id"]
+    staged_path = Path(opened["staged_path"])
+    staging_dir = staged_path.parent
+    staged_path.write_bytes(updated)
+
+    at_after_staging = threading.Event()
+    resume_save = threading.Event()
+
+    def paused_after_staging(grant) -> None:
+        assert isinstance(grant, file_edit._BinaryGrant)
+        at_after_staging.set()
+        assert resume_save.wait(timeout=5)
+
+    monkeypatch.setattr(file_edit, "_after_staging", paused_after_staging)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        saving = pool.submit(_save_binary, grant_id, deck, str(staged_path), "act-discard-first")
+        assert at_after_staging.wait(timeout=5)
+
+        discarded = _discard_binary(grant_id, visit_id=VISIT)
+        assert discarded["discarded"] is True
+        assert deck.read_bytes() == original
+
+        resume_save.set()
+        saved = saving.result(timeout=5)
+
+    assert saved["status"] == "refused"
+    assert saved["refusal"] == "retired"
+    assert deck.read_bytes() == original
+    assert not staging_dir.exists()
+    assert not list(tmp_path.glob(".lens-save-*"))
+
+    # Part B: Reverse ordering — Save enters commit lock and reaches os.replace first;
+    # Discard arriving concurrently must wait on _lock and return discarded=False.
+    monkeypatch.setattr(file_edit, "_after_staging", lambda _grant: None)
+    _open_in_files(deck)
+    opened2 = _begin_binary(deck)
+    assert opened2["editable"] is True
+    grant_id2 = opened2["grant_id"]
+    staged_path2 = Path(opened2["staged_path"])
+    staging_dir2 = staged_path2.parent
+    staged_path2.write_bytes(updated)
+
+    at_replace = threading.Event()
+    resume_replace = threading.Event()
+    real_replace = file_edit.os.replace
+
+    def paused_replace(src, dst, *args, **kwargs):
+        if Path(dst) == deck:
+            at_replace.set()
+            assert resume_replace.wait(timeout=5)
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(file_edit.os, "replace", paused_replace)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        saving2 = pool.submit(_save_binary, grant_id2, deck, str(staged_path2), "act-save-first")
+        assert at_replace.wait(timeout=5)
+        discarding2 = pool.submit(_discard_binary, grant_id2, VISIT)
+        with pytest.raises(TimeoutError):
+            discarding2.result(timeout=0.1)
+        resume_replace.set()
+        saved2 = saving2.result(timeout=5)
+        discarded2 = discarding2.result(timeout=5)
+
+    assert saved2["status"] == "saved"
+    assert discarded2["discarded"] is False
+    assert deck.read_bytes() == updated
+    assert not staging_dir2.exists()
+
+
+def test_two_grants_same_file_second_save_refused_stale(tmp_path, monkeypatch):
+    """P1 control 2: Two grants A and B opened from the same baseline cannot both
+    publish; once B saves, paused A is refused as stale and never overwrites B."""
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+
+    deck = tmp_path / "two-grants.pptx"
+    original = b"PK\x03\x04\x00\x00baseline"
+    edit_a = b"PK\x03\x04\x00\x00edit-from-a"
+    edit_b = b"PK\x03\x04\x00\x00edit-from-b"
+    deck.write_bytes(original)
+
+    _open_in_files(deck, "visit-a")
+    grant_a = _begin_binary(deck, "visit-a")
+    _open_in_files(deck, "visit-b")
+    grant_b = _begin_binary(deck, "visit-b")
+    assert grant_a["editable"] is True
+    assert grant_b["editable"] is True
+
+    Path(grant_a["staged_path"]).write_bytes(edit_a)
+    Path(grant_b["staged_path"]).write_bytes(edit_b)
+
+    at_after_staging_a = threading.Event()
+    resume_a = threading.Event()
+
+    def pause_a_only(grant) -> None:
+        if grant.grant_id == grant_a["grant_id"]:
+            at_after_staging_a.set()
+            assert resume_a.wait(timeout=5)
+
+    monkeypatch.setattr(file_edit, "_after_staging", pause_a_only)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        future_a = pool.submit(
+            _save_binary,
+            grant_a["grant_id"],
+            deck,
+            grant_a["staged_path"],
+            "act-a",
+            visit_id="visit-a",
+        )
+        assert at_after_staging_a.wait(timeout=5)
+
+        res_b = _save_binary(
+            grant_b["grant_id"],
+            deck,
+            grant_b["staged_path"],
+            "act-b",
+            visit_id="visit-b",
+        )
+        assert res_b["status"] == "saved"
+        assert deck.read_bytes() == edit_b
+
+        resume_a.set()
+        res_a = future_a.result(timeout=5)
+
+    assert res_a["status"] == "refused"
+    assert res_a["refusal"] == "stale"
+    assert deck.read_bytes() == edit_b
+    assert not list(tmp_path.glob(".lens-save-*"))
+
+    # Also verify two concurrent saves racing at os.replace serialize under _lock.
+    monkeypatch.setattr(file_edit, "_after_staging", lambda _grant: None)
+    deck.write_bytes(original)
+    _open_in_files(deck, "visit-c")
+    grant_c = _begin_binary(deck, "visit-c")
+    _open_in_files(deck, "visit-d")
+    grant_d = _begin_binary(deck, "visit-d")
+    edit_c = b"PK\x03\x04\x00\x00edit-from-c"
+    edit_d = b"PK\x03\x04\x00\x00edit-from-d"
+    Path(grant_c["staged_path"]).write_bytes(edit_c)
+    Path(grant_d["staged_path"]).write_bytes(edit_d)
+
+    at_replace = threading.Event()
+    resume_replace = threading.Event()
+    real_replace = file_edit.os.replace
+
+    def pause_first_replace(src, dst, *args, **kwargs):
+        if Path(dst) == deck and not at_replace.is_set():
+            at_replace.set()
+            assert resume_replace.wait(timeout=5)
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(file_edit.os, "replace", pause_first_replace)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(
+            _save_binary,
+            grant_c["grant_id"],
+            deck,
+            grant_c["staged_path"],
+            "act-c",
+            visit_id="visit-c",
+        )
+        assert at_replace.wait(timeout=5)
+        second = pool.submit(
+            _save_binary,
+            grant_d["grant_id"],
+            deck,
+            grant_d["staged_path"],
+            "act-d",
+            visit_id="visit-d",
+        )
+        with pytest.raises(TimeoutError):
+            second.result(timeout=0.1)
+        resume_replace.set()
+        out_c = first.result(timeout=5)
+        out_d = second.result(timeout=5)
+
+    outcomes = [out_c, out_d]
+    assert [o["status"] for o in outcomes].count("saved") == 1, outcomes
+    assert [o["refusal"] for o in outcomes if o["status"] == "refused"] == ["stale"]
+    expected = edit_c if out_c["status"] == "saved" else edit_d
+    assert deck.read_bytes() == expected
+
+
+def test_save_binary_idempotency_receipt_atomic_during_directory_sync(tmp_path, monkeypatch):
+    """Control 3: Grant retirement and _record_binary are atomic with os.replace and
+    _sync_directory under _lock; a replay during sync returns replayed=True, never retired."""
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+
+    deck = tmp_path / "sync-atomic.pptx"
+    original = b"PK\x03\x04\x00\x00orig"
+    updated = b"PK\x03\x04\x00\x00synced"
+    deck.write_bytes(original)
+
+    _open_in_files(deck)
+    opened = _begin_binary(deck)
+    grant_id = opened["grant_id"]
+    staged_path = Path(opened["staged_path"])
+    staged_path.write_bytes(updated)
+
+    in_sync = threading.Event()
+    resume_sync = threading.Event()
+    real_sync = file_edit._sync_directory
+
+    def paused_sync(folder: str) -> None:
+        real_sync(folder)
+        if Path(folder) == tmp_path and not in_sync.is_set():
+            in_sync.set()
+            assert resume_sync.wait(timeout=5)
+
+    monkeypatch.setattr(file_edit, "_sync_directory", paused_sync)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        first = pool.submit(_save_binary, grant_id, deck, str(staged_path), "act-sync-1")
+        assert in_sync.wait(timeout=5)
+
+        replay_during_sync = pool.submit(
+            _save_binary, grant_id, deck, str(staged_path), "act-sync-1"
+        )
+        discard_during_sync = pool.submit(_discard_binary, grant_id, VISIT)
+        with pytest.raises(TimeoutError):
+            replay_during_sync.result(timeout=0.1)
+        with pytest.raises(TimeoutError):
+            discard_during_sync.result(timeout=0.1)
+
+        resume_sync.set()
+        res_first = first.result(timeout=5)
+        res_replay = replay_during_sync.result(timeout=5)
+        res_discard = discard_during_sync.result(timeout=5)
+
+    assert res_first["status"] == "saved"
+    assert res_first["written"] is True
+    assert res_first["replayed"] is False
+    assert res_replay["status"] == "saved"
+    assert res_replay["replayed"] is True
+    assert res_replay["sha256"] == hashlib.sha256(updated).hexdigest()
+    assert res_discard["discarded"] is False
+    assert deck.read_bytes() == updated
+
+    # Verify uncertain durability sync failure still retires grant atomically with receipt.
+    _open_in_files(deck)
+    opened2 = _begin_binary(deck)
+    grant_id2 = opened2["grant_id"]
+    staged_path2 = Path(opened2["staged_path"])
+    updated2 = b"PK\x03\x04\x00\x00uncertain-sync"
+    staged_path2.write_bytes(updated2)
+
+    def failing_sync(_folder: str) -> None:
+        raise OSError("simulated dir sync failure")
+
+    monkeypatch.setattr(file_edit, "_sync_directory", failing_sync)
+    res_uncertain = _save_binary(grant_id2, deck, str(staged_path2), "act-sync-fail")
+    assert res_uncertain["status"] == "uncertain"
+    assert res_uncertain["written"] is True
+    assert deck.read_bytes() == updated2
+    with file_edit._lock:
+        assert grant_id2 not in file_edit._state.binary_grants
+
+    res_uncertain_replay = _save_binary(grant_id2, deck, str(staged_path2), "act-sync-fail")
+    assert res_uncertain_replay["status"] == "uncertain"
+    assert res_uncertain_replay["replayed"] is True
+    assert res_uncertain_replay["sha256"] == hashlib.sha256(updated2).hexdigest()
+
+
+def test_discarding_second_view_does_not_invalidate_first_views_grant(tmp_path):
+    """Vega catch 1: View B discarding must NEVER bump file generation or invalidate View A."""
+    deck = tmp_path / "two-views-discard.pptx"
+    original = b"PK\x03\x04\x00\x00original"
+    edit_a = b"PK\x03\x04\x00\x00edit-a"
+    deck.write_bytes(original)
+    canonical = os.path.realpath(deck)
+
+    _open_in_files(deck, "visit-a")
+    grant_a = _begin_binary(deck, "visit-a")
+    _open_in_files(deck, "visit-b")
+    grant_b = _begin_binary(deck, "visit-b")
+    assert grant_a["editable"] is True
+    assert grant_b["editable"] is True
+
+    Path(grant_a["staged_path"]).write_bytes(edit_a)
+
+    discarded_b = _discard_binary(grant_b["grant_id"], visit_id="visit-b")
+    assert discarded_b["discarded"] is True
+    assert not Path(grant_b["staged_path"]).parent.exists()
+    with file_edit._lock:
+        assert file_edit._state.file_generations.get(canonical, 0) == 0
+
+    saved_a = _save_binary(
+        grant_a["grant_id"],
+        deck,
+        grant_a["staged_path"],
+        "act-a-after-b-discard",
+        visit_id="visit-a",
+    )
+    assert saved_a["status"] == "saved"
+    assert deck.read_bytes() == edit_a
+    with file_edit._lock:
+        assert file_edit._state.file_generations.get(canonical, 0) == 1
+
+
+def test_mid_begin_concurrent_save_bumps_generation_and_declines_begin(tmp_path, monkeypatch):
+    """Vega catch 2: A committed save mid-begin bumps generation so begin declines and cleans staging_dir."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    deck = tmp_path / "mid-begin-race.pptx"
+    original = b"PK\x03\x04\x00\x00original-begin"
+    edit_a = b"PK\x03\x04\x00\x00edit-a-during-begin"
+    deck.write_bytes(original)
+
+    _open_in_files(deck, "visit-a")
+    grant_a = _begin_binary(deck, "visit-a")
+    assert grant_a["editable"] is True
+    Path(grant_a["staged_path"]).write_bytes(edit_a)
+
+    _open_in_files(deck, "visit-b")
+
+    staging_root = tmp_path / "private-staging-root"
+    staging_root.mkdir()
+    monkeypatch.setattr(file_edit, "_binary_staging_root", lambda: staging_root)
+
+    in_begin_staging = threading.Event()
+    resume_begin = threading.Event()
+    real_safe_suffix = file_edit._safe_staging_suffix
+
+    def paused_safe_suffix(path: str) -> str:
+        if not in_begin_staging.is_set():
+            in_begin_staging.set()
+            assert resume_begin.wait(timeout=5)
+        return real_safe_suffix(path)
+
+    monkeypatch.setattr(file_edit, "_safe_staging_suffix", paused_safe_suffix)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        beginning_b = pool.submit(_begin_binary, deck, "visit-b")
+        assert in_begin_staging.wait(timeout=5)
+        assert list(staging_root.iterdir())  # staging_dir was already created for B
+
+        saved_a = _save_binary(
+            grant_a["grant_id"],
+            deck,
+            grant_a["staged_path"],
+            "act-save-during-begin",
+            visit_id="visit-a",
+        )
+        assert saved_a["status"] == "saved"
+        assert deck.read_bytes() == edit_a
+
+        resume_begin.set()
+        res_b = beginning_b.result(timeout=5)
+
+    assert res_b["editable"] is False
+    assert "changed while opening" in (res_b["reason"] or "").lower()
+    assert res_b["grant_id"] is None
+    assert list(staging_root.iterdir()) == []
+    with file_edit._lock:
+        assert file_edit._state.binary_grants == {}
+
+
+def test_save_binary_already_in_place_atomic_and_generation_checked(tmp_path, monkeypatch):
+    """Vega catch 3: state=='already' checks generation CAS, retires atomically with receipt,
+    and cleans staging_dir even when _confirm_durable returns False (uncertain)."""
+    deck = tmp_path / "already-in-place.pptx"
+    original = b"PK\x03\x04\x00\x00same-bytes"
+    deck.write_bytes(original)
+
+    # Case 1: Two views open baseline; View B writes identical bytes via normal save
+    # (bumping generation to 1); View A with identical staged bytes must refuse stale!
+    _open_in_files(deck, "visit-a")
+    grant_a = _begin_binary(deck, "visit-a")
+    _open_in_files(deck, "visit-b")
+    grant_b = _begin_binary(deck, "visit-b")
+    same_updated = b"PK\x03\x04\x00\x00identical-edit"
+    Path(grant_a["staged_path"]).write_bytes(same_updated)
+    Path(grant_b["staged_path"]).write_bytes(same_updated)
+
+    res_b = _save_binary(
+        grant_b["grant_id"], deck, grant_b["staged_path"], "act-b-same", visit_id="visit-b"
+    )
+    assert res_b["status"] == "saved"
+
+    res_a = _save_binary(
+        grant_a["grant_id"], deck, grant_a["staged_path"], "act-a-same", visit_id="visit-a"
+    )
+    assert res_a["status"] == "refused"
+    assert res_a["refusal"] == "stale"
+
+    # Case 2: Unchanged generation with matching bytes written in-place (preserving inode)
+    # and _confirm_durable=False hits state=='already', retires grant atomically with
+    # uncertain receipt, and cleans staging_dir.
+    _open_in_files(deck, "visit-c")
+    grant_c = _begin_binary(deck, "visit-c")
+    staging_dir_c = Path(grant_c["staged_path"]).parent
+    already_bytes = b"PK\x03\x04\x00\x00already-on-disk"
+    Path(grant_c["staged_path"]).write_bytes(already_bytes)
+    deck.write_bytes(already_bytes)
+    monkeypatch.setattr(file_edit, "_confirm_durable", lambda _path: False)
+
+    res_c = _save_binary(
+        grant_c["grant_id"], deck, grant_c["staged_path"], "act-already-uncertain", visit_id="visit-c"
+    )
+    assert res_c["status"] == "uncertain"
+    assert res_c["written"] is False
+    assert not staging_dir_c.exists()
+    with file_edit._lock:
+        assert grant_c["grant_id"] not in file_edit._state.binary_grants
+
+    replay_c = _save_binary(
+        grant_c["grant_id"], deck, grant_c["staged_path"], "act-already-uncertain", visit_id="visit-c"
+    )
+    assert replay_c["status"] == "uncertain"
+    assert replay_c["replayed"] is True

@@ -74,8 +74,8 @@ describe("PdfFileViewer T-610 cleanup", () => {
       </LensRuntimeProvider>,
     );
 
-    await waitFor(() => expect(view.getByText("Page 1 of 3")).toBeTruthy());
-    expect(first.pageCleanup).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(view.getByText("1 / 3")).toBeTruthy());
+    await waitFor(() => expect(first.pageCleanup).toHaveBeenCalled());
     expect(first.docDestroy).not.toHaveBeenCalled();
 
     view.rerender(
@@ -84,10 +84,10 @@ describe("PdfFileViewer T-610 cleanup", () => {
       </LensRuntimeProvider>,
     );
 
-    await waitFor(() => expect(view.getByText("Page 1 of 5")).toBeTruthy());
+    await waitFor(() => expect(view.getByText("1 / 5")).toBeTruthy());
     expect(first.docDestroy).toHaveBeenCalledTimes(1);
     expect(first.taskDestroy).toHaveBeenCalledTimes(1);
-    expect(second.pageCleanup).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(second.pageCleanup).toHaveBeenCalled());
 
     view.unmount();
     expect(second.docDestroy).toHaveBeenCalledTimes(1);

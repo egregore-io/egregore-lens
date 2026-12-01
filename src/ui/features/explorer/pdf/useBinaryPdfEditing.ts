@@ -28,7 +28,10 @@ export interface PdfSerializedSave {
 
 export interface PdfEditorBridge {
   serializeForSave: () => Promise<PdfSerializedSave | null>;
-  commitSavedBaseline: (savedBytes: Uint8Array, options?: PdfCommitBaselineOptions) => void;
+  commitSavedBaseline: (
+    savedBytes: Uint8Array,
+    options?: PdfCommitBaselineOptions,
+  ) => void | Promise<{ loaded?: boolean; reason?: string } | void>;
   discardToBaseline: () => void;
   getBaseline?: () => PdfBaselineInfo | null;
   reloadBaseline?: (
@@ -455,62 +458,86 @@ export function useBinaryPdfEditing({
 
       let dispatchedActionId: string | null = null;
       try {
-        const built = await dispatchedBridge.serializeForSave();
-        if (!built) {
+        let built: PdfSerializedSave | null = null;
+        let result: Awaited<ReturnType<NonNullable<typeof runtime.workspace.saveBinaryFileEdit>>>;
+        try {
+          built = await dispatchedBridge.serializeForSave();
+          if (!built) {
+            if (ownsUi()) {
+              setError("Could not serialize PDF edits.");
+              setConfirmingSave(false);
+            }
+            return "failed";
+          }
+
+          // Exact baseline verification against Begin receipt before dispatching write.
+          const bridgeBaseline = dispatchedBridge.getBaseline?.() ?? null;
+          const effectiveSha256 = built.baselineSha256 ?? bridgeBaseline?.sha256 ?? null;
+          const effectiveSizeBytes = built.baselineSizeBytes ?? bridgeBaseline?.sizeBytes ?? null;
+          const baselineVerified =
+            activeGrant.baselineSha256 != null
+              ? baselineMatchesGrant(
+                  { sha256: effectiveSha256, sizeBytes: effectiveSizeBytes, ready: true },
+                  activeGrant,
+                )
+              : activeGrant.baselineSizeBytes != null
+                ? effectiveSizeBytes != null
+                  ? effectiveSizeBytes === activeGrant.baselineSizeBytes
+                  : fileRef.current?.size_bytes === activeGrant.baselineSizeBytes
+                : true;
+
+          if (!baselineVerified) {
+            if (ownsUi()) {
+              setError(
+                "Preview is out of date with the file on disk. Reload the file before saving.",
+              );
+              setConfirmingSave(false);
+            }
+            return "failed";
+          }
+
+          if (!ownsUi()) return "skipped";
+
+          const actionId = actionIdRef.current ?? createUserActionId();
+          actionIdRef.current = actionId;
+          dispatchedActionId = actionId;
+          emitUserAction({
+            actionId,
+            action: "file.edit",
+            area: "files",
+            phase: "started",
+            target: { kind: "file", id: activeGrant.filePath },
+            details: { source: "file-viewer", mode: "workspace" },
+          });
+
+          result = await runtime.workspace.saveBinaryFileEdit({
+            grantId: activeGrant.grantId,
+            path: activeGrant.selectedPath,
+            bytes: built.bytes,
+            actionId,
+            visitId: activeGrant.visitId,
+          });
+        } catch (err) {
+          if (dispatchedActionId) {
+            emitUserAction({
+              actionId: dispatchedActionId,
+              action: "file.edit",
+              area: "files",
+              phase: "failed",
+              target: { kind: "file", id: activeGrant.filePath },
+              details: { source: "file-viewer", mode: "workspace" },
+            });
+          }
           if (ownsUi()) {
-            setError("Could not serialize PDF edits.");
+            setError(err instanceof Error ? err.message : "Could not save PDF.");
             setConfirmingSave(false);
+            actionIdRef.current = null;
           }
           return "failed";
         }
 
-        // Exact baseline verification against Begin receipt before dispatching write.
-        const bridgeBaseline = dispatchedBridge.getBaseline?.() ?? null;
-        const effectiveSha256 = built.baselineSha256 ?? bridgeBaseline?.sha256 ?? null;
-        const effectiveSizeBytes = built.baselineSizeBytes ?? bridgeBaseline?.sizeBytes ?? null;
-        const baselineVerified =
-          activeGrant.baselineSha256 != null
-            ? baselineMatchesGrant(
-                { sha256: effectiveSha256, sizeBytes: effectiveSizeBytes, ready: true },
-                activeGrant,
-              )
-            : activeGrant.baselineSizeBytes != null
-              ? effectiveSizeBytes != null
-                ? effectiveSizeBytes === activeGrant.baselineSizeBytes
-                : fileRef.current?.size_bytes === activeGrant.baselineSizeBytes
-              : true;
-
-        if (!baselineVerified) {
-          if (ownsUi()) {
-            setError(
-              "Preview is out of date with the file on disk. Reload the file before saving.",
-            );
-            setConfirmingSave(false);
-          }
-          return "failed";
-        }
-
-        if (!ownsUi()) return "skipped";
-
-        const actionId = actionIdRef.current ?? createUserActionId();
-        actionIdRef.current = actionId;
-        dispatchedActionId = actionId;
-        emitUserAction({
-          actionId,
-          action: "file.edit",
-          area: "files",
-          phase: "started",
-          target: { kind: "file", id: activeGrant.filePath },
-          details: { source: "file-viewer", mode: "workspace" },
-        });
-
-        const result = await runtime.workspace.saveBinaryFileEdit({
-          grantId: activeGrant.grantId,
-          path: activeGrant.selectedPath,
-          bytes: built.bytes,
-          actionId,
-          visitId: activeGrant.visitId,
-        });
+        const actionId = dispatchedActionId!;
+        dispatchedActionId = null;
 
         if (result.status === "uncertain") {
           emitUserAction({
@@ -556,6 +583,7 @@ export function useBinaryPdfEditing({
           return "failed";
         }
 
+        // Terminal commit receipt: emit succeeded once and immediately retire the spent grant ref.
         emitUserAction({
           actionId,
           action: "file.edit",
@@ -564,25 +592,22 @@ export function useBinaryPdfEditing({
           target: { kind: "file", id: activeGrant.filePath },
           details: { source: "file-viewer", mode: "workspace" },
         });
+        grantRef.current = null;
+        actionIdRef.current = null;
 
         if (!ownsUi()) return "skipped";
 
-        const savedSha256 = await sha256Hex(built.bytes);
+        let savedSha256: string | null = null;
+        try {
+          savedSha256 = await sha256Hex(built.bytes);
+        } catch {
+          savedSha256 = null;
+        }
         if (!ownsUi()) return "skipped";
 
         const effectiveDispatchedRevision = built.snapshotRevision ?? dispatchedRevision;
         const hasPostDispatchEdits = mutationRevisionRef.current !== effectiveDispatchedRevision;
 
-        dispatchedBridge.commitSavedBaseline(built.bytes, {
-          sha256: savedSha256,
-          preserveNewerEdits: hasPostDispatchEdits,
-          snapshotRevision: effectiveDispatchedRevision,
-        });
-
-        if (!hasPostDispatchEdits) {
-          setDirty(false);
-          setStructuralDirty(false);
-        }
         setConfirmingSave(false);
         hasDigitalSignatureRef.current = false;
         setHasDigitalSignature(false);
@@ -600,41 +625,89 @@ export function useBinaryPdfEditing({
           kind: "success",
         });
 
+        // Await saved-baseline reload before unlocking mutators or seating a renewed grant.
+        let reloadFailureReason: string | null = null;
+        try {
+          const reloadRes = await dispatchedBridge.commitSavedBaseline(built.bytes, {
+            sha256: savedSha256,
+            preserveNewerEdits: hasPostDispatchEdits,
+            snapshotRevision: effectiveDispatchedRevision,
+          });
+          if (reloadRes && typeof reloadRes === "object" && reloadRes.loaded === false) {
+            reloadFailureReason = reloadRes.reason || "Could not reload the saved PDF preview.";
+          }
+        } catch (reloadErr) {
+          reloadFailureReason =
+            reloadErr instanceof Error
+              ? reloadErr.message
+              : "Could not reload the saved PDF preview.";
+        }
+        if (!ownsUi()) return "skipped";
+
+        if (!hasPostDispatchEdits && !reloadFailureReason) {
+          setDirty(false);
+          setStructuralDirty(false);
+        }
+
+        if (reloadFailureReason) {
+          grantRef.current = null;
+          setGrant(null);
+          actionIdRef.current = null;
+          const reloadMsg = `Saved PDF, but the updated preview could not be reloaded (${reloadFailureReason}). Reopen Edit to continue editing.`;
+          setOpenError(reloadMsg);
+          showToast({ message: reloadMsg, kind: "error" });
+          return "saved";
+        }
+
         if ((stayEditing || hasPostDispatchEdits) && runtime.workspace.beginBinaryFileEdit) {
-          const renewed = await runtime.workspace.beginBinaryFileEdit(
-            activeGrant.selectedPath,
-            activeGrant.visitId,
-          );
-          if (!ownsUi()) return "skipped";
-          if (renewed.editable && renewed.grant_id) {
-            const renewedGrant: BinaryGrantBinding = {
-              grantId: renewed.grant_id,
-              filePath: activeGrant.filePath,
-              selectedPath: activeGrant.selectedPath,
-              visitId: activeGrant.visitId,
-              owner: activeGrant.owner,
-              baselineSha256: renewed.sha256 ?? savedSha256,
-              baselineSizeBytes:
-                typeof renewed.size_bytes === "number"
-                  ? renewed.size_bytes
-                  : built.bytes.byteLength,
-            };
-            grantRef.current = renewedGrant;
-            setGrant(renewedGrant);
-            const nextActionId = createUserActionId();
-            actionIdRef.current = nextActionId;
-            emitUserAction({
-              actionId: nextActionId,
-              action: "file.edit",
-              area: "files",
-              phase: "intent",
-              target: { kind: "file", id: activeGrant.filePath },
-              details: { source: "file-viewer", mode: "workspace" },
-            });
-          } else {
+          let renewFailureReason: string | null = null;
+          try {
+            const renewed = await runtime.workspace.beginBinaryFileEdit(
+              activeGrant.selectedPath,
+              activeGrant.visitId,
+            );
+            if (!ownsUi()) return "skipped";
+            if (renewed.editable && renewed.grant_id) {
+              const renewedGrant: BinaryGrantBinding = {
+                grantId: renewed.grant_id,
+                filePath: activeGrant.filePath,
+                selectedPath: activeGrant.selectedPath,
+                visitId: activeGrant.visitId,
+                owner: activeGrant.owner,
+                baselineSha256: renewed.sha256 ?? savedSha256,
+                baselineSizeBytes:
+                  typeof renewed.size_bytes === "number"
+                    ? renewed.size_bytes
+                    : built.bytes.byteLength,
+              };
+              grantRef.current = renewedGrant;
+              setGrant(renewedGrant);
+              const nextActionId = createUserActionId();
+              actionIdRef.current = nextActionId;
+              emitUserAction({
+                actionId: nextActionId,
+                action: "file.edit",
+                area: "files",
+                phase: "intent",
+                target: { kind: "file", id: activeGrant.filePath },
+                details: { source: "file-viewer", mode: "workspace" },
+              });
+            } else {
+              renewFailureReason = renewed.reason || "Edit session could not be renewed.";
+            }
+          } catch (renewErr) {
+            if (!ownsUi()) return "skipped";
+            renewFailureReason =
+              renewErr instanceof Error ? renewErr.message : "Edit session could not be renewed.";
+          }
+
+          if (renewFailureReason) {
             grantRef.current = null;
             setGrant(null);
             actionIdRef.current = null;
+            const reopenMsg = `Saved PDF, but Edit could not stay open (${renewFailureReason}). Reopen Edit to continue editing.`;
+            setOpenError(reopenMsg);
+            showToast({ message: reopenMsg, kind: "info" });
           }
         } else {
           grantRef.current = null;
@@ -642,23 +715,6 @@ export function useBinaryPdfEditing({
           actionIdRef.current = null;
         }
         return "saved";
-      } catch (err) {
-        if (dispatchedActionId) {
-          emitUserAction({
-            actionId: dispatchedActionId,
-            action: "file.edit",
-            area: "files",
-            phase: "failed",
-            target: { kind: "file", id: activeGrant.filePath },
-            details: { source: "file-viewer", mode: "workspace" },
-          });
-        }
-        if (ownsUi()) {
-          setError(err instanceof Error ? err.message : "Could not save PDF.");
-          setConfirmingSave(false);
-          actionIdRef.current = null;
-        }
-        return "failed";
       } finally {
         savePendingRef.current = false;
         setSavePending(false);

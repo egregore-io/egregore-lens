@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   PDFArray,
+  PDFBool,
   PDFDict,
   PDFDocument,
   PDFName,
   PDFNumber,
+  PDFRawStream,
+  PDFSecurity,
+  PDFStream,
   StandardFonts,
   degrees,
 } from "@cantoo/pdf-lib";
@@ -357,5 +361,92 @@ describe("pdfDocumentModel", () => {
     expect(r3[1]).toBeCloseTo(272, 4);
     expect(r3[2]).toBeCloseTo(330, 4);
     expect(r3[3]).toBeCloseTo(290, 4);
+  });
+
+  it("preserves cleartext XMP /Metadata stream when saving an encrypted PDF with /EncryptMetadata false", async () => {
+    const xmpSentinel =
+      '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>' +
+      '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description>T584-CLEAR-XMP-SENTINEL</rdf:Description></rdf:RDF></x:xmpmeta>' +
+      '<?xpacket end="w"?>';
+    const xmpBytes = new TextEncoder().encode(xmpSentinel);
+
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const p1 = doc.addPage([400, 500]);
+    p1.drawText("T584-ENCRYPTED-BODY-SECRET", { x: 24, y: 440, size: 14, font });
+    doc.addPage([600, 700]);
+
+    const metaDict = doc.context.obj({
+      Type: PDFName.of("Metadata"),
+      Subtype: PDFName.of("XML"),
+      Length: PDFNumber.of(xmpBytes.byteLength),
+    });
+    const metaRef = doc.context.register(PDFRawStream.of(metaDict, xmpBytes));
+    doc.catalog.set(PDFName.of("Metadata"), metaRef);
+
+    // Construct a spec-compliant AES-256 encrypted PDF with /EncryptMetadata false and cleartext XMP stream.
+    doc.encrypt({
+      ownerPassword: "xmp-owner",
+      userPassword: "xmp-user",
+      algorithm: "AES-256",
+    });
+    await doc.flush();
+    const encDict = doc.context.lookup(doc.context.trailerInfo.Encrypt, PDFDict);
+    encDict.set(PDFName.of("EncryptMetadata"), PDFBool.False);
+    const sec = (doc.context as unknown as { security?: PDFSecurity }).security!;
+    const origGetEncryptFn = sec.getEncryptFn.bind(sec);
+    sec.getEncryptFn = (objNum: number, genNum: number) => {
+      if (objNum === metaRef.objectNumber && genNum === metaRef.generationNumber) {
+        return (b: Uint8Array) => b;
+      }
+      return origGetEncryptFn(objNum, genNum);
+    };
+    const clearXmpEncryptedBytes = new Uint8Array(
+      await doc.save({ useObjectStreams: false, addDefaultPage: false, updateFieldAppearances: false }),
+    );
+
+    // Sanity check fixture: encrypted overall, XMP readable in cleartext.
+    await expect(PDFDocument.load(clearXmpEncryptedBytes)).rejects.toThrow();
+    const fixtureLatin1 = new TextDecoder("latin1").decode(clearXmpEncryptedBytes);
+    expect(fixtureLatin1).toContain("T584-CLEAR-XMP-SENTINEL");
+    expect(fixtureLatin1).not.toContain("T584-ENCRYPTED-BODY-SECRET");
+
+    // Roundtrip edit: reverse pages and add a sticky note.
+    const snap = createInitialSnapshot(2);
+    snap.pages.reverse();
+    snap.annotations.push({
+      id: "xmp-note",
+      pageId: "src-1",
+      kind: "note",
+      x: 0.2,
+      y: 0.2,
+      text: "Clear XMP note",
+    });
+
+    const output = await applyPdfEditsToBytes(clearXmpEncryptedBytes, snap, {
+      password: "xmp-user",
+    });
+
+    // 1. Saved file remains encrypted (rejects without password, unlocks with user & owner).
+    await expect(PDFDocument.load(output.bytes)).rejects.toThrow();
+    const unlockedUser = await PDFDocument.load(output.bytes, { password: "xmp-user" });
+    expect(unlockedUser.getPageCount()).toBe(2);
+    expect(unlockedUser.getPage(0).getSize()).toEqual({ width: 600, height: 700 });
+    const unlockedOwner = await PDFDocument.load(output.bytes, { password: "xmp-owner" });
+    expect(unlockedOwner.getPageCount()).toBe(2);
+
+    // 2. Saved file preserves /EncryptMetadata false AND cleartext XMP stream (never double-encrypted or corrupted).
+    const rawSaved = await PDFDocument.load(output.bytes, { ignoreEncryption: true });
+    const savedEncDict = rawSaved.context.lookup(rawSaved.context.trailerInfo.Encrypt, PDFDict);
+    expect(savedEncDict.lookupMaybe(PDFName.of("EncryptMetadata"), PDFBool)?.asBoolean()).toBe(false);
+    const savedMetaRef = rawSaved.catalog.get(PDFName.of("Metadata"));
+    const savedMetaStream = rawSaved.context.lookup(savedMetaRef, PDFStream);
+    const decodedXmp = new TextDecoder().decode(savedMetaStream.getContents());
+    expect(decodedXmp).toBe(xmpSentinel);
+
+    // 3. Body content remains encrypted while XMP stays cleartext on wire.
+    const outLatin1 = new TextDecoder("latin1").decode(output.bytes);
+    expect(outLatin1).toContain("T584-CLEAR-XMP-SENTINEL");
+    expect(outLatin1).not.toContain("T584-ENCRYPTED-BODY-SECRET");
   });
 });

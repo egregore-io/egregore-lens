@@ -10,6 +10,10 @@ import { sha256Hex } from "./pdf/pdfSha256";
 import type { PdfEditorBridge } from "./pdf/useBinaryPdfEditing";
 
 // jsdom cannot spawn pdf.js's ESM web worker; back pdfjs.getDocument with real @cantoo/pdf-lib parsing.
+const pdfjsMockControl: { nextLoadGate: (() => Promise<void>) | null } = {
+  nextLoadGate: null,
+};
+
 vi.mock("pdfjs-dist/legacy/build/pdf.mjs", async () => {
   const { PDFDocument: PdfLibDoc } = await import("@cantoo/pdf-lib");
   const { buildPageViewportGeometry: buildGeom } = await import("./pdf/pdfDocumentModel");
@@ -26,7 +30,12 @@ vi.mock("pdfjs-dist/legacy/build/pdf.mjs", async () => {
       ],
     },
     getDocument: ({ data, password }: { data: Uint8Array; password?: string }) => {
+      const gate = pdfjsMockControl.nextLoadGate;
+      pdfjsMockControl.nextLoadGate = null;
       const promise = (async () => {
+        if (gate) {
+          await gate();
+        }
         const doc = await PdfLibDoc.load(data, {
           ...(password ? { password } : {}),
         });
@@ -458,5 +467,127 @@ describe("PdfFileViewer + FileViewer binary edit integration (T-584)", () => {
     expect(serialized?.baselineSha256).toBe(digest);
     expect(serialized?.baselineSizeBytes).toBe(bytes.byteLength);
     expect(buildPageViewportGeometry([0, 0, 612, 792], 0).width).toBe(612);
+  });
+
+  it("keeps mutators locked across a delayed post-Save PDF reload so new edits cannot be overwritten", async () => {
+    const initialBytes = await makeTestPdfBytes(1);
+    const initialDigest = await sha256Hex(initialBytes);
+    let currentBytes = initialBytes;
+    let grantSeq = 0;
+
+    const beginBinaryFileEdit = vi.fn(async () => {
+      grantSeq += 1;
+      const digest = await sha256Hex(currentBytes);
+      return {
+        path: "/repo/delayed.pdf",
+        editable: true,
+        reason: null,
+        grant_id: `grant-${grantSeq}`,
+        size_bytes: currentBytes.byteLength,
+        sha256: digest,
+        max_bytes: 50 * 1024 * 1024,
+      };
+    });
+    const saveBinaryFileEdit = vi.fn(async ({ bytes }: { bytes: Uint8Array }) => {
+      currentBytes = bytes.slice();
+      return {
+        path: "/repo/delayed.pdf",
+        status: "saved" as const,
+        refusal: null,
+        message: null,
+        replayed: false,
+        written: true,
+        size_bytes: bytes.byteLength,
+      };
+    });
+    const runtime = createTestRuntime({
+      workspace: {
+        ...createTestRuntime().workspace,
+        readBinaryFile: vi.fn(async () => currentBytes.slice()),
+        beginBinaryFileEdit,
+        saveBinaryFileEdit,
+      },
+    });
+
+    render(
+      <LensRuntimeProvider runtime={runtime}>
+        <FileViewer
+          {...baseProps}
+          openPaths={["/repo/delayed.pdf"]}
+          activePath="/repo/delayed.pdf"
+          fileEditOwner="pane-delayed"
+          file={{
+            path: "/repo/delayed.pdf",
+            contents: "",
+            lines: 0,
+            tokens: 0,
+            size_bytes: initialBytes.byteLength,
+            truncated: false,
+            binary: true,
+          }}
+        />
+      </LensRuntimeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 1")).toBeTruthy();
+    });
+
+    // Enter Edit mode and add a blank page (1 -> 2 pages).
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await waitFor(() => {
+      expect(beginBinaryFileEdit).toHaveBeenCalledTimes(1);
+      expect((screen.getByRole("button", { name: "Insert blank page" }) as HTMLButtonElement).disabled).toBe(false);
+    });
+    expect(initialDigest.length).toBe(64);
+
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    expect(screen.getByText("Pages · 2")).toBeTruthy();
+
+    // Gate the post-save PDF.js reload so grant renewal / save return happens while reload is still pending.
+    let releaseReload!: () => void;
+    pdfjsMockControl.nextLoadGate = () =>
+      new Promise<void>((resolve) => {
+        releaseReload = resolve;
+      });
+
+    // Request + confirm Save.
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+
+    await waitFor(() => {
+      expect(saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+    });
+
+    // Give microtasks time to settle while the PDF reload is still paused.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Mutators MUST stay locked while the saved-baseline reload is still pending!
+    const insertBtnDuringReload = screen.getByRole("button", {
+      name: "Insert blank page",
+    }) as HTMLButtonElement;
+    expect(insertBtnDuringReload.disabled).toBe(true);
+    fireEvent.click(insertBtnDuringReload);
+    expect(screen.getByText("Pages · 2")).toBeTruthy();
+
+    // Release the delayed reload; once seated + grant renewed, mutators unlock cleanly.
+    await act(async () => {
+      releaseReload();
+    });
+
+    await waitFor(() => {
+      expect(beginBinaryFileEdit).toHaveBeenCalledTimes(2);
+      expect(
+        (screen.getByRole("button", { name: "Insert blank page" }) as HTMLButtonElement).disabled,
+      ).toBe(false);
+    });
+    expect(screen.getByText("Pages · 2")).toBeTruthy();
+
+    // A new edit made after unlock is preserved cleanly (2 -> 3 pages).
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    expect(screen.getByText("Pages · 3")).toBeTruthy();
   });
 });

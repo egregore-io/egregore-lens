@@ -9,6 +9,7 @@ import {
   PDFNumber,
   PDFObject,
   PDFObjectCopier,
+  PDFRawStream,
   PDFRef,
   PDFSecurity,
   PDFStream,
@@ -519,6 +520,22 @@ export async function loadPdfForEditWithEncryptionPreservation(
   }
 
   const decryptedDoc = await PDFDocument.load(baseBytes, { password: effectivePassword });
+  // @cantoo/pdf-lib's PDFObjectParser decrypts all streams unconditionally, even when
+  // /EncryptMetadata is false (ISO 32000-1 §7.6.1). Restore clear metadata streams verbatim
+  // from the unencrypted raw parse so XMP XML is not corrupted on load.
+  if (!encryptMetadata) {
+    const rawClearMeta = collectClearMetadataStreamRefs(rawDoc.context);
+    if (rawClearMeta.refs.size > 0) {
+      const rawCopier = PDFObjectCopier.for(rawDoc.context, decryptedDoc.context);
+      for (const ref of rawClearMeta.refs) {
+        const rawObj = rawDoc.context.lookup(ref);
+        if (rawObj instanceof PDFStream) {
+          const restoredDict = rawCopier.copy(rawObj.dict);
+          decryptedDoc.context.assign(ref, PDFRawStream.of(restoredDict, rawObj.getContents().slice()));
+        }
+      }
+    }
+  }
   return {
     doc: decryptedDoc,
     encryption: {
@@ -627,6 +644,34 @@ function collectReferencedIndirectRefs(
   }
 }
 
+function collectClearMetadataStreamRefs(
+  context: PDFContext,
+): { refs: Set<PDFRef>; keys: Set<string> } {
+  const refs = new Set<PDFRef>();
+  const keys = new Set<string>();
+  const addRef = (ref: PDFRef) => {
+    refs.add(ref);
+    keys.add(`${ref.objectNumber}:${ref.generationNumber}`);
+  };
+  const indirectObjects = context.enumerateIndirectObjects();
+  for (const [ref, object] of indirectObjects) {
+    if (
+      object instanceof PDFStream &&
+      object.dict.lookupMaybe(PDFName.of("Type"), PDFName)?.asString() === "/Metadata"
+    ) {
+      addRef(ref);
+    }
+    const dict = object instanceof PDFDict ? object : object instanceof PDFStream ? object.dict : null;
+    if (dict) {
+      const metaEntry = dict.get(PDFName.of("Metadata"));
+      if (metaEntry instanceof PDFRef && context.lookup(metaEntry) instanceof PDFStream) {
+        addRef(metaEntry);
+      }
+    }
+  }
+  return { refs, keys };
+}
+
 /**
  * Serialize ``doc`` to bytes, re-applying the exact original encryption dictionary, document ID,
  * and file encryption key when ``encryption`` is present so both original user and owner passwords
@@ -658,6 +703,10 @@ export async function savePdfWithEncryptionPreservation(
   const skipRefs = new Set<PDFRef>([encryptRef]);
   collectReferencedIndirectRefs(copiedEncryptDict, doc.context, skipRefs);
 
+  const clearMeta = encryption.encryptMetadata
+    ? { refs: new Set<PDFRef>(), keys: new Set<string>() }
+    : collectClearMetadataStreamRefs(doc.context);
+
   const streamSecurity = buildSecurityForCfm(
     doc.context,
     encryption.streamCfm,
@@ -675,14 +724,7 @@ export async function savePdfWithEncryptionPreservation(
   if (stringSecurity) {
     const indirectObjects = doc.context.enumerateIndirectObjects();
     for (const [ref, object] of indirectObjects) {
-      if (skipRefs.has(ref)) continue;
-      if (
-        !encryption.encryptMetadata &&
-        object instanceof PDFStream &&
-        object.dict.lookupMaybe(PDFName.of("Type"), PDFName)?.asString() === "/Metadata"
-      ) {
-        continue;
-      }
+      if (skipRefs.has(ref) || clearMeta.refs.has(ref)) continue;
       const encryptFn = stringSecurity.getEncryptFn(ref.objectNumber, ref.generationNumber);
       if (object instanceof PDFString || object instanceof PDFHexString) {
         doc.context.assign(ref, PDFHexString.fromBytes(encryptFn(object.asBytes())));
@@ -692,8 +734,18 @@ export async function savePdfWithEncryptionPreservation(
     }
   }
 
-  // Attach stream security so PDFWriter encrypts every PDFStream during serialization.
+  // Attach stream security so PDFWriter encrypts PDFStreams during serialization, while
+  // honoring the per-stream cleartext exception for /Metadata streams when /EncryptMetadata is false.
   if (streamSecurity) {
+    if (clearMeta.keys.size > 0) {
+      const baseGetEncryptFn = streamSecurity.getEncryptFn.bind(streamSecurity);
+      streamSecurity.getEncryptFn = (objectNumber: number, generationNumber: number) => {
+        if (clearMeta.keys.has(`${objectNumber}:${generationNumber}`)) {
+          return (bytes: Uint8Array) => bytes;
+        }
+        return baseGetEncryptFn(objectNumber, generationNumber);
+      };
+    }
     (doc.context as unknown as { security?: PDFSecurity }).security = streamSecurity;
   }
 

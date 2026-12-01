@@ -70,7 +70,7 @@ export function PdfPageThumb({
       .getPage(item.sourceIndex + 1)
       .then(async (page) => {
         if (cancelled) return;
-        const rot = normalizePageRotation(page.rotate + item.rotationDelta);
+        const rot = normalizePageRotation((page.rotate ?? 0) + item.rotationDelta);
         const baseVp = page.getViewport({ scale: 1, rotation: rot });
         const scale = Math.min(130 / Math.max(1, baseVp.width), 168 / Math.max(1, baseVp.height));
         const vp = page.getViewport({ scale, rotation: rot });
@@ -80,6 +80,9 @@ export function PdfPageThumb({
         canvas.height = Math.max(1, Math.floor(vp.height));
         renderTask = page.render({ canvas, canvasContext: ctx, viewport: vp });
         await renderTask.promise;
+        if (typeof page.cleanup === "function") {
+          page.cleanup();
+        }
       })
       .catch(() => {
         // Ignore cancelled/disposed thumbnail render tasks.
@@ -242,7 +245,7 @@ export function PdfPageSheet({
       .getPage(item.sourceIndex + 1)
       .then(async (page) => {
         if (cancelled) return;
-        const rot = normalizePageRotation(page.rotate + item.rotationDelta);
+        const rot = normalizePageRotation((page.rotate ?? 0) + item.rotationDelta);
         const baseVp = page.getViewport({ scale: 1, rotation: rot });
         const cssScale = zoomWidthPx / Math.max(1, baseVp.width);
         const cssWidth = Math.round(baseVp.width * cssScale);
@@ -309,6 +312,9 @@ export function PdfPageSheet({
           }
         } else {
           setWidgets([]);
+        }
+        if (typeof page.cleanup === "function") {
+          page.cleanup();
         }
       })
       .catch(() => {

@@ -91,9 +91,11 @@ export function PdfFileViewer({
 }: PdfFileViewerProps) {
   const runtime = useLensRuntimeOptional();
   const title = useMemo(() => fileName(file.path), [file.path]);
-  const canMutate = Boolean(editable && !saving);
 
   const [loadState, setLoadState] = useState<"loading" | "ready" | "encrypted" | "error">("loading");
+  const [reloadingBaseline, setReloadingBaseline] = useState(false);
+  const canMutate = Boolean(editable && !saving && loadState === "ready" && !reloadingBaseline);
+  const isBusySaving = Boolean(saving || reloadingBaseline);
   const [statusMsg, setStatusMsg] = useState("Preparing PDF");
   const [passwordInput, setPasswordInput] = useState("");
   const [passwordError, setPasswordError] = useState<string | null>(null);
@@ -133,6 +135,9 @@ export function PdfFileViewer({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const loadGenRef = useRef(0);
   const activeLoadingTaskRef = useRef<pdfjs.PDFDocumentLoadingTask | null>(null);
+  const activePdfDocRef = useRef<pdfjs.PDFDocumentProxy | null>(null);
+  const reloadingBaselineRef = useRef(false);
+  reloadingBaselineRef.current = reloadingBaseline;
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const savedBaselineRef = useRef(savedBaseline);
@@ -158,11 +163,25 @@ export function PdfFileViewer({
     async (
       bytes: Uint8Array,
       sha256: string,
-      options: { resetSnapshot: boolean; password?: string },
+      options: {
+        resetSnapshot: boolean;
+        password?: string;
+        expectedSnapshotRevision?: number;
+      },
     ): Promise<{ loaded: boolean; hasDigitalSignature?: boolean; reason?: string }> => {
       const myGen = ++loadGenRef.current;
+      const startEditRevision = editRevisionRef.current;
+      reloadingBaselineRef.current = true;
+      canMutateRef.current = false;
+      setReloadingBaseline(true);
+
+      const prevDoc = activePdfDocRef.current as { destroy?: () => Promise<void> } | null;
+      activePdfDocRef.current = null;
+      if (prevDoc && typeof prevDoc.destroy === "function") {
+        void prevDoc.destroy().catch(() => {});
+      }
       if (activeLoadingTaskRef.current) {
-        void activeLoadingTaskRef.current.destroy();
+        void activeLoadingTaskRef.current.destroy().catch(() => {});
         activeLoadingTaskRef.current = null;
       }
       baseBytesRef.current = bytes;
@@ -177,9 +196,14 @@ export function PdfFileViewer({
         activeLoadingTaskRef.current = loadingTask;
         const doc = await loadingTask.promise;
         if (loadGenRef.current !== myGen) {
-          void loadingTask.destroy();
+          const staleDoc = doc as unknown as { destroy?: () => Promise<void> };
+          if (typeof staleDoc.destroy === "function") {
+            void staleDoc.destroy().catch(() => {});
+          }
+          void loadingTask.destroy().catch(() => {});
           return { loaded: false, reason: "Superseded by a newer PDF load." };
         }
+        activePdfDocRef.current = doc;
         setPdfDoc(doc);
         originalNumPagesRef.current = doc.numPages;
 
@@ -201,7 +225,12 @@ export function PdfFileViewer({
         setFormFields(fields);
         onDigitalSignatureDetectedRef.current?.(signed);
 
-        if (options.resetSnapshot) {
+        // Never overwrite a snapshot that received newer edits after this reload started.
+        const noNewerEdits =
+          editRevisionRef.current === startEditRevision &&
+          (options.expectedSnapshotRevision === undefined ||
+            editRevisionRef.current === options.expectedSnapshotRevision);
+        if (options.resetSnapshot && noNewerEdits) {
           pageViewportsRef.current.clear();
           const initSnap = createInitialSnapshot(doc.numPages, initialForms);
           setSavedBaseline(cloneSnapshot(initSnap));
@@ -232,6 +261,11 @@ export function PdfFileViewer({
         setLoadState("error");
         setStatusMsg(msg);
         return { loaded: false, reason: msg };
+      } finally {
+        if (loadGenRef.current === myGen) {
+          reloadingBaselineRef.current = false;
+          setReloadingBaseline(false);
+        }
       }
     },
     [],
@@ -255,13 +289,17 @@ export function PdfFileViewer({
     setStatusMsg("Loading PDF");
     setPasswordError(null);
 
-    const loadBytes = async (): Promise<Uint8Array | null> => {
+    const loadSource = async (): Promise<
+      { kind: "bytes"; bytes: Uint8Array } | { kind: "url"; url: string } | null
+    > => {
+      let fallbackUrl: string | null = null;
       if (runtime?.artifacts?.artifactUrlForPath) {
         try {
           const url = await runtime.artifacts.artifactUrlForPath("project", file.path);
+          fallbackUrl = url;
           const resp = await fetch(url, { cache: "no-store" });
           if (resp.ok) {
-            return new Uint8Array(await resp.arrayBuffer());
+            return { kind: "bytes", bytes: new Uint8Array(await resp.arrayBuffer()) };
           }
         } catch {
           // Fall through to workspace binary chunk reader (handles arbitrary paths outside project root).
@@ -269,18 +307,24 @@ export function PdfFileViewer({
       }
       if (runtime?.workspace?.readBinaryFile) {
         try {
-          return await runtime.workspace.readBinaryFile(file.path);
+          const bytes = await runtime.workspace.readBinaryFile(file.path);
+          if (bytes && bytes.byteLength > 0) {
+            return { kind: "bytes", bytes };
+          }
         } catch {
-          return null;
+          // Fall through to direct URL preview if available.
         }
+      }
+      if (fallbackUrl) {
+        return { kind: "url", url: fallbackUrl };
       }
       return null;
     };
 
-    void loadBytes()
-      .then(async (bytes) => {
+    void loadSource()
+      .then(async (source) => {
         if (cancelled || loadGenRef.current !== myGen) return;
-        if (!bytes || bytes.byteLength === 0) {
+        if (!source) {
           setPdfDoc(null);
           setLoadState("error");
           setStatusMsg(
@@ -290,9 +334,37 @@ export function PdfFileViewer({
           );
           return;
         }
-        const sha256 = await sha256Hex(bytes);
+        if (source.kind === "url") {
+          const loadingTask = pdfjs.getDocument({
+            url: source.url,
+            ...(unlockedPassword ? { password: unlockedPassword } : {}),
+          });
+          activeLoadingTaskRef.current = loadingTask;
+          const doc = await loadingTask.promise;
+          if (cancelled || loadGenRef.current !== myGen) {
+            const staleDoc = doc as unknown as { destroy?: () => Promise<void> };
+            if (typeof staleDoc.destroy === "function") {
+              void staleDoc.destroy().catch(() => {});
+            }
+            void loadingTask.destroy().catch(() => {});
+            return;
+          }
+          activePdfDocRef.current = doc;
+          setPdfDoc(doc);
+          originalNumPagesRef.current = doc.numPages;
+          const initSnap = createInitialSnapshot(doc.numPages, {});
+          setSavedBaseline(cloneSnapshot(initSnap));
+          setSnapshot(initSnap);
+          setUndoStack([]);
+          setRedoStack([]);
+          setLoadState("ready");
+          setPasswordError(null);
+          setStatusMsg(`Page 1 of ${doc.numPages}`);
+          return;
+        }
+        const sha256 = await sha256Hex(source.bytes);
         if (cancelled || loadGenRef.current !== myGen) return;
-        await openBytesIntoViewerRef.current(bytes, sha256, {
+        await openBytesIntoViewerRef.current(source.bytes, sha256, {
           resetSnapshot: true,
           password: unlockedPassword,
         });
@@ -306,22 +378,28 @@ export function PdfFileViewer({
     return () => {
       cancelled = true;
       loadGenRef.current += 1;
+      reloadingBaselineRef.current = false;
+      const doc = activePdfDocRef.current as { destroy?: () => Promise<void> } | null;
+      activePdfDocRef.current = null;
+      if (doc && typeof doc.destroy === "function") {
+        void doc.destroy().catch(() => {});
+      }
       if (activeLoadingTaskRef.current) {
-        void activeLoadingTaskRef.current.destroy();
+        void activeLoadingTaskRef.current.destroy().catch(() => {});
         activeLoadingTaskRef.current = null;
       }
     };
   }, [file.path, runtime, unlockedPassword]);
 
-  // Reset tool to select when leaving Edit mode or while a Save is pending.
+  // Reset tool to select when leaving Edit mode or while a Save / baseline reload is pending.
   useEffect(() => {
     if (!editable) {
       setTool("select");
       setMoreOpen(false);
-    } else if (saving) {
+    } else if (isBusySaving) {
       setMoreOpen(false);
     }
-  }, [editable, saving]);
+  }, [editable, isBusySaving]);
 
   // Report dirty state & structural state upward to FileViewer / FileEditBar.
   const isDirty = useMemo(() => !snapshotsEqual(snapshot, savedBaseline), [snapshot, savedBaseline]);
@@ -343,7 +421,7 @@ export function PdfFileViewer({
         return {
           sha256: baseSha256Ref.current,
           sizeBytes: base.byteLength,
-          ready: loadStateRef.current === "ready",
+          ready: loadStateRef.current === "ready" && !reloadingBaselineRef.current,
         };
       },
       reloadBaseline: async (bytes: Uint8Array, sha256: string) =>
@@ -354,7 +432,7 @@ export function PdfFileViewer({
         if (loadStateRef.current === "encrypted") {
           throw new Error("Unlock this password-protected PDF before saving.");
         }
-        if (loadStateRef.current !== "ready") {
+        if (loadStateRef.current !== "ready" || reloadingBaselineRef.current) {
           throw new Error("PDF preview is not ready to save yet.");
         }
         const capturedRevision = editRevisionRef.current;
@@ -371,24 +449,45 @@ export function PdfFileViewer({
           snapshotRevision: capturedRevision,
         };
       },
-      commitSavedBaseline: (savedBytes: Uint8Array, options?: PdfCommitBaselineOptions) => {
-        const newerEditsExist = Boolean(
-          options?.preserveNewerEdits ||
-            (options?.snapshotRevision !== undefined &&
-              editRevisionRef.current !== options.snapshotRevision),
-        );
-        const applyCommitted = (sha256: string) => {
+      commitSavedBaseline: async (
+        savedBytes: Uint8Array,
+        options?: PdfCommitBaselineOptions,
+      ): Promise<{ loaded: boolean; reason?: string }> => {
+        const hasNewerEdits = () =>
+          Boolean(
+            options?.preserveNewerEdits ||
+              (options?.snapshotRevision !== undefined &&
+                editRevisionRef.current !== options.snapshotRevision),
+          );
+        if (hasNewerEdits()) {
+          const sha256 = options?.sha256 ?? (await sha256Hex(savedBytes));
           baseBytesRef.current = savedBytes;
           baseSha256Ref.current = sha256;
-          if (newerEditsExist) {
-            return;
+          return { loaded: true };
+        }
+        reloadingBaselineRef.current = true;
+        canMutateRef.current = false;
+        setReloadingBaseline(true);
+        try {
+          const sha256 = options?.sha256 ?? (await sha256Hex(savedBytes));
+          baseBytesRef.current = savedBytes;
+          baseSha256Ref.current = sha256;
+          if (hasNewerEdits()) {
+            reloadingBaselineRef.current = false;
+            setReloadingBaseline(false);
+            return { loaded: true };
           }
-          void openBytesIntoViewerRef.current(savedBytes, sha256, { resetSnapshot: true });
-        };
-        if (options?.sha256) {
-          applyCommitted(options.sha256);
-        } else {
-          void sha256Hex(savedBytes).then(applyCommitted);
+          return await openBytesIntoViewerRef.current(savedBytes, sha256, {
+            resetSnapshot: true,
+            expectedSnapshotRevision: options?.snapshotRevision,
+          });
+        } catch (err) {
+          reloadingBaselineRef.current = false;
+          setReloadingBaseline(false);
+          return {
+            loaded: false,
+            reason: err instanceof Error ? err.message : "Failed to reload saved PDF.",
+          };
         }
       },
       discardToBaseline: () => {
@@ -1172,7 +1271,7 @@ export function PdfFileViewer({
                   displayNumber={idx + 1}
                   active={idx === activePageIdx}
                   editable={editable}
-                  saving={saving}
+                  saving={isBusySaving}
                   canMoveUp={idx > 0}
                   canMoveDown={idx < snapshot.pages.length - 1}
                   canDelete={snapshot.pages.length > 1}
@@ -1231,7 +1330,7 @@ export function PdfFileViewer({
                   displayNumber={idx + 1}
                   zoomWidthPx={zoomWidthPx}
                   editable={editable}
-                  saving={saving}
+                  saving={isBusySaving}
                   activeTool={tool}
                   highlightSwatch={swatch}
                   annotations={snapshot.annotations.filter((a) => a.pageId === item.id)}
@@ -1274,7 +1373,7 @@ export function PdfFileViewer({
         </span>
         <span>
           {editable
-            ? saving
+            ? isBusySaving
               ? "Edit mode · saving…"
               : isDirty
                 ? isStructural

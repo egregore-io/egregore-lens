@@ -551,4 +551,109 @@ describe("useBinaryPdfEditing (T-584 C30 hardening)", () => {
       unsubscribe();
     }
   });
+
+  it("preserves a committed Save receipt when post-save grant renewal rejects, retiring the spent grant", async () => {
+    const bytes = await makePdf(1, "renewal-reject");
+    const digest = await sha256Hex(bytes);
+    let beginCount = 0;
+    const beginBinaryFileEdit = vi.fn(async () => {
+      beginCount += 1;
+      if (beginCount === 1) {
+        return {
+          path: "/repo/renew-fail.pdf",
+          editable: true,
+          reason: null,
+          grant_id: "grant-spent",
+          size_bytes: bytes.byteLength,
+          sha256: digest,
+          max_bytes: 50 * 1024 * 1024,
+        };
+      }
+      throw new Error("IPC bridge offline during renewal");
+    });
+    const saveBinaryFileEdit = vi.fn(async () => ({
+      path: "/repo/renew-fail.pdf",
+      status: "saved" as const,
+      refusal: null,
+      message: null,
+      replayed: false,
+      written: true,
+      size_bytes: bytes.byteLength,
+    }));
+    const runtime = createTestRuntime({
+      workspace: {
+        ...createTestRuntime().workspace,
+        beginBinaryFileEdit,
+        saveBinaryFileEdit,
+      },
+    });
+
+    const facts: UserActionFact[] = [];
+    const unsubscribe = subscribeUserActions((fact) => facts.push(fact));
+
+    try {
+      const { result } = renderHook(
+        () =>
+          useBinaryPdfEditing({
+            enabled: true,
+            visit: 1,
+            owner: "pane-renew",
+            file: {
+              path: "/repo/renew-fail.pdf",
+              contents: "",
+              lines: 0,
+              tokens: 0,
+              binary: true,
+              truncated: false,
+              size_bytes: bytes.byteLength,
+            },
+          }),
+        {
+          wrapper: ({ children }: { children: ReactNode }) => (
+            <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+          ),
+        },
+      );
+
+      act(() =>
+        result.current.registerBridge({
+          getBaseline: () => ({ sha256: digest, sizeBytes: bytes.byteLength, ready: true }),
+          serializeForSave: async () => ({
+            bytes,
+            usedStructuralPass: false,
+            baselineSha256: digest,
+            baselineSizeBytes: bytes.byteLength,
+          }),
+          commitSavedBaseline: vi.fn(async () => ({ loaded: true })),
+          discardToBaseline: vi.fn(),
+        }),
+      );
+
+      await act(async () => {
+        await result.current.begin();
+      });
+      expect(result.current.editing).toBe(true);
+
+      act(() => result.current.reportDirty(true, false));
+
+      let outcome = "";
+      await act(async () => {
+        outcome = await result.current.confirmSave();
+      });
+
+      // Committed save receipt must remain "saved", never flipped to "failed".
+      expect(outcome).toBe("saved");
+      expect(result.current.error).toBeNull();
+      // Spent edit grant must be retired cleanly, with a separate notice to reopen Edit.
+      expect(result.current.editing).toBe(false);
+      expect(result.current.dirty).toBe(false);
+      expect(result.current.openError).toContain("Reopen Edit");
+      // Exactly one terminal event ("succeeded") for the committed save actionId — no second "failed" event.
+      const fileEditFacts = facts.filter((f) => f.action === "file.edit");
+      expect(fileEditFacts.map((f) => f.phase)).toEqual(["intent", "started", "succeeded"]);
+      expect(new Set(fileEditFacts.map((f) => f.action_id)).size).toBe(1);
+    } finally {
+      unsubscribe();
+    }
+  });
 });

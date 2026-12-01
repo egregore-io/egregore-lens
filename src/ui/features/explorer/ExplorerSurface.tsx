@@ -198,6 +198,7 @@ export function ExplorerSurface({
           fileEditOwner={explorer.editOwner}
           onOpenFileEdit={explorer.openFileEdit}
           onOpenWorkspaceFileEdit={explorer.openWorkspaceFileEdit}
+          onPrepareBinaryFileEdit={explorer.prepareBinaryFileEdit}
           onSaveFile={explorer.saveFile}
           onRefreshCleanPreview={explorer.refreshCleanPreview}
           leaveGuardRef={leaveGuardRef}

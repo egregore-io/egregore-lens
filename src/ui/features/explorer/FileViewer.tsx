@@ -27,6 +27,7 @@ import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/
 import { useCleanFilePreviewRefresh, type RefreshCleanPreview } from "./useCleanFilePreviewRefresh";
 import { fileFrameDeclaration } from "./fileFrameHeader";
 import { PdfFileViewer } from "./PdfFileViewer";
+import { useBinaryPdfEditing, type PrepareBinaryFileEdit } from "./pdf/useBinaryPdfEditing";
 import { ImageFileViewer } from "./ImageFileViewer";
 import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
 import { FileEditBar, type PendingLeavePrompt } from "./FileEditBar";
@@ -115,6 +116,7 @@ export function FileViewer({
   fileVisit,
   onOpenFileEdit,
   onOpenWorkspaceFileEdit,
+  onPrepareBinaryFileEdit,
   onSaveFile,
   onRefreshCleanPreview,
   leaveGuardRef,
@@ -170,6 +172,8 @@ export function FileViewer({
   onOpenFileEdit?: OpenFileEdit;
   /** The workspace route only, for the explicit "save on disk instead" choice. */
   onOpenWorkspaceFileEdit?: OpenFileEdit;
+  /** Fresh visit-tagged read and exact selected spelling for binary workspace edits. */
+  onPrepareBinaryFileEdit?: PrepareBinaryFileEdit;
   onSaveFile?: SaveFileEdit;
   onRefreshCleanPreview?: RefreshCleanPreview;
   /** Optional ref allowing host surfaces (e.g. file tree) to honor the unsaved-changes guard. */
@@ -196,8 +200,11 @@ export function FileViewer({
     displayedFile && hasPreviewMode
       ? viewModesByPath[displayedFile.path] ?? "preview"
       : "source";
+  const isPdfFile = fileType === "pdf";
+  const MAX_PDF_EDIT_BYTES = 50 * 1024 * 1024;
+  const pdfOversize = Boolean(isPdfFile && file && file.size_bytes > MAX_PDF_EDIT_BYTES);
   const fileEditing = useFileEditing({
-    canEdit: canEditFile && !versionPreview,
+    canEdit: canEditFile && !versionPreview && !isPdfFile,
     file,
     openEdit: onOpenFileEdit,
     openWorkspaceEdit: onOpenWorkspaceFileEdit,
@@ -205,12 +212,34 @@ export function FileViewer({
     visit: fileVisit,
     owner: fileEditOwner,
   });
+  const pdfEditing = useBinaryPdfEditing({
+    enabled: Boolean(isPdfFile && canEditFile && !versionPreview && !pdfOversize),
+    file: isPdfFile ? file : null,
+    selectedPath: isPdfFile ? activePath : null,
+    visit: fileVisit,
+    owner: fileEditOwner,
+    prepareEdit: onPrepareBinaryFileEdit,
+    onOpenPath,
+    onAfterSave: () => {
+      if (file && onRefreshCleanPreview) {
+        void onRefreshCleanPreview(file, () => true);
+      }
+    },
+  });
+  const activeEditing = isPdfFile ? pdfEditing.editing : fileEditing.editing;
+  const activeDirty = isPdfFile ? pdfEditing.dirty : fileEditing.dirty;
+  const activeOpening = isPdfFile ? pdfEditing.opening : fileEditing.opening;
+  const activeSavePending = isPdfFile ? pdfEditing.savePending : fileEditing.savePending;
+  const activeConfirmingSave = isPdfFile ? pdfEditing.confirmingSave : fileEditing.confirmingSave;
+  const activeError = isPdfFile ? pdfEditing.error : fileEditing.error;
+  const activeOpenError = isPdfFile ? pdfEditing.openError : fileEditing.openError;
+  const activeAttemptId = isPdfFile ? pdfEditing.attemptId : fileEditing.attemptId;
   // Locked from Save file until the save settles.
   const editorWritable = fileEditing.editing && !fileEditing.savePending;
   const showingPreview = Boolean(
-    displayedFile && hasPreviewMode && !fileEditing.editing && activeMode === "preview",
+    displayedFile && hasPreviewMode && !activeEditing && activeMode === "preview",
   );
-  const reviewAvailable = Boolean(renderReview && reviewKind && !versionPreview && !fileEditing.editing);
+  const reviewAvailable = Boolean(renderReview && reviewKind && !versionPreview && !activeEditing);
   const reviewing = Boolean(
     displayedFile && reviewOpenByPath[displayedFile.path] && reviewAvailable,
   );
@@ -218,7 +247,7 @@ export function FileViewer({
     file,
     onRefreshCleanPreview,
     !loading && !error && !newFileTabActive && !versionPreview && !reviewing &&
-      !fileEditing.hasPendingEdit && !fileEditing.opening && !fileEditing.savePending,
+      !fileEditing.hasPendingEdit && !activeEditing && !activeOpening && !activeSavePending,
   );
   const reviewDraftStore = useMemo<ReviewFileDraftStore | null>(() => {
     const targetPath = displayedFile?.path;
@@ -289,18 +318,20 @@ export function FileViewer({
   fileVisitRef.current = fileVisit;
   const fileEditOwnerRef = useRef(fileEditOwner ?? null);
   fileEditOwnerRef.current = fileEditOwner ?? null;
-  const attemptIdRef = useRef(fileEditing.attemptId);
-  attemptIdRef.current = fileEditing.attemptId;
+  const attemptIdRef = useRef(activeAttemptId);
+  attemptIdRef.current = activeAttemptId;
   const pendingLeaveRef = useRef(pendingLeave);
   pendingLeaveRef.current = pendingLeave;
-  const editingRef = useRef(fileEditing.editing);
-  editingRef.current = fileEditing.editing;
-  const dirtyRef = useRef(fileEditing.dirty);
-  dirtyRef.current = fileEditing.dirty;
-  const savePendingRef = useRef(fileEditing.savePending);
-  savePendingRef.current = fileEditing.savePending;
-  const openingRef = useRef(fileEditing.opening);
-  openingRef.current = fileEditing.opening;
+  const editingRef = useRef(activeEditing);
+  editingRef.current = activeEditing;
+  const dirtyRef = useRef(activeDirty);
+  dirtyRef.current = activeDirty;
+  const savePendingRef = useRef(activeSavePending);
+  savePendingRef.current = activeSavePending;
+  const openingRef = useRef(activeOpening);
+  openingRef.current = activeOpening;
+  const isPdfRef = useRef(isPdfFile);
+  isPdfRef.current = isPdfFile;
   const savingLeaveRef = useRef(false);
 
   // Comments on lines of the code view: the same file threads as the
@@ -379,19 +410,19 @@ export function FileViewer({
   useEffect(() => {
     if (!pendingLeave) return;
     const stillValid =
-      fileEditing.editing &&
-      fileEditing.dirty &&
+      activeEditing &&
+      activeDirty &&
       file?.path === pendingLeave.path &&
       fileVisit === pendingLeave.visit &&
       (fileEditOwner ?? null) === pendingLeave.owner &&
-      fileEditing.attemptId === pendingLeave.attemptId;
+      activeAttemptId === pendingLeave.attemptId;
     if (!stillValid) setPendingLeave(null);
   }, [
     file?.path,
     fileEditOwner,
-    fileEditing.attemptId,
-    fileEditing.dirty,
-    fileEditing.editing,
+    activeAttemptId,
+    activeDirty,
+    activeEditing,
     fileVisit,
     pendingLeave,
   ]);
@@ -399,8 +430,8 @@ export function FileViewer({
   // Normal save confirmation supersedes a pending leave prompt so two
   // confirmation prompts never compete.
   useEffect(() => {
-    if (fileEditing.confirmingSave && pendingLeave) setPendingLeave(null);
-  }, [fileEditing.confirmingSave, pendingLeave]);
+    if (activeConfirmingSave && pendingLeave) setPendingLeave(null);
+  }, [activeConfirmingSave, pendingLeave]);
 
   const leaveMatchesCurrent = (leave: PendingLeave) =>
     mountedRef.current &&
@@ -424,13 +455,15 @@ export function FileViewer({
         return;
       }
       if (!dirtyRef.current) {
-        fileEditing.cancel(request.cancelReason);
+        if (isPdfRef.current) pdfEditing.cancel();
+        else fileEditing.cancel(request.cancelReason);
         request.run();
         return;
       }
       const path = filePathRef.current;
       if (!path) return;
-      fileEditing.cancelSaveConfirmation();
+      if (isPdfRef.current) pdfEditing.cancelSaveConfirmation();
+      else fileEditing.cancelSaveConfirmation();
       setPendingLeave({
         targetLabel: request.targetLabel,
         discardLabel: request.discardLabel,
@@ -443,7 +476,7 @@ export function FileViewer({
         onCancel: request.onCancel,
       });
     },
-    [fileEditing.cancel, fileEditing.cancelSaveConfirmation],
+    [fileEditing.cancel, fileEditing.cancelSaveConfirmation, pdfEditing.cancel, pdfEditing.cancelSaveConfirmation],
   );
 
   useEffect(() => {
@@ -474,13 +507,18 @@ export function FileViewer({
   const beginEditing = () => {
     // Do not change Preview/Source before begin() resolves: a declined open
     // keeps the file in Read mode and its current view.
+    if (isPdfFile) {
+      closeReviewForCurrentFile();
+      void pdfEditing.begin();
+      return;
+    }
     void fileEditing.begin();
   };
 
   const beginEditingRef = useRef<() => void>(() => {});
   const requestReadModeRef = useRef<() => void>(() => {});
   const requestReadMode = () => {
-    if (!fileEditing.editing || fileEditing.savePending || fileEditing.opening) return;
+    if (!activeEditing || activeSavePending || activeOpening) return;
     requestLeave({
       cancelReason: "switched-to-read",
       targetLabel: "switching to Read mode",
@@ -526,7 +564,7 @@ export function FileViewer({
     candidate === file?.path || (activePath !== null && candidate === activePath);
 
   const handleSelectFile = (nextPath: string) => {
-    if (isCurrentPath(nextPath) || fileEditing.savePending) {
+    if (isCurrentPath(nextPath) || activeSavePending) {
       onSelectFile(nextPath);
       return;
     }
@@ -541,7 +579,7 @@ export function FileViewer({
   };
 
   const handleCloseFile = (path: string) => {
-    if (!isCurrentPath(path) || fileEditing.savePending) {
+    if (!isCurrentPath(path) || activeSavePending) {
       onCloseFile(path);
       return;
     }
@@ -556,7 +594,7 @@ export function FileViewer({
 
   const handleNewTab = onNewTab
     ? () => {
-        if (fileEditing.savePending) {
+        if (activeSavePending) {
           onNewTab();
           return;
         }
@@ -571,7 +609,7 @@ export function FileViewer({
     : undefined;
 
   const handleOpenPath = (nextPath: string) => {
-    if (isCurrentPath(nextPath) || fileEditing.savePending) {
+    if (isCurrentPath(nextPath) || activeSavePending) {
       onOpenPath?.(nextPath);
       return;
     }
@@ -589,7 +627,7 @@ export function FileViewer({
   const handleOpenFileVersions = onOpenFileVersions
     ? (path: string) => {
         // Same-file version preview suspends the edit per C30; another file leaves it.
-        if (isCurrentPath(path) || fileEditing.savePending) {
+        if (isCurrentPath(path) || activeSavePending) {
           onOpenFileVersions(path);
           return;
         }
@@ -624,7 +662,8 @@ export function FileViewer({
   };
 
   const handleCancelSave = () => {
-    fileEditing.cancelSaveConfirmation();
+    if (isPdfFile) pdfEditing.cancelSaveConfirmation();
+    else fileEditing.cancelSaveConfirmation();
     focusEditor();
   };
 
@@ -636,7 +675,8 @@ export function FileViewer({
       return;
     }
     setPendingLeave(null);
-    fileEditing.cancel("discarded");
+    if (isPdfRef.current) pdfEditing.cancel();
+    else fileEditing.cancel("discarded");
     leave.run();
   };
 
@@ -650,7 +690,9 @@ export function FileViewer({
     savingLeaveRef.current = true;
     let outcome: Awaited<ReturnType<typeof fileEditing.saveAndConfirm>>;
     try {
-      outcome = await fileEditing.saveAndConfirm();
+      outcome = isPdfRef.current
+        ? await pdfEditing.saveAndConfirm()
+        : await fileEditing.saveAndConfirm();
     } finally {
       savingLeaveRef.current = false;
     }
@@ -662,7 +704,9 @@ export function FileViewer({
     leave.run();
   };
 
-  const editUnavailableByProps = !canEditFile || !onSaveFile || !onOpenFileEdit;
+  const editUnavailableByProps = isPdfFile
+    ? !canEditFile
+    : !canEditFile || !onSaveFile || !onOpenFileEdit;
   const anotherFilePending = Boolean(
     fileEditing.hasPendingEdit && file && fileEditing.pendingPath !== file.path,
   );
@@ -671,46 +715,59 @@ export function FileViewer({
     versionPreview ||
       !file ||
       editUnavailableByProps ||
-      file.binary ||
-      file.truncated ||
+      (isPdfFile ? pdfOversize : file.binary || file.truncated) ||
       stubFile ||
-      fileEditing.opening ||
+      activeOpening ||
       anotherFilePending,
   );
-  const staticReadOnlyReason = !displayedFile || fileEditing.editing
+  const staticReadOnlyReason = !displayedFile || activeEditing
     ? null
     : versionPreview
       ? "Earlier version — return to Current to edit"
-      : file?.binary
-        ? "Binary file — only complete text files can be edited"
-        : file?.truncated
-          ? "File is truncated (too large) — only complete text files can be edited"
-          : stubFile
-            ? "Preview-only file type"
-            : anotherFilePending
-              ? `Finish editing ${fileName(fileEditing.pendingPath ?? "another file")} first`
-              : editUnavailableByProps
-                ? loading
-                  ? "Loading file…"
-                  : "Editing is not available here"
-                : null;
-  const editTitle = fileEditing.editing
+      : isPdfFile
+        ? pdfOversize
+          ? "File exceeds 50 MiB binary edit limit — open in default app to edit"
+          : anotherFilePending
+            ? `Finish editing ${fileName(fileEditing.pendingPath ?? "another file")} first`
+            : editUnavailableByProps
+              ? loading
+                ? "Loading file…"
+                : "Editing is not available here"
+              : null
+        : file?.binary
+          ? "Binary file — only complete text files can be edited"
+          : file?.truncated
+            ? "File is truncated (too large) — only complete text files can be edited"
+            : stubFile
+              ? "Preview-only file type"
+              : anotherFilePending
+                ? `Finish editing ${fileName(fileEditing.pendingPath ?? "another file")} first`
+                : editUnavailableByProps
+                  ? loading
+                    ? "Loading file…"
+                    : "Editing is not available here"
+                  : null;
+  const editTitle = activeEditing
     ? "Editing file"
     : versionPreview
       ? "Earlier version — return to Current to edit"
       : editUnavailableByProps
         ? "Editing is not available here"
-        : file?.binary || file?.truncated
-          ? "Only complete text files can be edited"
-          : stubFile
-            ? "Preview-only file type"
-            : anotherFilePending
-              ? `Finish editing ${fileName(fileEditing.pendingPath ?? "another file")} first`
-              : fileEditing.openError
-                ? fileEditing.openError
-                : fileEditWriter === "workspace"
-                  ? "Edit file (saves to the file on disk)"
-                  : "Edit file";
+        : isPdfFile && pdfOversize
+          ? "File exceeds 50 MiB binary edit limit"
+          : !isPdfFile && (file?.binary || file?.truncated)
+            ? "Only complete text files can be edited"
+            : stubFile
+              ? "Preview-only file type"
+              : anotherFilePending
+                ? `Finish editing ${fileName(fileEditing.pendingPath ?? "another file")} first`
+                : activeOpenError
+                  ? activeOpenError
+                  : isPdfFile
+                    ? "Edit PDF (highlight, annotate, fill forms, visual sign, page ops)"
+                    : fileEditWriter === "workspace"
+                      ? "Edit file (saves to the file on disk)"
+                      : "Edit file";
 
   beginEditingRef.current = beginEditing;
   requestReadModeRef.current = requestReadMode;
@@ -718,9 +775,9 @@ export function FileViewer({
   // v2): path crumb and name, the saved state, Find and Read | Edit. Outside a
   // frame the viewer keeps its own mode bar.
   const headerPath = displayedFile?.path ?? null;
-  const headerEditing = fileEditing.editing;
-  const headerDirty = fileEditing.dirty;
-  const headerBusy = fileEditing.savePending || fileEditing.opening;
+  const headerEditing = activeEditing;
+  const headerDirty = activeDirty;
+  const headerBusy = activeSavePending || activeOpening;
   const [openFind, setOpenFind] = useState<(() => void) | null>(null);
   const onFindReady = useCallback((find: (() => void) | null) => setOpenFind(() => find), []);
   const frameDecl = useMemo<SurfaceHeaderDeclaration | null>(
@@ -799,7 +856,26 @@ export function FileViewer({
           {renderReview(displayedFile, reviewKind)}
         </ReviewFileDraftContext.Provider>
       ) : fileType === "pdf" ? (
-        <PdfFileViewer file={displayedFile} />
+        <PdfFileViewer
+          file={displayedFile}
+          editable={pdfEditing.editing}
+          saving={pdfEditing.savePending}
+          hasDigitalSignature={pdfEditing.hasDigitalSignature}
+          needsSignedWriteConsent={pdfEditing.needsSignedWriteConsent}
+          sigWarningDismissed={!pdfEditing.needsSignedWriteConsent}
+          suppressSigWarning={
+            !pdfEditing.signedDecisionRequired &&
+            (pdfEditing.confirmingSave || Boolean(pendingLeave))
+          }
+          onDismissSigWarning={pdfEditing.grantSignedWriteConsent}
+          onDiscardEdits={() => pdfEditing.cancel("discarded")}
+          onSaveCopy={() => void pdfEditing.saveCopy()}
+          onRegisterBridge={pdfEditing.registerBridge}
+          onDirtyChange={pdfEditing.reportDirty}
+          onDigitalSignatureDetected={pdfEditing.reportDigitalSignature}
+          onFindReady={onFindReady}
+          onOpenDefault={onOpenDefault ? (p) => void onOpenDefault(p) : undefined}
+        />
       ) : fileType === "image" ? (
         <ImageFileViewer file={displayedFile} />
       ) : isStubPreviewType(fileType) ? (
@@ -873,7 +949,7 @@ export function FileViewer({
       className="file-viewer file-preview"
       data-frame-owns-mode={frameOwnsMode && frameDecl ? "true" : undefined}
       data-version-preview={versionPreview ? "true" : "false"}
-      data-file-editing={fileEditing.editing ? "true" : "false"}
+      data-file-editing={activeEditing ? "true" : "false"}
       ref={viewerRef}
     >
       <OpenFileTabs
@@ -914,19 +990,19 @@ export function FileViewer({
       {!loading && !error && displayedFile ? (
         <div
           className="file-mode-bar"
-          data-file-mode={fileEditing.editing ? "edit" : "read"}
-          data-file-readonly={staticReadOnlyReason || fileEditing.openError ? "true" : "false"}
+          data-file-mode={activeEditing ? "edit" : "read"}
+          data-file-readonly={staticReadOnlyReason || activeOpenError ? "true" : "false"}
         >
           <div className="file-mode-controls">
             <div className="file-mode-switch" role="group" aria-label="File mode">
               <button
                 type="button"
                 className="file-mode-option"
-                aria-pressed={!fileEditing.editing}
+                aria-pressed={!activeEditing}
                 aria-label="Read mode"
-                disabled={fileEditing.editing && (fileEditing.savePending || fileEditing.opening)}
+                disabled={activeEditing && (activeSavePending || activeOpening)}
                 onClick={requestReadMode}
-                title={fileEditing.editing ? "Switch to Read mode" : "Reading file"}
+                title={activeEditing ? "Switch to Read mode" : "Reading file"}
               >
                 <BookOpen className="file-mode-glyph" aria-hidden="true" />
                 <span>Read</span>
@@ -934,15 +1010,15 @@ export function FileViewer({
               <button
                 type="button"
                 className="file-mode-option file-preview-edit-toggle"
-                aria-pressed={fileEditing.editing}
-                aria-busy={fileEditing.opening}
+                aria-pressed={activeEditing}
+                aria-busy={activeOpening}
                 aria-label="Edit file"
-                disabled={!fileEditing.editing && editDisabled}
-                onClick={fileEditing.editing ? undefined : beginEditing}
+                disabled={!activeEditing && editDisabled}
+                onClick={activeEditing ? undefined : beginEditing}
                 title={editTitle}
               >
                 <Pencil className="file-mode-glyph" aria-hidden="true" />
-                <span>{fileEditing.opening && !fileEditing.editing ? "Opening…" : "Edit"}</span>
+                <span>{activeOpening && !activeEditing ? "Opening…" : "Edit"}</span>
               </button>
             </div>
             {reviewAvailable && (
@@ -1053,15 +1129,15 @@ export function FileViewer({
           </div>
         </div>
       ))}
-      {!versionPreview && !fileEditing.editing && fileEditing.openError && file ? (
+      {!versionPreview && !activeEditing && activeOpenError && file ? (
         <div className="file-readonly-banner" role="alert">
           <div className="file-readonly-banner-label">
             <Lock aria-hidden="true" size={13} />
-            <span>{fileEditing.openError}</span>
+            <span>{activeOpenError}</span>
           </div>
           <Button
             aria-label="Dismiss notice"
-            onClick={fileEditing.dismissOpenError}
+            onClick={isPdfFile ? pdfEditing.dismissOpenError : fileEditing.dismissOpenError}
             size="xs"
             variant="ghost"
           >
@@ -1090,28 +1166,28 @@ export function FileViewer({
           </div>
         </div>
       ) : null}
-      {fileEditing.editing && file ? (
+      {activeEditing && file ? (
         <FileEditBar
-          confirmingSave={fileEditing.confirmingSave}
-          dirty={fileEditing.dirty}
-          error={fileEditing.error}
+          confirmingSave={activeConfirmingSave}
+          dirty={activeDirty}
+          error={activeError}
           fileName={fileName(file.path)}
-          savePending={fileEditing.savePending}
-          writer={fileEditing.writer}
-          busy={fileEditing.opening}
+          savePending={activeSavePending}
+          writer={isPdfFile ? "workspace" : fileEditing.writer}
+          busy={activeOpening}
           pendingLeave={pendingLeave}
           onKeepEditing={handleKeepEditing}
           onDiscardAndLeave={handleDiscardAndLeave}
           onSaveAndLeave={() => void handleSaveAndLeave()}
           onChooseWorkspaceSave={
-            fileEditing.canChooseWorkspaceSave
+            !isPdfFile && fileEditing.canChooseWorkspaceSave
               ? () => void fileEditing.chooseWorkspaceSave()
               : undefined
           }
-          onCancel={() => fileEditing.cancel()}
+          onCancel={() => (isPdfFile ? pdfEditing.cancel() : fileEditing.cancel())}
           onCancelSave={handleCancelSave}
-          onConfirmSave={() => void fileEditing.confirmSave()}
-          onRequestSave={() => fileEditing.requestSave()}
+          onConfirmSave={() => void (isPdfFile ? pdfEditing.confirmSave() : fileEditing.confirmSave())}
+          onRequestSave={() => (isPdfFile ? pdfEditing.requestSave() : fileEditing.requestSave())}
         />
       ) : null}
       {htmlPreviewPlan?.hasRemoteContent && displayedFile ? (

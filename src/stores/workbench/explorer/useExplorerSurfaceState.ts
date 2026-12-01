@@ -591,6 +591,34 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     [assertLiveSelection, explorer, readSelected, treeResult?.active_directory, treeResult?.working_dir],
   );
 
+  // Binary workspace edit preparation: binds to the live selection, takes a
+  // fresh visit-tagged host read of the selected spelling so cached tabs and
+  // symlinks go through real host admission, and returns the exact selected
+  // spelling + pane admission token.
+  const prepareBinaryFileEdit = useCallback(
+    async (file: WorkspaceFileReadResult): Promise<{ selectedPath: string; visitId: string }> => {
+      assertLiveSelection(file);
+      const visit = fileVisitRef.current;
+      const selectedPath = activePathRef.current ?? file.path;
+      const visitId = visitIdRef.current;
+      const fresh = await readSelected(
+        selectedPath,
+        treeResult?.working_dir ?? treeResult?.active_directory ?? null,
+        visit,
+      );
+      if (fileVisitRef.current !== visit) throw retired();
+      if (fresh.path !== file.path) {
+        setPreviewCache((current) => ({ ...current, [fresh.path]: fresh }));
+        setActiveFile(fresh);
+        throw new Error(
+          "This path now names a different file than the one shown. It is shown now. Press Edit again.",
+        );
+      }
+      return { selectedPath, visitId };
+    },
+    [assertLiveSelection, readSelected, treeResult?.active_directory, treeResult?.working_dir],
+  );
+
   // Chooses the writer when the edit begins; the binding never changes after.
   const openFileEdit = useCallback<OpenFileEdit>(
     async (file) => {
@@ -878,6 +906,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     fileVisit,
     openFileEdit,
     openWorkspaceFileEdit,
+    prepareBinaryFileEdit,
     fileError,
     fileLoading,
     openFile,

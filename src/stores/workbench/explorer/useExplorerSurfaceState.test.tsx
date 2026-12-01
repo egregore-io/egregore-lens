@@ -1356,4 +1356,46 @@ describe("useExplorerSurfaceState", () => {
     expect(result.current.activeFile?.path).toBe("/repo/scaffold-arrived.md");
     expect(result.current.activeFile?.contents).toBe("# Arrived");
   });
+
+  it("prepareBinaryFileEdit takes a fresh visit-tagged read with the selected spelling and exact pane editOwner", async () => {
+    const { contract } = createFilesStateHarness("files-binary-prepare");
+    const pdfPreview = {
+      path: "/repo/real.pdf",
+      contents: "",
+      lines: 0,
+      tokens: 0,
+      binary: true,
+      truncated: false,
+      size_bytes: 512,
+    };
+    mockReadFile.mockResolvedValue(pdfPreview);
+
+    const { result } = renderHook(() =>
+      useExplorerSurfaceState({
+        instanceState: contract,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.openFile({
+        name: "link.pdf",
+        path: "/repo/link.pdf",
+        is_dir: false,
+      });
+    });
+
+    mockReadFile.mockClear();
+    const prepared = await act(async () =>
+      result.current.prepareBinaryFileEdit(pdfPreview),
+    );
+
+    expect(prepared).toEqual({
+      selectedPath: "/repo/link.pdf",
+      visitId: result.current.editOwner,
+    });
+    expect(mockReadFile).toHaveBeenCalledWith(
+      "/repo/link.pdf",
+      expect.objectContaining({ visitId: result.current.editOwner }),
+    );
+  });
 });

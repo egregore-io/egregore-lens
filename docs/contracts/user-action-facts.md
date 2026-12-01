@@ -65,9 +65,14 @@ and the draft is kept.
 
 **Workspace route.** The session-independent workspace door:
 `workspace.begin_file_edit(path, visit_id)` and
-`workspace.save_file_edit(grant_id, path, content, action_id, confirmed, visit_id)`.
-A workspace save is not a PACT edit, version, restore point or Sync to
-context.
+`workspace.save_file_edit(grant_id, path, content, action_id, confirmed, visit_id)`
+for UTF-8 text files (up to 2 MiB), plus the binary workspace door
+`workspace.begin_binary_file_edit(path, visit_id)`,
+`workspace.stage_binary_edit_chunk(grant_id, upload_id, offset, data_base64, total_bytes, visit_id)`,
+`workspace.save_binary_file_edit(grant_id, path, action_id, confirmed, visit_id, content_base64 | upload_id, expected_sha256)`,
+and `workspace.save_binary_file_copy(source_path, copy_path?, action_id, confirmed, visit_id, content_base64 | upload_id, expected_sha256)`
+for binary documents such as PDFs (up to 50 MiB). A workspace save is not a PACT edit,
+version, restore point or Sync to context.
 
 ### Where the host admits a file
 
@@ -228,9 +233,50 @@ between the final check (step 4) and the rename (step 5), that write is replaced
 The Lens process lock does not exclude other editors.
 
 Each `action_id` keeps the receipt of the request that published (or found
-its exact bytes already on disk). The same request again (same grant, path
-and text) returns that receipt, marked `replayed`. Any other request with the
-same `action_id` is refused (`action_reused`).
+its exact bytes already on disk), fenced to its owner (`visit_id`) and
+operation kind (`text_save`, `binary_save`, or `binary_copy`). The same
+request again (same owner, operation kind, grant or source identity, path,
+and payload identity) returns that receipt, marked `replayed`. Any other
+request with the same `action_id` — including a different owner, path, or
+payload — is refused (`action_reused`) without mutating disk or consuming an
+unrelated staged upload.
+
+### Binary workspace edit and copy (T-584 / T-519)
+
+Binary documents (such as PDFs) use the same host admission (`admit_file_edit`
+with the Files pane visit token), grant binding, lock, staging, metadata
+preservation, and atomic rename rules as the text workspace writer, with a
+50 MiB ceiling and bounded chunked transport (1 MiB raw per IPC chunk):
+
+1. `workspace.begin_binary_file_edit` runs the full C30 admission and target
+   checks (existing singly-linked regular file, writable, metadata readable
+   and keepable, size `<= 50 MiB`), streams the file's SHA-256 and exact byte
+   size, and mints a binary grant (`binary: true`, `max_bytes: 50 MiB`). A
+   binary grant is refused on `save_file_edit`, and a text grant is refused on
+   `save_binary_file_edit`.
+2. `workspace.stage_binary_edit_chunk` streams sequential chunks into a
+   private `0600` temporary upload buffer bound to the grant and visit owner,
+   enforcing the 50 MiB cap.
+3. `workspace.save_binary_file_edit` checks the owner-fenced idempotency
+   ledger **before** popping or consuming `upload_id`: an identical replay of
+   a committed staged save returns the recorded receipt (`replayed: true`)
+   even after the upload buffer has been consumed, while a conflicting reuse
+   of `action_id` (different owner, grant, path, upload, or checksum) is
+   refused (`action_reused`) without consuming any upload or touching disk.
+   For a new save, it verifies the grant and visit owner before consuming the
+   payload, checks the optional SHA-256, re-evaluates every Begin condition,
+   stages and syncs the complete file with the original mode/owner/group/xattrs,
+   publishes with one `os.replace`, and syncs the directory.
+4. `workspace.save_binary_file_copy` creates a brand-new sibling copy in the
+   same folder without modifying the original (e.g., for signed PDFs). It
+   consults and records the same owner-fenced idempotency ledger keyed by
+   `action_id` before choosing a sibling filename or writing disk, so an
+   identical replay returns the exact recorded path (`replayed: true`) and
+   never creates a second sibling file. New copies are staged privately
+   (`0600`), given mode `(source_mode & 0o666) & ~umask` via `os.fchmod`
+   before publication so permissions are never wider than the source (a `0600`
+   source always produces a `0600` copy with no group/other window), and
+   published exclusively without overwriting existing files.
 
 ### Whole text across the transport (T-517)
 

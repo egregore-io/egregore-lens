@@ -838,6 +838,212 @@ export async function saveWorkspaceFileEdit(input: {
   });
 }
 
+export const MAX_BINARY_WORKSPACE_EDIT_BYTES = 50 * 1024 * 1024;
+const BINARY_IPC_CHUNK_BYTES = 1024 * 1024;
+const SINGLE_SHOT_BINARY_MAX_BYTES = 2 * 1024 * 1024;
+
+export interface WorkspaceBinaryFileEditBeginResult {
+  path: string;
+  editable: boolean;
+  reason: string | null;
+  grant_id: string | null;
+  size_bytes: number | null;
+  sha256: string | null;
+  max_bytes: number | null;
+}
+
+export interface WorkspaceBinaryChunkResult {
+  path: string;
+  offset: number;
+  size_bytes: number;
+  total_bytes: number;
+  eof: boolean;
+  data_base64: string;
+}
+
+export interface WorkspaceBinaryStageResult {
+  upload_id: string;
+  received_bytes: number;
+}
+
+export interface WorkspaceBinaryFileCopyResult {
+  path: string;
+  status: "saved" | "refused" | "failed" | "uncertain";
+  refusal: WorkspaceFileEditRefusal | null;
+  message: string | null;
+  replayed?: boolean;
+  size_bytes: number | null;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const parts: string[] = [];
+  const sliceSize = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += sliceSize) {
+    const slice = bytes.subarray(offset, offset + sliceSize);
+    parts.push(String.fromCharCode(...slice));
+  }
+  return btoa(parts.join(""));
+}
+
+function base64ToBytes(encoded: string): Uint8Array {
+  const raw = atob(encoded);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) {
+    out[i] = raw.charCodeAt(i);
+  }
+  return out;
+}
+
+async function sha256HexOfBytes(bytes: Uint8Array): Promise<string | null> {
+  try {
+    if (!globalThis.crypto?.subtle) return null;
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const digest = await globalThis.crypto.subtle.digest("SHA-256", copy.buffer);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  } catch {
+    return null;
+  }
+}
+
+export async function beginWorkspaceBinaryFileEdit(
+  path: string,
+  visitId: string | null,
+): Promise<WorkspaceBinaryFileEditBeginResult> {
+  return invokeBackend<WorkspaceBinaryFileEditBeginResult>("workspace.begin_binary_file_edit", {
+    path,
+    cwd: null,
+    visit_id: visitId,
+  });
+}
+
+export async function readWorkspaceBinaryFile(path: string): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  let offset = 0;
+  let totalLength = 0;
+  for (let guard = 0; guard < 128; guard += 1) {
+    const chunk = await invokeBackend<WorkspaceBinaryChunkResult>("workspace.read_binary_file_chunk", {
+      path,
+      offset,
+      length: BINARY_IPC_CHUNK_BYTES,
+      cwd: null,
+    });
+    const decoded = chunk.data_base64 ? base64ToBytes(chunk.data_base64) : new Uint8Array(0);
+    chunks.push(decoded);
+    totalLength += decoded.byteLength;
+    offset += decoded.byteLength;
+    if (chunk.eof || decoded.byteLength === 0) break;
+  }
+  const merged = new Uint8Array(totalLength);
+  let pos = 0;
+  for (const part of chunks) {
+    merged.set(part, pos);
+    pos += part.byteLength;
+  }
+  return merged;
+}
+
+export async function saveWorkspaceBinaryFileEdit(input: {
+  grantId: string;
+  path: string;
+  bytes: Uint8Array;
+  actionId: string;
+  visitId: string | null;
+}): Promise<WorkspaceFileEditSaveResult> {
+  const expectedSha256 = await sha256HexOfBytes(input.bytes);
+  if (input.bytes.byteLength <= SINGLE_SHOT_BINARY_MAX_BYTES) {
+    return invokeBackend<WorkspaceFileEditSaveResult>("workspace.save_binary_file_edit", {
+      grant_id: input.grantId,
+      path: input.path,
+      action_id: input.actionId,
+      confirmed: true,
+      visit_id: input.visitId,
+      content_base64: bytesToBase64(input.bytes),
+      upload_id: null,
+      expected_sha256: expectedSha256,
+    });
+  }
+  let uploadId: string | null = null;
+  for (let offset = 0; offset < input.bytes.byteLength; offset += BINARY_IPC_CHUNK_BYTES) {
+    const slice = input.bytes.subarray(offset, offset + BINARY_IPC_CHUNK_BYTES);
+    const staged: WorkspaceBinaryStageResult = await invokeBackend<WorkspaceBinaryStageResult>(
+      "workspace.stage_binary_edit_chunk",
+      {
+        grant_id: input.grantId,
+        upload_id: uploadId,
+        offset,
+        data_base64: bytesToBase64(slice),
+        total_bytes: input.bytes.byteLength,
+        visit_id: input.visitId,
+      },
+    );
+    uploadId = staged.upload_id;
+  }
+  return invokeBackend<WorkspaceFileEditSaveResult>("workspace.save_binary_file_edit", {
+    grant_id: input.grantId,
+    path: input.path,
+    action_id: input.actionId,
+    confirmed: true,
+    visit_id: input.visitId,
+    content_base64: null,
+    upload_id: uploadId,
+    expected_sha256: expectedSha256,
+  });
+}
+
+export async function saveWorkspaceBinaryFileCopy(input: {
+  sourcePath: string;
+  copyPath?: string | null;
+  bytes: Uint8Array;
+  actionId: string;
+  visitId: string | null;
+  grantId?: string | null;
+}): Promise<WorkspaceBinaryFileCopyResult> {
+  const expectedSha256 = await sha256HexOfBytes(input.bytes);
+  if (input.bytes.byteLength <= SINGLE_SHOT_BINARY_MAX_BYTES || !input.grantId) {
+    return invokeBackend<WorkspaceBinaryFileCopyResult>("workspace.save_binary_file_copy", {
+      source_path: input.sourcePath,
+      copy_path: input.copyPath ?? null,
+      action_id: input.actionId,
+      confirmed: true,
+      visit_id: input.visitId,
+      cwd: null,
+      content_base64: bytesToBase64(input.bytes),
+      upload_id: null,
+      expected_sha256: expectedSha256,
+    });
+  }
+  let uploadId: string | null = null;
+  for (let offset = 0; offset < input.bytes.byteLength; offset += BINARY_IPC_CHUNK_BYTES) {
+    const slice = input.bytes.subarray(offset, offset + BINARY_IPC_CHUNK_BYTES);
+    const staged: WorkspaceBinaryStageResult = await invokeBackend<WorkspaceBinaryStageResult>(
+      "workspace.stage_binary_edit_chunk",
+      {
+        grant_id: input.grantId,
+        upload_id: uploadId,
+        offset,
+        data_base64: bytesToBase64(slice),
+        total_bytes: input.bytes.byteLength,
+        visit_id: input.visitId,
+      },
+    );
+    uploadId = staged.upload_id;
+  }
+  return invokeBackend<WorkspaceBinaryFileCopyResult>("workspace.save_binary_file_copy", {
+    source_path: input.sourcePath,
+    copy_path: input.copyPath ?? null,
+    action_id: input.actionId,
+    confirmed: true,
+    visit_id: input.visitId,
+    cwd: null,
+    content_base64: null,
+    upload_id: uploadId,
+    expected_sha256: expectedSha256,
+  });
+}
+
 export async function readWorkspaceTree(
   path: string,
   options: {

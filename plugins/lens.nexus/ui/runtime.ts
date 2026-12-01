@@ -3462,6 +3462,7 @@ export class NexusUi {
       string,
       { row: HistoryRow; legacySource: string | null }
     >();
+    let openUnkeyed: { kind: "text" | "thinking"; row: HistoryRow } | null = null;
     // An unread stretch of history before a record marks the next drawn row
     // (the record itself may draw nothing, such as a turn end).
     let gapPending = false;
@@ -3476,9 +3477,11 @@ export class NexusUi {
       const renderedRaw = rawOverlapKeys?.has(eventKey) ?? false;
       if (renderedRaw) {
         textItems.clear();
+        openUnkeyed = null;
       }
       if (breaks.has(rowIdentity(event))) {
         textItems.clear();
+        openUnkeyed = null;
         // Unkeyed legacy compaction markers cannot be safely correlated across an unread gap.
         openLegacyCompactionsBySource.clear();
         openKeyedCompactionsInWindow.clear();
@@ -3488,6 +3491,7 @@ export class NexusUi {
       }
       const document = savedHookDocument(event);
       if (!document) {
+        openUnkeyed = null;
         if (!renderedRaw && unresolved) push(unresolved(event));
         continue;
       }
@@ -3782,21 +3786,42 @@ export class NexusUi {
         }
         continue;
       }
-      if ((kind === "text" || (unresolved && kind === "thinking")) && typeof data.text === "string") {
+      if ((kind === "text" || kind === "thinking") && typeof data.text === "string") {
         // Overlap intervals render raw saved evidence directly; never absorb
         // into or from a representative that the renderer replaces with raw().
         if (renderedRaw) continue;
-        const rawItemId =
-          typeof data.itemId === "string" && data.itemId.trim()
-            ? data.itemId
-            : typeof data.item_id === "string" && data.item_id.trim()
-              ? data.item_id
-              : null;
-        const itemKey = rawItemId !== null ? `${kind}\u0000${rawItemId}` : null;
-        const existing = itemKey !== null ? textItems.get(itemKey) : undefined;
-        if (existing) {
-          existing.body += data.text;
-          if (existing.when <= 0 && event.when > 0) existing.when = event.when;
+        if (kind === "thinking" && !unresolved) {
+          // Channel switch: a thinking block closes an open unkeyed text block
+          // even when thinking rows themselves are omitted (followingHistory).
+          openUnkeyed = null;
+          continue;
+        }
+        const rawItemId = savedHookItemId(data);
+        if (rawItemId !== null) {
+          openUnkeyed = null;
+          const itemKey = `${kind}\u0000${rawItemId}`;
+          const existing = textItems.get(itemKey);
+          if (existing) {
+            existing.body += data.text;
+            if (existing.when <= 0 && event.when > 0) existing.when = event.when;
+            continue;
+          }
+          const row: HistoryRow = {
+            ...base,
+            ...agentFields,
+            body: data.text,
+            tool: null,
+            ...(kind === "thinking" ? { channel: "reasoning" as const } : {}),
+          };
+          textItems.set(itemKey, row);
+          push(row);
+          continue;
+        }
+        if (openUnkeyed && openUnkeyed.kind === kind) {
+          openUnkeyed.row.body += data.text;
+          if (openUnkeyed.row.when <= 0 && event.when > 0) {
+            openUnkeyed.row.when = event.when;
+          }
           continue;
         }
         const row: HistoryRow = {
@@ -3806,12 +3831,16 @@ export class NexusUi {
           tool: null,
           ...(kind === "thinking" ? { channel: "reasoning" as const } : {}),
         };
-        if (itemKey !== null) textItems.set(itemKey, row);
+        openUnkeyed = { kind, row };
         push(row);
       } else if (kind === "user_input" && typeof data.text === "string") {
         textItems.clear();
+        openUnkeyed = null;
         push({ ...base, author: me, authorKind: "human", mine: true, presence: null,
           currentWork: null, body: data.text, tool: null });
+      } else if (kind === "turn_end") {
+        openUnkeyed = null;
+        if (unresolved) push(unresolved(event));
       } else if (kind === "tool_call" && typeof data.id === "string" && data.id) {
         const existing = tools.get(data.id);
         const previous = existing?.tool;
@@ -3828,11 +3857,17 @@ export class NexusUi {
           existing.tool = tool;
           continue;
         }
+        // Only a brand-new tool call closes an open unkeyed text/thinking block;
+        // updates/completions for an existing tool call never split it.
+        openUnkeyed = null;
         const row: HistoryRow = { ...base, ...agentFields, body: "", tool };
         tools.set(data.id, row);
         push(row);
-      } else if (unresolved) {
-        push(unresolved(event));
+      } else if (isTransparentHookDocument(kind, data)) {
+        if (unresolved) push(unresolved(event));
+      } else {
+        openUnkeyed = null;
+        if (unresolved) push(unresolved(event));
       }
     }
     return rows;
@@ -3938,6 +3973,19 @@ export class NexusUi {
       mergeLivePrefixEnd: number;
       keyedMergeAnchors: Array<{ saved: number; live: number }> | null;
     }> = [];
+    const newSavedToolIndices = new Set<number>();
+    {
+      const seenTools = new Set<string>();
+      for (let i = 0; i < saved.length; i++) {
+        const doc = savedHookDocument(saved[i]!);
+        if (doc?.kind === "tool_call" && typeof doc.data.id === "string" && doc.data.id) {
+          if (!seenTools.has(doc.data.id)) {
+            seenTools.add(doc.data.id);
+            newSavedToolIndices.add(i);
+          }
+        }
+      }
+    }
     const rawOverlapKeys = new Set<string>();
     {
       let scanSaved = 0;
@@ -3991,32 +4039,48 @@ export class NexusUi {
               const firstIndexByItemId = new Map<string, number>();
               let count = 0;
               let allKeyed = true;
+              let openUnkeyed: { counted: boolean } | null = null;
               if (turnEndAt < 0) {
                 return { count: 0, itemIds, firstIndexByItemId, allKeyed: false };
               }
               for (let i = scanSaved; i < turnEndAt; i++) {
                 const doc = savedHookDocument(saved[i]!);
-                if (doc?.kind !== "text" || typeof doc.data.text !== "string") {
+                if (!doc) {
+                  openUnkeyed = null;
                   continue;
                 }
-                const rawItemId =
-                  typeof doc.data.itemId === "string" && doc.data.itemId.trim()
-                    ? doc.data.itemId.trim()
-                    : typeof doc.data.item_id === "string" && doc.data.item_id.trim()
-                      ? doc.data.item_id.trim()
-                      : null;
+                const { kind, data } = doc;
+                if (isTransparentHookDocument(kind, data)) {
+                  continue;
+                }
+                if (kind === "tool_call" && typeof data.id === "string" && data.id) {
+                  if (newSavedToolIndices.has(i)) openUnkeyed = null;
+                  continue;
+                }
+                if (kind !== "text" || typeof data.text !== "string") {
+                  openUnkeyed = null;
+                  continue;
+                }
+                const rawItemId = savedHookItemId(data);
                 if (rawItemId !== null && !firstIndexByItemId.has(rawItemId)) {
                   firstIndexByItemId.set(rawItemId, i);
                 }
-                if (!doc.data.text.trim()) {
-                  continue;
-                }
                 if (rawItemId !== null) {
+                  openUnkeyed = null;
+                  if (!data.text.trim()) {
+                    continue;
+                  }
                   if (itemIds.has(rawItemId)) continue;
                   itemIds.add(rawItemId);
-                } else {
-                  allKeyed = false;
+                  count += 1;
+                  continue;
                 }
+                openUnkeyed ??= { counted: false };
+                if (!data.text.trim() || openUnkeyed.counted) {
+                  continue;
+                }
+                openUnkeyed.counted = true;
+                allKeyed = false;
                 count += 1;
               }
               return {
@@ -8202,6 +8266,28 @@ function hashString(value: string, seed: number): string {
     hash = Math.imul(hash, 16777619);
   }
   return (hash >>> 0).toString(36);
+}
+
+function savedHookItemId(data: Record<string, unknown>): string | null {
+  if (typeof data.itemId === "string" && data.itemId.trim()) {
+    return data.itemId.trim();
+  }
+  if (typeof data.item_id === "string" && data.item_id.trim()) {
+    return data.item_id.trim();
+  }
+  return null;
+}
+
+function isTransparentHookDocument(
+  kind: string,
+  data: Record<string, unknown>,
+): boolean {
+  return (
+    kind === "compaction" ||
+    (kind === "thinking" && data.status === "compaction") ||
+    kind === "commands" ||
+    kind === "plan"
+  );
 }
 
 function observeEventKey(event: NexusStreamRow): string {

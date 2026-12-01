@@ -1692,3 +1692,333 @@ it("T-616 R7 (Bob R5 + R6): partial repair requires positive same-item ID correl
   );
   expect(outOfOrderTexts).toEqual(["Shared question", "Reply C", "Reply A"]);
 });
+
+it("T-659: coalesces unkeyed Claude MessageDisplay table chunks across followingHistory, saved-only history, and completed saved turns", async () => {
+  vi.useFakeTimers();
+  const chunks = [
+    "Here's who's on what right now:\n\n| Agent | Working on |\n",
+    "|---|---|\n",
+    "\n",
+    "| **@vega** | T-659 unkeyed text coalesce |\n",
+    "| **@nel** | Review gate |\n",
+  ];
+  const savedEvents = [
+    savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-table", text: "Who is on what?" } }, 10),
+    ...chunks.map((text, idx) =>
+      savedHookEvent(2 + idx, { kind: "text", data: { text } }, idx === 0 ? 0 : 20 + idx),
+    ),
+    savedHookEvent(2 + chunks.length, { kind: "turn_end", data: { reason: "completed" } }, 30),
+  ];
+
+  // 1) followingHistory === true (stuck live stream)
+  {
+    const { ui } = setupCustom({
+      memberAgent: "claude",
+      initialTail: { live: false, turnActive: false, events: [] },
+      initialTranscript: {
+        events: savedEvents,
+        head: { root_id: "file-claude", revision: savedEvents.length },
+        cursors: { before: null, after: null },
+        has_before: false,
+        has_after: false,
+      },
+    });
+    await ui.store.refresh();
+    const key = ui.sessionLaneKey("trisha", authority);
+    const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+    try {
+      await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(following(ui, key)).toBe(true);
+      const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+      const agentTexts = rows.filter((row) => !row.mine && !row.tool && !row.channel);
+      expect(agentTexts).toHaveLength(1);
+      expect(agentTexts[0]?.body).toBe(chunks.join(""));
+      expect(agentTexts[0]?.when).toBe(21);
+    } finally {
+      release();
+    }
+  }
+
+  // 2) saved-only history with followingHistory === false (no live anchor)
+  {
+    const { ui } = setupCustom({ memberAgent: "claude" });
+    await ui.store.refresh();
+    const key = ui.sessionLaneKey("trisha", authority);
+    ui.sessionStream.seed(key, savedEvents as never, false, 0, {
+      canonicalRowIds: savedEvents.map((e) => e.id),
+      canonicalContent: savedEvents as never,
+      hasBefore: false,
+      hasAfter: false,
+      beforeCursor: null,
+      headRootId: "file-claude",
+      headRevision: savedEvents.length,
+    });
+    expect(following(ui, key)).toBe(false);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const agentTexts = rows.filter((row) => !row.mine && !row.tool && !row.channel && !row.evidence);
+    expect(agentTexts).toHaveLength(1);
+    expect(agentTexts[0]?.body).toBe(chunks.join(""));
+  }
+
+  // 3) completed saved turn superseding partial live reply after user_input anchor + turn_end
+  {
+    const { ui } = setupCustom({
+      memberAgent: "claude",
+      initialTail: {
+        live: true,
+        turnActive: false,
+        events: [
+          { id: "live-u-table", messageId: "u-table", role: "operator", when: 10, text: "Who is on what?" },
+          { id: "live-partial-table", role: "agent", when: 21, text: "Here's who's on what right now:", settled: false },
+        ],
+      },
+      initialTranscript: {
+        events: savedEvents,
+        head: { root_id: "file-claude", revision: savedEvents.length },
+        cursors: { before: null, after: null },
+        has_before: false,
+        has_after: false,
+      },
+    });
+    await ui.store.refresh();
+    const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+    try {
+      await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+      const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+      const contract = buildNexusChatContract({
+        chatPlane: createChatPlaneContract(),
+        mode: "session",
+        target: "trisha",
+        operatorName: "Earl",
+        inFlight: false,
+        onSubmit: async () => undefined,
+        rows,
+      });
+      const visibleTexts = contract.core.transcript.rows.flatMap((row) =>
+        row.kind === "message" && "content" in row && row.renderKind !== "provider_reasoning"
+          ? [row.content]
+          : [],
+      );
+      expect(visibleTexts).toEqual(["Who is on what?", chunks.join("")]);
+    } finally {
+      release();
+    }
+  }
+});
+
+it("T-659: respects boundaries for unkeyed text coalescing and keeps transparent updates + existing tool updates non-splitting", async () => {
+  const { ui } = setupCustom({ memberAgent: "claude" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+
+  // Transparent records (compaction, legacy thinking/compaction, commands, plan) and
+  // an update to an already-started tool_call must NOT split an open unkeyed text block.
+  // Boundaries (thinking, brand-new tool_call, keyed itemId, user_input, turn_end, error) MUST split it.
+  const firstWindow = [
+    savedHookEvent(1, { kind: "tool_call", data: { id: "t-existing", tool: "Read", status: "in_progress" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { text: "Part A " } }, 11),
+    savedHookEvent(3, { kind: "commands", data: { commands: [] } }, 12),
+    savedHookEvent(4, { kind: "plan", data: { entries: [] } }, 13),
+    savedHookEvent(5, { kind: "compaction", data: { operationId: "cmp-1", phase: "started", trigger: "auto" } }, 14),
+    savedHookEvent(6, { kind: "thinking", data: { status: "compaction", phase: "pre", trigger: "auto", text: "" } }, 15),
+    savedHookEvent(7, { kind: "tool_call", data: { id: "t-existing", tool: "Read", status: "completed", content: "ok" } }, 16),
+    savedHookEvent(8, { kind: "text", data: { text: "Part B" } }, 17),
+    // Thinking block must split even when followingHistory is true (thinking rows omitted).
+    savedHookEvent(9, { kind: "thinking", data: { text: "Internal step" } }, 18),
+    savedHookEvent(10, { kind: "text", data: { text: "After thinking" } }, 19),
+    // Keyed item closes unkeyed block and later unkeyed text starts a fresh block.
+    savedHookEvent(11, { kind: "text", data: { itemId: "keyed-1", text: "Keyed msg" } }, 20),
+    savedHookEvent(12, { kind: "text", data: { text: "After keyed" } }, 21),
+    // Brand-new tool_call splits unkeyed text.
+    savedHookEvent(13, { kind: "tool_call", data: { id: "t-new", tool: "Bash", status: "completed" } }, 22),
+    savedHookEvent(14, { kind: "text", data: { text: "After new tool" } }, 23),
+    // turn_end splits unkeyed text.
+    savedHookEvent(15, { kind: "turn_end", data: {} }, 24),
+    savedHookEvent(16, { kind: "text", data: { text: "After turn_end" } }, 25),
+    // error splits unkeyed text.
+    savedHookEvent(17, { kind: "error", data: { message: "boom" } }, 26),
+    savedHookEvent(18, { kind: "text", data: { text: "After error" } }, 27),
+    // user_input splits unkeyed text.
+    savedHookEvent(19, { kind: "user_input", data: { text: "Next prompt" } }, 28),
+    savedHookEvent(20, { kind: "text", data: { text: "Before gap" } }, 29),
+  ];
+  ui.sessionStream.seed(key, firstWindow as never, false, 0, {
+    canonicalRowIds: firstWindow.map((e) => e.id),
+    canonicalContent: firstWindow as never,
+    hasBefore: false,
+    hasAfter: false,
+    beforeCursor: null,
+    headRootId: "file-claude",
+    headRevision: 20,
+  });
+  const secondWindow = [
+    savedHookEvent(30, { kind: "text", data: { text: "After gap" } }, 40),
+  ];
+  ui.sessionStream.seed(key, secondWindow as never, false, ui.sessionStream.getSnapshot(key).revision, {
+    canonicalRowIds: secondWindow.map((e) => e.id),
+    canonicalContent: secondWindow as never,
+    hasBefore: true,
+    hasAfter: false,
+    beforeCursor: { rowId: "c30" },
+    headRootId: "file-claude",
+    headRevision: 30,
+  });
+
+  // Check both followingHistory === true and followingHistory === false
+  ui.sessionStream.setFollowingHistory(key, true);
+  let rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  expect(
+    rows
+      .filter((r) => !r.tool && !r.channel && !r.evidence)
+      .map((r) => ({ body: r.body, mine: r.mine, gapBefore: Boolean(r.gapBefore) })),
+  ).toEqual([
+    { body: "Part A Part B", mine: false, gapBefore: false },
+    { body: "After thinking", mine: false, gapBefore: false },
+    { body: "Keyed msg", mine: false, gapBefore: false },
+    { body: "After keyed", mine: false, gapBefore: false },
+    { body: "After new tool", mine: false, gapBefore: false },
+    { body: "After turn_end", mine: false, gapBefore: false },
+    { body: "After error", mine: false, gapBefore: false },
+    { body: "Next prompt", mine: true, gapBefore: false },
+    { body: "Before gap", mine: false, gapBefore: false },
+    { body: "After gap", mine: false, gapBefore: true },
+  ]);
+
+  ui.sessionStream.setFollowingHistory(key, false);
+  rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  expect(
+    rows
+      .filter((r) => !r.tool && !r.channel && !r.evidence)
+      .map((r) => ({ body: r.body, mine: r.mine, gapBefore: Boolean(r.gapBefore) })),
+  ).toEqual([
+    { body: "Part A Part B", mine: false, gapBefore: false },
+    { body: "After thinking", mine: false, gapBefore: false },
+    { body: "Keyed msg", mine: false, gapBefore: false },
+    { body: "After keyed", mine: false, gapBefore: false },
+    { body: "After new tool", mine: false, gapBefore: false },
+    { body: "After turn_end", mine: false, gapBefore: false },
+    { body: "After error", mine: false, gapBefore: false },
+    { body: "Next prompt", mine: true, gapBefore: false },
+    { body: "Before gap", mine: false, gapBefore: false },
+    { body: "After gap", mine: false, gapBefore: true },
+  ]);
+  expect(rows.filter((r) => r.channel === "reasoning").map((r) => r.body)).toEqual([
+    "Internal step",
+  ]);
+});
+
+it("T-659: unkeyed text does not merge across a rawOverlapKeys overlap interval", async () => {
+  const anchorTool = { id: "tool-overlap-anchor", name: "Read", status: "completed", args: "{}", result: "ok" };
+  const saved = [
+    savedHookEvent(1, { kind: "text", data: { text: "Prefix chunk 1 " } }, 10),
+    savedHookEvent(2, { kind: "text", data: { text: "Prefix chunk 2." } }, 11),
+    savedHookEvent(3, { kind: "tool_call", data: anchorTool }, 12),
+    // In this interval, live has a settled unkeyed text row (1) and saved has an incomplete
+    // unkeyed multi-chunk reply (no turn_end), so it falls back to raw overlap.
+    savedHookEvent(4, { kind: "text", data: { text: "Middle overlap 1 " } }, 13),
+    savedHookEvent(5, { kind: "text", data: { text: "Middle overlap 2." } }, 14),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "claude",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      events: [
+        { id: "tool:tool-overlap-anchor", role: "tool", when: 12, text: "", tool: anchorTool },
+        { id: "live-mid", role: "agent", when: 13, text: "Observed middle", settled: true },
+      ],
+    },
+    initialTranscript: {
+      events: saved,
+      head: { root_id: "file-claude", revision: saved.length },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const visibleTexts = rows
+      .filter((row) => !row.evidence && !row.tool)
+      .map((row) => row.body);
+    expect(visibleTexts).toEqual(["Prefix chunk 1 Prefix chunk 2.", "Observed middle"]);
+  } finally {
+    release();
+  }
+});
+
+it("T-659: savedTurnTextStats counts a multi-chunk unkeyed reply as 1 text message and does not falsely supersede a settled live reply after a tool anchor", async () => {
+  const anchorTool = { id: "tool-stats-anchor", name: "Bash", status: "completed", args: "ls", result: "ok" };
+  const savedEvents = [
+    savedHookEvent(1, { kind: "tool_call", data: anchorTool }, 10),
+    savedHookEvent(2, { kind: "text", data: { text: "| Agent | State |\n" } }, 11),
+    savedHookEvent(3, { kind: "text", data: { text: "|---|---|\n" } }, 12),
+    savedHookEvent(4, { kind: "text", data: { text: "\n" } }, 13),
+    savedHookEvent(5, { kind: "text", data: { text: "| @vega | active |\n" } }, 14),
+    savedHookEvent(6, { kind: "turn_end", data: {} }, 15),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "claude",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      events: [
+        { id: "tool:tool-stats-anchor", role: "tool", when: 10, text: "", tool: anchorTool },
+        // Distinct settled live text: because savedTurnTextCount === 1 === livePrefixTextCount
+        // (and anchorKind === "tool_call", not "user_input"), saved must NOT supersede live!
+        { id: "live-settled-msg", role: "agent", when: 14, text: "Settled live message", settled: true },
+      ],
+    },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-claude", revision: savedEvents.length },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const visibleTexts = rows
+      .filter((row) => !row.evidence && !row.tool)
+      .map((row) => row.body);
+    expect(visibleTexts).toEqual(["Settled live message"]);
+  } finally {
+    release();
+  }
+});
+
+it("T-659: waitingRequestContext returns the full coalesced unkeyed reply", async () => {
+  const savedEvents = [
+    savedHookEvent(1, { kind: "user_input", data: { text: "Who is on what?" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { text: "| Agent | Task |\n" } }, 20),
+    savedHookEvent(3, { kind: "text", data: { text: "|---|---|\n" } }, 21),
+    savedHookEvent(4, { kind: "text", data: { text: "| @vega | T-659 |" } }, 22),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "claude",
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-claude", revision: savedEvents.length },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+
+  const context = await ui.waitingRequestContext("trisha", { ...authority, gatewayUrl: gateway }, Date.now());
+  const fullReply = "| Agent | Task |\n|---|---|\n| @vega | T-659 |";
+  expect(context.lastMessage).toBe(fullReply);
+  expect(context.steps).toEqual([
+    { kind: "user", text: "Who is on what?" },
+    { kind: "agent", text: fullReply },
+  ]);
+});

@@ -309,11 +309,21 @@ before switching. The existing attachment continues serving any other views.
 Shared providers without a fresh-screen guarantee may restore a view from a complete
 retained stream, with PTY geometry applied in stream order. This replay is bounded.
 Legacy name-only endpoints stay on their original attachment. When no complete replay
-is available, the source fails, or the replacement fails during restoration, the pane
-uses its terminal error display. Recovery sends no input or PTY resize commands.
-This includes renderer-generated replies. The replacement remains in recovery
-through retained replay or until the fresh source confirms readiness under §9.
-A renderer failure during that phase ends recovery regardless of elapsed time.
+is available, the source fails, or replacement initialization fails, the pane uses its
+terminal error display. Recovery sends no input or PTY resize commands. This includes
+renderer-generated replies. The replacement remains in recovery through retained replay
+or until the fresh source confirms readiness under §9.
+
+To prevent pinned `ghostty-vt` WASM page-integrity traps (`UnmarkedStyleRow`,
+`MissingHyperlinkData`) on v1 adopted and v2 mux snapshots, the engine adapter normalizes
+incoming VT streams before WASM parsing: bounding distinct SGR styles below Ghostty's
+per-page StyleSet capacity-growth threshold, stripping unused OSC 8 hyperlinks, and
+rewriting `ESC c` (RIS) into a safe primary-screen reset. If a restored snapshot still
+faults during standard recovery (after engine initialization succeeds), the pane
+escalates once to a bounded `safe-redraw` recovery phase (stripping SGR/hyperlink/REP
+hazards while remaining silent on input and resize until ready) so restore does not leave
+the pane blank; a failure during `safe-redraw` or engine initialization ends recovery
+regardless of elapsed time.
 
 Full-screen clears and alternate-screen changes repaint the affected grid from Ghostty's
 current cells, including when a control sequence crosses output chunks. Ghostty owns

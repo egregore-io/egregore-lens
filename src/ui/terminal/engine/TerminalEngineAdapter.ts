@@ -3,12 +3,16 @@
  * shape; the concrete Ghostty VT engine is reached exclusively through
  * `wtermGhosttyAdapter`, so no other file imports `@wterm/*`.
  */
+export type TerminalStreamMode = "normal" | "safe-redraw";
+
 export type TerminalEngineOptions = {
   cols: number;
   rows: number;
   autoResize?: boolean;
   /** When false, keystrokes are not forwarded (read-only viewer). */
   writable: boolean;
+  /** VT stream normalization mode; `"safe-redraw"` strips SGR/hyperlink hazards during fallback recovery. */
+  streamMode?: TerminalStreamMode;
   onData(data: string): void;
   onResize?: (cols: number, rows: number) => void;
   onTitle(title: string): void;

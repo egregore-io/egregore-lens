@@ -4,6 +4,7 @@ import "@wterm/dom/css";
 // Resolve the VT WASM through Vite's asset pipeline. The package default URL
 // resolves to an unserved path under Vite/Electron and receives index.html.
 import ghosttyWasmUrl from "../../../../node_modules/@wterm/ghostty/wasm/ghostty-vt.wasm?url";
+import { GhosttyStreamNormalizer } from "./ghosttyStreamNormalizer";
 import type {
   TerminalEngineAdapter,
   TerminalFitResult,
@@ -214,11 +215,14 @@ export async function createWtermGhosttyAdapter(
       guard(() => setupRenderer(cols, rows));
     };
   }
+  const normalizer = new GhosttyStreamNormalizer(options.streamMode ?? "normal");
   const write = terminal.write.bind(terminal);
   terminal.write = (data) => {
     guard(() => {
+      const normalized = normalizer.process(data);
+      if (normalized.byteLength === 0) return;
       const wasAlternate = core.usingAltScreen();
-      write(data);
+      write(normalized);
       if (wasAlternate !== core.usingAltScreen()) invalidateAll();
     });
   };

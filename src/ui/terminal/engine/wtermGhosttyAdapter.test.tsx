@@ -281,6 +281,171 @@ it.each(["deferred WASM trap", "integrity violation", "write WASM trap"])("repai
   }
 });
 
+function buildT664MuxSnapshot(hostVersion: "v1-adopted" | "v2"): string {
+  const cols = 100;
+  const rows = 24;
+  let out = "\x1b[?25l\x1b[?1049l\x1b[0m\x1b[H\x1b[2J\x1b[3J";
+  for (let i = 0; i < 1_976; i += 1) {
+    const k = i % 220;
+    out += `  \x1b[0;38;2;${(k * 7) % 256};${(k * 13) % 256};${(k * 29) % 256}m${hostVersion} history ${i}\x1b[0m\r\n`;
+  }
+  for (let r = 0; r < rows; r += 1) {
+    out += `  \x1b[0;38;2;${(r * 11) % 256};180;90m${hostVersion} screen row ${r}\x1b[0m`;
+    if (r < rows - 1) out += "\r\n";
+  }
+  out += "\x1b[0m\x1b[?2004h\x1b[?1l\x1b[?7h";
+  out += hostVersion === "v2"
+    ? `\x1b[${rows};${cols}H\x1b[0;38;2;255;80;20m!\x1b[0m`
+    : `\x1b[${rows};1H`;
+  out += "\x1b[?25h";
+  return out;
+}
+
+it.each<"v1-adopted" | "v2">(["v1-adopted", "v2"])(
+  "T-664: restores a 2,000-line multi-style %s mux snapshot cleanly in TerminalPane without page integrity violation",
+  async (hostVersion) => {
+    const endpoint = {
+      providerId: "lens.plugins.nexus.terminal",
+      endpointId: `session:["http://gateway","agent-t664","session-${hostVersion}"]`,
+      writable: true,
+      resizePty: false,
+    };
+    const bytes = new TextEncoder();
+    const snapshot = buildT664MuxSnapshot(hostVersion);
+    const close = vi.fn();
+    const connect = vi.fn(async (): Promise<TerminalConnection> => {
+      let output: ((data: Uint8Array) => void) | undefined;
+      let size: ((value: { cols: number; rows: number }) => void) | undefined;
+      return {
+        replayStrategy: "fresh-connection",
+        onOutput(listener) {
+          output = listener;
+          return () => { output = undefined; };
+        },
+        onSize(listener) {
+          size = listener;
+          return () => { size = undefined; };
+        },
+        async start() {
+          size!({ cols: 100, rows: 24 });
+          output!(bytes.encode(snapshot));
+        },
+        write: vi.fn(),
+        resize: vi.fn(),
+        close,
+      };
+    });
+    registerTerminalProvider(endpoint.providerId, { connect });
+    const view = render(<TerminalPane pane={{
+      id: `terminal-${hostVersion}`, kind: "terminal", slot: "main", chrome: "main", active: true,
+      title: "Terminal", terminalBinding: { endpoint },
+    }} />);
+    try {
+      await waitFor(() => {
+        const text = renderedScreen(view.container);
+        expect(text).toContain(`${hostVersion} screen row 0`);
+        expect(text).toContain(`${hostVersion} screen row 23`);
+      });
+      expect(view.queryByRole("alert")).toBeNull();
+      expect(connect).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      clearTerminalSessionsForTest();
+      clearTerminalProvidersForTest();
+    }
+  },
+);
+
+it.each<"v1-adopted" | "v2">(["v1-adopted", "v2"])(
+  "T-664: escalates once to safe-redraw fallback instead of blanking the pane if a %s snapshot faults during standard recovery",
+  async (hostVersion) => {
+    const originalWrite = GhosttyCore.prototype.writeRaw;
+    // Simulate an unforeseen styled-snapshot integrity violation on the first two mounts
+    // (initial + standard recovery) while safe-redraw strips SGR and succeeds cleanly.
+    const writeRaw = vi.spyOn(GhosttyCore.prototype, "writeRaw").mockImplementation(function (this: GhosttyCore, data) {
+      const decoded = new TextDecoder().decode(data);
+      if (decoded.includes("\x1b[0;38;2;")) {
+        console.log("[ghostty-vt]", "page integrity violation y=1 x=2 row not marked as styled");
+      }
+      originalWrite.call(this, data);
+    });
+
+    const endpoint = {
+      providerId: "lens.plugins.nexus.terminal",
+      endpointId: `session:["http://gateway","agent-fallback","session-${hostVersion}"]`,
+      writable: true,
+      resizePty: true,
+    };
+    const bytes = new TextEncoder();
+    const write = vi.fn();
+    const resize = vi.fn();
+    const close = vi.fn();
+    const snapshot =
+      "\x1b[?25l\x1b[?1049l\x1b[0m\x1b[H\x1b[2J\x1b[3J" +
+      `  \x1b[0;38;2;200;100;50m${hostVersion} live screen\x1b[0m\r\n` +
+      (hostVersion === "v2"
+        ? "  \x1b[0;38;2;120;180;240mready v2\x1b[0m\x1b[2;10H\x1b[0;38;2;120;180;240m2\x1b[0m\x1b[?25h"
+        : "  \x1b[0;38;2;120;180;240mready v1\x1b[0m\x1b[2;10H\x1b[?25h");
+
+    let confirmSafeRedrawReady!: () => void;
+    const safeRedrawReady = new Promise<void>((resolve) => { confirmSafeRedrawReady = resolve; });
+    const connect = vi.fn(async (): Promise<TerminalConnection> => {
+      const attempt = connect.mock.calls.length;
+      let output: ((data: Uint8Array) => void) | undefined;
+      let size: ((value: { cols: number; rows: number }) => void) | undefined;
+      return {
+        replayStrategy: "fresh-connection",
+        onOutput(listener) {
+          output = listener;
+          return () => { output = undefined; };
+        },
+        onSize(listener) {
+          size = listener;
+          return () => { size = undefined; };
+        },
+        async start() {
+          size!({ cols: 40, rows: 6 });
+          output!(bytes.encode(snapshot));
+          if (attempt === 3) {
+            await safeRedrawReady;
+          }
+        },
+        write,
+        resize,
+        close,
+      };
+    });
+    registerTerminalProvider(endpoint.providerId, { connect });
+    const view = render(<TerminalPane pane={{
+      id: `terminal-fallback-${hostVersion}`, kind: "terminal", slot: "main", chrome: "main", active: true,
+      title: "Terminal", terminalBinding: { endpoint },
+    }} />);
+    try {
+      await waitFor(() => {
+        const text = renderedScreen(view.container);
+        expect(text).toContain(`${hostVersion} live screen`);
+      });
+      expect(view.queryByRole("alert")).toBeNull();
+      expect(connect).toHaveBeenCalledTimes(3);
+
+      // Recovery stays silent on input while safe-redraw readiness is pending.
+      const input = view.container.querySelector("textarea")!;
+      fireEvent.keyDown(input, { key: "k", ctrlKey: true });
+      expect(write).not.toHaveBeenCalled();
+
+      await act(async () => confirmSafeRedrawReady());
+      fireEvent.keyDown(input, { key: "k", ctrlKey: true });
+      expect(write).toHaveBeenCalledWith("\x0b");
+    } finally {
+      confirmSafeRedrawReady();
+      view.unmount();
+      clearTerminalSessionsForTest();
+      clearTerminalProvidersForTest();
+      writeRaw.mockRestore();
+    }
+  },
+);
+
 it.each(["frame", "other field"])("keeps focus on the %s when the popped-out WTerm finishes loading", async (target) => {
   const view = render(<>
     <input aria-label="Other field" />

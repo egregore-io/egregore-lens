@@ -703,6 +703,46 @@ describe("TerminalPane", () => {
     }
   });
 
+  it("T-664: escalates once to safe-redraw on a repeated write/integrity fault, then fails closed if safe-redraw also faults", async () => {
+    const factory = vi.mocked(createWtermGhosttyAdapter);
+    const pendingStarts: Array<() => void> = [];
+    const connect = vi.fn(async () => {
+      const attempt = connect.mock.calls.length;
+      return {
+        replayStrategy: "fresh-connection" as const,
+        onOutput(listener: (data: string) => void) { listener("live"); return vi.fn(); },
+        onSize() { return vi.fn(); },
+        start: attempt === 1
+          ? async () => undefined
+          : () => new Promise<void>((resolve) => { pendingStarts.push(resolve); }),
+        write: vi.fn(), resize: vi.fn(), close: vi.fn(),
+      };
+    });
+    registerTerminalProvider(pane.terminalBinding.endpoint.providerId, { connect });
+    const view = render(<TerminalPane pane={pane} />);
+    try {
+      await waitFor(() => expect(factory).toHaveBeenCalledTimes(1));
+
+      // 1st fault -> standard recovery
+      await act(async () => factory.mock.calls[0]![1].onError?.(new Error("page integrity violation y=1 x=2 row not marked as styled")));
+      await waitFor(() => expect(factory).toHaveBeenCalledTimes(2));
+      expect(factory.mock.calls[1]![1].streamMode).toBeUndefined();
+
+      // 2nd fault while standard recovery is still restoring -> escalates ONCE to safe-redraw
+      await act(async () => factory.mock.calls[1]![1].onError?.(new Error("page integrity violation y=1 x=2 row not marked as styled")));
+      await waitFor(() => expect(factory).toHaveBeenCalledTimes(3));
+      expect(factory.mock.calls[2]![1].streamMode).toBe("safe-redraw");
+
+      // 3rd fault while safe-redraw is restoring -> fails closed, never creates a 4th engine
+      await act(async () => factory.mock.calls[2]![1].onError?.(new Error("safe-redraw fault")));
+      await waitFor(() => expect(view.getByRole("alert").textContent).toContain("Terminal screen recovery failed: safe-redraw fault"));
+      expect(factory).toHaveBeenCalledTimes(3);
+    } finally {
+      for (const resolve of pendingStarts) resolve();
+      view.unmount();
+    }
+  });
+
   it("removes a failed view when a complete replay is unavailable", async () => {
     let output!: (data: string | Uint8Array) => void;
     const connect = vi.fn(async () => ({

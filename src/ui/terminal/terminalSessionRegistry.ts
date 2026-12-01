@@ -23,6 +23,7 @@ type GridSize = { cols: number; rows: number };
 type ReplayEntry = { data: OutputChunk } | GridSize;
 type ErrorListener = (error: string | null) => void;
 type ViewerState = "active" | "passive";
+type RecoveryPhase = "idle" | "standard" | "safe-redraw";
 
 const AUTOMATIC_CSI_RESPONSE_PATTERNS: readonly RegExp[] = [
   // DSR / CPR (\x1b[0n, \x1b[?6n reply, \x1b[1;1R)
@@ -257,7 +258,12 @@ class TerminalConnectionSession {
   private readonly mountingViews = new Set<TerminalView>();
   private readonly mountWaiters = new Set<() => void>();
 
-  constructor(key: string, binding: TerminalPaneBinding, private readonly cacheable = true) {
+  constructor(
+    key: string,
+    binding: TerminalPaneBinding,
+    private readonly cacheable = true,
+    private readonly inheritedFreshConnection = false,
+  ) {
     this.key = key;
     this.binding = binding;
   }
@@ -278,7 +284,7 @@ class TerminalConnectionSession {
   }
 
   prefersFreshConnection(): boolean {
-    return this.connection?.replayStrategy === "fresh-connection";
+    return this.inheritedFreshConnection || this.connection?.replayStrategy === "fresh-connection";
   }
 
   forceDispose(): void {
@@ -308,7 +314,7 @@ class TerminalConnectionSession {
 
   recoverySessionFor(view: TerminalView): TerminalConnectionSession | null {
     if (this.prefersFreshConnection()) {
-      const fresh = new TerminalConnectionSession(this.key, this.binding, false);
+      const fresh = new TerminalConnectionSession(this.key, this.binding, false, true);
       fresh.cols = this.cols;
       fresh.rows = this.rows;
       // Rebuild the viewer at the source size. Only the normal pane resize path
@@ -667,7 +673,8 @@ class TerminalView {
   private engine: TerminalEngineAdapter | null = null;
   private disposed = false;
   private faultQueued = false;
-  private recovering = false;
+  private recoveryPhase: RecoveryPhase = "idle";
+  private mountGeneration = 0;
   private lastRecoveryAt = -Infinity;
   private replaying = false;
   private errorMessage: string | null = null;
@@ -678,6 +685,10 @@ class TerminalView {
   private pendingClaimGeneration: number | null = null;
   private deferredResizeWhileUnfocused = false;
   private readonly inputClassifier = new TerminalInputActivityClassifier();
+
+  private get recovering(): boolean {
+    return this.recoveryPhase !== "idle";
+  }
 
   constructor(
     private session: TerminalConnectionSession,
@@ -801,13 +812,16 @@ class TerminalView {
   }
 
   async mount(): Promise<void> {
+    const mountGen = ++this.mountGeneration;
     const { cols, rows } = this.session.replayGridSize();
+    const streamMode = this.recoveryPhase === "safe-redraw" ? "safe-redraw" : "normal";
     try {
       const engine = await createWtermGhosttyAdapter(this.host, {
         cols,
         rows,
         autoResize: false,
         writable: this.session.writable,
+        ...(streamMode === "safe-redraw" ? { streamMode } : {}),
         onData: (data) => {
           // WTerm sends human keys and protocol replies through the same callback.
           if (this.disposed || this.faultQueued || this.replaying || this.recovering) return;
@@ -815,9 +829,9 @@ class TerminalView {
           this.session.writeInput(data);
         },
         onTitle: () => undefined,
-        onError: (error) => this.handleEngineError(error),
+        onError: (error) => this.handleEngineError(error, false),
       });
-      if (this.disposed) {
+      if (this.disposed || this.mountGeneration !== mountGen) {
         engine.dispose();
         return;
       }
@@ -844,15 +858,16 @@ class TerminalView {
       this.replaying = true;
       this.session.replayTo(this);
       this.replaying = false;
-      if (this.faultQueued) return;
+      if (this.faultQueued || this.mountGeneration !== mountGen) return;
       const readiness = this.session.registerView(this);
       // Fresh attachments can deliver output during start(), before readiness is confirmed.
       if (this.recovering && readiness) await readiness;
-      if (this.disposed || this.faultQueued) return;
-      this.recovering = false;
+      if (this.disposed || this.faultQueued || this.mountGeneration !== mountGen) return;
+      this.recoveryPhase = "idle";
     } catch (error) {
       this.replaying = false;
-      this.handleEngineError(error);
+      if (this.mountGeneration !== mountGen) return;
+      this.handleEngineError(error, !this.engine);
       return;
     }
     // Panes that may drive the pty watch their own geometry (debounced — a drag emits a
@@ -863,9 +878,10 @@ class TerminalView {
     }
   }
 
-  private handleEngineError(error: unknown): void {
+  private handleEngineError(error: unknown, fromMountInit = false): void {
     if (this.disposed || this.faultQueued) return;
     this.faultQueued = true;
+    this.mountGeneration += 1;
     if (this.resizeDebounce) clearTimeout(this.resizeDebounce);
     this.resizeDebounce = null;
     // Let WTerm/IPC unwind before detaching listeners or destroying the engine.
@@ -873,17 +889,28 @@ class TerminalView {
       if (this.disposed) return;
       this.disposeEngine();
       const now = performance.now();
-      const recovery = !this.recovering && now - this.lastRecoveryAt >= RENDER_RECOVERY_COOLDOWN_MS
-        ? this.session.recoverySessionFor(this)
-        : null;
-      if (!recovery) {
+      let nextPhase: RecoveryPhase | null = null;
+      if (
+        this.recoveryPhase === "idle" &&
+        now - this.lastRecoveryAt >= RENDER_RECOVERY_COOLDOWN_MS
+      ) {
+        nextPhase = "standard";
+      } else if (this.recoveryPhase === "standard" && !fromMountInit) {
+        // A renderer fault during standard recovery means the restored snapshot itself
+        // triggered a Ghostty trap; escalate once to safe-redraw mode before failing closed.
+        nextPhase = "safe-redraw";
+      }
+      const recovery = nextPhase ? this.session.recoverySessionFor(this) : null;
+      if (!nextPhase || !recovery) {
         const detail = error instanceof Error ? error.message : String(error);
         this.fail(`Terminal screen recovery failed: ${detail}`);
         return;
       }
-      this.lastRecoveryAt = now;
+      if (nextPhase === "standard") {
+        this.lastRecoveryAt = now;
+      }
       this.session = recovery;
-      this.recovering = true;
+      this.recoveryPhase = nextPhase;
       this.faultQueued = false;
       void this.mount();
     });

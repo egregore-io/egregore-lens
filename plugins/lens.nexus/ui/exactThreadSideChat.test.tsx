@@ -92,7 +92,7 @@ describe("exact thread side chat: identity", () => {
     const target = exactThreadSideChatTarget(OPS, "project-7");
     expect(target).toEqual({
       extensionId: "lens.nexus",
-      surfaceId: "nexus-side-chat",
+      surfaceId: "nexus-conversation",
       params: { mode: "thread", target: "ops", gatewayUrl: A, projectId: "project-7" },
       title: "# ops",
       chatBinding: {
@@ -115,12 +115,13 @@ describe("exact thread side chat: identity", () => {
     expect(copyBoundedChatBinding(longest)).toEqual({ ok: true, binding: longest });
   });
 
-  it("names only params the manifest's right-slot side chat restores", async () => {
+  it("names only params the manifest's unified conversation surface restores", async () => {
     const manifest = (await import("../lens-plugin.json")).default as {
-      contributes: { surfaces: Array<{ id: string; slot: string; restorableParams?: string[] }> };
+      contributes: { surfaces: Array<{ id: string; slot: string; presentation?: string; restorableParams?: string[] }> };
     };
-    const surface = manifest.contributes.surfaces.find((candidate) => candidate.id === "nexus-side-chat")!;
-    expect(surface.slot).toBe("right");
+    const surface = manifest.contributes.surfaces.find((candidate) => candidate.id === "nexus-conversation")!;
+    expect(surface.slot).toBe("main");
+    expect(surface.presentation).toBe("chat");
     const params = Object.keys(exactThreadSideChatTarget(OPS, "project-7").params);
     expect(params.every((key) => surface.restorableParams!.includes(key))).toBe(true);
   });

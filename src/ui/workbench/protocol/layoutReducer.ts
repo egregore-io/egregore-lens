@@ -1,5 +1,6 @@
 import {
   isOptionalRegion,
+  TILING_REGION_IDS,
   type FloatingOverlay,
   type MaximizedSurface,
   type OptionalRegionId,
@@ -40,7 +41,11 @@ import {
   chatPaneBindingEquals,
   chatPaneBindingKey,
   chatPaneBindingSurfaceIdKind,
+  EGREGORE_SESSION_RESOLVER_ID,
+  egregoreSessionChatBinding,
+  egregoreSessionIdFromTargetBinding,
   normalizeChatPaneBinding,
+  type ChatPaneBinding,
 } from "./chatPaneBinding";
 import { enforceSurfaceOpenInputPolicy } from "./surfaceOpenInputContract";
 import {
@@ -440,13 +445,150 @@ export function defaultClosePolicy(
   return "close-leaf";
 }
 
+const NEXUS_PLUGIN_ID = "lens.nexus";
+const NEXUS_CONVERSATION_SURFACE_ID = "nexus-conversation";
+const NEXUS_LEGACY_SIDE_CHAT_SURFACE_ID = "nexus-side-chat";
+const NEXUS_CONVERSATION_RESOLVER_ID = "lens.nexus.conversation";
+
+function isLegacyNexusSideChat(surface: {
+  kind: SurfaceKind;
+  extensionId?: string;
+  extensionSurfaceId?: string;
+}): boolean {
+  return (
+    surface.kind === "extension" &&
+    surface.extensionId === NEXUS_PLUGIN_ID &&
+    surface.extensionSurfaceId === NEXUS_LEGACY_SIDE_CHAT_SURFACE_ID
+  );
+}
+
+function synthesizeLegacyNexusConversationBinding(
+  params: Readonly<Record<string, unknown>> | undefined,
+): ChatPaneBinding | undefined {
+  if (!params) return undefined;
+  const rawMode = params.mode;
+  const mode =
+    rawMode === "session" || rawMode === "dm" || rawMode === "thread"
+      ? rawMode
+      : null;
+  if (!mode) return undefined;
+  const target =
+    typeof params.target === "string" && params.target.trim()
+      ? params.target.trim()
+      : "";
+  const gatewayUrl =
+    typeof params.gatewayUrl === "string" && params.gatewayUrl.trim()
+      ? params.gatewayUrl.trim()
+      : "";
+  const agentId =
+    typeof params.agentId === "string" && params.agentId.trim()
+      ? params.agentId.trim()
+      : "";
+  const sessionId =
+    typeof params.sessionId === "string" && params.sessionId.trim()
+      ? params.sessionId.trim()
+      : "";
+  const me =
+    typeof params.me === "string" && params.me.trim() ? params.me.trim() : "";
+  const threadId =
+    typeof params.threadId === "string" && params.threadId.trim()
+      ? params.threadId.trim()
+      : "";
+
+  if (mode === "session" && !me && gatewayUrl && agentId && sessionId) {
+    return {
+      resolverId: NEXUS_CONVERSATION_RESOLVER_ID,
+      target: { mode: "session", gatewayUrl, agentId, sessionId },
+    };
+  }
+  if (mode === "thread") {
+    if (!target) return undefined;
+    if (gatewayUrl) {
+      return {
+        resolverId: NEXUS_CONVERSATION_RESOLVER_ID,
+        target: {
+          mode: "thread",
+          gatewayUrl,
+          target,
+          ...(threadId ? { threadId } : {}),
+        },
+      };
+    }
+    return {
+      resolverId: NEXUS_CONVERSATION_RESOLVER_ID,
+      target: { mode: "thread", target },
+    };
+  }
+  if (!target) return undefined;
+  return {
+    resolverId: NEXUS_CONVERSATION_RESOLVER_ID,
+    target: {
+      mode,
+      target,
+      ...(agentId && sessionId ? { agentId, sessionId } : {}),
+      ...(gatewayUrl ? { gatewayUrl } : {}),
+      ...(me ? { me } : {}),
+    },
+  };
+}
+
+function normalizeSurfaceOpenInput(input: SurfaceOpenInput): SurfaceOpenInput {
+  let next = input;
+  if (isLegacyNexusSideChat(next)) {
+    next = {
+      ...next,
+      extensionSurfaceId: NEXUS_CONVERSATION_SURFACE_ID,
+    };
+  }
+  if (next.kind === "chat") {
+    const hasExplicitSessionId = next.sessionId !== undefined;
+    const rawSessionId =
+      typeof next.sessionId === "string" ? next.sessionId.trim() : "";
+    const boundSessionId = egregoreSessionIdFromTargetBinding(next.chatBinding);
+    if (rawSessionId) {
+      const bindingOutOfSync =
+        next.chatBinding === undefined ||
+        (next.chatBinding.resolverId === EGREGORE_SESSION_RESOLVER_ID &&
+          boundSessionId !== rawSessionId);
+      if (bindingOutOfSync || rawSessionId !== next.sessionId) {
+        next = {
+          ...next,
+          sessionId: rawSessionId,
+          ...(bindingOutOfSync
+            ? { chatBinding: egregoreSessionChatBinding(rawSessionId) }
+            : {}),
+        };
+      }
+    } else if (hasExplicitSessionId) {
+      if (
+        next.sessionId !== "" ||
+        next.chatBinding?.resolverId === EGREGORE_SESSION_RESOLVER_ID
+      ) {
+        next = {
+          ...next,
+          sessionId: "",
+          ...(next.chatBinding?.resolverId === EGREGORE_SESSION_RESOLVER_ID
+            ? { chatBinding: undefined }
+            : {}),
+        };
+      }
+    } else if (boundSessionId) {
+      next = {
+        ...next,
+        sessionId: boundSessionId,
+      };
+    }
+  }
+  return next;
+}
+
 function materializeSurface(
   input: SurfaceOpenInput,
   region: RegionId,
   ids: IdFactory,
   isRootMain: boolean,
 ): SurfaceInstance {
-  const checkedInput = enforceSurfaceOpenInputPolicy(input);
+  const checkedInput = enforceSurfaceOpenInputPolicy(normalizeSurfaceOpenInput(input));
   assertNavProvenance(region, checkedInput.navProvenance ?? { kind: "direct" });
   // Gate: exclusive claims must carry an exit. Throws with a precise message
   // so dynamic paths (e.g. layout.openSurface called at runtime) are caught.
@@ -502,9 +644,7 @@ function materializeSurface(
     ...(checkedInput.companionOf !== undefined
       ? { companionOf: checkedInput.companionOf }
       : {}),
-    ...(checkedInput.sessionId !== undefined
-      ? { sessionId: checkedInput.sessionId }
-      : {}),
+    ...(checkedInput.sessionId ? { sessionId: checkedInput.sessionId } : {}),
     ...(checkedInput.chatBinding !== undefined
       ? { chatBinding: checkedInput.chatBinding }
       : {}),
@@ -859,7 +999,7 @@ export function openSurface(
   input: SurfaceOpenInput,
   ids: IdFactory,
 ): OpenResult {
-  input = enforceSurfaceOpenInputPolicy(input);
+  input = enforceSurfaceOpenInputPolicy(normalizeSurfaceOpenInput(input));
   // Companion contract: a companion surface never opens without its owner
   // in the main region — the request is dropped, not deferred.
   if (
@@ -1041,7 +1181,7 @@ function refreshOpenedSurface(
   surfaceId: string,
   input: SurfaceOpenInput,
 ): WorkbenchLayoutState {
-  input = enforceSurfaceOpenInputPolicy(input);
+  input = enforceSurfaceOpenInputPolicy(normalizeSurfaceOpenInput(input));
   const surface = state.surfaces[surfaceId];
   if (!surface) return state;
   if (input.contextScopeBinding !== undefined) {
@@ -1052,6 +1192,11 @@ function refreshOpenedSurface(
       contextScopeBinding: input.contextScopeBinding,
     });
   }
+  const clearedChatSession =
+    input.kind === "chat" &&
+    input.sessionId !== undefined &&
+    !input.sessionId.trim() &&
+    input.chatBinding === undefined;
   return {
     ...state,
     surfaces: {
@@ -1071,10 +1216,21 @@ function refreshOpenedSurface(
         ...(input.companionOf !== undefined
           ? { companionOf: input.companionOf }
           : {}),
-        ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
-        ...(input.chatBinding !== undefined
-          ? { chatBinding: input.chatBinding }
-          : {}),
+        ...(clearedChatSession
+          ? {
+              sessionId: undefined,
+              ...(surface.chatBinding?.resolverId === EGREGORE_SESSION_RESOLVER_ID
+                ? { chatBinding: undefined }
+                : {}),
+            }
+          : {
+              ...(input.sessionId !== undefined
+                ? { sessionId: input.sessionId }
+                : {}),
+              ...(input.chatBinding !== undefined
+                ? { chatBinding: input.chatBinding }
+                : {}),
+            }),
         ...(input.paneContextBinding !== undefined
           ? { paneContextBinding: input.paneContextBinding }
           : {}),
@@ -1112,14 +1268,26 @@ function matchesCrossRegionSurface(
       chatPaneBindingEquals(surface.chatBinding, input.chatBinding)
     );
   }
-  return Boolean(
+  if (
     input.chatBinding &&
-      surface.chatBinding &&
-      chatPaneBindingEquals(surface.chatBinding, input.chatBinding),
-  );
+    surface.chatBinding &&
+    chatPaneBindingEquals(surface.chatBinding, input.chatBinding)
+  ) {
+    return true;
+  }
+  if (input.kind === "chat" && surface.kind === "chat" && !surface.chatBinding) {
+    const inputSessionId =
+      (typeof input.sessionId === "string" && input.sessionId.trim()) ||
+      egregoreSessionIdFromTargetBinding(input.chatBinding) ||
+      "";
+    const surfaceSessionId =
+      typeof surface.sessionId === "string" ? surface.sessionId.trim() : "";
+    return Boolean(inputSessionId && surfaceSessionId === inputSessionId);
+  }
+  return false;
 }
 
-function findCrossRegionMatch(
+export function findCrossRegionMatch(
   state: WorkbenchLayoutState,
   input: SurfaceOpenInput,
 ): { regionId: RegionId; surface: SurfaceInstance } | null {
@@ -1207,10 +1375,83 @@ export function replaceRegionSurface(
   input: SurfaceOpenInput,
   ids: IdFactory,
 ): OpenResult {
-  input = enforceSurfaceOpenInputPolicy({ ...input, regionAffinity: regionId });
+  input = enforceSurfaceOpenInputPolicy(
+    normalizeSurfaceOpenInput({ ...input, regionAffinity: regionId }),
+  );
   const cardinal = cardinalOccupant(state, regionId, input);
   if (cardinal) {
     return focusExistingSurface(state, regionId, cardinal, input, ids);
+  }
+  const crossRegion = findCrossRegionMatch(state, input);
+  if (crossRegion) {
+    const existingId = crossRegion.surface.id;
+    let next: WorkbenchLayoutState = {
+      ...state,
+      floating: state.floating.filter(
+        (overlay) => overlay.ref.surfaceId !== existingId,
+      ),
+    };
+    for (const region of Object.values(next.regions)) {
+      if (region.id === regionId) continue;
+      const cleanedTree = region.tree ? closeLeaf(region.tree, existingId) : null;
+      const cleanedPrevious = region.previousTree
+        ? closeLeaf(region.previousTree, existingId)
+        : null;
+      if (
+        cleanedTree === region.tree &&
+        cleanedPrevious === (region.previousTree ?? null)
+      ) {
+        continue;
+      }
+      if (cleanedTree === null && isOptionalRegion(region.id)) {
+        next = withRegion(next, region.id, {
+          ...cloneRegion(region),
+          mode: "closed",
+          tree: null,
+          previousTree: cleanedPrevious,
+          activeSurfaceId: null,
+        });
+      } else {
+        next = withRegion(next, region.id, {
+          ...cloneRegion(region),
+          tree: cleanedTree,
+          previousTree: cleanedPrevious,
+          activeSurfaceId: survivingSelection(cleanedTree, region.activeSurfaceId),
+        });
+      }
+    }
+    const targetRegion = cloneRegion(next.regions[regionId]);
+    const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId: existingId };
+    next = withRegion(next, regionId, {
+      ...targetRegion,
+      mode: "open",
+      tree: leaf,
+      activeSurfaceId: existingId,
+    });
+    next = {
+      ...next,
+      activeRegionId: regionId,
+      activeSurfaceId: existingId,
+      surfaces: {
+        ...next.surfaces,
+        [existingId]: {
+          ...crossRegion.surface,
+          regionAffinity: regionId,
+          ...(regionId === "main" && input.kind === "chat"
+            ? { closePolicy: input.closePolicy ?? "locked" }
+            : {}),
+        },
+      },
+    };
+    next = refreshOpenedSurface(next, existingId, input);
+    if (next.maximized && next.maximized.surfaceId !== existingId) {
+      next = clearMaximizedState(next);
+    }
+    const checked =
+      regionId === "main" && input.kind !== "chat"
+        ? next
+        : ensureMainInvariant(next, ids);
+    return { state: removeUnreferencedSurfaces(checked), surfaceId: existingId };
   }
   const region = cloneRegion(state.regions[regionId]);
   const surface = materializeSurface(
@@ -1257,7 +1498,7 @@ export function convertSurface(
 ): OpenResult {
   const current = state.surfaces[surfaceId];
   if (!current) return { state, surfaceId };
-  input = enforceSurfaceOpenInputPolicy(input);
+  input = enforceSurfaceOpenInputPolicy(normalizeSurfaceOpenInput(input));
   const regionId = current.regionAffinity;
   const region = cloneRegion(state.regions[regionId]);
   const existing =
@@ -1554,33 +1795,63 @@ export function moveSurface(
   targetSurfaceId?: string,
 ): WorkbenchLayoutState {
   const sourceRegionId = findSurfaceRegion(state, surfaceId);
-  if (!sourceRegionId || sourceRegionId === targetRegion) return state;
+  const preservedSourceRegionId = sourceRegionId
+    ? null
+    : ((["right", "bottom", "left"] as const).find((id) => {
+        const region = state.regions[id];
+        return (
+          region.mode !== "open" &&
+          Boolean(region.previousTree && findLeaf(region.previousTree, surfaceId))
+        );
+      }) ?? null);
+  if (sourceRegionId === targetRegion) return state;
+  if (!sourceRegionId && !preservedSourceRegionId) return state;
   const surface = state.surfaces[surfaceId];
   if (!surface) return state;
-  if (surface.closePolicy === "locked") return state;
+  // System/dock-right moves of an anchored bound chat out of main are safe
+  // because ensureMainInvariant keeps main populated with a fresh root chat.
+  const hasAnchoredChatIdentity =
+    Boolean(surface.chatBinding) ||
+    (surface.kind === "chat" &&
+      typeof surface.sessionId === "string" &&
+      surface.sessionId.trim().length > 0);
+  const unlockingBoundChatOutOfMain =
+    surface.closePolicy === "locked" &&
+    targetRegion !== "main" &&
+    hasAnchoredChatIdentity &&
+    surface.regionClaim !== "exclusive";
+  if (surface.closePolicy === "locked" && !unlockingBoundChatOutOfMain) return state;
   if (surface.regionClaim === "exclusive") return state;
   if (regionHasExclusiveOccupant(state, targetRegion, surfaceId)) return state;
   assertRegionHasCapacity(state, targetRegion, surface, surfaceId);
 
-  // Detach from source.
-  const source = cloneRegion(state.regions[sourceRegionId]);
-  const sourceTree = source.tree ? closeLeaf(source.tree, surfaceId) : null;
+  if (!sourceRegionId && preservedSourceRegionId === targetRegion) {
+    return focusSurface(
+      restoreRegion(state, targetRegion as OptionalRegionId, ids),
+      surfaceId,
+    );
+  }
 
-  let next: WorkbenchLayoutState;
-  if (sourceTree === null && isOptionalRegion(sourceRegionId)) {
-    next = withRegion(state, sourceRegionId, {
-      ...source,
-      mode: "closed",
-      tree: null,
-      previousTree: null,
-      activeSurfaceId: null,
-    });
-  } else {
-    next = withRegion(state, sourceRegionId, {
-      ...source,
-      tree: sourceTree,
-      activeSurfaceId: survivingSelection(sourceTree, source.activeSurfaceId),
-    });
+  let next: WorkbenchLayoutState = state;
+  if (sourceRegionId) {
+    // Detach from source.
+    const source = cloneRegion(state.regions[sourceRegionId]);
+    const sourceTree = source.tree ? closeLeaf(source.tree, surfaceId) : null;
+    if (sourceTree === null && isOptionalRegion(sourceRegionId)) {
+      next = withRegion(state, sourceRegionId, {
+        ...source,
+        mode: "closed",
+        tree: null,
+        previousTree: null,
+        activeSurfaceId: null,
+      });
+    } else {
+      next = withRegion(state, sourceRegionId, {
+        ...source,
+        tree: sourceTree,
+        activeSurfaceId: survivingSelection(sourceTree, source.activeSurfaceId),
+      });
+    }
   }
 
   // Defensively scrub any stale persisted duplicate from all other regions' trees
@@ -1616,7 +1887,13 @@ export function moveSurface(
   }
 
   // Re-home the surface affinity and attach to target.
-  const movedSurface: SurfaceInstance = { ...surface, regionAffinity: targetRegion };
+  const movedSurface: SurfaceInstance = {
+    ...surface,
+    regionAffinity: targetRegion,
+    ...(unlockingBoundChatOutOfMain
+      ? { closePolicy: defaultClosePolicy(targetRegion, false) }
+      : {}),
+  };
   next = { ...next, surfaces: { ...next.surfaces, [surfaceId]: movedSurface } };
 
   let target = cloneRegion(next.regions[targetRegion]);
@@ -2093,11 +2370,105 @@ export function resizeRegion(
   return withRegion(state, regionId, { ...region, size: clamped });
 }
 
+function migratePersistedChatSurface(surface: SurfaceInstance): {
+  surface: SurfaceInstance;
+  wasLegacySideChat: boolean;
+  synthesizedBinding: boolean;
+  hadLegacyNativeShape: boolean;
+} {
+  let next = surface;
+  let wasLegacySideChat = false;
+  let synthesizedBinding = false;
+  let hadLegacyNativeShape = false;
+
+  if (isLegacyNexusSideChat(next)) {
+    wasLegacySideChat = true;
+    next = {
+      ...next,
+      extensionSurfaceId: NEXUS_CONVERSATION_SURFACE_ID,
+      ...(next.presentation === undefined ? { presentation: "chat" } : {}),
+      ...(next.headerInset === undefined ? { headerInset: "under" } : {}),
+    };
+  }
+
+  if (
+    next.kind === "extension" &&
+    next.extensionId === NEXUS_PLUGIN_ID &&
+    next.extensionSurfaceId === NEXUS_CONVERSATION_SURFACE_ID &&
+    !next.chatBinding
+  ) {
+    const synthesized = synthesizeLegacyNexusConversationBinding(next.params);
+    if (synthesized) {
+      synthesizedBinding = true;
+      next = { ...next, chatBinding: synthesized };
+    }
+  }
+
+  if (next.kind === "chat") {
+    const rawSessionId =
+      typeof next.sessionId === "string" ? next.sessionId.trim() : "";
+    const boundSessionId = egregoreSessionIdFromTargetBinding(next.chatBinding);
+    const sessionId = rawSessionId || boundSessionId || "";
+    if (sessionId) {
+      const missingBinding = next.chatBinding === undefined;
+      const staleSessionBinding =
+        rawSessionId.length > 0 &&
+        next.chatBinding?.resolverId === EGREGORE_SESSION_RESOLVER_ID &&
+        boundSessionId !== rawSessionId;
+      const missingSessionId = !rawSessionId && boundSessionId !== null;
+      hadLegacyNativeShape = missingBinding || staleSessionBinding || missingSessionId;
+      if (
+        missingBinding ||
+        staleSessionBinding ||
+        missingSessionId ||
+        rawSessionId !== next.sessionId
+      ) {
+        next = {
+          ...next,
+          sessionId,
+          ...(missingBinding || staleSessionBinding
+            ? { chatBinding: egregoreSessionChatBinding(sessionId) }
+            : {}),
+        };
+      }
+    } else if (next.sessionId !== undefined) {
+      next = {
+        ...next,
+        sessionId: undefined,
+        ...(next.chatBinding?.resolverId === EGREGORE_SESSION_RESOLVER_ID
+          ? { chatBinding: undefined }
+          : {}),
+      };
+    }
+  }
+
+  return {
+    surface: next,
+    wasLegacySideChat,
+    synthesizedBinding,
+    hadLegacyNativeShape,
+  };
+}
+
+function isLegacyChatSingletonSlotId(surfaceId: string): boolean {
+  if (surfaceId === "chat") return true;
+  for (const region of TILING_REGION_IDS) {
+    if (
+      surfaceId === `extension:${NEXUS_PLUGIN_ID}:${NEXUS_LEGACY_SIDE_CHAT_SURFACE_ID}:${region}` ||
+      surfaceId === `extension:${NEXUS_PLUGIN_ID}:${NEXUS_CONVERSATION_SURFACE_ID}:${region}`
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Normalize legacy `chatBinding` targets through their registered resolver
- * normalizers and deduplicate any surfaces that resolve to the same chat
- * identity across regions, floating overlays, and preserved rail trees so one
- * chat always occupies at most one surface.
+ * normalizers, migrate retired `nexus-side-chat` surfaces and un-bound native
+ * `sessionId` chat panes onto canonical bindings, and deduplicate any surfaces
+ * that resolve to the same chat identity across regions, floating overlays,
+ * and preserved rail trees so one chat always occupies at most one surface.
  */
 export function normalizeLayoutChatBindings(
   state: WorkbenchLayoutState,
@@ -2149,8 +2520,19 @@ export function normalizeLayoutChatBindings(
   let normalizedSurfaces: Record<string, SurfaceInstance> | null = null;
 
   for (const surfaceId of orderedIds) {
-    const surface = state.surfaces[surfaceId];
-    if (!surface?.chatBinding) continue;
+    const original = state.surfaces[surfaceId];
+    if (!original) continue;
+    const migrated = migratePersistedChatSurface(original);
+    let surface = migrated.surface;
+
+    if (!surface.chatBinding) {
+      if (surface !== original) {
+        normalizedSurfaces ??= { ...state.surfaces };
+        normalizedSurfaces[surfaceId] = surface;
+      }
+      continue;
+    }
+
     let normalizedBinding;
     let bindingKey: string;
     let idKind: "canonical" | "legacy-alias" | null;
@@ -2159,8 +2541,24 @@ export function normalizeLayoutChatBindings(
       normalizedBinding = normalizeChatPaneBinding(surface.chatBinding);
       bindingKey = chatPaneBindingKey(normalizedBinding);
     } catch {
+      if (surface !== original) {
+        normalizedSurfaces ??= { ...state.surfaces };
+        normalizedSurfaces[surfaceId] = surface;
+      }
       continue;
     }
+
+    const migratedToAlias =
+      migrated.wasLegacySideChat ||
+      migrated.synthesizedBinding ||
+      migrated.hadLegacyNativeShape;
+    // Never coerce independently minted split IDs (idKind === null and not a
+    // legacy singleton slot) into "legacy-alias": pre-upgrade intentional split
+    // clones must migrate their binding/surfaceId cleanly and survive restore.
+    if (migratedToAlias && (idKind !== null || isLegacyChatSingletonSlotId(surfaceId))) {
+      idKind = "legacy-alias";
+    }
+
     const identityKey =
       surface.kind === "extension"
         ? `ext:${surface.extensionId ?? ""}:${surface.extensionSurfaceId ?? ""}:${bindingKey}`
@@ -2168,8 +2566,8 @@ export function normalizeLayoutChatBindings(
 
     // Independently minted panes (e.g. intentional Split right/down clones,
     // where idKind is null) are always preserved; only a pair of deterministic
-    // chat-binding opener ids where at least one is a pre-upgrade legacy alias
-    // proves an accidental historical duplicate.
+    // chat-binding opener ids (or legacy un-normalized native/alias panes) where
+    // at least one is a pre-upgrade legacy alias proves an accidental duplicate.
     let isHistoricalAliasDuplicate = false;
     if (idKind !== null) {
       const winner = seenDeterministic.get(identityKey);
@@ -2185,12 +2583,34 @@ export function normalizeLayoutChatBindings(
 
     if (isHistoricalAliasDuplicate) {
       duplicates.add(surfaceId);
-    } else if (normalizedBinding !== surface.chatBinding) {
+    } else {
+      if (normalizedBinding !== surface.chatBinding) {
+        surface = { ...surface, chatBinding: normalizedBinding };
+      }
+      if (surface !== original) {
+        normalizedSurfaces ??= { ...state.surfaces };
+        normalizedSurfaces[surfaceId] = surface;
+      }
+    }
+  }
+
+  for (const [surfaceId, original] of Object.entries(state.surfaces)) {
+    if (visited.has(surfaceId)) continue;
+    const migrated = migratePersistedChatSurface(original);
+    let surface = migrated.surface;
+    if (surface.chatBinding) {
+      try {
+        const normalizedBinding = normalizeChatPaneBinding(surface.chatBinding);
+        if (normalizedBinding !== surface.chatBinding) {
+          surface = { ...surface, chatBinding: normalizedBinding };
+        }
+      } catch {
+        // Leave malformed bindings untouched.
+      }
+    }
+    if (surface !== original) {
       normalizedSurfaces ??= { ...state.surfaces };
-      normalizedSurfaces[surfaceId] = {
-        ...surface,
-        chatBinding: normalizedBinding,
-      };
+      normalizedSurfaces[surfaceId] = surface;
     }
   }
 

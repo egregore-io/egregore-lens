@@ -31,6 +31,7 @@ import { ComposerInput } from "./composer/ComposerInput";
 import type { FleetChatSessionTarget } from "./fleetChatEvents";
 import type { FloatingChatSurfaceTarget } from "./lastChatTarget";
 import { peekTopModalOverlay } from "@/stores/workbench/overlays/overlayStore";
+import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
 import {
   hasActiveEscapeCoordinator,
   hasRegisteredModalEscapeDismissal,
@@ -356,6 +357,14 @@ function FloatingSurfaceChatWindow({
     initialPlacement,
     onClose,
   });
+  const frameContext = useMemo(
+    () => ({
+      key: surfaceTarget.surface.id,
+      placement: "overlay" as const,
+      underAppHeader: false,
+    }),
+    [surfaceTarget.surface.id],
+  );
 
   return (
     <div
@@ -467,7 +476,9 @@ function FloatingSurfaceChatWindow({
         <div className="lens-floating-chat-body-row">
           <div className="lens-floating-chat-main">
             <div className="lens-floating-chat-body lens-floating-chat-surface-body">
-              {renderSurface(surfaceTarget.surface)}
+              <SurfaceFrameContext.Provider value={frameContext}>
+                {renderSurface(surfaceTarget.surface)}
+              </SurfaceFrameContext.Provider>
             </div>
           </div>
         </div>

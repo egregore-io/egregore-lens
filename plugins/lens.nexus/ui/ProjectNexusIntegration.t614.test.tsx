@@ -1022,20 +1022,20 @@ describe("T-614 project rail channel deletion with confirmation", () => {
 
     const paneAId = openSide(targetA);
     expect(
-      Object.values(layout.surfaces).filter((s) => s.extensionSurfaceId === "nexus-side-chat"),
+      Object.values(layout.surfaces).filter((s) => s.extensionSurfaceId === "nexus-conversation"),
     ).toHaveLength(1);
 
     // Clicking the same incarnation A again dedupes and refocuses pane A.
     expect(openSide(targetA2)).toBe(paneAId);
     expect(
-      Object.values(layout.surfaces).filter((s) => s.extensionSurfaceId === "nexus-side-chat"),
+      Object.values(layout.surfaces).filter((s) => s.extensionSurfaceId === "nexus-conversation"),
     ).toHaveLength(1);
 
     // Clicking replacement B opens a NEW pane without closing or refocusing retired pane A.
     const paneBId = openSide(targetB);
     expect(paneBId).not.toBe(paneAId);
     const sidePanes = Object.values(layout.surfaces).filter(
-      (s) => s.extensionSurfaceId === "nexus-side-chat",
+      (s) => s.extensionSurfaceId === "nexus-conversation",
     );
     expect(sidePanes).toHaveLength(2);
     expect(layout.surfaces[paneBId]?.params).toMatchObject({ threadId: "t_replacement" });
@@ -1043,7 +1043,7 @@ describe("T-614 project rail channel deletion with confirmation", () => {
     // Clicking replacement B again dedupes onto pane B.
     expect(openSide(targetB)).toBe(paneBId);
     expect(
-      Object.values(layout.surfaces).filter((s) => s.extensionSurfaceId === "nexus-side-chat"),
+      Object.values(layout.surfaces).filter((s) => s.extensionSurfaceId === "nexus-conversation"),
     ).toHaveLength(2);
   });
 });

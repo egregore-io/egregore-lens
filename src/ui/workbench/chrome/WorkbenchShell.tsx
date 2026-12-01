@@ -5,6 +5,7 @@ import { useCommandPaletteHotkey } from "./useCommandPaletteHotkey";
 import { useRailShellHotkey } from "./useRailShellHotkey";
 import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import {
+  getActiveViewSlotLocks,
   LayoutMaxProvider,
   LayoutStoreProvider,
   isLeftRailToggleLocked,
@@ -49,12 +50,19 @@ import {
 import { useActiveChatSessionId } from "@/stores/session/sessions";
 import { useWindowPort } from "@/stores/workbench/windows";
 import {
+  cardinalOccupant,
   defaultPaneIdForContribution,
+  findCrossRegionMatch,
+  findSurfaceRegion,
   hasWorkbenchPane,
   listWorkbenchPanes,
+  regionHasExclusiveOccupant,
   resolvePaneContribution,
   type SurfaceInstance,
+  type SurfaceOpenInput,
 } from "@/ui/workbench/protocol";
+import type { LayoutPort } from "@/ports";
+import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
 import { resolveEphemeralSurface } from "@/ui/workbench/surfaces/SurfaceResolver";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 import { ReferenceOverlayRoot } from "@/ui/features/references/chips/referenceOverlay";
@@ -141,6 +149,252 @@ function WorkbenchShellContent({
 type ActiveFloatingChat =
   | { scope: "fleet"; target: FleetChatSessionTarget }
   | { scope: "global"; target: LastChatTarget };
+
+function sameSurfaceParams(
+  left: Readonly<Record<string, unknown>> | undefined,
+  right: Readonly<Record<string, unknown>> | undefined,
+): boolean {
+  const l = left ?? {};
+  const r = right ?? {};
+  const lKeys = Object.keys(l);
+  const rKeys = Object.keys(r);
+  return (
+    lKeys.length === rKeys.length &&
+    lKeys.every((key) => Object.prototype.hasOwnProperty.call(r, key) && Object.is(l[key], r[key]))
+  );
+}
+
+function dockSurfaceInputToRegionForLayout(
+  layout: LayoutPort,
+  primaryInput: SurfaceOpenInput,
+  targetRegion: "main" | "right",
+  extraInputs: SurfaceOpenInput[] = [],
+  existingSurfaceId?: string,
+): boolean {
+  const readState = () => (layout.getState ? layout.getState() : layout.state);
+  const initialState = readState();
+  if (
+    targetRegion !== "main" &&
+    getActiveViewSlotLocks()[targetRegion]?.mode === "locked-closed"
+  ) {
+    return false;
+  }
+
+  let match =
+    findCrossRegionMatch(initialState, primaryInput) ??
+    (existingSurfaceId
+      ? findCrossRegionMatch(initialState, {
+          ...primaryInput,
+          surfaceId: existingSurfaceId,
+        })
+      : null);
+
+  if (!match && primaryInput.kind === "extension" && !primaryInput.chatBinding) {
+    for (const surface of Object.values(initialState.surfaces)) {
+      if (
+        surface.kind === "extension" &&
+        !surface.chatBinding &&
+        surface.extensionId === primaryInput.extensionId &&
+        surface.extensionSurfaceId === primaryInput.extensionSurfaceId &&
+        sameSurfaceParams(surface.params, primaryInput.params)
+      ) {
+        const overlay = initialState.floating.find(
+          (candidate) => candidate.ref.surfaceId === surface.id,
+        );
+        const regionId = overlay
+          ? surface.regionAffinity
+          : findSurfaceRegion(initialState, surface.id);
+        if (overlay || regionId) {
+          match = { regionId: regionId ?? surface.regionAffinity, surface };
+          break;
+        }
+      }
+    }
+  }
+
+  if (match) {
+    if (regionHasExclusiveOccupant(initialState, targetRegion, match.surface.id)) {
+      return false;
+    }
+    const floatingOverlay = initialState.floating.find(
+      (overlay) => overlay.ref.surfaceId === match.surface.id,
+    );
+    if (floatingOverlay) {
+      if (
+        match.surface.regionAffinity !== targetRegion &&
+        cardinalOccupant(initialState, targetRegion, match.surface, match.surface.id)
+      ) {
+        return false;
+      }
+      if (
+        initialState.maximized &&
+        initialState.maximized.surfaceId !== match.surface.id
+      ) {
+        layout.restoreMaximizedSurface();
+      }
+      layout.dockFloatingSurface(floatingOverlay.id, targetRegion);
+      return findSurfaceRegion(readState(), match.surface.id) === targetRegion;
+    }
+    if (match.regionId !== targetRegion) {
+      const hasAnchoredChatIdentity =
+        Boolean(match.surface.chatBinding) ||
+        (match.surface.kind === "chat" &&
+          typeof match.surface.sessionId === "string" &&
+          match.surface.sessionId.trim().length > 0);
+      const lockedRefusal =
+        match.surface.closePolicy === "locked" &&
+        !(
+          targetRegion !== "main" &&
+          hasAnchoredChatIdentity &&
+          match.surface.regionClaim !== "exclusive"
+        );
+      if (
+        lockedRefusal ||
+        match.surface.regionClaim === "exclusive" ||
+        cardinalOccupant(initialState, targetRegion, match.surface, match.surface.id)
+      ) {
+        return false;
+      }
+      if (
+        initialState.maximized &&
+        initialState.maximized.surfaceId !== match.surface.id
+      ) {
+        layout.restoreMaximizedSurface();
+      }
+      layout.moveSurface(match.surface.id, targetRegion);
+      return findSurfaceRegion(readState(), match.surface.id) === targetRegion;
+    }
+    if (
+      initialState.maximized &&
+      initialState.maximized.surfaceId !== match.surface.id
+    ) {
+      layout.restoreMaximizedSurface();
+    }
+    const focusedId = layout.openSurface(primaryInput);
+    return findSurfaceRegion(readState(), focusedId || match.surface.id) === targetRegion;
+  }
+
+  if (
+    regionHasExclusiveOccupant(initialState, targetRegion) ||
+    cardinalOccupant(initialState, targetRegion, primaryInput)
+  ) {
+    return false;
+  }
+  if (initialState.maximized) {
+    layout.restoreMaximizedSurface();
+  }
+  const openedId = layout.openSurface(primaryInput);
+  if (!openedId || findSurfaceRegion(readState(), openedId) !== targetRegion) {
+    return false;
+  }
+  for (const input of extraInputs) {
+    layout.openSurface(input);
+  }
+  if (extraInputs.length > 0) layout.focusSurface(openedId);
+  return true;
+}
+
+/**
+ * Dock a native session chat target into the right rail, reusing and moving
+ * any already-open or floating surface for that session rather than leaving
+ * it in main/floating or creating a duplicate pane.
+ */
+export function dockFloatingChatRightForLayout(
+  layout: LayoutPort,
+  target: FleetChatSessionTarget,
+): boolean {
+  return dockSurfaceInputToRegionForLayout(
+    layout,
+    {
+      kind: "chat",
+      placement: "tab",
+      regionAffinity: "right",
+      sessionId: target.id,
+      chatBinding: {
+        resolverId: "egregore.session",
+        target: { sessionId: target.id },
+        bindingRef: {
+          subject: {
+            kind: "egregore.session",
+            id: target.id,
+            label: target.title || target.id,
+          },
+          title: target.title || "Chat",
+        },
+        metadata: {
+          source: "floating-chat",
+        },
+      },
+      title: target.title || "Chat",
+    },
+    "right",
+  );
+}
+
+/**
+ * Dock a captured floating-chat surface target into the requested workbench
+ * region, moving or docking any already-open matching surface instead of
+ * focusing it in place in another region.
+ */
+export function dockFloatingSurfaceRightForLayout(
+  layout: LayoutPort,
+  target: FloatingChatSurfaceTarget,
+  regionAffinity: "main" | "right" = "right",
+): boolean {
+  const s = target.surface;
+  const readState = () => (layout.getState ? layout.getState() : layout.state);
+  const existingSurfaceId =
+    s.id &&
+    !s.id.startsWith("floating-last-chat:") &&
+    readState().surfaces[s.id] !== undefined
+      ? s.id
+      : undefined;
+  if (s.extensionId && s.extensionSurfaceId) {
+    const inputs = buildExtensionSurfaceOpenInputs({
+      extensionId: s.extensionId,
+      surfaceId: s.extensionSurfaceId,
+      params: s.params ?? {},
+      ...(s.chatBinding ? { chatBinding: s.chatBinding } : {}),
+      ...(s.paneContextBinding
+        ? { paneContextBinding: s.paneContextBinding }
+        : {}),
+      title: target.title,
+      placement: "tab",
+      regionAffinity,
+    });
+    if (inputs.length > 0) {
+      return dockSurfaceInputToRegionForLayout(
+        layout,
+        inputs[0]!,
+        regionAffinity,
+        inputs.slice(1),
+        existingSurfaceId,
+      );
+    }
+  }
+  return dockSurfaceInputToRegionForLayout(
+    layout,
+    {
+      kind: "extension",
+      extensionId: s.extensionId,
+      extensionSurfaceId: s.extensionSurfaceId,
+      ...(s.params ? { params: s.params } : {}),
+      ...(s.chatBinding ? { chatBinding: s.chatBinding } : {}),
+      ...(s.paneContextBinding
+        ? { paneContextBinding: s.paneContextBinding }
+        : {}),
+      ...(s.contextScopeBinding
+        ? { contextScopeBinding: s.contextScopeBinding }
+        : {}),
+      title: target.title,
+      placement: "tab",
+      regionAffinity,
+    },
+    regionAffinity,
+    [],
+    existingSurfaceId,
+  );
+}
 
 function WorkbenchShellFrame({
   activeProfileName,
@@ -276,29 +530,10 @@ function WorkbenchShellFrame({
 
   const dockFloatingChatRight = useCallback(
     (target: FleetChatSessionTarget) => {
-      setFloatingChat(null);
       runAfterTakeoverExit(() => {
-        layoutRef.current.openSurface({
-          kind: "chat",
-          placement: "tab",
-          regionAffinity: "right",
-          chatBinding: {
-            resolverId: "egregore.session",
-            target: { sessionId: target.id },
-            bindingRef: {
-              subject: {
-                kind: "egregore.session",
-                id: target.id,
-                label: target.title || target.id,
-              },
-              title: target.title || "Chat",
-            },
-            metadata: {
-              source: "floating-chat",
-            },
-          },
-          title: target.title || "Chat",
-        });
+        if (dockFloatingChatRightForLayout(layoutRef.current, target)) {
+          setFloatingChat(null);
+        }
       });
     },
     [runAfterTakeoverExit],
@@ -307,20 +542,35 @@ function WorkbenchShellFrame({
   const openFloatingSurfaceInRegion = useCallback(
     (target: FloatingChatSurfaceTarget, regionAffinity: "main" | "right") => {
       const s = target.surface;
-      setFloatingChat(null);
       runAfterTakeoverExit(() => {
-        layoutRef.current.openSurface({
-          kind: "extension",
-          extensionId: s.extensionId,
-          extensionSurfaceId: s.extensionSurfaceId,
-          ...(s.params ? { params: s.params } : {}),
-          ...(s.chatBinding ? { chatBinding: s.chatBinding } : {}),
-          ...(s.paneContextBinding ? { paneContextBinding: s.paneContextBinding } : {}),
-          ...(s.contextScopeBinding ? { contextScopeBinding: s.contextScopeBinding } : {}),
-          title: target.title,
-          placement: "tab",
-          regionAffinity,
-        });
+        if (regionAffinity === "main" && s.extensionId && s.extensionSurfaceId) {
+          const navParams: Record<string, string | number | boolean> = {};
+          for (const [key, value] of Object.entries(s.params ?? {})) {
+            if (
+              typeof value === "string" ||
+              typeof value === "number" ||
+              typeof value === "boolean"
+            ) {
+              navParams[key] = value;
+            }
+          }
+          setFloatingChat(null);
+          navigationRef.current.to({
+            kind: "extension-surface",
+            extensionId: s.extensionId,
+            extensionSurfaceId: s.extensionSurfaceId,
+            params: navParams,
+            title: target.title,
+            ...(s.chatBinding ? { chatBinding: s.chatBinding } : {}),
+            ...(s.paneContextBinding
+              ? { paneContextBinding: s.paneContextBinding }
+              : {}),
+          });
+          return;
+        }
+        if (dockFloatingSurfaceRightForLayout(layoutRef.current, target, regionAffinity)) {
+          setFloatingChat(null);
+        }
       });
     },
     [runAfterTakeoverExit],

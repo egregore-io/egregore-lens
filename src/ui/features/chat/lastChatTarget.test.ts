@@ -226,4 +226,27 @@ describe("lastChatTarget", () => {
       }),
     ).toBeNull();
   });
+
+  it("T-639: captures a native kind:'chat' surface carrying sessionId even without chatBinding", () => {
+    const dockedNativeChat = makeSurface({
+      kind: "chat",
+      regionAffinity: "right",
+      title: "Docked Session",
+      sessionId: "s-42",
+    });
+    expect(isChatSurface(dockedNativeChat)).toBe(true);
+    const captured = captureLastChatTarget({
+      activeSurface: dockedNativeChat,
+      activeContribution: null,
+      activeChatSessionId: "s-other",
+      activeSessionTitle: "Other",
+      activeProfileName: "Default",
+    });
+    expect(captured).toEqual({
+      kind: "egregore",
+      id: "s-42",
+      title: "Docked Session",
+      profileName: "Default",
+    });
+  });
 });

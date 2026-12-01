@@ -39,6 +39,7 @@
           "mode",
           "target",
           "me",
+          "view",
           "projectId",
           "agentId",
           "sessionId",
@@ -69,24 +70,6 @@
           "sessionId",
           "gatewayUrl",
           "suggestedName"
-        ]
-      },
-      {
-        "id": "nexus-side-chat",
-        "label": "Thread",
-        "slot": "right",
-        "chrome": "inspector",
-        "listed": false,
-        "restorableParams": [
-          "mode",
-          "target",
-          "me",
-          "view",
-          "agentId",
-          "sessionId",
-          "gatewayUrl",
-          "threadId",
-          "projectId"
         ]
       },
       {
@@ -163,7 +146,7 @@
       }
     ],
     "referenceKinds": [
-      { "id": "agent", "title": "Agent", "grammar": "at-name", "surface": "nexus-side-chat" },
+      { "id": "agent", "title": "Agent", "grammar": "at-name", "surface": "nexus-conversation" },
       { "id": "channel", "title": "Channel", "grammar": "hash-name", "surface": "nexus-conversation" },
       { "id": "message", "title": "Message", "grammar": "prefixed-hex", "prefix": "m_", "surface": "nexus-conversation" }
     ]

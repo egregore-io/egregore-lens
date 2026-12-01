@@ -766,3 +766,359 @@ test("deserializeLayout and normalizeLayoutChatBindings preserve deliberate same
     dispose();
   }
 });
+
+test("T-639: migrates legacy nexus-side-chat (with and without chatBinding) to nexus-conversation and deduplicates legacy native session chats", () => {
+  const dispose = registerChatPaneBindingResolver({
+    id: "lens.nexus.conversation",
+    normalizeTarget(raw) {
+      const target = raw as Record<string, unknown>;
+      if (target.mode === "session" && target.gatewayUrl && target.agentId && target.sessionId) {
+        return {
+          mode: "session",
+          gatewayUrl: String(target.gatewayUrl),
+          agentId: String(target.agentId),
+          sessionId: String(target.sessionId),
+        };
+      }
+      return target as never;
+    },
+    resolve() {
+      return null;
+    },
+  });
+  try {
+    const ids = createIdFactory();
+    const base = defaultState();
+    const legacySideIdNoBinding = "extension:lens.nexus:nexus-side-chat:right";
+    const legacySideIdThread = chatPaneBindingSurfaceId(
+      "extension:lens.nexus:nexus-side-chat:right",
+      {
+        resolverId: "lens.nexus.conversation",
+        target: { mode: "thread", gatewayUrl: "http://127.0.0.1:4100", target: "ops" },
+      },
+    );
+    const legacyRailBinding: ChatPaneBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: {
+        mode: "session",
+        target: "ada",
+        agentId: "a_ada",
+        sessionId: "s_ada",
+        gatewayUrl: "http://127.0.0.1:4100",
+      },
+    };
+    const dupConversationId = chatPaneBindingSurfaceId(
+      "extension:lens.nexus:nexus-conversation:main",
+      legacyRailBinding,
+    );
+
+    const legacyNativeMainId = "chat";
+    const legacyNativeRightId = chatPaneBindingSurfaceId("chat", {
+      resolverId: "egregore.session",
+      target: { sessionId: "s-42" },
+    });
+    const emptyDraftId = "legacy-native-draft";
+
+    const poisoned: WorkbenchLayoutState = {
+      ...base,
+      regions: {
+        ...base.regions,
+        main: {
+          ...base.regions.main,
+          tree: {
+            id: "main-leaf-t639",
+            type: "leaf",
+            surfaceId: dupConversationId,
+            tabSurfaceIds: [dupConversationId, legacyNativeMainId, emptyDraftId],
+          },
+          activeSurfaceId: dupConversationId,
+        },
+        right: {
+          ...base.regions.right,
+          mode: "open",
+          tree: {
+            id: "right-leaf-t639",
+            type: "leaf",
+            surfaceId: legacySideIdNoBinding,
+            tabSurfaceIds: [legacySideIdNoBinding, legacySideIdThread, legacyNativeRightId],
+          },
+          previousTree: null,
+          activeSurfaceId: legacySideIdNoBinding,
+        },
+      },
+      surfaces: {
+        [legacySideIdNoBinding]: {
+          id: legacySideIdNoBinding,
+          kind: "extension",
+          title: "ada",
+          closePolicy: "close-region-if-last",
+          regionAffinity: "right",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-side-chat",
+          params: {
+            mode: "session",
+            target: "ada",
+            agentId: "a_ada",
+            sessionId: "s_ada",
+            gatewayUrl: "http://127.0.0.1:4100",
+          },
+        },
+        [dupConversationId]: {
+          id: dupConversationId,
+          kind: "extension",
+          title: "ada",
+          closePolicy: "close-leaf",
+          regionAffinity: "main",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-conversation",
+          params: {
+            mode: "session",
+            target: "ada",
+            agentId: "a_ada",
+            sessionId: "s_ada",
+            gatewayUrl: "http://127.0.0.1:4100",
+          },
+          chatBinding: legacyRailBinding,
+        },
+        [legacySideIdThread]: {
+          id: legacySideIdThread,
+          kind: "extension",
+          title: "# ops",
+          closePolicy: "close-region-if-last",
+          regionAffinity: "right",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-side-chat",
+          params: {
+            mode: "thread",
+            target: "ops",
+            gatewayUrl: "http://127.0.0.1:4100",
+          },
+        },
+        [legacyNativeMainId]: {
+          id: legacyNativeMainId,
+          kind: "chat",
+          title: "Session 42",
+          sessionId: "s-42",
+          closePolicy: "close-leaf",
+          regionAffinity: "main",
+        },
+        [legacyNativeRightId]: {
+          id: legacyNativeRightId,
+          kind: "chat",
+          title: "Session 42 (dup)",
+          sessionId: "s-42",
+          closePolicy: "close-region-if-last",
+          regionAffinity: "right",
+        },
+        [emptyDraftId]: {
+          id: emptyDraftId,
+          kind: "chat",
+          title: "New chat",
+          closePolicy: "close-leaf",
+          regionAffinity: "main",
+        },
+      },
+    };
+
+    const restored = deserializeLayout(serializeLayout(poisoned));
+    assert.ok(restored);
+
+    // 1. nexus-side-chat migrated to nexus-conversation with synthesized canonical chatBinding,
+    // and deduplicated with dupConversationId down to ONE Ada surface.
+    const adaSurfaces = Object.values(restored.surfaces).filter(
+      (s) => s.extensionSurfaceId === "nexus-conversation" && s.params?.agentId === "a_ada",
+    );
+    assert.equal(adaSurfaces.length, 1);
+    assert.equal(adaSurfaces[0]?.extensionSurfaceId, "nexus-conversation");
+    assert.deepEqual(adaSurfaces[0]?.chatBinding?.target, {
+      mode: "session",
+      gatewayUrl: "http://127.0.0.1:4100",
+      agentId: "a_ada",
+      sessionId: "s_ada",
+    });
+
+    // Newly opening the same Ada session reuses the migrated single surface.
+    const reopenedAda = openSurface(
+      restored,
+      {
+        kind: "extension",
+        title: "ada",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-conversation",
+        regionAffinity: "main",
+        navProvenance: markNavDriven("to"),
+        params: {
+          mode: "session",
+          target: "ada",
+          agentId: "a_ada",
+          sessionId: "s_ada",
+          gatewayUrl: "http://127.0.0.1:4100",
+        },
+        chatBinding: {
+          resolverId: "lens.nexus.conversation",
+          target: {
+            mode: "session",
+            gatewayUrl: "http://127.0.0.1:4100",
+            agentId: "a_ada",
+            sessionId: "s_ada",
+          },
+        },
+      },
+      ids,
+    );
+    assert.equal(reopenedAda.surfaceId, adaSurfaces[0]!.id);
+
+    // 2. Thread side-chat without chatBinding also migrated cleanly to nexus-conversation + binding.
+    assert.equal(restored.surfaces[legacySideIdThread]?.extensionSurfaceId, "nexus-conversation");
+    assert.deepEqual(restored.surfaces[legacySideIdThread]?.chatBinding?.target, {
+      mode: "thread",
+      gatewayUrl: "http://127.0.0.1:4100",
+      target: "ops",
+    });
+
+    // 3. Legacy native session chats normalized onto egregore.session and deduplicated to ONE surface,
+    // while the unanchored empty draft stayed untouched without a chatBinding.
+    const session42Surfaces = Object.values(restored.surfaces).filter(
+      (s) => s.kind === "chat" && s.sessionId === "s-42",
+    );
+    assert.equal(session42Surfaces.length, 1);
+    assert.deepEqual(session42Surfaces[0]?.chatBinding, {
+      resolverId: "egregore.session",
+      target: { sessionId: "s-42" },
+    });
+    assert.equal(restored.surfaces[emptyDraftId]?.kind, "chat");
+    assert.equal(restored.surfaces[emptyDraftId]?.chatBinding, undefined);
+  } finally {
+    dispose();
+  }
+});
+
+test("T-639 (Hold 1): preserves intentional pre-upgrade splitSurface clones while migrating their bindings and surfaceIds", () => {
+  const dispose = registerChatPaneBindingResolver({
+    id: "lens.nexus.conversation",
+    normalizeTarget(raw) {
+      const target = raw as Record<string, unknown>;
+      if (target.mode === "session" && target.gatewayUrl && target.agentId && target.sessionId) {
+        return {
+          mode: "session",
+          gatewayUrl: String(target.gatewayUrl),
+          agentId: String(target.agentId),
+          sessionId: String(target.sessionId),
+        };
+      }
+      return target as never;
+    },
+    resolve() {
+      return null;
+    },
+  });
+  try {
+    const base = defaultState();
+    const nativeSplitA = "surface-split-native-1";
+    const nativeSplitB = "surface-split-native-2";
+    const nexusSplitA = "surface-split-nexus-1";
+    const nexusSplitB = "surface-split-nexus-2";
+
+    const withPreUpgradeSplits: WorkbenchLayoutState = {
+      ...base,
+      regions: {
+        ...base.regions,
+        main: {
+          ...base.regions.main,
+          tree: {
+            id: "main-split-t639",
+            type: "split",
+            direction: "row",
+            sizes: [50, 50],
+            children: [
+              { id: "leaf-n1", type: "leaf", surfaceId: nativeSplitA },
+              {
+                id: "leaf-n2",
+                type: "leaf",
+                surfaceId: nativeSplitB,
+                tabSurfaceIds: [nativeSplitB, nexusSplitA, nexusSplitB],
+              },
+            ],
+          },
+          activeSurfaceId: nativeSplitA,
+        },
+      },
+      surfaces: {
+        [nativeSplitA]: {
+          id: nativeSplitA,
+          kind: "chat",
+          title: "Session 42",
+          sessionId: "s-42",
+          closePolicy: "close-leaf",
+          regionAffinity: "main",
+        },
+        [nativeSplitB]: {
+          id: nativeSplitB,
+          kind: "chat",
+          title: "Session 42 (split)",
+          sessionId: "s-42",
+          closePolicy: "close-leaf",
+          regionAffinity: "main",
+        },
+        [nexusSplitA]: {
+          id: nexusSplitA,
+          kind: "extension",
+          title: "ada",
+          closePolicy: "close-leaf",
+          regionAffinity: "main",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-side-chat",
+          params: {
+            mode: "session",
+            target: "ada",
+            agentId: "a_ada",
+            sessionId: "s_ada",
+            gatewayUrl: "http://127.0.0.1:4100",
+          },
+        },
+        [nexusSplitB]: {
+          id: nexusSplitB,
+          kind: "extension",
+          title: "ada (split)",
+          closePolicy: "close-leaf",
+          regionAffinity: "main",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-side-chat",
+          params: {
+            mode: "session",
+            target: "ada",
+            agentId: "a_ada",
+            sessionId: "s_ada",
+            gatewayUrl: "http://127.0.0.1:4100",
+          },
+        },
+      },
+    };
+
+    const restored = deserializeLayout(serializeLayout(withPreUpgradeSplits));
+    assert.ok(restored);
+    const mainIds = surfaceIdsInTree(restored.regions.main.tree);
+    assert.ok(mainIds.includes(nativeSplitA));
+    assert.ok(mainIds.includes(nativeSplitB));
+    assert.ok(mainIds.includes(nexusSplitA));
+    assert.ok(mainIds.includes(nexusSplitB));
+
+    for (const id of [nativeSplitA, nativeSplitB]) {
+      assert.deepEqual(restored.surfaces[id]?.chatBinding, {
+        resolverId: "egregore.session",
+        target: { sessionId: "s-42" },
+      });
+    }
+    for (const id of [nexusSplitA, nexusSplitB]) {
+      assert.equal(restored.surfaces[id]?.extensionSurfaceId, "nexus-conversation");
+      assert.deepEqual(restored.surfaces[id]?.chatBinding?.target, {
+        mode: "session",
+        gatewayUrl: "http://127.0.0.1:4100",
+        agentId: "a_ada",
+        sessionId: "s_ada",
+      });
+    }
+  } finally {
+    dispose();
+  }
+});

@@ -62,10 +62,10 @@ function owners(initial = snapshotOf()) {
 const keys = (map: ReadonlyMap<string, Entry> | null) => (map ? [...map.keys()].sort() : null);
 
 describe("declared reference destinations", () => {
-  it("opens an agent in the side chat and a channel or message in the conversation", () => {
+  it("opens an agent, channel, or message in the unified nexus conversation surface", () => {
     const manifest = JSON.parse(readFileSync(new URL("../lens-plugin.json", import.meta.url), "utf8"));
     expect(manifest.contributes.referenceKinds).toEqual([
-      { id: "agent", title: "Agent", grammar: "at-name", surface: "nexus-side-chat" },
+      { id: "agent", title: "Agent", grammar: "at-name", surface: "nexus-conversation" },
       { id: "channel", title: "Channel", grammar: "hash-name", surface: "nexus-conversation" },
       { id: "message", title: "Message", grammar: "prefixed-hex", prefix: "m_", surface: "nexus-conversation" },
     ]);
@@ -102,7 +102,7 @@ describe("@agent", () => {
     const state = owners();
     const entry = state.agent.index({ gateway: G })!.get("trisha")!;
     expect(state.agent.confirm("trisha", entry, { gateway: G })).toMatchObject({
-      sideChat: { surfaceId: "nexus-side-chat", params: {
+      sideChat: { surfaceId: "nexus-conversation", params: {
         mode: "session", target: "trisha", agentId: "a_trisha", sessionId: "s_trisha", gatewayUrl: G,
       } },
     });

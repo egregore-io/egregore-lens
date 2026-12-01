@@ -14,8 +14,14 @@ import { describe, expect, it } from "vitest";
 import {
   createDefaultLayout,
   createIdFactory,
+  dockFloatingSurface,
+  floatSurface,
+  maximizeSurface,
+  moveSurface,
   openSurface,
   replaceRegionSurface,
+  restoreMaximizedSurface,
+  restoreRegion,
   focusSurface,
   leaves,
   surfaceIdsInTree,
@@ -61,21 +67,33 @@ function makeRealLayoutPort(initialState: WorkbenchLayoutState): LayoutPort & {
     convertSurface() { return ""; },
     splitSurface() { return ""; },
     closeSurface() {},
-    moveSurface() {},
+    moveSurface(surfaceId, regionId, placement) {
+      state = moveSurface(state, surfaceId, regionId, ids, placement);
+    },
     resizeSplit() {},
-    maximizeSurface() {},
-    restoreMaximizedSurface() {},
+    maximizeSurface(surfaceId) {
+      state = maximizeSurface(state, surfaceId);
+    },
+    restoreMaximizedSurface() {
+      state = restoreMaximizedSurface(state);
+    },
     openRegion() {},
     closeRegion() {},
     cleanTransientRegions() {},
     collapseRegion() {},
-    restoreRegion() {},
+    restoreRegion(regionId) {
+      state = restoreRegion(state, regionId, ids);
+    },
     resizeRegion() {},
-    floatSurface() {},
+    floatSurface(surfaceId) {
+      state = floatSurface(state, surfaceId, ids);
+    },
     focusFloatingSurface() {},
     moveFloatingOverlay() {},
     closeFloatingSurface() {},
-    dockFloatingSurface() {},
+    dockFloatingSurface(surfaceId, regionId) {
+      state = dockFloatingSurface(state, surfaceId, regionId, ids);
+    },
     openNativeSurfaceWindow: async () => {},
   };
 }
@@ -212,5 +230,73 @@ describe("focusMainChatForLayout page-eviction guard", () => {
 
     expect(surfaceKindsInMain(layout.getState())).not.toContain("page");
     expect(surfaceKindsInMain(layout.getState())).toEqual(["chat"]);
+  });
+
+  it("T-639: attaches egregore.session chatBinding and moves existing right or floating session chat to main without duplicating", () => {
+    const ids = createIdFactory();
+    const base = createDefaultLayout(ids);
+    const inRight = openSurface(
+      base,
+      { kind: "chat", sessionId: "s-42", title: "Session 42", placement: "tab", regionAffinity: "right" },
+      ids,
+    );
+    const layoutFromRight = makeRealLayoutPort(inRight.state);
+
+    focusMainChatForLayout(layoutFromRight, "s-42");
+
+    const afterRightState = layoutFromRight.getState();
+    expect(surfaceIdsInTree(afterRightState.regions.main.tree)).toContain(inRight.surfaceId);
+    expect(surfaceIdsInTree(afterRightState.regions.right.tree)).not.toContain(inRight.surfaceId);
+    expect(afterRightState.surfaces[inRight.surfaceId]?.chatBinding).toEqual({
+      resolverId: "egregore.session",
+      target: { sessionId: "s-42" },
+    });
+    expect(
+      Object.values(afterRightState.surfaces).filter((s) => s.kind === "chat" && s.sessionId === "s-42"),
+    ).toHaveLength(1);
+
+    // Floating case: dock back to main instead of opening a second chat pane.
+    const floatingState = floatSurface(afterRightState, inRight.surfaceId, ids);
+    const layoutFromFloat = makeRealLayoutPort(floatingState);
+    focusMainChatForLayout(layoutFromFloat, "s-42");
+
+    const afterFloatState = layoutFromFloat.getState();
+    expect(afterFloatState.floating).toEqual([]);
+    expect(surfaceIdsInTree(afterFloatState.regions.main.tree)).toContain(inRight.surfaceId);
+    expect(
+      Object.values(afterFloatState.surfaces).filter((s) => s.kind === "chat" && s.sessionId === "s-42"),
+    ).toHaveLength(1);
+  });
+
+  it("T-639 (Hold 4): clears state.maximized, preserves custom title in main, and docks/restores followActiveChat", () => {
+    const ids = createIdFactory();
+    const base = createDefaultLayout(ids);
+    const rootFollowId = base.regions.main.activeSurfaceId!;
+    const logs = openSurface(
+      base,
+      { kind: "logs", navProvenance: markNavDriven("to"), placement: "tab", regionAffinity: "main", title: "Logs" },
+      ids,
+    );
+    const customMainChat = openSurface(
+      logs.state,
+      { kind: "chat", navProvenance: markNavDriven("to"), placement: "tab", regionAffinity: "main", sessionId: "s-custom", title: "My Custom Session" },
+      ids,
+    );
+    const maximizedLogs = maximizeSurface(customMainChat.state, logs.surfaceId);
+    const layout = makeRealLayoutPort(maximizedLogs);
+
+    // 1. Focusing custom-titled session chat already in main clears maximize and preserves custom title.
+    focusMainChatForLayout(layout, "s-custom");
+    let next = layout.getState();
+    expect(next.maximized).toBeNull();
+    expect(next.regions.main.activeSurfaceId).toBe(customMainChat.surfaceId);
+    expect(next.surfaces[customMainChat.surfaceId]?.title).toBe("My Custom Session");
+
+    // 2. Focusing followActiveChat when maximized by another surface clears maximize too.
+    layout.maximizeSurface(logs.surfaceId);
+    focusMainChatForLayout(layout);
+    next = layout.getState();
+    expect(next.maximized).toBeNull();
+    expect(next.regions.main.activeSurfaceId).toBe(rootFollowId);
   });
 });

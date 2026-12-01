@@ -1107,7 +1107,7 @@ describe("Nexus project integration: open", () => {
       }),
     ).toEqual({
       extensionId: "lens.nexus",
-      surfaceId: "nexus-side-chat",
+      surfaceId: "nexus-conversation",
       params: {
         mode: "session",
         target: "ada-renamed",
@@ -1137,7 +1137,7 @@ describe("Nexus project integration: open", () => {
     const open = (link: typeof own) =>
       binding.open({ projectId: "project-7", selectedId: link.id, runtimeLinks: [link] });
     expect(open(external)).toEqual(open(own));
-    expect(open(external)).toMatchObject({ surfaceId: "nexus-side-chat" });
+    expect(open(external)).toMatchObject({ surfaceId: "nexus-conversation" });
   });
 
   it.each<[string, Parameters<ReturnType<typeof createProjectNexusIntegrationBinding>["open"]>[0], Partial<NexusSnapshot>?]>([
@@ -1200,7 +1200,7 @@ describe("Nexus project integration: open", () => {
       }),
     ).toEqual({
       extensionId: "lens.nexus",
-      surfaceId: "nexus-side-chat",
+      surfaceId: "nexus-conversation",
       params: { mode: "thread", target: "thread-one", gatewayUrl: GATEWAY, projectId: "project-7" },
       title: "# thread-one",
       chatBinding: {

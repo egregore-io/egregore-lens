@@ -22,7 +22,8 @@ import type {
 import { conversationTitle } from "./runtime";
 
 export const NEXUS_CONVERSATION_RESOLVER_ID = "lens.nexus.conversation";
-export const NEXUS_SIDE_CHAT_SURFACE_ID = "nexus-side-chat";
+export const NEXUS_CONVERSATION_SURFACE_ID = "nexus-conversation";
+export const NEXUS_SIDE_CHAT_SURFACE_ID = NEXUS_CONVERSATION_SURFACE_ID;
 const NEXUS_PLUGIN_ID = "lens.nexus";
 const NEXUS_AGENT_BINDING_KIND = "lens.plugins.nexus.agent";
 const NEXUS_THREAD_BINDING_KIND = "lens.plugins.nexus.thread";

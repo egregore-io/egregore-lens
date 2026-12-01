@@ -20,11 +20,13 @@ import {
   maximizeSurface,
   moveSurface,
   normalizeSplitSizes,
+  openFloatingSurface,
   openSurface,
   replaceRegionSurface,
   resizeSplit,
   restoreMaximizedSurface,
   restoreRegion,
+  snapSurface,
   splitSurface,
   surfaceIdsInTree,
   type IdFactory,
@@ -1535,4 +1537,135 @@ test("T-639 (Hold 5): keeps kind:'chat' sessionId and egregore.session chatBindi
     resolverId: "egregore.session",
     target: { sessionId: "s2" },
   });
+});
+
+test("T-639 Slice 3: openFloatingSurface creates returnTo: null, dedupes floating by raising z-order, and respects docked singletons", () => {
+  const ids = createIdFactory();
+  const base = createDefaultLayout(ids);
+
+  const opened = openFloatingSurface(
+    base,
+    {
+      kind: "files",
+      title: "Files",
+      regionAffinity: "right",
+      closePolicy: "close-leaf",
+      cardinality: 1,
+      detachable: true,
+    },
+    ids,
+  );
+  assert.equal(opened.state.floating.length, 1);
+  assert.equal(opened.state.floating[0]!.ref.surfaceId, opened.surfaceId);
+  assert.equal(opened.state.floating[0]!.returnTo, null);
+  assert.equal(opened.state.activeSurfaceId, opened.surfaceId);
+  assert.equal(opened.state.regions.right.mode, "closed");
+
+  // Open another floating overlay above it, then re-open files -> raises z-order without duplicating.
+  const logsFloat = openFloatingSurface(
+    opened.state,
+    { kind: "logs", title: "Logs", regionAffinity: "bottom", closePolicy: "close-leaf" },
+    ids,
+  );
+  assert.equal(logsFloat.state.floating.length, 2);
+  const raised = openFloatingSurface(
+    logsFloat.state,
+    { kind: "files", title: "Files", regionAffinity: "right", closePolicy: "close-leaf", cardinality: 1 },
+    ids,
+  );
+  assert.equal(raised.surfaceId, opened.surfaceId);
+  assert.equal(raised.state.floating.length, 2);
+  const filesOverlay = raised.state.floating.find((o) => o.ref.surfaceId === opened.surfaceId)!;
+  const logsOverlay = raised.state.floating.find((o) => o.ref.surfaceId === logsFloat.surfaceId)!;
+  assert.ok(filesOverlay.zIndex > logsOverlay.zIndex);
+
+  // Dock files into open bottom and focus main chat, then openFloatingSurface -> focuses docked bottom without ripping out!
+  const dockedBottom = dockFloatingSurface(raised.state, filesOverlay.id, "bottom", ids);
+  const mainChatFocused = focusSurface(dockedBottom, dockedBottom.regions.main.activeSurfaceId!);
+  const revealed = openFloatingSurface(
+    mainChatFocused,
+    { kind: "files", title: "Files", regionAffinity: "right", closePolicy: "close-leaf", cardinality: 1 },
+    ids,
+  );
+  assert.equal(revealed.surfaceId, opened.surfaceId);
+  assert.equal(revealed.state.floating.length, 1); // only logs remains floating
+  assert.equal(revealed.state.regions.bottom.mode, "open");
+  assert.equal(revealed.state.activeSurfaceId, opened.surfaceId);
+  assert.equal(findSurfaceRegion(revealed.state, opened.surfaceId), "bottom");
+});
+
+test("T-639 Slice 3: floatSurface records returnTo anchor and dockFloatingSurface / snapSurface support left, right, main, bottom", () => {
+  const { state, ids } = mkStateWithRight();
+  const id = filesId(state);
+  const leftBefore = state.regions.left;
+
+  const floated = floatSurface(state, id, ids);
+  assert.equal(floated.floating.length, 1);
+  assert.equal(floated.floating[0]!.returnTo?.region, "right");
+  assert.ok(floated.floating[0]!.returnTo?.leafId);
+  assert.equal(typeof floated.floating[0]!.returnTo?.tabIndex, "number");
+
+  // Dock left -> horizontal row split [filesLeaf, mainChatTree] on left of main, never touching left rail.
+  const dockedLeft = dockFloatingSurface(floated, floated.floating[0]!.id, "left", ids);
+  assert.equal(dockedLeft.floating.length, 0);
+  assert.equal(findSurfaceRegion(dockedLeft, id), "main");
+  assert.equal(dockedLeft.surfaces[id]?.regionAffinity, "main");
+  assert.deepEqual(dockedLeft.regions.left, leftBefore);
+  const mainTree = dockedLeft.regions.main.tree!;
+  assert.equal(mainTree.type, "split");
+  if (mainTree.type === "split") {
+    assert.equal(mainTree.direction, "row");
+    assert.ok(findLeaf(mainTree.children[0], id));
+  }
+
+  // snapSurface across bottom -> main -> left -> right -> floatSurface -> dock center (main)
+  const snappedBottom = snapSurface(dockedLeft, id, "bottom", ids);
+  assert.equal(findSurfaceRegion(snappedBottom, id), "bottom");
+  const snappedMain = snapSurface(snappedBottom, id, "main", ids);
+  assert.equal(findSurfaceRegion(snappedMain, id), "main");
+  // Snapping from main tab/right-side to left splits main with files on children[0].
+  const snappedLeftFromMain = snapSurface(snappedMain, id, "left", ids);
+  assert.equal(findSurfaceRegion(snappedLeftFromMain, id), "main");
+  assert.equal(snappedLeftFromMain.regions.main.tree?.type, "split");
+
+  const refloated = floatSurface(snappedLeftFromMain, id, ids);
+  const dockedCenter = dockFloatingSurface(refloated, refloated.floating[0]!.id, "main", ids);
+  assert.equal(dockedCenter.floating.length, 0);
+  assert.equal(findSurfaceRegion(dockedCenter, id), "main");
+});
+
+test("T-639 Slice 3 (P1): openFloatingSurface ignores closed previousTree, opens floating, and scrubs stale previousTree copy", () => {
+  const ids = createIdFactory();
+  const withFiles = openSurface(
+    createDefaultLayout(ids),
+    { kind: "files", title: "Files", regionAffinity: "right", closePolicy: "close-leaf", cardinality: 1 },
+    ids,
+  );
+  const withSibling = openSurface(
+    withFiles.state,
+    { kind: "context", title: "Context", regionAffinity: "right", placement: "tab" },
+    ids,
+  );
+  const closedRight = closeRegion(withSibling.state, "right");
+  assert.equal(closedRight.regions.right.mode, "closed");
+  assert.ok(surfaceIdsInTree(closedRight.regions.right.previousTree ?? null).includes(withFiles.surfaceId));
+
+  const floated = openFloatingSurface(
+    closedRight,
+    { kind: "files", title: "Files", regionAffinity: "right", closePolicy: "close-leaf", cardinality: 1 },
+    ids,
+  );
+
+  assert.equal(floated.state.regions.right.mode, "closed");
+  assert.equal(floated.state.floating.length, 1);
+  assert.equal(floated.state.floating[0]!.ref.surfaceId, floated.surfaceId);
+  assert.equal(floated.state.floating[0]!.returnTo, null);
+  assert.equal(
+    surfaceIdsInTree(floated.state.regions.right.previousTree ?? null).includes(withFiles.surfaceId),
+    false,
+  );
+  assert.equal(floated.state.surfaces[withFiles.surfaceId], undefined);
+  // Restoring right brings back Context without resurrecting a duplicate files singleton.
+  const restored = restoreRegion(floated.state, "right", ids);
+  assert.deepEqual(logicalKindsInRegion(restored, "right"), ["context"]);
 });

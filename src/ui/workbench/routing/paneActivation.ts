@@ -104,11 +104,56 @@ export function usePaneActivationEvents(): void {
 
       const paneInput = applyActivationOptions(pane, event.detail);
       const surfaceKind = surfaceKindForActivatedPane(targetId);
+      const explicitSlot =
+        typeof event.detail?.slot === "string" && event.detail.slot.length > 0;
+      const exclusive = Boolean(event.detail?.exclusive);
+      if (surfaceKind === "files" && !explicitSlot && !exclusive) {
+        const floatingFiles = tiledLayout.state.floating.find(
+          (overlay) =>
+            tiledLayout.state.surfaces[overlay.ref.surfaceId]?.kind === "files",
+        );
+        if (floatingFiles) {
+          tiledLayout.focusFloatingSurface(floatingFiles.id);
+          return;
+        }
+        for (const regionId of ["right", "main", "bottom"] as const) {
+          const region = tiledLayout.state.regions[regionId];
+          if (region.mode !== "open" || !region.tree) continue;
+          const existingId = surfaceIdsInTree(region.tree).find(
+            (id) => tiledLayout.state.surfaces[id]?.kind === "files",
+          );
+          if (!existingId) continue;
+          if (event.detail?.reveal === true || regionId === "main") {
+            if (
+              tiledLayout.state.maximized &&
+              tiledLayout.state.maximized.surfaceId !== existingId
+            ) {
+              tiledLayout.restoreMaximizedSurface();
+            }
+            tiledLayout.focusSurface(existingId);
+            return;
+          }
+          tiledLayout.openSurface({
+            kind: "files",
+            placement: "tab",
+            regionAffinity: regionId,
+            title: paneInput.title,
+          });
+          return;
+        }
+        uiDebug("pane-activation", `activate "${targetId}" via floating files window`);
+        tiledLayout.openFloatingSurface({
+          kind: "files",
+          title: paneInput.title || "Files",
+          regionAffinity: "right",
+          closePolicy: "close-leaf",
+        });
+        return;
+      }
       if (
         surfaceKind &&
         (paneInput.slot === "right" || paneInput.slot === "bottom")
       ) {
-        const exclusive = Boolean(event.detail?.exclusive);
         uiDebug(
           "pane-activation",
           `activate "${targetId}" via surface ${surfaceKind} -> ${paneInput.slot}${exclusive ? " (exclusive)" : ""}`,

@@ -835,6 +835,10 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
     expect(dialog.classList.contains("lens-ticket-popup")).toBe(true);
     expect(dialog.closest(".lens-ticket-popup-layer")).toBeTruthy();
     expect(dialog.querySelector(".lens-ticket-popup-frame")).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: /^More for/ })).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Close" })).toBeTruthy();
+    expect(dialog.querySelector("[data-floating-resize-handle]")).toBeNull();
+    expect(dialog.querySelector(".lens-floating-surface-bar")).toBeNull();
     expect(dialog.textContent).toContain("Ticket popup modal outside Action Board");
     expect(dialog.textContent).toContain("Depends on T-243 for final polish.");
 

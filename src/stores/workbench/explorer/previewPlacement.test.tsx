@@ -8,12 +8,19 @@ import type { WorkspaceFileEditSaveResult } from "@/runtime/types/workspace";
 import type { JsonObject } from "@/ui/workbench/contracts";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { createSurfaceStateStore } from "@/stores/workbench/engine/surfaceStateSlice";
-import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { LayoutStoreProvider, setActiveViewSlotLocks, useLayoutPort } from "@/stores/workbench/layout";
+import { WindowStoreProvider } from "@/stores/workbench/windows";
+import { usePaneActivationEvents } from "@/ui/workbench/routing/paneActivation";
+import { openFileInApp } from "@/ui/features/references/chips/referenceSource";
+import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
+import { SurfaceFrameHeaderSeat } from "@/ui/workbench/frame/SurfaceFrameHeaderSeat";
 import {
   findLeaf,
   findSurfaceRegion,
+  isTileLeaf,
+  registerPaneContribution,
   surfaceIdsInTree,
   type SurfaceInstance,
 } from "@/ui/workbench/protocol";
@@ -26,9 +33,12 @@ import {
 import {
   PREVIEW_PLACEMENT_STORAGE_KEY,
   applyPreviewPlacementToLayout,
+  currentFilesPlacement,
   getPreviewPlacement,
   isFilesDockedLeft,
   isFilesDockedRight,
+  isFilesFloating,
+  isSurfaceRelocating,
   resetPreviewPlacementForTest,
   resolveActiveChatSide,
   resolvePreviewSide,
@@ -80,6 +90,7 @@ vi.mock("@/stores/ai/scaffolds", () => ({
 }));
 
 vi.mock("@/stores/session/sessions", () => ({
+  useActiveChatSessionId: () => null,
   useSessionStore: () => ({
     toolCalls: [],
   }),
@@ -127,6 +138,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setActiveViewSlotLocks({});
   cleanup();
   resetPreviewPlacementForTest();
   resetFileEditorsForTest();
@@ -491,5 +503,160 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
         stagedPath: "/tmp/staging/live-grant-42.pptx",
       }),
     );
+  });
+
+  it("T-639 Slice 3: openFileInApp opens Files as a real floating window (Floating ▾), docks left/right/center/bottom preserving state, and pops back out", async () => {
+    const deck = deckFile("/decks/slice3-flow.pptx");
+    mockExplorerPort.readFile.mockResolvedValue(deck);
+    registerPaneContribution({
+      id: "files",
+      title: "Files",
+      kind: "native",
+      cardinality: 1,
+      instanceState: filesSurfaceState,
+      Render: () => null,
+    });
+
+    function FloatingFilesHarness({ surface }: { surface: SurfaceInstance }) {
+      const placement = usePreviewPlacement(surface.id);
+      return (
+        <FileViewer
+          surfaceId={surface.id}
+          file={deck}
+          openPaths={[deck.path]}
+          activePath={deck.path}
+          loading={false}
+          error={null}
+          treeOpen={false}
+          onToggleTree={vi.fn()}
+          onSelectFile={vi.fn()}
+          onCloseFile={vi.fn()}
+          previewPlacement={placement.mode}
+          activeChatSide={placement.activeChatSide}
+          resolvedPreviewSide={placement.resolvedSide}
+          livePreviewPlacement={placement.livePlacement}
+          onSelectPreviewPlacement={placement.selectPlacement}
+        />
+      );
+    }
+
+    let port!: LayoutPort;
+    function WorkbenchHost() {
+      port = useLayoutPort();
+      usePaneActivationEvents();
+      const mainRegion = port.state.regions.main;
+      const seatedMain =
+        mainRegion.tree &&
+        isTileLeaf(mainRegion.tree) &&
+        mainRegion.activeSurfaceId
+          ? port.state.surfaces[mainRegion.activeSurfaceId]
+          : null;
+      return (
+        <>
+          {seatedMain ? (
+            <SurfaceFrameHeaderSeat surface={seatedMain} port={port} />
+          ) : null}
+          <TiledLayout
+            port={port}
+            renderSurface={(surface) =>
+              surface.kind === "files" ? (
+                <FloatingFilesHarness surface={surface} />
+              ) : (
+                <div data-testid="chat-pane">{surface.title}</div>
+              )
+            }
+          />
+        </>
+      );
+    }
+
+    render(
+      <LensRuntimeProvider runtime={createTestRuntime()}>
+        <WorkbenchEngineProvider>
+          <WindowStoreProvider>
+            <LayoutStoreProvider ephemeral>
+              <WorkbenchHost />
+            </LayoutStoreProvider>
+          </WindowStoreProvider>
+        </WorkbenchEngineProvider>
+      </LensRuntimeProvider>,
+    );
+
+    // 1. Open file via openFileInApp -> opens real floating window with ONE SurfaceFrame, 8 resize handles, and Floating ▾ button.
+    act(() => {
+      openFileInApp(deck.path);
+    });
+
+    await waitFor(() => expect(port.state.floating).toHaveLength(1));
+    const filesId = port.state.floating[0]!.ref.surfaceId;
+    expect(isFilesFloating(port.state, filesId)).toBe(true);
+    expect(currentFilesPlacement(port.state, filesId)).toBe("floating");
+    expect(document.querySelectorAll(`[data-surface-frame][data-surface-id="${filesId}"]`)).toHaveLength(1);
+    const floatingFrame = document.querySelector<HTMLElement>(`[data-floating-overlay][data-surface-id="${filesId}"]`)!;
+    expect(floatingFrame.querySelectorAll("[data-floating-resize-handle]")).toHaveLength(8);
+    expect(screen.getByRole("button", { name: "Preview placement: Floating" })).toBeTruthy();
+
+    // 2. Auto chat-side switch while floating must NOT yank the floating window back into a rail!
+    let sideChatId = "";
+    act(() => {
+      sideChatId = port.openSurface({
+        kind: "chat",
+        title: "Side chat",
+        sessionId: "side-chat-float-guard",
+        regionAffinity: "right",
+        closePolicy: "close-leaf",
+      });
+      port.focusSurface(sideChatId);
+    });
+    expect(isFilesFloating(port.state, filesId)).toBe(true);
+    act(() => {
+      port.closeSurface(sideChatId);
+    });
+
+    // 3. Dock left via PreviewPlacementMenu -> docks left of chat in main preserving open file.
+    fireEvent.click(screen.getByRole("button", { name: "Preview placement: Floating" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Dock left/ }));
+    await waitFor(() => expect(currentFilesPlacement(port.state, filesId)).toBe("left"));
+    expect(port.state.floating).toHaveLength(0);
+    expect(isFilesDockedLeft(port.state, filesId)).toBe(true);
+    expect(screen.getByRole("button", { name: "Preview placement: Left" })).toBeTruthy();
+
+    // 4. Pop back out via SurfaceFrame Pop out -> returns to floating window!
+    const splitRow = document.querySelector<HTMLElement>(`[data-surface-id="${filesId}"] [data-surface-frame-row]`)!;
+    const splitMore = splitRow.querySelector<HTMLElement>('button[data-frame-action="more"]')!;
+    fireEvent.keyDown(splitMore, { key: "Enter" });
+    const frameMenu = await screen.findByRole("menu");
+    fireEvent.click(frameMenu.querySelector<HTMLElement>('[data-frame-action="pop-out"]')!);
+    await waitFor(() => expect(isFilesFloating(port.state, filesId)).toBe(true));
+    expect(screen.getByRole("button", { name: "Preview placement: Floating" })).toBeTruthy();
+
+    // 5. Dock right -> center -> bottom via PreviewPlacementMenu -> float back out via Float window.
+    fireEvent.click(screen.getByRole("button", { name: "Preview placement: Floating" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Dock right/ }));
+    await waitFor(() => expect(currentFilesPlacement(port.state, filesId)).toBe("right"));
+    expect(screen.getByRole("button", { name: "Preview placement: Right" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview placement: Right" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Dock center/ }));
+    await waitFor(() => expect(currentFilesPlacement(port.state, filesId)).toBe("center"));
+    expect(screen.getByRole("button", { name: "Preview placement: Center" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview placement: Center" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Dock bottom/ }));
+    await waitFor(() => expect(currentFilesPlacement(port.state, filesId)).toBe("bottom"));
+    expect(screen.getByRole("button", { name: "Preview placement: Bottom" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview placement: Bottom" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Float window/ }));
+    await waitFor(() => expect(isFilesFloating(port.state, filesId)).toBe(true));
+    expect(screen.getByRole("button", { name: "Preview placement: Floating" })).toBeTruthy();
+
+    // 6. Refused dock into locked-closed right rail leaves relocating state clean.
+    act(() => {
+      setActiveViewSlotLocks({ right: { mode: "locked-closed" } });
+      applyPreviewPlacementToLayout(port, filesId, "right");
+    });
+    expect(isFilesFloating(port.state, filesId)).toBe(true);
+    expect(isSurfaceRelocating(filesId)).toBe(false);
   });
 });

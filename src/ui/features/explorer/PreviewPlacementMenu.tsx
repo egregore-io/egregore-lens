@@ -1,9 +1,18 @@
 import { useState } from "react";
-import { ChevronDown, PanelLeft, PanelRight, Pin } from "lucide-react";
+import {
+  ChevronDown,
+  Columns2,
+  PanelBottom,
+  PanelLeft,
+  PanelRight,
+  PictureInPicture2,
+  Pin,
+} from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
 import type {
   ChatSide,
+  FilesPlacement,
   PreviewPlacementMode,
   ResolvedPreviewSide,
 } from "@/stores/workbench/explorer/previewPlacement";
@@ -12,14 +21,31 @@ export type PreviewPlacementMenuProps = {
   mode: PreviewPlacementMode;
   activeChatSide: ChatSide;
   resolvedSide: ResolvedPreviewSide;
+  livePlacement?: FilesPlacement | null;
   onSelect: (mode: PreviewPlacementMode) => void;
 };
 
 export function previewPlacementLabel(
   mode: PreviewPlacementMode,
   resolvedSide: ResolvedPreviewSide,
+  livePlacement?: FilesPlacement | null,
 ): string {
+  if (livePlacement === "floating" || (!livePlacement && mode === "floating")) {
+    return "Floating";
+  }
   if (mode === "pinned") return "Pinned";
+  if (livePlacement === "center" || (!livePlacement && mode === "center")) {
+    return "Center";
+  }
+  if (livePlacement === "bottom" || (!livePlacement && mode === "bottom")) {
+    return "Bottom";
+  }
+  if (livePlacement === "left") {
+    return mode === "auto" ? "Left · Auto" : "Left";
+  }
+  if (livePlacement === "right") {
+    return mode === "auto" ? "Right · Auto" : "Right";
+  }
   if (mode === "left") return "Left";
   if (mode === "right") return "Right";
   return `${resolvedSide === "left" ? "Left" : "Right"} · Auto`;
@@ -29,12 +55,20 @@ export function PreviewPlacementMenu({
   mode,
   activeChatSide,
   resolvedSide,
+  livePlacement = null,
   onSelect,
 }: PreviewPlacementMenuProps) {
   const [open, setOpen] = useState(false);
   const autoSideLabel = activeChatSide === "left" ? "Right" : "Left";
-  const label = previewPlacementLabel(mode, resolvedSide);
-  const isPinned = mode === "pinned";
+  const label = previewPlacementLabel(mode, resolvedSide, livePlacement);
+  const effective = livePlacement ?? (mode === "auto" ? resolvedSide : mode);
+  const isFloating = effective === "floating";
+  const isPinned = mode === "pinned" && !isFloating;
+  const isLeft = effective === "left" && mode !== "auto";
+  const isRight = effective === "right" && mode !== "auto" && mode !== "pinned";
+  const isCenter = effective === "center";
+  const isBottom = effective === "bottom";
+  const isAuto = mode === "auto" && !isFloating;
 
   const choose = (next: PreviewPlacementMode) => {
     setOpen(false);
@@ -53,13 +87,19 @@ export function PreviewPlacementMenu({
           aria-expanded={open}
           aria-haspopup="menu"
           aria-label={`Preview placement: ${label}`}
-          data-preview-placement={mode}
-          data-resolved-placement={resolvedSide}
-          title="Preview placement (defaults opposite active chat)"
+          data-preview-placement={isFloating ? "floating" : mode}
+          data-resolved-placement={isFloating ? "floating" : livePlacement ?? resolvedSide}
+          title="Preview placement (float or dock left, right, center, bottom)"
         >
-          {isPinned ? (
+          {isFloating ? (
+            <PictureInPicture2 className="lens-preview-placement-ico" aria-hidden="true" />
+          ) : isPinned ? (
             <Pin className="lens-preview-placement-ico" aria-hidden="true" />
-          ) : resolvedSide === "left" ? (
+          ) : isBottom ? (
+            <PanelBottom className="lens-preview-placement-ico" aria-hidden="true" />
+          ) : isCenter ? (
+            <Columns2 className="lens-preview-placement-ico" aria-hidden="true" />
+          ) : effective === "left" ? (
             <PanelLeft className="lens-preview-placement-ico" aria-hidden="true" />
           ) : (
             <PanelRight className="lens-preview-placement-ico" aria-hidden="true" />
@@ -84,24 +124,24 @@ export function PreviewPlacementMenu({
           <button
             type="button"
             role="menuitemradio"
-            aria-checked={mode === "auto"}
+            aria-checked={isFloating}
             className={cn(
               "lens-preview-placement-option",
-              mode === "auto" && "is-active",
+              isFloating && "is-active",
             )}
-            data-placement-option="auto"
-            onClick={() => choose("auto")}
+            data-placement-option="floating"
+            onClick={() => choose("floating")}
           >
-            <span>Auto (opposite chat)</span>
-            <span className="lens-preview-placement-sub">{autoSideLabel}</span>
+            <span>Float window</span>
+            <span className="lens-preview-placement-sub">Floating</span>
           </button>
           <button
             type="button"
             role="menuitemradio"
-            aria-checked={mode === "left"}
+            aria-checked={isLeft}
             className={cn(
               "lens-preview-placement-option",
-              mode === "left" && "is-active",
+              isLeft && "is-active",
             )}
             data-placement-option="left"
             onClick={() => choose("left")}
@@ -112,10 +152,10 @@ export function PreviewPlacementMenu({
           <button
             type="button"
             role="menuitemradio"
-            aria-checked={mode === "right"}
+            aria-checked={isRight}
             className={cn(
               "lens-preview-placement-option",
-              mode === "right" && "is-active",
+              isRight && "is-active",
             )}
             data-placement-option="right"
             onClick={() => choose("right")}
@@ -126,16 +166,58 @@ export function PreviewPlacementMenu({
           <button
             type="button"
             role="menuitemradio"
-            aria-checked={mode === "pinned"}
+            aria-checked={isCenter}
             className={cn(
               "lens-preview-placement-option",
-              mode === "pinned" && "is-active",
+              isCenter && "is-active",
+            )}
+            data-placement-option="center"
+            onClick={() => choose("center")}
+          >
+            <span>Dock center</span>
+            <span className="lens-preview-placement-sub">Center pane</span>
+          </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={isBottom}
+            className={cn(
+              "lens-preview-placement-option",
+              isBottom && "is-active",
+            )}
+            data-placement-option="bottom"
+            onClick={() => choose("bottom")}
+          >
+            <span>Dock bottom</span>
+            <span className="lens-preview-placement-sub">Bottom dock</span>
+          </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={isPinned}
+            className={cn(
+              "lens-preview-placement-option",
+              isPinned && "is-active",
             )}
             data-placement-option="pinned"
             onClick={() => choose("pinned")}
           >
             <span>Pin preview</span>
-            <span className="lens-preview-placement-sub">Stays open</span>
+            <span className="lens-preview-placement-sub">Right · stays open</span>
+          </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={isAuto}
+            className={cn(
+              "lens-preview-placement-option",
+              isAuto && "is-active",
+            )}
+            data-placement-option="auto"
+            onClick={() => choose("auto")}
+          >
+            <span>Auto (opposite chat)</span>
+            <span className="lens-preview-placement-sub">{autoSideLabel}</span>
           </button>
         </div>
       </PopoverContent>

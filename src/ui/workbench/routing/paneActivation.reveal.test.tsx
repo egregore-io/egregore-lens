@@ -176,7 +176,7 @@ describe("pane activation reveal", () => {
     });
   }
 
-  it("does not bypass a locked-closed region when revealing an existing pane", () => {
+  it("does not bypass a locked-closed region when revealing an explicit slot, and opens floating files while scrubbing closed previousTree", () => {
     const harness = mountActivation();
     let surfaceId = "";
     act(() => {
@@ -186,10 +186,39 @@ describe("pane activation reveal", () => {
       setActiveViewSlotLocks({ right: { mode: "locked-closed" } });
     });
 
+    // Explicit slot reveal respects locked-closed without opening or mutating.
+    act(() => requestPaneActivation("files", { reveal: true, slot: "right" }));
+
+    expect(harness.layout.state.regions.right.mode).toBe("closed");
+    expect(harness.layout.state.floating).toHaveLength(0);
+    expect(harness.layout.state.surfaces[surfaceId]?.contextScopeBinding).toEqual(binding);
+    expect(harness.engine.stores.surfaceState.getState().records[surfaceId]!.snapshot).toEqual(snapshots.files);
+
+    // Unslotted activation (chat file links) keeps right locked-closed, opens floating files, and scrubs stale previousTree.
     act(() => requestPaneActivation("files", { reveal: true }));
 
     expect(harness.layout.state.regions.right.mode).toBe("closed");
-    expect(harness.layout.state.surfaces[surfaceId]?.contextScopeBinding).toEqual(binding);
-    expect(harness.engine.stores.surfaceState.getState().records[surfaceId]!.snapshot).toEqual(snapshots.files);
+    expect(harness.layout.state.floating).toHaveLength(1);
+    const floatingFilesId = harness.layout.state.floating[0]!.ref.surfaceId;
+    expect(harness.layout.state.surfaces[floatingFilesId]?.kind).toBe("files");
+    expect(surfaceIdsInTree(harness.layout.state.regions.right.previousTree ?? null)).not.toContain(surfaceId);
+  });
+
+  it("opens files as a floating window instead of reopening a closed right rail with stale previousTree", () => {
+    const harness = mountActivation();
+    let staleId = "";
+    act(() => {
+      staleId = harness.layout.openSurface({ kind: "files", regionAffinity: "right" });
+      harness.layout.closeRegion("right");
+    });
+    expect(harness.layout.state.regions.right.mode).toBe("closed");
+    expect(surfaceIdsInTree(harness.layout.state.regions.right.previousTree ?? null)).toContain(staleId);
+
+    act(() => requestPaneActivation("files", { reveal: true }));
+
+    expect(harness.layout.state.regions.right.mode).toBe("closed");
+    expect(harness.layout.state.floating).toHaveLength(1);
+    expect(surfaceIdsInTree(harness.layout.state.regions.right.previousTree ?? null)).not.toContain(staleId);
+    expect(harness.layout.state.surfaces[staleId]).toBeUndefined();
   });
 });

@@ -88,12 +88,14 @@ function makeRealLayoutPort(initialState: WorkbenchLayoutState): LayoutPort & {
     floatSurface(surfaceId) {
       state = floatSurface(state, surfaceId, ids);
     },
+    openFloatingSurface() { return ""; },
     focusFloatingSurface() {},
     moveFloatingOverlay() {},
     closeFloatingSurface() {},
     dockFloatingSurface(surfaceId, regionId) {
       state = dockFloatingSurface(state, surfaceId, regionId, ids);
     },
+    snapSurface() {},
     openNativeSurfaceWindow: async () => {},
   };
 }

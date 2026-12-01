@@ -511,6 +511,17 @@ test("closing, floating, or cleaning a maximized surface clears maximize without
   const cleaned = cleanTransientRegions(maximizeSurface(state, files.surfaceId));
   assert.equal(cleaned.maximized, null);
   assert.equal(cleaned.surfaces[files.surfaceId], undefined);
+
+  // Replacing a region's surface (fresh-surface branch) clears a maximized surface
+  // that was replaced out of the region so it never remains an unmounted orphan.
+  const replaced = replaceRegionSurface(
+    maximizeSurface(state, files.surfaceId),
+    "right",
+    { kind: "logs", title: "Logs", regionAffinity: "right" },
+    ids,
+  );
+  assert.equal(replaced.state.maximized, null);
+  assert.equal(replaced.state.surfaces[files.surfaceId], undefined);
 });
 
 test("restoreMaximizedSurface GCs a surface orphaned in a legacy snapshot", () => {

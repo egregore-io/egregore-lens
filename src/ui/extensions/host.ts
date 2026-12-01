@@ -214,6 +214,11 @@ export {
 export { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 import "@/ui/features/explorer/ExplorerSurface.css";
 export { requestFleetChatWindow } from "@/ui/features/chat/fleetChatEvents";
+export {
+  isPanelDragActive,
+  setPanelDragActive,
+  subscribePanelDragActive,
+} from "@/ui/workbench/routing/panelDragSignals";
 export { projectIconForValue } from "@/ui/features/projects/projectRailData";
 export { pickFolderPath } from "@/ui/features/projects/projectRailFolders";
 export { useProjectProfileNavigation } from "@/ui/features/projects/projectProfileNavigation";

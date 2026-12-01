@@ -46,7 +46,7 @@ import {
   useFleetChatWindowRequests,
   type FleetChatSessionTarget,
 } from "@/ui/features/chat/fleetChatEvents";
-import { useChatPort } from "@/stores/session/sessions";
+import { useActiveChatSessionId } from "@/stores/session/sessions";
 import { useWindowPort } from "@/stores/workbench/windows";
 import {
   defaultPaneIdForContribution,
@@ -156,7 +156,7 @@ function WorkbenchShellFrame({
   const railShell = useRailShell();
   const leftRailLocked = isLeftRailToggleLocked(slotLocks, layout.state);
   const navigation = useNavigation();
-  const chat = useChatPort();
+  const activeChatSessionId = useActiveChatSessionId();
   const [floatingChat, setFloatingChat] = useState<ActiveFloatingChat | null>(null);
   const [lastChat, setLastChat] = useState<LastChatTarget | null>(null);
   const activeSurface = layout.state.surfaces[layout.state.activeSurfaceId];
@@ -190,22 +190,22 @@ function WorkbenchShellFrame({
       captureLastChatTarget({
         activeSurface: activeSurface ?? null,
         activeContribution: activeContribution ?? null,
-        activeChatSessionId: chat.sessionId ?? null,
+        activeChatSessionId: activeChatSessionId ?? null,
         activeSessionTitle: sessionTitle,
         activeProfileName,
       }),
-    [activeContribution, activeProfileName, activeSurface, chat.sessionId, sessionTitle],
+    [activeContribution, activeProfileName, activeSurface, activeChatSessionId, sessionTitle],
   );
   const resolvedLastChat = useMemo(
     () =>
       lastChat ??
       capturedChat ??
       fallbackLastChatTarget({
-        activeChatSessionId: chat.sessionId ?? null,
+        activeChatSessionId: activeChatSessionId ?? null,
         activeSessionTitle: sessionTitle,
         activeProfileName,
       }),
-    [activeProfileName, capturedChat, chat.sessionId, lastChat, sessionTitle],
+    [activeProfileName, capturedChat, activeChatSessionId, lastChat, sessionTitle],
   );
 
   useEffect(() => {
@@ -387,11 +387,11 @@ function WorkbenchShellFrame({
       captureLastChatTarget({
         activeSurface: mainActiveSurface,
         activeContribution: mainContribution ?? null,
-        activeChatSessionId: chat.sessionId ?? null,
+        activeChatSessionId: activeChatSessionId ?? null,
         activeSessionTitle: sessionTitle,
         activeProfileName,
       }),
-    [activeProfileName, chat.sessionId, mainActiveSurface, mainContribution, sessionTitle],
+    [activeProfileName, activeChatSessionId, mainActiveSurface, mainContribution, sessionTitle],
   );
   // Hide the corner trigger when the docked right region already shows a chat
   // (preventing overlap with its Send button) or main already displays the

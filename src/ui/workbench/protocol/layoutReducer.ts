@@ -1836,6 +1836,16 @@ export function focusFloatingSurface(
 ): WorkbenchLayoutState {
   const overlay = state.floating.find((o) => o.id === overlayId);
   if (!overlay) return state;
+  const alreadyTopmost = state.floating.every(
+    (other) => other.id === overlayId || other.zIndex < overlay.zIndex,
+  );
+  if (
+    alreadyTopmost &&
+    overlay.state === "normal" &&
+    state.activeSurfaceId === overlay.ref.surfaceId
+  ) {
+    return state;
+  }
   const zIndex = nextFloatingZ(state.floating);
   const floating = state.floating.map((o) =>
     o.id === overlayId ? { ...o, state: "normal" as const, zIndex } : o,

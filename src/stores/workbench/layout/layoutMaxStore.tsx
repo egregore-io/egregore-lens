@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -294,21 +295,21 @@ export function LayoutMaxProvider({
     [applyRegionOpen, clearRailCloseTimer],
   );
 
-  const value: LayoutMaxValue = {
-    maximized,
-    toggle: (slot) => setMaximized((cur) => (cur === slot ? null : slot)),
-    suppressPanelAnimation,
-    railFadingOut,
-    dockOpen,
-    setSlotOpen,
-    toggleDock: () => toggleCollapsibleSlot("dock", setDockOpen),
-    railOpen,
-    toggleRail: toggleRailWithFade,
-    sideOpen,
-    toggleSide: () => toggleCollapsibleSlot("side", setSideOpen),
-    closeSideAndDockInstantly,
-    panelSizes,
-    setPanelSize: (slot, sizePx) => {
+  const toggle = useCallback(
+    (slot: LayoutSlotKind) =>
+      setMaximized((cur) => (cur === slot ? null : slot)),
+    [],
+  );
+  const toggleDock = useCallback(
+    () => toggleCollapsibleSlot("dock", setDockOpen),
+    [toggleCollapsibleSlot],
+  );
+  const toggleSide = useCallback(
+    () => toggleCollapsibleSlot("side", setSideOpen),
+    [toggleCollapsibleSlot],
+  );
+  const setPanelSize = useCallback(
+    (slot: "left" | "right" | "bottom", sizePx: number) => {
       setPanelSizes((current) => {
         const key =
           slot === "left"
@@ -320,7 +321,43 @@ export function LayoutMaxProvider({
         return { ...current, [key]: sizePx };
       });
     },
-  };
+    [],
+  );
+
+  const value = useMemo<LayoutMaxValue>(
+    () => ({
+      maximized,
+      toggle,
+      suppressPanelAnimation,
+      railFadingOut,
+      dockOpen,
+      setSlotOpen,
+      toggleDock,
+      railOpen,
+      toggleRail: toggleRailWithFade,
+      sideOpen,
+      toggleSide,
+      closeSideAndDockInstantly,
+      panelSizes,
+      setPanelSize,
+    }),
+    [
+      maximized,
+      toggle,
+      suppressPanelAnimation,
+      railFadingOut,
+      dockOpen,
+      setSlotOpen,
+      toggleDock,
+      railOpen,
+      toggleRailWithFade,
+      sideOpen,
+      toggleSide,
+      closeSideAndDockInstantly,
+      panelSizes,
+      setPanelSize,
+    ],
+  );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

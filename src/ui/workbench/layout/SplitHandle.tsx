@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useRef,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -23,16 +24,34 @@ export function SplitHandle({
 }) {
   const rafId = useRef<number | null>(null);
   const draggingRef = useRef(false);
+  const cleanupDragRef = useRef<(() => void) | null>(null);
 
-  const beginDrag = (handle: HTMLElement) => {
+  useEffect(() => {
+    return () => {
+      cleanupDragRef.current?.();
+    };
+  }, []);
+
+  const beginDrag = (handle: HTMLElement, pointerId?: number) => {
     if (draggingRef.current) return;
     const container = handle.parentElement;
     if (!container) return;
     draggingRef.current = true;
+    if (pointerId !== undefined && typeof handle.setPointerCapture === "function") {
+      try {
+        handle.setPointerCapture(pointerId);
+      } catch {
+        // Synthetic pointer events without an active pointer ID may throw.
+      }
+    }
     setPanelDragActive(true, axis === "row" ? "vertical" : "horizontal");
 
+    let cachedRect = container.getBoundingClientRect();
+    const refreshRect = () => {
+      cachedRect = container.getBoundingClientRect();
+    };
     const ratioFor = (clientX: number, clientY: number): number => {
-      const rect = container.getBoundingClientRect();
+      const rect = cachedRect.width > 0 || cachedRect.height > 0 ? cachedRect : container.getBoundingClientRect();
       const raw =
         axis === "row"
           ? (clientX - rect.left) / rect.width
@@ -86,19 +105,37 @@ export function SplitHandle({
       });
     };
 
-    const onUp = () => {
-      if (!draggingRef.current) return;
+    const teardownDrag = () => {
+      if (!draggingRef.current) return false;
       draggingRef.current = false;
+      cleanupDragRef.current = null;
+      if (
+        pointerId !== undefined &&
+        typeof handle.hasPointerCapture === "function" &&
+        handle.hasPointerCapture(pointerId)
+      ) {
+        try {
+          handle.releasePointerCapture(pointerId);
+        } catch {
+          // Ignore release failures when detached mid-drag.
+        }
+      }
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("resize", refreshRect);
       setPanelDragActive(false, axis === "row" ? "vertical" : "horizontal");
       if (rafId.current != null) {
         window.cancelAnimationFrame(rafId.current);
         rafId.current = null;
       }
+      return true;
+    };
+
+    const onUp = () => {
+      if (!teardownDrag()) return;
       // Flush the final position synchronously so a release always commits the
       // last drag location (also makes the resize deterministic under test).
       if (moved) {
@@ -108,17 +145,22 @@ export function SplitHandle({
       }
     };
 
+    cleanupDragRef.current = () => {
+      teardownDrag();
+    };
+
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
+    window.addEventListener("resize", refreshRect);
   };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
-    beginDrag(event.currentTarget);
+    beginDrag(event.currentTarget, event.pointerId);
   };
 
   const handleMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {

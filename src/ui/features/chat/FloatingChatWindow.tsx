@@ -36,6 +36,7 @@ import {
   hasRegisteredModalEscapeDismissal,
   registerFloatingEscapeDismissal,
 } from "@/ui/workbench/overlays/escapeCoordinator";
+import { setFloatingDragActive } from "@/ui/workbench/routing/panelDragSignals";
 
 type FloatingChatWindowProps =
   | {
@@ -200,14 +201,37 @@ function useFloatingWindowShellState(args: {
   );
   const windowRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{
+    pointerId: number;
     origin: WindowPosition;
     pointer: WindowPosition;
+    lastPointer: WindowPosition;
+    dims: { width: number; height: number };
+    moved: boolean;
+    rafId: number | null;
   } | null>(null);
   const preMinimizePosRef = useRef<WindowPosition | null>(null);
   const minimizedRef = useRef(minimized);
   minimizedRef.current = minimized;
 
   useEffect(() => {
+    return () => {
+      const active = dragRef.current;
+      if (!active) return;
+      if (active.rafId != null) {
+        window.cancelAnimationFrame(active.rafId);
+      }
+      if (windowRef.current) {
+        windowRef.current.style.willChange = "";
+      }
+      setFloatingDragActive(false);
+      dragRef.current = null;
+    };
+  }, []);
+
+  const prevResetKeyRef = useRef(resetKey);
+  useEffect(() => {
+    if (prevResetKeyRef.current === resetKey) return;
+    prevResetKeyRef.current = resetKey;
     setMinimized(false);
     setMaximized(false);
     preMinimizePosRef.current = null;
@@ -279,44 +303,84 @@ function useFloatingWindowShellState(args: {
 
   const beginDrag = useCallback(
     (event: PointerEvent<HTMLButtonElement>) => {
-      if (maximized) return;
+      if (maximized || dragRef.current) return;
       event.currentTarget.setPointerCapture(event.pointerId);
-      dragRef.current = {
-        origin: position,
-        pointer: { x: event.clientX, y: event.clientY },
-      };
-    },
-    [maximized, position],
-  );
-
-  const drag = useCallback(
-    (event: PointerEvent<HTMLButtonElement>) => {
-      const active = dragRef.current;
-      if (!active) return;
-      preMinimizePosRef.current = null;
+      // T-648: Measure dimensions once at drag start and drive GPU transform
+      // in rAF so pointermove causes zero getComputedStyle / reflow / React renders.
       const dims = measuredCardDimensions(
         windowRef.current,
         compact,
         minimizedRef.current,
       );
-      setPosition(
-        clampPositionToViewport(
-          {
-            x: active.origin.x + event.clientX - active.pointer.x,
-            y: active.origin.y + event.clientY - active.pointer.y,
-          },
-          dims,
-        ),
-      );
+      if (windowRef.current) {
+        windowRef.current.style.willChange = "transform";
+      }
+      setFloatingDragActive(true);
+      dragRef.current = {
+        pointerId: event.pointerId,
+        origin: position,
+        pointer: { x: event.clientX, y: event.clientY },
+        lastPointer: { x: event.clientX, y: event.clientY },
+        dims,
+        moved: false,
+        rafId: null,
+      };
     },
-    [compact],
+    [compact, maximized, position],
   );
 
+  const drag = useCallback((event: PointerEvent<HTMLButtonElement>) => {
+    const active = dragRef.current;
+    if (!active || event.pointerId !== active.pointerId) return;
+    preMinimizePosRef.current = null;
+    active.lastPointer = { x: event.clientX, y: event.clientY };
+    active.moved = true;
+    if (active.rafId != null) return;
+    active.rafId = window.requestAnimationFrame(() => {
+      const live = dragRef.current;
+      if (!live) return;
+      live.rafId = null;
+      const next = clampPositionToViewport(
+        {
+          x: live.origin.x + live.lastPointer.x - live.pointer.x,
+          y: live.origin.y + live.lastPointer.y - live.pointer.y,
+        },
+        live.dims,
+      );
+      if (windowRef.current) {
+        windowRef.current.style.transform = `translate3d(${next.x}px, ${next.y}px, 0)`;
+      }
+    });
+  }, []);
+
   const endDrag = useCallback((event: PointerEvent<HTMLButtonElement>) => {
+    const active = dragRef.current;
+    if (!active || event.pointerId !== active.pointerId) return;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
+    if (active.rafId != null) {
+      window.cancelAnimationFrame(active.rafId);
+      active.rafId = null;
+    }
+    if (windowRef.current) {
+      windowRef.current.style.willChange = "";
+    }
+    setFloatingDragActive(false);
     dragRef.current = null;
+    if (active.moved) {
+      const next = clampPositionToViewport(
+        {
+          x: active.origin.x + active.lastPointer.x - active.pointer.x,
+          y: active.origin.y + active.lastPointer.y - active.pointer.y,
+        },
+        active.dims,
+      );
+      if (windowRef.current) {
+        windowRef.current.style.transform = `translate3d(${next.x}px, ${next.y}px, 0)`;
+      }
+      setPosition(next);
+    }
   }, []);
 
   return {
@@ -382,6 +446,7 @@ function FloatingSurfaceChatWindow({
           onPointerMove={shell.drag}
           onPointerUp={shell.endDrag}
           onPointerCancel={shell.endDrag}
+          onLostPointerCapture={shell.endDrag}
         >
           <GripHorizontal className="lens-chat-shell-icon-sm" />
         </button>
@@ -509,11 +574,15 @@ function FloatingSessionChatWindow({
   const conciergeWikiMarkdown = useConciergeWikiMarkdown(
     active.kind === "concierge" ? active.projectId : null,
   );
-  const contract = useEgregoreSessionChatPane({
-    binding: {
-      resolverId: "egregore.session",
+  const sessionBinding = useMemo(
+    () => ({
+      resolverId: "egregore.session" as const,
       target: { sessionId: active.id },
-    },
+    }),
+    [active.id],
+  );
+  const contract = useEgregoreSessionChatPane({
+    binding: sessionBinding,
     paneId: `floating-chat:${active.id}`,
     title: active.title,
     initialRunning:
@@ -580,6 +649,7 @@ function FloatingSessionChatWindow({
           onPointerMove={shell.drag}
           onPointerUp={shell.endDrag}
           onPointerCancel={shell.endDrag}
+          onLostPointerCapture={shell.endDrag}
         >
           <GripHorizontal className="lens-chat-shell-icon-sm" />
         </button>

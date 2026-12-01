@@ -2,9 +2,14 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
+import {
+  isPanelDragActive,
+  subscribePanelDragActive,
+} from "@/ui/workbench/routing/panelDragSignals";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { renderCodexTurn } from "@/ui/features/chat/history/CodexTurnRenderer";
 import {
@@ -72,12 +77,16 @@ export function LensMessageView({
   // height growth is the stick-to-bottom signal (see the ResizeObserver below).
   const contentRef = useRef<HTMLDivElement | null>(null);
 
-  const turns = chatRowsToRenderableTurns({
-    bootError: viewModel.bootError,
-    inFlight: viewModel.inFlight,
-    ready: viewModel.ready,
-    rows: viewModel.rows,
-  });
+  const turns = useMemo(
+    () =>
+      chatRowsToRenderableTurns({
+        bootError: viewModel.bootError,
+        inFlight: viewModel.inFlight,
+        ready: viewModel.ready,
+        rows: viewModel.rows,
+      }),
+    [viewModel.bootError, viewModel.inFlight, viewModel.ready, viewModel.rows],
+  );
 
   const virtualize = shouldVirtualizeTurns(turns.length, scrollEl);
   const flatTurns = virtualize ? [] : flatTurnsToRender(turns, scrollEl);
@@ -105,15 +114,36 @@ export function LensMessageView({
   // Responsive content width for renderCodexTurn — measure the centered reading
   // column, not the full scroll pane, so turns lay out at the width the user sees
   // instead of stretching to span the whole pane.
+  // T-648: Defer width re-measurement while a split drag is active, then flush once
+  // when the drag finishes so transcripts never storm-rerender at 180 Hz.
   useEffect(() => {
     const column = contentRef.current;
     if (!scrollEl || !column) return;
-    const measure = () =>
-      setContentWidth(Math.max(MIN_CONTENT_WIDTH_PX, column.clientWidth));
+    let pendingAfterDrag = false;
+    const measure = () => {
+      const next = Math.max(MIN_CONTENT_WIDTH_PX, column.clientWidth);
+      setContentWidth((prev) => (prev === next ? prev : next));
+    };
+    const onResize = () => {
+      if (isPanelDragActive()) {
+        pendingAfterDrag = true;
+        return;
+      }
+      measure();
+    };
     measure();
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(onResize);
     observer.observe(column);
-    return () => observer.disconnect();
+    const unsubDrag = subscribePanelDragActive((active) => {
+      if (!active && pendingAfterDrag) {
+        pendingAfterDrag = false;
+        measure();
+      }
+    });
+    return () => {
+      observer.disconnect();
+      unsubDrag();
+    };
   }, [scrollEl]);
 
   // Track pinned-to-bottom from scroll events; this fires as the user scrolls,
@@ -339,12 +369,26 @@ export function LensMessageView({
   useEffect(() => {
     const content = contentRef.current;
     if (!content && !scrollEl) return;
+    let pendingAfterDrag = false;
     const observer = new ResizeObserver(() => {
+      if (isPanelDragActive()) {
+        pendingAfterDrag = true;
+        return;
+      }
       if (pinnedRef.current) scrollToBottom();
     });
     if (content) observer.observe(content);
     if (scrollEl) observer.observe(scrollEl);
-    return () => observer.disconnect();
+    const unsubDrag = subscribePanelDragActive((active) => {
+      if (!active && pendingAfterDrag) {
+        pendingAfterDrag = false;
+        if (pinnedRef.current) scrollToBottom();
+      }
+    });
+    return () => {
+      observer.disconnect();
+      unsubDrag();
+    };
   }, [scrollEl, scrollToBottom]);
 
   const historyActionsDisabled = !viewModel.canRewind || viewModel.inFlight;

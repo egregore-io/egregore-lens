@@ -19,6 +19,7 @@ import type {
   WindowBounds,
 } from "@/ui/workbench/protocol";
 import { clampFloatingOrigin, clampFullyVisible } from "./floatingDrag";
+import { setFloatingDragActive } from "@/ui/workbench/routing/panelDragSignals";
 import type { RenderSurface } from "./TiledRegion";
 
 // Renders floating overlays that REFERENCE surfaces. Overlays are not tile
@@ -72,12 +73,37 @@ function FloatingWindow({
   // One pointer-capture drag implementation: pointer events unify mouse/touch/
   // pen, and capturing the pointer on pointerdown means move/up keep firing on
   // THIS element even when the cursor leaves it — no document-level listeners.
+  // T-648: Drag mutates GPU transform: translate3d(...) inside rAF and commits
+  // layout bounds ONCE on pointerup/pointercancel so moving a floating panel
+  // causes zero per-pixel LayoutPortContext re-renders or left/top reflows.
   const drag = useRef<{
     pointerId: number;
     startX: number;
     startY: number;
+    lastX: number;
+    lastY: number;
+    moved: boolean;
     base: WindowBounds;
+    viewport: { width: number; height: number };
+    frameEl: HTMLElement | null;
+    rafId: number | null;
   } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      const active = drag.current;
+      if (!active) return;
+      if (active.rafId != null) {
+        window.cancelAnimationFrame(active.rafId);
+      }
+      if (active.frameEl) {
+        active.frameEl.style.transform = "";
+        active.frameEl.style.willChange = "";
+      }
+      setFloatingDragActive(false);
+      drag.current = null;
+    };
+  }, []);
 
   // A float may be PARKED partially off-left mid-session (clampFloatingOrigin
   // keeps only an 80px grab strip), and that position persists. But it must
@@ -106,29 +132,54 @@ function FloatingWindow({
     if (event.button !== 0) return;
     // A drag must never start from the titlebar action buttons.
     if ((event.target as HTMLElement).closest("button")) return;
+    if (drag.current) return;
     event.preventDefault();
     port.focusFloatingSurface(overlay.id);
     event.currentTarget.setPointerCapture(event.pointerId);
+    const frameEl = event.currentTarget.closest<HTMLElement>(
+      "[data-floating-overlay]",
+    );
+    if (frameEl) {
+      frameEl.style.willChange = "transform";
+    }
+    setFloatingDragActive(true);
     drag.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      moved: false,
       base: overlay.bounds,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      frameEl,
+      rafId: null,
     };
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLElement>) => {
     const state = drag.current;
     if (!state || event.pointerId !== state.pointerId) return;
-    const next = clampFloatingOrigin(
-      {
-        x: state.base.x + (event.clientX - state.startX),
-        y: state.base.y + (event.clientY - state.startY),
-      },
-      state.base.width,
-      { width: window.innerWidth, height: window.innerHeight },
-    );
-    port.moveFloatingOverlay(overlay.id, { ...state.base, ...next });
+    state.lastX = event.clientX;
+    state.lastY = event.clientY;
+    state.moved = true;
+    if (state.rafId != null) return;
+    state.rafId = window.requestAnimationFrame(() => {
+      const live = drag.current;
+      if (!live) return;
+      live.rafId = null;
+      const next = clampFloatingOrigin(
+        {
+          x: live.base.x + (live.lastX - live.startX),
+          y: live.base.y + (live.lastY - live.startY),
+        },
+        live.base.width,
+        live.viewport,
+      );
+      if (live.frameEl) {
+        live.frameEl.style.transform = `translate3d(${next.x - live.base.x}px, ${next.y - live.base.y}px, 0)`;
+      }
+    });
   };
 
   const endDrag = (event: ReactPointerEvent<HTMLElement>) => {
@@ -137,7 +188,29 @@ function FloatingWindow({
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
+    if (state.rafId != null) {
+      window.cancelAnimationFrame(state.rafId);
+      state.rafId = null;
+    }
+    if (state.frameEl) {
+      state.frameEl.style.transform = "";
+      state.frameEl.style.willChange = "";
+    }
+    setFloatingDragActive(false);
     drag.current = null;
+    if (state.moved) {
+      const next = clampFloatingOrigin(
+        {
+          x: state.base.x + (state.lastX - state.startX),
+          y: state.base.y + (state.lastY - state.startY),
+        },
+        state.base.width,
+        state.viewport,
+      );
+      if (next.x !== state.base.x || next.y !== state.base.y) {
+        port.moveFloatingOverlay(overlay.id, { ...state.base, ...next });
+      }
+    }
   };
 
   // Esc inside the popped-out surface puts it back, like its close.
@@ -182,6 +255,7 @@ function FloatingWindow({
         onPointerMove,
         onPointerUp: endDrag,
         onPointerCancel: endDrag,
+        onLostPointerCapture: endDrag,
       }}
       bodyClassName="lens-floating-surface-body"
     >

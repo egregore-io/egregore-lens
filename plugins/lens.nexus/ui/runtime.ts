@@ -5295,10 +5295,10 @@ export class NexusUi {
     this.assertGatewayOnline();
     const stableSource = source.trim();
     const name = currentName.trim();
-    const failGuard = (
-      message: string,
+    const failGuard: (message: string, target?: string) => never = (
+      message,
       target = stableSource || "unknown",
-    ): never => {
+    ) => {
       const error = new Error(message);
       this.ctx.fail(
         target === "unknown" && !stableSource

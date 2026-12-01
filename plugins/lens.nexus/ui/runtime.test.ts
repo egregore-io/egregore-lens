@@ -3895,7 +3895,7 @@ describe("NexusUi session runtime contract", () => {
   it("retires confirmation consent across same-Gateway explicit sign-in rotating sourceGeneration", async () => {
     let sourceGeneration = "gen-1";
     let holdMembers = false;
-    let releaseMembers: (() => void) | null = null;
+    const pendingMembers: { release?: () => void } = {};
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
       status: () => ({
@@ -3912,7 +3912,7 @@ describe("NexusUi session runtime contract", () => {
       members: async () => {
         if (holdMembers) {
           await new Promise<void>((resolve) => {
-            releaseMembers = resolve;
+            pendingMembers.release = resolve;
           });
         }
         return CONNECTED.members;
@@ -3948,7 +3948,7 @@ describe("NexusUi session runtime contract", () => {
         ui.deleteAgentConfirmed("a_hugo", "hugo", capturedConsent),
       ).rejects.toThrow(/Sign-in is in progress|Roster is refreshing|authority changed|authentication changed/i);
 
-      releaseMembers?.();
+      pendingMembers.release?.();
       await loginPromise;
       expect(ui.store.getSnapshot().status?.sourceGeneration).toBe("gen-2");
       expect(ui.store.getSnapshot().rosterEpoch).toBe(
@@ -3962,7 +3962,7 @@ describe("NexusUi session runtime contract", () => {
       ).rejects.toThrow(/authority changed|authentication changed/i);
       expect(invoke).not.toHaveBeenCalledWith("delete_agent", expect.anything());
     } finally {
-      releaseMembers?.();
+      pendingMembers.release?.();
       ui.dispose();
     }
   });

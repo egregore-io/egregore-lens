@@ -908,7 +908,7 @@ describe("T-601 deleted-agent tombstones and error classification", () => {
   it("advances sourceEpoch and invalidates stale roster when same-Gateway sourceGeneration rotates", async () => {
     let sourceGeneration = "gen-1";
     let holdMembers = false;
-    let releaseMembers: (() => void) | null = null;
+    const pendingMembers: { release?: () => void } = {};
     const ctx = {
       manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
       backend: {
@@ -926,7 +926,7 @@ describe("T-601 deleted-agent tombstones and error classification", () => {
           if (verb === "members") {
             if (holdMembers) {
               await new Promise<void>((resolve) => {
-                releaseMembers = resolve;
+                pendingMembers.release = resolve;
               });
             }
             return {
@@ -966,7 +966,7 @@ describe("T-601 deleted-agent tombstones and error classification", () => {
     expect(store.getSnapshot().rosterEpoch).toBeNull();
     expect(isRosterCurrentForAuthority(store.getSnapshot())).toBe(false);
 
-    releaseMembers?.();
+    pendingMembers.release?.();
     await refreshing;
     expect(isRosterCurrentForAuthority(store.getSnapshot())).toBe(true);
     expect(store.getSnapshot().status?.sourceGeneration).toBe("gen-2");

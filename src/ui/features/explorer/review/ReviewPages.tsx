@@ -511,13 +511,15 @@ function ReviewFloatingCardSlot({
       const appliedMaxH = parseFloat(slotEl?.style.maxHeight ?? "");
       if (
         !Number.isFinite(appliedMaxW) ||
-        rawSlot!.width < appliedMaxW - 1
+        rawSlot!.width < appliedMaxW - 1 ||
+        rawSlot!.width > unconstrainedSizeRef.current.width + 1
       ) {
         unconstrainedSizeRef.current.width = rawSlot!.width;
       }
       if (
         !Number.isFinite(appliedMaxH) ||
-        rawSlot!.height < appliedMaxH - 1
+        rawSlot!.height < appliedMaxH - 1 ||
+        rawSlot!.height > unconstrainedSizeRef.current.height + 1
       ) {
         unconstrainedSizeRef.current.height = rawSlot!.height;
       }
@@ -589,14 +591,6 @@ function ReviewFloatingCardSlot({
         cardSize: desiredCardSize,
         gap: 12,
       });
-      const paneW = Math.max(0, bounds.right - bounds.left);
-      const paneH = Math.max(0, bounds.bottom - bounds.top);
-      if (paneW > 0) {
-        next = { ...next, maxWidth: Math.min(next.maxWidth ?? paneW, paneW) };
-      }
-      if (paneH > 0) {
-        next = { ...next, maxHeight: Math.min(next.maxHeight ?? paneH, paneH) };
-      }
     }
 
     currentPosRef.current = { x: next.x, y: next.y };

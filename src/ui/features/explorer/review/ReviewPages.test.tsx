@@ -1215,6 +1215,7 @@ it.each([
     sheet: new DOMRect(20, 20, 600, 440),
     noteAnchor: { page: 1, x: 0.15, y: 0.1, width: 0.5, height: 0.7 },
     natural: { width: 300, height: 220 },
+    expandedHeight: undefined,
     expected: [206, 206, 206, 206],
   },
   {
@@ -1224,11 +1225,23 @@ it.each([
     sheet: new DOMRect(20, 20, 360, 250),
     noteAnchor: { page: 1, x: 0.1, y: 0.12, width: 0.7, height: 0.4 },
     natural: { width: 280, height: 280 },
+    expandedHeight: undefined,
+    expected: [136, 136, 136, 136],
+  },
+  {
+    label: "after card expands",
+    prop: "maxHeight" as const,
+    stage: new DOMRect(0, 0, 400, 310),
+    sheet: new DOMRect(20, 20, 360, 250),
+    noteAnchor: { page: 1, x: 0.1, y: 0.12, width: 0.7, height: 0.4 },
+    natural: { width: 280, height: 130 },
+    expandedHeight: 350,
     expected: [136, 136, 136, 136],
   },
 ])(
   "maintains stable auto beside-mark $label cap across successive ResizeObserver notifications",
-  ({ prop, stage, sheet, noteAnchor, natural, expected }) => {
+  ({ label, prop, stage, sheet, noteAnchor, natural, expandedHeight, expected }) => {
+    const liveNatural = { ...natural };
     const note1 = {
       id: "n1",
       number: 1,
@@ -1271,12 +1284,12 @@ it.each([
         if (this.classList.contains("review-sheet")) return sheet;
         if (this.classList.contains("review-floating-card-slot")) {
           const w = Math.min(
-            natural.width,
-            parseFloat(this.style.maxWidth) || natural.width,
+            liveNatural.width,
+            parseFloat(this.style.maxWidth) || liveNatural.width,
           );
           const h = Math.min(
-            natural.height,
-            parseFloat(this.style.maxHeight) || natural.height,
+            liveNatural.height,
+            parseFloat(this.style.maxHeight) || liveNatural.height,
           );
           return new DOMRect(0, 0, w, h);
         }
@@ -1287,7 +1300,7 @@ it.each([
       const view = render(
         <ReviewPages
           {...props()}
-          filePath={`/docs/auto-${prop}.png`}
+          filePath={`/docs/auto-${label.replace(/\s+/g, "-")}.png`}
           notes={[note1]}
           activeNoteId="n1"
           card={makeCard({ noteId: "n1", number: 1 })}
@@ -1297,6 +1310,10 @@ it.each([
         ".review-floating-card-slot",
       ) as HTMLElement;
       const recorded: number[] = [parseFloat(slot.style[prop])];
+
+      if (expandedHeight !== undefined) {
+        liveNatural.height = expandedHeight;
+      }
 
       for (let i = 0; i < 3; i++) {
         act(() => {
@@ -1309,6 +1326,13 @@ it.each([
       }
 
       expect(recorded).toEqual(expected);
+      if (expandedHeight !== undefined) {
+        const boundsBottom = stage.bottom - 12;
+        expect(
+          parseFloat(slot.style.top) +
+            Math.min(expandedHeight, parseFloat(slot.style.maxHeight)),
+        ).toBeLessThanOrEqual(boundsBottom);
+      }
     } finally {
       globalThis.ResizeObserver = OriginalResizeObserver;
       rafSpy.mockRestore();

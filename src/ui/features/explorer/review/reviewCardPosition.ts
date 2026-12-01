@@ -59,6 +59,28 @@ export function clampCardPosition(
   };
 }
 
+function finalizeCardPlacement(
+  placement: CardPlacement,
+  bounds: RectBounds,
+): CardPlacement {
+  const availW = Math.max(0, bounds.right - placement.x);
+  const availH = Math.max(0, bounds.bottom - placement.y);
+  const maxWidth =
+    availW > 0
+      ? Math.min(placement.maxWidth ?? availW, availW)
+      : placement.maxWidth;
+  const maxHeight =
+    availH > 0
+      ? Math.min(placement.maxHeight ?? availH, availH)
+      : placement.maxHeight;
+  return {
+    x: placement.x,
+    y: placement.y,
+    ...(maxWidth !== undefined ? { maxWidth } : {}),
+    ...(maxHeight !== undefined ? { maxHeight } : {}),
+  };
+}
+
 /**
  * Place a comment card beside the active mark (preferring outside the sheet)
  * without overlapping `markRect`. Falls back to the largest clearance side
@@ -86,104 +108,167 @@ export function computeBesideMarkCardPosition(options: {
     y + h <= bounds.bottom &&
     !rectsOverlap(makeRect(x, y, w, h), markRect);
 
-  // 1. Right of sheet
-  if (sheetRect) {
-    const x = sheetRect.right + gap;
-    if (fitsWithoutMarkOverlap(x, alignedY)) {
-      return { x, y: alignedY };
+  const pickPlacement = (): CardPlacement => {
+    // 1. Right of sheet
+    if (sheetRect) {
+      const x = sheetRect.right + gap;
+      if (fitsWithoutMarkOverlap(x, alignedY)) {
+        return { x, y: alignedY };
+      }
     }
-  }
 
-  // 2. Left of sheet
-  if (sheetRect) {
-    const x = sheetRect.left - gap - cardW;
-    if (fitsWithoutMarkOverlap(x, alignedY)) {
-      return { x, y: alignedY };
+    // 2. Left of sheet
+    if (sheetRect) {
+      const x = sheetRect.left - gap - cardW;
+      if (fitsWithoutMarkOverlap(x, alignedY)) {
+        return {
+          x,
+          y: alignedY,
+          maxWidth: Math.max(0, sheetRect.left - gap - x),
+        };
+      }
     }
-  }
 
-  // 3. Right of mark
-  {
-    const x = Math.max(bounds.left, markRect.right + gap);
-    if (fitsWithoutMarkOverlap(x, alignedY)) {
-      return { x, y: alignedY };
+    // 3. Right of mark
+    {
+      const x = Math.max(bounds.left, markRect.right + gap);
+      if (fitsWithoutMarkOverlap(x, alignedY)) {
+        return { x, y: alignedY };
+      }
     }
-  }
 
-  // 4. Left of mark
-  {
-    const x = Math.min(maxX, markRect.left - gap - cardW);
-    if (fitsWithoutMarkOverlap(x, alignedY)) {
-      return { x, y: alignedY };
+    // 4. Left of mark
+    {
+      const x = Math.min(maxX, markRect.left - gap - cardW);
+      if (fitsWithoutMarkOverlap(x, alignedY)) {
+        return {
+          x,
+          y: alignedY,
+          maxWidth: Math.max(0, markRect.left - gap - x),
+        };
+      }
     }
-  }
 
-  // 5. Below mark
-  {
-    const y = Math.max(bounds.top, markRect.bottom + gap);
-    if (fitsWithoutMarkOverlap(alignedX, y)) {
-      return { x: alignedX, y };
+    // 5. Below mark
+    {
+      const y = Math.max(bounds.top, markRect.bottom + gap);
+      if (fitsWithoutMarkOverlap(alignedX, y)) {
+        return { x: alignedX, y };
+      }
     }
-  }
 
-  // 6. Above mark
-  {
-    const y = Math.min(maxY, markRect.top - gap - cardH);
-    if (fitsWithoutMarkOverlap(alignedX, y)) {
-      return { x: alignedX, y };
+    // 6. Above mark
+    {
+      const y = Math.min(maxY, markRect.top - gap - cardH);
+      if (fitsWithoutMarkOverlap(alignedX, y)) {
+        return {
+          x: alignedX,
+          y,
+          maxHeight: Math.max(0, markRect.top - gap - y),
+        };
+      }
     }
-  }
 
-  // 7. Tight-viewport fallback: pick the side with the largest viable clearance.
-  const rightClear = Math.max(0, bounds.right - Math.max(bounds.left, markRect.right));
-  const leftClear = Math.max(0, Math.min(bounds.right, markRect.left) - bounds.left);
-  const belowClear = Math.max(0, bounds.bottom - Math.max(bounds.top, markRect.bottom));
-  const aboveClear = Math.max(0, Math.min(bounds.bottom, markRect.top) - bounds.top);
+    // 7. Tight-viewport fallback: pick the side with the largest viable clearance.
+    const rightClear = Math.max(
+      0,
+      bounds.right - Math.max(bounds.left, markRect.right),
+    );
+    const leftClear = Math.max(
+      0,
+      Math.min(bounds.right, markRect.left) - bounds.left,
+    );
+    const belowClear = Math.max(
+      0,
+      bounds.bottom - Math.max(bounds.top, markRect.bottom),
+    );
+    const aboveClear = Math.max(
+      0,
+      Math.min(bounds.bottom, markRect.top) - bounds.top,
+    );
 
-  const candidates = [
-    { side: "right" as const, clear: rightClear, viable: rightClear >= MIN_FALLBACK_WIDTH },
-    { side: "left" as const, clear: leftClear, viable: leftClear >= MIN_FALLBACK_WIDTH },
-    { side: "below" as const, clear: belowClear, viable: belowClear >= MIN_FALLBACK_HEIGHT },
-    { side: "above" as const, clear: aboveClear, viable: aboveClear >= MIN_FALLBACK_HEIGHT },
-  ].filter((c) => c.viable);
+    const candidates = [
+      {
+        side: "right" as const,
+        clear: rightClear,
+        viable: rightClear >= MIN_FALLBACK_WIDTH,
+      },
+      {
+        side: "left" as const,
+        clear: leftClear,
+        viable: leftClear >= MIN_FALLBACK_WIDTH,
+      },
+      {
+        side: "below" as const,
+        clear: belowClear,
+        viable: belowClear >= MIN_FALLBACK_HEIGHT,
+      },
+      {
+        side: "above" as const,
+        clear: aboveClear,
+        viable: aboveClear >= MIN_FALLBACK_HEIGHT,
+      },
+    ].filter((c) => c.viable);
 
-  if (candidates.length > 0) {
-    candidates.sort((a, b) => b.clear - a.clear);
-    const best = candidates[0];
-    const paneHeight = Math.max(0, bounds.bottom - bounds.top);
-    const paneWidth = Math.max(0, bounds.right - bounds.left);
-    if (best.side === "right") {
-      const usedGap = Math.min(gap, Math.max(0, rightClear - MIN_FALLBACK_WIDTH));
-      const x = Math.max(bounds.left, markRect.right) + usedGap;
-      const maxWidth = Math.min(cardW, bounds.right - x);
-      const maxHeight =
-        cardH > paneHeight ? Math.max(0, bounds.bottom - alignedY) : undefined;
-      return {
-        x,
-        y: alignedY,
-        maxWidth,
-        ...(maxHeight !== undefined ? { maxHeight } : {}),
-      };
-    }
-    if (best.side === "left") {
-      const usedGap = Math.min(gap, Math.max(0, leftClear - MIN_FALLBACK_WIDTH));
-      const maxWidth = Math.min(cardW, leftClear - usedGap);
-      const x = Math.min(bounds.right, markRect.left) - usedGap - maxWidth;
-      const maxHeight =
-        cardH > paneHeight ? Math.max(0, bounds.bottom - alignedY) : undefined;
-      return {
-        x,
-        y: alignedY,
-        maxWidth,
-        ...(maxHeight !== undefined ? { maxHeight } : {}),
-      };
-    }
-    if (best.side === "below") {
-      const usedGap = Math.min(gap, Math.max(0, belowClear - MIN_FALLBACK_HEIGHT));
-      const y = Math.max(bounds.top, markRect.bottom) + usedGap;
-      const maxHeight = Math.min(cardH, bounds.bottom - y);
-      const maxWidth =
-        cardW > paneWidth ? paneWidth : undefined;
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => b.clear - a.clear);
+      const best = candidates[0];
+      const paneHeight = Math.max(0, bounds.bottom - bounds.top);
+      const paneWidth = Math.max(0, bounds.right - bounds.left);
+      if (best.side === "right") {
+        const usedGap = Math.min(
+          gap,
+          Math.max(0, rightClear - MIN_FALLBACK_WIDTH),
+        );
+        const x = Math.max(bounds.left, markRect.right) + usedGap;
+        const maxWidth = Math.min(cardW, bounds.right - x);
+        const maxHeight =
+          cardH > paneHeight ? Math.max(0, bounds.bottom - alignedY) : undefined;
+        return {
+          x,
+          y: alignedY,
+          maxWidth,
+          ...(maxHeight !== undefined ? { maxHeight } : {}),
+        };
+      }
+      if (best.side === "left") {
+        const usedGap = Math.min(
+          gap,
+          Math.max(0, leftClear - MIN_FALLBACK_WIDTH),
+        );
+        const maxWidth = Math.min(cardW, leftClear - usedGap);
+        const x = Math.min(bounds.right, markRect.left) - usedGap - maxWidth;
+        const maxHeight =
+          cardH > paneHeight ? Math.max(0, bounds.bottom - alignedY) : undefined;
+        return {
+          x,
+          y: alignedY,
+          maxWidth,
+          ...(maxHeight !== undefined ? { maxHeight } : {}),
+        };
+      }
+      if (best.side === "below") {
+        const usedGap = Math.min(
+          gap,
+          Math.max(0, belowClear - MIN_FALLBACK_HEIGHT),
+        );
+        const y = Math.max(bounds.top, markRect.bottom) + usedGap;
+        const maxHeight = Math.min(cardH, bounds.bottom - y);
+        const maxWidth = cardW > paneWidth ? paneWidth : undefined;
+        return {
+          x: alignedX,
+          y,
+          maxHeight,
+          ...(maxWidth !== undefined ? { maxWidth } : {}),
+        };
+      }
+      const usedGap = Math.min(
+        gap,
+        Math.max(0, aboveClear - MIN_FALLBACK_HEIGHT),
+      );
+      const maxHeight = Math.min(cardH, aboveClear - usedGap);
+      const y = Math.min(bounds.bottom, markRect.top) - usedGap - maxHeight;
+      const maxWidth = cardW > paneWidth ? paneWidth : undefined;
       return {
         x: alignedX,
         y,
@@ -191,24 +276,15 @@ export function computeBesideMarkCardPosition(options: {
         ...(maxWidth !== undefined ? { maxWidth } : {}),
       };
     }
-    const usedGap = Math.min(gap, Math.max(0, aboveClear - MIN_FALLBACK_HEIGHT));
-    const maxHeight = Math.min(cardH, aboveClear - usedGap);
-    const y = Math.min(bounds.bottom, markRect.top) - usedGap - maxHeight;
-    const maxWidth =
-      cardW > paneWidth ? paneWidth : undefined;
-    return {
-      x: alignedX,
-      y,
-      maxHeight,
-      ...(maxWidth !== undefined ? { maxWidth } : {}),
-    };
-  }
 
-  return clampCardPosition(
-    { x: bounds.right - cardW, y: bounds.bottom - cardH },
-    bounds,
-    cardSize,
-  );
+    return clampCardPosition(
+      { x: bounds.right - cardW, y: bounds.bottom - cardH },
+      bounds,
+      cardSize,
+    );
+  };
+
+  return finalizeCardPlacement(pickPlacement(), bounds);
 }
 
 /** Clamp a floating card origin AND rendered dimensions so it never overflows `bounds`. */
@@ -225,14 +301,7 @@ export function clampPlacementToBounds(
     width: clampedWidth,
     height: clampedHeight,
   });
-  const maxWidth = paneW > 0 ? paneW : undefined;
-  const maxHeight = paneH > 0 ? paneH : undefined;
-  return {
-    x: origin.x,
-    y: origin.y,
-    ...(maxWidth !== undefined ? { maxWidth } : {}),
-    ...(maxHeight !== undefined ? { maxHeight } : {}),
-  };
+  return finalizeCardPlacement(origin, bounds);
 }
 
 /**

@@ -44,7 +44,9 @@ describe("reviewCardPosition", () => {
       gap: 12,
     });
 
-    expect(pos).toEqual({ x: 752, y: 220 });
+    expect(pos).toMatchObject({ x: 752, y: 220 });
+    expect(pos.x + pos.maxWidth!).toBeLessThanOrEqual(bounds.right);
+    expect(pos.y + pos.maxHeight!).toBeLessThanOrEqual(bounds.bottom);
     expect(rectsOverlap(placementRect(pos, cardSize), markRect)).toBe(false);
     expect(rectsOverlap(placementRect(pos, cardSize), sheetRect)).toBe(false);
   });
@@ -62,7 +64,7 @@ describe("reviewCardPosition", () => {
       gap: 12,
     });
 
-    expect(pos).toEqual({ x: 48, y: 200 });
+    expect(pos).toMatchObject({ x: 48, y: 200 });
     expect(rectsOverlap(placementRect(pos, cardSize), markRect)).toBe(false);
     expect(rectsOverlap(placementRect(pos, cardSize), sheetRect)).toBe(false);
   });
@@ -80,7 +82,7 @@ describe("reviewCardPosition", () => {
       gap: 12,
     });
 
-    expect(pos).toEqual({ x: 272, y: 180 });
+    expect(pos).toMatchObject({ x: 272, y: 180 });
     expect(rectsOverlap(placementRect(pos, cardSize), markRect)).toBe(false);
   });
 
@@ -97,7 +99,7 @@ describe("reviewCardPosition", () => {
       gap: 12,
     });
 
-    expect(pos).toEqual({ x: 148, y: 180 });
+    expect(pos).toMatchObject({ x: 148, y: 180 });
     expect(rectsOverlap(placementRect(pos, cardSize), markRect)).toBe(false);
   });
 
@@ -114,7 +116,7 @@ describe("reviewCardPosition", () => {
       gap: 12,
     });
 
-    expect(pos).toEqual({ x: 180, y: 222 });
+    expect(pos).toMatchObject({ x: 180, y: 222 });
     expect(rectsOverlap(placementRect(pos, cardSize), markRect)).toBe(false);
   });
 
@@ -131,7 +133,7 @@ describe("reviewCardPosition", () => {
       gap: 12,
     });
 
-    expect(pos).toEqual({ x: 180, y: 88 });
+    expect(pos).toMatchObject({ x: 180, y: 88 });
     expect(rectsOverlap(placementRect(pos, cardSize), markRect)).toBe(false);
   });
 
@@ -216,7 +218,9 @@ describe("reviewCardPosition", () => {
       gap: 12,
     });
 
-    expect(pos).toEqual({ x: 80, y: 80 });
+    expect(pos).toMatchObject({ x: 80, y: 80 });
+    expect(pos.x + pos.maxWidth!).toBeLessThanOrEqual(bounds.right);
+    expect(pos.y + pos.maxHeight!).toBeLessThanOrEqual(bounds.bottom);
   });
 
   it("clamps dragged positions inside live stage bounds and handles non-finite values", () => {
@@ -307,9 +311,57 @@ describe("reviewCardPosition", () => {
       x: 76,
       y: 20,
       maxWidth: 232,
-      maxHeight: 488,
+      maxHeight: 480,
     });
     expect(clamped.x + clamped.maxWidth!).toBeLessThanOrEqual(bounds.right);
+    expect(clamped.y + clamped.maxHeight!).toBeLessThanOrEqual(bounds.bottom);
+  });
+
+  it("always guarantees origin-relative bounds invariant across computeBesideMarkCardPosition and clampPlacementToBounds", () => {
+    const scenarios = [
+      {
+        bounds: { left: 12, top: 12, right: 388, bottom: 298 },
+        markRect: { left: 56, top: 50, right: 308, bottom: 150 },
+        sheetRect: { left: 20, top: 20, right: 380, bottom: 270 },
+        size: { width: 280, height: 130 },
+      },
+      {
+        bounds: { left: 12, top: 12, right: 628, bottom: 468 },
+        markRect: { left: 110, top: 64, right: 410, bottom: 372 },
+        sheetRect: { left: 20, top: 20, right: 620, bottom: 460 },
+        size: { width: 300, height: 220 },
+      },
+      {
+        bounds: { left: 64, top: 12, right: 300, bottom: 220 },
+        markRect: { left: 80, top: 40, right: 160, bottom: 100 },
+        sheetRect: null,
+        size: { width: 300, height: 240 },
+      },
+    ];
+    for (const s of scenarios) {
+      const auto = computeBesideMarkCardPosition({
+        bounds: s.bounds,
+        markRect: s.markRect,
+        sheetRect: s.sheetRect,
+        cardSize: s.size,
+      });
+      expect(auto.x).toBeGreaterThanOrEqual(s.bounds.left);
+      expect(auto.y).toBeGreaterThanOrEqual(s.bounds.top);
+      expect(auto.x + auto.maxWidth!).toBeLessThanOrEqual(s.bounds.right);
+      expect(auto.y + auto.maxHeight!).toBeLessThanOrEqual(s.bounds.bottom);
+
+      const clamped = clampPlacementToBounds(
+        { x: s.bounds.right + 100, y: s.bounds.top + 40 },
+        s.bounds,
+        s.size,
+      );
+      expect(clamped.x).toBeGreaterThanOrEqual(s.bounds.left);
+      expect(clamped.y).toBeGreaterThanOrEqual(s.bounds.top);
+      expect(clamped.x + clamped.maxWidth!).toBeLessThanOrEqual(s.bounds.right);
+      expect(clamped.y + clamped.maxHeight!).toBeLessThanOrEqual(
+        s.bounds.bottom,
+      );
+    }
   });
 });
 

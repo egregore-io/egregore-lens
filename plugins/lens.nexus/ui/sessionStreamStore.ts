@@ -784,6 +784,9 @@ export class NexusSessionStreamStore {
       hadPageBoundaries ||
       hadHistoryGaps;
     const hasControlState =
+      current.turnActive ||
+      Boolean(current.observation?.owner) ||
+      Boolean(current.compaction) ||
       current.queueCommands.size > 0 ||
       current.nativeSubmissions.size > 0 ||
       current.inputResults.size > 0 ||

@@ -430,6 +430,14 @@ export class NexusUi {
    * keyed by laneKey -> sessionSourceEpoch so settlement retries only within
    * the same source lifetime (T-645). */
   private pendingClosedEvictions = new Map<string, object>();
+  /** Closed lanes whose transcript cache was evicted (or marked for eviction)
+   * while a parked observer or late display-cache read may still deliver
+   * transcript frames; cleared when the lane is reopened (T-645). */
+  private evictedClosedTranscriptLanes = new Set<string>();
+  private static readonly EVICTED_CLOSED_LANE_TRACK_MAX = 512;
+  private static readonly TRANSCRIPT_ROW_MUTATION_OPS = new Set<
+    NexusSessionStreamMutation["op"]
+  >(["upsert", "append_text", "append_tool_args", "remove", "settle"]);
   private sessionObserverRefs = new Map<
     string,
     {
@@ -870,6 +878,7 @@ export class NexusUi {
     this.warmSessionObservers.clear();
     this.warmTranscriptLanes.clear();
     this.pendingClosedEvictions.clear();
+    this.evictedClosedTranscriptLanes.clear();
     this.sessionObserverRefs.clear();
     this.sessionPageLoads.clear();
     this.sessionDeltaLoads.clear();
@@ -889,8 +898,33 @@ export class NexusUi {
       .map((mutation) => this.bindIncomingSessionMutation(mutation))
       .filter(
         (mutation): mutation is NexusSessionStreamMutation => mutation !== null,
-      );
+      )
+      .filter((mutation) => {
+        if (!NexusUi.TRANSCRIPT_ROW_MUTATION_OPS.has(mutation.op)) return true;
+        const laneKey = mutation.laneKey?.trim() || mutation.session;
+        if (this.isSessionLaneObserved(laneKey)) return true;
+        // Never resurrect evicted transcript rows from a still-parked observer
+        // while letting live control/queue/activity mutations flow untouched.
+        return (
+          !this.evictedClosedTranscriptLanes.has(laneKey) &&
+          !this.pendingClosedEvictions.has(laneKey)
+        );
+      });
     this.sessionStream.applyBatch(routed);
+    const touchedWarmTranscriptLanes = new Set<string>();
+    for (const mutation of routed) {
+      if (!NexusUi.TRANSCRIPT_ROW_MUTATION_OPS.has(mutation.op)) continue;
+      const laneKey = mutation.laneKey?.trim() || mutation.session;
+      if (
+        this.warmTranscriptLanes.has(laneKey) &&
+        !this.isSessionLaneObserved(laneKey)
+      ) {
+        touchedWarmTranscriptLanes.add(laneKey);
+      }
+    }
+    for (const laneKey of touchedWarmTranscriptLanes) {
+      this.enforceWarmClosedLaneLimit(laneKey);
+    }
     const reconcileLanes = new Map<
       string,
       { target: string; authority?: NexusSessionLaneAuthority }
@@ -1248,11 +1282,44 @@ export class NexusUi {
     );
   }
 
+  private markClosedLaneTranscriptEvicted(laneKey: string): void {
+    this.evictedClosedTranscriptLanes.delete(laneKey);
+    this.evictedClosedTranscriptLanes.add(laneKey);
+    while (
+      this.evictedClosedTranscriptLanes.size >
+      NexusUi.EVICTED_CLOSED_LANE_TRACK_MAX
+    ) {
+      const oldest = this.evictedClosedTranscriptLanes.values().next().value;
+      if (oldest === undefined) break;
+      this.evictedClosedTranscriptLanes.delete(oldest);
+    }
+  }
+
+  private enforceWarmClosedLaneLimit(laneKey: string): void {
+    if (
+      this.disposed ||
+      !this.warmTranscriptLanes.has(laneKey) ||
+      this.isSessionLaneObserved(laneKey)
+    ) {
+      return;
+    }
+    const trimStatus = this.sessionStream.trimClosedLaneToWarmWindow(
+      laneKey,
+      NexusUi.WARM_CLOSED_ROW_LIMIT,
+    );
+    if (trimStatus === "oversized") {
+      this.warmTranscriptLanes.delete(laneKey);
+      this.evictClosedTranscriptLane(laneKey);
+    }
+  }
+
   private evictClosedTranscriptLane(laneKey: string): void {
     if (this.isSessionLaneObserved(laneKey)) {
       this.pendingClosedEvictions.delete(laneKey);
+      this.evictedClosedTranscriptLanes.delete(laneKey);
       return;
     }
+    this.markClosedLaneTranscriptEvicted(laneKey);
     const hasInFlightRead =
       this.sessionBootstraps.has(laneKey) ||
       this.sessionPageLoads.has(laneKey) ||
@@ -1287,19 +1354,7 @@ export class NexusUi {
       this.evictClosedTranscriptLane(laneKey);
       return;
     }
-    if (
-      this.warmTranscriptLanes.has(laneKey) &&
-      !this.isSessionLaneObserved(laneKey)
-    ) {
-      const trimStatus = this.sessionStream.trimClosedLaneToWarmWindow(
-        laneKey,
-        NexusUi.WARM_CLOSED_ROW_LIMIT,
-      );
-      if (trimStatus === "oversized") {
-        this.warmTranscriptLanes.delete(laneKey);
-        this.evictClosedTranscriptLane(laneKey);
-      }
-    }
+    this.enforceWarmClosedLaneLimit(laneKey);
   }
 
   private stopReleasedSessionObserver(entry: {
@@ -1322,8 +1377,12 @@ export class NexusUi {
     // If this closed lane is no longer in the bounded 5-chat warm LRU (e.g.
     // LRU evicted, gateway moved, or disconnected), drop its transcript cache
     // so closed chats cannot accumulate unboundedly in V8 heap (T-645).
+    // Before final retention on TTL expiry, re-verify the warm row budget in
+    // case live pushes grew the parked lane past its limit.
     if (!this.warmTranscriptLanes.has(laneKey)) {
       this.evictClosedTranscriptLane(laneKey);
+    } else {
+      this.enforceWarmClosedLaneLimit(laneKey);
     }
     void this.ctx.backend
       .invoke("observe_stop", {
@@ -1380,6 +1439,7 @@ export class NexusUi {
     const openedLaneKey = this.sessionLaneKey(target, exact ?? undefined);
     this.warmTranscriptLanes.delete(openedLaneKey);
     this.pendingClosedEvictions.delete(openedLaneKey);
+    this.evictedClosedTranscriptLanes.delete(openedLaneKey);
     const parked = this.warmSessionObservers.get(key);
     if (parked) {
       clearTimeout(parked.timer);
@@ -2060,6 +2120,7 @@ export class NexusUi {
     this.clearCompactPrompts();
     this.flushWarmSessionObservers();
     this.pendingClosedEvictions.clear();
+    this.evictedClosedTranscriptLanes.clear();
     this.warmModelCatalogFetches.clear();
     this.keptViewer = null;
     this.keptSessionLoads.clear();
@@ -2119,6 +2180,13 @@ export class NexusUi {
         this.keptViewer = proof;
         this.lastAcceptedKeptRead = Math.max(request, this.lastAcceptedKeptRead);
         load.viewer = proof;
+        if (
+          !this.isSessionLaneObserved(key) &&
+          (this.evictedClosedTranscriptLanes.has(key) ||
+            this.pendingClosedEvictions.has(key))
+        ) {
+          return;
+        }
         this.sessionStream.bindRuntimeSession(key, sessionId);
         const snapshot = this.sessionStream.getSnapshot(key);
         if (snapshot.pactRootId || (!page.events.length && !page.liveEvents?.length)) return;
@@ -2126,6 +2194,12 @@ export class NexusUi {
         this.sessionStream.seed(key, reconcilePactAndLiveRows(page.events, live), snapshot.turnActive, start,
           { ...transcriptPageMeta(page), liveRowIds: live.map(rowIdentity) });
         if (page.tailRevision) this.observedTailRevisions.set(key, page.tailRevision);
+        if (
+          this.warmTranscriptLanes.has(key) &&
+          !this.isSessionLaneObserved(key)
+        ) {
+          this.enforceWarmClosedLaneLimit(key);
+        }
       }).catch(() => { /* A missing or unreadable display cache is rebuilt from the Gateway. */ });
     const load = { viewer: requestedFor, promise: pending };
     this.keptSessionLoads.set(key, load);

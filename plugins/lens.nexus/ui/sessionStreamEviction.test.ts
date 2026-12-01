@@ -7,14 +7,29 @@ function makeCtx(invokeImpl: (verb: string, args?: Record<string, unknown>) => u
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) =>
     invokeImpl(verb, args),
   );
+  const listeners = new Map<string, Set<(payload: unknown) => void>>();
+  const on = vi.fn((topic: string, handler: (payload: unknown) => void) => {
+    let set = listeners.get(topic);
+    if (!set) {
+      set = new Set();
+      listeners.set(topic, set);
+    }
+    set.add(handler);
+    return () => {
+      set?.delete(handler);
+    };
+  });
+  const emit = (topic: string, payload: unknown) => {
+    for (const handler of listeners.get(topic) ?? []) handler(payload);
+  };
   const ctx = {
     manifest: { id: "lens.nexus", version: "0.1.0" },
     backend: { invoke },
-    events: { on: vi.fn(() => () => undefined) },
+    events: { on },
     nav: { openSurface: vi.fn() },
     fail: vi.fn(),
   } as unknown as PluginContext;
-  return { ctx, invoke };
+  return { ctx, invoke, emit };
 }
 
 function lane(n: number): NexusSessionLaneAuthority {
@@ -62,9 +77,14 @@ function savedRow(n: number, rev: number): NexusStreamRow {
 describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch, T-645)", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.stubGlobal("window", {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    });
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
@@ -559,6 +579,284 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch,
       await slowRead2;
       expect(ui.sessionStream.getSnapshot(key1).rows.size).toBe(2);
       rel1Active();
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("Bob Round 2 P2: parked live WS pushes enforce the 100-row cap, preserve live control ownership, and never resurrect evicted transcript rows", async () => {
+    const page1 = Array.from({ length: 80 }, (_, i) => savedRow(1, 1 + i));
+    const { ctx, emit } = makeCtx((verb) => {
+      if (verb === "status") {
+        return {
+          configured: true,
+          connected: true,
+          writeAuthenticated: true,
+          gatewayUrl: "http://127.0.0.1:4100",
+          recordingMode: "gateway",
+          localOperatorName: "earl",
+          localOperatorProject: "egregore",
+        };
+      }
+      if (verb === "members") {
+        return {
+          members: [
+            { name: "agent1", kind: "agent", agentId: "a_1", sessionId: "s_1", presence: "idle" },
+            { name: "agent2", kind: "agent", agentId: "a_2", sessionId: "s_2", presence: "idle" },
+          ],
+        };
+      }
+      if (verb === "threads") return { threads: [] };
+      if (verb === "runtimes") return { runtimes: [] };
+      if (verb === "observe_tail") return { events: [], turnActive: false, live: true };
+      if (verb === "observe_stop") return { ok: true };
+      if (verb === "session_transcript") {
+        return {
+          events: page1,
+          has_before: false,
+          has_after: false,
+          cursors: { before: null, after: { row_id: "after-80" } },
+          head: { root_id: "file-1", revision: 80 },
+          mode: "replace",
+        };
+      }
+      return {};
+    });
+
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const auth1 = lane(1);
+      const key1 = ui.sessionLaneKey("agent1", auth1);
+
+      // Open agent1 with 80 saved rows (<= 100, no authentic pageCut), then close into parked warm cache.
+      const rel1 = ui.retainSessionObserver("agent1", auth1.sessionId, auth1);
+      await ui.refreshSessionDelta("agent1", auth1);
+      expect(ui.sessionStream.getSnapshot(key1).rows.size).toBe(80);
+      rel1();
+      await Promise.resolve();
+      expect(ui.sessionStream.getSnapshot(key1).rows.size).toBe(80);
+
+      // Parked 60s observer keeps pushing live WS messages + control events past 100 rows.
+      emit("session-stream", {
+        session: "agent1",
+        gateway: auth1.gatewayUrl,
+        agentId: auth1.agentId,
+        runtimeSessionId: auth1.sessionId,
+        op: "turn_active",
+        turnActive: true,
+      });
+      emit("session-stream", {
+        session: "agent1",
+        gateway: auth1.gatewayUrl,
+        agentId: auth1.agentId,
+        runtimeSessionId: auth1.sessionId,
+        op: "queue_snapshot",
+        queueRevision: 1,
+        queueSequence: 1,
+        commands: [
+          {
+            commandId: "cmd-1",
+            state: "queued",
+            text: "follow-up",
+            sequence: 1,
+            revision: 1,
+            clientMessageId: "c-1",
+            sessionId: auth1.sessionId,
+          },
+        ],
+      });
+      for (let i = 1; i <= 30; i += 1) {
+        emit("session-stream", {
+          session: "agent1",
+          gateway: auth1.gatewayUrl,
+          agentId: auth1.agentId,
+          runtimeSessionId: auth1.sessionId,
+          op: "upsert",
+          row: { id: `live-${i}`, occurrenceId: `live-${i}`, role: "assistant", when: 80 + i, text: `msg ${i}` },
+        });
+      }
+      vi.advanceTimersByTime(20);
+
+      // Oversized parked lane (110 rows, no authentic <=100 cut) evicts transcript rows
+      // while preserving live control ownership (turnActive + queueCommands).
+      const afterOverflow = ui.sessionStream.getSnapshot(key1);
+      expect(afterOverflow.rows.size).toBe(0);
+      expect(afterOverflow.turnActive).toBe(true);
+      expect(afterOverflow.queueCommands.size).toBe(1);
+
+      // Subsequent live WS pushes while still parked MUST NOT resurrect evicted transcript rows,
+      // while control updates still apply cleanly.
+      emit("session-stream", {
+        session: "agent1",
+        gateway: auth1.gatewayUrl,
+        agentId: auth1.agentId,
+        runtimeSessionId: auth1.sessionId,
+        op: "upsert",
+        row: { id: "live-late", occurrenceId: "live-late", role: "assistant", when: 200, text: "late" },
+      });
+      emit("session-stream", {
+        session: "agent1",
+        gateway: auth1.gatewayUrl,
+        agentId: auth1.agentId,
+        runtimeSessionId: auth1.sessionId,
+        op: "turn_active",
+        turnActive: false,
+      });
+      vi.advanceTimersByTime(20);
+      const afterLate = ui.sessionStream.getSnapshot(key1);
+      expect(afterLate.rows.size).toBe(0);
+      expect(afterLate.turnActive).toBe(false);
+      expect(afterLate.queueCommands.size).toBe(1);
+
+      // Live-only parked lane (agent2, !hasSavedEvidence) stays strictly trimmed to <=100 across pushes and TTL expiry.
+      const auth2 = lane(2);
+      const key2 = ui.sessionLaneKey("agent2", auth2);
+      const rel2 = ui.retainSessionObserver("agent2", auth2.sessionId, auth2);
+      for (let i = 1; i <= 80; i += 1) {
+        emit("session-stream", {
+          session: "agent2",
+          gateway: auth2.gatewayUrl,
+          agentId: auth2.agentId,
+          runtimeSessionId: auth2.sessionId,
+          op: "upsert",
+          row: { id: `a2-${i}`, occurrenceId: `a2-${i}`, role: "assistant", when: i, text: `m ${i}` },
+        });
+      }
+      vi.advanceTimersByTime(20);
+      expect(ui.sessionStream.getSnapshot(key2).rows.size).toBe(80);
+      rel2();
+      await Promise.resolve();
+
+      for (let i = 81; i <= 130; i += 1) {
+        emit("session-stream", {
+          session: "agent2",
+          gateway: auth2.gatewayUrl,
+          agentId: auth2.agentId,
+          runtimeSessionId: auth2.sessionId,
+          op: "upsert",
+          row: { id: `a2-${i}`, occurrenceId: `a2-${i}`, role: "assistant", when: i, text: `m ${i}` },
+        });
+      }
+      vi.advanceTimersByTime(20);
+      expect(ui.sessionStream.getSnapshot(key2).rows.size).toBe(100);
+      expect(ui.sessionStream.getSnapshot(key2).rows.has("a2-130")).toBe(true);
+      expect(ui.sessionStream.getSnapshot(key2).rows.has("a2-30")).toBe(false);
+
+      // Advance past 60s warm observer TTL: final retention check keeps agent2 <= 100 and agent1 at 0.
+      vi.advanceTimersByTime(60_000);
+      expect(ui.sessionStream.getSnapshot(key2).rows.size).toBe(100);
+      expect(ui.sessionStream.getSnapshot(key1).rows.size).toBe(0);
+
+      // Reopening agent1 clears evicted guard so live rows flow again.
+      const rel1Reopen = ui.retainSessionObserver("agent1", auth1.sessionId, auth1);
+      emit("session-stream", {
+        session: "agent1",
+        gateway: auth1.gatewayUrl,
+        agentId: auth1.agentId,
+        runtimeSessionId: auth1.sessionId,
+        op: "upsert",
+        row: { id: "live-reopened", occurrenceId: "live-reopened", role: "assistant", when: 300, text: "back" },
+      });
+      vi.advanceTimersByTime(20);
+      expect(ui.sessionStream.getSnapshot(key1).rows.has("live-reopened")).toBe(true);
+      rel1Reopen();
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("Bob Round 2 P2: late session_transcript_cached seed enforces closed warm limit and never resurrects an evicted lane", async () => {
+    const members = [1, 2, 3, 4, 5, 6, 7].map((n) => ({
+      name: `agent${n}`,
+      kind: "agent",
+      agentId: `a_${n}`,
+      sessionId: `s_${n}`,
+      presence: "idle",
+    }));
+    const cacheResolvers = new Map<string, (value: unknown) => void>();
+    const { ctx } = makeCtx((verb, args) => {
+      if (verb === "status") {
+        return {
+          configured: true,
+          connected: true,
+          writeAuthenticated: true,
+          gatewayUrl: "http://127.0.0.1:4100",
+          recordingMode: "gateway",
+          localOperatorName: "earl",
+          localOperatorProject: "egregore",
+        };
+      }
+      if (verb === "members") return { members };
+      if (verb === "threads") return { threads: [] };
+      if (verb === "runtimes") return { runtimes: [] };
+      if (verb === "observe_tail") return { events: [], turnActive: false, live: true };
+      if (verb === "observe_stop") return { ok: true };
+      if (verb === "session_transcript_cached") {
+        return new Promise((resolve) => {
+          cacheResolvers.set(String(args?.agentId ?? ""), resolve);
+        });
+      }
+      return {};
+    });
+
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+
+      // Subcase A: lane 1 closes into warmTranscriptLanes while session_transcript_cached is in flight,
+      // then the late cache seed delivers 140 rows with no authentic <=100 cut -> evicted instead of kept >100.
+      const auth1 = lane(1);
+      const key1 = ui.sessionLaneKey("agent1", auth1);
+      const rel1 = ui.retainSessionObserver("agent1", auth1.sessionId, auth1);
+      const kept1 = ui.restoreKeptSession("agent1", auth1);
+      rel1();
+      await Promise.resolve();
+
+      cacheResolvers.get("a_1")?.({
+        events: Array.from({ length: 140 }, (_, i) => savedRow(1, 1 + i)),
+        has_before: false,
+        has_after: false,
+        cursors: { before: null, after: { row_id: "after-140" } },
+        head: { root_id: "file-1", revision: 140 },
+        viewer: {
+          gatewayUrl: "http://127.0.0.1:4100",
+          localOperatorName: "earl",
+          localOperatorProject: "egregore",
+        },
+      });
+      await kept1;
+      expect(ui.sessionStream.getSnapshot(key1).rows.size).toBe(0);
+
+      // Subcase B: lane 2 is evicted by 5 newer closed lanes while session_transcript_cached is still in flight;
+      // resolving it late MUST NOT resurrect transcript rows into the evicted lane.
+      const auth2 = lane(2);
+      const key2 = ui.sessionLaneKey("agent2", auth2);
+      const rel2 = ui.retainSessionObserver("agent2", auth2.sessionId, auth2);
+      const kept2 = ui.restoreKeptSession("agent2", auth2);
+      rel2();
+      await Promise.resolve();
+
+      for (const n of [3, 4, 5, 6, 7]) {
+        const a = lane(n);
+        const r = ui.retainSessionObserver(`agent${n}`, a.sessionId, a);
+        r();
+        await Promise.resolve();
+      }
+      cacheResolvers.get("a_2")?.({
+        events: Array.from({ length: 40 }, (_, i) => savedRow(2, 1 + i)),
+        has_before: false,
+        has_after: false,
+        cursors: { before: null, after: { row_id: "after-40" } },
+        head: { root_id: "file-2", revision: 40 },
+        viewer: {
+          gatewayUrl: "http://127.0.0.1:4100",
+          localOperatorName: "earl",
+          localOperatorProject: "egregore",
+        },
+      });
+      await kept2;
+      expect(ui.sessionStream.getSnapshot(key2).rows.size).toBe(0);
     } finally {
       ui.dispose();
     }

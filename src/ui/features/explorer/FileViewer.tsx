@@ -92,6 +92,7 @@ export type LocalhostTrackerEntry = Readonly<{
 export function FileViewer({
   file,
   projectRoot = null,
+  projectId = null,
   openPaths,
   activePath,
   loading,
@@ -151,6 +152,7 @@ export function FileViewer({
   renderReview?: (file: WorkspaceFileReadResult, kind: "pdf" | "image" | "html") => ReactNode;
   file: WorkspaceFileReadResult | null;
   projectRoot?: string | null;
+  projectId?: string | null;
   surfaceId?: string | null;
   cwd?: string | null;
   openPaths: readonly string[];
@@ -267,7 +269,7 @@ export function FileViewer({
   const [reviewOpenByPath, setReviewOpenByPath] = useState<Record<string, boolean>>({});
   const reviewDraftsRef = useRef(new Map<string, ReviewTextDraft>());
   const reviewDraftListenersRef = useRef(new Map<string, Set<() => void>>());
-  const reviewKind = fileType === "pdf" || fileType === "image" || fileType === "html" ? fileType : null;
+  const reviewKind = fileType === "image" || fileType === "html" ? fileType : null;
   const hasPreviewMode = !seatedEditor && (fileType === "markdown" || fileType === "html");
   const activeMode: FileViewMode =
     displayedFile && hasPreviewMode
@@ -334,7 +336,7 @@ export function FileViewer({
     file,
     onRefreshCleanPreview,
     !loading && !error && !newFileTabActive && !versionPreview && !reviewing &&
-      !fileEditing.hasPendingEdit && !activeEditing && !activeOpening && !activeSavePending && !activeValidating,
+      !fileEditing.hasPendingEdit && !activeEditing && !activeDirty && !activeOpening && !activeSavePending && !activeValidating,
   );
   const reviewDraftStore = useMemo<ReviewFileDraftStore | null>(() => {
     const targetPath = displayedFile?.path;
@@ -539,7 +541,7 @@ export function FileViewer({
         onCancel?: () => void;
       },
     ) => {
-      if (!editingRef.current) {
+      if (!editingRef.current && !dirtyRef.current) {
         request.run();
         return;
       }
@@ -952,6 +954,7 @@ export function FileViewer({
             busy: headerBusy,
             findAvailable: openFind !== null,
             editDisabledReason: editDisabled ? editTitle : null,
+            hideModeSwitch: isPdfFile,
             placementControl,
             onExportPdf: onExportPdfAction,
             onOpenDefault: onSeatedOpenDefaultAction,
@@ -967,6 +970,7 @@ export function FileViewer({
       headerDirty,
       headerEditing,
       headerPath,
+      isPdfFile,
       onExportPdfAction,
       onSeatedOpenDefaultAction,
       openFind,
@@ -1070,7 +1074,12 @@ export function FileViewer({
       ) : fileType === "pdf" ? (
         <PdfFileViewer
           file={displayedFile}
-          editable={pdfEditing.editing}
+          projectRoot={projectRoot}
+          projectId={projectId}
+          editable={Boolean(canEditFile && !versionPreview && !pdfOversize)}
+          editSessionReady={pdfEditing.editing}
+          onEnsureEditReady={pdfEditing.ensureReady}
+          onSavePdf={pdfEditing.saveDirectly}
           saving={pdfEditing.savePending}
           hasDigitalSignature={pdfEditing.hasDigitalSignature}
           needsSignedWriteConsent={pdfEditing.needsSignedWriteConsent}
@@ -1205,40 +1214,45 @@ export function FileViewer({
         submitLabel="Open file path"
         validate={isAbsolutePath}
       />
-      {!loading && !error && displayedFile ? (
+      {!loading &&
+      !error &&
+      displayedFile &&
+      (!isPdfFile || Boolean(staticReadOnlyReason) || Boolean(!frameOwnsMode && placementControl)) ? (
         <div
           className="file-mode-bar"
           data-file-mode={activeEditing ? "edit" : "read"}
           data-file-readonly={staticReadOnlyReason || activeOpenError ? "true" : "false"}
         >
           <div className="file-mode-controls">
-            <div className="file-mode-switch" role="group" aria-label="File mode">
-              <button
-                type="button"
-                className="file-mode-option"
-                aria-pressed={!activeEditing}
-                aria-label="Read mode"
-                disabled={activeEditing && (activeSavePending || activeOpening || activeValidating)}
-                onClick={requestReadMode}
-                title={activeEditing ? "Switch to Read mode" : "Reading file"}
-              >
-                <BookOpen className="file-mode-glyph" aria-hidden="true" />
-                <span>Read</span>
-              </button>
-              <button
-                type="button"
-                className="file-mode-option file-preview-edit-toggle"
-                aria-pressed={activeEditing}
-                aria-busy={activeOpening}
-                aria-label="Edit file"
-                disabled={!activeEditing && editDisabled}
-                onClick={activeEditing ? undefined : beginEditing}
-                title={editTitle}
-              >
-                <Pencil className="file-mode-glyph" aria-hidden="true" />
-                <span>{activeOpening && !activeEditing ? "Opening…" : "Edit"}</span>
-              </button>
-            </div>
+            {!isPdfFile ? (
+              <div className="file-mode-switch" role="group" aria-label="File mode">
+                <button
+                  type="button"
+                  className="file-mode-option"
+                  aria-pressed={!activeEditing}
+                  aria-label="Read mode"
+                  disabled={activeEditing && (activeSavePending || activeOpening || activeValidating)}
+                  onClick={requestReadMode}
+                  title={activeEditing ? "Switch to Read mode" : "Reading file"}
+                >
+                  <BookOpen className="file-mode-glyph" aria-hidden="true" />
+                  <span>Read</span>
+                </button>
+                <button
+                  type="button"
+                  className="file-mode-option file-preview-edit-toggle"
+                  aria-pressed={activeEditing}
+                  aria-busy={activeOpening}
+                  aria-label="Edit file"
+                  disabled={!activeEditing && editDisabled}
+                  onClick={activeEditing ? undefined : beginEditing}
+                  title={editTitle}
+                >
+                  <Pencil className="file-mode-glyph" aria-hidden="true" />
+                  <span>{activeOpening && !activeEditing ? "Opening…" : "Edit"}</span>
+                </button>
+              </div>
+            ) : null}
             {reviewAvailable && (
               <button type="button" className="file-mode-option file-review-toggle" aria-label="Review file"
                 aria-pressed={reviewing} title="Review file"
@@ -1432,7 +1446,7 @@ export function FileViewer({
           onRequestSave={() => void binaryEditing.requestSave()}
           onRetryValidate={() => void binaryEditing.retryValidate()}
         />
-      ) : activeEditing && file ? (
+      ) : activeEditing && file && (!isPdfFile || Boolean(pendingLeave) || activeConfirmingSave || Boolean(activeError)) ? (
         <FileEditBar
           confirmingSave={activeConfirmingSave}
           dirty={activeDirty}

@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import stat
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 MEDIA = {
@@ -35,6 +37,12 @@ MEDIA = {
 # The bridge transports base64 in a 32 MB JSON message.
 MAX_BYTES = 16 * 1024 * 1024
 
+VERSION_KINDS = frozenset({"initial", "manual", "ai_accepted", "auto_before_send", "restore", "return"})
+SUGGESTION_KINDS = frozenset(
+    {"text_replace", "text_insert", "highlight", "whiteout", "form_value", "note", "pdf_patch"}
+)
+SUGGESTION_STATUSES = frozenset({"pending", "accepted", "rejected"})
+
 
 def ensure(conn: sqlite3.Connection) -> None:
     conn.execute("""CREATE TABLE IF NOT EXISTS review_documents (
@@ -42,7 +50,18 @@ def ensure(conn: sqlite3.Connection) -> None:
     conn.execute("""CREATE TABLE IF NOT EXISTS review_versions (
         path TEXT NOT NULL, number INTEGER NOT NULL, hash TEXT NOT NULL, blob TEXT NOT NULL,
         author TEXT NOT NULL, created_at REAL NOT NULL, edits TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'manual', summary TEXT NOT NULL DEFAULT '',
+        merged_count INTEGER NOT NULL DEFAULT 1, updated_at REAL,
         PRIMARY KEY(path,number))""")
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(review_versions)").fetchall()}
+    if "kind" not in cols:
+        conn.execute("ALTER TABLE review_versions ADD COLUMN kind TEXT NOT NULL DEFAULT 'manual'")
+    if "summary" not in cols:
+        conn.execute("ALTER TABLE review_versions ADD COLUMN summary TEXT NOT NULL DEFAULT ''")
+    if "merged_count" not in cols:
+        conn.execute("ALTER TABLE review_versions ADD COLUMN merged_count INTEGER NOT NULL DEFAULT 1")
+    if "updated_at" not in cols:
+        conn.execute("ALTER TABLE review_versions ADD COLUMN updated_at REAL")
     conn.execute("""CREATE TABLE IF NOT EXISTS review_marks (
         thread_id TEXT PRIMARY KEY REFERENCES comment_threads(id) ON DELETE CASCADE,
         path TEXT NOT NULL, number INTEGER NOT NULL, kept_version INTEGER, addressed_version INTEGER,
@@ -52,6 +71,25 @@ def ensure(conn: sqlite3.Connection) -> None:
     conn.execute("""CREATE TABLE IF NOT EXISTS review_returns (
         path TEXT NOT NULL, version INTEGER NOT NULL, base INTEGER NOT NULL, author TEXT NOT NULL,
         PRIMARY KEY(path,version))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS review_suggestions (
+        id TEXT PRIMARY KEY,
+        path TEXT NOT NULL,
+        thread_id TEXT,
+        author TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        base_hash TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        page INTEGER NOT NULL,
+        rect_json TEXT,
+        before_text TEXT NOT NULL DEFAULT '',
+        after_text TEXT NOT NULL DEFAULT '',
+        anchor_key TEXT NOT NULL DEFAULT '',
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL)""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS idx_review_suggestions_path_status_created
+        ON review_suggestions (path, status, created_at)""")
 
 
 def reset_request(conn, thread_id, keep_version):
@@ -131,15 +169,44 @@ def _atomic_write(dest: Path, data: bytes, *, read_only: bool = False) -> None:
         Path(name).unlink(missing_ok=True)
 
 
-def revision(conn, path, blob, author, edits) -> int:
+def revision(
+    conn,
+    path,
+    blob,
+    author,
+    edits,
+    *,
+    kind: str = "manual",
+    summary: str = "",
+    merged_count: int = 1,
+    now: float | None = None,
+    updated_at: float | None = None,
+) -> int:
+    if kind not in VERSION_KINDS:
+        raise ValueError(f"Unsupported review version kind: {kind!r}")
     serial = json.dumps(edits, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     fingerprint = hashlib.sha256(blob.encode() + b"\0" + serial.encode()).hexdigest() if edits else blob
     last = conn.execute(
         "SELECT COALESCE(MAX(number),0) FROM review_versions WHERE path=?", (path,)
     ).fetchone()[0]
+    ts = time.time() if now is None else float(now)
     conn.execute(
-        "INSERT INTO review_versions VALUES(?,?,?,?,?,?,?)",
-        (path, last + 1, fingerprint, blob, author, time.time(), serial),
+        """INSERT INTO review_versions
+           (path, number, hash, blob, author, created_at, edits, kind, summary, merged_count, updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            path,
+            last + 1,
+            fingerprint,
+            blob,
+            author,
+            ts,
+            serial,
+            kind,
+            summary,
+            merged_count,
+            ts if updated_at is None else updated_at,
+        ),
     )
     return last + 1
 
@@ -159,7 +226,7 @@ def observe(conn, home: Path, path: str) -> None:
     data, stamp = read_bytes(path)
     blob = publish_blob(home, path, data)
     if not row or row[0] != blob:
-        revision(conn, path, blob, "File", [])
+        revision(conn, path, blob, "File", [], kind="initial" if not row else "manual")
     conn.execute(
         """INSERT INTO review_documents(path,disk_hash,disk_stamp) VALUES(?,?,?)
         ON CONFLICT(path) DO UPDATE SET disk_hash=excluded.disk_hash,disk_stamp=excluded.disk_stamp""",
@@ -180,12 +247,13 @@ def version(conn, path, number=None):
 
 def versions(conn, path):
     rows = conn.execute(
-        """SELECT number,hash,author,created_at,edits,blob FROM review_versions
-        WHERE path=? ORDER BY number""",
+        """SELECT number,hash,author,created_at,edits,blob,kind,summary,merged_count,updated_at
+           FROM review_versions
+           WHERE path=? ORDER BY number""",
         (path,),
     )
     result = []
-    for number, digest, author, created, raw, blob in rows:
+    for number, digest, author, created, raw, blob, kind, summary, merged_count, updated_at in rows:
         edits = json.loads(raw)
         result.append(
             dict(
@@ -196,9 +264,312 @@ def versions(conn, path):
                 edits=edits,
                 source_hash=blob,
                 texts={e["key"]: e["after"] for e in edits},
+                kind=kind or "manual",
+                summary=summary or "",
+                merged_count=int(merged_count if merged_count is not None else 1),
+                updated_at=int((updated_at if updated_at is not None else created) * 1000),
             )
         )
     return result
+
+
+def _validate_rect(raw) -> dict[str, float] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, (list, tuple)) and len(raw) == 4:
+        x, y, width, height = raw
+    elif isinstance(raw, dict):
+        allowed = {"x", "y", "width", "height"}
+        if set(raw.keys()) != allowed:
+            raise ValueError("Suggestion rect must contain exactly x, y, width, height")
+        x, y, width, height = raw["x"], raw["y"], raw["width"], raw["height"]
+    else:
+        raise ValueError("Suggestion rect must be an object {x, y, width, height}")
+    coords = []
+    for val in (x, y, width, height):
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+            raise ValueError("Suggestion rect coordinates must be finite numbers")
+        coords.append(float(val))
+    fx, fy, fw, fh = coords
+    if fx < 0 or fx > 1 or fy < 0 or fy > 1 or fw <= 0 or fw > 1 or fh <= 0 or fh > 1:
+        raise ValueError("Suggestion rect coordinates must be normalized in 0..1")
+    if fx + fw > 1.0000001 or fy + fh > 1.0000001:
+        raise ValueError("Suggestion region falls outside the page")
+    return {"x": fx, "y": fy, "width": fw, "height": fh}
+
+
+def validate_suggestion_spec(raw: object) -> dict[str, object]:
+    if not isinstance(raw, dict):
+        raise ValueError("Each suggestion must be a JSON object")
+    kind = raw.get("kind")
+    if not isinstance(kind, str) or kind not in SUGGESTION_KINDS:
+        raise ValueError(f"Unsupported suggestion kind: {kind!r}")
+    page = raw.get("page")
+    if isinstance(page, bool) or not isinstance(page, int) or page < 1 or page > 100_000:
+        raise ValueError("Suggestion page must be an integer between 1 and 100000")
+    rect = _validate_rect(raw.get("rect"))
+    before_raw = raw.get("before_text") if "before_text" in raw else raw.get("before", "")
+    after_raw = raw.get("after_text") if "after_text" in raw else raw.get("after", "")
+    summary_raw = raw.get("summary", "")
+    anchor_raw = raw.get("anchor_key") if "anchor_key" in raw else raw.get("anchorKey", raw.get("key", ""))
+    if before_raw is None:
+        before_raw = ""
+    if after_raw is None:
+        after_raw = ""
+    if summary_raw is None:
+        summary_raw = ""
+    if anchor_raw is None:
+        anchor_raw = ""
+    for field_name, value, limit in (
+        ("before", before_raw, 16000),
+        ("after", after_raw, 16000),
+        ("summary", summary_raw, 1000),
+        ("anchor_key", anchor_raw, 2048),
+    ):
+        if not isinstance(value, str) or len(value) > limit:
+            raise ValueError(f"Suggestion {field_name} must be a string up to {limit} characters")
+    payload = raw.get("payload")
+    if payload is None:
+        payload = {}
+    elif not isinstance(payload, dict):
+        raise ValueError("Suggestion payload must be a JSON object")
+    return {
+        "kind": kind,
+        "page": page,
+        "rect": rect,
+        "before_text": before_raw,
+        "after_text": after_raw,
+        "summary": summary_raw,
+        "anchor_key": anchor_raw,
+        "payload": payload,
+    }
+
+
+def suggestions(conn: sqlite3.Connection, path: str) -> list[dict[str, object]]:
+    rows = conn.execute(
+        """SELECT id, path, thread_id, author, summary, base_hash, kind, page, rect_json,
+                  before_text, after_text, anchor_key, payload_json, status, created_at, updated_at
+           FROM review_suggestions
+           WHERE path = ?
+           ORDER BY created_at ASC, id ASC""",
+        (path,),
+    ).fetchall()
+    result: list[dict[str, object]] = []
+    for (
+        sid,
+        spath,
+        thread_id,
+        author,
+        summary,
+        base_hash,
+        kind,
+        page,
+        rect_json,
+        before_text,
+        after_text,
+        anchor_key,
+        payload_json,
+        status,
+        created_at,
+        updated_at,
+    ) in rows:
+        result.append(
+            dict(
+                id=sid,
+                path=spath,
+                thread_id=thread_id,
+                author=author,
+                summary=summary,
+                base_hash=base_hash,
+                kind=kind,
+                page=page,
+                rect=json.loads(rect_json) if rect_json else None,
+                before_text=before_text,
+                after_text=after_text,
+                anchor_key=anchor_key,
+                payload=json.loads(payload_json) if payload_json else {},
+                status=status,
+                created_at=int(created_at * 1000),
+                updated_at=int(updated_at * 1000),
+            )
+        )
+    return result
+
+
+def create_suggestion(
+    conn: sqlite3.Connection,
+    path: str,
+    *,
+    author: str,
+    kind: str,
+    page: int,
+    base_hash: str,
+    thread_id: str | None = None,
+    summary: str = "",
+    rect: dict[str, float] | list[float] | tuple[float, ...] | None = None,
+    before_text: str = "",
+    after_text: str = "",
+    anchor_key: str = "",
+    payload: dict[str, object] | None = None,
+    status: str = "pending",
+    now: float | None = None,
+) -> str:
+    if kind not in SUGGESTION_KINDS:
+        raise ValueError(f"Unsupported suggestion kind: {kind!r}")
+    if status not in SUGGESTION_STATUSES:
+        raise ValueError(f"Unsupported suggestion status: {status!r}")
+    if isinstance(page, bool) or not isinstance(page, int) or page < 1 or page > 100_000:
+        raise ValueError("Suggestion page must be an integer between 1 and 100000")
+    normalized_rect = _validate_rect(rect)
+    if payload is not None and not isinstance(payload, dict):
+        raise ValueError("Suggestion payload must be a JSON object")
+    ts = time.time() if now is None else float(now)
+    sid = f"SUG-{uuid.uuid4().hex[:8]}"
+    while conn.execute("SELECT 1 FROM review_suggestions WHERE id=?", (sid,)).fetchone() is not None:
+        sid = f"SUG-{uuid.uuid4().hex[:8]}"
+    conn.execute(
+        """INSERT INTO review_suggestions (
+               id, path, thread_id, author, summary, base_hash, kind, page, rect_json,
+               before_text, after_text, anchor_key, payload_json, status, created_at, updated_at
+           ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            sid,
+            path,
+            thread_id,
+            author,
+            summary,
+            base_hash,
+            kind,
+            page,
+            json.dumps(normalized_rect, separators=(",", ":"), sort_keys=True)
+            if normalized_rect is not None
+            else None,
+            before_text,
+            after_text,
+            anchor_key,
+            json.dumps(payload or {}, ensure_ascii=False, separators=(",", ":"), sort_keys=True),
+            status,
+            ts,
+            ts,
+        ),
+    )
+    return sid
+
+
+def set_suggestion_status(
+    conn: sqlite3.Connection,
+    path: str,
+    suggestion_id: str,
+    status: str,
+    *,
+    now: float | None = None,
+) -> None:
+    if status not in SUGGESTION_STATUSES:
+        raise ValueError(f"Unsupported suggestion status: {status!r}")
+    ts = time.time() if now is None else float(now)
+    changed = conn.execute(
+        "UPDATE review_suggestions SET status=?, updated_at=? WHERE id=? AND path=?",
+        (status, ts, suggestion_id, path),
+    ).rowcount
+    if not changed:
+        raise ValueError("Unknown review suggestion on this file")
+
+
+def _mark_references_version(conn: sqlite3.Connection, path: str, version_number: int) -> bool:
+    rows = conn.execute(
+        """SELECT m.kept_version, m.addressed_version, t.subject_json
+           FROM review_marks m
+           JOIN comment_threads t ON t.id = m.thread_id
+           WHERE m.path = ? AND m.hidden = 0""",
+        (path,),
+    ).fetchall()
+    for kept, addressed, raw_subject in rows:
+        if kept == version_number or addressed == version_number:
+            return True
+        try:
+            subject = json.loads(raw_subject)
+        except ValueError:
+            subject = None
+        if isinstance(subject, dict) and subject.get("version") == version_number:
+            return True
+    return False
+
+
+def record_save(
+    conn: sqlite3.Connection,
+    home: Path,
+    path: str,
+    *,
+    author: str = "You",
+    summary: str = "Manual edit",
+    kind: str = "manual",
+    merge_window_sec: float = 120.0,
+    now: float | None = None,
+) -> int:
+    if kind not in VERSION_KINDS:
+        raise ValueError(f"Unsupported review version kind: {kind!r}")
+    if isinstance(merge_window_sec, bool) or not math.isfinite(float(merge_window_sec)) or merge_window_sec < 0:
+        raise ValueError("merge_window_sec must be a non-negative finite number")
+    ensure(conn)
+    data, stamp = read_bytes(path)
+    blob = publish_blob(home, path, data)
+    ts = time.time() if now is None else float(now)
+    latest = conn.execute(
+        """SELECT number, blob, author, created_at, edits, kind, updated_at
+           FROM review_versions
+           WHERE path = ?
+           ORDER BY number DESC LIMIT 1""",
+        (path,),
+    ).fetchone()
+    can_merge = False
+    if kind == "manual" and latest is not None:
+        latest_number, latest_blob, latest_author, latest_created, latest_edits, latest_kind, latest_updated = latest
+        last_ts = float(latest_updated if latest_updated is not None else latest_created)
+        within_window = (ts - last_ts) <= float(merge_window_sec)
+        has_mark = _mark_references_version(conn, path, int(latest_number))
+        has_suggestion = (
+            conn.execute(
+                "SELECT 1 FROM review_suggestions WHERE path=? AND base_hash=? LIMIT 1",
+                (path, latest_blob),
+            ).fetchone()
+            is not None
+        )
+        can_merge = (
+            latest_kind == "manual"
+            and latest_author == author
+            and latest_edits == "[]"
+            and within_window
+            and not has_mark
+            and not has_suggestion
+        )
+    if can_merge:
+        assert latest is not None
+        version_number = int(latest[0])
+        conn.execute(
+            """UPDATE review_versions
+               SET hash=?, blob=?, updated_at=?, merged_count=COALESCE(merged_count, 1) + 1, summary=?
+               WHERE path=? AND number=?""",
+            (blob, blob, ts, summary, path, version_number),
+        )
+    else:
+        version_number = revision(
+            conn,
+            path,
+            blob,
+            author,
+            [],
+            kind=kind,
+            summary=summary,
+            merged_count=1,
+            now=ts,
+            updated_at=ts,
+        )
+    conn.execute(
+        """INSERT INTO review_documents(path,disk_hash,disk_stamp) VALUES(?,?,?)
+        ON CONFLICT(path) DO UPDATE SET disk_hash=excluded.disk_hash,disk_stamp=excluded.disk_stamp""",
+        (path, blob, stamp),
+    )
+    return version_number
 
 
 def _outstanding_sends(
@@ -343,19 +714,22 @@ def return_file(conn, home, thread_id, reply_id, candidate, base, author, for_en
         "SELECT 1 FROM review_returns WHERE path=? AND version=? AND base=? AND author=?",
         (path, latest, base, author),
     ).fetchone()
-    if blob == last_blob and previous_return:
+    replayed = bool(blob == last_blob and previous_return)
+    if replayed:
         returned = latest
     elif latest != base:
         raise ValueError("Review version changed; fetch history and rebase the change")
     elif blob == last_blob:
         raise ValueError("The returned file contains no change")
     else:
-        returned = revision(conn, path, blob, author, [])
+        returned = revision(conn, path, blob, author, [], kind="return", summary=f"Returned by {author}")
         conn.execute("INSERT INTO review_returns VALUES(?,?,?,?)", (path, returned, base, author))
     conn.execute(
         "UPDATE review_marks SET addressed_version=?,addressed_entry=? WHERE thread_id=?",
         (returned, delivered_entry, thread_id),
     )
+    base_blob = version(conn, path, base)[2]
+    return returned, blob, base_blob, replayed
 
 
 def export_sidecar(conn, path) -> str | None:
@@ -366,10 +740,11 @@ def export_sidecar(conn, path) -> str | None:
         (path,),
     ).fetchall()
     vs = versions(conn, path)
+    sugs = suggestions(conn, path)
     previous = conn.execute(
         "SELECT sidecar_hash FROM review_documents WHERE path=?", (path,)
     ).fetchone()[0]
-    if not previous and not rows and all(v["author"] == "File" and not v["edits"] for v in vs):
+    if not previous and not rows and not sugs and all(v["author"] == "File" and not v["edits"] for v in vs):
         return None
     marks = []
     for number, tid, ref, subject, state, kept, addressed, addressed_entry, hidden in rows:
@@ -400,6 +775,8 @@ def export_sidecar(conn, path) -> str | None:
             )
         )
     payload = {"schema": "lens.file-review.v1", "file": Path(path).name, "versions": vs, "marks": marks}
+    if sugs:
+        payload["suggestions"] = sugs
     data = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode()
     desired = hashlib.sha256(data).hexdigest()
     dest = Path(path + ".review.json")

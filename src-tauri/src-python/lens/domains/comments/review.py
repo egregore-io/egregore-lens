@@ -82,6 +82,7 @@ def _view(conn, path):
         project_id=project_for_path(conn, path),
         versions=files.versions(conn, path),
         marks=marks,
+        suggestions=files.suggestions(conn, path),
     )
 
 
@@ -273,3 +274,80 @@ def send_entry(body, handle):
     threads._export_review_thread(thread)
     emit_change(handle, threads._CHANGE_CHANNEL, threads._event(thread, "appended", entryId=entry.id))
     return entry
+
+
+def record_save(body):
+    path = files.canonical(body.path)
+    author = single_line_text(body.author, "author", max_len=120, required=True)
+    summary = single_line_text(body.summary, "summary", max_len=500, required=False)
+    with threads._comment_write() as conn:
+        files.record_save(
+            conn,
+            appspace.LENS_DATA_HOME,
+            path,
+            author=author,
+            summary=summary,
+            kind=body.kind,
+            merge_window_sec=body.merge_window_sec,
+        )
+    return _view_export(path)
+
+
+def suggestion_create(body):
+    path = files.canonical(body.path)
+    author = single_line_text(body.author, "author", max_len=120, required=True)
+    summary = multiline_text(body.summary, "summary", max_len=1000)
+    thread_id = (
+        single_line_text(body.thread_id, "thread_id", max_len=128, required=False) or None
+        if body.thread_id is not None
+        else None
+    )
+    anchor_key = single_line_text(body.anchor_key, "anchor_key", max_len=2048, required=False)
+    with threads._comment_write() as conn:
+        _head(conn, path)
+        base_hash = (
+            single_line_text(body.base_hash, "base_hash", max_len=128, required=True)
+            if body.base_hash is not None
+            else files.version(conn, path)[2]
+        )
+        files.create_suggestion(
+            conn,
+            path,
+            author=author,
+            kind=body.kind,
+            page=body.page,
+            base_hash=base_hash,
+            thread_id=thread_id,
+            summary=summary,
+            rect=body.rect.model_dump() if body.rect else None,
+            before_text=body.before_text,
+            after_text=body.after_text,
+            anchor_key=anchor_key,
+            payload=body.payload,
+        )
+    return _view_export(path)
+
+
+def suggestion_set_status(body):
+    path = files.canonical(body.path)
+    suggestion_id = single_line_text(body.suggestion_id, "suggestion_id", max_len=128, required=True)
+    with threads._comment_write() as conn:
+        _head(conn, path)
+        files.set_suggestion_status(conn, path, suggestion_id, body.status)
+    return _view_export(path)
+
+
+def restore_version(body):
+    path = files.canonical(body.path)
+    with threads._comment_read() as conn:
+        ver_num, _, blob, _ = files.version(conn, path, body.version)
+    data, _ = files.read_bytes(str(files.blob_path(appspace.LENS_DATA_HOME, path, blob)))
+    if hashlib.sha256(data).hexdigest() != blob:
+        raise ValueError("Stored rendition failed its integrity check")
+    mime = files.MEDIA[Path(path).suffix.lower()]
+    return wire.ReviewRestoreVersion(
+        path=path,
+        version=ver_num,
+        hash=blob,
+        data_url=f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}",
+    )

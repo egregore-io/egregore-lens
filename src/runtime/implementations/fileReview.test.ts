@@ -25,6 +25,32 @@ it("uses the version and thread selected by the Files review for every wire comm
   await review.sendEntry(path, thread);
   await review.keep(path, thread, version);
   await review.remove(path, thread);
+  await review.recordSave({
+    path,
+    author: "You",
+    summary: "Quick save",
+    kind: "manual",
+    mergeWindowSec: 120,
+  });
+  await review.suggestionCreate({
+    path,
+    threadId: thread,
+    author: "Bea",
+    summary: "Fix typo",
+    kind: "text_replace",
+    page: 1,
+    rect: { x: 0.1, y: 0.2, width: 0.3, height: 0.05 },
+    beforeText: "teh",
+    afterText: "the",
+    anchorKey: "p1:span0",
+    payload: { confidence: 0.9 },
+  });
+  await review.suggestionSetStatus({
+    path,
+    suggestionId: "SUG-1234abcd",
+    status: "accepted",
+  });
+  await review.restoreVersion(path, version);
   expect(vi.mocked(invokeBackend).mock.calls).toEqual([
     ["comments.review_open", { path }],
     ["comments.review_content", { path, version }],
@@ -33,5 +59,36 @@ it("uses the version and thread selected by the Files review for every wire comm
     ["comments.review_send_entry", { path, thread_id: thread }],
     ["comments.review_keep", { path, thread_id: thread, version }],
     ["comments.review_remove", { path, thread_id: thread }],
+    [
+      "comments.review_record_save",
+      {
+        path,
+        author: "You",
+        summary: "Quick save",
+        kind: "manual",
+        merge_window_sec: 120,
+      },
+    ],
+    [
+      "comments.review_suggestion_create",
+      {
+        path,
+        thread_id: thread,
+        author: "Bea",
+        summary: "Fix typo",
+        kind: "text_replace",
+        page: 1,
+        rect: { x: 0.1, y: 0.2, width: 0.3, height: 0.05 },
+        before_text: "teh",
+        after_text: "the",
+        anchor_key: "p1:span0",
+        payload: { confidence: 0.9 },
+      },
+    ],
+    [
+      "comments.review_suggestion_set_status",
+      { path, suggestion_id: "SUG-1234abcd", status: "accepted" },
+    ],
+    ["comments.review_restore_version", { path, version }],
   ]);
 });

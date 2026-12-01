@@ -1,0 +1,1142 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { PDFDocument, StandardFonts } from "@cantoo/pdf-lib";
+import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import type {
+  ReviewFile,
+  ReviewMark,
+  ReviewRecordSaveInput,
+  ReviewSuggestion,
+  ReviewVersion,
+} from "@/runtime/types/reviews";
+import { LensRuntimeProvider, createTestRuntime } from "@/runtime";
+import { FileViewer } from "../FileViewer";
+import { sha256Hex } from "./pdfSha256";
+
+const mocks = vi.hoisted(() => ({
+  sendReviewNote: vi.fn(),
+  port: {
+    subscribe: vi.fn(() => () => {}),
+    appendComment: vi.fn(),
+    closeThread: vi.fn(),
+    reopenThread: vi.fn(),
+    listRecipients: vi.fn(async () => []),
+    addRecipient: vi.fn(),
+    admitForDelivery: vi.fn(),
+    recordReceipt: vi.fn(),
+  },
+  targets: [
+    {
+      linkId: "link-trisha",
+      label: "trisha",
+      state: "online",
+      recipient: { projectId: "proj-1", kind: "nexus", source: "nexus", targetId: "trisha" },
+    },
+    {
+      linkId: "link-peeta",
+      label: "peeta",
+      state: "online",
+      recipient: { projectId: "proj-1", kind: "nexus", source: "nexus", targetId: "peeta" },
+    },
+  ] as CommentDeliveryTarget[],
+}));
+
+vi.mock("@/ports/comments/runtimeCommentsPort", () => ({
+  useRuntimeCommentsPort: () => mocks.port,
+}));
+
+vi.mock("@/stores/extensions/commentDelivery", () => ({
+  useProjectCommentDelivery: () => ({
+    projectManagerLinkId: "link-trisha",
+    targets: mocks.targets,
+    loading: false,
+    unavailableReason: null,
+    storedRecipientLabel: () => null,
+    askerLinkId: null,
+    assigneeLinkId: null,
+    send: vi.fn(async () => ({ status: "accepted", providerId: "nexus", messageId: "m1" })),
+  }),
+}));
+
+vi.mock("../review/sendReviewNote", () => ({
+  sendReviewNote: (...args: unknown[]) => mocks.sendReviewNote(...args),
+}));
+
+vi.mock("pdfjs-dist/legacy/build/pdf.mjs", async () => {
+  const { PDFDocument: PdfLibDoc } = await import("@cantoo/pdf-lib");
+  const { buildPageViewportGeometry: buildGeom } = await import("./pdfDocumentModel");
+  return {
+    GlobalWorkerOptions: { workerSrc: "" },
+    Util: {
+      transform: (m1: number[], m2: number[]) => [
+        m1[0] * m2[0] + m1[2] * m2[1],
+        m1[1] * m2[0] + m1[3] * m2[1],
+        m1[0] * m2[2] + m1[2] * m2[3],
+        m1[1] * m2[2] + m1[3] * m2[3],
+        m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+        m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+      ],
+    },
+    getDocument: ({ data }: { data: Uint8Array }) => {
+      const promise = (async () => {
+        const doc = await PdfLibDoc.load(data);
+        const pages = doc.getPages();
+        return {
+          numPages: pages.length,
+          getPage: async (pageNum: number) => {
+            const page = pages[pageNum - 1];
+            const media = page.getMediaBox();
+            const crop = page.getCropBox();
+            const viewBox: [number, number, number, number] = [
+              Math.max(media.x, crop.x),
+              Math.max(media.y, crop.y),
+              Math.min(media.x + media.width, crop.x + crop.width),
+              Math.min(media.y + media.height, crop.y + crop.height),
+            ];
+            const pageRotate = page.getRotation().angle;
+            return {
+              rotate: pageRotate,
+              getViewport: ({
+                scale = 1,
+                rotation = pageRotate,
+              }: {
+                scale?: number;
+                rotation?: number;
+              }) => {
+                const geom = buildGeom(viewBox, rotation);
+                const t = geom.transform.map((v) => v * scale);
+                return {
+                  scale,
+                  rotation: geom.rotation,
+                  viewBox: geom.viewBox,
+                  width: geom.width * scale,
+                  height: geom.height * scale,
+                  transform: t,
+                  convertToViewportPoint: (x: number, y: number) => [
+                    t[0] * x + t[2] * y + t[4],
+                    t[1] * x + t[3] * y + t[5],
+                  ],
+                };
+              },
+              render: () => ({ promise: Promise.resolve(), cancel: () => {} }),
+              getAnnotations: async () => [],
+              getTextContent: async () => ({
+                items: [
+                  {
+                    str: "2.4x under burst load",
+                    transform: [1, 0, 0, 1, 70, 620],
+                    width: 180,
+                    height: 16,
+                  },
+                ],
+              }),
+              cleanup: () => {},
+            };
+          },
+          destroy: async () => {},
+        };
+      })();
+      return { promise, destroy: async () => {} };
+    },
+  };
+});
+
+async function makePdfBytes(pageCount = 1, label = "Initial clause"): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (let i = 1; i <= pageCount; i += 1) {
+    const p = doc.addPage([612, 792]);
+    p.drawText(`${label} — Page ${i}`, { x: 48, y: 700, size: 14, font });
+  }
+  return new Uint8Array(await doc.save());
+}
+
+function bytesToDataUrl(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i]!);
+  }
+  return `data:application/pdf;base64,${btoa(bin)}`;
+}
+
+function makeSuggestion(overrides: Partial<ReviewSuggestion> = {}): ReviewSuggestion {
+  return {
+    id: "SUG-1",
+    path: "/repo/brief.pdf",
+    thread_id: null,
+    author: "trisha",
+    summary: "Tighten SLA figure",
+    base_hash: "h1",
+    kind: "text_replace",
+    page: 1,
+    rect: { x: 0.1, y: 0.2, width: 0.4, height: 0.05 },
+    before_text: "2.4x under burst load",
+    after_text: "3.1x under peak load",
+    anchor_key: "p1:b1",
+    payload: {},
+    status: "pending",
+    created_at: 1000,
+    updated_at: 1000,
+    ...overrides,
+  };
+}
+
+async function createUnifiedHarness(options: {
+  initialPages?: number;
+  suggestions?: ReviewSuggestion[];
+  failNextSave?: boolean;
+  extraVersions?: Array<{
+    version: number;
+    bytes: Uint8Array;
+    kind?: ReviewVersion["kind"];
+    summary?: string;
+    isCurrentDisk?: boolean;
+  }>;
+} = {}) {
+  const path = "/repo/brief.pdf";
+  let diskBytes = await makePdfBytes(options.initialPages ?? 1, "Initial brief");
+  const v1Bytes = diskBytes.slice();
+  const versionBytes = new Map<number, Uint8Array>([[1, v1Bytes]]);
+  const versions: ReviewVersion[] = [
+    {
+      number: 1,
+      hash: "h1",
+      source_hash: "h1",
+      author: "File",
+      created_at: 1000,
+      edits: [],
+      texts: {},
+      kind: "initial",
+      summary: "Initial PDF baseline",
+      merged_count: 1,
+    },
+  ];
+  for (const extra of options.extraVersions ?? []) {
+    versionBytes.set(extra.version, extra.bytes.slice());
+    versions.push({
+      number: extra.version,
+      hash: `h${extra.version}`,
+      source_hash: `h${extra.version}`,
+      author: "You",
+      created_at: 1000 + extra.version,
+      edits: [],
+      texts: {},
+      kind: extra.kind ?? "manual",
+      summary: extra.summary ?? `Saved v${extra.version}`,
+      merged_count: 1,
+    });
+    if (extra.isCurrentDisk) {
+      diskBytes = extra.bytes.slice();
+    }
+  }
+  const marks: ReviewMark[] = [];
+  const suggestions: ReviewSuggestion[] = (options.suggestions ?? []).map((s) => ({ ...s }));
+  let nextThreadSeq = 1;
+  let nextGrantSeq = 1;
+  let failSave = Boolean(options.failNextSave);
+
+  const snapshotReview = (createdId: string | null = null): ReviewFile => ({
+    path,
+    project_id: "proj-1",
+    versions: versions.map((v) => ({ ...v })),
+    marks: marks.map((m) => ({ ...m, entries: [...m.entries] })),
+    suggestions: suggestions.map((s) => ({ ...s })),
+    sidecar_error: null,
+    created_thread_id: createdId,
+  });
+
+  const callOrder: string[] = [];
+
+  const reviewApi = {
+    open: vi.fn(async () => snapshotReview()),
+    content: vi.fn(async (_p: string, ver: number) => ({
+      data_url: bytesToDataUrl(versionBytes.get(ver) ?? diskBytes),
+    })),
+    note: vi.fn(async (input: { page: number; rect: [number, number, number, number]; quote?: string; body: string }) => {
+      callOrder.push("review.note");
+      const id = `th-${nextThreadSeq++}`;
+      marks.push({
+        number: marks.length + 1,
+        version: versions.at(-1)!.number,
+        page: input.page,
+        rect: input.rect,
+        key: null,
+        quote: input.quote ?? null,
+        kept_version: null,
+        addressed_version: null,
+        sent: false,
+        working: false,
+        agent: null,
+        thread: {
+          id,
+          ref: `thread:${id}`,
+          subject_kind: "file_mark",
+          subject_key: path,
+          subject: { kind: "file_mark" } as unknown as ReviewMark["thread"]["subject"],
+          subject_ref: null,
+          project_id: "proj-1",
+          title: null,
+          state: "open",
+          entry_count: 1,
+          created_at: Date.now(),
+          closed_at: null,
+        },
+        entries: [
+          {
+            id: `ent-${id}-1`,
+            ref: `entry:ent-${id}-1`,
+            thread_id: id,
+            number: 1,
+            kind: "note",
+            author: { type: "user", id: "earl", label: "Earl" },
+            source: "local_user",
+            relay: null,
+            body: input.body,
+            created_at: Date.now(),
+            recipients: [],
+          },
+        ],
+      });
+      return snapshotReview(id);
+    }),
+    edit: vi.fn(async () => snapshotReview()),
+    sendEntry: vi.fn(async (_p: string, threadId: string) => {
+      callOrder.push("review.sendEntry");
+      const mark = marks.find((m) => m.thread.id === threadId);
+      if (mark) mark.sent = true;
+      return mark!.entries.at(-1)!;
+    }),
+    keep: vi.fn(async () => snapshotReview()),
+    remove: vi.fn(async (_p: string, threadId: string) => {
+      const idx = marks.findIndex((m) => m.thread.id === threadId);
+      if (idx >= 0) marks.splice(idx, 1);
+      return snapshotReview();
+    }),
+    recordSave: vi.fn(async (input: ReviewRecordSaveInput) => {
+      callOrder.push(`recordSave:${input.kind ?? "manual"}`);
+      const last = versions.at(-1)!;
+      if (
+        input.kind === "manual" &&
+        last.kind === "manual"
+      ) {
+        last.merged_count = (last.merged_count ?? 1) + 1;
+        last.updated_at = Date.now();
+        versionBytes.set(last.number, diskBytes.slice());
+      } else {
+        const num = last.number + 1;
+        const hash = `h${num}`;
+        versions.push({
+          number: num,
+          hash,
+          source_hash: hash,
+          author: input.author ?? "You",
+          created_at: Date.now(),
+          edits: [],
+          texts: {},
+          kind: input.kind ?? "manual",
+          summary: input.summary ?? "Manual edit",
+          merged_count: 1,
+          updated_at: Date.now(),
+        });
+        versionBytes.set(num, diskBytes.slice());
+      }
+      return snapshotReview();
+    }),
+    suggestionCreate: vi.fn(async () => snapshotReview()),
+    suggestionSetStatus: vi.fn(
+      async (input: { path: string; suggestionId: string; status: ReviewSuggestion["status"] }) => {
+        callOrder.push(`suggestionSetStatus:${input.suggestionId}:${input.status}`);
+        const target = suggestions.find((s) => s.id === input.suggestionId);
+        if (target) target.status = input.status;
+        return snapshotReview();
+      },
+    ),
+    restoreVersion: vi.fn(async (_p: string, version: number) => {
+      const bytes = versionBytes.get(version) ?? diskBytes;
+      return {
+        path,
+        version,
+        hash: `h${version}`,
+        data_url: bytesToDataUrl(bytes),
+      };
+    }),
+  };
+
+  const beginBinaryFileEdit = vi.fn(async () => {
+    const digest = await sha256Hex(diskBytes);
+    return {
+      path,
+      editable: true,
+      reason: null,
+      grant_id: `grant-${nextGrantSeq++}`,
+      size_bytes: diskBytes.byteLength,
+      sha256: digest,
+      max_bytes: 50 * 1024 * 1024,
+    };
+  });
+
+  const saveBinaryFileEdit = vi.fn(async ({ bytes }: { bytes: Uint8Array }) => {
+    callOrder.push("saveBinaryFileEdit");
+    if (failSave) {
+      return {
+        path,
+        status: "refused" as const,
+        refusal: "read_only" as const,
+        message: "Disk is read-only",
+        replayed: false,
+        written: false,
+        size_bytes: diskBytes.byteLength,
+      };
+    }
+    diskBytes = bytes.slice();
+    return {
+      path,
+      status: "saved" as const,
+      refusal: null,
+      message: null,
+      replayed: false,
+      written: true,
+      size_bytes: diskBytes.byteLength,
+    };
+  });
+
+  mocks.port.appendComment.mockImplementation(async (threadId: string, body: string) => {
+    const mark = marks.find((m) => m.thread.id === threadId);
+    if (mark) {
+      mark.entries.push({
+        id: `ent-${threadId}-${mark.entries.length + 1}`,
+        ref: `entry:${threadId}:${mark.entries.length + 1}`,
+        thread_id: threadId,
+        number: mark.entries.length + 1,
+        kind: "note",
+        author: { type: "user", id: "earl", label: "Earl" },
+        source: "local_user",
+        relay: null,
+        body,
+        created_at: Date.now(),
+        recipients: [],
+      });
+    }
+  });
+
+  mocks.sendReviewNote.mockImplementation(async () => {
+    callOrder.push("sendReviewNote");
+  });
+
+  const baseTestRuntime = createTestRuntime();
+  const runtime = createTestRuntime({
+    workspace: {
+      ...baseTestRuntime.workspace,
+      readBinaryFile: vi.fn(async () => diskBytes.slice()),
+      beginBinaryFileEdit,
+      saveBinaryFileEdit,
+    },
+    comments: {
+      ...baseTestRuntime.comments,
+      review: reviewApi,
+    },
+  });
+
+  const renderViewer = () =>
+    render(
+      <LensRuntimeProvider runtime={runtime}>
+        <FileViewer
+          file={{
+            path,
+            contents: "",
+            lines: 0,
+            tokens: 0,
+            size_bytes: diskBytes.byteLength,
+            truncated: false,
+            binary: true,
+          }}
+          projectRoot="/repo"
+          projectId="proj-1"
+          openPaths={[path]}
+          activePath={path}
+          loading={false}
+          error={null}
+          treeOpen={false}
+          onToggleTree={vi.fn()}
+          onSelectFile={vi.fn()}
+          onCloseFile={vi.fn()}
+          canEditFile={true}
+          fileVisit={1}
+          fileEditOwner="pane-unified-1"
+          renderReview={() => <div data-testid="legacy-review-host" />}
+        />
+      </LensRuntimeProvider>,
+    );
+
+  return {
+    path,
+    runtime,
+    reviewApi,
+    beginBinaryFileEdit,
+    saveBinaryFileEdit,
+    callOrder,
+    setFailSave: (next: boolean) => {
+      failSave = next;
+    },
+    getDiskBytes: () => diskBytes,
+    renderViewer,
+  };
+}
+
+describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
+  beforeEach(() => {
+    mocks.sendReviewNote.mockReset();
+    mocks.port.appendComment.mockReset();
+    mocks.port.closeThread.mockReset();
+    mocks.port.reopenThread.mockReset();
+    mocks.port.subscribe.mockImplementation(() => () => {});
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("1. renders ONE unified surface on open with zero Review file toggle, zero Read/Edit wall, manual tools, History, and ambient AI bar", async () => {
+    const h = await createUnifiedHarness();
+    h.renderViewer();
+
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 1")).toBeTruthy();
+      expect(screen.getByText("v1")).toBeTruthy();
+    });
+
+    // Zero mode switchers or legacy Review file toggle
+    expect(screen.queryByRole("button", { name: "Review file" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit file" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Read mode" })).toBeNull();
+    expect(screen.queryByTestId("legacy-review-host")).toBeNull();
+
+    // Did NOT eagerly lock the file on disk just from opening it
+    expect(h.beginBinaryFileEdit).not.toHaveBeenCalled();
+
+    // Direct tools + History + Ambient AI bar all present immediately
+    expect(screen.getByRole("button", { name: "Select" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Highlight" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Whiteout" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Text" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Note" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Comment" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Draw" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /History/i })).toBeTruthy();
+    expect(screen.getByLabelText("Ask AI about this PDF")).toBeTruthy();
+  });
+
+  it("2. Select-to-Ask opens inline popover with quote and enforces Send saves first (fail-closed on save failure)", async () => {
+    const h = await createUnifiedHarness({ failNextSave: true });
+    const { container } = h.renderViewer();
+
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 1")).toBeTruthy();
+    });
+
+    // Make a manual edit so the PDF is dirty
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 2")).toBeTruthy();
+    });
+
+    // Drag a selection region on page 1 in Select mode
+    const overlay = container.querySelector<HTMLElement>(".pdf-overlay-layer")!;
+    fireEvent.pointerDown(overlay, { button: 0, clientX: 60, clientY: 100 });
+    fireEvent.pointerMove(overlay, { button: 0, clientX: 320, clientY: 220 });
+    fireEvent.pointerUp(overlay, { button: 0, clientX: 320, clientY: 220 });
+
+    const popover = await screen.findByRole("dialog", { name: "Ask AI about selection" });
+    expect(within(popover).getByText("Saves first")).toBeTruthy();
+    expect(within(popover).getByText(/2\.4x under burst load/)).toBeTruthy();
+
+    const promptInput = within(popover).getByLabelText(
+      "Prompt for selected PDF region",
+    ) as HTMLInputElement;
+    fireEvent.change(promptInput, { target: { value: "Verify SLA number" } });
+    fireEvent.submit(promptInput.closest("form")!);
+
+    // Save fails -> fail closed: agent dispatch NEVER runs, prompt stays intact!
+    await waitFor(() => {
+      expect(within(popover).getByRole("alert").textContent).toContain("Disk is read-only");
+    });
+    expect(mocks.sendReviewNote).not.toHaveBeenCalled();
+    expect(promptInput.value).toBe("Verify SLA number");
+
+    // Allow save to succeed and retry Send -> saves BEFORE calling sendReviewNote
+    h.setFailSave(false);
+    fireEvent.submit(promptInput.closest("form")!);
+
+    await waitFor(() => {
+      expect(mocks.sendReviewNote).toHaveBeenCalledTimes(1);
+    });
+    expect(h.callOrder).toEqual([
+      "saveBinaryFileEdit", // failed first attempt
+      "saveBinaryFileEdit", // succeeded second attempt
+      "recordSave:auto_before_send",
+      "review.note",
+      "review.sendEntry",
+      "sendReviewNote",
+    ]);
+    // Popover closes after successful send
+    expect(screen.queryByRole("dialog", { name: "Ask AI about selection" })).toBeNull();
+  });
+
+  it("3. renders tracked suggestions, interleaves Accept/Reject with manual edits in the SAME Undo/Redo stack (Cmd+Z / Shift+Cmd+Z), and syncs SQLite", async () => {
+    const h = await createUnifiedHarness({
+      suggestions: [
+        makeSuggestion({ id: "SUG-A", summary: "Tighten SLA" }),
+        makeSuggestion({
+          id: "SUG-B",
+          author: "peeta",
+          kind: "note",
+          summary: "Clarify failover window",
+          after_text: "Clarify 15s failover",
+          rect: { x: 0.1, y: 0.4, width: 0.35, height: 0.05 },
+        }),
+      ],
+    });
+    h.renderViewer();
+
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 1")).toBeTruthy();
+      expect(screen.getByText("2 AI pending")).toBeTruthy();
+      expect(screen.getByText("2.4x under burst load")).toBeTruthy();
+      expect(screen.getByText("3.1x under peak load")).toBeTruthy();
+    });
+
+    // 1. Accept SUG-A -> adds overlay text + whiteout, hides pending card, syncs SQLite
+    fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
+    await waitFor(() => {
+      expect(h.reviewApi.suggestionSetStatus).toHaveBeenCalledWith({
+        path: h.path,
+        suggestionId: "SUG-A",
+        status: "accepted",
+      });
+      expect(screen.getByText("1 AI pending")).toBeTruthy();
+    });
+
+    // 2. Make a manual edit (insert blank page)
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 2")).toBeTruthy();
+    });
+
+    // 3. Reject SUG-B
+    fireEvent.click(screen.getByRole("button", { name: "Reject @peeta suggestion" }));
+    await waitFor(() => {
+      expect(h.reviewApi.suggestionSetStatus).toHaveBeenCalledWith({
+        path: h.path,
+        suggestionId: "SUG-B",
+        status: "rejected",
+      });
+      expect(screen.queryByText(/AI pending/)).toBeNull();
+    });
+
+    const viewer = screen.getByRole("region", { name: "brief.pdf PDF viewer" });
+    viewer.focus();
+
+    // Undo #1 (Cmd+Z) -> reverts Reject SUG-B back to pending!
+    fireEvent.keyDown(viewer, { key: "z", metaKey: true });
+    await waitFor(() => {
+      expect(h.reviewApi.suggestionSetStatus).toHaveBeenLastCalledWith({
+        path: h.path,
+        suggestionId: "SUG-B",
+        status: "pending",
+      });
+      expect(screen.getByText("1 AI pending")).toBeTruthy();
+    });
+
+    // Undo #2 (Cmd+Z) -> reverts manual blank page (2 -> 1)!
+    fireEvent.keyDown(viewer, { key: "z", metaKey: true });
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 1")).toBeTruthy();
+    });
+
+    // Undo #3 (Cmd+Z) -> reverts Accept SUG-A back to pending!
+    fireEvent.keyDown(viewer, { key: "z", metaKey: true });
+    await waitFor(() => {
+      expect(h.reviewApi.suggestionSetStatus).toHaveBeenLastCalledWith({
+        path: h.path,
+        suggestionId: "SUG-A",
+        status: "pending",
+      });
+      expect(screen.getByText("2 AI pending")).toBeTruthy();
+    });
+
+    // Redo #1 (Shift+Cmd+Z) -> re-applies Accept SUG-A and syncs accepted!
+    fireEvent.keyDown(viewer, { key: "z", metaKey: true, shiftKey: true });
+    await waitFor(() => {
+      expect(h.reviewApi.suggestionSetStatus).toHaveBeenLastCalledWith({
+        path: h.path,
+        suggestionId: "SUG-A",
+        status: "accepted",
+      });
+      expect(screen.getByText("1 AI pending")).toBeTruthy();
+    });
+  });
+
+  it("4. keeps pending AI suggestions pending and OUT of saved PDF bytes across manual saves", async () => {
+    const h = await createUnifiedHarness({
+      suggestions: [
+        makeSuggestion({
+          id: "SUG-KEEP-PENDING",
+          after_text: "T652-SHOULD-NOT-BAKE",
+        }),
+      ],
+    });
+    h.renderViewer();
+
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 1")).toBeTruthy();
+      expect(screen.getByText("1 AI pending")).toBeTruthy();
+    });
+
+    // Make a manual edit and save
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 2")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+      expect(h.reviewApi.recordSave).toHaveBeenCalledWith(
+        expect.objectContaining({ path: h.path, kind: "manual" }),
+      );
+    });
+
+    // Saved bytes contain 2 pages (the manual edit) and DO NOT contain the unaccepted AI text
+    const savedDoc = await PDFDocument.load(h.getDiskBytes());
+    expect(savedDoc.getPageCount()).toBe(2);
+    expect(new TextDecoder("latin1").decode(h.getDiskBytes())).not.toContain(
+      "T652-SHOULD-NOT-BAKE",
+    );
+
+    // Pending suggestion stays pending on screen!
+    expect(screen.getByText("1 AI pending")).toBeTruthy();
+    expect(screen.getByText("T652-SHOULD-NOT-BAKE")).toBeTruthy();
+  });
+
+  it("5. merges quick manual saves, differentiates AI-accepted versions in Unified History Drawer, and restores earlier versions", async () => {
+    const h = await createUnifiedHarness({
+      suggestions: [makeSuggestion({ id: "SUG-HIST" })],
+    });
+    h.renderViewer();
+
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 1")).toBeTruthy();
+      expect(screen.getByText("1 AI pending")).toBeTruthy();
+    });
+
+    // Two quick manual saves -> merge into v2 with merged_count = 2
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    await waitFor(() => expect(screen.getByText("Pages · 2")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    await waitFor(() => expect(screen.getByText("Pages · 3")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(2));
+
+    // Accept AI suggestion and save -> creates v3 with kind: "ai_accepted"
+    fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
+    await waitFor(() => expect(screen.queryByText(/AI pending/)).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(3);
+      expect(screen.getByText("v3")).toBeTruthy();
+    });
+
+    // Open History drawer -> verifies merged count + AI accepted badge + v1 Restore
+    fireEvent.click(screen.getByRole("button", { name: /History/i }));
+    const drawer = screen.getByRole("complementary", { name: "History and unified undo" });
+    expect(within(drawer).getByText("2 quick saves merged")).toBeTruthy();
+    expect(within(drawer).getByText("AI accepted")).toBeTruthy();
+
+    // Restore v1 (1 page) -> loads v1 bytes back into viewer and pushes onto unified undo stack
+    fireEvent.click(within(drawer).getByRole("button", { name: "Restore v1" }));
+    await waitFor(() => {
+      expect(h.reviewApi.restoreVersion).toHaveBeenCalledWith(h.path, 1);
+      expect(screen.getByText("Pages · 1")).toBeTruthy();
+      expect(within(drawer).getByText("Restored v1")).toBeTruthy();
+    });
+  });
+
+  it("6. supports beside-mark T-653 comment cards on the same PDF surface (Comment from popover, minimize/restore, @agent reply saving first)", async () => {
+    const h = await createUnifiedHarness();
+    const { container } = h.renderViewer();
+
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 1")).toBeTruthy();
+    });
+
+    // Select region -> click Comment -> opens draft PdfMarkFloatingCard
+    const overlay = container.querySelector<HTMLElement>(".pdf-overlay-layer")!;
+    fireEvent.pointerDown(overlay, { button: 0, clientX: 60, clientY: 100 });
+    fireEvent.pointerUp(overlay, { button: 0, clientX: 200, clientY: 150 });
+
+    const popover = await screen.findByRole("dialog", { name: "Ask AI about selection" });
+    fireEvent.click(within(popover).getByRole("button", { name: "Comment" }));
+
+    const draftCard = await screen.findByRole("dialog", { name: "New note 1" });
+    const draftInput = within(draftCard).getByLabelText("What should change, and how?");
+    fireEvent.change(draftInput, { target: { value: "Check indemnity cap" } });
+    fireEvent.click(within(draftCard).getByRole("button", { name: "Save note" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Comment thread 1" })).toBeTruthy();
+      expect(screen.getByRole("dialog", { name: "Comment thread 1" })).toBeTruthy();
+    });
+
+    // Minimize to pin badge -> restore
+    fireEvent.click(screen.getByRole("button", { name: "Minimize" }));
+    const restoreBtn = screen.getByRole("button", { name: "Restore Note 1" });
+    fireEvent.click(restoreBtn);
+    const threadCard = screen.getByRole("dialog", { name: "Comment thread 1" });
+
+    // Make a manual edit so PDF is dirty, then reply with @trisha -> saves first before sending!
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    await waitFor(() => expect(screen.getByText("Pages · 2")).toBeTruthy());
+
+    const replyInput = within(threadCard).getByLabelText("Reply to comment thread");
+    fireEvent.change(replyInput, { target: { value: "@trisha please double check" } });
+    expect(within(threadCard).getByText("Saves first")).toBeTruthy();
+    fireEvent.submit(replyInput.closest("form")!);
+
+    await waitFor(() => {
+      expect(mocks.sendReviewNote).toHaveBeenCalledTimes(1);
+      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+    });
+    expect(h.callOrder.indexOf("saveBinaryFileEdit")).toBeLessThan(
+      h.callOrder.indexOf("sendReviewNote"),
+    );
+  });
+
+  it("7. focuses docked ambient AI bar on Cmd+K and sends document-level asks", async () => {
+    const h = await createUnifiedHarness();
+    h.renderViewer();
+
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 1")).toBeTruthy();
+    });
+
+    const viewer = screen.getByRole("region", { name: "brief.pdf PDF viewer" });
+    viewer.focus();
+    fireEvent.keyDown(viewer, { key: "k", metaKey: true });
+
+    const ambientInput = screen.getByLabelText("Ask AI about this PDF") as HTMLInputElement;
+    expect(document.activeElement).toBe(ambientInput);
+
+    fireEvent.change(ambientInput, { target: { value: "Summarize executive risk" } });
+    fireEvent.submit(ambientInput.closest("form")!);
+
+    await waitFor(() => {
+      expect(h.reviewApi.note).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: h.path,
+          body: "Summarize executive risk",
+        }),
+      );
+      expect(mocks.sendReviewNote).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("8. handles pdf_patch suggestion Accept -> Undo -> Redo with byte replacement and SQLite sync", async () => {
+    const patchBytes = await makePdfBytes(2, "Patched v2");
+    const h = await createUnifiedHarness({
+      suggestions: [
+        makeSuggestion({
+          id: "SUG-PATCH",
+          kind: "pdf_patch",
+          rect: null,
+          summary: "Replace table layout",
+          payload: {
+            returnedVersion: 99,
+            data_url: bytesToDataUrl(patchBytes),
+          },
+        }),
+      ],
+    });
+    h.renderViewer();
+
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 1")).toBeTruthy();
+      expect(screen.getByText("Replace table layout")).toBeTruthy();
+    });
+
+    // Accept pdf_patch -> loads replacement 2-page PDF bytes as dirty + syncs accepted
+    fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 2")).toBeTruthy();
+      expect(h.reviewApi.suggestionSetStatus).toHaveBeenLastCalledWith({
+        path: h.path,
+        suggestionId: "SUG-PATCH",
+        status: "accepted",
+      });
+    });
+
+    const viewer = screen.getByRole("region", { name: "brief.pdf PDF viewer" });
+    viewer.focus();
+
+    // Undo restores original 1-page PDF bytes AND syncs suggestion back to pending!
+    fireEvent.keyDown(viewer, { key: "z", metaKey: true });
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 1")).toBeTruthy();
+      expect(h.reviewApi.suggestionSetStatus).toHaveBeenLastCalledWith({
+        path: h.path,
+        suggestionId: "SUG-PATCH",
+        status: "pending",
+      });
+    });
+
+    // Redo re-applies patched 2-page bytes AND syncs accepted!
+    fireEvent.keyDown(viewer, { key: "z", metaKey: true, shiftKey: true });
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 2")).toBeTruthy();
+      expect(h.reviewApi.suggestionSetStatus).toHaveBeenLastCalledWith({
+        path: h.path,
+        suggestionId: "SUG-PATCH",
+        status: "accepted",
+      });
+    });
+  });
+
+  it("9. preserves unsaved-changes leave confirmation (pendingLeave) after lazy PDF mutation", async () => {
+    const h = await createUnifiedHarness();
+    const onCloseFile = vi.fn();
+    render(
+      <LensRuntimeProvider runtime={h.runtime}>
+        <FileViewer
+          file={{
+            path: h.path,
+            contents: "",
+            lines: 0,
+            tokens: 0,
+            size_bytes: h.getDiskBytes().byteLength,
+            truncated: false,
+            binary: true,
+          }}
+          projectRoot="/repo"
+          projectId="proj-1"
+          openPaths={[h.path]}
+          activePath={h.path}
+          loading={false}
+          error={null}
+          treeOpen={false}
+          onToggleTree={vi.fn()}
+          onSelectFile={vi.fn()}
+          onCloseFile={onCloseFile}
+          canEditFile={true}
+          fileVisit={1}
+          fileEditOwner="pane-leave-1"
+        />
+      </LensRuntimeProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText("Pages · 1")).toBeTruthy());
+
+    // Mutate PDF lazily -> acquires grant and becomes dirty
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    await waitFor(() => expect(screen.getByText("Pages · 2")).toBeTruthy());
+
+    // Try closing tab -> unsaved-changes guard blocks close and shows FileEditBar
+    fireEvent.click(screen.getByRole("button", { name: "Close brief.pdf" }));
+    expect(onCloseFile).not.toHaveBeenCalled();
+    expect(screen.getByText("Unsaved changes in brief.pdf")).toBeTruthy();
+
+    // Save & close writes to disk, records version via FileEditBar save path, and closes
+    fireEvent.click(screen.getByRole("button", { name: "Save & close" }));
+    await waitFor(() => {
+      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+      expect(h.reviewApi.recordSave).toHaveBeenCalledWith({
+        path: h.path,
+        author: "You",
+        summary: "Manual edit",
+        kind: "manual",
+      });
+      expect(onCloseFile).toHaveBeenCalledWith(h.path);
+    });
+  });
+
+  it("10. lazily acquires grant on Accept & Accept all without dropping suggestion annotations", async () => {
+    const h = await createUnifiedHarness({
+      suggestions: [
+        makeSuggestion({
+          id: "SUG-L1",
+          after_text: "First accepted update",
+          summary: "Update figure 1",
+        }),
+        makeSuggestion({
+          id: "SUG-L2",
+          after_text: "Second accepted update",
+          summary: "Update figure 2",
+          rect: { x: 0.1, y: 0.4, width: 0.4, height: 0.05 },
+        }),
+      ],
+    });
+    h.renderViewer();
+
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 1")).toBeTruthy();
+      expect(screen.getByText("2 AI pending")).toBeTruthy();
+    });
+
+    // Grant has NOT been acquired on initial read
+    expect(h.beginBinaryFileEdit).not.toHaveBeenCalled();
+
+    // Accept all on a freshly opened PDF lazily acquires grant AND applies both annotations
+    fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
+
+    await waitFor(() => {
+      expect(h.beginBinaryFileEdit).toHaveBeenCalledTimes(1);
+      expect(screen.getByDisplayValue("First accepted update")).toBeTruthy();
+      expect(screen.getByDisplayValue("Second accepted update")).toBeTruthy();
+    });
+    expect(screen.queryByText("2 AI pending")).toBeNull();
+    expect(h.reviewApi.suggestionSetStatus).toHaveBeenCalledWith({
+      path: h.path,
+      suggestionId: "SUG-L1",
+      status: "accepted",
+    });
+    expect(h.reviewApi.suggestionSetStatus).toHaveBeenCalledWith({
+      path: h.path,
+      suggestionId: "SUG-L2",
+      status: "accepted",
+    });
+  });
+
+  it("11. saves restored version and pdf_patch against disk baseline SHA-256 without stale-baseline failure", async () => {
+    const v2DiskBytes = await makePdfBytes(2, "Disk v2");
+    const h = await createUnifiedHarness({
+      extraVersions: [
+        { version: 2, bytes: v2DiskBytes, kind: "manual", summary: "Disk v2", isCurrentDisk: true },
+      ],
+      suggestions: [
+        makeSuggestion({
+          id: "SUG-PATCH-SAVE",
+          kind: "pdf_patch",
+          rect: null,
+          summary: "Patch to 3 pages",
+          payload: {
+            returnedVersion: 99,
+            data_url: bytesToDataUrl(await makePdfBytes(3, "Patched v3")),
+          },
+        }),
+      ],
+    });
+    h.renderViewer();
+
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 2")).toBeTruthy();
+      expect(screen.getByText("Patch to 3 pages")).toBeTruthy();
+    });
+
+    // Restore v1 (1-page PDF while disk has 2-page v2) and Save cleanly
+    fireEvent.click(screen.getByRole("button", { name: /History/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore v1" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 1")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+      expect(h.reviewApi.recordSave).toHaveBeenCalledWith(
+        expect.objectContaining({ path: h.path, kind: "restore" }),
+      );
+    });
+    expect(screen.queryByText(/Preview is out of date with the file on disk/i)).toBeNull();
+
+    // Now accept pdf_patch (3-page PDF differing from current 1-page disk baseline) and Save cleanly
+    fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 3")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(2);
+      expect(h.reviewApi.recordSave).toHaveBeenCalledWith(
+        expect.objectContaining({ path: h.path, kind: "ai_accepted" }),
+      );
+    });
+    expect(screen.queryByText(/Preview is out of date with the file on disk/i)).toBeNull();
+  });
+
+  it("12. Discard reverts un-saved accepted/rejected suggestion statuses back to pending in SQLite", async () => {
+    const h = await createUnifiedHarness({
+      suggestions: [
+        makeSuggestion({
+          id: "SUG-DISC",
+          after_text: "Temporary accepted edit",
+          summary: "Temp suggestion",
+        }),
+      ],
+    });
+    const onCloseFile = vi.fn();
+    render(
+      <LensRuntimeProvider runtime={h.runtime}>
+        <FileViewer
+          file={{
+            path: h.path,
+            contents: "",
+            lines: 0,
+            tokens: 0,
+            size_bytes: h.getDiskBytes().byteLength,
+            truncated: false,
+            binary: true,
+          }}
+          projectRoot="/repo"
+          projectId="proj-1"
+          openPaths={[h.path]}
+          activePath={h.path}
+          loading={false}
+          error={null}
+          treeOpen={false}
+          onToggleTree={vi.fn()}
+          onSelectFile={vi.fn()}
+          onCloseFile={onCloseFile}
+          canEditFile={true}
+          fileVisit={1}
+          fileEditOwner="pane-disc-1"
+        />
+      </LensRuntimeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 1")).toBeTruthy();
+      expect(screen.getByText("1 AI pending")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Accept @trisha suggestion" }));
+    await waitFor(() => {
+      expect(screen.getByDisplayValue("Temporary accepted edit")).toBeTruthy();
+      expect(h.reviewApi.suggestionSetStatus).toHaveBeenLastCalledWith({
+        path: h.path,
+        suggestionId: "SUG-DISC",
+        status: "accepted",
+      });
+    });
+
+    // Attempt close without saving -> Discard & close -> suggestion status reverts to "pending" in SQLite
+    fireEvent.click(screen.getByRole("button", { name: "Close brief.pdf" }));
+    expect(screen.getByText("Unsaved changes in brief.pdf")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Discard & close" }));
+
+    await waitFor(() => {
+      expect(h.reviewApi.suggestionSetStatus).toHaveBeenLastCalledWith({
+        path: h.path,
+        suggestionId: "SUG-DISC",
+        status: "pending",
+      });
+      expect(screen.queryByDisplayValue("Temporary accepted edit")).toBeNull();
+      expect(screen.getByText("1 AI pending")).toBeTruthy();
+    });
+  });
+});

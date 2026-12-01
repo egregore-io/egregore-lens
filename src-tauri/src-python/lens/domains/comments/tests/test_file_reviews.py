@@ -932,3 +932,354 @@ def test_partially_sent_latest_mark_cannot_commit_return(store):
     done = call("open", path=str(doc))
     assert done.versions[-1].number == 2
     assert done.marks[0].addressed_version == 2
+
+
+def _dispatch(command: str, payload: dict):
+    from lens.domains.comments.service import CommentsService
+    from lens.runtime.command import dispatch
+
+    CommentsService()
+    return run(dispatch(command, payload, _FakeHandle()))
+
+
+def test_legacy_review_versions_table_migrates_idempotently(store):
+    from lens.stores import file_reviews
+
+    doc = store["tmp"] / "legacy.pdf"
+    doc.write_bytes(b"%PDF-1.4\n%legacy\n")
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS review_documents (
+               path TEXT PRIMARY KEY, disk_hash TEXT NOT NULL, disk_stamp TEXT NOT NULL, sidecar_hash TEXT)"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS review_versions (
+               path TEXT NOT NULL, number INTEGER NOT NULL, hash TEXT NOT NULL, blob TEXT NOT NULL,
+               author TEXT NOT NULL, created_at REAL NOT NULL, edits TEXT NOT NULL,
+               PRIMARY KEY(path,number))"""
+        )
+        conn.commit()
+
+    opened = _dispatch("comments.review_open", {"path": str(doc)})
+    assert len(opened.versions) == 1
+    assert opened.versions[0].kind == "initial"
+    assert opened.versions[0].merged_count == 1
+    assert opened.versions[0].updated_at == opened.versions[0].created_at
+    assert opened.suggestions == []
+
+    with sqlite3.connect(store["db"]) as conn:
+        file_reviews.ensure(conn)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(review_versions)").fetchall()}
+        assert {"kind", "summary", "merged_count", "updated_at"} <= cols
+
+
+def test_record_save_quick_save_merging_and_milestones(store):
+    import hashlib
+    from lens.stores import file_reviews
+
+    doc = store["tmp"] / "contract.pdf"
+    doc.write_bytes(b"%PDF-1.4\n%v1\n")
+    opened = _dispatch("comments.review_open", {"path": str(doc)})
+    assert opened.versions[0].kind == "initial"
+
+    # First manual edit creates v2 (does not merge into v1 'initial').
+    doc.write_bytes(b"%PDF-1.4\n%v2a\n")
+    state = _dispatch(
+        "comments.review_record_save",
+        {"path": str(doc), "author": "You", "summary": "First edit", "kind": "manual"},
+    )
+    assert [v.number for v in state.versions] == [1, 2]
+    assert state.versions[-1].kind == "manual"
+    assert state.versions[-1].merged_count == 1
+    assert state.versions[-1].summary == "First edit"
+
+    # Second rapid manual edit by same author merges in place into v2.
+    doc.write_bytes(b"%PDF-1.4\n%v2b\n")
+    state = _dispatch(
+        "comments.review_record_save",
+        {"path": str(doc), "author": "You", "summary": "Second quick edit", "kind": "manual"},
+    )
+    assert [v.number for v in state.versions] == [1, 2]
+    assert state.versions[-1].merged_count == 2
+    assert state.versions[-1].summary == "Second quick edit"
+    assert state.versions[-1].source_hash == hashlib.sha256(b"%PDF-1.4\n%v2b\n").hexdigest()
+
+    # Different author does NOT merge.
+    doc.write_bytes(b"%PDF-1.4\n%v3\n")
+    state = _dispatch(
+        "comments.review_record_save",
+        {"path": str(doc), "author": "Coauthor", "summary": "Other author", "kind": "manual"},
+    )
+    assert [v.number for v in state.versions] == [1, 2, 3]
+
+    # Expired merge_window_sec does NOT merge.
+    doc.write_bytes(b"%PDF-1.4\n%v4\n")
+    with sqlite3.connect(store["db"]) as conn:
+        file_reviews.record_save(
+            conn,
+            store["home"],
+            str(doc),
+            author="Coauthor",
+            summary="After window",
+            kind="manual",
+            merge_window_sec=10.0,
+            now=state.versions[-1].created_at / 1000.0 + 30.0,
+        )
+        conn.commit()
+    state = _dispatch("comments.review_open", {"path": str(doc)})
+    assert [v.number for v in state.versions] == [1, 2, 3, 4]
+
+    # A version referenced by a mark does NOT merge.
+    note(doc, version=4, author={"id": "user", "label": "Earl"})
+    doc.write_bytes(b"%PDF-1.4\n%v5\n")
+    state = _dispatch(
+        "comments.review_record_save",
+        {"path": str(doc), "author": "Coauthor", "summary": "After mark", "kind": "manual"},
+    )
+    assert [v.number for v in state.versions] == [1, 2, 3, 4, 5]
+
+    # A version referenced as base_hash by a suggestion does NOT merge,
+    # AND pending suggestions stay pending across manual saves,
+    # AND subsequent saves on the new v6 merge cleanly into v6.
+    state = _dispatch(
+        "comments.review_suggestion_create",
+        {
+            "path": str(doc),
+            "author": "Bea",
+            "summary": "Fix heading",
+            "kind": "text_replace",
+            "page": 1,
+            "rect": {"x": 0.1, "y": 0.2, "width": 0.5, "height": 0.05},
+            "before_text": "Old",
+            "after_text": "New",
+        },
+    )
+    sug_id = state.suggestions[0].id
+    assert state.suggestions[0].base_hash == state.versions[-1].source_hash
+
+    doc.write_bytes(b"%PDF-1.4\n%v6a\n")
+    state = _dispatch(
+        "comments.review_record_save",
+        {"path": str(doc), "author": "You", "summary": "Manual v6a", "kind": "manual"},
+    )
+    assert [v.number for v in state.versions] == [1, 2, 3, 4, 5, 6]
+    assert state.suggestions[0].id == sug_id and state.suggestions[0].status == "pending"
+
+    doc.write_bytes(b"%PDF-1.4\n%v6b\n")
+    state = _dispatch(
+        "comments.review_record_save",
+        {"path": str(doc), "author": "You", "summary": "Manual v6b", "kind": "manual"},
+    )
+    assert [v.number for v in state.versions] == [1, 2, 3, 4, 5, 6]
+    assert state.versions[-1].merged_count == 2
+    assert state.suggestions[0].status == "pending"
+
+    # Milestones (auto_before_send, ai_accepted, restore) NEVER merge into manual.
+    for milestone in ("auto_before_send", "ai_accepted", "restore"):
+        doc.write_bytes(f"%PDF-1.4\n%{milestone}\n".encode())
+        state = _dispatch(
+            "comments.review_record_save",
+            {"path": str(doc), "author": "You", "summary": milestone, "kind": milestone},
+        )
+        assert state.versions[-1].kind == milestone
+        assert state.versions[-1].merged_count == 1
+    assert [v.number for v in state.versions] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+    # Restore version reads historical v1 bytes cleanly.
+    restored = _dispatch("comments.review_restore_version", {"path": str(doc), "version": 1})
+    assert restored.version == 1
+    assert restored.hash == state.versions[0].source_hash
+    assert base64.b64decode(restored.data_url.split(",", 1)[1]) == b"%PDF-1.4\n%v1\n"
+
+
+def test_suggestion_lifecycle_and_validation(store):
+    doc = store["tmp"] / "memo.pdf"
+    doc.write_bytes(b"%PDF-1.4\n%memo\n")
+    state = _dispatch(
+        "comments.review_suggestion_create",
+        {
+            "path": str(doc),
+            "author": "Trisha",
+            "summary": "Highlight total",
+            "kind": "highlight",
+            "page": 2,
+            "rect": {"x": 0.2, "y": 0.4, "width": 0.3, "height": 0.05},
+            "anchor_key": "p2:total",
+            "payload": {"color": "#fde047"},
+        },
+    )
+    assert len(state.suggestions) == 1
+    sug = state.suggestions[0]
+    assert sug.id.startswith("SUG-") and sug.status == "pending"
+    assert sug.page == 2 and sug.payload == {"color": "#fde047"}
+
+    accepted = _dispatch(
+        "comments.review_suggestion_set_status",
+        {"path": str(doc), "suggestion_id": sug.id, "status": "accepted"},
+    )
+    assert accepted.suggestions[0].status == "accepted"
+
+    reverted = _dispatch(
+        "comments.review_suggestion_set_status",
+        {"path": str(doc), "suggestion_id": sug.id, "status": "pending"},
+    )
+    assert reverted.suggestions[0].status == "pending"
+
+    rejected = _dispatch(
+        "comments.review_suggestion_set_status",
+        {"path": str(doc), "suggestion_id": sug.id, "status": "rejected"},
+    )
+    assert rejected.suggestions[0].status == "rejected"
+
+    with pytest.raises((ValueError, RuntimeError)):
+        _dispatch(
+            "comments.review_suggestion_create",
+            {
+                "path": str(doc),
+                "author": "Trisha",
+                "kind": "text_replace",
+                "page": 1,
+                "rect": {"x": 0.8, "y": 0.8, "width": 0.5, "height": 0.1},
+            },
+        )
+    with pytest.raises((ValueError, RuntimeError)):
+        _dispatch(
+            "comments.review_suggestion_set_status",
+            {"path": str(doc), "suggestion_id": "SUG-missing", "status": "accepted"},
+        )
+
+
+def test_pdf_history_and_reply_suggestions_ingestion(store):
+    from lens.domains.comments.tests.test_comment_admission import project, link
+
+    owner = project("Review")
+    link(owner.id, "a_bea")
+    doc = store["tmp"] / "brief.pdf"
+    doc.write_bytes(b"%PDF-1.4\n%v1\n")
+    mark = note(doc, project_id=owner.id).marks[0]
+    _send_mark(mark, owner.id, agent_id="a_bea", label="Bea")
+
+    home = store["home"]
+    history = cli(home, "history", mark.thread.ref)
+    assert history.returncode == 0, history.stderr
+    context = json.loads(history.stdout.splitlines()[0])
+    assert "submit_suggestions" in context
+    assert "--suggestions" in context["submit_suggestions"]
+    assert "return_version" not in context
+    assert context["suggestions_example"][0]["kind"] == "text_replace"
+
+    inline_suggestions = json.dumps(
+        [
+            {
+                "kind": "text_replace",
+                "page": 1,
+                "rect": {"x": 0.1, "y": 0.2, "width": 0.7, "height": 0.06},
+                "before": "Old text",
+                "after": "New text",
+                "summary": "Clarify opening sentence",
+            }
+        ]
+    )
+    reply1 = cli(
+        home,
+        "--who",
+        "Bea",
+        "reply",
+        mark.thread.ref,
+        "Suggested an inline text edit.",
+        "--suggestions",
+        inline_suggestions,
+    )
+    assert reply1.returncode == 0, reply1.stderr
+    state = call("open", path=str(doc))
+    assert len(state.suggestions) == 1
+    assert state.suggestions[0].thread_id == mark.thread.id
+    assert state.suggestions[0].author == "Bea"
+    assert state.suggestions[0].base_hash == state.versions[0].source_hash
+    assert state.suggestions[0].before_text == "Old text"
+    assert state.suggestions[0].after_text == "New text"
+    assert state.suggestions[0].status == "pending"
+    assert state.marks[0].entries[-1].body == "Suggested an inline text edit."
+    assert not state.marks[0].working
+
+    # Also supports @file.json suggestions payload.
+    sug_file = store["tmp"] / "suggestions.json"
+    sug_file.write_text(
+        json.dumps(
+            {
+                "kind": "note",
+                "page": 1,
+                "rect": {"x": 0.15, "y": 0.5, "width": 0.2, "height": 0.1},
+                "summary": "Check figure 1",
+            }
+        )
+    )
+    reply2 = cli(
+        home,
+        "--who",
+        "Bea",
+        "reply",
+        mark.thread.ref,
+        "Added a note suggestion.",
+        "--suggestions",
+        f"@{sug_file}",
+    )
+    assert reply2.returncode == 0, reply2.stderr
+    state = call("open", path=str(doc))
+    assert len(state.suggestions) == 2
+    assert state.suggestions[1].kind == "note"
+
+    # Malformed --suggestions fails before appending any reply entry.
+    bad = cli(
+        home,
+        "--who",
+        "Bea",
+        "reply",
+        mark.thread.ref,
+        "Bad suggestion",
+        "--suggestions",
+        "{not-json",
+    )
+    assert bad.returncode != 0
+    assert len(call("open", path=str(doc)).marks[0].entries) == 3
+
+
+def test_legacy_review_file_for_pdf_records_pending_pdf_patch_suggestion(store):
+    import hashlib
+    from lens.domains.comments.tests.test_comment_admission import project, link
+
+    owner = project("Review")
+    link(owner.id, "a_trisha")
+    doc = store["tmp"] / "legacy_return.pdf"
+    doc.write_bytes(b"%PDF-1.4\n%base\n")
+    mark = note(doc, project_id=owner.id).marks[0]
+    _send_mark(mark, owner.id, agent_id="a_trisha", label="Trisha")
+
+    revised = store["tmp"] / "revised.pdf"
+    revised_bytes = b"%PDF-1.4\n%revised\n"
+    revised.write_bytes(revised_bytes)
+    reply = cli(
+        store["home"],
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Returned revised PDF.",
+        "--review-file",
+        str(revised),
+        "--base-version",
+        "1",
+    )
+    assert reply.returncode == 0, reply.stderr
+    state = call("open", path=str(doc))
+    assert state.versions[-1].number == 2
+    assert state.versions[-1].kind == "return"
+    assert state.marks[0].addressed_version == 2
+    assert len(state.suggestions) == 1
+    patch = state.suggestions[0]
+    assert patch.kind == "pdf_patch"
+    assert patch.status == "pending"
+    assert patch.thread_id == mark.thread.id
+    assert patch.base_hash == state.versions[0].source_hash
+    assert patch.payload["returnedVersion"] == 2
+    assert patch.payload["replacementHash"] == hashlib.sha256(revised_bytes).hexdigest()

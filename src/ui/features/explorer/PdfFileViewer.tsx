@@ -2,43 +2,77 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
 import {
+  AlertCircle,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   ChevronUp,
   Eraser,
   Highlighter,
+  History as HistoryIcon,
   Lock,
+  MessageSquare,
   MoreHorizontal,
+  MousePointer2,
   PanelLeft,
   PenTool,
   Plus,
   Redo2,
   Search,
   Signature,
+  Sparkles,
   StickyNote,
   Type,
   Undo2,
 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { useLensRuntimeOptional } from "@/runtime";
+import type {
+  ReviewFile,
+  ReviewMark,
+  ReviewSuggestion,
+  ReviewSuggestionStatus,
+  ReviewVersionKind,
+} from "@/runtime/types/reviews";
+import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
+import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
+import { createUserActionId } from "@/stores/userActions";
+import { canDeliver } from "@/ui/features/comments/useCommentThreads";
+import { useLayoutPortOptional } from "@/stores/workbench/layout";
+import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
+import { activeProjectIdForRail } from "@/ui/features/projects/rail/projectRailScope";
+import { fileCommentProjectId } from "./useFileReaderComments";
+import { sendReviewNote } from "./review/sendReviewNote";
+import type { RectBounds } from "./review/reviewCardPosition";
+import type { ReviewAnchor } from "./review/reviewTypes";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import {
   applyPdfEditsToBytes,
+  applySuggestionToSnapshot,
   cloneSnapshot,
   createInitialSnapshot,
+  hasBinaryPdfSnapshotChanges,
   hasStructuralPageChanges,
   inspectPdfMetadata,
-  snapshotsEqual,
+  normalizeSuggestionRect,
+  rejectSuggestionInSnapshot,
   type HighlightSwatch,
   type PdfAnnotation,
   type PdfEditSnapshot,
   type PdfFormFieldMeta,
   type PdfPageViewportGeometry,
   type PdfTool,
+  type PdfUndoEntry,
 } from "./pdf/pdfDocumentModel";
 import { PdfPageSheet, PdfPageThumb, type PdfSearchHit } from "./pdf/PdfPageSheet";
 import { PdfSignDrawer, type SavedVisualSignature } from "./pdf/PdfSignDrawer";
+import { PdfAmbientAiBar } from "./pdf/PdfAmbientAiBar";
+import { PdfHistoryDrawer } from "./pdf/PdfHistoryDrawer";
+import {
+  PdfInlineAskPopover,
+  type PdfAiSendPhase,
+  type PdfInlineAskSelection,
+} from "./pdf/PdfInlineAskPopover";
+import { PdfMarkFloatingCard } from "./pdf/PdfMarkOverlay";
 import { sha256Hex } from "./pdf/pdfSha256";
 import type { PdfCommitBaselineOptions, PdfEditorBridge } from "./pdf/useBinaryPdfEditing";
 import "./pdf/PdfEditor.css";
@@ -54,9 +88,31 @@ const ZOOM_PX: Record<ZoomMode, number> = {
   "125": 840,
 };
 
+const ZOOM_FACTOR: Record<ZoomMode, number> = {
+  fit: 1,
+  "75": 0.75,
+  "100": 1,
+  "125": 1.25,
+};
+
+const MAX_UNDO_ENTRIES = 50;
+
+interface PdfViewerUndoEntry extends PdfUndoEntry {
+  beforeBytes?: Uint8Array;
+  beforeSha256?: string | null;
+  beforeBytesDirty?: boolean;
+  afterBytes?: Uint8Array;
+  afterSha256?: string | null;
+}
+
 export interface PdfFileViewerProps {
   file: WorkspaceFileReadResult;
+  projectRoot?: string | null;
+  projectId?: string | null;
   editable?: boolean;
+  editSessionReady?: boolean;
+  onEnsureEditReady?: () => Promise<boolean>;
+  onSavePdf?: () => Promise<{ ok: boolean; error: string | null }>;
   saving?: boolean;
   hasDigitalSignature?: boolean;
   needsSignedWriteConsent?: boolean;
@@ -72,9 +128,80 @@ export interface PdfFileViewerProps {
   onOpenDefault?: (path: string) => void;
 }
 
+function decodeDataUrlBytes(dataUrl: string): Uint8Array | null {
+  const comma = dataUrl.indexOf(",");
+  if (comma < 0) return null;
+  try {
+    const bin = atob(dataUrl.slice(comma + 1));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function labelForAnnotation(ann: PdfAnnotation): string {
+  switch (ann.kind) {
+    case "highlight":
+      return "Highlight";
+    case "whiteout":
+      return "Whiteout";
+    case "text":
+      return "Add text box";
+    case "note":
+      return "Add sticky note";
+    case "draw":
+      return "Freehand draw";
+    case "signature":
+      return "Place signature";
+  }
+}
+
+function deriveSaveMeta(entries: PdfViewerUndoEntry[]): {
+  kind: ReviewVersionKind;
+  summary: string;
+} {
+  const hasAiAccept = entries.some((e) => e.kind === "ai_accept");
+  const hasRestore = entries.some((e) => e.kind === "restore");
+  return {
+    kind: hasAiAccept ? "ai_accepted" : hasRestore ? "restore" : "manual",
+    summary: hasAiAccept
+      ? "Accepted AI suggestions"
+      : hasRestore
+        ? "Restored earlier version"
+        : "Manual edit",
+  };
+}
+
+function useActiveProjectIdSafe(): string | null {
+  const layoutPort = useLayoutPortOptional();
+  const currentSessionId = useSessionSliceStore((s) => s.currentSessionId);
+  const activeSessionMeta = useSessionSliceStore((s) =>
+    s.currentSessionId ? s.sessions[s.currentSessionId]?.meta ?? null : null,
+  );
+  return useMemo(() => {
+    if (!layoutPort) return null;
+    const mainId = layoutPort.state.regions.main.activeSurfaceId;
+    const surface = mainId ? layoutPort.state.surfaces[mainId] ?? null : null;
+    return activeProjectIdForRail({
+      currentSessionId,
+      sessions: activeSessionMeta ? [activeSessionMeta] : [],
+      surface,
+    });
+  }, [layoutPort, currentSessionId, activeSessionMeta]);
+}
+
 export function PdfFileViewer({
   file,
+  projectRoot: _projectRoot = null,
+  projectId: propProjectId = null,
   editable = false,
+  editSessionReady = false,
+  onEnsureEditReady,
+  onSavePdf,
   saving = false,
   hasDigitalSignature = false,
   needsSignedWriteConsent,
@@ -90,34 +217,54 @@ export function PdfFileViewer({
   onOpenDefault,
 }: PdfFileViewerProps) {
   const runtime = useLensRuntimeOptional();
+  const rawReviewApi = runtime?.comments?.review;
+  const reviewApi =
+    rawReviewApi && typeof rawReviewApi === "object" && typeof rawReviewApi.open === "function"
+      ? rawReviewApi
+      : undefined;
+  const commentsPort = useRuntimeCommentsPort();
+  const fallbackActiveProjectId = useActiveProjectIdSafe();
   const title = useMemo(() => fileName(file.path), [file.path]);
 
   const [loadState, setLoadState] = useState<"loading" | "ready" | "encrypted" | "error">("loading");
   const [reloadingBaseline, setReloadingBaseline] = useState(false);
-  const canMutate = Boolean(editable && !saving && loadState === "ready" && !reloadingBaseline);
-  const isBusySaving = Boolean(saving || reloadingBaseline);
+  const [ensuringEdit, setEnsuringEdit] = useState(false);
+  const [restoringVersion, setRestoringVersion] = useState<number | null>(null);
+  const isBusySaving = Boolean(
+    saving || reloadingBaseline || ensuringEdit || restoringVersion !== null,
+  );
+  const canMutate = Boolean(editable && !isBusySaving && loadState === "ready");
   const [statusMsg, setStatusMsg] = useState("Preparing PDF");
   const [passwordInput, setPasswordInput] = useState("");
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [unlockedPassword, setUnlockedPassword] = useState<string | undefined>(undefined);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const [pdfDoc, setPdfDoc] = useState<pdfjs.PDFDocumentProxy | null>(null);
-  const [extraPdfDocs, setExtraPdfDocs] = useState<Map<string, pdfjs.PDFDocumentProxy>>(() => new Map());
+  const [extraPdfDocs, setExtraPdfDocs] = useState<Map<string, pdfjs.PDFDocumentProxy>>(
+    () => new Map(),
+  );
   const baseBytesRef = useRef<Uint8Array | null>(null);
   const baseSha256Ref = useRef<string | null>(null);
+  const diskBytesRef = useRef<Uint8Array | null>(null);
+  const diskSha256Ref = useRef<string | null>(null);
   const extraSourcesRef = useRef<Map<string, Uint8Array>>(new Map());
   const initialFormValuesRef = useRef<Record<string, string | boolean>>({});
   const originalNumPagesRef = useRef(0);
   const pageViewportsRef = useRef<Map<string, PdfPageViewportGeometry>>(new Map());
 
   const [formFields, setFormFields] = useState<PdfFormFieldMeta[]>([]);
-  const [savedBaseline, setSavedBaseline] = useState<PdfEditSnapshot>(() => createInitialSnapshot(0));
+  const [savedBaseline, setSavedBaseline] = useState<PdfEditSnapshot>(() =>
+    createInitialSnapshot(0),
+  );
   const [snapshot, setSnapshot] = useState<PdfEditSnapshot>(() => createInitialSnapshot(0));
-  const [undoStack, setUndoStack] = useState<PdfEditSnapshot[]>([]);
-  const [redoStack, setRedoStack] = useState<PdfEditSnapshot[]>([]);
+  const [bytesDirty, setBytesDirty] = useState(false);
+  const [undoStack, setUndoStack] = useState<PdfViewerUndoEntry[]>([]);
+  const [redoStack, setRedoStack] = useState<PdfViewerUndoEntry[]>([]);
   const [editRevision, setEditRevision] = useState(0);
 
   const [railOpen, setRailOpen] = useState(true);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [activePageIdx, setActivePageIdx] = useState(0);
   const [zoom, setZoom] = useState<ZoomMode>("fit");
   const [tool, setTool] = useState<PdfTool>("select");
@@ -128,36 +275,218 @@ export function PdfFileViewer({
   const [searchHits, setSearchHits] = useState<PdfSearchHit[]>([]);
   const [currentHitIdx, setCurrentHitIdx] = useState(0);
 
+  // Unified AI, Suggestions, Comments, & Review state
+  const [reviewFile, setReviewFile] = useState<ReviewFile | null>(null);
+  const [reviewSettled, setReviewSettled] = useState(!reviewApi);
+  const [inlineSelection, setInlineSelection] = useState<PdfInlineAskSelection | null>(null);
+  const [inlineInitialPrompt, setInlineInitialPrompt] = useState("");
+  const [activeSuggestionId, setActiveSuggestionId] = useState<string | null>(null);
+  const [activeMarkId, setActiveMarkId] = useState<string | null>(null);
+  const [draftAnchor, setDraftAnchor] = useState<ReviewAnchor | null>(null);
+  const [cardMinimized, setCardMinimized] = useState(false);
+  const [cardJumpSeq, setCardJumpSeq] = useState(0);
+  const [aiSendPhase, setAiSendPhase] = useState<PdfAiSendPhase>("idle");
+  const [aiSendError, setAiSendError] = useState<string | null>(null);
+  const [chosenLinkChoice, setChosenLinkChoice] = useState<{
+    project: string | null;
+    linkId: string;
+  } | null>(null);
+  const [popoverBounds, setPopoverBounds] = useState<{
+    anchor: RectBounds | null;
+    container: RectBounds | null;
+  }>({ anchor: null, container: null });
+
   const containerRef = useRef<HTMLElement | null>(null);
+  const stageShellRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const insertFileRef = useRef<HTMLInputElement | null>(null);
   const pageElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
-  const stageRef = useRef<HTMLDivElement | null>(null);
   const loadGenRef = useRef(0);
   const activeLoadingTaskRef = useRef<pdfjs.PDFDocumentLoadingTask | null>(null);
   const activePdfDocRef = useRef<pdfjs.PDFDocumentProxy | null>(null);
   const reloadingBaselineRef = useRef(false);
   reloadingBaselineRef.current = reloadingBaseline;
+  const ensuringEditRef = useRef(false);
+  ensuringEditRef.current = ensuringEdit;
+  const restoringVersionRef = useRef<number | null>(restoringVersion);
+  restoringVersionRef.current = restoringVersion;
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const savedBaselineRef = useRef(savedBaseline);
   savedBaselineRef.current = savedBaseline;
+  const bytesDirtyRef = useRef(bytesDirty);
+  bytesDirtyRef.current = bytesDirty;
+  const undoStackRef = useRef(undoStack);
+  undoStackRef.current = undoStack;
+  const redoStackRef = useRef(redoStack);
+  redoStackRef.current = redoStack;
   const unlockedPasswordRef = useRef(unlockedPassword);
   unlockedPasswordRef.current = unlockedPassword;
   const loadStateRef = useRef(loadState);
   loadStateRef.current = loadState;
   const canMutateRef = useRef(canMutate);
   canMutateRef.current = canMutate;
+  const editableRef = useRef(editable);
+  editableRef.current = editable;
+  const savingRef = useRef(saving);
+  savingRef.current = saving;
+  const editSessionReadyRef = useRef(editSessionReady);
+  editSessionReadyRef.current = editSessionReady;
+  const onEnsureEditReadyRef = useRef(onEnsureEditReady);
+  onEnsureEditReadyRef.current = onEnsureEditReady;
   const editRevisionRef = useRef(editRevision);
   editRevisionRef.current = editRevision;
+  const activePageIdxRef = useRef(activePageIdx);
+  activePageIdxRef.current = activePageIdx;
+  const filePathRef = useRef(file.path);
+  filePathRef.current = file.path;
   const onDigitalSignatureDetectedRef = useRef(onDigitalSignatureDetected);
   onDigitalSignatureDetectedRef.current = onDigitalSignatureDetected;
+
+  const pathSessionRef = useRef(0);
+  const inFlightSuggestionIdsRef = useRef<Set<string>>(new Set());
+  const pendingSaveMetaRef = useRef<{ kind: ReviewVersionKind; summary: string } | null>(null);
+  const reviewApiRef = useRef(reviewApi);
+  reviewApiRef.current = reviewApi;
+
+  const isBusyRef = useCallback(
+    () =>
+      Boolean(
+        savingRef.current ||
+          reloadingBaselineRef.current ||
+          ensuringEditRef.current ||
+          restoringVersionRef.current !== null,
+      ),
+    [],
+  );
+
+  const syncCanMutateRef = useCallback(() => {
+    const ready = Boolean(editableRef.current && !isBusyRef() && loadStateRef.current === "ready");
+    canMutateRef.current = ready;
+    return ready;
+  }, [isBusyRef]);
+
+  const reviewGenRef = useRef(0);
+  const reviewReadingRef = useRef(0);
+  const reviewMutationInFlightRef = useRef(0);
+  const canonicalPathRef = useRef(file.path);
+  const reviewFileRef = useRef(reviewFile);
+  reviewFileRef.current = reviewFile;
+
+  const isDirty = useMemo(
+    () => bytesDirty || hasBinaryPdfSnapshotChanges(snapshot, savedBaseline),
+    [bytesDirty, snapshot, savedBaseline],
+  );
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+
+  const resolvedProjectId = fileCommentProjectId({
+    fileProjectId: reviewFile?.project_id ?? null,
+    activeProjectId: propProjectId ?? fallbackActiveProjectId,
+    settled: reviewSettled,
+  });
+  const delivery = useProjectCommentDelivery({ projectId: resolvedProjectId });
+  const deliveryTargets = delivery?.targets ?? [];
+  const selectedLinkId =
+    (chosenLinkChoice?.project === resolvedProjectId ? chosenLinkChoice.linkId : null) ??
+    delivery?.projectManagerLinkId ??
+    deliveryTargets[0]?.linkId ??
+    "";
+  const handleSelectLinkId = useCallback(
+    (linkId: string) => {
+      setChosenLinkChoice({ project: resolvedProjectId, linkId });
+    },
+    [resolvedProjectId],
+  );
 
   const formFieldsByName = useMemo(() => {
     const map = new Map<string, PdfFormFieldMeta>();
     for (const f of formFields) map.set(f.name, f);
     return map;
   }, [formFields]);
+
+  const publishReviewFile = useCallback((next: ReviewFile) => {
+    canonicalPathRef.current = next.path;
+    reviewFileRef.current = next;
+    setReviewFile(next);
+    setReviewSettled(true);
+  }, []);
+  const publishReviewFileRef = useRef(publishReviewFile);
+  publishReviewFileRef.current = publishReviewFile;
+
+  const refreshReview = useCallback(
+    async ({ force = false }: { force?: boolean } = {}) => {
+      if (!reviewApi) {
+        setReviewSettled(true);
+        return;
+      }
+      if (!force && reviewMutationInFlightRef.current > 0) return;
+      const gen = reviewGenRef.current;
+      const targetPath = filePathRef.current;
+      reviewReadingRef.current += 1;
+      try {
+        const next = await reviewApi.open(targetPath);
+        if (gen !== reviewGenRef.current || filePathRef.current !== targetPath) return;
+        if (!force && reviewMutationInFlightRef.current > 0) return;
+        publishReviewFile(next);
+      } catch {
+        if (gen === reviewGenRef.current && filePathRef.current === targetPath) {
+          setReviewSettled(true);
+        }
+      } finally {
+        reviewReadingRef.current = Math.max(0, reviewReadingRef.current - 1);
+      }
+    },
+    [publishReviewFile, reviewApi],
+  );
+
+  useEffect(() => {
+    pathSessionRef.current += 1;
+    inFlightSuggestionIdsRef.current.clear();
+    pendingSaveMetaRef.current = null;
+  }, [file.path]);
+
+  // Reset review & UI overlay state when switching files
+  useEffect(() => {
+    reviewGenRef.current += 1;
+    canonicalPathRef.current = file.path;
+    reviewFileRef.current = null;
+    setReviewFile(null);
+    setReviewSettled(!reviewApi);
+    setInlineSelection(null);
+    setInlineInitialPrompt("");
+    setActiveSuggestionId(null);
+    setActiveMarkId(null);
+    setDraftAnchor(null);
+    setCardMinimized(false);
+    setAiSendPhase("idle");
+    setAiSendError(null);
+    setActionError(null);
+    setBytesDirty(false);
+    bytesDirtyRef.current = false;
+
+    void refreshReview({ force: true });
+    const stop = commentsPort?.subscribe((event) => {
+      if (
+        event.subjectKind === null ||
+        (event.subjectKind === "file_mark" &&
+          (event.subjectKey === canonicalPathRef.current || event.subjectKey === file.path))
+      ) {
+        void refreshReview();
+      }
+    });
+    const timer = window.setInterval(() => {
+      if (!document.hidden && !reviewReadingRef.current && reviewMutationInFlightRef.current === 0) {
+        void refreshReview();
+      }
+    }, 4500);
+    return () => {
+      reviewGenRef.current += 1;
+      stop?.();
+      window.clearInterval(timer);
+    };
+  }, [commentsPort, file.path, refreshReview, reviewApi]);
 
   const openBytesIntoViewer = useCallback(
     async (
@@ -167,6 +496,8 @@ export function PdfFileViewer({
         resetSnapshot: boolean;
         password?: string;
         expectedSnapshotRevision?: number;
+        preserveSuggestionStates?: Record<string, ReviewSuggestionStatus>;
+        recordAsDiskBaseline?: boolean;
       },
     ): Promise<{ loaded: boolean; hasDigitalSignature?: boolean; reason?: string }> => {
       const myGen = ++loadGenRef.current;
@@ -186,6 +517,10 @@ export function PdfFileViewer({
       }
       baseBytesRef.current = bytes;
       baseSha256Ref.current = sha256;
+      if (options.recordAsDiskBaseline) {
+        diskBytesRef.current = bytes;
+        diskSha256Ref.current = sha256;
+      }
       const passwordToUse = options.password ?? unlockedPasswordRef.current;
 
       try {
@@ -233,12 +568,22 @@ export function PdfFileViewer({
         if (options.resetSnapshot && noNewerEdits) {
           pageViewportsRef.current.clear();
           const initSnap = createInitialSnapshot(doc.numPages, initialForms);
+          if (options.preserveSuggestionStates) {
+            initSnap.suggestionStates = { ...options.preserveSuggestionStates };
+          }
           setSavedBaseline(cloneSnapshot(initSnap));
+          savedBaselineRef.current = cloneSnapshot(initSnap);
           setSnapshot(initSnap);
-          setUndoStack([]);
-          setRedoStack([]);
+          snapshotRef.current = initSnap;
+          if (!options.preserveSuggestionStates) {
+            setUndoStack([]);
+            undoStackRef.current = [];
+            setRedoStack([]);
+            redoStackRef.current = [];
+          }
           setActivePageIdx((cur) => Math.max(0, Math.min(cur, Math.max(0, doc.numPages - 1))));
         }
+        loadStateRef.current = "ready";
         setLoadState("ready");
         setPasswordError(null);
         setStatusMsg(`Page 1 of ${doc.numPages}`);
@@ -249,6 +594,7 @@ export function PdfFileViewer({
         }
         const name = (err as { name?: string })?.name;
         if (name === "PasswordException") {
+          loadStateRef.current = "encrypted";
           setLoadState("encrypted");
           setStatusMsg("Password-protected PDF");
           if (passwordToUse) setPasswordError("Incorrect password — try again.");
@@ -258,6 +604,7 @@ export function PdfFileViewer({
           };
         }
         const msg = err instanceof Error ? err.message : "PDF render failed";
+        loadStateRef.current = "error";
         setLoadState("error");
         setStatusMsg(msg);
         return { loaded: false, reason: msg };
@@ -265,10 +612,11 @@ export function PdfFileViewer({
         if (loadGenRef.current === myGen) {
           reloadingBaselineRef.current = false;
           setReloadingBaseline(false);
+          syncCanMutateRef();
         }
       }
     },
-    [],
+    [syncCanMutateRef],
   );
 
   const openBytesIntoViewerRef = useRef(openBytesIntoViewer);
@@ -284,7 +632,11 @@ export function PdfFileViewer({
     }
     baseBytesRef.current = null;
     baseSha256Ref.current = null;
+    diskBytesRef.current = null;
+    diskSha256Ref.current = null;
     pageViewportsRef.current.clear();
+    loadStateRef.current = "loading";
+    canMutateRef.current = false;
     setLoadState("loading");
     setStatusMsg("Loading PDF");
     setPasswordError(null);
@@ -326,6 +678,8 @@ export function PdfFileViewer({
         if (cancelled || loadGenRef.current !== myGen) return;
         if (!source) {
           setPdfDoc(null);
+          loadStateRef.current = "error";
+          canMutateRef.current = false;
           setLoadState("error");
           setStatusMsg(
             runtime?.artifacts?.artifactUrlForPath
@@ -354,10 +708,16 @@ export function PdfFileViewer({
           originalNumPagesRef.current = doc.numPages;
           const initSnap = createInitialSnapshot(doc.numPages, {});
           setSavedBaseline(cloneSnapshot(initSnap));
+          savedBaselineRef.current = cloneSnapshot(initSnap);
           setSnapshot(initSnap);
+          snapshotRef.current = initSnap;
           setUndoStack([]);
+          undoStackRef.current = [];
           setRedoStack([]);
+          redoStackRef.current = [];
+          loadStateRef.current = "ready";
           setLoadState("ready");
+          syncCanMutateRef();
           setPasswordError(null);
           setStatusMsg(`Page 1 of ${doc.numPages}`);
           return;
@@ -367,10 +727,13 @@ export function PdfFileViewer({
         await openBytesIntoViewerRef.current(source.bytes, sha256, {
           resetSnapshot: true,
           password: unlockedPassword,
+          recordAsDiskBaseline: true,
         });
       })
       .catch((err) => {
         if (cancelled || loadGenRef.current !== myGen) return;
+        loadStateRef.current = "error";
+        canMutateRef.current = false;
         setLoadState("error");
         setStatusMsg(err instanceof Error ? err.message : "PDF render failed");
       });
@@ -391,7 +754,7 @@ export function PdfFileViewer({
     };
   }, [file.path, runtime, unlockedPassword]);
 
-  // Reset tool to select when leaving Edit mode or while a Save / baseline reload is pending.
+  // Reset tool to select when disabled or while a Save / baseline reload is pending.
   useEffect(() => {
     if (!editable) {
       setTool("select");
@@ -401,8 +764,6 @@ export function PdfFileViewer({
     }
   }, [editable, isBusySaving]);
 
-  // Report dirty state & structural state upward to FileViewer / FileEditBar.
-  const isDirty = useMemo(() => !snapshotsEqual(snapshot, savedBaseline), [snapshot, savedBaseline]);
   const isStructural = useMemo(
     () => hasStructuralPageChanges(snapshot, originalNumPagesRef.current),
     [snapshot],
@@ -414,18 +775,48 @@ export function PdfFileViewer({
   // Register C30 save/discard/baseline bridge for useBinaryPdfEditing.
   useEffect(() => {
     if (!onRegisterBridge) return;
+    const recordExternalSaveIfNeeded = async (
+      initiatedByPerformSave: boolean,
+      externalMeta: { kind: ReviewVersionKind; summary: string } | null,
+      targetPath: string,
+      startPathSession: number,
+    ) => {
+      if (initiatedByPerformSave || !externalMeta || !reviewApiRef.current?.recordSave) return;
+      reviewMutationInFlightRef.current += 1;
+      try {
+        const updated = await reviewApiRef.current.recordSave({
+          path: targetPath,
+          author: "You",
+          summary: externalMeta.summary,
+          kind: externalMeta.kind,
+        });
+        if (filePathRef.current === targetPath && pathSessionRef.current === startPathSession) {
+          publishReviewFileRef.current(updated);
+        }
+      } catch {
+        // Never fail baseline commit if version metadata recording fails.
+      } finally {
+        reviewMutationInFlightRef.current = Math.max(0, reviewMutationInFlightRef.current - 1);
+      }
+    };
+
     onRegisterBridge({
       getBaseline: () => {
         const base = baseBytesRef.current;
         if (!base) return null;
+        const disk = diskBytesRef.current ?? base;
+        const diskSha = diskSha256Ref.current ?? baseSha256Ref.current;
         return {
-          sha256: baseSha256Ref.current,
-          sizeBytes: base.byteLength,
+          sha256: diskSha,
+          sizeBytes: disk.byteLength,
           ready: loadStateRef.current === "ready" && !reloadingBaselineRef.current,
         };
       },
       reloadBaseline: async (bytes: Uint8Array, sha256: string) =>
-        openBytesIntoViewerRef.current(bytes, sha256, { resetSnapshot: true }),
+        openBytesIntoViewerRef.current(bytes, sha256, {
+          resetSnapshot: true,
+          recordAsDiskBaseline: true,
+        }),
       serializeForSave: async () => {
         const base = baseBytesRef.current;
         if (!base) return null;
@@ -442,10 +833,12 @@ export function PdfFileViewer({
           initialFormValues: initialFormValuesRef.current,
           pageViewports: pageViewportsRef.current,
         });
+        const disk = diskBytesRef.current ?? base;
+        const diskSha = diskSha256Ref.current ?? baseSha256Ref.current;
         return {
           ...built,
-          baselineSha256: baseSha256Ref.current,
-          baselineSizeBytes: base.byteLength,
+          baselineSha256: diskSha,
+          baselineSizeBytes: disk.byteLength,
           snapshotRevision: capturedRevision,
         };
       },
@@ -453,6 +846,12 @@ export function PdfFileViewer({
         savedBytes: Uint8Array,
         options?: PdfCommitBaselineOptions,
       ): Promise<{ loaded: boolean; reason?: string }> => {
+        const targetPath = filePathRef.current;
+        const startPathSession = pathSessionRef.current;
+        const initiatedByPerformSave = Boolean(pendingSaveMetaRef.current);
+        const externalMeta = initiatedByPerformSave
+          ? null
+          : deriveSaveMeta(undoStackRef.current);
         const hasNewerEdits = () =>
           Boolean(
             options?.preserveNewerEdits ||
@@ -463,6 +862,14 @@ export function PdfFileViewer({
           const sha256 = options?.sha256 ?? (await sha256Hex(savedBytes));
           baseBytesRef.current = savedBytes;
           baseSha256Ref.current = sha256;
+          diskBytesRef.current = savedBytes;
+          diskSha256Ref.current = sha256;
+          await recordExternalSaveIfNeeded(
+            initiatedByPerformSave,
+            externalMeta,
+            targetPath,
+            startPathSession,
+          );
           return { loaded: true };
         }
         reloadingBaselineRef.current = true;
@@ -472,18 +879,40 @@ export function PdfFileViewer({
           const sha256 = options?.sha256 ?? (await sha256Hex(savedBytes));
           baseBytesRef.current = savedBytes;
           baseSha256Ref.current = sha256;
+          diskBytesRef.current = savedBytes;
+          diskSha256Ref.current = sha256;
+          bytesDirtyRef.current = false;
+          setBytesDirty(false);
           if (hasNewerEdits()) {
             reloadingBaselineRef.current = false;
             setReloadingBaseline(false);
+            syncCanMutateRef();
+            await recordExternalSaveIfNeeded(
+              initiatedByPerformSave,
+              externalMeta,
+              targetPath,
+              startPathSession,
+            );
             return { loaded: true };
           }
-          return await openBytesIntoViewerRef.current(savedBytes, sha256, {
+          const loadedRes = await openBytesIntoViewerRef.current(savedBytes, sha256, {
             resetSnapshot: true,
             expectedSnapshotRevision: options?.snapshotRevision,
+            recordAsDiskBaseline: true,
           });
+          if (loadedRes.loaded) {
+            await recordExternalSaveIfNeeded(
+              initiatedByPerformSave,
+              externalMeta,
+              targetPath,
+              startPathSession,
+            );
+          }
+          return loadedRes;
         } catch (err) {
           reloadingBaselineRef.current = false;
           setReloadingBaseline(false);
+          syncCanMutateRef();
           return {
             loaded: false,
             reason: err instanceof Error ? err.message : "Failed to reload saved PDF.",
@@ -491,14 +920,39 @@ export function PdfFileViewer({
         }
       },
       discardToBaseline: () => {
-        setSnapshot(cloneSnapshot(savedBaselineRef.current));
+        const reverts = new Map<string, ReviewSuggestionStatus>();
+        for (let i = undoStackRef.current.length - 1; i >= 0; i -= 1) {
+          const sc = undoStackRef.current[i]?.suggestionChange;
+          if (sc) {
+            reverts.set(sc.id, sc.prevStatus);
+          }
+        }
+        setBytesDirty(false);
+        bytesDirtyRef.current = false;
         setUndoStack([]);
+        undoStackRef.current = [];
         setRedoStack([]);
+        redoStackRef.current = [];
+        const diskBytes = diskBytesRef.current;
+        const diskSha = diskSha256Ref.current;
+        if (diskBytes && diskSha && diskBytes !== baseBytesRef.current) {
+          void openBytesIntoViewerRef.current(diskBytes, diskSha, {
+            resetSnapshot: true,
+            recordAsDiskBaseline: true,
+          });
+        } else {
+          const clean = cloneSnapshot(savedBaselineRef.current);
+          setSnapshot(clean);
+          snapshotRef.current = clean;
+        }
         setTool("select");
+        for (const [suggestionId, prevStatus] of reverts) {
+          void syncSuggestionStatusToBackendRef.current(suggestionId, prevStatus);
+        }
       },
     });
     return () => onRegisterBridge(null);
-  }, [onRegisterBridge]);
+  }, [onRegisterBridge, syncCanMutateRef]);
 
   // Register Cmd/Ctrl+F Find callback with FileViewer surface header.
   useEffect(() => {
@@ -510,7 +964,7 @@ export function PdfFileViewer({
     return () => onFindReady(null);
   }, [onFindReady]);
 
-  // Live substring Find in PDF across all rendered pages!
+  // Live substring Find in PDF across all rendered pages.
   useEffect(() => {
     let cancelled = false;
     const q = findQuery.trim().toLowerCase();
@@ -537,7 +991,12 @@ export function PdfFileViewer({
           const textContent = await page.getTextContent();
           if (cancelled) return;
           for (const rawItem of textContent.items) {
-            const it = rawItem as { str?: string; transform?: number[]; width?: number; height?: number };
+            const it = rawItem as {
+              str?: string;
+              transform?: number[];
+              width?: number;
+              height?: number;
+            };
             const str = it.str || "";
             if (!str.toLowerCase().includes(q) || !Array.isArray(it.transform)) continue;
             const tx = pdfjs.Util.transform(vp.transform, it.transform);
@@ -573,48 +1032,373 @@ export function PdfFileViewer({
     setEditRevision(editRevisionRef.current);
   }, []);
 
-  // Mutate snapshot with full Undo/Redo history (strictly locked while Save is pending).
-  const pushSnapshot = useCallback(
-    (mutator: (draft: PdfEditSnapshot) => void) => {
+  /**
+   * Lazily acquire the C30 binary edit grant on first mutation/accept/restore/save.
+   * Executes synchronously when the grant is already active or when mounted standalone.
+   */
+  const runWithLazyEditGrant = useCallback(
+    (action: () => void): void => {
       if (!canMutateRef.current) return;
+      const ensure = onEnsureEditReadyRef.current;
+      if (!ensure || editSessionReadyRef.current) {
+        action();
+        return;
+      }
+      const targetPath = filePathRef.current;
+      const startPathSession = pathSessionRef.current;
+      ensuringEditRef.current = true;
+      canMutateRef.current = false;
+      setEnsuringEdit(true);
+      setActionError(null);
+      void ensure()
+        .then((ok) => {
+          ensuringEditRef.current = false;
+          setEnsuringEdit(false);
+          const readyToMutate = syncCanMutateRef();
+          if (
+            ok &&
+            readyToMutate &&
+            filePathRef.current === targetPath &&
+            pathSessionRef.current === startPathSession
+          ) {
+            action();
+          }
+        })
+        .catch((err) => {
+          ensuringEditRef.current = false;
+          setEnsuringEdit(false);
+          syncCanMutateRef();
+          setActionError(err instanceof Error ? err.message : "Could not unlock PDF for editing.");
+        });
+    },
+    [syncCanMutateRef],
+  );
+
+  const ensureEditReadyAsync = useCallback(async (): Promise<boolean> => {
+    const ensure = onEnsureEditReadyRef.current;
+    if (!ensure || editSessionReadyRef.current) {
+      return syncCanMutateRef();
+    }
+    ensuringEditRef.current = true;
+    canMutateRef.current = false;
+    setEnsuringEdit(true);
+    setActionError(null);
+    try {
+      const ok = await ensure();
+      ensuringEditRef.current = false;
+      setEnsuringEdit(false);
+      if (!ok) {
+        syncCanMutateRef();
+        return false;
+      }
+      return syncCanMutateRef();
+    } catch (err) {
+      ensuringEditRef.current = false;
+      setEnsuringEdit(false);
+      syncCanMutateRef();
+      setActionError(err instanceof Error ? err.message : "Could not unlock PDF for editing.");
+      return false;
+    }
+  }, [syncCanMutateRef]);
+
+  const syncSuggestionStatusToBackend = useCallback(
+    async (suggestionId: string, status: ReviewSuggestionStatus) => {
+      setReviewFile((prev) =>
+        prev
+          ? {
+              ...prev,
+              suggestions: prev.suggestions.map((s) =>
+                s.id === suggestionId ? { ...s, status } : s,
+              ),
+            }
+          : prev,
+      );
+      if (!reviewApi?.suggestionSetStatus) return;
+      const gen = reviewGenRef.current;
+      const targetPath = filePathRef.current;
+      reviewMutationInFlightRef.current += 1;
+      try {
+        const updated = await reviewApi.suggestionSetStatus({
+          path: targetPath,
+          suggestionId,
+          status,
+        });
+        if (gen === reviewGenRef.current && filePathRef.current === targetPath) {
+          publishReviewFile(updated);
+        }
+      } catch (err) {
+        if (gen === reviewGenRef.current && filePathRef.current === targetPath) {
+          setActionError(
+            err instanceof Error ? err.message : "Could not sync suggestion status.",
+          );
+        }
+      } finally {
+        reviewMutationInFlightRef.current = Math.max(0, reviewMutationInFlightRef.current - 1);
+      }
+    },
+    [publishReviewFile, reviewApi],
+  );
+  const syncSuggestionStatusToBackendRef = useRef(syncSuggestionStatusToBackend);
+  syncSuggestionStatusToBackendRef.current = syncSuggestionStatusToBackend;
+
+  // Mutate snapshot with unified labeled Undo/Redo history (capped at 50 entries).
+  const pushSnapshot = useCallback(
+    (
+      mutator: (draft: PdfEditSnapshot) => PdfEditSnapshot | void,
+      meta: {
+        label: string;
+        kind?: PdfUndoEntry["kind"];
+        suggestionChange?: PdfUndoEntry["suggestionChange"];
+      },
+    ) => {
+      if (!canMutateRef.current && meta.kind !== "ai_reject") return;
       bumpRevision();
-      setSnapshot((prev) => {
-        const next = cloneSnapshot(prev);
-        mutator(next);
-        setUndoStack((u) => [...u.slice(-29), cloneSnapshot(prev)]);
-        setRedoStack([]);
-        return next;
-      });
+      const prev = snapshotRef.current;
+      const draft = cloneSnapshot(prev);
+      const returned = mutator(draft);
+      const next = returned ?? draft;
+      const entry: PdfViewerUndoEntry = {
+        snapshot: cloneSnapshot(prev),
+        label: meta.label,
+        kind: meta.kind ?? "manual",
+        ...(meta.suggestionChange ? { suggestionChange: meta.suggestionChange } : {}),
+      };
+      const nextUndo = [...undoStackRef.current.slice(-(MAX_UNDO_ENTRIES - 1)), entry];
+      undoStackRef.current = nextUndo;
+      redoStackRef.current = [];
+      snapshotRef.current = next;
+      setUndoStack(nextUndo);
+      setRedoStack([]);
+      setSnapshot(next);
     },
     [bumpRevision],
   );
 
-  const doUndo = useCallback(() => {
-    if (!canMutateRef.current) return;
-    setUndoStack((prev) => {
-      if (prev.length === 0) return prev;
-      bumpRevision();
-      const target = prev[prev.length - 1];
-      setRedoStack((r) => [...r, cloneSnapshot(snapshotRef.current)]);
-      setSnapshot(target);
-      return prev.slice(0, -1);
-    });
-  }, [bumpRevision]);
+  const doUndo = useCallback(async () => {
+    const list = undoStackRef.current;
+    if (list.length === 0 || isBusyRef() || loadStateRef.current !== "ready") return;
+    const targetPath = filePathRef.current;
+    const startPathSession = pathSessionRef.current;
+    const entry = list[list.length - 1]!;
+    bumpRevision();
+    const currentSnap = cloneSnapshot(snapshotRef.current);
+    const currentBytes = baseBytesRef.current;
+    const currentSha = baseSha256Ref.current;
 
-  const doRedo = useCallback(() => {
-    if (!canMutateRef.current) return;
-    setRedoStack((prev) => {
-      if (prev.length === 0) return prev;
-      bumpRevision();
-      const target = prev[prev.length - 1];
-      setUndoStack((u) => [...u, cloneSnapshot(snapshotRef.current)]);
-      setSnapshot(target);
-      return prev.slice(0, -1);
-    });
-  }, [bumpRevision]);
+    const redoEntry: PdfViewerUndoEntry = {
+      ...entry,
+      snapshot: currentSnap,
+      ...(entry.beforeBytes
+        ? {
+            afterBytes: entry.afterBytes ?? currentBytes ?? undefined,
+            afterSha256: entry.afterSha256 ?? currentSha,
+          }
+        : {}),
+    };
 
-  // Pane-focus-scoped keyboard shortcuts (Ctrl/Cmd+Z, Ctrl/Cmd+Y, Cmd+Shift+Z, Ctrl/Cmd+F, Escape).
-  // Never intercepts shortcuts directed at another mounted PDF pane or unrelated focus target.
+    const nextUndo = list.slice(0, -1);
+    const nextRedo = [...redoStackRef.current.slice(-(MAX_UNDO_ENTRIES - 1)), redoEntry];
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = nextRedo;
+    setUndoStack(nextUndo);
+    setRedoStack(nextRedo);
+
+    if (entry.beforeBytes) {
+      const targetSha = entry.beforeSha256 ?? (await sha256Hex(entry.beforeBytes));
+      if (filePathRef.current !== targetPath || pathSessionRef.current !== startPathSession) return;
+      const openRes = await openBytesIntoViewerRef.current(entry.beforeBytes, targetSha, {
+        resetSnapshot: false,
+      });
+      if (!openRes.loaded || filePathRef.current !== targetPath || pathSessionRef.current !== startPathSession) {
+        return;
+      }
+      const restoredDirty = Boolean(entry.beforeBytesDirty);
+      bytesDirtyRef.current = restoredDirty;
+      setBytesDirty(restoredDirty);
+    }
+
+    if (filePathRef.current !== targetPath || pathSessionRef.current !== startPathSession) return;
+    const restoredSnap = cloneSnapshot(entry.snapshot);
+    snapshotRef.current = restoredSnap;
+    setSnapshot(restoredSnap);
+
+    if (entry.suggestionChange) {
+      await syncSuggestionStatusToBackend(
+        entry.suggestionChange.id,
+        entry.suggestionChange.prevStatus,
+      );
+    }
+  }, [bumpRevision, isBusyRef, syncSuggestionStatusToBackend]);
+
+  const doRedo = useCallback(async () => {
+    const list = redoStackRef.current;
+    if (list.length === 0 || isBusyRef() || loadStateRef.current !== "ready") return;
+    const targetPath = filePathRef.current;
+    const startPathSession = pathSessionRef.current;
+    const entry = list[list.length - 1]!;
+    bumpRevision();
+    const currentSnap = cloneSnapshot(snapshotRef.current);
+    const currentBytes = baseBytesRef.current;
+    const currentSha = baseSha256Ref.current;
+    const currentBytesDirty = bytesDirtyRef.current;
+
+    const undoEntry: PdfViewerUndoEntry = {
+      ...entry,
+      snapshot: currentSnap,
+      ...(entry.afterBytes
+        ? {
+            beforeBytes: entry.beforeBytes ?? currentBytes ?? undefined,
+            beforeSha256: entry.beforeSha256 ?? currentSha,
+            beforeBytesDirty: currentBytesDirty,
+          }
+        : {}),
+    };
+
+    const nextRedo = list.slice(0, -1);
+    const nextUndo = [...undoStackRef.current.slice(-(MAX_UNDO_ENTRIES - 1)), undoEntry];
+    redoStackRef.current = nextRedo;
+    undoStackRef.current = nextUndo;
+    setRedoStack(nextRedo);
+    setUndoStack(nextUndo);
+
+    if (entry.afterBytes) {
+      const targetSha = entry.afterSha256 ?? (await sha256Hex(entry.afterBytes));
+      if (filePathRef.current !== targetPath || pathSessionRef.current !== startPathSession) return;
+      const openRes = await openBytesIntoViewerRef.current(entry.afterBytes, targetSha, {
+        resetSnapshot: false,
+      });
+      if (!openRes.loaded || filePathRef.current !== targetPath || pathSessionRef.current !== startPathSession) {
+        return;
+      }
+      bytesDirtyRef.current = true;
+      setBytesDirty(true);
+    }
+
+    if (filePathRef.current !== targetPath || pathSessionRef.current !== startPathSession) return;
+    const restoredSnap = cloneSnapshot(entry.snapshot);
+    snapshotRef.current = restoredSnap;
+    setSnapshot(restoredSnap);
+
+    if (entry.suggestionChange) {
+      await syncSuggestionStatusToBackend(
+        entry.suggestionChange.id,
+        entry.suggestionChange.nextStatus,
+      );
+    }
+  }, [bumpRevision, isBusyRef, syncSuggestionStatusToBackend]);
+
+  const performSave = useCallback(
+    async ({
+      kind,
+      summary,
+    }: {
+      kind: ReviewVersionKind;
+      summary: string;
+    }): Promise<{ ok: boolean; error: string | null; reviewFile?: ReviewFile }> => {
+      if (!editable) {
+        return { ok: false, error: "This PDF is read-only." };
+      }
+      if (!isDirtyRef.current) {
+        return { ok: true, error: null, reviewFile: reviewFileRef.current ?? undefined };
+      }
+
+      setActionError(null);
+      if (onSavePdf) {
+        pendingSaveMetaRef.current = { kind, summary };
+        let res: { ok: boolean; error: string | null };
+        try {
+          res = await onSavePdf();
+        } finally {
+          pendingSaveMetaRef.current = null;
+        }
+        if (!res.ok) {
+          const msg = res.error || "Could not save PDF.";
+          setActionError(msg);
+          return { ok: false, error: msg };
+        }
+      } else if (runtime?.workspace?.beginBinaryFileEdit && runtime?.workspace?.saveBinaryFileEdit) {
+        try {
+          const base = baseBytesRef.current;
+          if (!base) return { ok: false, error: "PDF bytes are not loaded." };
+          const opened = await runtime.workspace.beginBinaryFileEdit(file.path, null);
+          if (!opened.editable || !opened.grant_id) {
+            const msg = opened.reason || "Could not open PDF for saving.";
+            setActionError(msg);
+            return { ok: false, error: msg };
+          }
+          const built = await applyPdfEditsToBytes(base, snapshotRef.current, {
+            extraPdfSources: extraSourcesRef.current,
+            password: unlockedPasswordRef.current,
+            initialFormValues: initialFormValuesRef.current,
+            pageViewports: pageViewportsRef.current,
+          });
+          const saved = await runtime.workspace.saveBinaryFileEdit({
+            grantId: opened.grant_id,
+            path: file.path,
+            bytes: built.bytes,
+            actionId: createUserActionId(),
+            visitId: null,
+          });
+          if (saved.status !== "saved") {
+            const msg = saved.message || "Could not save PDF.";
+            setActionError(msg);
+            return { ok: false, error: msg };
+          }
+          const savedSha = await sha256Hex(built.bytes);
+          bytesDirtyRef.current = false;
+          setBytesDirty(false);
+          await openBytesIntoViewerRef.current(built.bytes, savedSha, {
+            resetSnapshot: true,
+            recordAsDiskBaseline: true,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Could not save PDF.";
+          setActionError(msg);
+          return { ok: false, error: msg };
+        }
+      } else {
+        const msg = "PDF saving is not available in this host.";
+        setActionError(msg);
+        return { ok: false, error: msg };
+      }
+
+      if (reviewApi?.recordSave) {
+        reviewMutationInFlightRef.current += 1;
+        try {
+          const updated = await reviewApi.recordSave({
+            path: file.path,
+            author: "You",
+            summary,
+            kind,
+          });
+          publishReviewFile(updated);
+          return { ok: true, error: null, reviewFile: updated };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Could not record saved version.";
+          setActionError(msg);
+          return { ok: false, error: msg };
+        } finally {
+          reviewMutationInFlightRef.current = Math.max(
+            0,
+            reviewMutationInFlightRef.current - 1,
+          );
+        }
+      }
+      return { ok: true, error: null, reviewFile: reviewFileRef.current ?? undefined };
+    },
+    [editable, file.path, onSavePdf, publishReviewFile, reviewApi, runtime],
+  );
+
+  const handleManualSave = useCallback(async () => {
+    if (!editable || !isDirtyRef.current || isBusyRef()) return;
+    const { kind, summary } = deriveSaveMeta(undoStackRef.current);
+    await performSave({ kind, summary });
+  }, [editable, isBusyRef, performSave]);
+
+  const handleManualSaveRef = useRef(handleManualSave);
+  handleManualSaveRef.current = handleManualSave;
+
+  // Pane-focus-scoped keyboard shortcuts (Ctrl/Cmd+Z, Ctrl/Cmd+Y, Cmd+Shift+Z, Ctrl/Cmd+F, Ctrl/Cmd+S, Escape).
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const root = containerRef.current;
@@ -638,29 +1422,45 @@ export function PdfFileViewer({
         findInputRef.current?.select();
         return;
       }
-      if (canMutate && mod) {
+      if (mod && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void handleManualSaveRef.current();
+        return;
+      }
+      if (mod) {
         const targetEl = target instanceof HTMLElement ? target : null;
         if (
           targetEl &&
-          (targetEl === findInputRef.current || targetEl.classList.contains("pdf-unlock-input"))
+          (targetEl === findInputRef.current ||
+            targetEl.classList.contains("pdf-unlock-input") ||
+            targetEl.tagName === "INPUT" ||
+            targetEl.tagName === "TEXTAREA")
         ) {
           return;
         }
         const k = event.key.toLowerCase();
-        if (k === "z" && !event.shiftKey && undoStack.length > 0) {
+        if (k === "z" && !event.shiftKey && undoStackRef.current.length > 0 && !isBusySaving) {
           event.preventDefault();
-          doUndo();
+          void doUndo();
           return;
         }
-        if ((k === "y" || (k === "z" && event.shiftKey)) && redoStack.length > 0) {
+        if (
+          (k === "y" || (k === "z" && event.shiftKey)) &&
+          redoStackRef.current.length > 0 &&
+          !isBusySaving
+        ) {
           event.preventDefault();
-          doRedo();
+          void doRedo();
           return;
         }
       }
       if (event.key === "Escape") {
         if (moreOpen) {
           setMoreOpen(false);
+          return;
+        }
+        if (inlineSelection) {
+          setInlineSelection(null);
           return;
         }
         if (tool !== "select") {
@@ -670,7 +1470,7 @@ export function PdfFileViewer({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [canMutate, undoStack.length, redoStack.length, doUndo, doRedo, moreOpen, tool]);
+  }, [doUndo, doRedo, inlineSelection, isBusySaving, moreOpen, tool]);
 
   const focusPaneOnPointerDown = (event: React.PointerEvent<HTMLElement>) => {
     const el = event.target instanceof HTMLElement ? event.target : null;
@@ -684,7 +1484,7 @@ export function PdfFileViewer({
     setActivePageIdx(clamped);
     const id = pages[clamped]?.id;
     if (!id) return;
-    pageElsRef.current.get(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    pageElsRef.current.get(id)?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   }, []);
 
   const stepSearch = (delta: number) => {
@@ -696,50 +1496,68 @@ export function PdfFileViewer({
     if (pIdx >= 0) scrollToPage(pIdx);
   };
 
-  // Structural page operations (@cantoo/pdf-lib)
+  // Structural page operations (@cantoo/pdf-lib) with lazy edit grant
   const movePage = (idx: number, delta: -1 | 1) => {
-    if (!canMutateRef.current) return;
     const target = idx + delta;
-    if (target < 0 || target >= snapshot.pages.length) return;
-    pushSnapshot((draft) => {
-      const [moved] = draft.pages.splice(idx, 1);
-      draft.pages.splice(target, 0, moved);
+    if (target < 0 || target >= snapshotRef.current.pages.length) return;
+    runWithLazyEditGrant(() => {
+      pushSnapshot(
+        (draft) => {
+          const [moved] = draft.pages.splice(idx, 1);
+          if (moved) draft.pages.splice(target, 0, moved);
+        },
+        { label: "Reorder page" },
+      );
+      setActivePageIdx(target);
     });
-    setActivePageIdx(target);
   };
 
   const rotatePage = (idx: number) => {
-    if (!canMutateRef.current) return;
-    pushSnapshot((draft) => {
-      const p = draft.pages[idx];
-      if (!p) return;
-      p.rotationDelta = (((p.rotationDelta + 90) % 360) as 0 | 90 | 180 | 270);
+    runWithLazyEditGrant(() => {
+      pushSnapshot(
+        (draft) => {
+          const p = draft.pages[idx];
+          if (!p) return;
+          p.rotationDelta = ((p.rotationDelta + 90) % 360) as 0 | 90 | 180 | 270;
+        },
+        { label: `Rotate page ${idx + 1}` },
+      );
     });
   };
 
   const deletePage = (idx: number) => {
-    if (!canMutateRef.current || snapshot.pages.length <= 1) return;
-    const removedId = snapshot.pages[idx]?.id;
-    pushSnapshot((draft) => {
-      draft.pages.splice(idx, 1);
-      if (removedId) {
-        draft.annotations = draft.annotations.filter((a) => a.pageId !== removedId);
-      }
+    if (snapshotRef.current.pages.length <= 1) return;
+    runWithLazyEditGrant(() => {
+      const removedId = snapshotRef.current.pages[idx]?.id;
+      pushSnapshot(
+        (draft) => {
+          draft.pages.splice(idx, 1);
+          if (removedId) {
+            draft.annotations = draft.annotations.filter((a) => a.pageId !== removedId);
+          }
+        },
+        { label: `Delete page ${idx + 1}` },
+      );
+      setActivePageIdx((cur) => Math.max(0, Math.min(cur, snapshotRef.current.pages.length - 1)));
     });
-    setActivePageIdx((cur) => Math.max(0, Math.min(cur, snapshot.pages.length - 2)));
   };
 
   const insertBlankPage = () => {
-    if (!canMutateRef.current) return;
-    pushSnapshot((draft) => {
-      draft.pages.splice(activePageIdx + 1, 0, {
-        id: `blank-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        origin: "blank",
-        sourceIndex: 0,
-        rotationDelta: 0,
-      });
+    runWithLazyEditGrant(() => {
+      const insertAt = activePageIdxRef.current + 1;
+      pushSnapshot(
+        (draft) => {
+          draft.pages.splice(insertAt, 0, {
+            id: `blank-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            origin: "blank",
+            sourceIndex: 0,
+            rotationDelta: 0,
+          });
+        },
+        { label: "Insert blank page" },
+      );
+      setActivePageIdx(insertAt);
     });
-    setActivePageIdx(activePageIdx + 1);
   };
 
   const handleInsertPdfFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -754,64 +1572,91 @@ export function PdfFileViewer({
         void extTask.destroy();
         return;
       }
+      const ready = await ensureEditReadyAsync();
+      if (!ready) {
+        void extTask.destroy();
+        return;
+      }
       const sourceId = `ext-${Date.now()}`;
       extraSourcesRef.current.set(sourceId, bytes);
       setExtraPdfDocs((prev) => new Map(prev).set(sourceId, extDoc));
-      pushSnapshot((draft) => {
-        const added = Array.from({ length: extDoc.numPages }, (_, i) => ({
-          id: `${sourceId}-p${i}`,
-          origin: "inserted" as const,
-          sourceIndex: i,
-          extraSourceId: sourceId,
-          rotationDelta: 0 as const,
-        }));
-        draft.pages.splice(activePageIdx + 1, 0, ...added);
-      });
+      pushSnapshot(
+        (draft) => {
+          const added = Array.from({ length: extDoc.numPages }, (_, i) => ({
+            id: `${sourceId}-p${i}`,
+            origin: "inserted" as const,
+            sourceIndex: i,
+            extraSourceId: sourceId,
+            rotationDelta: 0 as const,
+          }));
+          draft.pages.splice(activePageIdxRef.current + 1, 0, ...added);
+        },
+        { label: "Insert PDF pages" },
+      );
     } catch {
       // Ignore invalid non-PDF files.
     }
   };
 
-  // Annotations & Signatures
+  // Annotations & Signatures with lazy edit grant
   const handleAddAnnotation = (ann: PdfAnnotation) => {
-    if (!canMutateRef.current) return;
-    pushSnapshot((draft) => {
-      draft.annotations.push(ann);
+    runWithLazyEditGrant(() => {
+      pushSnapshot(
+        (draft) => {
+          draft.annotations.push(ann);
+        },
+        { label: labelForAnnotation(ann) },
+      );
     });
   };
 
   const textEditUndoIdRef = useRef<string | null>(null);
   const handleUpdateAnnotationText = (id: string, text: string) => {
-    if (!canMutateRef.current) return;
-    if (textEditUndoIdRef.current !== id) {
-      textEditUndoIdRef.current = id;
-      pushSnapshot((draft) => {
-        draft.annotations = draft.annotations.map((a) =>
-          a.id === id && (a.kind === "note" || a.kind === "text") ? { ...a, text } : a,
+    runWithLazyEditGrant(() => {
+      if (textEditUndoIdRef.current !== id) {
+        textEditUndoIdRef.current = id;
+        const ann = snapshotRef.current.annotations.find((a) => a.id === id);
+        pushSnapshot(
+          (draft) => {
+            draft.annotations = draft.annotations.map((a) =>
+              a.id === id && (a.kind === "note" || a.kind === "text") ? { ...a, text } : a,
+            );
+          },
+          { label: ann?.kind === "note" ? "Edit sticky note" : "Edit text box" },
         );
-      });
-      return;
-    }
-    bumpRevision();
-    setSnapshot((prev) => ({
-      ...prev,
-      annotations: prev.annotations.map((a) =>
-        a.id === id && (a.kind === "note" || a.kind === "text") ? { ...a, text } : a,
-      ),
-    }));
+        return;
+      }
+      bumpRevision();
+      const next = {
+        ...snapshotRef.current,
+        annotations: snapshotRef.current.annotations.map((a) =>
+          a.id === id && (a.kind === "note" || a.kind === "text") ? { ...a, text } : a,
+        ),
+      };
+      snapshotRef.current = next;
+      setSnapshot(next);
+    });
   };
 
   const handleDeleteAnnotation = (id: string) => {
-    if (!canMutateRef.current) return;
-    pushSnapshot((draft) => {
-      draft.annotations = draft.annotations.filter((a) => a.id !== id);
+    runWithLazyEditGrant(() => {
+      pushSnapshot(
+        (draft) => {
+          draft.annotations = draft.annotations.filter((a) => a.id !== id);
+        },
+        { label: "Delete annotation" },
+      );
     });
   };
 
   const handleFormChange = (name: string, value: string | boolean) => {
-    if (!canMutateRef.current) return;
-    pushSnapshot((draft) => {
-      draft.formValues[name] = value;
+    runWithLazyEditGrant(() => {
+      pushSnapshot(
+        (draft) => {
+          draft.formValues[name] = value;
+        },
+        { label: `Update ${name}` },
+      );
     });
   };
 
@@ -822,30 +1667,645 @@ export function PdfFileViewer({
   );
 
   const handlePlaceSignature = (sig: SavedVisualSignature) => {
-    if (!activePage || !canMutateRef.current) return;
-    pushSnapshot((draft) => {
-      draft.annotations.push({
-        id: `sig-${Date.now()}`,
-        pageId: activePage.id,
-        kind: "signature",
-        x: 0.56,
-        y: 0.78,
-        width: 0.3,
-        height: 0.08,
-        pngDataUrl: sig.pngDataUrl,
-        label: sig.label,
-      });
+    if (!activePage) return;
+    runWithLazyEditGrant(() => {
+      const targetPage = snapshotRef.current.pages[activePageIdxRef.current] ?? snapshotRef.current.pages[0];
+      if (!targetPage) return;
+      pushSnapshot(
+        (draft) => {
+          draft.annotations.push({
+            id: `sig-${Date.now()}`,
+            pageId: targetPage.id,
+            kind: "signature",
+            x: 0.56,
+            y: 0.78,
+            width: 0.3,
+            height: 0.08,
+            pngDataUrl: sig.pngDataUrl,
+            label: sig.label,
+          });
+        },
+        { label: "Place signature" },
+      );
     });
   };
 
   const handleClearPageSignatures = () => {
-    if (!activePage || !canMutateRef.current) return;
-    pushSnapshot((draft) => {
-      draft.annotations = draft.annotations.filter(
-        (a) => !(a.pageId === activePage.id && a.kind === "signature"),
+    if (!activePage) return;
+    runWithLazyEditGrant(() => {
+      const targetPage = snapshotRef.current.pages[activePageIdxRef.current] ?? snapshotRef.current.pages[0];
+      if (!targetPage) return;
+      pushSnapshot(
+        (draft) => {
+          draft.annotations = draft.annotations.filter(
+            (a) => !(a.pageId === targetPage.id && a.kind === "signature"),
+          );
+        },
+        { label: "Clear page signatures" },
       );
     });
   };
+
+  // Tracked AI Suggestions: Accept, Reject, Follow up, Accept all, Reject all
+  const effectiveSuggestions = useMemo<ReviewSuggestion[]>(() => {
+    const list = reviewFile?.suggestions ?? [];
+    const states = snapshot.suggestionStates ?? {};
+    return list.map((s) => {
+      const local = states[s.id];
+      return local ? { ...s, status: local } : s;
+    });
+  }, [reviewFile?.suggestions, snapshot.suggestionStates]);
+
+  const pendingSuggestions = useMemo(
+    () => effectiveSuggestions.filter((s) => s.status === "pending"),
+    [effectiveSuggestions],
+  );
+
+  const handleAcceptSuggestion = useCallback(
+    async (suggestion: ReviewSuggestion) => {
+      if (!canMutateRef.current || isBusyRef()) return;
+      if (inFlightSuggestionIdsRef.current.has(suggestion.id)) return;
+      if (snapshotRef.current.suggestionStates?.[suggestion.id] === "accepted") return;
+
+      const targetPath = filePathRef.current;
+      const startPathSession = pathSessionRef.current;
+      const startLoadGen = loadGenRef.current;
+      inFlightSuggestionIdsRef.current.add(suggestion.id);
+      try {
+        const ready = await ensureEditReadyAsync();
+        if (
+          !ready ||
+          filePathRef.current !== targetPath ||
+          pathSessionRef.current !== startPathSession ||
+          loadGenRef.current !== startLoadGen
+        ) {
+          return;
+        }
+
+        const label =
+          "Accepted @" + suggestion.author + (suggestion.summary ? ": " + suggestion.summary : "");
+
+        if (suggestion.kind === "pdf_patch") {
+          const returnedVersion =
+            typeof suggestion.payload?.returnedVersion === "number"
+              ? suggestion.payload.returnedVersion
+              : typeof suggestion.payload?.returned_version === "number"
+                ? suggestion.payload.returned_version
+                : null;
+          let replacementDataUrl: string | null =
+            typeof suggestion.payload?.data_url === "string" ? suggestion.payload.data_url : null;
+          if (!replacementDataUrl && returnedVersion !== null) {
+            if (reviewApi?.restoreVersion) {
+              const res = await reviewApi.restoreVersion(targetPath, returnedVersion);
+              replacementDataUrl = res.data_url;
+            } else if (reviewApi?.content) {
+              const res = await reviewApi.content(targetPath, returnedVersion);
+              replacementDataUrl = res.data_url;
+            }
+          }
+          if (
+            filePathRef.current !== targetPath ||
+            pathSessionRef.current !== startPathSession ||
+            loadGenRef.current !== startLoadGen
+          ) {
+            return;
+          }
+          const afterBytes = replacementDataUrl ? decodeDataUrlBytes(replacementDataUrl) : null;
+          if (!afterBytes) {
+            setActionError("Could not load replacement PDF bytes for this suggestion.");
+            return;
+          }
+          const prevBytes = baseBytesRef.current ?? undefined;
+          const prevSha = baseSha256Ref.current;
+          const prevSnap = cloneSnapshot(snapshotRef.current);
+          const prevBytesDirty = bytesDirtyRef.current;
+          const afterSha = await sha256Hex(afterBytes);
+          if (
+            filePathRef.current !== targetPath ||
+            pathSessionRef.current !== startPathSession ||
+            loadGenRef.current !== startLoadGen
+          ) {
+            return;
+          }
+
+          const nextStates: Record<string, ReviewSuggestionStatus> = {
+            ...(prevSnap.suggestionStates ?? {}),
+            [suggestion.id]: "accepted",
+          };
+          const openRes = await openBytesIntoViewerRef.current(afterBytes, afterSha, {
+            resetSnapshot: true,
+            preserveSuggestionStates: nextStates,
+          });
+          if (
+            !openRes.loaded ||
+            filePathRef.current !== targetPath ||
+            pathSessionRef.current !== startPathSession
+          ) {
+            return;
+          }
+          bumpRevision();
+          bytesDirtyRef.current = true;
+          setBytesDirty(true);
+
+          const entry: PdfViewerUndoEntry = {
+            snapshot: prevSnap,
+            label,
+            kind: "ai_accept",
+            suggestionChange: {
+              id: suggestion.id,
+              prevStatus: suggestion.status,
+              nextStatus: "accepted",
+            },
+            beforeBytes: prevBytes,
+            beforeSha256: prevSha,
+            beforeBytesDirty: prevBytesDirty,
+            afterBytes,
+            afterSha256: afterSha,
+          };
+          const nextUndo = [...undoStackRef.current.slice(-(MAX_UNDO_ENTRIES - 1)), entry];
+          undoStackRef.current = nextUndo;
+          redoStackRef.current = [];
+          setUndoStack(nextUndo);
+          setRedoStack([]);
+          await syncSuggestionStatusToBackend(suggestion.id, "accepted");
+          return;
+        }
+
+        const targetPage =
+          snapshotRef.current.pages[suggestion.page - 1] ?? snapshotRef.current.pages[0];
+        if (!targetPage) return;
+
+        pushSnapshot(
+          (prev) => applySuggestionToSnapshot(prev, suggestion, targetPage.id),
+          {
+            label,
+            kind: "ai_accept",
+            suggestionChange: {
+              id: suggestion.id,
+              prevStatus: suggestion.status,
+              nextStatus: "accepted",
+            },
+          },
+        );
+        await syncSuggestionStatusToBackend(suggestion.id, "accepted");
+      } finally {
+        inFlightSuggestionIdsRef.current.delete(suggestion.id);
+      }
+    },
+    [
+      bumpRevision,
+      ensureEditReadyAsync,
+      isBusyRef,
+      pushSnapshot,
+      reviewApi,
+      syncSuggestionStatusToBackend,
+    ],
+  );
+
+  const handleRejectSuggestion = useCallback(
+    async (suggestion: ReviewSuggestion) => {
+      if (isBusyRef() || loadStateRef.current !== "ready") return;
+      if (inFlightSuggestionIdsRef.current.has(suggestion.id)) return;
+      if (snapshotRef.current.suggestionStates?.[suggestion.id] === "rejected") return;
+      inFlightSuggestionIdsRef.current.add(suggestion.id);
+      try {
+        pushSnapshot(
+          (prev) => rejectSuggestionInSnapshot(prev, suggestion.id),
+          {
+            label: `Rejected @${suggestion.author}`,
+            kind: "ai_reject",
+            suggestionChange: {
+              id: suggestion.id,
+              prevStatus: suggestion.status,
+              nextStatus: "rejected",
+            },
+          },
+        );
+        await syncSuggestionStatusToBackend(suggestion.id, "rejected");
+      } finally {
+        inFlightSuggestionIdsRef.current.delete(suggestion.id);
+      }
+    },
+    [isBusyRef, pushSnapshot, syncSuggestionStatusToBackend],
+  );
+
+  const handleFollowUpSuggestion = useCallback(
+    (suggestion: ReviewSuggestion) => {
+      const match = deliveryTargets.find(
+        (t) =>
+          t.label.toLowerCase() === suggestion.author.toLowerCase() ||
+          t.recipient.targetId.toLowerCase() === suggestion.author.toLowerCase(),
+      );
+      if (match) {
+        handleSelectLinkId(match.linkId);
+      }
+      setActiveSuggestionId(suggestion.id);
+      setInlineInitialPrompt("");
+      setInlineSelection({
+        page: suggestion.page,
+        rect: normalizeSuggestionRect(suggestion.rect, {
+          x: 0.08,
+          y: 0.08,
+          width: 0.5,
+          height: 0.05,
+        }),
+        quote: suggestion.after_text || suggestion.before_text || suggestion.summary,
+        anchorKey: suggestion.anchor_key || undefined,
+        label: `@${suggestion.author}`,
+      });
+      scrollToPage(Math.max(0, suggestion.page - 1));
+    },
+    [deliveryTargets, handleSelectLinkId, scrollToPage],
+  );
+
+  const handleAcceptAllSuggestions = useCallback(async () => {
+    const startPath = filePathRef.current;
+    const startPathSession = pathSessionRef.current;
+    const list = pendingSuggestions.slice();
+    for (const sug of list) {
+      if (filePathRef.current !== startPath || pathSessionRef.current !== startPathSession) break;
+      await handleAcceptSuggestion(sug);
+    }
+  }, [handleAcceptSuggestion, pendingSuggestions]);
+
+  const handleRejectAllSuggestions = useCallback(async () => {
+    const startPath = filePathRef.current;
+    const startPathSession = pathSessionRef.current;
+    const list = pendingSuggestions.slice();
+    for (const sug of list) {
+      if (filePathRef.current !== startPath || pathSessionRef.current !== startPathSession) break;
+      await handleRejectSuggestion(sug);
+    }
+  }, [handleRejectSuggestion, pendingSuggestions]);
+
+  const jumpToNextPendingSuggestion = useCallback(() => {
+    if (pendingSuggestions.length === 0) return;
+    const curIdx = pendingSuggestions.findIndex((s) => s.id === activeSuggestionId);
+    const next = pendingSuggestions[(curIdx + 1) % pendingSuggestions.length]!;
+    setActiveSuggestionId(next.id);
+    scrollToPage(Math.max(0, next.page - 1));
+  }, [activeSuggestionId, pendingSuggestions, scrollToPage]);
+
+  // Unified History Restore
+  const handleRestoreVersion = useCallback(
+    async (versionNumber: number) => {
+      if (!canMutateRef.current || !reviewApi?.restoreVersion || isBusyRef()) return;
+      const targetPath = filePathRef.current;
+      const startPathSession = pathSessionRef.current;
+      const startLoadGen = loadGenRef.current;
+      const ready = await ensureEditReadyAsync();
+      if (
+        !ready ||
+        filePathRef.current !== targetPath ||
+        pathSessionRef.current !== startPathSession ||
+        loadGenRef.current !== startLoadGen
+      ) {
+        return;
+      }
+
+      restoringVersionRef.current = versionNumber;
+      canMutateRef.current = false;
+      setRestoringVersion(versionNumber);
+      setActionError(null);
+      try {
+        const res = await reviewApi.restoreVersion(targetPath, versionNumber);
+        if (
+          filePathRef.current !== targetPath ||
+          pathSessionRef.current !== startPathSession ||
+          loadGenRef.current !== startLoadGen
+        ) {
+          return;
+        }
+        const restoredBytes = decodeDataUrlBytes(res.data_url);
+        if (!restoredBytes) {
+          setActionError(`Could not decode PDF bytes for v${versionNumber}.`);
+          return;
+        }
+        const prevBytes = baseBytesRef.current ?? undefined;
+        const prevSha = baseSha256Ref.current;
+        const prevSnap = cloneSnapshot(snapshotRef.current);
+        const prevBytesDirty = bytesDirtyRef.current;
+        const restoredSha = await sha256Hex(restoredBytes);
+        if (
+          filePathRef.current !== targetPath ||
+          pathSessionRef.current !== startPathSession ||
+          loadGenRef.current !== startLoadGen
+        ) {
+          return;
+        }
+
+        const openRes = await openBytesIntoViewerRef.current(restoredBytes, restoredSha, {
+          resetSnapshot: true,
+          preserveSuggestionStates: prevSnap.suggestionStates,
+        });
+        if (
+          !openRes.loaded ||
+          filePathRef.current !== targetPath ||
+          pathSessionRef.current !== startPathSession
+        ) {
+          return;
+        }
+        bumpRevision();
+        bytesDirtyRef.current = true;
+        setBytesDirty(true);
+
+        const entry: PdfViewerUndoEntry = {
+          snapshot: prevSnap,
+          label: `Restored v${versionNumber}`,
+          kind: "restore",
+          beforeBytes: prevBytes,
+          beforeSha256: prevSha,
+          beforeBytesDirty: prevBytesDirty,
+          afterBytes: restoredBytes,
+          afterSha256: restoredSha,
+        };
+        const nextUndo = [...undoStackRef.current.slice(-(MAX_UNDO_ENTRIES - 1)), entry];
+        undoStackRef.current = nextUndo;
+        redoStackRef.current = [];
+        setUndoStack(nextUndo);
+        setRedoStack([]);
+      } catch (err) {
+        setActionError(
+          err instanceof Error ? err.message : `Could not restore version v${versionNumber}.`,
+        );
+      } finally {
+        restoringVersionRef.current = null;
+        setRestoringVersion(null);
+        syncCanMutateRef();
+      }
+    },
+    [bumpRevision, ensureEditReadyAsync, isBusyRef, reviewApi, syncCanMutateRef],
+  );
+
+  // Locked Default #2: Send saves first (fail-closed)
+  const sendPromptToAgent = useCallback(
+    async ({
+      prompt,
+      target,
+      selection,
+      markThreadId,
+    }: {
+      prompt: string;
+      target: CommentDeliveryTarget;
+      selection?: PdfInlineAskSelection | null;
+      markThreadId?: string | null;
+    }): Promise<string> => {
+      if (!reviewApi || !commentsPort || !canDeliver(commentsPort) || !delivery) {
+        const msg =
+          delivery?.unavailableReason || "Agent delivery is unavailable in this window.";
+        setAiSendPhase("error");
+        setAiSendError(msg);
+        throw new Error(msg);
+      }
+
+      let latestReview = reviewFileRef.current;
+      if (isDirtyRef.current) {
+        setAiSendPhase("saving");
+        setAiSendError(null);
+        const saveRes = await performSave({
+          kind: "auto_before_send",
+          summary: `Saved before asking @${target.label}`,
+        });
+        if (!saveRes.ok) {
+          const msg = saveRes.error || "Could not save PDF before sending.";
+          setAiSendPhase("error");
+          setAiSendError(msg);
+          throw new Error(msg);
+        }
+        if (saveRes.reviewFile) {
+          latestReview = saveRes.reviewFile;
+        }
+      }
+
+      setAiSendPhase("sending");
+      setAiSendError(null);
+      reviewMutationInFlightRef.current += 1;
+      try {
+        if (!latestReview) {
+          try {
+            latestReview = await reviewApi.open(file.path);
+            publishReviewFile(latestReview);
+          } catch {
+            // Fall through to version 1 fallback if open fails.
+          }
+        }
+        const visibleVers = (latestReview?.versions ?? []).filter((v) => v.kind !== "return");
+        const latestVersion =
+          visibleVers.at(-1)?.number ?? latestReview?.versions.at(-1)?.number ?? 1;
+
+        let threadId = markThreadId ?? null;
+        if (!threadId) {
+          const sel = selection ?? {
+            page: activePageIdxRef.current + 1,
+            rect: { x: 0.05, y: 0.05, width: 0.9, height: 0.08 },
+          };
+          const created = await reviewApi.note({
+            path: file.path,
+            version: latestVersion,
+            page: sel.page,
+            rect: [sel.rect.x, sel.rect.y, sel.rect.width, sel.rect.height],
+            ...(sel.anchorKey ? { key: sel.anchorKey } : {}),
+            ...(sel.quote ? { quote: sel.quote } : {}),
+            body: prompt,
+            ...(resolvedProjectId ? { project_id: resolvedProjectId } : {}),
+          });
+          publishReviewFile(created);
+          threadId = created.created_thread_id;
+          if (!threadId) {
+            throw new Error("Saved note has no discussion ID.");
+          }
+        } else {
+          const existingMark = latestReview?.marks.find((m) => m.thread.id === threadId);
+          if (existingMark?.thread.state === "closed") {
+            await commentsPort.reopenThread(threadId);
+          }
+          await commentsPort.appendComment(threadId, prompt);
+        }
+
+        const entry = await reviewApi.sendEntry(file.path, threadId);
+        await sendReviewNote(
+          commentsPort,
+          delivery,
+          target,
+          { threadId, entryId: entry.id },
+          entry.recipients,
+        );
+        await refreshReview({ force: true });
+        setAiSendPhase("idle");
+        setAiSendError(null);
+        return threadId;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Could not send prompt to agent.";
+        setAiSendPhase("error");
+        setAiSendError(msg);
+        throw err;
+      } finally {
+        reviewMutationInFlightRef.current = Math.max(0, reviewMutationInFlightRef.current - 1);
+      }
+    },
+    [
+      commentsPort,
+      delivery,
+      file.path,
+      performSave,
+      publishReviewFile,
+      refreshReview,
+      resolvedProjectId,
+      reviewApi,
+    ],
+  );
+
+  // Beside-mark comment handlers
+  const handleCreateMark = useCallback(
+    async (
+      anchor: ReviewAnchor,
+      body: string,
+      sendToTarget: CommentDeliveryTarget | null,
+    ) => {
+      if (sendToTarget) {
+        const threadId = await sendPromptToAgent({
+          prompt: body,
+          target: sendToTarget,
+          selection: {
+            page: anchor.page,
+            rect: { x: anchor.x, y: anchor.y, width: anchor.width, height: anchor.height },
+            quote: anchor.quote ?? undefined,
+            anchorKey: anchor.key ?? undefined,
+          },
+        });
+        setDraftAnchor(null);
+        setActiveMarkId(threadId);
+        return;
+      }
+
+      if (!reviewApi) {
+        throw new Error("File comments are unavailable in this window.");
+      }
+      const visibleVers = (reviewFileRef.current?.versions ?? []).filter(
+        (v) => v.kind !== "return",
+      );
+      const latestVersion =
+        visibleVers.at(-1)?.number ?? reviewFileRef.current?.versions.at(-1)?.number ?? 1;
+      const created = await reviewApi.note({
+        path: file.path,
+        version: latestVersion,
+        page: anchor.page,
+        rect: [anchor.x, anchor.y, anchor.width, anchor.height],
+        ...(anchor.key ? { key: anchor.key } : {}),
+        ...(anchor.quote ? { quote: anchor.quote } : {}),
+        body,
+        ...(resolvedProjectId ? { project_id: resolvedProjectId } : {}),
+      });
+      publishReviewFile(created);
+      setDraftAnchor(null);
+      if (created.created_thread_id) {
+        setActiveMarkId(created.created_thread_id);
+      }
+    },
+    [file.path, publishReviewFile, resolvedProjectId, reviewApi, sendPromptToAgent],
+  );
+
+  const handleReplyMark = useCallback(
+    async (
+      mark: ReviewMark,
+      body: string,
+      sendToTarget: CommentDeliveryTarget | null,
+    ) => {
+      if (sendToTarget) {
+        await sendPromptToAgent({
+          prompt: body,
+          target: sendToTarget,
+          markThreadId: mark.thread.id,
+        });
+        return;
+      }
+      if (!commentsPort) {
+        throw new Error("File comments are unavailable in this window.");
+      }
+      if (mark.thread.state === "closed") {
+        await commentsPort.reopenThread(mark.thread.id);
+      }
+      await commentsPort.appendComment(mark.thread.id, body);
+      await refreshReview({ force: true });
+    },
+    [commentsPort, refreshReview, sendPromptToAgent],
+  );
+
+  const handleResolveMark = useCallback(
+    async (mark: ReviewMark, resolved: boolean) => {
+      if (!commentsPort) return;
+      await (resolved
+        ? commentsPort.closeThread(mark.thread.id)
+        : commentsPort.reopenThread(mark.thread.id));
+      await refreshReview({ force: true });
+    },
+    [commentsPort, refreshReview],
+  );
+
+  const handleDeleteMark = useCallback(
+    async (mark: ReviewMark) => {
+      if (!reviewApi) return;
+      const updated = await reviewApi.remove(file.path, mark.thread.id);
+      publishReviewFile(updated);
+      setActiveMarkId(null);
+    },
+    [file.path, publishReviewFile, reviewApi],
+  );
+
+  // Measure popover anchor bounds inside stageShellRef (and re-measure on scroll / resize)
+  useEffect(() => {
+    if (!inlineSelection) {
+      setPopoverBounds({ anchor: null, container: null });
+      return;
+    }
+    const shellEl = stageShellRef.current;
+    const stageEl = stageRef.current;
+    const sheetEl = stageEl?.querySelector<HTMLElement>(
+      `[data-pdf-page-number="${inlineSelection.page}"]`,
+    );
+    const measurePopoverBounds = () => {
+      if (!shellEl || !sheetEl) {
+        setPopoverBounds({ anchor: null, container: null });
+        return;
+      }
+      const shellRect = shellEl.getBoundingClientRect();
+      const sheetRect = sheetEl.getBoundingClientRect();
+      if (
+        shellRect.width <= 0 ||
+        shellRect.height <= 0 ||
+        sheetRect.width <= 0 ||
+        sheetRect.height <= 0
+      ) {
+        setPopoverBounds({ anchor: null, container: null });
+        return;
+      }
+      const r = inlineSelection.rect;
+      setPopoverBounds({
+        container: { left: 0, top: 0, right: shellRect.width, bottom: shellRect.height },
+        anchor: {
+          left: sheetRect.left - shellRect.left + r.x * sheetRect.width,
+          top: sheetRect.top - shellRect.top + r.y * sheetRect.height,
+          right: sheetRect.left - shellRect.left + (r.x + r.width) * sheetRect.width,
+          bottom: sheetRect.top - shellRect.top + (r.y + r.height) * sheetRect.height,
+        },
+      });
+    };
+
+    measurePopoverBounds();
+    stageEl?.addEventListener("scroll", measurePopoverBounds, { passive: true });
+    window.addEventListener("resize", measurePopoverBounds);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && shellEl && sheetEl) {
+      ro = new ResizeObserver(measurePopoverBounds);
+      ro.observe(shellEl);
+      ro.observe(sheetEl);
+    }
+    return () => {
+      stageEl?.removeEventListener("scroll", measurePopoverBounds);
+      window.removeEventListener("resize", measurePopoverBounds);
+      ro?.disconnect();
+    };
+  }, [inlineSelection, zoom, railOpen, historyOpen]);
 
   const registerPageEl = useCallback((pageId: string, el: HTMLDivElement | null) => {
     if (el) pageElsRef.current.set(pageId, el);
@@ -867,6 +2327,22 @@ export function PdfFileViewer({
   const zoomWidthPx = ZOOM_PX[zoom];
   const pageCount = snapshot.pages.length;
 
+  const visibleVersions = useMemo(
+    () => (reviewFile?.versions ?? []).filter((v) => v.kind !== "return"),
+    [reviewFile?.versions],
+  );
+  const currentVersionNumber = visibleVersions.at(-1)?.number ?? 1;
+
+  const marks = reviewFile?.marks ?? [];
+  const activeMark = useMemo(
+    () => (activeMarkId ? marks.find((m) => m.thread.id === activeMarkId) ?? null : null),
+    [activeMarkId, marks],
+  );
+  const nextMarkNumber = useMemo(
+    () => marks.reduce((max, m) => Math.max(max, m.number), 0) + 1,
+    [marks],
+  );
+
   // Pre-compute per-page search hit slices
   const hitsByPage = useMemo(() => {
     const map = new Map<string, { hits: PdfSearchHit[]; offset: number }>();
@@ -879,6 +2355,9 @@ export function PdfFileViewer({
     return map;
   }, [searchHits, snapshot.pages]);
 
+  const topUndoLabel = undoStack.at(-1)?.label;
+  const topRedoLabel = redoStack.at(-1)?.label;
+
   return (
     <section
       ref={containerRef}
@@ -887,279 +2366,320 @@ export function PdfFileViewer({
       aria-label={`${title} PDF viewer`}
       onPointerDown={focusPaneOnPointerDown}
     >
-      {/* Primary Toolbar (Read mode OR Edit mode) */}
-      <div className="pdf-toolbar" role="toolbar" aria-label={editable ? "PDF editing tools" : "PDF reader controls"}>
-        {editable ? (
-          <>
-            <div className="pdf-tb-grp">
+      {/* Single-Row Responsive Toolbar (zero mode switchers) */}
+      <div className="pdf-toolbar" role="toolbar" aria-label="PDF editing tools">
+        <div className="pdf-tb-grp">
+          <button
+            type="button"
+            className="pdf-tb-btn"
+            aria-pressed={railOpen}
+            title="Toggle page thumbnails"
+            onClick={() => setRailOpen((v) => !v)}
+          >
+            <PanelLeft size={14} aria-hidden="true" />
+            <span className="pdf-tb-lbl">Pages</span>
+          </button>
+          <span className="pdf-version-badge" title="Current saved version">
+            v{currentVersionNumber}
+          </span>
+          <span className="pdf-nav-count">
+            {pageCount > 0 ? `${activePageIdx + 1} / ${pageCount}` : statusMsg}
+          </span>
+          {pendingSuggestions.length > 0 ? (
+            <div className="pdf-ai-pending-wrap" role="group" aria-label="Pending AI suggestions">
               <button
                 type="button"
-                className="pdf-tb-btn"
-                aria-pressed={railOpen}
-                title="Toggle page thumbnails"
-                onClick={() => setRailOpen((v) => !v)}
+                className="pdf-ai-pending-pill"
+                title="Jump to next pending AI suggestion"
+                onClick={jumpToNextPendingSuggestion}
               >
-                <PanelLeft size={14} aria-hidden="true" />
-                <span className="pdf-tb-lbl">Pages</span>
-              </button>
-              <span className="pdf-tb-div" aria-hidden="true" />
-              <button
-                type="button"
-                className="pdf-tb-btn"
-                disabled={!canMutate || undoStack.length === 0}
-                title="Undo (Ctrl+Z)"
-                aria-label="Undo"
-                onClick={doUndo}
-              >
-                <Undo2 size={14} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="pdf-tb-btn"
-                disabled={!canMutate || redoStack.length === 0}
-                title="Redo (Ctrl+Y)"
-                aria-label="Redo"
-                onClick={doRedo}
-              >
-                <Redo2 size={14} aria-hidden="true" />
-              </button>
-              <span className="pdf-tb-div" aria-hidden="true" />
-              <button
-                type="button"
-                className="pdf-tb-btn"
-                disabled={!canMutate}
-                aria-pressed={tool === "highlight"}
-                title="Highlight region"
-                onClick={() => setTool((t) => (t === "highlight" ? "select" : "highlight"))}
-              >
-                <Highlighter size={14} aria-hidden="true" />
-                <span className="pdf-tb-lbl">Highlight</span>
-              </button>
-              <div className="pdf-swatches pdf-hide-narrow" role="group" aria-label="Highlight color">
-                {(["yellow", "mint", "blue"] as const).map((sw) => (
-                  <button
-                    key={sw}
-                    type="button"
-                    disabled={!canMutate}
-                    className={`pdf-swatch is-${sw}${swatch === sw ? " is-active" : ""}`}
-                    aria-label={`${sw} highlight`}
-                    onClick={() => {
-                      setSwatch(sw);
-                      setTool("highlight");
-                    }}
-                  />
-                ))}
-              </div>
-              <button
-                type="button"
-                className="pdf-tb-btn"
-                disabled={!canMutate}
-                aria-pressed={tool === "note"}
-                title="Add sticky note"
-                onClick={() => setTool((t) => (t === "note" ? "select" : "note"))}
-              >
-                <StickyNote size={14} aria-hidden="true" />
-                <span className="pdf-tb-lbl">Note</span>
+                <Sparkles size={11} aria-hidden="true" />
+                <span>{pendingSuggestions.length} AI pending</span>
               </button>
               <button
                 type="button"
-                className="pdf-tb-btn"
-                disabled={!canMutate}
-                aria-pressed={tool === "text"}
-                title="Add overlay text box"
-                onClick={() => setTool((t) => (t === "text" ? "select" : "text"))}
+                className="pdf-ai-batch-btn"
+                disabled={!canMutate || isBusySaving}
+                onClick={() => void handleAcceptAllSuggestions()}
               >
-                <Type size={14} aria-hidden="true" />
-                <span className="pdf-tb-lbl">Text</span>
+                Accept all
               </button>
               <button
                 type="button"
-                className="pdf-tb-btn"
-                disabled={!canMutate}
-                aria-pressed={tool === "draw"}
-                title="Freehand draw"
-                onClick={() => setTool((t) => (t === "draw" ? "select" : "draw"))}
+                className="pdf-ai-batch-btn"
+                disabled={isBusySaving || loadState !== "ready"}
+                onClick={() => void handleRejectAllSuggestions()}
               >
-                <PenTool size={14} aria-hidden="true" />
-                <span className="pdf-tb-lbl">Draw</span>
-              </button>
-              <button
-                type="button"
-                className="pdf-tb-btn pdf-hide-narrow"
-                disabled={!canMutate}
-                aria-pressed={tool === "sign"}
-                title="Visual signature stamp (non-X.509)"
-                onClick={() => setTool((t) => (t === "sign" ? "select" : "sign"))}
-              >
-                <Signature size={14} aria-hidden="true" />
-                <span className="pdf-tb-lbl">Sign</span>
-              </button>
-              <button
-                type="button"
-                className="pdf-tb-btn pdf-hide-narrow"
-                disabled={!canMutate}
-                aria-pressed={tool === "whiteout"}
-                title="Whiteout visual cover (does not strip underlying text)"
-                onClick={() => setTool((t) => (t === "whiteout" ? "select" : "whiteout"))}
-              >
-                <Eraser size={14} aria-hidden="true" />
-                <span className="pdf-tb-lbl">Whiteout</span>
+                Reject all
               </button>
             </div>
-            <div className="pdf-tb-grp">
-              <div className="pdf-zoom-seg pdf-hide-narrow" role="group" aria-label="PDF zoom">
-                {(["fit", "75", "100", "125"] as const).map((z) => (
-                  <button
-                    key={z}
-                    type="button"
-                    aria-pressed={zoom === z}
-                    onClick={() => setZoom(z)}
-                  >
-                    {z === "fit" ? "Fit" : `${z}%`}
-                  </button>
-                ))}
-              </div>
-              <div className="pdf-more-wrap">
+          ) : null}
+        </div>
+
+        <div className="pdf-tb-grp">
+          <button
+            type="button"
+            className="pdf-tb-btn"
+            aria-pressed={tool === "select"}
+            title="Select text or region to ask AI"
+            onClick={() => setTool("select")}
+          >
+            <MousePointer2 size={14} aria-hidden="true" />
+            <span className="pdf-tb-lbl">Select</span>
+          </button>
+          <button
+            type="button"
+            className="pdf-tb-btn"
+            disabled={!canMutate}
+            aria-pressed={tool === "highlight"}
+            title="Highlight region"
+            onClick={() => setTool((t) => (t === "highlight" ? "select" : "highlight"))}
+          >
+            <Highlighter size={14} aria-hidden="true" />
+            <span className="pdf-tb-lbl">Highlight</span>
+          </button>
+          <div className="pdf-swatches pdf-hide-narrow" role="group" aria-label="Highlight color">
+            {(["yellow", "mint", "blue"] as const).map((sw) => (
+              <button
+                key={sw}
+                type="button"
+                disabled={!canMutate}
+                className={`pdf-swatch is-${sw}${swatch === sw ? " is-active" : ""}`}
+                aria-label={`${sw} highlight`}
+                onClick={() => {
+                  setSwatch(sw);
+                  setTool("highlight");
+                }}
+              />
+            ))}
+          </div>
+          <button
+            type="button"
+            className="pdf-tb-btn pdf-hide-narrow"
+            disabled={!canMutate}
+            aria-pressed={tool === "whiteout"}
+            title="Whiteout visual cover (does not strip underlying text)"
+            onClick={() => setTool((t) => (t === "whiteout" ? "select" : "whiteout"))}
+          >
+            <Eraser size={14} aria-hidden="true" />
+            <span className="pdf-tb-lbl">Whiteout</span>
+          </button>
+          <button
+            type="button"
+            className="pdf-tb-btn"
+            disabled={!canMutate}
+            aria-pressed={tool === "text"}
+            title="Add overlay text box"
+            onClick={() => setTool((t) => (t === "text" ? "select" : "text"))}
+          >
+            <Type size={14} aria-hidden="true" />
+            <span className="pdf-tb-lbl">Text</span>
+          </button>
+          <button
+            type="button"
+            className="pdf-tb-btn"
+            disabled={!canMutate}
+            aria-pressed={tool === "note"}
+            title="Add sticky note"
+            onClick={() => setTool((t) => (t === "note" ? "select" : "note"))}
+          >
+            <StickyNote size={14} aria-hidden="true" />
+            <span className="pdf-tb-lbl">Note</span>
+          </button>
+          <button
+            type="button"
+            className="pdf-tb-btn"
+            disabled={loadState !== "ready" || isBusySaving}
+            aria-pressed={tool === "comment"}
+            title="Add beside-mark comment"
+            onClick={() => setTool((t) => (t === "comment" ? "select" : "comment"))}
+          >
+            <MessageSquare size={14} aria-hidden="true" />
+            <span className="pdf-tb-lbl">Comment</span>
+          </button>
+          <button
+            type="button"
+            className="pdf-tb-btn"
+            disabled={!canMutate}
+            aria-pressed={tool === "draw"}
+            title="Freehand draw"
+            onClick={() => setTool((t) => (t === "draw" ? "select" : "draw"))}
+          >
+            <PenTool size={14} aria-hidden="true" />
+            <span className="pdf-tb-lbl">Draw</span>
+          </button>
+          <button
+            type="button"
+            className="pdf-tb-btn pdf-hide-narrow"
+            disabled={!canMutate}
+            aria-pressed={tool === "sign"}
+            title="Visual signature stamp (non-X.509)"
+            onClick={() => setTool((t) => (t === "sign" ? "select" : "sign"))}
+          >
+            <Signature size={14} aria-hidden="true" />
+            <span className="pdf-tb-lbl">Sign</span>
+          </button>
+          <span className="pdf-tb-div" aria-hidden="true" />
+          <button
+            type="button"
+            className="pdf-tb-btn"
+            disabled={isBusySaving || loadState !== "ready" || undoStack.length === 0}
+            title={topUndoLabel ? `Undo: ${topUndoLabel} (⌘Z)` : "Undo (⌘Z)"}
+            aria-label="Undo"
+            onClick={() => void doUndo()}
+          >
+            <Undo2 size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="pdf-tb-btn"
+            disabled={isBusySaving || loadState !== "ready" || redoStack.length === 0}
+            title={topRedoLabel ? `Redo: ${topRedoLabel} (⇧⌘Z)` : "Redo (⇧⌘Z)"}
+            aria-label="Redo"
+            onClick={() => void doRedo()}
+          >
+            <Redo2 size={14} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="pdf-tb-grp">
+          <button
+            type="button"
+            className={`pdf-save-btn${isDirty ? " is-dirty" : ""}`}
+            disabled={!editable || !isDirty || isBusySaving || aiSendPhase === "saving"}
+            title={isDirty ? "Save PDF changes (⌘S)" : "All changes saved"}
+            onClick={() => void handleManualSave()}
+          >
+            {aiSendPhase === "saving"
+              ? "Saving before send…"
+              : isBusySaving
+                ? "Saving…"
+                : isDirty
+                  ? "Save"
+                  : "Saved"}
+          </button>
+          <button
+            type="button"
+            className="pdf-tb-btn"
+            aria-pressed={historyOpen}
+            title="History & Unified Undo"
+            onClick={() => setHistoryOpen((v) => !v)}
+          >
+            <HistoryIcon size={14} aria-hidden="true" />
+            <span className="pdf-tb-lbl">
+              {visibleVersions.length > 0 ? `History (${visibleVersions.length})` : "History"}
+            </span>
+          </button>
+
+          <div className="pdf-find-wrap">
+            <Search size={12} aria-hidden="true" />
+            <input
+              ref={findInputRef}
+              type="search"
+              className="pdf-find-input"
+              value={findQuery}
+              onChange={(e) => setFindQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  stepSearch(e.shiftKey ? -1 : 1);
+                }
+              }}
+              placeholder="Find in PDF…"
+              aria-label="Find in PDF"
+            />
+            {findQuery.trim() ? (
+              <>
+                <span className="pdf-find-count">
+                  {searchHits.length > 0 ? `${currentHitIdx + 1} / ${searchHits.length}` : "0 / 0"}
+                </span>
                 <button
                   type="button"
                   className="pdf-tb-btn"
-                  aria-label="More PDF edit tools"
-                  aria-expanded={moreOpen}
-                  onClick={() => setMoreOpen((v) => !v)}
+                  disabled={searchHits.length === 0}
+                  aria-label="Previous match"
+                  onClick={() => stepSearch(-1)}
                 >
-                  <MoreHorizontal size={14} aria-hidden="true" />
+                  <ChevronUp size={12} aria-hidden="true" />
                 </button>
-                {moreOpen ? (
-                  <div className="pdf-pop" role="menu">
-                    <button
-                      type="button"
-                      disabled={!canMutate}
-                      className={`pdf-pop-item${tool === "sign" ? " is-active" : ""}`}
-                      onClick={() => { setTool("sign"); setMoreOpen(false); }}
-                    >
-                      <span>Sign (visual stamp)</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!canMutate}
-                      className={`pdf-pop-item${tool === "whiteout" ? " is-active" : ""}`}
-                      onClick={() => { setTool("whiteout"); setMoreOpen(false); }}
-                    >
-                      <span>Whiteout</span>
-                    </button>
-                    <div className="pdf-pop-sep" />
-                    <span className="pdf-pop-lbl">Zoom</span>
-                    {(["fit", "75", "100", "125"] as const).map((z) => (
-                      <button
-                        key={z}
-                        type="button"
-                        className={`pdf-pop-item${zoom === z ? " is-active" : ""}`}
-                        onClick={() => { setZoom(z); setMoreOpen(false); }}
-                      >
-                        <span>{z === "fit" ? "Fit width" : `${z}%`}</span>
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="pdf-tb-grp">
-              <button
-                type="button"
-                className="pdf-tb-btn"
-                aria-pressed={railOpen}
-                title="Toggle page thumbnails"
-                onClick={() => setRailOpen((v) => !v)}
-              >
-                <PanelLeft size={14} aria-hidden="true" />
-                <span className="pdf-tb-lbl">Pages</span>
-              </button>
-              <button
-                type="button"
-                className="pdf-tb-btn"
-                disabled={activePageIdx <= 0}
-                aria-label="Previous page"
-                onClick={() => scrollToPage(activePageIdx - 1)}
-              >
-                <ChevronLeft size={14} aria-hidden="true" />
-              </button>
-              <span className="pdf-nav-count">
-                {pageCount > 0 ? `${activePageIdx + 1} / ${pageCount}` : statusMsg}
-              </span>
-              <button
-                type="button"
-                className="pdf-tb-btn"
-                disabled={activePageIdx >= pageCount - 1}
-                aria-label="Next page"
-                onClick={() => scrollToPage(activePageIdx + 1)}
-              >
-                <ChevronRight size={14} aria-hidden="true" />
-              </button>
-            </div>
+                <button
+                  type="button"
+                  className="pdf-tb-btn"
+                  disabled={searchHits.length === 0}
+                  aria-label="Next match"
+                  onClick={() => stepSearch(1)}
+                >
+                  <ChevronDown size={12} aria-hidden="true" />
+                </button>
+              </>
+            ) : null}
+          </div>
 
-            <div className="pdf-tb-grp">
-              <div className="pdf-find-wrap">
-                <Search size={12} aria-hidden="true" />
-                <input
-                  ref={findInputRef}
-                  type="search"
-                  className="pdf-find-input"
-                  value={findQuery}
-                  onChange={(e) => setFindQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      stepSearch(e.shiftKey ? -1 : 1);
-                    }
+          <div className="pdf-zoom-seg pdf-hide-narrow" role="group" aria-label="PDF zoom">
+            {(["fit", "75", "100", "125"] as const).map((z) => (
+              <button
+                key={z}
+                type="button"
+                aria-pressed={zoom === z}
+                onClick={() => setZoom(z)}
+              >
+                {z === "fit" ? "Fit" : `${z}%`}
+              </button>
+            ))}
+          </div>
+          <div className="pdf-more-wrap">
+            <button
+              type="button"
+              className="pdf-tb-btn"
+              aria-label="More PDF edit tools"
+              aria-expanded={moreOpen}
+              onClick={() => setMoreOpen((v) => !v)}
+            >
+              <MoreHorizontal size={14} aria-hidden="true" />
+            </button>
+            {moreOpen ? (
+              <div className="pdf-pop" role="menu">
+                <button
+                  type="button"
+                  disabled={!canMutate}
+                  className={`pdf-pop-item${tool === "sign" ? " is-active" : ""}`}
+                  onClick={() => {
+                    setTool("sign");
+                    setMoreOpen(false);
                   }}
-                  placeholder="Find in PDF…"
-                  aria-label="Find in PDF"
-                />
-                {findQuery.trim() ? (
-                  <>
-                    <span className="pdf-find-count">
-                      {searchHits.length > 0 ? `${currentHitIdx + 1} / ${searchHits.length}` : "0 / 0"}
-                    </span>
-                    <button
-                      type="button"
-                      className="pdf-tb-btn"
-                      disabled={searchHits.length === 0}
-                      aria-label="Previous match"
-                      onClick={() => stepSearch(-1)}
-                    >
-                      <ChevronUp size={12} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      className="pdf-tb-btn"
-                      disabled={searchHits.length === 0}
-                      aria-label="Next match"
-                      onClick={() => stepSearch(1)}
-                    >
-                      <ChevronDown size={12} aria-hidden="true" />
-                    </button>
-                  </>
-                ) : null}
-              </div>
-
-              <div className="pdf-zoom-seg pdf-hide-narrow" role="group" aria-label="PDF zoom">
+                >
+                  <span>Sign (visual stamp)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!canMutate}
+                  className={`pdf-pop-item${tool === "whiteout" ? " is-active" : ""}`}
+                  onClick={() => {
+                    setTool("whiteout");
+                    setMoreOpen(false);
+                  }}
+                >
+                  <span>Whiteout</span>
+                </button>
+                <div className="pdf-pop-sep" />
+                <span className="pdf-pop-lbl">Zoom</span>
                 {(["fit", "75", "100", "125"] as const).map((z) => (
                   <button
                     key={z}
                     type="button"
-                    aria-pressed={zoom === z}
-                    onClick={() => setZoom(z)}
+                    className={`pdf-pop-item${zoom === z ? " is-active" : ""}`}
+                    onClick={() => {
+                      setZoom(z);
+                      setMoreOpen(false);
+                    }}
                   >
-                    {z === "fit" ? "Fit" : `${z}%`}
+                    <span>{z === "fit" ? "Fit width" : `${z}%`}</span>
                   </button>
                 ))}
               </div>
-            </div>
-          </>
-        )}
+            ) : null}
+          </div>
+        </div>
       </div>
 
       {/* Cryptographically signed PDF decision banner */}
@@ -1192,6 +2712,21 @@ export function PdfFileViewer({
         </div>
       ) : null}
 
+      {/* Inline action/save error notice */}
+      {actionError ? (
+        <div className="pdf-subbar is-error" role="alert">
+          <div className="pdf-subbar-left">
+            <AlertCircle size={13} aria-hidden="true" />
+            <span>{actionError}</span>
+          </div>
+          <div className="pdf-subbar-actions">
+            <Button size="xs" variant="ghost" onClick={() => setActionError(null)}>
+              Dismiss
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       {/* Honest Whiteout Framing Sub-bar */}
       {editable && tool === "whiteout" ? (
         <div className="pdf-subbar" role="status">
@@ -1217,7 +2752,7 @@ export function PdfFileViewer({
         />
       ) : null}
 
-      {/* Main Split: Collapsible Thumbnail Rail + Continuous PDF Stage */}
+      {/* Main Split: Collapsible Thumbnail Rail + Stage Shell + History Drawer */}
       <div className="pdf-workspace">
         <aside
           className={`pdf-rail${!railOpen || loadState !== "ready" ? " is-collapsed" : ""}`}
@@ -1286,82 +2821,225 @@ export function PdfFileViewer({
           </div>
         </aside>
 
-        <div className="pdf-stage" ref={stageRef}>
-          {loadState === "encrypted" ? (
-            <div className="pdf-state-card" role="region" aria-label="Unlock encrypted PDF">
-              <Lock size={22} aria-hidden="true" />
-              <h3>Password-protected PDF</h3>
-              <p>Enter the document password to view or edit {title}.</p>
-              <form
-                className="pdf-unlock-form"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!passwordInput) return;
-                  setUnlockedPassword(passwordInput);
-                }}
-              >
-                <input
-                  type="password"
-                  className="pdf-unlock-input"
-                  value={passwordInput}
-                  onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="Document password"
-                  aria-label="PDF password"
-                />
-                <Button type="submit" size="xs" variant="primary">
-                  Unlock
-                </Button>
-              </form>
-              {passwordError ? <p role="alert">{passwordError}</p> : null}
-            </div>
-          ) : loadState === "ready" && snapshot.pages.length > 0 ? (
-            snapshot.pages.map((item, idx) => {
-              const docForPage =
-                item.origin === "inserted" && item.extraSourceId
-                  ? extraPdfDocs.get(item.extraSourceId) ?? null
-                  : pdfDoc;
-              const pageHits = hitsByPage.get(item.id) ?? { hits: [], offset: 0 };
-              return (
-                <PdfPageSheet
-                  key={item.id}
-                  pdfDoc={docForPage}
-                  title={title}
-                  item={item}
-                  displayNumber={idx + 1}
-                  zoomWidthPx={zoomWidthPx}
-                  editable={editable}
-                  saving={isBusySaving}
-                  activeTool={tool}
-                  highlightSwatch={swatch}
-                  annotations={snapshot.annotations.filter((a) => a.pageId === item.id)}
-                  searchHits={pageHits.hits}
-                  currentHitIndex={currentHitIdx}
-                  hitOffset={pageHits.offset}
-                  formFieldsByName={formFieldsByName}
-                  formValues={snapshot.formValues}
-                  onFormChange={handleFormChange}
-                  onAddAnnotation={handleAddAnnotation}
-                  onUpdateAnnotationText={handleUpdateAnnotationText}
-                  onDeleteAnnotation={handleDeleteAnnotation}
-                  onSelectPage={() => setActivePageIdx(idx)}
-                  registerPageEl={registerPageEl}
-                  onViewportGeometry={handleViewportGeometry}
-                />
-              );
-            })
-          ) : (
-            <div className="file-pdf-page" role="document">
-              <canvas aria-label={`${title} first page`} />
-              <small>{statusMsg}</small>
-              {loadState === "error" && onOpenDefault ? (
-                <Button size="xs" variant="secondary" onClick={() => onOpenDefault(file.path)}>
-                  Open in default app
-                </Button>
-              ) : null}
-            </div>
-          )}
+        <div className="pdf-stage-shell" ref={stageShellRef}>
+          <div className="pdf-stage" ref={stageRef}>
+            {loadState === "encrypted" ? (
+              <div className="pdf-state-card" role="region" aria-label="Unlock encrypted PDF">
+                <Lock size={22} aria-hidden="true" />
+                <h3>Password-protected PDF</h3>
+                <p>Enter the document password to view or edit {title}.</p>
+                <form
+                  className="pdf-unlock-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!passwordInput) return;
+                    setUnlockedPassword(passwordInput);
+                  }}
+                >
+                  <input
+                    type="password"
+                    className="pdf-unlock-input"
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder="Document password"
+                    aria-label="PDF password"
+                  />
+                  <Button type="submit" size="xs" variant="primary">
+                    Unlock
+                  </Button>
+                </form>
+                {passwordError ? <p role="alert">{passwordError}</p> : null}
+              </div>
+            ) : loadState === "ready" && snapshot.pages.length > 0 ? (
+              snapshot.pages.map((item, idx) => {
+                const docForPage =
+                  item.origin === "inserted" && item.extraSourceId
+                    ? extraPdfDocs.get(item.extraSourceId) ?? null
+                    : pdfDoc;
+                const pageHits = hitsByPage.get(item.id) ?? { hits: [], offset: 0 };
+                return (
+                  <PdfPageSheet
+                    key={item.id}
+                    pdfDoc={docForPage}
+                    title={title}
+                    item={item}
+                    displayNumber={idx + 1}
+                    zoomWidthPx={zoomWidthPx}
+                    editable={editable}
+                    saving={isBusySaving}
+                    activeTool={tool}
+                    highlightSwatch={swatch}
+                    annotations={snapshot.annotations.filter((a) => a.pageId === item.id)}
+                    searchHits={pageHits.hits}
+                    currentHitIndex={currentHitIdx}
+                    hitOffset={pageHits.offset}
+                    formFieldsByName={formFieldsByName}
+                    formValues={snapshot.formValues}
+                    onFormChange={handleFormChange}
+                    onAddAnnotation={handleAddAnnotation}
+                    onUpdateAnnotationText={handleUpdateAnnotationText}
+                    onDeleteAnnotation={handleDeleteAnnotation}
+                    onSelectPage={() => setActivePageIdx(idx)}
+                    registerPageEl={registerPageEl}
+                    onViewportGeometry={handleViewportGeometry}
+                    suggestions={effectiveSuggestions}
+                    suggestionsBusy={isBusySaving}
+                    activeSuggestionId={activeSuggestionId}
+                    onAcceptSuggestion={(sug) => void handleAcceptSuggestion(sug)}
+                    onRejectSuggestion={(sug) => void handleRejectSuggestion(sug)}
+                    onFollowUpSuggestion={handleFollowUpSuggestion}
+                    marks={marks}
+                    activeMarkId={activeMarkId}
+                    draftAnchor={draftAnchor}
+                    onSelectMark={(markId) => {
+                      setDraftAnchor(null);
+                      setActiveMarkId(markId);
+                      setCardMinimized(false);
+                      setCardJumpSeq((s) => s + 1);
+                    }}
+                    activeSelection={inlineSelection}
+                    onSelectRegion={(sel) => {
+                      setInlineInitialPrompt("");
+                      setInlineSelection(sel);
+                      setAiSendError(null);
+                      if (aiSendPhase === "error") setAiSendPhase("idle");
+                    }}
+                    onClearSelection={() => setInlineSelection(null)}
+                    onStartCommentAnchor={(anchor) => {
+                      setInlineSelection(null);
+                      setActiveMarkId(null);
+                      setDraftAnchor(anchor);
+                      setCardMinimized(false);
+                      setCardJumpSeq((s) => s + 1);
+                      setTool("select");
+                    }}
+                  />
+                );
+              })
+            ) : (
+              <div className="file-pdf-page" role="document">
+                <canvas aria-label={`${title} first page`} />
+                <small>{statusMsg}</small>
+                {loadState === "error" && onOpenDefault ? (
+                  <Button size="xs" variant="secondary" onClick={() => onOpenDefault(file.path)}>
+                    Open in default app
+                  </Button>
+                ) : null}
+              </div>
+            )}
+          </div>
+
+          {/* Select-to-Ask AI Popover */}
+          <PdfInlineAskPopover
+            open={Boolean(inlineSelection)}
+            selection={inlineSelection}
+            anchorBounds={popoverBounds.anchor}
+            containerBounds={popoverBounds.container}
+            targets={deliveryTargets}
+            selectedLinkId={selectedLinkId}
+            onSelectLinkId={handleSelectLinkId}
+            deliveryUnavailableReason={delivery?.unavailableReason ?? null}
+            dirty={isDirty}
+            phase={aiSendPhase}
+            errorMessage={aiSendError}
+            initialPrompt={inlineInitialPrompt}
+            onSend={async (prompt, target) => {
+              await sendPromptToAgent({
+                prompt,
+                target,
+                selection: inlineSelection,
+              });
+              setInlineSelection(null);
+              setActiveSuggestionId(null);
+            }}
+            onSwitchToComment={(sel) => {
+              setInlineSelection(null);
+              setActiveMarkId(null);
+              setDraftAnchor({
+                page: sel.page,
+                x: sel.rect.x,
+                y: sel.rect.y,
+                width: sel.rect.width,
+                height: sel.rect.height,
+                ...(sel.anchorKey ? { key: sel.anchorKey } : {}),
+                ...(sel.quote ? { quote: sel.quote } : {}),
+              });
+              setCardMinimized(false);
+              setCardJumpSeq((s) => s + 1);
+            }}
+            onClose={() => {
+              setInlineSelection(null);
+              setActiveSuggestionId(null);
+            }}
+          />
+
+          {/* Beside-Mark T-653 Floating Comment Card */}
+          <PdfMarkFloatingCard
+            stageRef={stageShellRef}
+            scrollRef={stageRef}
+            positionKey={file.path}
+            pageCount={pageCount}
+            displayWidth={zoomWidthPx}
+            zoom={ZOOM_FACTOR[zoom]}
+            jumpSeq={cardJumpSeq}
+            activeMark={activeMark}
+            draftAnchor={draftAnchor}
+            nextMarkNumber={nextMarkNumber}
+            minimized={cardMinimized}
+            onMinimize={() => setCardMinimized(true)}
+            onRestore={() => setCardMinimized(false)}
+            onClose={() => {
+              setActiveMarkId(null);
+              setDraftAnchor(null);
+              setCardMinimized(false);
+            }}
+            targets={deliveryTargets}
+            selectedLinkId={selectedLinkId}
+            onSelectLinkId={handleSelectLinkId}
+            dirty={isDirty}
+            sendPhase={aiSendPhase}
+            sendError={aiSendError}
+            busy={isBusySaving}
+            onCreateMark={handleCreateMark}
+            onReplyMark={handleReplyMark}
+            onResolveMark={handleResolveMark}
+            onDeleteMark={handleDeleteMark}
+          />
         </div>
+
+        {/* Unified History & Undo Drawer */}
+        <PdfHistoryDrawer
+          open={historyOpen}
+          onClose={() => setHistoryOpen(false)}
+          undoEntries={undoStack}
+          redoEntries={redoStack}
+          canUndo={!isBusySaving && loadState === "ready" && undoStack.length > 0}
+          canRedo={!isBusySaving && loadState === "ready" && redoStack.length > 0}
+          onUndo={() => void doUndo()}
+          onRedo={() => void doRedo()}
+          versions={visibleVersions}
+          currentVersionNumber={currentVersionNumber}
+          pendingSuggestionsCount={pendingSuggestions.length}
+          restoringVersion={restoringVersion}
+          busy={isBusySaving}
+          onRestoreVersion={(ver) => void handleRestoreVersion(ver)}
+        />
       </div>
+
+      {/* Always-present Docked Ambient AI Bar (Cmd/Ctrl+K) */}
+      <PdfAmbientAiBar
+        targets={deliveryTargets}
+        selectedLinkId={selectedLinkId}
+        onSelectLinkId={handleSelectLinkId}
+        deliveryUnavailableReason={delivery?.unavailableReason ?? null}
+        dirty={isDirty}
+        phase={aiSendPhase}
+        errorMessage={aiSendError}
+        scopeRef={containerRef}
+        onSend={async (prompt, target) => {
+          await sendPromptToAgent({ prompt, target });
+        }}
+      />
 
       {/* Status Footer */}
       <footer className="pdf-footer">
@@ -1374,13 +3052,13 @@ export function PdfFileViewer({
         <span>
           {editable
             ? isBusySaving
-              ? "Edit mode · saving…"
+              ? "Saving…"
               : isDirty
                 ? isStructural
-                  ? "Edit mode · structural save"
-                  : "Edit mode · unsaved changes"
-                : "Edit mode"
-            : "Read mode"}
+                  ? "Unsaved · structural save"
+                  : "Unsaved changes"
+                : "Saved"
+            : "Read-only"}
         </span>
       </footer>
     </section>

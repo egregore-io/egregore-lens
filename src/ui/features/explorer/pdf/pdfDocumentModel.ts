@@ -17,6 +17,11 @@ import {
   rgb as pdfRgb,
   type PDFPage,
 } from "@cantoo/pdf-lib";
+import type {
+  ReviewSuggestion,
+  ReviewSuggestionRect,
+  ReviewSuggestionStatus,
+} from "@/runtime/types/reviews";
 import {
   loadPdfForEditWithEncryptionPreservation,
   savePdfWithEncryptionPreservation,
@@ -26,6 +31,7 @@ export type PdfTool =
   | "select"
   | "highlight"
   | "note"
+  | "comment"
   | "text"
   | "draw"
   | "sign"
@@ -62,6 +68,7 @@ export type PdfAnnotation =
       width: number;
       height: number;
       swatch: HighlightSwatch;
+      suggestionId?: string;
     }
   | {
       id: string;
@@ -70,6 +77,7 @@ export type PdfAnnotation =
       x: number;
       y: number;
       text: string;
+      suggestionId?: string;
     }
   | {
       id: string;
@@ -81,6 +89,7 @@ export type PdfAnnotation =
       height: number;
       text: string;
       fontSize: number;
+      suggestionId?: string;
     }
   | {
       id: string;
@@ -88,6 +97,7 @@ export type PdfAnnotation =
       kind: "draw";
       points: PdfPoint[];
       strokeWidth: number;
+      suggestionId?: string;
     }
   | {
       id: string;
@@ -97,6 +107,7 @@ export type PdfAnnotation =
       y: number;
       width: number;
       height: number;
+      suggestionId?: string;
     }
   | {
       id: string;
@@ -108,6 +119,7 @@ export type PdfAnnotation =
       height: number;
       pngDataUrl: string;
       label: string;
+      suggestionId?: string;
     };
 
 export interface PdfFormFieldMeta {
@@ -122,6 +134,24 @@ export interface PdfEditSnapshot {
   pages: PdfPageItem[];
   annotations: PdfAnnotation[];
   formValues: Record<string, string | boolean>;
+  acceptedSuggestionIds?: string[];
+  rejectedSuggestionIds?: string[];
+  suggestionStates?: Record<string, ReviewSuggestionStatus>;
+}
+
+export type PdfUndoEntryKind = "manual" | "ai_accept" | "ai_reject" | "restore";
+
+export interface PdfUndoSuggestionChange {
+  id: string;
+  prevStatus: ReviewSuggestionStatus;
+  nextStatus: ReviewSuggestionStatus;
+}
+
+export interface PdfUndoEntry {
+  snapshot: PdfEditSnapshot;
+  label: string;
+  kind: PdfUndoEntryKind;
+  suggestionChange?: PdfUndoSuggestionChange;
 }
 
 export const HIGHLIGHT_RGB: Record<HighlightSwatch, [number, number, number]> = {
@@ -147,6 +177,7 @@ export function createInitialSnapshot(
     pages,
     annotations: [],
     formValues: { ...initialFormValues },
+    suggestionStates: {},
   };
 }
 
@@ -159,6 +190,15 @@ export function cloneSnapshot(snapshot: PdfEditSnapshot): PdfEditSnapshot {
         : { ...a },
     ),
     formValues: { ...snapshot.formValues },
+    ...(snapshot.suggestionStates
+      ? { suggestionStates: { ...snapshot.suggestionStates } }
+      : {}),
+    ...(snapshot.acceptedSuggestionIds
+      ? { acceptedSuggestionIds: [...snapshot.acceptedSuggestionIds] }
+      : {}),
+    ...(snapshot.rejectedSuggestionIds
+      ? { rejectedSuggestionIds: [...snapshot.rejectedSuggestionIds] }
+      : {}),
   };
 }
 
@@ -176,8 +216,302 @@ export function hasStructuralPageChanges(
   return false;
 }
 
+function normalizeSnapshotForCompare(snapshot: PdfEditSnapshot): PdfEditSnapshot {
+  return {
+    pages: snapshot.pages,
+    annotations: snapshot.annotations,
+    formValues: snapshot.formValues,
+    suggestionStates: snapshot.suggestionStates ?? {},
+    ...(snapshot.acceptedSuggestionIds?.length
+      ? { acceptedSuggestionIds: snapshot.acceptedSuggestionIds }
+      : {}),
+    ...(snapshot.rejectedSuggestionIds?.length
+      ? { rejectedSuggestionIds: snapshot.rejectedSuggestionIds }
+      : {}),
+  };
+}
+
 export function snapshotsEqual(a: PdfEditSnapshot, b: PdfEditSnapshot): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  return (
+    JSON.stringify(normalizeSnapshotForCompare(a)) ===
+    JSON.stringify(normalizeSnapshotForCompare(b))
+  );
+}
+
+/**
+ * Compare only the fields serialized by `applyPdfEditsToBytes` (`pages`, `annotations`,
+ * `formValues`) so rejecting a suggestion without accepting/editing does not mark binary PDF bytes dirty.
+ */
+export function hasBinaryPdfSnapshotChanges(
+  a: PdfEditSnapshot,
+  b: PdfEditSnapshot,
+): boolean {
+  return (
+    JSON.stringify({
+      pages: a.pages,
+      annotations: a.annotations,
+      formValues: a.formValues,
+    }) !==
+    JSON.stringify({
+      pages: b.pages,
+      annotations: b.annotations,
+      formValues: b.formValues,
+    })
+  );
+}
+
+const DEFAULT_SUGGESTION_RECT: ReviewSuggestionRect = {
+  x: 0.08,
+  y: 0.08,
+  width: 0.52,
+  height: 0.05,
+};
+
+function clampUnit(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
+
+export function normalizeSuggestionRect(
+  rect: ReviewSuggestionRect | null | undefined,
+  fallback: ReviewSuggestionRect = DEFAULT_SUGGESTION_RECT,
+): ReviewSuggestionRect {
+  const src = rect ?? fallback;
+  const x = clampUnit(src.x);
+  const y = clampUnit(src.y);
+  const width = Math.max(0.02, Math.min(1 - x, Number.isFinite(src.width) ? src.width : fallback.width));
+  const height = Math.max(0.02, Math.min(1 - y, Number.isFinite(src.height) ? src.height : fallback.height));
+  return { x, y, width, height };
+}
+
+function resolveHighlightSwatch(payload: Record<string, unknown> | undefined): HighlightSwatch {
+  const raw = payload?.swatch ?? payload?.color;
+  if (raw === "mint" || raw === "blue" || raw === "yellow") return raw;
+  return "yellow";
+}
+
+function resolveFontSize(payload: Record<string, unknown> | undefined): number {
+  const raw = payload?.fontSize ?? payload?.font_size;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return Math.max(8, Math.min(36, raw));
+  }
+  return 12;
+}
+
+/**
+ * Convert an accepted `ReviewSuggestion` into concrete `PdfAnnotation[]` entries
+ * tagged with `suggestionId` so Undo removes them cleanly.
+ * Note: pending and rejected suggestions are never converted or serialized into PDF bytes.
+ */
+export function suggestionToPdfAnnotations(
+  suggestion: ReviewSuggestion,
+  pageId: string,
+): PdfAnnotation[] {
+  const r = normalizeSuggestionRect(suggestion.rect);
+  const fontSize = resolveFontSize(suggestion.payload);
+
+  switch (suggestion.kind) {
+    case "text_replace": {
+      const out: PdfAnnotation[] = [
+        {
+          id: `sug-${suggestion.id}-wo`,
+          pageId,
+          kind: "whiteout",
+          x: r.x,
+          y: r.y,
+          width: r.width,
+          height: r.height,
+          suggestionId: suggestion.id,
+        },
+      ];
+      if (suggestion.after_text.length > 0) {
+        out.push({
+          id: `sug-${suggestion.id}-txt`,
+          pageId,
+          kind: "text",
+          x: r.x,
+          y: r.y,
+          width: Math.max(0.16, Math.min(1 - r.x, r.width)),
+          height: Math.max(0.035, r.height),
+          text: suggestion.after_text,
+          fontSize,
+          suggestionId: suggestion.id,
+        });
+      }
+      return out;
+    }
+    case "text_insert": {
+      const text = suggestion.after_text || suggestion.summary;
+      if (!text) return [];
+      return [
+        {
+          id: `sug-${suggestion.id}-txt`,
+          pageId,
+          kind: "text",
+          x: r.x,
+          y: r.y,
+          width: Math.max(0.18, Math.min(1 - r.x, r.width)),
+          height: Math.max(0.04, r.height),
+          text,
+          fontSize,
+          suggestionId: suggestion.id,
+        },
+      ];
+    }
+    case "highlight":
+      return [
+        {
+          id: `sug-${suggestion.id}-hl`,
+          pageId,
+          kind: "highlight",
+          x: r.x,
+          y: r.y,
+          width: r.width,
+          height: r.height,
+          swatch: resolveHighlightSwatch(suggestion.payload),
+          suggestionId: suggestion.id,
+        },
+      ];
+    case "whiteout":
+      return [
+        {
+          id: `sug-${suggestion.id}-wo`,
+          pageId,
+          kind: "whiteout",
+          x: r.x,
+          y: r.y,
+          width: r.width,
+          height: r.height,
+          suggestionId: suggestion.id,
+        },
+      ];
+    case "note": {
+      const text = suggestion.after_text || suggestion.summary;
+      if (!text) return [];
+      return [
+        {
+          id: `sug-${suggestion.id}-note`,
+          pageId,
+          kind: "note",
+          x: Math.min(0.74, r.x),
+          y: Math.min(0.86, r.y),
+          text,
+          suggestionId: suggestion.id,
+        },
+      ];
+    }
+    case "form_value":
+    case "pdf_patch":
+    default:
+      return [];
+  }
+}
+
+export function suggestionToFormValueUpdate(
+  suggestion: ReviewSuggestion,
+): { fieldName: string; fieldValue: string | boolean } | null {
+  if (suggestion.kind !== "form_value") return null;
+  const payload = suggestion.payload ?? {};
+  const rawName =
+    typeof payload.fieldName === "string"
+      ? payload.fieldName
+      : typeof payload.field_name === "string"
+        ? payload.field_name
+        : typeof payload.name === "string"
+          ? payload.name
+          : suggestion.anchor_key;
+  const fieldName = rawName.trim();
+  if (!fieldName) return null;
+  const rawValue =
+    typeof payload.fieldValue === "string" || typeof payload.fieldValue === "boolean"
+      ? payload.fieldValue
+      : typeof payload.value === "string" || typeof payload.value === "boolean"
+        ? payload.value
+        : suggestion.after_text;
+  return { fieldName, fieldValue: rawValue };
+}
+
+function setSuggestionStateOnDraft(
+  draft: PdfEditSnapshot,
+  suggestionId: string,
+  status: ReviewSuggestionStatus,
+): void {
+  const states: Record<string, ReviewSuggestionStatus> = {
+    ...(draft.suggestionStates ?? {}),
+  };
+  if (status === "pending") {
+    delete states[suggestionId];
+  } else {
+    states[suggestionId] = status;
+  }
+  draft.suggestionStates = states;
+
+  const accepted = new Set(
+    (draft.acceptedSuggestionIds ?? []).filter((id) => id !== suggestionId),
+  );
+  const rejected = new Set(
+    (draft.rejectedSuggestionIds ?? []).filter((id) => id !== suggestionId),
+  );
+  if (status === "accepted") accepted.add(suggestionId);
+  if (status === "rejected") rejected.add(suggestionId);
+
+  if (accepted.size > 0 || draft.acceptedSuggestionIds !== undefined) {
+    draft.acceptedSuggestionIds = [...accepted];
+  }
+  if (rejected.size > 0 || draft.rejectedSuggestionIds !== undefined) {
+    draft.rejectedSuggestionIds = [...rejected];
+  }
+}
+
+/**
+ * Accept a tracked `ReviewSuggestion` into a cloned `PdfEditSnapshot`:
+ * adds its concrete annotations / AcroForm update and records `status = "accepted"`.
+ */
+export function applySuggestionToSnapshot(
+  snapshot: PdfEditSnapshot,
+  suggestion: ReviewSuggestion,
+  pageId: string,
+): PdfEditSnapshot {
+  const next = cloneSnapshot(snapshot);
+  next.annotations = next.annotations.filter((a) => a.suggestionId !== suggestion.id);
+  const generated = suggestionToPdfAnnotations(suggestion, pageId);
+  if (generated.length > 0) {
+    next.annotations.push(...generated);
+  }
+  const formUpdate = suggestionToFormValueUpdate(suggestion);
+  if (formUpdate) {
+    next.formValues[formUpdate.fieldName] = formUpdate.fieldValue;
+  }
+  setSuggestionStateOnDraft(next, suggestion.id, "accepted");
+  return next;
+}
+
+/**
+ * Reject a tracked `ReviewSuggestion` in a cloned `PdfEditSnapshot`:
+ * strips any annotations tagged with `suggestionId` and records `status = "rejected"`.
+ */
+export function rejectSuggestionInSnapshot(
+  snapshot: PdfEditSnapshot,
+  suggestionId: string,
+): PdfEditSnapshot {
+  const next = cloneSnapshot(snapshot);
+  next.annotations = next.annotations.filter((a) => a.suggestionId !== suggestionId);
+  setSuggestionStateOnDraft(next, suggestionId, "rejected");
+  return next;
+}
+
+/**
+ * Revert a suggestion in a cloned `PdfEditSnapshot` (e.g., on Undo) back to `prevStatus`.
+ */
+export function revertSuggestionInSnapshot(
+  snapshot: PdfEditSnapshot,
+  suggestionId: string,
+  prevStatus: ReviewSuggestionStatus = "pending",
+): PdfEditSnapshot {
+  const next = cloneSnapshot(snapshot);
+  next.annotations = next.annotations.filter((a) => a.suggestionId !== suggestionId);
+  setSuggestionStateOnDraft(next, suggestionId, prevStatus);
+  return next;
 }
 
 /**

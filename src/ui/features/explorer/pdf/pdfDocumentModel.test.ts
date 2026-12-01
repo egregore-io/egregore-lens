@@ -13,16 +13,25 @@ import {
   StandardFonts,
   degrees,
 } from "@cantoo/pdf-lib";
+import type { ReviewSuggestion } from "@/runtime/types/reviews";
 import {
   applyPdfEditsToBytes,
+  applySuggestionToSnapshot,
   buildPageViewportGeometry,
+  cloneSnapshot,
   createInitialSnapshot,
   detectDigitalSignatureBytes,
   getPageViewportGeometry,
+  hasBinaryPdfSnapshotChanges,
   hasStructuralPageChanges,
   inspectPdfMetadata,
+  rejectSuggestionInSnapshot,
+  revertSuggestionInSnapshot,
+  snapshotsEqual,
+  suggestionToPdfAnnotations,
   viewportNormRectToPdfRect,
   viewportNormToPdfPoint,
+  type PdfUndoEntry,
 } from "./pdfDocumentModel";
 
 async function makeFixturePdf(): Promise<Uint8Array> {
@@ -542,5 +551,156 @@ describe("pdfDocumentModel", () => {
     const outLatin1 = new TextDecoder("latin1").decode(output.bytes);
     expect(outLatin1).toContain("T584-INDIRECT-DECODEPARMS-XMP");
     expect(outLatin1).not.toContain("T584-OBJSTM-SECRET");
+  });
+
+  it("converts tracked ReviewSuggestions by kind and keeps pending/rejected changes out of saved PDF bytes", async () => {
+    const baseBytes = await makeFixturePdf();
+    const meta = await inspectPdfMetadata(baseBytes);
+    const initialFormValues = Object.fromEntries(meta.formFields.map((f) => [f.name, f.value]));
+    const baseline = createInitialSnapshot(meta.pageCount, initialFormValues);
+
+    const makeSug = (overrides: Partial<ReviewSuggestion>): ReviewSuggestion => ({
+      id: "SUG-1",
+      path: "/tmp/nda.pdf",
+      thread_id: null,
+      author: "trisha",
+      summary: "Tighten clause",
+      base_hash: "abc",
+      kind: "text_replace",
+      page: 1,
+      rect: { x: 0.1, y: 0.2, width: 0.45, height: 0.05 },
+      before_text: "2.4x under burst load",
+      after_text: "3.1x under peak load",
+      anchor_key: "p1:b1",
+      payload: {},
+      status: "pending",
+      created_at: 1000,
+      updated_at: 1000,
+      ...overrides,
+    });
+
+    // 1. Verify suggestionToPdfAnnotations mapping across kinds
+    const replaceAnns = suggestionToPdfAnnotations(makeSug({ id: "SUG-R" }), "src-0");
+    expect(replaceAnns).toHaveLength(2);
+    expect(replaceAnns[0]).toMatchObject({
+      kind: "whiteout",
+      pageId: "src-0",
+      suggestionId: "SUG-R",
+    });
+    expect(replaceAnns[1]).toMatchObject({
+      kind: "text",
+      pageId: "src-0",
+      text: "3.1x under peak load",
+      suggestionId: "SUG-R",
+    });
+
+    expect(
+      suggestionToPdfAnnotations(
+        makeSug({ id: "SUG-I", kind: "text_insert", rect: null, after_text: "Inserted clause" }),
+        "src-0",
+      ),
+    ).toMatchObject([{ kind: "text", text: "Inserted clause", suggestionId: "SUG-I" }]);
+
+    expect(
+      suggestionToPdfAnnotations(
+        makeSug({ id: "SUG-H", kind: "highlight", payload: { swatch: "mint" } }),
+        "src-0",
+      ),
+    ).toMatchObject([{ kind: "highlight", swatch: "mint", suggestionId: "SUG-H" }]);
+
+    expect(
+      suggestionToPdfAnnotations(makeSug({ id: "SUG-W", kind: "whiteout" }), "src-0"),
+    ).toMatchObject([{ kind: "whiteout", suggestionId: "SUG-W" }]);
+
+    expect(
+      suggestionToPdfAnnotations(
+        makeSug({ id: "SUG-N", kind: "note", after_text: "", summary: "Check cap" }),
+        "src-0",
+      ),
+    ).toMatchObject([{ kind: "note", text: "Check cap", suggestionId: "SUG-N" }]);
+
+    // 2. Pending or rejected suggestions are NEVER baked into saved PDF bytes
+    const pendingBytes = await applyPdfEditsToBytes(baseBytes, baseline, {
+      initialFormValues,
+    });
+    const rejectedSnap = rejectSuggestionInSnapshot(baseline, "SUG-R");
+    expect(rejectedSnap.suggestionStates?.["SUG-R"]).toBe("rejected");
+    expect(hasBinaryPdfSnapshotChanges(baseline, rejectedSnap)).toBe(false);
+    const rejectedBytes = await applyPdfEditsToBytes(baseBytes, rejectedSnap, {
+      initialFormValues,
+    });
+    const baselineDoc = await PDFDocument.load(baseBytes);
+    const baselineAnnotCount = baselineDoc.getPage(0).node.Annots()?.size() ?? 0;
+    const pendingDoc = await PDFDocument.load(pendingBytes.bytes);
+    const rejectedDoc = await PDFDocument.load(rejectedBytes.bytes);
+    expect(pendingDoc.getPage(0).node.Annots()?.size() ?? 0).toBe(baselineAnnotCount);
+    expect(rejectedDoc.getPage(0).node.Annots()?.size() ?? 0).toBe(baselineAnnotCount);
+    expect(pendingDoc.getForm().getTextField("party_name").getText()).toBe("Acme Corp");
+    expect(rejectedDoc.getForm().getTextField("party_name").getText()).toBe("Acme Corp");
+    expect(
+      new TextDecoder("latin1").decode(pendingBytes.bytes),
+    ).not.toContain("3.1x under peak load");
+    expect(
+      new TextDecoder("latin1").decode(rejectedBytes.bytes),
+    ).not.toContain("3.1x under peak load");
+    expect(baselineDoc.getPageCount()).toBe(3);
+
+    // 3. Accepting a text_replace + note + form_value suggestion produces real serialized PDF edits
+    const acceptedReplace = applySuggestionToSnapshot(
+      baseline,
+      makeSug({ id: "SUG-R", kind: "text_replace", after_text: "T652-ACCEPTED-TEXT" }),
+      "src-0",
+    );
+    expect(hasBinaryPdfSnapshotChanges(baseline, acceptedReplace)).toBe(true);
+    expect(acceptedReplace.suggestionStates?.["SUG-R"]).toBe("accepted");
+    expect(acceptedReplace.annotations.filter((a) => a.suggestionId === "SUG-R")).toHaveLength(2);
+
+    const acceptedAll = applySuggestionToSnapshot(
+      applySuggestionToSnapshot(
+        acceptedReplace,
+        makeSug({ id: "SUG-N", kind: "note", after_text: "Accepted sticky note" }),
+        "src-0",
+      ),
+      makeSug({
+        id: "SUG-F",
+        kind: "form_value",
+        anchor_key: "party_name",
+        payload: { fieldName: "party_name", fieldValue: "Egregore AI Inc" },
+      }),
+      "src-0",
+    );
+
+    const savedAccepted = await applyPdfEditsToBytes(baseBytes, acceptedAll, {
+      initialFormValues,
+    });
+    const savedDoc = await PDFDocument.load(savedAccepted.bytes, { updateMetadata: false });
+    expect(savedDoc.getForm().getTextField("party_name").getText()).toBe("Egregore AI Inc");
+    const annots = savedDoc.getPage(0).node.lookupMaybe(PDFName.of("Annots"), PDFArray);
+    expect(annots).toBeDefined();
+    expect(annots!.size()).toBe(baselineAnnotCount + 1);
+    const uncompressedText = new TextDecoder("latin1").decode(savedAccepted.bytes);
+    expect(uncompressedText).toContain("Accepted sticky note");
+    expect(savedAccepted.bytes.byteLength).toBeGreaterThan(pendingBytes.bytes.byteLength);
+
+    // 4. Undoing an accepted suggestion removes its annotations cleanly and restores prior state
+    const undoEntry: PdfUndoEntry = {
+      snapshot: cloneSnapshot(baseline),
+      label: "Accept @trisha suggestion",
+      kind: "ai_accept",
+      suggestionChange: {
+        id: "SUG-R",
+        prevStatus: "pending",
+        nextStatus: "accepted",
+      },
+    };
+    const reverted = revertSuggestionInSnapshot(
+      acceptedReplace,
+      undoEntry.suggestionChange!.id,
+      undoEntry.suggestionChange!.prevStatus,
+    );
+    expect(reverted.annotations).toEqual([]);
+    expect(reverted.suggestionStates?.["SUG-R"]).toBeUndefined();
+    expect(snapshotsEqual(reverted, undoEntry.snapshot)).toBe(true);
+    expect(hasBinaryPdfSnapshotChanges(baseline, reverted)).toBe(false);
   });
 });

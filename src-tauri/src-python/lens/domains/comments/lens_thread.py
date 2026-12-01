@@ -223,8 +223,40 @@ def verb_history(conn: sqlite3.Connection, args: argparse.Namespace, home: Path)
                                         "edits":json.loads(edits)}
         pending_entry = file_reviews.latest_pending_send_entry(conn, thread_id)
         entry_flag = f" --for-entry {pending_entry}" if pending_entry is not None else ""
-        location["return_version"] = (commands(args.id,home)["reply"] +
-                                      f" --review-file <revised-file> --base-version {latest}{entry_flag}")
+        if Path(path).suffix.lower() == ".pdf":
+            reply_cmd = commands(args.id, home)["reply"]
+            example = [
+                {
+                    "kind": "text_replace",
+                    "page": 1,
+                    "rect": {"x": 0.1, "y": 0.2, "width": 0.7, "height": 0.06},
+                    "before": "...",
+                    "after": "...",
+                    "summary": "...",
+                }
+            ]
+            location["submit_suggestions"] = f"{reply_cmd} --suggestions '<json-array-or-@file>'"
+            location["suggestions_example"] = example
+            location["instructions"] = (
+                "Submit on-document tracked suggestions instead of returning a separate thread PDF file: "
+                f"{reply_cmd} --suggestions '{json.dumps(example, separators=(',', ':'))}'"
+            )
+        else:
+            location["return_version"] = (commands(args.id,home)["reply"] +
+                                          f" --review-file <revised-file> --base-version {latest}{entry_flag}")
+    elif subject_type == "file" and location is not None and Path(str(location.get("path", ""))).suffix.lower() == ".pdf":
+        reply_cmd = commands(args.id, home)["reply"]
+        location["submit_suggestions"] = f"{reply_cmd} --suggestions '<json-array-or-@file>'"
+        location["suggestions_example"] = [
+            {
+                "kind": "text_replace",
+                "page": 1,
+                "rect": {"x": 0.1, "y": 0.2, "width": 0.7, "height": 0.06},
+                "before": "...",
+                "after": "...",
+                "summary": "...",
+            }
+        ]
     # First line: the whole context and the reply command; then the entries,
     # each as small as a delivered message.
     print(json.dumps({"thread": args.id, "type": subject_type, **(location or {}),
@@ -239,6 +271,54 @@ def verb_history(conn: sqlite3.Connection, args: argparse.Namespace, home: Path)
     return 0
 
 
+def _extract_pdf_page_diffs(base_file: Path, revised_file: Path) -> list[dict[str, object]]:
+    try:
+        import pypdf  # type: ignore[import-not-found]
+    except Exception:
+        return []
+    try:
+        base_reader = pypdf.PdfReader(str(base_file))
+        rev_reader = pypdf.PdfReader(str(revised_file))
+        count = max(len(base_reader.pages), len(rev_reader.pages))
+        diffs: list[dict[str, object]] = []
+        for idx in range(count):
+            before = base_reader.pages[idx].extract_text() if idx < len(base_reader.pages) else ""
+            after = rev_reader.pages[idx].extract_text() if idx < len(rev_reader.pages) else ""
+            if before != after:
+                diffs.append({"page": idx + 1, "before": before[:4000], "after": after[:4000]})
+        return diffs[:20]
+    except Exception:
+        return []
+
+
+def _parse_suggestions_arg(raw: str) -> list[dict[str, object]]:
+    text = raw.strip()
+    if text.startswith("@"):
+        file_path = Path(text[1:]).expanduser()
+        try:
+            data = file_path.read_bytes()
+        except OSError as exc:
+            raise ValueError(f"Could not read suggestions file: {exc}") from exc
+        if len(data) > 2 * 1024 * 1024:
+            raise ValueError("Suggestions file exceeds 2 MiB")
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("Suggestions file must be UTF-8 JSON") from exc
+    if not text:
+        raise ValueError("--suggestions requires non-empty JSON")
+    try:
+        parsed = json.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"Invalid --suggestions JSON: {exc}") from exc
+    items = [parsed] if isinstance(parsed, dict) else parsed
+    if not isinstance(items, list) or not items:
+        raise ValueError("--suggestions must be a non-empty JSON array or object")
+    if len(items) > 512:
+        raise ValueError("--suggestions supports at most 512 items per reply")
+    return [file_reviews.validate_suggestion_spec(item) for item in items]
+
+
 def verb_reply(conn: sqlite3.Connection, args: argparse.Namespace, home: Path) -> int:
     _require_v2(conn)
     thread = lookup_thread(conn, args.id)
@@ -247,8 +327,9 @@ def verb_reply(conn: sqlite3.Connection, args: argparse.Namespace, home: Path) -
             raise ValueError(f"Name a discussion, like {args.id}/TH-1; list them with: list {args.id}")
         raise ValueError("Unknown Action Board thread.")
     thread_id, _subject_type = thread
-    state, kind, key = conn.execute(
-        "SELECT state, subject_kind, subject_key FROM comment_threads WHERE id = ?", (thread_id,)
+    state, kind, key, raw_subject = conn.execute(
+        "SELECT state, subject_kind, subject_key, subject_json FROM comment_threads WHERE id = ?",
+        (thread_id,),
     ).fetchone()
     if state != "open" and not lifecycle.reopen_for_reply(conn, thread_id):
         raise ValueError(lifecycle.closed_thread_message(args.id, lifecycle.closure_reason(conn, thread_id)))
@@ -258,13 +339,70 @@ def verb_reply(conn: sqlite3.Connection, args: argparse.Namespace, home: Path) -
         raise ValueError(f"{ref or args.id} is {word}: its discussions are closed")
     if args.review_file and kind != "file_mark":
         raise ValueError("--review-file requires a file review mark")
+    parsed_suggestions = getattr(args, "parsed_suggestions", [])
+    if parsed_suggestions and kind not in ("file_mark", "file"):
+        raise ValueError("--suggestions requires a file or file review thread")
+    target_path: str | None = None
+    if kind == "file_mark":
+        target_path = file_reviews.canonical(str(key))
+    elif kind == "file" and parsed_suggestions:
+        subject_obj = json.loads(raw_subject)
+        target_path = file_reviews.canonical(str(subject_obj["path"]))
     reply_id = append_agent_reply(conn, thread_id, args.who, args.who, args.body, provider_id=SCRIPT_PROVIDER_ID)
     if not reply_id:
         raise ValueError("Could not append the Action Board reply.")
     if args.review_file:
-        file_reviews.return_file(
+        returned_version, returned_blob, base_blob, replayed = file_reviews.return_file(
             conn, home, thread_id, reply_id, args.review_file, args.base_version, args.who, for_entry=args.for_entry
         )
+        if target_path and Path(target_path).suffix.lower() == ".pdf" and not replayed:
+            file_reviews.ensure(conn)
+            subject_obj = json.loads(raw_subject) if raw_subject else {}
+            mark_page = subject_obj.get("page", 1) if isinstance(subject_obj, dict) else 1
+            if isinstance(mark_page, bool) or not isinstance(mark_page, int) or mark_page < 1:
+                mark_page = 1
+            payload: dict[str, object] = {
+                "replacementHash": returned_blob,
+                "returnedVersion": returned_version,
+            }
+            page_diffs = _extract_pdf_page_diffs(
+                file_reviews.blob_path(home, target_path, base_blob),
+                file_reviews.blob_path(home, target_path, returned_blob),
+            )
+            if page_diffs:
+                payload["pageDiffs"] = page_diffs
+            summary = " ".join(args.body.split())[:200] or f"PDF revision v{returned_version} by {args.who}"
+            file_reviews.create_suggestion(
+                conn,
+                target_path,
+                author=args.who,
+                kind="pdf_patch",
+                page=mark_page,
+                base_hash=base_blob,
+                thread_id=thread_id,
+                summary=summary,
+                payload=payload,
+            )
+    if parsed_suggestions and target_path is not None:
+        file_reviews.ensure(conn)
+        file_reviews.observe(conn, home, target_path)
+        _, _, base_blob, _ = file_reviews.version(conn, target_path)
+        for item in parsed_suggestions:
+            file_reviews.create_suggestion(
+                conn,
+                target_path,
+                author=args.who,
+                kind=str(item["kind"]),
+                page=int(item["page"]),  # type: ignore[arg-type]
+                base_hash=base_blob,
+                thread_id=thread_id,
+                summary=str(item["summary"]),
+                rect=item["rect"],  # type: ignore[arg-type]
+                before_text=str(item["before_text"]),
+                after_text=str(item["after_text"]),
+                anchor_key=str(item["anchor_key"]),
+                payload=item["payload"],  # type: ignore[arg-type]
+            )
     if kind == "file_mark":
         args.export_path = str(key)
     print(f"Replied on {args.id}.")
@@ -329,6 +467,10 @@ def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, _Parser]:
     parser.add_argument("--review-file",type=Path,help="Revised PDF, image or HTML for this review mark")
     parser.add_argument("--base-version",type=int,help="Version number this revision was prepared from")
     parser.add_argument("--for-entry",type=int,help="1-based entry number of the delivered review send being answered")
+    parser.add_argument(
+        "--suggestions",
+        help="JSON array/object or @path/to/suggestions.json of on-document tracked suggestions",
+    )
     parser.add_argument("--who", help="replying agent (default: NEXUS_NAME)")
     parser.add_argument("command", choices=tuple(VERBS))
     parser.add_argument("id", help="T-n or D-n (list, open); T-n/TH-m, D-n/TH-m or TH-m (history, reply)")
@@ -340,6 +482,8 @@ def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, _Parser]:
     if args.for_entry is not None:
         if args.command != "reply" or not args.review_file or args.for_entry < 1:
             parser.error("--for-entry requires a positive entry number with --review-file on a reply")
+    if args.suggestions is not None and args.command != "reply":
+        parser.error("--suggestions is for reply only")
     if args.command != "reply" and args.who is not None:
         parser.error("--who is for reply only")
     if args.command not in ("reply", "open") and args.text is not None:
@@ -353,6 +497,9 @@ def _prepare(args: argparse.Namespace, parser: _Parser) -> None:
         who = (args.who if args.who is not None else os.environ.get("NEXUS_NAME", "")).strip()
         if not who or len(who) > 120 or _CONTROL.search(who):
             raise ValueError("Provide an agent name with --who or NEXUS_NAME.")
+        args.parsed_suggestions = (
+            _parse_suggestions_arg(args.suggestions) if args.suggestions is not None else []
+        )
         # Collect stdin before taking the same writer lock Lens uses.
         body = args.text
         if body is None:

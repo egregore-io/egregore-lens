@@ -7,7 +7,9 @@ from lens.domains.comments.summary_types import DecisionDiscussionSummaries, Tas
 from lens.runtime.command import CommandService, register_command
 from lens.schemas.reviews import (
     ReviewContent, ReviewContentArgs, ReviewEditArgs, ReviewFile, ReviewKeepArgs,
-    ReviewNoteArgs, ReviewOpenArgs, ReviewRemoveArgs, ReviewSendEntryArgs,
+    ReviewNoteArgs, ReviewOpenArgs, ReviewRecordSaveArgs, ReviewRemoveArgs,
+    ReviewRestoreVersion, ReviewSendEntryArgs, ReviewSuggestionCreateArgs,
+    ReviewSuggestionSetStatusArgs,
 )
 from lens.schemas import (
     CommentDecisionSummariesArgs,
@@ -198,3 +200,29 @@ class CommentsService(CommandService):
         """wire: comments.review_send_entry"""
         from lens.domains.comments import review
         return review.send_entry(body, app_handle)
+
+    @register_command
+    async def review_record_save(self, body: ReviewRecordSaveArgs, app_handle: "AppHandle") -> ReviewFile:
+        """wire: comments.review_record_save"""
+        from lens.domains.comments import review
+        return review.record_save(body)
+
+    @register_command
+    async def review_suggestion_create(self, body: ReviewSuggestionCreateArgs, app_handle: "AppHandle") -> ReviewFile:
+        """wire: comments.review_suggestion_create"""
+        from lens.domains.comments import review
+        return review.suggestion_create(body)
+
+    @register_command
+    async def review_suggestion_set_status(
+        self, body: ReviewSuggestionSetStatusArgs, app_handle: "AppHandle"
+    ) -> ReviewFile:
+        """wire: comments.review_suggestion_set_status"""
+        from lens.domains.comments import review
+        return review.suggestion_set_status(body)
+
+    @register_command
+    async def review_restore_version(self, body: ReviewContentArgs, app_handle: "AppHandle") -> ReviewRestoreVersion:
+        """wire: comments.review_restore_version"""
+        from lens.domains.comments import review
+        return review.restore_version(body)

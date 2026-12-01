@@ -318,6 +318,8 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
         # Neither edits or deletes a comment.
         "comments.review_open", "comments.review_content", "comments.review_note",
         "comments.review_edit", "comments.review_keep", "comments.review_remove", "comments.review_send_entry",
+        "comments.review_record_save", "comments.review_suggestion_create",
+        "comments.review_suggestion_set_status", "comments.review_restore_version",
         "comments.file_observe",
         "comments.file_changes_list",
     }, "no edit, delete, relay or agent-reply wire exists"

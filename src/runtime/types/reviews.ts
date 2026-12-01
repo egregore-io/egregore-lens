@@ -20,6 +20,51 @@ export interface ReviewTextEdit {
   anchor: ReviewAnchor;
 }
 
+export type ReviewVersionKind =
+  | "initial"
+  | "manual"
+  | "ai_accepted"
+  | "auto_before_send"
+  | "restore"
+  | "return";
+
+export type ReviewSuggestionKind =
+  | "text_replace"
+  | "text_insert"
+  | "highlight"
+  | "whiteout"
+  | "form_value"
+  | "note"
+  | "pdf_patch";
+
+export type ReviewSuggestionStatus = "pending" | "accepted" | "rejected";
+
+export interface ReviewSuggestionRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ReviewSuggestion {
+  id: string;
+  path: string;
+  thread_id: string | null;
+  author: string;
+  summary: string;
+  base_hash: string;
+  kind: ReviewSuggestionKind;
+  page: number;
+  rect: ReviewSuggestionRect | null;
+  before_text: string;
+  after_text: string;
+  anchor_key: string;
+  payload: Record<string, unknown>;
+  status: ReviewSuggestionStatus;
+  created_at: number;
+  updated_at: number;
+}
+
 export interface ReviewVersion {
   number: number;
   hash: string;
@@ -28,6 +73,10 @@ export interface ReviewVersion {
   created_at: number;
   edits: ReviewTextEdit[];
   texts: Record<string, string>;
+  kind?: ReviewVersionKind;
+  summary?: string;
+  merged_count?: number;
+  updated_at?: number | null;
 }
 
 export interface ReviewMark {
@@ -51,6 +100,7 @@ export interface ReviewFile {
   project_id: string | null;
   versions: ReviewVersion[];
   marks: ReviewMark[];
+  suggestions: ReviewSuggestion[];
   sidecar_error: string | null;
   created_thread_id: string | null;
 }
@@ -66,6 +116,42 @@ export interface ReviewNoteInput {
   project_id?: string;
 }
 
+export interface ReviewRecordSaveInput {
+  path: string;
+  author?: string;
+  summary?: string;
+  kind?: ReviewVersionKind;
+  mergeWindowSec?: number;
+}
+
+export interface ReviewSuggestionCreateInput {
+  path: string;
+  threadId?: string | null;
+  author: string;
+  summary?: string;
+  kind: ReviewSuggestionKind;
+  page: number;
+  rect?: ReviewSuggestionRect | null;
+  beforeText?: string;
+  afterText?: string;
+  anchorKey?: string;
+  payload?: Record<string, unknown>;
+  baseHash?: string;
+}
+
+export interface ReviewSuggestionSetStatusInput {
+  path: string;
+  suggestionId: string;
+  status: ReviewSuggestionStatus;
+}
+
+export interface ReviewRestoreVersionResult {
+  path: string;
+  version: number;
+  hash: string;
+  data_url: string;
+}
+
 export interface FileReviewRuntime {
   open(path: string): Promise<ReviewFile>;
   content(path: string, version: number): Promise<{ data_url: string }>;
@@ -78,4 +164,13 @@ export interface FileReviewRuntime {
   sendEntry(path: string, threadId: string): Promise<CommentEntry>;
   keep(path: string, threadId: string, version: number): Promise<ReviewFile>;
   remove(path: string, threadId: string): Promise<ReviewFile>;
+  recordSave(input: ReviewRecordSaveInput): Promise<ReviewFile>;
+  suggestionCreate(input: ReviewSuggestionCreateInput): Promise<ReviewFile>;
+  suggestionSetStatus(
+    input: ReviewSuggestionSetStatusInput,
+  ): Promise<ReviewFile>;
+  restoreVersion(
+    path: string,
+    version: number,
+  ): Promise<ReviewRestoreVersionResult>;
 }

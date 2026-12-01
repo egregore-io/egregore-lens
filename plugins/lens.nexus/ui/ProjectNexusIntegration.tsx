@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { PeekFor } from "@/ui/features/references/chips/kindChips";
 import type { ReferenceScope } from "@/ui/features/references/references";
@@ -15,6 +15,7 @@ import {
   useAgentMenuActions,
   type AgentRenameState,
 } from "./components/AgentContextMenu";
+import { AgentDetailsPeek, type AgentDetailsPeekProps } from "./components/AgentDetailsPeek";
 import { NewChannelModal } from "./components/NewChannelModal";
 import type {
   ProjectAgentWorkdir,
@@ -52,6 +53,7 @@ import {
 import { agentAttentionEndpoint, useLaneWaitingCount } from "./laneAttention";
 import { AgentWaitingMark } from "./shared";
 import {
+  avatarForMember,
   isRosterCurrentForAuthority,
   isThreadsCurrentForAuthority,
   membershipThread,
@@ -107,7 +109,11 @@ export type ProjectNexusUi = {
     target: string,
   ): Promise<readonly ProjectThreadMessage[]>;
   /** The plugin's backend door; working-directory reads use `agent_runtimes` (C35). */
-  ctx?: { backend: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> } };
+  ctx?: {
+    backend: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> };
+    events?: import("./plugin-api").PluginContext["events"];
+    fail?: (action: string, error: unknown) => void;
+  };
   /**
    * The operator's DM to one agent by its stable id, with the Gateway's
    * receipt (`nexus.dm_agent`). Absent on a UI that cannot send comments.
@@ -143,6 +149,25 @@ export type ProjectNexusUi = {
     },
   ): Promise<void>;
   /** Agent context menu actions (shared with the Nexus rail). */
+  openAgentSession?(
+    target: string | undefined,
+    authority?: { agentId: string; sessionId: string; gatewayUrl?: string },
+  ): void;
+  openAgentSessionInRail?(
+    target: string | undefined,
+    authority?: { agentId: string; sessionId: string; gatewayUrl?: string },
+  ): void;
+  openSideChat?(
+    mode: "session" | "thread" | "dm",
+    target: string | undefined,
+    me?: string,
+    view?: "brief",
+    options?: {
+      placement?: "tab" | "split";
+      authority?: { agentId: string; sessionId: string; gatewayUrl?: string };
+      moveToRegion?: boolean;
+    },
+  ): void;
   renameAgent?(
     source: string,
     currentName: string,
@@ -1458,11 +1483,38 @@ function ProjectNexusLinksView({
               <LinkedAgentRow
                 key={entry.link.id}
                 {...rowProps(entry)}
+                snapshot={snapshot}
+                ui={ui}
                 compacting={compactingFor(entry.resolution)}
                 isManager={isManager(entry)}
                 menuItem={projectManager?.menuItems.get(entry.link.id)}
                 agentMenuEnabled={!agentActionsDisabled && hasAgentActions}
                 renaming={agentActionsDisabled ? null : agentMenu.agentRenaming}
+                onOpenAgentInMain={(member, gateway) => {
+                  const authority = {
+                    agentId: member.agentId ?? "",
+                    sessionId: member.sessionId,
+                    ...(gateway ? { gatewayUrl: gateway } : {}),
+                  };
+                  ui.openAgentSession?.(member.name, authority);
+                }}
+                onOpenAgentInRail={(member, gateway) => {
+                  const authority = {
+                    agentId: member.agentId ?? "",
+                    sessionId: member.sessionId,
+                    ...(gateway ? { gatewayUrl: gateway } : {}),
+                  };
+                  if (typeof ui.openAgentSessionInRail === "function") {
+                    ui.openAgentSessionInRail(member.name, authority);
+                  } else if (typeof ui.openSideChat === "function") {
+                    ui.openSideChat("session", member.name, undefined, undefined, {
+                      authority,
+                      moveToRegion: true,
+                    });
+                  } else {
+                    onSelect(entry.link.id);
+                  }
+                }}
                 onRenameAgent={agentMenu.startRename}
                 onKillAgent={agentMenu.startKill}
                 onDeleteAgent={agentMenu.startDelete}
@@ -1573,11 +1625,15 @@ type LinkRowProps = ProjectNexusLinkEntry & {
 };
 
 function LinkedAgentRow({
+  snapshot,
+  ui,
   isManager,
   menuItem,
   compacting,
   agentMenuEnabled,
   renaming,
+  onOpenAgentInMain,
+  onOpenAgentInRail,
   onRenameAgent,
   onKillAgent,
   onDeleteAgent,
@@ -1586,11 +1642,15 @@ function LinkedAgentRow({
   onRenameBlur,
   ...props
 }: LinkRowProps & {
+  snapshot: NexusSnapshot;
+  ui: ProjectNexusUi;
   isManager: boolean;
   menuItem?: ReactNode;
   compacting?: ProjectFleetCompaction;
   agentMenuEnabled: boolean;
   renaming: AgentRenameState;
+  onOpenAgentInMain: (member: NexusMember, gateway: string | null) => void;
+  onOpenAgentInRail: (member: NexusMember, gateway: string | null) => void;
   onRenameAgent: (member: NexusMember) => void;
   onKillAgent: (member: NexusMember) => void;
   onDeleteAgent: (member: NexusMember) => void;
@@ -1645,11 +1705,55 @@ function LinkedAgentRow({
   const contextMenu =
     agentMenuEnabled && member && !cached ? (
       <AgentContextMenuContent
+        onOpenInMain={() => onOpenAgentInMain(member, gateway)}
+        onOpenInRail={() => onOpenAgentInRail(member, gateway)}
         onRename={() => onRenameAgent(member)}
         onKill={() => onKillAgent(member)}
         onDelete={() => onDeleteAgent(member)}
       />
     ) : undefined;
+
+  const exactRuntime = member
+    ? (findExactRuntimeForMember(snapshot.runtimes, member) ??
+        runtimeForMember(member, snapshot.runtimes))
+    : null;
+  const liveSubagents =
+    member && !cached && isLivePresence(member.presence)
+      ? resolveAgentLiveSubagents({ runtime: exactRuntime ?? undefined, member })
+      : [];
+  const peekCtx =
+    ui.ctx?.events && ui.ctx?.fail
+      ? {
+          backend: ui.ctx.backend,
+          events: ui.ctx.events,
+          fail: ui.ctx.fail,
+        }
+      : null;
+  const agentDetailsPeek: Omit<AgentDetailsPeekProps, "children" | "suppressOpen"> | undefined =
+    member
+      ? {
+          member,
+          runtime: exactRuntime,
+          avatarSeed: avatarForMember(member, snapshot.avatars).seed,
+          gatewayUrl: gateway,
+          offline: Boolean(cached),
+          waitingOnYou,
+          waitingRequests,
+          compaction:
+            compacting && !cached
+              ? {
+                  operationId: "project-rail",
+                  phase: "started",
+                  trigger: compacting.trigger,
+                  startedAt: 0,
+                }
+              : null,
+          subagents: liveSubagents,
+          isManager,
+          ctx: peekCtx,
+          sourceEpoch: snapshot.sourceEpoch,
+        }
+      : undefined;
 
   return (
     <LinkRow
@@ -1657,6 +1761,7 @@ function LinkedAgentRow({
       label={label}
       menuItem={menuItem}
       contextMenu={contextMenu}
+      agentDetailsPeek={agentDetailsPeek}
       isManager={isManager}
       waitingRequests={waitingRequests}
     >
@@ -1752,9 +1857,19 @@ function UnreadMark({ mark }: { mark: RailUnreadMark | null }) {
   );
 }
 
-function LinkRow({ link, resolution, unread, label, selected, onSelect, children, menuItem, extraMenuItem, contextMenu, isManager, waitingRequests = 0, pending, onRemove }:
-  LinkRowProps & { label: string; children: ReactNode; menuItem?: ReactNode; extraMenuItem?: ReactNode; contextMenu?: ReactNode; isManager?: boolean; waitingRequests?: number }
+function LinkRow({ link, resolution, unread, label, selected, onSelect, children, menuItem, extraMenuItem, contextMenu, agentDetailsPeek, isManager, waitingRequests = 0, pending, onRemove }:
+  LinkRowProps & {
+    label: string;
+    children: ReactNode;
+    menuItem?: ReactNode;
+    extraMenuItem?: ReactNode;
+    contextMenu?: ReactNode;
+    agentDetailsPeek?: Omit<AgentDetailsPeekProps, "children" | "suppressOpen">;
+    isManager?: boolean;
+    waitingRequests?: number;
+  }
 ) {
+  const [menuOpen, setMenuOpen] = useState(false);
   const stateText = resolutionText(resolution);
   const peekScope = useContext(RowPeekScope);
   const external = link.source !== null && link.provider_id === null;
@@ -1773,33 +1888,36 @@ function LinkRow({ link, resolution, unread, label, selected, onSelect, children
   const mainButton = (
     <button
       type="button" className="nx-project-link-main" aria-pressed={selected}
-      aria-label={`${label}, ${description}`} title={title} onClick={() => onSelect(link.id)}
+      aria-label={`${label}, ${description}`} title={agentDetailsPeek ? undefined : title} onClick={() => onSelect(link.id)}
     >
       {content}
     </button>
   );
+  const wrapPeek = (trigger: ReactElement) => {
+    if (agentDetailsPeek) {
+      return (
+        <AgentDetailsPeek {...agentDetailsPeek} suppressOpen={menuOpen}>
+          {trigger}
+        </AgentDetailsPeek>
+      );
+    }
+    if (resolution.state === "resolved" && resolution.kind === NEXUS_THREAD_LINK_KIND) {
+      return (
+        <PeekFor scope={peekScope} channel={resolution.thread.name}>
+          {trigger}
+        </PeekFor>
+      );
+    }
+    return trigger;
+  };
   const resolvedControl = resolution.state === "resolved" ? (
     contextMenu ? (
-      <ContextMenu>
-        <PeekFor
-          scope={peekScope}
-          {...(resolution.kind === NEXUS_THREAD_LINK_KIND ? { channel: resolution.thread.name } : {
-            person: { name: resolution.member.name, state: !resolution.cached ? (waiting ? "waiting on you" : resolution.member.presence) : undefined },
-          })}
-        >
-          <ContextMenuTrigger asChild>{mainButton}</ContextMenuTrigger>
-        </PeekFor>
+      <ContextMenu onOpenChange={setMenuOpen}>
+        {wrapPeek(<ContextMenuTrigger asChild>{mainButton}</ContextMenuTrigger>)}
         {contextMenu}
       </ContextMenu>
     ) : (
-      <PeekFor
-        scope={peekScope}
-        {...(resolution.kind === NEXUS_THREAD_LINK_KIND ? { channel: resolution.thread.name } : {
-          person: { name: resolution.member.name, state: !resolution.cached ? (waiting ? "waiting on you" : resolution.member.presence) : undefined },
-        })}
-      >
-        {mainButton}
-      </PeekFor>
+      wrapPeek(mainButton)
     )
   ) : (
     <div className="nx-project-link-main nx-project-link-unavailable" title={title}>{content}</div>

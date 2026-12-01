@@ -109,6 +109,8 @@ function makeHarness({
       for (const fn of listeners) fn();
     },
   );
+  const openAgentSession = vi.fn();
+  const openAgentSessionInRail = vi.fn();
   const renameAgent = vi.fn(
     async (_source: string, _currentName: string, nextName: string) => nextName,
   );
@@ -126,6 +128,8 @@ function makeHarness({
     },
     conversationRows: async () => [],
     createThread,
+    openAgentSession,
+    openAgentSessionInRail,
     renameAgent,
     killAgent,
     deleteAgent,
@@ -136,6 +140,8 @@ function makeHarness({
     setSnapshot,
     refresh,
     createThread,
+    openAgentSession,
+    openAgentSessionInRail,
     renameAgent,
     killAgent,
     deleteAgent,
@@ -292,14 +298,16 @@ describe("T-600 project rail CHANNELS + and AGENTS context menu", () => {
 
     const items = await screen.findAllByRole("menuitem");
     expect(items.map((el) => el.textContent?.trim())).toEqual([
+      "Open agent session in main",
+      "Open agent session in rail",
       "Rename agent",
       "Kill runtime",
       "Delete agent…",
     ]);
-    expect(items[2]?.getAttribute("data-variant")).toBe("destructive");
+    expect(items[4]?.getAttribute("data-variant")).toBe("destructive");
 
     // 1. Rename agent
-    fireEvent.click(items[0]!);
+    fireEvent.click(items[2]!);
     const input = await screen.findByLabelText("Rename rook");
     fireEvent.change(input, { target: { value: "rook-2" } });
     fireEvent.keyDown(input, { key: "Enter" });

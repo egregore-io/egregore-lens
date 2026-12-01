@@ -236,6 +236,8 @@ export type NexusReplyInfo = {
 
 type OpenSideChatOptions = {
   placement?: "tab" | "split";
+  authority?: NexusSessionLaneAuthority;
+  moveToRegion?: boolean;
 };
 
 // -- structured commands (SPEC-ws-full-command-access v1) --------------------
@@ -1368,6 +1370,7 @@ export class NexusUi {
     mode: ConversationMode,
     target: string | undefined,
     authority?: NexusSessionLaneAuthority,
+    options?: { moveToRegion?: boolean },
   ): void {
     if (!target) return;
     const member = mode === "session" && authority === undefined
@@ -1376,6 +1379,10 @@ export class NexusUi {
       mode === "session" ? normalizeSessionLaneAuthority(authority ??
         (member?.agentId && member.sessionId
           ? { agentId: member.agentId, sessionId: member.sessionId } : undefined)) : null;
+    const gatewayUrl =
+      mode === "session"
+        ? sessionAuthority?.gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl ?? ""
+        : "";
     this.setLane(mode, target, sessionAuthority ?? undefined);
     const params = {
       mode,
@@ -1386,15 +1393,32 @@ export class NexusUi {
             sessionId: sessionAuthority.sessionId,
           }
         : {}),
-      ...(mode === "session" ? { gatewayUrl: this.store.getSnapshot().status?.gatewayUrl ?? "" } : {}),
+      ...(mode === "session" ? { gatewayUrl } : {}),
     };
+    const exactBinding =
+      mode === "session" &&
+      options?.moveToRegion &&
+      sessionAuthority &&
+      gatewayUrl
+        ? exactAgentSideChatBinding(
+            {
+              gatewayUrl,
+              agentId: sessionAuthority.agentId,
+              sessionId: sessionAuthority.sessionId,
+            },
+            target,
+          )
+        : undefined;
     // BOTH modes render bare (one header layer = the app-header). The title
     // shows in the app-header via placement.title — # for channels, plain for
     // agent lanes. No ownsHeader: the surface owns no header.
     this.ctx.nav.openSurface(
       "nexus-conversation",
       params,
-      { title: conversationTitle(mode, target) },
+      {
+        title: conversationTitle(mode, target),
+        ...(exactBinding ? { chatBinding: exactBinding, moveToRegion: true } : {}),
+      },
       // C16 source context: derived from THIS call's own {mode,target} params.
       // Must NOT read this.lane/this.activeLane()/activeSession even though they
       // are in scope here (Bianca B4 rider) — params-only.
@@ -4493,15 +4517,19 @@ export class NexusUi {
     options: OpenSideChatOptions = {},
   ): void {
     if (!target) return;
-    const member = mode === "thread" ? null : this.memberForAgent(target);
-    const gatewayUrl = this.store.getSnapshot().status?.gatewayUrl ?? "";
+    const explicit = normalizeSessionLaneAuthority(options.authority);
+    const member =
+      mode === "thread" ? null : this.memberForAgent(target, explicit ?? undefined);
+    const gatewayUrl =
+      explicit?.gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl ?? "";
+    const agentId = explicit?.agentId ?? member?.agentId?.trim() ?? "";
+    const sessionId = explicit?.sessionId ?? member?.sessionId?.trim() ?? "";
     const exactAgentIdentity: ExactAgentIdentity | null =
-      mode === "session" && !me && member?.agentId && member.sessionId && gatewayUrl
-        ? { gatewayUrl, agentId: member.agentId, sessionId: member.sessionId }
+      mode === "session" && !me && agentId && sessionId && gatewayUrl
+        ? { gatewayUrl, agentId, sessionId }
         : null;
     const briefBinding = mode === "thread" ? {} : {
-      ...(member?.agentId && member.sessionId
-        ? { agentId: member.agentId, sessionId: member.sessionId } : {}),
+      ...(agentId && sessionId ? { agentId, sessionId } : {}),
       gatewayUrl,
     };
     const params = {
@@ -4545,22 +4573,40 @@ export class NexusUi {
       title: conversationTitle(mode, target),
       chatBinding,
       ...(options.placement ? { placement: options.placement } : {}),
+      ...(options.moveToRegion ? { moveToRegion: true } : {}),
     });
   }
 
   /** Open an agent SESSION: the transcript in the main lane AND the brief
    * in the right rail (the i chip). Clicking an agent must never hide the
-   * messages/history — the brief rides alongside, not instead. */
+   * messages/history — the brief rides alongside, not instead. Moves an
+   * already-open rail/floating tab for the same session instead of duplicating. */
   openAgentSession(
     target: string | undefined,
     authority?: NexusSessionLaneAuthority,
   ): void {
     if (!target) return;
     const member = this.memberForAgent(target, authority);
-    const exact = authority ?? (member?.agentId && member.sessionId
-      ? { agentId: member.agentId, sessionId: member.sessionId } : undefined);
-    this.openConversation("session", target, exact);
+    const exact = normalizeSessionLaneAuthority(authority ?? (member?.agentId && member.sessionId
+      ? { agentId: member.agentId, sessionId: member.sessionId } : undefined)) ?? undefined;
+    this.openConversation("session", target, exact, { moveToRegion: true });
     if (!this.store.getSnapshot().gatewayOffline) this.openAgentBrief(target, exact);
+  }
+
+  /** Open an agent SESSION in the right rail (real move if already open in
+   * main/floating, no duplicates; same exact session authority as openAgentSession). */
+  openAgentSessionInRail(
+    target: string | undefined,
+    authority?: NexusSessionLaneAuthority,
+  ): void {
+    if (!target) return;
+    const member = this.memberForAgent(target, authority);
+    const exact = normalizeSessionLaneAuthority(authority ?? (member?.agentId && member.sessionId
+      ? { agentId: member.agentId, sessionId: member.sessionId } : undefined)) ?? undefined;
+    this.openSideChat("session", target, undefined, undefined, {
+      authority: exact,
+      moveToRegion: true,
+    });
   }
 
   /** Open an agent's SESSION BRIEF in the right rail. The brief surface has

@@ -29,10 +29,11 @@ import {
   useAgentMenuActions,
   type AgentRenameState,
 } from "./AgentContextMenu";
+import { AgentDetailsPeek } from "./AgentDetailsPeek";
 import { NewAgentModal } from "./NewAgentModal";
 import { NewChannelModal } from "./NewChannelModal";
 import { useNexusSnapshot } from "../hooks";
-import { isRosterCurrentForAuthority } from "../store";
+import { avatarForMember, isRosterCurrentForAuthority } from "../store";
 import { PeekFor } from "@/ui/features/references/chips/kindChips";
 import type { ReferenceScope as ReferenceScopeValue } from "@/ui/features/references/references";
 import type { NexusUi } from "../runtime";
@@ -48,6 +49,7 @@ import {
   visibleMembers,
   type AgentRailFilter,
   type NexusMember,
+  type NexusRuntime,
   type NexusSubagent,
 } from "../model";
 import { SubagentListPopover } from "@/ui/features/subagents";
@@ -421,22 +423,39 @@ export function makeRailSection(ui: NexusUi) {
                       runtime: runtimeForMember(member, snapshot.runtimes),
                       member,
                     });
+              const exactAuthority = {
+                agentId: member.agentId ?? "",
+                sessionId: member.sessionId,
+              };
+              const resolvedRuntime =
+                runtime ?? runtimeForMember(member, snapshot.runtimes);
               return (
               <AgentRow
                 key={`${member.agentId ?? "agent"}:${member.sessionId}`}
                 member={member}
+                runtime={resolvedRuntime}
+                avatarSeed={avatarForMember(member, snapshot.avatars).seed}
+                gatewayUrl={snapshot.status?.gatewayUrl ?? null}
+                sourceEpoch={snapshot.sourceEpoch}
+                ctx={ui.ctx}
                 peekScope={peekScope}
                 readOnly={agentActionsDisabled}
                 compaction={activeCompaction}
                 waitingCount={waitingCount}
                 subagents={subagents}
                 renaming={agentActionsDisabled ? null : agentMenu.agentRenaming}
-                onOpen={() =>
-                  ui.openAgentSession(member.name, {
-                    agentId: member.agentId ?? "",
-                    sessionId: member.sessionId,
-                  })
-                }
+                onOpen={() => ui.openAgentSession(member.name, exactAuthority)}
+                onOpenInMain={() => ui.openAgentSession(member.name, exactAuthority)}
+                onOpenInRail={() => {
+                  if (typeof ui.openAgentSessionInRail === "function") {
+                    ui.openAgentSessionInRail(member.name, exactAuthority);
+                  } else {
+                    ui.openSideChat?.("session", member.name, undefined, undefined, {
+                      authority: exactAuthority,
+                      moveToRegion: true,
+                    });
+                  }
+                }}
                 onRename={() => agentMenu.startRename(member)}
                 onKill={() => agentMenu.startKill(member)}
                 onDelete={() => agentMenu.startDelete(member)}
@@ -722,6 +741,11 @@ function EditChannelModal({
 
 function AgentRow({
   member,
+  runtime = null,
+  avatarSeed,
+  gatewayUrl = null,
+  sourceEpoch,
+  ctx = null,
   readOnly,
   peekScope = null,
   compaction = null,
@@ -729,6 +753,8 @@ function AgentRow({
   subagents = [],
   renaming,
   onOpen,
+  onOpenInMain,
+  onOpenInRail,
   onRename,
   onKill,
   onDelete,
@@ -737,14 +763,21 @@ function AgentRow({
   onRenameBlur,
 }: {
   member: NexusMember;
+  runtime?: NexusRuntime | null;
+  avatarSeed?: string;
+  gatewayUrl?: string | null;
+  sourceEpoch?: number;
+  ctx?: NexusUi["ctx"] | null;
   readOnly: boolean;
-  /** The connected Gateway, so the row's peek reads this agent there. */
+  /** The connected Gateway, used for attention lookup. */
   peekScope?: ReferenceScopeValue | null;
   compaction?: NexusCompactionEpisode | null;
   waitingCount?: number;
   subagents?: readonly NexusSubagent[];
   renaming: AgentRenameState;
   onOpen: () => void;
+  onOpenInMain: () => void;
+  onOpenInRail: () => void;
   onRename: () => void;
   onKill: () => void;
   onDelete: () => void;
@@ -752,6 +785,7 @@ function AgentRow({
   onRenameKeyDown: KeyboardEventHandler<HTMLInputElement>;
   onRenameBlur: () => void;
 }) {
+  const [menuOpen, setMenuOpen] = useState(false);
   const waitingRequests = useLaneWaitingCount(agentAttentionEndpoint(readOnly ? null : peekScope?.gateway, member));
   const waitingOnYou = waitingRequests > 0;
   if (isRenamingMember(renaming, member)) {
@@ -785,14 +819,26 @@ function AgentRow({
 
   return (
     <div className="nx-sess-row">
-      <ContextMenu>
-        {/* Hovering an agent peeks at it (state, current work); click and the menu are unchanged. */}
-        <PeekFor person={{ name: member.name, state: waitingOnYou ? "waiting on you" : member.presence }} scope={peekScope} anchor="row">
+      <ContextMenu onOpenChange={setMenuOpen}>
+        {/* T-638: Hovering a rail agent shows a details-only peek, never the mention chat peek. */}
+        <AgentDetailsPeek
+          member={member}
+          runtime={runtime}
+          avatarSeed={avatarSeed}
+          gatewayUrl={gatewayUrl}
+          offline={readOnly}
+          waitingOnYou={waitingOnYou}
+          waitingRequests={waitingRequests}
+          compaction={readOnly ? null : compaction}
+          subagents={readOnly ? [] : subagents}
+          ctx={ctx}
+          sourceEpoch={sourceEpoch}
+          suppressOpen={menuOpen}
+        >
         <ContextMenuTrigger asChild>
           <button
             type="button"
             className="nx-sess-open nx-agent-card-row"
-            title={peekScope ? undefined : `${member.name} · ${member.agent} · ${member.sessionId}`}
             onClick={onOpen}
           >
             <span className="nx-agent-ident-wrap">
@@ -837,9 +883,11 @@ function AgentRow({
             {waitingOnYou && <AgentWaitingMark count={waitingRequests} />}
           </button>
         </ContextMenuTrigger>
-        </PeekFor>
+        </AgentDetailsPeek>
         {!readOnly && (
           <AgentContextMenuContent
+            onOpenInMain={onOpenInMain}
+            onOpenInRail={onOpenInRail}
             onRename={onRename}
             onKill={onKill}
             onDelete={onDelete}

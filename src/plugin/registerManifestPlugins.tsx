@@ -51,6 +51,7 @@ import {
   type ProjectSideOpenRequest,
 } from "./projectIntegrationSideOpen";
 import { openTaskDiscussionSide, registerTaskDiscussionResolver } from "./taskDiscussionSideOpen";
+import { openOrMoveBoundChatSurface } from "./sessionSurfaceMove";
 import {
   registerTerminalProvider,
   setTerminalProviderActivationHint,
@@ -625,11 +626,12 @@ export function PluginNavBridge() {
         return;
       }
       const slot = match?.surface.preferredSlot;
+      const navParams = primitiveNavParams(params);
       if (slot && slot !== "main") {
         const inputs = buildExtensionSurfaceOpenInputs({
           extensionId,
           surfaceId,
-          params: primitiveNavParams(params),
+          params: navParams,
           ...(placement?.chatBinding
             ? { chatBinding: placement.chatBinding }
             : {}),
@@ -637,16 +639,46 @@ export function PluginNavBridge() {
           ...(title ? { title } : {}),
           ...(paneContextBinding ? { paneContextBinding } : {}),
         });
+        if (
+          placement?.moveToRegion &&
+          placement.chatBinding &&
+          slot === "right" &&
+          openOrMoveBoundChatSurface({
+            layout,
+            extensionId,
+            targetRegion: "right",
+            params: navParams,
+            chatBinding: placement.chatBinding,
+            ...(title ? { title } : {}),
+            openInputs: inputs,
+          })
+        ) {
+          return;
+        }
         const openedId = inputs.length ? layout.openSurface(inputs[0]!) : null;
         for (const input of inputs.slice(1)) layout.openSurface(input);
         if (openedId && inputs.length > 1) layout.focusSurface(openedId);
+        return;
+      }
+      if (
+        placement?.moveToRegion &&
+        placement.chatBinding &&
+        openOrMoveBoundChatSurface({
+          layout,
+          extensionId,
+          targetRegion: "main",
+          params: navParams,
+          chatBinding: placement.chatBinding,
+          ...(title ? { title } : {}),
+        })
+      ) {
         return;
       }
       navigation.to({
         kind: "extension-surface",
         extensionId,
         extensionSurfaceId: surfaceId,
-        params: primitiveNavParams(params),
+        params: navParams,
         ...(title ? { title } : {}),
         ...(paneContextBinding ? { paneContextBinding } : {}),
       });

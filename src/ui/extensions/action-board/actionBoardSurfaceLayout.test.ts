@@ -39,8 +39,19 @@ describe("Action Board surface layout", () => {
     expect(css).toMatch(/@container rt \(min-width: 760px\)\s*\{[^@]*\.lens-task-col-side > \.lens-task-section:first-child\s*\{[^}]*border-top:\s*0;[^}]*padding-top:\s*0;/s);
   });
 
+  it("uses the primary title color for the open compact list ticket", () => {
+    const title = cssRule(".lens-abl-row:is([data-selected], :hover) .lens-abl-tt", listCss);
+    expect(title).toContain("color: var(--lens-text-primary)");
+  });
+
+  it("uses the selected fill and keeps the neutral Kanban card border", () => {
+    const selected = cssRule('.lens-board-kanban-card[data-selected="true"]');
+    expect(selected).toContain("background: var(--lens-bg-hover)");
+    expect(selected).not.toMatch(/(?:box-shadow|outline|border-color):/);
+    expect(cssRule(".lens-board-kanban-card")).toMatch(/border: 1px solid color-mix\(in srgb, var\(--lens-border-subtle\)/);
+  });
+
   it.each([
-    ".lens-abl-row[data-selected]", ".lens-abc[data-selected]",
     '.lens-abl .lens-abl-smc[aria-pressed="true"]', ".lens-abl .lens-abl-fl[data-set]",
   ])("uses a fill and a single quiet hairline for %s", (selector) => {
     const rule = cssRule(selector, listCss);

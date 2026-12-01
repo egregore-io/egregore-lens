@@ -4060,6 +4060,7 @@ describe("NexusUi session runtime contract", () => {
       "s_hugo_other",
       otherSidePaneAuthority,
     );
+    const releaseOldLegacy = ui.retainSessionObserver("hugo", "s_hugo_old");
     const oldLaneKey = ui.sessionLaneKey("hugo", oldSidePaneAuthority);
     const otherLaneKey = ui.sessionLaneKey("hugo", otherSidePaneAuthority);
     ui.sessionStream.seed(
@@ -4070,6 +4071,11 @@ describe("NexusUi session runtime contract", () => {
     ui.sessionStream.seed(
       otherLaneKey,
       [{ id: "m_other", role: "agent", when: 2, text: "other pane" }],
+      true,
+    );
+    ui.sessionStream.seed(
+      "hugo",
+      [{ id: "m_other_legacy", role: "agent", when: 3, text: "replacement name lane" }],
       true,
     );
 
@@ -4094,6 +4100,7 @@ describe("NexusUi session runtime contract", () => {
       );
       expect(ui.sessionStream.getSnapshot(oldLaneKey).rows.size).toBe(0);
       expect(ui.sessionStream.getSnapshot(otherLaneKey).rows.size).toBe(1);
+      expect(ui.sessionStream.getSnapshot("hugo").rows.size).toBe(1);
 
       transcriptRequests.length = 0;
       await vi.advanceTimersByTimeAsync(2500);
@@ -4102,6 +4109,7 @@ describe("NexusUi session runtime contract", () => {
     } finally {
       releaseOld();
       releaseOther();
+      releaseOldLegacy();
       ui.dispose();
       vi.useRealTimers();
     }

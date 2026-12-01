@@ -5748,13 +5748,17 @@ export class NexusUi {
         if (!matchedRef) continue;
         this.sessionObserverRefs.delete(refKey);
         const observerLaneKey = this.sessionLaneKey(entry.target, entry.authority);
-        laneKeysToClear.add(refKey);
-        laneKeysToClear.add(observerLaneKey);
-        this.stopFollowingSavedHistory(observerLaneKey);
-        this.sessionStream.clearCompaction(observerLaneKey);
-        this.keptSessionLoads.delete(observerLaneKey);
-        this.observedTailRevisions.delete(observerLaneKey);
-        this.observedLiveAnchors.delete(observerLaneKey);
+        if (!nameOwnedByOtherIdentity || refKey !== name) {
+          laneKeysToClear.add(refKey);
+        }
+        if (!nameOwnedByOtherIdentity || observerLaneKey !== name) {
+          laneKeysToClear.add(observerLaneKey);
+          this.stopFollowingSavedHistory(observerLaneKey);
+          this.sessionStream.clearCompaction(observerLaneKey);
+          this.keptSessionLoads.delete(observerLaneKey);
+          this.observedTailRevisions.delete(observerLaneKey);
+          this.observedLiveAnchors.delete(observerLaneKey);
+        }
       }
       if (
         this.gatewayHistoryTimer !== null &&

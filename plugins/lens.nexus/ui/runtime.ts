@@ -4615,7 +4615,10 @@ export class NexusUi {
     });
   }
 
-  private readonly pendingDraftTransfers = new Map<string, number>();
+  private readonly pendingDraftTransfers = new Map<
+    string,
+    { deadline: number; claimedBySurfaceId?: string | null }
+  >();
 
   markDraftTransferForSession(authority: NexusSessionLaneAuthority): void {
     const gatewayUrl =
@@ -4626,13 +4629,30 @@ export class NexusUi {
       authority.agentId.trim(),
       authority.sessionId.trim(),
     ]);
-    this.pendingDraftTransfers.set(key, Date.now() + 2_000);
+    this.pendingDraftTransfers.set(key, { deadline: Date.now() + 2_000 });
   }
 
-  consumeDraftTransferForSession(key: string): boolean {
-    const deadline = this.pendingDraftTransfers.get(key) ?? 0;
+  consumeDraftTransferForSession(
+    key: string,
+    targetSurfaceId?: string | null,
+  ): boolean {
+    const entry = this.pendingDraftTransfers.get(key);
+    if (!entry || entry.deadline <= Date.now()) {
+      this.pendingDraftTransfers.delete(key);
+      return false;
+    }
+    if (targetSurfaceId) {
+      if (
+        entry.claimedBySurfaceId &&
+        entry.claimedBySurfaceId !== targetSurfaceId
+      ) {
+        return false;
+      }
+      entry.claimedBySurfaceId = targetSurfaceId;
+      return true;
+    }
     this.pendingDraftTransfers.delete(key);
-    return deadline > Date.now();
+    return true;
   }
 
   /** Open an agent's SESSION BRIEF in the right rail. The brief surface has

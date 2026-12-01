@@ -476,7 +476,7 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
     expect(readyPeek.textContent).toContain("75% remaining");
     expect(readyPeek.textContent).toContain("120 tokens");
 
-    // Disconnect the watch: retained model/telemetry MUST NOT stay presented as live.
+    // Disconnect the watch: retained model/telemetry/subagents MUST NOT stay presented as live.
     await act(async () => {
       listener?.({
         watchId: watchIdCaptured,
@@ -491,6 +491,103 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
     expect(degradedPeek.textContent).not.toContain("75% remaining");
     expect(degradedPeek.textContent).not.toContain("120 tokens");
     expect(degradedPeek.textContent).not.toContain("claude-opus-4-6");
+    expect(degradedPeek.textContent).not.toContain("2 running");
+    expect(degradedPeek.textContent).toContain("None");
     expect(degradedPeek.textContent).toContain("Live telemetry unavailable");
+
+    cleanup();
+
+    // Live runtime.snapshot ready frame explicitly reporting subagents: [] MUST override pre-watch fleet subagents.
+    let zeroSubagentListener: ((event: unknown) => void) | null = null;
+    let zeroWatchId = "";
+    const zeroSnapshot = makeSnapshot(now);
+    const zeroUi = {
+      store: {
+        getSnapshot: () => zeroSnapshot,
+        subscribe: () => () => {},
+        refresh: vi.fn(),
+      },
+      ctx: {
+        storage: { get: (_k: string, f: unknown) => f, set: vi.fn() },
+        events: {
+          on: (_name: string, fn: (event: unknown) => void) => {
+            zeroSubagentListener = fn;
+            const unsub = (() => {
+              zeroSubagentListener = null;
+            }) as (() => void) & { ready: Promise<void> };
+            unsub.ready = Promise.resolve();
+            return unsub;
+          },
+        },
+        backend: {
+          invoke: vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+            if (cmd === "runtime_watch" && typeof args?.watchId === "string") {
+              zeroWatchId = args.watchId;
+            }
+            return undefined;
+          }),
+        },
+        fail: vi.fn(),
+      },
+      onArchiveChange: () => () => {},
+      archivedThreadNames: () => new Set<string>(),
+      openConversation: vi.fn(),
+      openAgentSession: vi.fn(),
+      openAgentSessionInRail: vi.fn(),
+      renameAgent: vi.fn(),
+      killAgent: vi.fn(),
+      deleteAgent: vi.fn(),
+    } as unknown as NexusUi;
+
+    const ZeroSubagentsRail = makeRailSection(zeroUi);
+    render(<ZeroSubagentsRail />);
+    fireEvent.pointerEnter(screen.getByRole("button", { name: /rook/i }), { pointerType: "mouse" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(zeroWatchId).not.toBe("");
+
+    await act(async () => {
+      zeroSubagentListener?.({
+        watchId: zeroWatchId,
+        gatewayUrl: GATEWAY,
+        agentId: "a_rook",
+        kind: "connecting",
+        connectionGeneration: 1,
+        subscriptionId: "sub-zero",
+      });
+      zeroSubagentListener?.({
+        watchId: zeroWatchId,
+        gatewayUrl: GATEWAY,
+        agentId: "a_rook",
+        kind: "frame",
+        connectionGeneration: 1,
+        subscriptionId: "sub-zero",
+        frame: {
+          t: "runtime.snapshot",
+          subscriptionId: "sub-zero",
+          agentId: "a_rook",
+          sequence: 1,
+          runtimes: [
+            {
+              ...telemetryFixture,
+              agentId: "a_rook",
+              runtimeId: "s_rook0001",
+              active: true,
+              presence: "busy",
+              subagents: [],
+              modelReport: {
+                ...telemetryFixture.modelReport,
+                reportRevision: 10,
+              },
+            },
+          ],
+        },
+      });
+    });
+
+    const zeroPeek = screen.getByTestId("nexus-agent-details-peek");
+    expect(zeroPeek.textContent).not.toContain("2 running");
+    expect(zeroPeek.textContent).toContain("None");
   });
 });

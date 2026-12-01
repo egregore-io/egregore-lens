@@ -1,6 +1,7 @@
 // T-638: Real move (no duplicate panes) when explicitly opening a bound agent
 // session in main or in the right rail.
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
+import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import {
   chatPaneBindingEquals,
   type ChatPaneBinding,
@@ -20,9 +21,12 @@ import type {
   WorkbenchLayoutState,
 } from "@/ui/workbench/protocol/tiling";
 
+export type SessionSurfaceMoveOutcome = "moved" | "refused" | "not-found";
+
 type SessionMoveLayout = Pick<
   LayoutPort,
   | "state"
+  | "getState"
   | "openSurface"
   | "moveSurface"
   | "focusSurface"
@@ -131,6 +135,12 @@ function canAdmitMove(
   primary: LocatedSurface,
   targetRegion: "main" | "right",
 ): boolean {
+  if (
+    targetRegion !== "main" &&
+    getActiveViewSlotLocks()[targetRegion]?.mode === "locked-closed"
+  ) {
+    return false;
+  }
   if (primary.placement === "tiled" && primary.regionId === targetRegion) {
     return true;
   }
@@ -162,12 +172,13 @@ function canAdmitMove(
 /**
  * Moves an already-open session surface (main, right rail, bottom, or floating)
  * into `targetRegion` without leaving duplicate tabs. Verifies destination
- * admission before any layout/focus/close side effects, never closes other
- * independently created bound splits, and only replaces an unbound main
- * singleton after confirming the destination surface was admitted.
+ * admission synchronously against committed state before any param/close/focus
+ * side effects, never closes other independently opened splits, and replaces
+ * only the single chosen unbound pane after confirming the destination landed.
  *
- * Returns `true` when the move/focus was handled directly, or `false` when the
- * caller should proceed with a normal fresh open (or when refused).
+ * Returns `"moved"` when handled, `"refused"` when destination admission blocked
+ * the move (caller must NOT fall through to openSurface/navigation), or
+ * `"not-found"` when no matching pane exists and destination is unblocked.
  */
 export function openOrMoveBoundChatSurface(args: {
   layout: SessionMoveLayout;
@@ -177,7 +188,7 @@ export function openOrMoveBoundChatSurface(args: {
   chatBinding: ChatPaneBinding;
   title?: string;
   openInputs?: readonly SurfaceOpenInput[];
-}): boolean {
+}): SessionSurfaceMoveOutcome {
   const {
     layout,
     extensionId,
@@ -187,42 +198,42 @@ export function openOrMoveBoundChatSurface(args: {
     title,
     openInputs,
   } = args;
+  const readState = () => (layout.getState ? layout.getState() : layout.state);
+  const initialState = readState();
   const { bound, unbound } = findMatchingSessionSurfaces(
-    layout.state,
+    initialState,
     extensionId,
     chatBinding,
   );
   if (bound.length === 0 && unbound.length === 0) {
-    return false;
+    if (
+      targetRegion === "right" &&
+      (getActiveViewSlotLocks().right?.mode === "locked-closed" ||
+        regionHasExclusiveOccupant(initialState, "right"))
+    ) {
+      return "refused";
+    }
+    return "not-found";
   }
 
   const updateOptions = title ? { title } : {};
 
   if (targetRegion === "main") {
     if (bound.length === 0) {
-      // Only an existing main singleton surface (or none); let canonical nav
-      // handle opening/updating main directly.
-      return false;
+      // Only an existing main singleton/split surface (or none); let canonical
+      // nav handle opening/updating main directly.
+      return "not-found";
     }
     const primary = pickPrimary(bound, "main");
-    if (!canAdmitMove(layout.state, primary, "main")) {
-      return false;
-    }
-    const stateBefore = layout.state;
-    const needsRelocation =
-      primary.placement === "floating" || primary.regionId !== "main";
-    if (
-      layout.state.maximized &&
-      layout.state.maximized.surfaceId !== primary.surface.id
-    ) {
-      layout.restoreMaximizedSurface();
+    if (!canAdmitMove(initialState, primary, "main")) {
+      return "refused";
     }
     if (primary.placement === "floating") {
       layout.dockFloatingSurface(primary.overlayId, "main");
     } else if (primary.regionId !== "main") {
       if (
         primary.regionId !== "left" &&
-        layout.state.regions[primary.regionId].mode !== "open"
+        readState().regions[primary.regionId].mode !== "open"
       ) {
         layout.restoreRegion(primary.regionId);
       }
@@ -230,46 +241,25 @@ export function openOrMoveBoundChatSurface(args: {
     } else {
       layout.focusSurface(primary.surface.id);
     }
+    if (findSurfaceRegion(readState(), primary.surface.id) !== "main") {
+      return "refused";
+    }
     if (
-      needsRelocation &&
-      layout.state !== stateBefore &&
-      findSurfaceRegion(layout.state, primary.surface.id) !== "main"
+      initialState.maximized &&
+      initialState.maximized.surfaceId !== primary.surface.id
     ) {
-      return false;
+      layout.restoreMaximizedSurface();
     }
     layout.updateSurfaceParams(primary.surface.id, params, updateOptions);
-    // Only close an unbound main singleton copy of the same session when we
-    // actually relocated a bound pane into main; never close other bound splits.
-    if (needsRelocation) {
-      for (const copy of unbound) {
-        if (
-          copy.surface.id !== primary.surface.id &&
-          copy.surface.closePolicy !== "locked" &&
-          copy.placement === "tiled" &&
-          copy.regionId === "main"
-        ) {
-          layout.closeSurface(copy.surface.id);
-        }
-      }
-    }
     layout.focusSurface(primary.surface.id);
-    return true;
+    return "moved";
   }
 
   // targetRegion === "right"
   if (bound.length > 0) {
     const primary = pickPrimary(bound, "right");
-    if (!canAdmitMove(layout.state, primary, "right")) {
-      return false;
-    }
-    const stateBefore = layout.state;
-    const needsRelocation =
-      primary.placement === "floating" || primary.regionId !== "right";
-    if (
-      layout.state.maximized &&
-      layout.state.maximized.surfaceId !== primary.surface.id
-    ) {
-      layout.restoreMaximizedSurface();
+    if (!canAdmitMove(initialState, primary, "right")) {
+      return "refused";
     }
     if (primary.placement === "floating") {
       layout.dockFloatingSurface(primary.overlayId, "right");
@@ -277,74 +267,78 @@ export function openOrMoveBoundChatSurface(args: {
       if (
         primary.regionId !== "main" &&
         primary.regionId !== "left" &&
-        layout.state.regions[primary.regionId].mode !== "open"
+        readState().regions[primary.regionId].mode !== "open"
       ) {
         layout.restoreRegion(primary.regionId);
       }
       layout.moveSurface(primary.surface.id, "right");
     } else {
-      if (layout.state.regions.right.mode !== "open") {
+      if (readState().regions.right.mode !== "open") {
         layout.restoreRegion("right");
       }
       layout.focusSurface(primary.surface.id);
     }
+    if (findSurfaceRegion(readState(), primary.surface.id) !== "right") {
+      return "refused";
+    }
     if (
-      needsRelocation &&
-      layout.state !== stateBefore &&
-      findSurfaceRegion(layout.state, primary.surface.id) !== "right"
+      initialState.maximized &&
+      initialState.maximized.surfaceId !== primary.surface.id
     ) {
-      return false;
+      layout.restoreMaximizedSurface();
     }
     layout.updateSurfaceParams(primary.surface.id, params, updateOptions);
-    // Never close other bound splits (intentional views); only close an unbound
-    // main singleton if it was a redundant source copy and relocation succeeded.
-    if (needsRelocation) {
-      for (const copy of unbound) {
-        if (
-          copy.surface.id !== primary.surface.id &&
-          copy.surface.closePolicy !== "locked"
-        ) {
-          layout.closeSurface(copy.surface.id);
-        }
-      }
-    }
     layout.focusSurface(primary.surface.id);
-    return true;
+    return "moved";
   }
 
-  // Moving an unbound main conversation surface (e.g. singleton
+  // Moving an unbound main conversation surface (e.g. singleton or split
   // nexus-conversation) into the right rail: verify right-rail admission before
-  // any side effects, open the dedicated bound right-rail surface, confirm it
-  // landed in right, and only then close the replaceable main copy.
-  if (!openInputs || openInputs.length === 0) {
-    return false;
-  }
-  if (regionHasExclusiveOccupant(layout.state, "right")) {
-    return false;
-  }
-  if (layout.state.maximized) {
-    layout.restoreMaximizedSurface();
-  }
-  const stateBeforeOpen = layout.state;
-  const openedId = layout.openSurface(openInputs[0]!);
+  // any side effects, open the dedicated bound right-rail surface with
+  // sourceSurfaceId so only the chosen pane's draft transfers, confirm it
+  // landed in right, and only then close that single source pane.
   if (
-    !openedId ||
-    (layout.state !== stateBeforeOpen &&
-      findSurfaceRegion(layout.state, openedId) !== "right")
+    getActiveViewSlotLocks().right?.mode === "locked-closed" ||
+    regionHasExclusiveOccupant(initialState, "right")
   ) {
-    return false;
+    return "refused";
+  }
+  if (!openInputs || openInputs.length === 0) {
+    return "not-found";
+  }
+  const sourceToReplace =
+    unbound.find((u) => u.surface.id === initialState.activeSurfaceId) ??
+    unbound.find(
+      (u) =>
+        u.placement === "tiled" &&
+        u.regionId === "main" &&
+        u.surface.id === initialState.regions.main.activeSurfaceId,
+    ) ??
+    unbound[0]!;
+  const firstInput = openInputs[0]!;
+  const firstInputWithSource: SurfaceOpenInput = {
+    ...firstInput,
+    params: {
+      ...(firstInput.params ?? {}),
+      sourceSurfaceId: sourceToReplace.surface.id,
+    },
+  };
+  const openedId = layout.openSurface(firstInputWithSource);
+  if (!openedId || findSurfaceRegion(readState(), openedId) !== "right") {
+    return "refused";
+  }
+  if (initialState.maximized) {
+    layout.restoreMaximizedSurface();
   }
   for (const extra of openInputs.slice(1)) {
     layout.openSurface(extra);
   }
-  for (const duplicate of unbound) {
-    if (
-      duplicate.surface.id !== openedId &&
-      duplicate.surface.closePolicy !== "locked"
-    ) {
-      layout.closeSurface(duplicate.surface.id);
-    }
+  if (
+    sourceToReplace.surface.id !== openedId &&
+    sourceToReplace.surface.closePolicy !== "locked"
+  ) {
+    layout.closeSurface(sourceToReplace.surface.id);
   }
   layout.focusSurface(openedId);
-  return true;
+  return "moved";
 }

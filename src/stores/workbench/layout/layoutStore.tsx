@@ -454,6 +454,12 @@ export function LayoutStoreProvider({
   const dockFloatingSurface = useCallback(
     (overlayId: string, targetRegion: Exclude<RegionId, "left">) => {
       uiDebug("layout", `dockFloatingSurface ${overlayId} -> ${targetRegion}`);
+      if (
+        targetRegion !== "main" &&
+        getActiveViewSlotLocks()[targetRegion]?.mode === "locked-closed"
+      ) {
+        return;
+      }
       commit((prev) =>
         dockFloatingSurfaceOp(prev, overlayId, targetRegion, layoutIds),
       );
@@ -519,9 +525,12 @@ export function LayoutStoreProvider({
     [runtime, engine],
   );
 
+  const getState = useCallback(() => stateRef.current, []);
+
   const value = useMemo<LayoutPort>(
     () => ({
       state,
+      getState,
       focusSurface,
       restoreLayout,
       openSurface,
@@ -549,6 +558,7 @@ export function LayoutStoreProvider({
     }),
     [
       state,
+      getState,
       focusSurface,
       restoreLayout,
       openSurface,

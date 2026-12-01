@@ -1,14 +1,32 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { createElement } from "react";
+import { act, cleanup, render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
+import { registerBundledExtension, unregisterExtension } from "@/stores/extensions/extensionHost";
+import { SessionStoreProvider } from "@/stores/session/sessions";
+import { SettingsProvider } from "@/stores/workbench/appChrome";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import {
+  LayoutMaxProvider,
+  LayoutStoreProvider,
+  setActiveViewSlotLocks,
+  useLayoutPort,
+} from "@/stores/workbench/layout";
+import { NavigationProvider } from "@/stores/workbench/navigation/NavigationProvider";
+import { WindowStoreProvider } from "@/stores/workbench/windows";
 import {
   closeSurface,
   createDefaultLayout,
   createIdFactory,
+  defaultExit,
   dockFloatingSurface,
   findSurfaceRegion,
   floatSurface,
   focusSurface,
   moveSurface,
   openSurface,
+  registerChatPaneBindingResolver,
   restoreMaximizedSurface,
   restoreRegion,
   splitSurface,
@@ -18,7 +36,15 @@ import {
   type WorkbenchLayoutState,
 } from "@/ui/workbench/protocol";
 import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
+import type { LayoutPort } from "@/ports/layout/LayoutPort";
+import { PluginNavBridge } from "./registerManifestPlugins";
 import { openOrMoveBoundChatSurface } from "./sessionSurfaceMove";
+
+afterEach(() => {
+  cleanup();
+  setActiveViewSlotLocks({});
+  unregisterExtension("lens.nexus");
+});
 
 function makeLayoutHarness() {
   const ids = createIdFactory();
@@ -123,7 +149,7 @@ describe("T-638 openOrMoveBoundChatSurface", () => {
       chatBinding: binding,
       title: "ada-renamed",
     });
-    expect(movedToMain).toBe(true);
+    expect(movedToMain).toBe("moved");
     expect(findSurfaceRegion(layout.state, sideId)).toBe("main");
     expect(layout.state.regions.main.activeSurfaceId).toBe(sideId);
     expect(surfaceIdsInTree(layout.state.regions.right.tree)).not.toContain(sideId);
@@ -140,7 +166,7 @@ describe("T-638 openOrMoveBoundChatSurface", () => {
       title: "ada-renamed",
       openInputs: [sideChatInput],
     });
-    expect(movedToRail).toBe(true);
+    expect(movedToRail).toBe("moved");
     expect(findSurfaceRegion(layout.state, sideId)).toBe("right");
     expect(layout.state.regions.right.activeSurfaceId).toBe(sideId);
     expect(surfaceIdsInTree(layout.state.regions.main.tree)).not.toContain(sideId);
@@ -177,7 +203,7 @@ describe("T-638 openOrMoveBoundChatSurface", () => {
       title: "ada",
       openInputs: [sideChatInput],
     });
-    expect(handled).toBe(true);
+    expect(handled).toBe("moved");
     expect(layout.state.surfaces[mainConvId]).toBeUndefined();
     expect(findSurfaceRegion(layout.state, sideChatInput.surfaceId!)).toBe("right");
     expect(layout.state.regions.right.activeSurfaceId).toBe(sideChatInput.surfaceId);
@@ -198,13 +224,13 @@ describe("T-638 openOrMoveBoundChatSurface", () => {
       chatBinding: binding,
       title: "ada",
     });
-    expect(movedToMain).toBe(true);
+    expect(movedToMain).toBe("moved");
     expect(layout.state.floating).toHaveLength(0);
     expect(findSurfaceRegion(layout.state, sideId)).toBe("main");
     expect(allSurfaceIdsForAda(layout.state)).toEqual([sideId]);
   });
 
-  it("returns false when the session is not open anywhere so callers perform a normal fresh open", () => {
+  it("returns not-found when the session is not open anywhere so callers perform a normal fresh open", () => {
     const layout = makeLayoutHarness();
     expect(
       openOrMoveBoundChatSurface({
@@ -215,7 +241,7 @@ describe("T-638 openOrMoveBoundChatSurface", () => {
         chatBinding: binding,
         title: "ada",
       }),
-    ).toBe(false);
+    ).toBe("not-found");
     expect(
       openOrMoveBoundChatSurface({
         layout,
@@ -226,7 +252,7 @@ describe("T-638 openOrMoveBoundChatSurface", () => {
         title: "ada",
         openInputs: [sideChatInput],
       }),
-    ).toBe(false);
+    ).toBe("not-found");
   });
 
   it("refuses moving into an exclusive right rail without closing other splits or main singletons (T-638 R2)", () => {
@@ -271,7 +297,7 @@ describe("T-638 openOrMoveBoundChatSurface", () => {
       title: "ada",
       openInputs: [sideChatInput],
     });
-    expect(moved).toBe(false);
+    expect(moved).toBe("refused");
     expect(findSurfaceRegion(layout.state, splitA)).toBe("main");
     expect(findSurfaceRegion(layout.state, splitB)).toBe("main");
     expect(findSurfaceRegion(layout.state, exclusiveId)).toBe("right");
@@ -301,7 +327,7 @@ describe("T-638 openOrMoveBoundChatSurface", () => {
       title: "ada",
       openInputs: [sideChatInput],
     });
-    expect(moved).toBe(true);
+    expect(moved).toBe("moved");
     expect(findSurfaceRegion(layout.state, splitA)).toBe("right");
     expect(findSurfaceRegion(layout.state, splitB)).toBe("main");
   });
@@ -349,7 +375,274 @@ describe("T-638 openOrMoveBoundChatSurface", () => {
       title: "ada",
       openInputs: [sideChatInput],
     });
-    expect(moved).toBe(false);
+    expect(moved).toBe("refused");
     expect(findSurfaceRegion(layout.state, mainConvId)).toBe("main");
+  });
+
+  it("verifies refused moves via getState() on a snapshot-shaped LayoutPort without mutating or focusing source (Hold 1)", () => {
+    const ids = createIdFactory();
+    let liveState = createDefaultLayout(ids);
+    const opened = openSurface(
+      liveState,
+      {
+        ...sideChatInput,
+        surfaceId: "extension:lens.nexus:nexus-side-chat:main:bound-a",
+        regionAffinity: "main",
+        navProvenance: markNavDriven("to"),
+      },
+      ids,
+    );
+    liveState = opened.state;
+    const frozenSnapshot = liveState; // Frozen React render snapshot: NEVER changes synchronously.
+
+    const updateSurfaceParamsSpy = vi.fn((surfaceId: string, params: Record<string, unknown>, options?: { title?: string }) => {
+      liveState = updateSurfaceParams(liveState, surfaceId, params, options);
+    });
+    const closeSurfaceSpy = vi.fn((surfaceId: string) => {
+      liveState = closeSurface(liveState, surfaceId, ids);
+    });
+    const focusSurfaceSpy = vi.fn((surfaceId: string) => {
+      liveState = focusSurface(liveState, surfaceId);
+    });
+
+    const snapshotPort = {
+      state: frozenSnapshot,
+      getState: () => liveState,
+      openSurface: vi.fn(() => ""),
+      moveSurface: vi.fn((_surfaceId: string, _targetRegion: "main" | "right" | "bottom") => {
+        // Simulate locked-closed right rail refusal in layoutStore.tsx: no-op on liveState!
+      }),
+      focusSurface: focusSurfaceSpy,
+      closeSurface: closeSurfaceSpy,
+      updateSurfaceParams: updateSurfaceParamsSpy,
+      restoreRegion: vi.fn(),
+      restoreMaximizedSurface: vi.fn(),
+      dockFloatingSurface: vi.fn(),
+    } as unknown as Pick<
+      LayoutPort,
+      | "state"
+      | "getState"
+      | "openSurface"
+      | "moveSurface"
+      | "focusSurface"
+      | "closeSurface"
+      | "updateSurfaceParams"
+      | "restoreRegion"
+      | "restoreMaximizedSurface"
+      | "dockFloatingSurface"
+    >;
+
+    const outcome = openOrMoveBoundChatSurface({
+      layout: snapshotPort,
+      extensionId: "lens.nexus",
+      targetRegion: "right",
+      params: { ...sideChatInput.params, target: "ada-renamed" },
+      chatBinding: binding,
+      title: "ada-renamed",
+      openInputs: [sideChatInput],
+    });
+
+    expect(outcome).toBe("refused");
+    expect(updateSurfaceParamsSpy).not.toHaveBeenCalled();
+    expect(closeSurfaceSpy).not.toHaveBeenCalled();
+    expect(focusSurfaceSpy).not.toHaveBeenCalled();
+    expect(liveState.surfaces[opened.surfaceId]?.title).toBe("ada");
+    expect(findSurfaceRegion(liveState, opened.surfaceId)).toBe("main");
+  });
+
+  it("PluginNavBridge refuses right-rail moves into an exclusive or locked-closed rail without falling through to openSurface (Hold 1)", () => {
+    const disposeResolver = registerChatPaneBindingResolver({
+      id: "lens.nexus.conversation",
+      resolve: (b) => ({ binding: b, chatId: "a_ada/s_ada" }),
+    });
+    registerBundledExtension(
+      {
+        id: "lens.nexus",
+        name: "Nexus",
+        description: "Test Nexus",
+        status: "installed",
+        Icon: () => null,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "nexus-side-chat",
+          label: "Thread",
+          description: "Side chat",
+          preferredSlot: "right",
+          preferredChrome: "inspector",
+          restorableParams: ["mode", "target", "agentId", "sessionId", "gatewayUrl"],
+          Render: () => null,
+        });
+      },
+    );
+
+    let layout!: LayoutPort;
+    function Probe() {
+      layout = useLayoutPort();
+      return null;
+    }
+
+    const runtime = createTestRuntime();
+    try {
+      render(
+        createElement(LensRuntimeProvider, {
+          runtime,
+          children: createElement(
+            WorkbenchEngineProvider,
+            null,
+            createElement(
+              WindowStoreProvider,
+              null,
+              createElement(
+                SessionStoreProvider,
+                null,
+                createElement(LayoutStoreProvider, {
+                  ephemeral: true,
+                  children: createElement(
+                    LayoutMaxProvider,
+                    null,
+                    createElement(
+                      SettingsProvider,
+                      null,
+                      createElement(
+                        NavigationProvider,
+                        null,
+                        createElement(PluginNavBridge),
+                        createElement(Probe),
+                      ),
+                    ),
+                  ),
+                }),
+              ),
+            ),
+          ),
+        }),
+      );
+
+      let exclusiveRightId = "";
+      let mainConvId = "";
+      act(() => {
+        exclusiveRightId = layout.openSurface({
+          kind: "page",
+          title: "Exclusive Right",
+          regionAffinity: "right",
+          closePolicy: "close-leaf",
+          regionClaim: "exclusive",
+          exit: defaultExit({ claimKind: "takeover-view", viewId: "exclusive-right" }),
+        });
+        mainConvId = layout.openSurface({
+          kind: "extension",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-conversation",
+          surfaceId: "extension:lens.nexus:nexus-conversation:main",
+          title: "ada",
+          placement: "tab",
+          regionAffinity: "main",
+          navProvenance: markNavDriven("to"),
+          params: { ...sideChatInput.params },
+        });
+      });
+
+      // Open in rail when right rail holds an exclusive occupant: MUST NOT replace exclusiveRightId or close mainConvId.
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent("lens:plugin-nav-open-surface", {
+            detail: {
+              extensionId: "lens.nexus",
+              surfaceId: "nexus-side-chat",
+              params: { ...sideChatInput.params },
+              placement: {
+                title: "ada",
+                chatBinding: binding,
+                moveToRegion: true,
+              },
+            },
+          }),
+        );
+      });
+
+      const afterExclusive = layout.getState!();
+      expect(findSurfaceRegion(afterExclusive, exclusiveRightId)).toBe("right");
+      expect(findSurfaceRegion(afterExclusive, mainConvId)).toBe("main");
+      expect(afterExclusive.surfaces[sideChatInput.surfaceId!]).toBeUndefined();
+
+      // Locked-closed right rail: MUST NOT open side-chat or close mainConvId.
+      act(() => {
+        layout.closeSurface(exclusiveRightId);
+        setActiveViewSlotLocks({ right: { mode: "locked-closed" } });
+        window.dispatchEvent(
+          new CustomEvent("lens:plugin-nav-open-surface", {
+            detail: {
+              extensionId: "lens.nexus",
+              surfaceId: "nexus-side-chat",
+              params: { ...sideChatInput.params },
+              placement: {
+                title: "ada",
+                chatBinding: binding,
+                moveToRegion: true,
+              },
+            },
+          }),
+        );
+      });
+
+      const afterLocked = layout.getState!();
+      expect(afterLocked.regions.right.mode).toBe("closed");
+      expect(findSurfaceRegion(afterLocked, mainConvId)).toBe("main");
+      expect(afterLocked.surfaces[sideChatInput.surfaceId!]).toBeUndefined();
+    } finally {
+      disposeResolver();
+    }
+  });
+
+  it("moves only the active unbound main pane into right rail and keeps an intentional unbound split intact (Hold 2)", () => {
+    const layout = makeLayoutHarness();
+    const unboundParams = {
+      mode: "session",
+      target: "ada",
+      agentId: "a_ada",
+      sessionId: "s_ada",
+      gatewayUrl: "http://127.0.0.1:4100",
+    };
+    const mainSingletonId = layout.openSurface({
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: "extension:lens.nexus:nexus-conversation:main",
+      title: "ada",
+      placement: "tab",
+      regionAffinity: "main",
+      navProvenance: markNavDriven("to"),
+      params: unboundParams,
+    });
+    const splitUnboundId = layout.split(mainSingletonId, {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      title: "ada",
+      placement: "tab",
+      regionAffinity: "main",
+      params: unboundParams,
+    });
+    expect(layout.state.activeSurfaceId).toBe(splitUnboundId);
+
+    const outcome = openOrMoveBoundChatSurface({
+      layout,
+      extensionId: "lens.nexus",
+      targetRegion: "right",
+      params: { ...sideChatInput.params },
+      chatBinding: binding,
+      title: "ada",
+      openInputs: [sideChatInput],
+    });
+
+    expect(outcome).toBe("moved");
+    // Only the active split was replaced; the independent main singleton split remains intact!
+    expect(layout.state.surfaces[splitUnboundId]).toBeUndefined();
+    expect(findSurfaceRegion(layout.state, mainSingletonId)).toBe("main");
+    expect(findSurfaceRegion(layout.state, sideChatInput.surfaceId!)).toBe("right");
+    expect(layout.state.surfaces[sideChatInput.surfaceId!]?.params?.sourceSurfaceId).toBe(
+      splitUnboundId,
+    );
   });
 });

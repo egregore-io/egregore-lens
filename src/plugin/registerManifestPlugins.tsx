@@ -30,7 +30,9 @@ import {
 } from "@/stores/extensions/extensionHost";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useLayoutPort } from "@/stores/workbench/layout";
+import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import { useSettings } from "@/stores/workbench/appChrome";
+import { regionHasExclusiveOccupant } from "@/ui/workbench/protocol/surfaceCardinality";
 import type { AgentHealthSource, WaitingAgentSource } from "@/ports/attention";
 import { registerAgentHealthSource, registerWaitingAgentSource } from "@/stores/attention";
 import type { PaletteItemSource } from "@/ports/palette";
@@ -642,8 +644,9 @@ export function PluginNavBridge() {
         if (
           placement?.moveToRegion &&
           placement.chatBinding &&
-          slot === "right" &&
-          openOrMoveBoundChatSurface({
+          slot === "right"
+        ) {
+          const moveOutcome = openOrMoveBoundChatSurface({
             layout,
             extensionId,
             targetRegion: "right",
@@ -651,28 +654,35 @@ export function PluginNavBridge() {
             chatBinding: placement.chatBinding,
             ...(title ? { title } : {}),
             openInputs: inputs,
-          })
-        ) {
-          return;
+          });
+          if (moveOutcome === "moved" || moveOutcome === "refused") {
+            return;
+          }
+          const currentState = layout.getState ? layout.getState() : layout.state;
+          if (
+            getActiveViewSlotLocks().right?.mode === "locked-closed" ||
+            regionHasExclusiveOccupant(currentState, "right")
+          ) {
+            return;
+          }
         }
         const openedId = inputs.length ? layout.openSurface(inputs[0]!) : null;
         for (const input of inputs.slice(1)) layout.openSurface(input);
         if (openedId && inputs.length > 1) layout.focusSurface(openedId);
         return;
       }
-      if (
-        placement?.moveToRegion &&
-        placement.chatBinding &&
-        openOrMoveBoundChatSurface({
+      if (placement?.moveToRegion && placement.chatBinding) {
+        const moveOutcome = openOrMoveBoundChatSurface({
           layout,
           extensionId,
           targetRegion: "main",
           params: navParams,
           chatBinding: placement.chatBinding,
           ...(title ? { title } : {}),
-        })
-      ) {
-        return;
+        });
+        if (moveOutcome === "moved" || moveOutcome === "refused") {
+          return;
+        }
       }
       navigation.to({
         kind: "extension-surface",

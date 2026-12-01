@@ -241,14 +241,38 @@ function AgentDetailsPeekBody({
     projectFromCwd(liveRuntime?.cwd ?? (!snapshotDegraded ? exactRuntime?.cwd : null)) ||
     null;
 
-  const effectiveSubagents =
-    subagents ??
-    (offline || snapshotDegraded || !isLivePresence(effectivePresence)
-      ? []
-      : resolveAgentLiveSubagents({
-          runtime: exactRuntime ?? undefined,
+  const effectiveSubagents = (() => {
+    if (offline || snapshotDegraded) return [];
+    if (liveSnapshotObserved) {
+      return resolveAgentLiveSubagents({
+        runtime: liveRuntime,
+        runtimePhase: "ready",
+        runtimeAwaitingRecovery: false,
+        fleetRuntime: exactRuntime,
+        member,
+      });
+    }
+    if (runtimeSnapshot) {
+      return resolveAgentLiveSubagents({
+        runtime: null,
+        runtimePhase: runtimeSnapshot.closed
+          ? "disconnected"
+          : runtimeSnapshot.phase,
+        runtimeAwaitingRecovery: runtimeSnapshot.awaitingRecovery,
+        fleetRuntime: exactRuntime,
+        member,
+      });
+    }
+    if (subagents !== undefined) {
+      return isLivePresence(effectivePresence) ? [...subagents] : [];
+    }
+    return isLivePresence(effectivePresence)
+      ? resolveAgentLiveSubagents({
+          runtime: exactRuntime,
           member,
-        }));
+        })
+      : [];
+  })();
 
   const telemetry =
     !offline && liveSnapshotReady && modelReport?.telemetry

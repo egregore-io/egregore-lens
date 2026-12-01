@@ -830,4 +830,126 @@ describe("trailing punctuation and exact-file-exists resolution (T-655)", () => 
     expect(streamingView.container.textContent).toContain("/tmp/__init__.py");
     expect(streamingView.container.textContent).not.toContain("lens-bare-path");
   });
+
+  it("linkifies bare file paths after self-closing foreign tags (<svg />, <svg/>, <math />)", async () => {
+    const earlPath = "/home/user/Downloads/temp/x.md";
+    files[earlPath] = { contents: "# x", size_bytes: 3 };
+    files["/tmp/after-svg.md"] = { contents: "# svg", size_bytes: 5 };
+    files["/tmp/after-math.md"] = { contents: "# math", size_bytes: 6 };
+
+    const svgAttrView = render(
+      <StreamdownMarkdown content={`<svg width="16" /> (note, ${earlPath}):`} />,
+    );
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chip("file").getAttribute("href")).toBe(earlPath);
+    expect(svgAttrView.container.textContent).toContain(`(note, ${earlPath}):`);
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual([earlPath]);
+    cleanup();
+    opened.files.length = 0;
+
+    render(<StreamdownMarkdown content="<svg/> /tmp/after-svg.md and <math /> /tmp/after-math.md" />);
+    await waitFor(() => expect(chips()).toHaveLength(2));
+    await waitFor(() => expect(chips().every((el) => el.dataset.chipState === "ready")).toBe(true));
+    expect(chips().map((el) => el.getAttribute("href"))).toEqual([
+      "/tmp/after-svg.md",
+      "/tmp/after-math.md",
+    ]);
+    for (const fileChip of chips()) fireEvent.click(fileChip);
+    expect(opened.files).toEqual(["/tmp/after-svg.md", "/tmp/after-math.md"]);
+  });
+
+  it("keeps quoted /> and nested <svg /> opaque inside <svg> while linkifying following bare paths", async () => {
+    files["/tmp/inside-svg.md"] = { contents: "in", size_bytes: 2 };
+    files["/tmp/after-svg.md"] = { contents: "out", size_bytes: 3 };
+    files["/tmp/still-inside.md"] = { contents: "still", size_bytes: 5 };
+    files["/tmp/outside.md"] = { contents: "outside", size_bytes: 7 };
+
+    render(
+      <StreamdownMarkdown content='<svg data-x="/>">/tmp/inside-svg.md</svg> /tmp/after-svg.md' />,
+    );
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chip("file").getAttribute("href")).toBe("/tmp/after-svg.md");
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/tmp/after-svg.md"]);
+    cleanup();
+    opened.files.length = 0;
+
+    render(
+      <StreamdownMarkdown content="<svg><svg />/tmp/still-inside.md</svg> /tmp/outside.md" />,
+    );
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chip("file").getAttribute("href")).toBe("/tmp/outside.md");
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual(["/tmp/outside.md"]);
+  });
+
+  it("keeps non-foreign <pre /> and <a /> opaque per HTML5 while ignoring opaque tags in HTML comments", async () => {
+    files["/tmp/in-pre.md"] = { contents: "in pre", size_bytes: 6 };
+    files["/tmp/after-pre.md"] = { contents: "after pre", size_bytes: 9 };
+    files["/tmp/linked-a.md"] = { contents: "linked a", size_bytes: 8 };
+    files["/tmp/in-a.md"] = { contents: "in a", size_bytes: 4 };
+    files["/tmp/after-a.md"] = { contents: "after a", size_bytes: 7 };
+    files["/tmp/after-comment.md"] = { contents: "after comment", size_bytes: 13 };
+
+    const preView = render(
+      <StreamdownMarkdown content={"<pre /> /tmp/in-pre.md </pre>\n\n/tmp/after-pre.md"} />,
+    );
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(preView.container.textContent).toContain("/tmp/in-pre.md");
+    expect(preView.container.textContent).not.toContain("lens-bare-path");
+    expect(chip("file").getAttribute("href")).toBe("/tmp/after-pre.md");
+    cleanup();
+
+    const anchorView = render(
+      <StreamdownMarkdown content='See <a href="/tmp/linked-a.md" /> /tmp/in-a.md </a> /tmp/after-a.md' />,
+    );
+    await waitFor(() => expect(chips()).toHaveLength(2));
+    const authoredAnchor = anchorView.container.querySelector<HTMLElement>('a[href="/tmp/linked-a.md"]');
+    const afterAnchor = anchorView.container.querySelector<HTMLElement>('a[href="/tmp/after-a.md"]');
+    await waitFor(() => expect(authoredAnchor?.dataset.chipState).toBe("ready"));
+    await waitFor(() => expect(afterAnchor?.dataset.chipState).toBe("ready"));
+    expect(authoredAnchor?.textContent).toBe(" /tmp/in-a.md ");
+    expect(afterAnchor?.getAttribute("href")).toBe("/tmp/after-a.md");
+    cleanup();
+
+    render(<StreamdownMarkdown content="See <!-- <svg> --> /tmp/after-comment.md" />);
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chip("file").getAttribute("href")).toBe("/tmp/after-comment.md");
+  });
+
+  it("handles adjacent quoted attributes without whitespace and boolean self-closing attributes", async () => {
+    files["/tmp/after-svg.md"] = { contents: "# svg", size_bytes: 5 };
+    files["/tmp/linked-a.md"] = { contents: "# linked", size_bytes: 8 };
+    files["/tmp/in-a.md"] = { contents: "# in", size_bytes: 4 };
+    files["/tmp/after-a.md"] = { contents: "# after", size_bytes: 7 };
+
+    render(<StreamdownMarkdown content="<svg disabled/> /tmp/after-svg.md" />);
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chip("file").getAttribute("href")).toBe("/tmp/after-svg.md");
+    cleanup();
+
+    render(<StreamdownMarkdown content={'<div><svg width="16"height="16" /></div>\n\n/tmp/after-svg.md'} />);
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    expect(chip("file").getAttribute("href")).toBe("/tmp/after-svg.md");
+    cleanup();
+
+    const anchorView = render(
+      <StreamdownMarkdown content={'<div><a href="/tmp/linked-a.md"title="x">/tmp/in-a.md</a></div>\n\n/tmp/after-a.md'} />,
+    );
+    await waitFor(() => expect(chips()).toHaveLength(2));
+    const authoredAnchor = anchorView.container.querySelector<HTMLElement>('a[href="/tmp/linked-a.md"]');
+    const afterAnchor = anchorView.container.querySelector<HTMLElement>('a[href="/tmp/after-a.md"]');
+    await waitFor(() => expect(authoredAnchor?.dataset.chipState).toBe("ready"));
+    await waitFor(() => expect(afterAnchor?.dataset.chipState).toBe("ready"));
+    expect(authoredAnchor?.textContent).toBe("/tmp/in-a.md");
+    expect(afterAnchor?.getAttribute("href")).toBe("/tmp/after-a.md");
+  });
 });

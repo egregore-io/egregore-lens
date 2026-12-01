@@ -36,9 +36,9 @@ export function parseLocalFileLink({
   return null;
 }
 
+const HTML_COMMENT_SPAN = "<!--[\\s\\S]*?-->";
 const HTML_CLOSE_TAG_RE = /^<\/([A-Za-z][A-Za-z0-9-]*)\s*>$/;
-const HTML_OPEN_TAG_RE =
-  /^<([A-Za-z][A-Za-z0-9-]*)(?:\s(?:[^"'>]|"[^"]*"|'[^']*')*)?(\/)?>$/;
+const HTML_OPEN_TAG_NAME_RE = /^<([A-Za-z][A-Za-z0-9-]*)(?=[\s/>])/;
 const OPAQUE_HTML_TAGS = new Set([
   "a",
   "pre",
@@ -51,8 +51,82 @@ const OPAQUE_HTML_TAGS = new Set([
   "svg",
   "math",
 ]);
+// HTML5 only honors self-closing `/>` on foreign elements (svg, math);
+// standard HTML elements like <pre /> and <a /> stay open until their closing tag.
+const FOREIGN_OPAQUE_HTML_TAGS = new Set(["svg", "math"]);
+// Rawtext / RCDATA elements do not parse `<!-- ... -->` comments before their closing tag.
+const RAWTEXT_OPAQUE_HTML_TAGS = new Set(["script", "style", "textarea"]);
+
+type HtmlOpenTagAttrState =
+  | "beforeAttr"
+  | "attrName"
+  | "afterAttrName"
+  | "beforeAttrValue"
+  | "quotedDouble"
+  | "quotedSingle"
+  | "unquotedValue";
+
+/** Parse an HTML open tag span and determine HTML5 self-closing status outside quotes/unquoted values. */
+function parseHtmlOpenTag(
+  span: string,
+): { tag: string; selfClosing: boolean } | null {
+  if (!span.endsWith(">")) return null;
+  const open = HTML_OPEN_TAG_NAME_RE.exec(span);
+  if (!open) return null;
+  const tag = open[1].toLowerCase();
+  const end = span.length - 1;
+  let state: HtmlOpenTagAttrState = "beforeAttr";
+  let selfClosing = false;
+  for (let i = open[0].length; i < end; i += 1) {
+    const ch = span[i];
+    const isSpace = /\s/.test(ch);
+    switch (state) {
+      case "beforeAttr":
+        if (isSpace) break;
+        if (ch === "/") {
+          if (i === end - 1) selfClosing = true;
+          break;
+        }
+        state = "attrName";
+        break;
+      case "attrName":
+        if (isSpace) state = "afterAttrName";
+        else if (ch === "=") state = "beforeAttrValue";
+        else if (ch === "/") {
+          if (i === end - 1) selfClosing = true;
+          else state = "beforeAttr";
+        }
+        break;
+      case "afterAttrName":
+        if (isSpace) break;
+        if (ch === "=") state = "beforeAttrValue";
+        else if (ch === "/") {
+          if (i === end - 1) selfClosing = true;
+          else state = "beforeAttr";
+        } else state = "attrName";
+        break;
+      case "beforeAttrValue":
+        if (isSpace) break;
+        if (ch === '"') state = "quotedDouble";
+        else if (ch === "'") state = "quotedSingle";
+        else state = "unquotedValue";
+        break;
+      case "quotedDouble":
+        if (ch === '"') state = "beforeAttr";
+        break;
+      case "quotedSingle":
+        if (ch === "'") state = "beforeAttr";
+        break;
+      case "unquotedValue":
+        if (isSpace) state = "beforeAttr";
+        break;
+    }
+  }
+  return { tag, selfClosing };
+}
 
 function updateOpaqueHtmlStack(span: string, stack: string[]): void {
+  if (span.startsWith("<!--")) return;
   const close = HTML_CLOSE_TAG_RE.exec(span);
   if (close) {
     const tag = close[1].toLowerCase();
@@ -61,18 +135,16 @@ function updateOpaqueHtmlStack(span: string, stack: string[]): void {
     if (idx >= 0) stack.length = idx;
     return;
   }
-  const open = HTML_OPEN_TAG_RE.exec(span);
-  if (open && !open[2]) {
-    const tag = open[1].toLowerCase();
-    if (OPAQUE_HTML_TAGS.has(tag)) stack.push(tag);
-  }
+  const open = parseHtmlOpenTag(span);
+  if (!open || !OPAQUE_HTML_TAGS.has(open.tag)) return;
+  if (open.selfClosing && FOREIGN_OPAQUE_HTML_TAGS.has(open.tag)) return;
+  stack.push(open.tag);
 }
 
 const MARKDOWN_LINK_DEST =
   "(?:<[^>\n]+>|(?:\\\\.|[^()\\n\\\\]|\\((?:\\\\.|[^()\\n\\\\])*\\))+)";
 const MARKDOWN_LINK_LABEL = "(?:\\\\.|[^\\]\\n\\\\])+";
-const HTML_TAG_SPAN =
-  "(?:<[A-Za-z][A-Za-z0-9-]*(?:\\s(?:[^\"'>]|\"[^\"]*\"|'[^']*')*)?\\/?>|<\\/[A-Za-z][A-Za-z0-9-]*\\s*>)";
+const HTML_TAG_SPAN = `(?:${HTML_COMMENT_SPAN}|<[A-Za-z][A-Za-z0-9-]*(?:\\s(?:[^"'>]|"[^"]*"|'[^']*')*)?\\/?>|<\\/[A-Za-z][A-Za-z0-9-]*\\s*>)`;
 const MARKDOWN_PROTECTED_SPAN_RE = new RegExp(
   `(\`+[^\`]*\`+|!?\\[${MARKDOWN_LINK_LABEL}\\]\\(${MARKDOWN_LINK_DEST}\\)|${HTML_TAG_SPAN})`,
   "g",
@@ -100,14 +172,25 @@ function processMarkdownSegment(
   let next = "";
   let index = 0;
   MARKDOWN_PROTECTED_SPAN_RE.lastIndex = 0;
-  for (const match of line.matchAll(MARKDOWN_PROTECTED_SPAN_RE)) {
-    const start = match.index ?? 0;
+  let match: RegExpExecArray | null;
+  while ((match = MARKDOWN_PROTECTED_SPAN_RE.exec(line)) !== null) {
+    const start = match.index;
+    const span = match[0];
+    if (
+      span.startsWith("<!--") &&
+      opaqueStack.length > 0 &&
+      RAWTEXT_OPAQUE_HTML_TAGS.has(opaqueStack[opaqueStack.length - 1])
+    ) {
+      next += line.slice(index, start + 4);
+      index = start + 4;
+      MARKDOWN_PROTECTED_SPAN_RE.lastIndex = index;
+      continue;
+    }
     const gap = line.slice(index, start);
     next +=
       linkifyBare && opaqueStack.length === 0
         ? linkifyPlainTextLocalPaths(gap, provenance)
         : gap;
-    const span = match[0];
     const wasOpaque = opaqueStack.length > 0;
     updateOpaqueHtmlStack(span, opaqueStack);
     next +=

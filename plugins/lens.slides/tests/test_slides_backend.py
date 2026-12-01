@@ -38,11 +38,17 @@ from lens.plugin.manifest import load_manifest
 from lens.runtime.command import _REGISTRY, dispatch
 
 from lens_slides.officecli import (
+    OfficeCliError,
     close_officecli_session,
     resolve_officecli_path,
     run_officecli_json,
 )
-from lens_slides.sanitizer import MAX_SLIDE_HTML_CHARS, sanitize_slide_html
+from lens_slides.sanitizer import (
+    MAX_SLIDE_HTML_CHARS,
+    extract_slide_html_reports,
+    sanitize_slide_html,
+    sanitize_slide_html_with_report,
+)
 
 
 VISIT = "visit-slides-1"
@@ -522,3 +528,89 @@ def test_slide_html_sanitizer_strips_xss_external_urls_and_bounds_size():
     assert len(bounded) < 500_000
     assert 'data-path="/slide[1]/picture[@id=9]"' in bounded
     assert 'data-image-omitted="oversize"' in bounded
+
+    # Completeness reporting distinguishes complete, omitted-image, and truncated slides.
+    ok_report = sanitize_slide_html_with_report(
+        '<div class="slide" data-slide="1"><span>OK</span></div>'
+    )
+    assert ok_report.complete is True
+    assert ok_report.omitted_images == 0
+    assert ok_report.truncated is False
+
+    omitted_report = sanitize_slide_html_with_report(oversized_slide)
+    assert omitted_report.complete is False
+    assert omitted_report.omitted_images >= 1
+    assert omitted_report.truncated is False
+
+    huge_text = "x" * 1000
+    trunc_report = sanitize_slide_html_with_report(
+        f'<div class="slide" data-slide="1"><p>{huge_text}</p></div>',
+        max_chars=120,
+    )
+    assert trunc_report.complete is False
+    assert trunc_report.truncated is True
+    assert len(trunc_report.html) == 120
+
+    extracted = extract_slide_html_reports(
+        f'<div class="slide-container" data-slide="1">{oversized_slide}</div>'
+    )
+    assert 1 in extracted
+    assert extracted[1].complete is False
+    assert extracted[1].omitted_images >= 1
+
+
+def test_apply_ops_treats_failed_officecli_close_as_unknown_stage_outcome(
+    tmp_path: Path, monkeypatch
+):
+    from lens_slides import backend
+
+    deck_path = tmp_path / "close-fail.pptx"
+    _create_fixture_pptx(deck_path)
+    _open_in_files(deck_path)
+
+    begin_res = _run(
+        dispatch(
+            "workspace.begin_binary_file_edit",
+            {"path": str(deck_path), "visit_id": VISIT},
+            object(),
+        )
+    )
+    assert begin_res.editable is True
+    grant_id = begin_res.grant_id
+    staged_path = begin_res.staged_path
+    assert grant_id and staged_path
+
+    real_close = backend.close_officecli_session
+
+    def flaky_close(path, *, binary=None, strict=False):
+        if strict:
+            raise OfficeCliError("officecli close timed out")
+        return real_close(path, binary=binary, strict=False)
+
+    monkeypatch.setattr(backend, "close_officecli_session", flaky_close)
+
+    with pytest.raises(PluginCommandError, match="timed out"):
+        _run(
+            dispatch(
+                "slides.apply_ops",
+                {
+                    "grant_id": grant_id,
+                    "staged_path": staged_path,
+                    "ops": [{"op": "set_notes", "slideIndex": 1, "notes": "Uncertain flush"}],
+                },
+                object(),
+            )
+        )
+
+    # Failed close must NOT have recorded a positive undo entry.
+    hist = backend._get_history(grant_id)
+    assert len(hist.undo_stack) == 0
+
+    monkeypatch.setattr(backend, "close_officecli_session", real_close)
+    _run(
+        dispatch(
+            "workspace.discard_binary_file_edit",
+            {"grant_id": grant_id, "visit_id": VISIT},
+            object(),
+        )
+    )

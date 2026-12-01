@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ChevronLeft,
   ChevronRight,
   Lock,
@@ -13,6 +14,7 @@ import { SlideFilmstrip } from "./SlideFilmstrip";
 import { SlideStage } from "./SlideStage";
 import {
   FIFTY_MIB_BYTES,
+  analyzeExportCompleteness,
   buildExportPdfHtml,
   defaultPdfFileName,
   fileBasename,
@@ -59,6 +61,16 @@ type PendingNotesEdit = {
   slideIndex: number;
   notes: string;
 };
+
+type FailedStageState = {
+  message: string;
+  textDraft: PendingTextEdit | null;
+  notesDraft: PendingNotesEdit | null;
+};
+
+type DispatchOpsOutcome =
+  | { ok: true; result: SlidesApplyOpsResult }
+  | { ok: false; stale?: boolean; error: string };
 
 function errorText(cause: unknown, fallback: string): string {
   if (cause instanceof Error && cause.message.trim()) return cause.message.trim();
@@ -113,6 +125,7 @@ export function SlidesEditor({
 
   const [inlineTextDraft, setInlineTextDraft] = useState<PendingTextEdit | null>(null);
   const [notesDraft, setNotesDraft] = useState<PendingNotesEdit | null>(null);
+  const [failedStageError, setFailedStageError] = useState<string | null>(null);
   const [openPopover, setOpenPopover] = useState<"toolbar" | "zoom" | null>(null);
   const [inspectRetryTick, setInspectRetryTick] = useState(0);
 
@@ -127,6 +140,7 @@ export function SlidesEditor({
 
   const pendingTextRef = useRef<PendingTextEdit | null>(null);
   const pendingNotesRef = useRef<PendingNotesEdit | null>(null);
+  const failedStageRef = useRef<FailedStageState | null>(null);
   const pendingTextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingNotesTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -184,8 +198,10 @@ export function SlidesEditor({
     if (clearDrafts) {
       pendingTextRef.current = null;
       pendingNotesRef.current = null;
+      failedStageRef.current = null;
       setInlineTextDraft(null);
       setNotesDraft(null);
+      setFailedStageError(null);
     }
   }, []);
 
@@ -337,15 +353,19 @@ export function SlidesEditor({
       selectedDataPathRef.current = nextSelected;
       setSelectedDataPath(nextSelected);
 
-      // Clear any stale inline draft that matches what just landed.
-      setInlineTextDraft(null);
-      pendingTextRef.current = null;
-      setNotesDraft(null);
-      pendingNotesRef.current = null;
+      // Clear staged failure state and any draft that has no newer keystrokes pending.
+      failedStageRef.current = null;
+      setFailedStageError(null);
+      if (pendingTextRef.current === null) {
+        setInlineTextDraft(null);
+      }
+      if (pendingNotesRef.current === null) {
+        setNotesDraft(null);
+      }
 
       // Explicitly sync the notes textarea DOM value so focused Ctrl+Z / Ctrl+Y
       // never shows stale text AND preserves focus inside #notes-input.
-      if (notesInputRef.current) {
+      if (notesInputRef.current && pendingNotesRef.current === null) {
         const nextNotes = nextActiveSlide?.notes ?? "";
         notesInputRef.current.value = nextNotes;
         if (options?.preserveNotesFocus) {
@@ -356,13 +376,16 @@ export function SlidesEditor({
         }
       }
 
-      const nextEditCount = res.undoDepth;
+      const hasMorePending = Boolean(pendingTextRef.current || pendingNotesRef.current);
+      const nextEditCount = hasMorePending
+        ? Math.max(1, res.undoDepth + 1)
+        : res.undoDepth;
       onDirtyChangeRef.current(nextEditCount > 0, nextEditCount);
     },
     [file.size_bytes],
   );
 
-  // Serialized apply_ops dispatcher with stale-epoch fencing.
+  // Serialized apply_ops dispatcher with stale-epoch fencing and explicit failure tracking.
   const dispatchOps = useCallback(
     (
       ops: SlideOp[],
@@ -372,9 +395,11 @@ export function SlidesEditor({
         selectNewestElement?: boolean;
         preserveNotesFocus?: boolean;
       },
-    ): Promise<SlidesApplyOpsResult | null> => {
+    ): Promise<DispatchOpsOutcome> => {
       const session = binarySessionRef.current;
-      if (!session || ops.length === 0) return Promise.resolve(null);
+      if (!session || ops.length === 0) {
+        return Promise.resolve({ ok: false, stale: true, error: "No active edit session." });
+      }
 
       const captured = {
         path: activeTargetRef.current.path,
@@ -383,8 +408,10 @@ export function SlidesEditor({
       };
       const epoch = requestEpochRef.current;
 
-      const task = opChainRef.current.then(async (): Promise<SlidesApplyOpsResult | null> => {
-        if (!isTargetStillCurrent(epoch, captured)) return null;
+      const task = opChainRef.current.then(async (): Promise<DispatchOpsOutcome> => {
+        if (!isTargetStillCurrent(epoch, captured)) {
+          return { ok: false, stale: true, error: "Presentation changed." };
+        }
         setBusy(true);
         try {
           const beforeSlide = deckRef.current?.slides[activeSlideIndexRef.current] ?? null;
@@ -395,7 +422,9 @@ export function SlidesEditor({
             staged_path: captured.stagedPath,
             ops,
           });
-          if (!isTargetStillCurrent(epoch, captured)) return null;
+          if (!isTargetStillCurrent(epoch, captured)) {
+            return { ok: false, stale: true, error: "Presentation changed." };
+          }
 
           let preferredPath = options?.preferredDataPath;
           if (options?.selectNewestElement) {
@@ -413,14 +442,23 @@ export function SlidesEditor({
             preferredDataPath: preferredPath,
             preserveNotesFocus: options?.preserveNotesFocus,
           });
-          return res;
+          return { ok: true, result: res };
         } catch (cause) {
+          const msg = errorText(cause, "Could not apply slide edit.");
           if (isTargetStillCurrent(epoch, captured)) {
-            const msg = errorText(cause, "Could not apply slide edit.");
+            failedStageRef.current = {
+              message: msg,
+              textDraft: pendingTextRef.current ?? failedStageRef.current?.textDraft ?? null,
+              notesDraft: pendingNotesRef.current ?? failedStageRef.current?.notesDraft ?? null,
+            };
+            setFailedStageError(msg);
+            const baseCount = deckRef.current?.undoDepth ?? 0;
+            onDirtyChangeRef.current(true, Math.max(1, baseCount + 1));
             notifyRef.current?.({ kind: "error", message: msg });
             onErrorRef.current?.("apply_ops", cause);
+            return { ok: false, error: msg };
           }
-          return null;
+          return { ok: false, stale: true, error: msg };
         } finally {
           if (mountedRef.current) setBusy(false);
         }
@@ -436,57 +474,110 @@ export function SlidesEditor({
   );
 
   // Flush any pending debounced text or speaker-notes edits to staged_path.
-  const flushPendingEdits = useCallback(async (): Promise<void> => {
-    if (pendingTextTimerRef.current !== null) {
-      clearTimeout(pendingTextTimerRef.current);
-      pendingTextTimerRef.current = null;
-    }
-    if (pendingNotesTimerRef.current !== null) {
-      clearTimeout(pendingNotesTimerRef.current);
-      pendingNotesTimerRef.current = null;
-    }
-
-    const ops: SlideOp[] = [];
-    const textPending = pendingTextRef.current;
-    const notesPending = pendingNotesRef.current;
-    pendingTextRef.current = null;
-    pendingNotesRef.current = null;
-
-    if (textPending) {
-      const currentSlide = deckRef.current?.slides.find(
-        (s, idx) => (s.index || idx + 1) === textPending.slideIndex,
-      );
-      const currentEl = currentSlide?.elements.find(
-        (el) => el.dataPath === textPending.dataPath,
-      );
-      if (!currentEl || currentEl.text !== textPending.text) {
-        ops.push({
-          op: "set_text",
-          dataPath: textPending.dataPath,
-          text: textPending.text,
-        });
+  // Preserves failed drafts and returns { ok: false } when staging fails so
+  // Save / Save & Leave / Export never proceed on stale staged bytes.
+  const flushPendingEdits = useCallback(
+    async (options?: { retryFailed?: boolean }): Promise<{ ok: boolean; error?: string }> => {
+      if (pendingTextTimerRef.current !== null) {
+        clearTimeout(pendingTextTimerRef.current);
+        pendingTextTimerRef.current = null;
       }
-    }
-
-    if (notesPending) {
-      const currentSlide = deckRef.current?.slides.find(
-        (s, idx) => (s.index || idx + 1) === notesPending.slideIndex,
-      );
-      if (!currentSlide || currentSlide.notes !== notesPending.notes) {
-        ops.push({
-          op: "set_notes",
-          slideIndex: notesPending.slideIndex,
-          notes: notesPending.notes,
-        });
+      if (pendingNotesTimerRef.current !== null) {
+        clearTimeout(pendingNotesTimerRef.current);
+        pendingNotesTimerRef.current = null;
       }
-    }
 
-    if (ops.length > 0 && binarySessionRef.current) {
-      await dispatchOps(ops);
-    } else {
+      const textPending =
+        pendingTextRef.current ??
+        (options?.retryFailed ? failedStageRef.current?.textDraft ?? null : null);
+      const notesPending =
+        pendingNotesRef.current ??
+        (options?.retryFailed ? failedStageRef.current?.notesDraft ?? null : null);
+
+      const ops: SlideOp[] = [];
+      if (textPending) {
+        const currentSlide = deckRef.current?.slides.find(
+          (s, idx) => (s.index || idx + 1) === textPending.slideIndex,
+        );
+        const currentEl = currentSlide?.elements.find(
+          (el) => el.dataPath === textPending.dataPath,
+        );
+        if (!currentEl || currentEl.text !== textPending.text) {
+          ops.push({
+            op: "set_text",
+            dataPath: textPending.dataPath,
+            text: textPending.text,
+          });
+        }
+      }
+
+      if (notesPending) {
+        const currentSlide = deckRef.current?.slides.find(
+          (s, idx) => (s.index || idx + 1) === notesPending.slideIndex,
+        );
+        if (!currentSlide || currentSlide.notes !== notesPending.notes) {
+          ops.push({
+            op: "set_notes",
+            slideIndex: notesPending.slideIndex,
+            notes: notesPending.notes,
+          });
+        }
+      }
+
+      if (ops.length > 0 && binarySessionRef.current) {
+        if (pendingTextRef.current === textPending) {
+          pendingTextRef.current = null;
+        }
+        if (pendingNotesRef.current === notesPending) {
+          pendingNotesRef.current = null;
+        }
+        const outcome = await dispatchOps(ops);
+        if (!outcome.ok) {
+          if (!outcome.stale) {
+            if (textPending && pendingTextRef.current === null) {
+              pendingTextRef.current = textPending;
+              setInlineTextDraft(textPending);
+            }
+            if (notesPending && pendingNotesRef.current === null) {
+              pendingNotesRef.current = notesPending;
+              setNotesDraft(notesPending);
+            }
+            failedStageRef.current = {
+              message: outcome.error,
+              textDraft: pendingTextRef.current ?? textPending,
+              notesDraft: pendingNotesRef.current ?? notesPending,
+            };
+            setFailedStageError(outcome.error);
+            const baseCount = deckRef.current?.undoDepth ?? 0;
+            onDirtyChangeRef.current(true, Math.max(1, baseCount + 1));
+          }
+          return { ok: false, error: outcome.error };
+        }
+        return { ok: true };
+      }
+
       await opChainRef.current;
+      if (failedStageRef.current) {
+        return { ok: false, error: failedStageRef.current.message };
+      }
+      return { ok: true };
+    },
+    [dispatchOps],
+  );
+
+  const handleRetryFailedStage = useCallback(() => {
+    void flushPendingEdits({ retryFailed: true });
+  }, [flushPendingEdits]);
+
+  const handleDiscardFailedDraft = useCallback(() => {
+    clearPendingTimers(true);
+    const currentSlide = deckRef.current?.slides[activeSlideIndexRef.current] ?? null;
+    if (notesInputRef.current) {
+      notesInputRef.current.value = currentSlide?.notes ?? "";
     }
-  }, [dispatchOps]);
+    const baseDepth = deckRef.current?.undoDepth ?? 0;
+    onDirtyChangeRef.current(baseDepth > 0, baseDepth);
+  }, [clearPendingTimers]);
 
   // Inspect presentation whenever (file.path, binarySession?.grantId, binarySession?.stagedPath) changes.
   useEffect(() => {
@@ -711,7 +802,8 @@ export function SlidesEditor({
     slideCount,
   ]);
 
-  // Register C30 before-save validation hook (flushes pending text/notes first).
+  // Register C30 before-save validation hook (flushes pending text/notes first and blocks Save
+  // whenever any staged write failed — including carried-forward debounced failures).
   useEffect(() => {
     if (!binarySession) {
       registerBeforeSaveValidateRef.current(null);
@@ -723,7 +815,29 @@ export function SlidesEditor({
         grantId: binarySession.grantId,
         stagedPath: binarySession.stagedPath,
       };
-      await flushPendingEdits();
+      await opChainRef.current;
+      if (failedStageRef.current) {
+        return {
+          valid: false,
+          errors: [
+            `Cannot save: last slide edit failed to stage (${failedStageRef.current.message}). Retry sync or discard the failed draft first.`,
+          ],
+        };
+      }
+      const flush = await flushPendingEdits();
+      const postFlushFailure = failedStageRef.current as FailedStageState | null;
+      if (!flush.ok || postFlushFailure) {
+        const msg =
+          postFlushFailure?.message ||
+          flush.error ||
+          "Could not apply slide edit.";
+        return {
+          valid: false,
+          errors: [
+            `Cannot save: last slide edit failed to stage (${msg}). Retry sync or discard the failed draft first.`,
+          ],
+        };
+      }
       const res = await invokeRef.current<SlidesValidateResult>("validate", {
         grant_id: captured.grantId,
         staged_path: captured.stagedPath,
@@ -770,9 +884,37 @@ export function SlidesEditor({
         return;
       }
       if (binarySessionRef.current) {
-        await flushPendingEdits();
+        await opChainRef.current;
+        if (failedStageRef.current) {
+          notifyRef.current?.({
+            kind: "error",
+            message: `Cannot export PDF: last slide edit failed to stage (${failedStageRef.current.message}). Retry sync or discard the failed draft first.`,
+          });
+          return;
+        }
+        const flush = await flushPendingEdits();
+        const postFlushFailure = failedStageRef.current as FailedStageState | null;
+        if (!flush.ok || postFlushFailure) {
+          const msg =
+            postFlushFailure?.message ||
+            flush.error ||
+            "Could not apply slide edit.";
+          notifyRef.current?.({
+            kind: "error",
+            message: `Cannot export PDF: last slide edit failed to stage (${msg}). Retry sync or discard the failed draft first.`,
+          });
+          return;
+        }
       }
       const latestDeck = deckRef.current ?? currentDeck;
+      const completeness = analyzeExportCompleteness(latestDeck.slides);
+      if (!completeness.complete) {
+        notifyRef.current?.({
+          kind: "error",
+          message: `Cannot export complete PDF: ${completeness.summary}. Open in PowerPoint or LibreOffice for a complete PDF export.`,
+        });
+        return;
+      }
       const html = buildExportPdfHtml({
         title: fileBasename(file.path),
         widthPt: latestDeck.widthPt,
@@ -804,7 +946,12 @@ export function SlidesEditor({
   const handleSelectSlide = useCallback(
     (index: number) => {
       if (index === activeSlideIndexRef.current) return;
-      void flushPendingEdits();
+      void flushPendingEdits().then((res) => {
+        if (res.ok && !failedStageRef.current) {
+          if (pendingTextRef.current === null) setInlineTextDraft(null);
+          if (pendingNotesRef.current === null) setNotesDraft(null);
+        }
+      });
       const currentSlides = deckRef.current?.slides ?? [];
       const clamped = Math.min(Math.max(0, index), Math.max(0, currentSlides.length - 1));
       activeSlideIndexRef.current = clamped;
@@ -813,8 +960,6 @@ export function SlidesEditor({
       const nextSelected = sanitizeSelectedDataPath(nextSlide, null);
       selectedDataPathRef.current = nextSelected;
       setSelectedDataPath(nextSelected);
-      setInlineTextDraft(null);
-      setNotesDraft(null);
     },
     [flushPendingEdits],
   );
@@ -891,7 +1036,8 @@ export function SlidesEditor({
       if (!binarySessionRef.current || savingRef.current) return;
       const hasPendingDraft = Boolean(pendingTextRef.current || pendingNotesRef.current);
       if (hasPendingDraft) {
-        await flushPendingEdits();
+        const flush = await flushPendingEdits();
+        if (!flush.ok) return;
       }
       if (!deckRef.current?.canUndo && !hasPendingDraft) return;
       await dispatchOps([{ op: "undo" }], { preserveNotesFocus });
@@ -1214,6 +1360,39 @@ export function SlidesEditor({
           >
             Open in app
           </button>
+        </div>
+      ) : null}
+
+      {!loading && isEditMode && failedStageError ? (
+        <div
+          className="sl-ro-banner"
+          role="alert"
+          data-testid="slides-stage-error-banner"
+        >
+          <div className="sl-ro-banner-left">
+            <AlertTriangle size={14} className="sl-ro-banner-icon" aria-hidden="true" />
+            <span className="sl-ro-banner-text">
+              <strong>Edit failed to stage</strong> · {failedStageError} — Save and Export are blocked until synced or discarded.
+            </span>
+          </div>
+          <div className="sl-ro-actions">
+            <button
+              type="button"
+              className="sl-ro-action sl-ro-action--primary"
+              disabled={effectiveBusy}
+              onClick={handleRetryFailedStage}
+            >
+              Retry sync
+            </button>
+            <button
+              type="button"
+              className="sl-ro-action"
+              disabled={effectiveBusy}
+              onClick={handleDiscardFailedDraft}
+            >
+              Discard draft
+            </button>
+          </div>
         </div>
       ) : null}
 

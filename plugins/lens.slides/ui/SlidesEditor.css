@@ -104,6 +104,13 @@
   font-weight: 600;
 }
 
+.sl-ro-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
 .sl-ro-action {
   display: inline-flex;
   align-items: center;

@@ -14,7 +14,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from lens_slides.sanitizer import extract_slide_html_map
+from lens_slides.sanitizer import extract_slide_html_map, extract_slide_html_reports
 
 logger = logging.getLogger(__name__)
 
@@ -150,15 +150,44 @@ def run_officecli_json(
     raise OfficeCliError("officecli returned non-JSON output")
 
 
-def close_officecli_session(path: str | Path, *, binary: Path | None = None) -> None:
-    """Best-effort shutdown of officecli's resident process for ``path``."""
+def close_officecli_session(
+    path: str | Path,
+    *,
+    binary: Path | None = None,
+    strict: bool = False,
+) -> bool:
+    """Shut down officecli's resident process for ``path``.
+
+    When ``strict=True``, a failed or timed-out close raises ``OfficeCliError``
+    so callers never treat an unknown stage flush as a positive acknowledgement.
+    """
     exe = binary or resolve_officecli_path()
     if exe is None:
-        return
+        if strict:
+            raise OfficeCliError("officecli binary is unavailable; staged flush outcome is unknown.")
+        return False
     try:
-        run_officecli(["close", str(path)], binary=exe, timeout=_CLOSE_TIMEOUT_SECONDS)
-    except OfficeCliError:
+        rc, stdout, stderr = run_officecli(
+            ["close", str(path)], binary=exe, timeout=_CLOSE_TIMEOUT_SECONDS
+        )
+    except OfficeCliError as exc:
+        if strict:
+            raise OfficeCliError(
+                f"officecli close failed or timed out ({exc}); staged flush outcome is unknown."
+            ) from exc
         logger.debug("officecli close failed for %s", path, exc_info=True)
+        return False
+    if rc == 0:
+        return True
+    detail = (stderr or stdout).strip()
+    if "no resident running" in detail.lower():
+        return True
+    if strict:
+        raise OfficeCliError(
+            f"officecli close exited with {rc} ({detail or 'unknown error'}); staged flush outcome is unknown."
+        )
+    logger.debug("officecli close exited with %s for %s: %s", rc, path, detail)
+    return False
 
 
 def get_officecli_status() -> dict[str, Any]:
@@ -374,7 +403,7 @@ def inspect_pptx_file(
         # Render full HTML in memory via --json (no temp preview file created).
         html_env = run_officecli_json(["view", str(pptx_path), "html"], binary=binary)
         full_html = html_env.get("data") if isinstance(html_env.get("data"), str) else ""
-        slide_html_map = extract_slide_html_map(full_html)
+        slide_html_reports = extract_slide_html_reports(full_html)
 
         slides_out: list[dict[str, Any]] = []
         raw_slides = root_data.get("children") if isinstance(root_data.get("children"), list) else []
@@ -397,12 +426,16 @@ def inspect_pptx_file(
             if preview == "(untitled)":
                 preview = ""
             title = title_el["text"] if title_el else preview
+            html_report = slide_html_reports.get(slide_idx)
             slides_out.append({
                 "index": slide_idx,
                 "title": title,
                 "layout": str(slide_fmt.get("layout") or ""),
                 "notes": notes_map.get(slide_idx, ""),
-                "html": slide_html_map.get(slide_idx, ""),
+                "html": html_report.html if html_report is not None else "",
+                "htmlComplete": bool(html_report.complete) if html_report is not None else False,
+                "htmlOmittedImages": html_report.omitted_images if html_report is not None else 0,
+                "htmlTruncated": html_report.truncated if html_report is not None else False,
                 "elements": elements,
             })
 

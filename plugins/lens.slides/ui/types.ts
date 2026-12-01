@@ -35,6 +35,9 @@ export type SlideModel = {
   layout: string;
   notes: string;
   html: string;
+  htmlComplete?: boolean;
+  htmlOmittedImages?: number;
+  htmlTruncated?: boolean;
   elements: SlideElement[];
 };
 
@@ -298,6 +301,99 @@ function escapeHtmlText(text: string): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+export type SlideExportCompleteness = {
+  complete: boolean;
+  missingHtmlSlides: number[];
+  omittedImageSlides: number[];
+  truncatedSlides: number[];
+  incompleteSlides: number[];
+  summary: string;
+};
+
+const DATA_IMAGE_OMITTED_RE = /\bdata-image-omitted\b/i;
+
+export function analyzeExportCompleteness(
+  slides: readonly SlideModel[],
+): SlideExportCompleteness {
+  const missingHtmlSlides: number[] = [];
+  const omittedImageSlides: number[] = [];
+  const truncatedSlides: number[] = [];
+  const incompleteSet = new Set<number>();
+
+  slides.forEach((slide, idx) => {
+    const slideNum = slide.index || idx + 1;
+    const html = typeof slide.html === "string" ? slide.html.trim() : "";
+    let slideIncomplete = false;
+
+    if (!html) {
+      missingHtmlSlides.push(slideNum);
+      slideIncomplete = true;
+    }
+    if ((slide.htmlOmittedImages ?? 0) > 0 || DATA_IMAGE_OMITTED_RE.test(html)) {
+      omittedImageSlides.push(slideNum);
+      slideIncomplete = true;
+    }
+    if (slide.htmlTruncated === true) {
+      truncatedSlides.push(slideNum);
+      slideIncomplete = true;
+    }
+    if (slide.htmlComplete === false) {
+      slideIncomplete = true;
+    }
+    if (slideIncomplete) {
+      incompleteSet.add(slideNum);
+    }
+  });
+
+  const incompleteSlides = Array.from(incompleteSet).sort((a, b) => a - b);
+  const parts: string[] = [];
+  if (omittedImageSlides.length > 0) {
+    parts.push(
+      `embedded images were omitted for preview on ${
+        omittedImageSlides.length === 1
+          ? `slide ${omittedImageSlides[0]}`
+          : `slides ${omittedImageSlides.join(", ")}`
+      }`,
+    );
+  }
+  if (truncatedSlides.length > 0) {
+    parts.push(
+      `preview HTML was truncated on ${
+        truncatedSlides.length === 1
+          ? `slide ${truncatedSlides[0]}`
+          : `slides ${truncatedSlides.join(", ")}`
+      }`,
+    );
+  }
+  if (missingHtmlSlides.length > 0) {
+    parts.push(
+      `rendered slide HTML is missing on ${
+        missingHtmlSlides.length === 1
+          ? `slide ${missingHtmlSlides[0]}`
+          : `slides ${missingHtmlSlides.join(", ")}`
+      }`,
+    );
+  }
+  if (parts.length === 0 && incompleteSlides.length > 0) {
+    parts.push(
+      `preview content is incomplete on ${
+        incompleteSlides.length === 1
+          ? `slide ${incompleteSlides[0]}`
+          : `slides ${incompleteSlides.join(", ")}`
+      }`,
+    );
+  }
+
+  return {
+    complete: incompleteSlides.length === 0,
+    missingHtmlSlides,
+    omittedImageSlides,
+    truncatedSlides,
+    incompleteSlides,
+    summary: parts.join("; "),
+  };
 }
 
 export function buildExportPdfHtml(deck: {

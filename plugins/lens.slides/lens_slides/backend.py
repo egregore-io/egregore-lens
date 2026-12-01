@@ -116,6 +116,9 @@ class SlideModel(BaseModel):
     layout: str = ""
     notes: str = ""
     html: str = ""
+    htmlComplete: bool = True
+    htmlOmittedImages: int = 0
+    htmlTruncated: bool = False
     elements: list[SlideElementModel] = Field(default_factory=list)
 
 
@@ -832,29 +835,35 @@ def _apply_ops_sync(body: SlidesApplyOpsArgs) -> SlidesApplyOpsResult:
     # Normal mutating batch: capture pre-op snapshot for atomic rollback + undo.
     close_officecli_session(staged, binary=exe)
     pre_snap = _snapshot_staged(body.grant_id, staged, staging_dir)
+    flushed_cleanly = False
     try:
         for op_spec in ops:
             if not isinstance(op_spec, dict):
                 raise PluginCommandError("Each op must be an object.")
             _apply_single_op(staged, op_spec, binary=exe)
         deck = inspect_pptx_file(staged, binary=exe, close_after=False)
+        # Flush all mutations to disk strictly: a failed or timed-out close is an
+        # unknown stage outcome, never a positive flush.
+        close_officecli_session(staged, binary=exe, strict=True)
+        flushed_cleanly = True
     except BaseException as exc:
-        close_officecli_session(staged, binary=exe)
-        try:
-            rollback_bytes = _read_regular_bytes(pre_snap, MAX_SLIDES_EDIT_BYTES)
-            _overwrite_staged_in_place(staged, rollback_bytes)
-        except OSError:
-            logger.exception("Failed to roll back staged pptx after op error")
-        finally:
+        if not flushed_cleanly:
+            closed_for_rollback = close_officecli_session(staged, binary=exe)
+            try:
+                if closed_for_rollback:
+                    rollback_bytes = _read_regular_bytes(pre_snap, MAX_SLIDES_EDIT_BYTES)
+                    _overwrite_staged_in_place(staged, rollback_bytes)
+            except OSError:
+                logger.exception("Failed to roll back staged pptx after op error")
+            finally:
+                _unlink_quiet(pre_snap)
+        else:
             _unlink_quiet(pre_snap)
         if isinstance(exc, PluginCommandError):
             raise
         if isinstance(exc, OfficeCliError):
             raise PluginCommandError(str(exc)) from exc
         raise
-    finally:
-        # Flush all mutations to disk and terminate the resident cleanly.
-        close_officecli_session(staged, binary=exe)
 
     hist = _get_history(body.grant_id)
     with _HISTORY_LOCK:

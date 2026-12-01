@@ -1499,3 +1499,248 @@ describe("lens.slides bundled manifest activation + FileViewer integration", () 
     expect(screen.getByTestId("slides-nav-count").textContent).toBe("1 / 2");
   });
 });
+
+describe("T-519 Bob hold controls — stage failure retention & export completeness", () => {
+  it("blocks Save and Export when Save-triggered apply_ops fails, preserves the draft, and unblocks after retry succeeds", async () => {
+    const backend = createFakeSlidesBackend();
+    let rejectNextApplyOps = true;
+    const controlledInvoke = asInvoke(
+      async <T = unknown,>(verb: string, args: Record<string, unknown> = {}): Promise<T> => {
+        if (verb === "apply_ops" && rejectNextApplyOps) {
+          backend.calls.push({ verb, args });
+          throw new Error("officecli write failed");
+        }
+        return backend.invoke<T>(verb, args);
+      },
+    );
+
+    let beforeSaveValidate: (() => Promise<{ valid: boolean; errors: string[] }>) | null = null;
+    let exportPdfHandler: (() => void | Promise<void>) | null = null;
+    const notify = vi.fn();
+    const exportSlidesPdf = vi.fn(async () => ({ saved: true, path: "/tmp/out.pdf" }));
+    window.lensElectron = { exportSlidesPdf } as unknown as Window["lensElectron"];
+
+    const session: BinaryEditSession = {
+      grantId: "grant-hold1a",
+      stagedPath: "/tmp/staging/hold1a.pptx",
+      sizeBytes: 1_468_006,
+      sha256: "abc",
+    };
+
+    render(
+      <SlidesEditor
+        {...makeBaseProps({
+          mode: "edit",
+          binarySession: session,
+          registerBeforeSaveValidate: (fn) => {
+            beforeSaveValidate = fn;
+          },
+          registerExportPdfHandler: (fn) => {
+            exportPdfHandler = fn;
+          },
+        })}
+        invoke={controlledInvoke}
+        notify={notify}
+      />,
+    );
+
+    await screen.findByTestId("slides-edit-toolbar");
+    expect(beforeSaveValidate).not.toBeNull();
+
+    // Select title element and type a new title without waiting for debounce.
+    const titleEl = document.querySelector<HTMLElement>(
+      '.sl-el[data-path="/slide[1]/shape[@id=2]"]',
+    )!;
+    fireEvent.click(titleEl);
+    fireEvent.doubleClick(titleEl);
+    const editorInput = await screen.findByTestId("slides-inline-text-editor");
+    fireEvent.change(editorInput, { target: { value: "Critical New Title" } });
+
+    // Save validation flushes the pending title -> apply_ops rejects!
+    const result = await act(async () => beforeSaveValidate!());
+    expect(result.valid).toBe(false);
+    expect(result.errors.join(" ")).toContain("officecli write failed");
+    // Must NOT validate stale staged bytes when staging failed.
+    expect(backend.calls.some((c) => c.verb === "validate")).toBe(false);
+
+    // Failed draft stays intact and stage-error banner is visible.
+    expect(screen.getByTestId("slides-stage-error-banner")).toBeTruthy();
+    expect((screen.getByTestId("slides-inline-text-editor") as HTMLTextAreaElement).value).toBe(
+      "Critical New Title",
+    );
+
+    // Export PDF is also blocked while staging failure is unresolved.
+    await act(async () => exportPdfHandler!());
+    expect(exportSlidesPdf).not.toHaveBeenCalled();
+
+    // Retry sync with backend healthy -> stage succeeds, banner clears, and Save validation now passes.
+    rejectNextApplyOps = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry sync" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("slides-stage-error-banner")).toBeNull();
+    });
+    expect(backend.getStagedSlides()[0]?.title).toBe("Critical New Title");
+
+    const validAfterRetry = await act(async () => beforeSaveValidate!());
+    expect(validAfterRetry).toEqual({ valid: true, errors: [] });
+    expect(backend.calls.some((c) => c.verb === "validate")).toBe(true);
+  });
+
+  it("carries debounced apply_ops failures forward to block Save/Export until explicitly discarded", async () => {
+    vi.useFakeTimers();
+    try {
+      const backend = createFakeSlidesBackend();
+      const controlledInvoke = asInvoke(
+        async <T = unknown,>(verb: string, args: Record<string, unknown> = {}): Promise<T> => {
+          if (verb === "apply_ops") {
+            backend.calls.push({ verb, args });
+            throw new Error("disk full during debounced write");
+          }
+          return backend.invoke<T>(verb, args);
+        },
+      );
+
+      let beforeSaveValidate: (() => Promise<{ valid: boolean; errors: string[] }>) | null = null;
+      let exportPdfHandler: (() => void | Promise<void>) | null = null;
+      const exportSlidesPdf = vi.fn(async () => ({ saved: true, path: "/tmp/out.pdf" }));
+      window.lensElectron = { exportSlidesPdf } as unknown as Window["lensElectron"];
+
+      const session: BinaryEditSession = {
+        grantId: "grant-hold1b",
+        stagedPath: "/tmp/staging/hold1b.pptx",
+        sizeBytes: 1_468_006,
+        sha256: "def",
+      };
+
+      render(
+        <SlidesEditor
+          {...makeBaseProps({
+            mode: "edit",
+            binarySession: session,
+            registerBeforeSaveValidate: (fn) => {
+              beforeSaveValidate = fn;
+            },
+            registerExportPdfHandler: (fn) => {
+              exportPdfHandler = fn;
+            },
+          })}
+          invoke={controlledInvoke}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId("slides-edit-toolbar")).toBeTruthy();
+
+      const titleEl = document.querySelector<HTMLElement>(
+        '.sl-el[data-path="/slide[1]/shape[@id=2]"]',
+      )!;
+      fireEvent.click(titleEl);
+      fireEvent.doubleClick(titleEl);
+      const editorInput = screen.getByTestId("slides-inline-text-editor");
+      fireEvent.change(editorInput, { target: { value: "Debounced Draft" } });
+
+      // Fire the 400ms debounce so apply_ops rejects BEFORE Save is clicked.
+      await act(async () => {
+        vi.advanceTimersByTime(450);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(screen.getByTestId("slides-stage-error-banner")).toBeTruthy();
+      expect((screen.getByTestId("slides-inline-text-editor") as HTMLTextAreaElement).value).toBe(
+        "Debounced Draft",
+      );
+
+      // Save validation MUST carry the debounced failure forward and return { valid: false }.
+      const blocked = await act(async () => beforeSaveValidate!());
+      expect(blocked.valid).toBe(false);
+      expect(blocked.errors.join(" ")).toContain("disk full during debounced write");
+      expect(backend.calls.some((c) => c.verb === "validate")).toBe(false);
+
+      // Export PDF MUST also stay blocked.
+      await act(async () => exportPdfHandler!());
+      expect(exportSlidesPdf).not.toHaveBeenCalled();
+
+      // Explicit Discard draft clears the failed state and restores Save validation.
+      fireEvent.click(screen.getByRole("button", { name: "Discard draft" }));
+      expect(screen.queryByTestId("slides-stage-error-banner")).toBeNull();
+      const afterDiscard = await act(async () => beforeSaveValidate!());
+      expect(afterDiscard).toEqual({ valid: true, errors: [] });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses Export PDF without claiming success when slide HTML omits images, is truncated, or is missing", async () => {
+    const cases: Array<{ label: string; mutate: (slides: SlideModel[]) => void; expectedSubstr: string }> = [
+      {
+        label: "omitted image marker",
+        mutate: (slides) => {
+          slides[0].html =
+            '<div class="slide" data-slide="1"><img data-image-omitted="oversize"></div>';
+          slides[0].htmlComplete = false;
+          slides[0].htmlOmittedImages = 1;
+        },
+        expectedSubstr: "embedded images were omitted",
+      },
+      {
+        label: "truncated slide html",
+        mutate: (slides) => {
+          slides[1].htmlComplete = false;
+          slides[1].htmlTruncated = true;
+        },
+        expectedSubstr: "preview HTML was truncated",
+      },
+      {
+        label: "empty slide html",
+        mutate: (slides) => {
+          slides[1].html = "";
+        },
+        expectedSubstr: "rendered slide HTML is missing",
+      },
+    ];
+
+    for (const tc of cases) {
+      cleanup();
+      const slides = makeSampleSlides();
+      tc.mutate(slides);
+      const backend = createFakeSlidesBackend(slides);
+      let exportPdfHandler: (() => void | Promise<void>) | null = null;
+      const notify = vi.fn();
+      const exportSlidesPdf = vi.fn(async () => ({ saved: true, path: "/tmp/incomplete.pdf" }));
+      window.lensElectron = { exportSlidesPdf } as unknown as Window["lensElectron"];
+
+      render(
+        <SlidesEditor
+          {...makeBaseProps({
+            registerExportPdfHandler: (fn) => {
+              exportPdfHandler = fn;
+            },
+          })}
+          invoke={backend.invoke}
+          notify={notify}
+        />,
+      );
+
+      await screen.findByTestId("slides-canvas");
+      expect(exportPdfHandler).not.toBeNull();
+
+      await act(async () => exportPdfHandler!());
+
+      expect(exportSlidesPdf, tc.label).not.toHaveBeenCalled();
+      expect(notify, tc.label).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "error",
+          message: expect.stringContaining(tc.expectedSubstr),
+        }),
+      );
+      expect(
+        notify.mock.calls.some((call) => call[0]?.kind === "success"),
+        tc.label,
+      ).toBe(false);
+    }
+  });
+});

@@ -11,11 +11,23 @@ from __future__ import annotations
 
 import html
 import re
+from dataclasses import dataclass
 from html.parser import HTMLParser
 
 # Well below Electron bridge's MAX_BRIDGE_STRING_CHARS (500_000).
 MAX_SLIDE_HTML_CHARS = 380_000
 MAX_INLINE_DATA_URI_CHARS = 180_000
+
+
+@dataclass(frozen=True)
+class SanitizedSlideHtml:
+    html: str
+    omitted_images: int = 0
+    truncated: bool = False
+
+    @property
+    def complete(self) -> bool:
+        return bool(self.html.strip()) and self.omitted_images == 0 and not self.truncated
 
 _DROP_SUBTREE_TAGS = frozenset({
     "script",
@@ -233,9 +245,14 @@ def _sanitize_data_image_uri(value: str, *, allow_large: bool = True) -> str | N
     return compact
 
 
-def _sanitize_css_style(style_value: str, *, allow_large_data_uri: bool = True) -> str:
+def _sanitize_css_style(
+    style_value: str,
+    *,
+    allow_large_data_uri: bool = True,
+) -> tuple[str, int]:
     stripped = _CSS_COMMENT_RE.sub("", style_value)
     safe_decls: list[str] = []
+    omitted_images = 0
     for raw_decl in stripped.split(";"):
         decl = raw_decl.strip()
         if not decl or ":" not in decl:
@@ -254,10 +271,12 @@ def _sanitize_css_style(style_value: str, *, allow_large_data_uri: bool = True) 
         unsafe_url = False
 
         def _check_url(match: re.Match[str]) -> str:
-            nonlocal unsafe_url
+            nonlocal unsafe_url, omitted_images
             inner = match.group(1).strip().strip("\"'")
             safe_uri = _sanitize_data_image_uri(inner, allow_large=allow_large_data_uri)
             if safe_uri is None:
+                if _SAFE_DATA_IMAGE_RE.match(inner):
+                    omitted_images += 1
                 unsafe_url = True
                 return ""
             return f"url({safe_uri})"
@@ -266,7 +285,7 @@ def _sanitize_css_style(style_value: str, *, allow_large_data_uri: bool = True) 
         if unsafe_url:
             continue
         safe_decls.append(f"{prop_clean}:{val_sanitized}")
-    return ";".join(safe_decls)
+    return ";".join(safe_decls), omitted_images
 
 
 def _sanitize_attrs(
@@ -274,9 +293,10 @@ def _sanitize_attrs(
     attrs: list[tuple[str, str | None]],
     *,
     allow_large_data_uri: bool = True,
-) -> list[tuple[str, str]]:
+) -> tuple[list[tuple[str, str]], int]:
     out: list[tuple[str, str]] = []
     omitted_image = False
+    omitted_count = 0
     for raw_name, raw_val in attrs:
         if not raw_name:
             continue
@@ -294,6 +314,7 @@ def _sanitize_attrs(
             if safe_uri is None:
                 if _SAFE_DATA_IMAGE_RE.match(val.strip()):
                     omitted_image = True
+                    omitted_count += 1
                 continue
             out.append(("src", safe_uri))
             continue
@@ -305,7 +326,10 @@ def _sanitize_attrs(
             continue
 
         if name == "style":
-            safe_style = _sanitize_css_style(val, allow_large_data_uri=allow_large_data_uri)
+            safe_style, css_omitted = _sanitize_css_style(
+                val, allow_large_data_uri=allow_large_data_uri
+            )
+            omitted_count += css_omitted
             if safe_style:
                 out.append(("style", safe_style))
             continue
@@ -331,7 +355,7 @@ def _sanitize_attrs(
 
     if omitted_image:
         out.append(("data-image-omitted", "oversize"))
-    return out
+    return out, omitted_count
 
 
 class _SanitizingSerializer(HTMLParser):
@@ -341,6 +365,7 @@ class _SanitizingSerializer(HTMLParser):
         self._out: list[str] = []
         self._drop_depth = 0
         self._open_stack: list[str] = []
+        self.omitted_image_count = 0
 
     def _emit_tag(self, tag: str, attrs: list[tuple[str, str | None]], *, self_closing: bool) -> None:
         if self._drop_depth > 0:
@@ -353,7 +378,10 @@ class _SanitizingSerializer(HTMLParser):
             return
         if tag not in _ALLOWED_TAGS:
             return
-        safe_attrs = _sanitize_attrs(tag, attrs, allow_large_data_uri=self._allow_large_data_uri)
+        safe_attrs, omitted_count = _sanitize_attrs(
+            tag, attrs, allow_large_data_uri=self._allow_large_data_uri
+        )
+        self.omitted_image_count += omitted_count
         attr_str = "".join(
             f' {k}="{html.escape(v, quote=True)}"' for k, v in safe_attrs
         )
@@ -407,14 +435,22 @@ class _SanitizingSerializer(HTMLParser):
         return "".join(self._out)
 
 
-def sanitize_slide_html(fragment: str, *, max_chars: int = MAX_SLIDE_HTML_CHARS) -> str:
-    """Strictly sanitize a slide HTML fragment and keep it under ``max_chars``."""
+def sanitize_slide_html_with_report(
+    fragment: str,
+    *,
+    max_chars: int = MAX_SLIDE_HTML_CHARS,
+) -> SanitizedSlideHtml:
+    """Strictly sanitize a slide HTML fragment and report any omitted images or truncation."""
     parser = _SanitizingSerializer(allow_large_data_uri=True)
     parser.feed(fragment)
     parser.close()
     cleaned = parser.result()
     if len(cleaned) <= max_chars:
-        return cleaned
+        return SanitizedSlideHtml(
+            html=cleaned,
+            omitted_images=parser.omitted_image_count,
+            truncated=False,
+        )
 
     # Re-sanitize omitting oversized inline base64 images to stay well under
     # Electron bridge's 500,000-character string cap without corrupting HTML.
@@ -423,10 +459,23 @@ def sanitize_slide_html(fragment: str, *, max_chars: int = MAX_SLIDE_HTML_CHARS)
     compact_parser.close()
     cleaned = compact_parser.result()
     if len(cleaned) <= max_chars:
-        return cleaned
+        return SanitizedSlideHtml(
+            html=cleaned,
+            omitted_images=compact_parser.omitted_image_count,
+            truncated=False,
+        )
 
-    # Final defensive ceiling: never exceed max_chars.
-    return cleaned[:max_chars]
+    # Final defensive ceiling: never exceed max_chars; explicitly flag truncation.
+    return SanitizedSlideHtml(
+        html=cleaned[:max_chars],
+        omitted_images=compact_parser.omitted_image_count,
+        truncated=True,
+    )
+
+
+def sanitize_slide_html(fragment: str, *, max_chars: int = MAX_SLIDE_HTML_CHARS) -> str:
+    """Strictly sanitize a slide HTML fragment and keep it under ``max_chars``."""
+    return sanitize_slide_html_with_report(fragment, max_chars=max_chars).html
 
 
 class _SlideExtractor(HTMLParser):
@@ -513,16 +562,30 @@ class _SlideExtractor(HTMLParser):
             self._buf.append(f"&#{name};")
 
 
+def extract_slide_html_reports(
+    full_html: str,
+    *,
+    max_slide_chars: int = MAX_SLIDE_HTML_CHARS,
+) -> dict[int, SanitizedSlideHtml]:
+    """Extract and sanitize each slide's HTML along with completeness metadata."""
+    extractor = _SlideExtractor()
+    extractor.feed(full_html)
+    extractor.close()
+    return {
+        slide_index: sanitize_slide_html_with_report(raw_slide, max_chars=max_slide_chars)
+        for slide_index, raw_slide in extractor.slides.items()
+    }
+
+
 def extract_slide_html_map(
     full_html: str,
     *,
     max_slide_chars: int = MAX_SLIDE_HTML_CHARS,
 ) -> dict[int, str]:
     """Extract and sanitize each slide's ``<div class="slide" data-slide="N">`` HTML."""
-    extractor = _SlideExtractor()
-    extractor.feed(full_html)
-    extractor.close()
     return {
-        slide_index: sanitize_slide_html(raw_slide, max_chars=max_slide_chars)
-        for slide_index, raw_slide in extractor.slides.items()
+        slide_index: report.html
+        for slide_index, report in extract_slide_html_reports(
+            full_html, max_slide_chars=max_slide_chars
+        ).items()
     }

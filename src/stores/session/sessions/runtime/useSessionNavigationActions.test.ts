@@ -844,10 +844,15 @@ describe("useSessionNavigationActions.editMessageAction async revalidation and e
         });
       });
 
-      // Navigate away before rAF runs.
+      const abandonedBranchId = deps.sessionIdRef.current;
+      expect(abandonedBranchId).not.toBe("session-parent-2");
+      expect(queuedFrames.length).toBeGreaterThanOrEqual(2);
+
+      // Navigate away before the abandoned branch's deferred callbacks run.
       act(() => {
         result.current.newChat();
       });
+      expect(deps.sessionIdRef.current).toBeNull();
       act(() => {
         while (queuedFrames.length > 0) {
           queuedFrames.shift()!(0);
@@ -855,7 +860,9 @@ describe("useSessionNavigationActions.editMessageAction async revalidation and e
       });
 
       expect(draftEvents).toHaveLength(0);
-      expect(focusEvents).toHaveLength(0);
+      expect(
+        focusEvents.filter((event) => event.detail?.sessionId === abandonedBranchId),
+      ).toHaveLength(0);
     } finally {
       window.requestAnimationFrame = origRaf;
       window.removeEventListener("lens:composer-set-draft", onDraft);

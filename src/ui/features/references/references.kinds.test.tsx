@@ -160,12 +160,11 @@ it("without a scope, or in another surface's scope, a plugin kind is plain text"
   expect(buttons()).toEqual([]);
 });
 
-it("a click opens the agent peek and opening in right rail re-validates the identity with its owner", async () => {
+it("clicking an agent chip opens only the identity its owner confirms", () => {
   const open = agentKind();
   render(<Scoped value={{ gateway: "http://g" }}><links.ReferenceText text="ask @trisha" /></Scoped>);
   fireEvent.click(screen.getByRole("button", { name: /@trisha/ }));
-  expect(open).not.toHaveBeenCalled();
-  fireEvent.click(await screen.findByRole("button", { name: "Open in right rail" }));
+  expect(open).toHaveBeenCalledTimes(1);
   // The confirmed params, and the entry (its label titles the opened tab).
   expect(open).toHaveBeenCalledWith({ target: "trisha", agentId: "a_trisha" }, { id: "a_trisha", label: "trisha" });
   cleanup();
@@ -173,7 +172,6 @@ it("a click opens the agent peek and opening in right rail re-validates the iden
   const refused = agentKind(() => null);
   render(<Scoped value={{ gateway: "http://g" }}><links.ReferenceText text="ask @trisha" /></Scoped>);
   fireEvent.click(screen.getByRole("button", { name: /@trisha/ }));
-  fireEvent.click(await screen.findByRole("button", { name: "Open in right rail" }));
   expect(refused).not.toHaveBeenCalled();
 });
 

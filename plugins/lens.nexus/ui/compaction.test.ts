@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  COMPACTION_STALE_TIMEOUT_MS,
   NexusSessionStreamStore,
   countWaitingMessagesDuringCompaction,
   type NexusStreamRow,
@@ -290,7 +291,6 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
           branch_id: "main",
           ordinal: 0,
           revision: rev,
-          transaction_id: `tx_${rev}`,
           record: {
             schema: "nexus.recording.hook.v1",
             kind: "nexus.recording.hook.v1",
@@ -412,7 +412,6 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
           branch_id: "main",
           ordinal: 0,
           revision: rev,
-          transaction_id: `tx_${rev}`,
           record: {
             schema: "nexus.recording.hook.v1",
             kind: "nexus.recording.hook.v1",
@@ -520,7 +519,6 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
           branch_id: "main",
           ordinal: 0,
           revision: rev,
-          transaction_id: `tx_${rev}`,
           record: {
             schema: "nexus.recording.hook.v1",
             kind: "nexus.recording.hook.v1",
@@ -620,7 +618,6 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
           branch_id: "main",
           ordinal: 0,
           revision: rev,
-          transaction_id: `tx_${rev}`,
           record: {
             schema: "nexus.recording.hook.v1",
             kind: "nexus.recording.hook.v1",
@@ -685,5 +682,172 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     expect(rows[1]?.gapBefore).toBe(true);
     expect(rows[2]?.gapBefore).toBeFalsy();
     ui.dispose();
+  });
+
+  it("T-641: deduplicates overlapping saved and live compaction rows and coalesces legacy pre with keyed started", () => {
+    const ctx = makeFakeCtx();
+    const ui = new NexusUi(ctx);
+    const makeSavedDoc = (
+      id: string,
+      rev: number,
+      when: number,
+      kind: string,
+      data: Record<string, unknown>,
+    ): NexusStreamRow => ({
+      id,
+      occurrenceId: id,
+      role: "evidence",
+      when,
+      text: "",
+      evidence: {
+        binding: { agentId: "a_bea", gateway: "http://127.0.0.1:4100", sessionId: "s_bea" },
+        recordingId: "rec_1",
+        nativeVersion: { branchId: "main", fileIdentity: "file_1", revision: rev },
+        entry: {
+          branch_id: "main",
+          ordinal: 0,
+          revision: rev,
+          record: {
+            schema: "nexus.recording.hook.v1",
+            kind: "nexus.recording.hook.v1",
+            record_id: `rec_${rev}`,
+            payload: {
+              event: {
+                document: { kind, data },
+              },
+            },
+          },
+        },
+        kind,
+        label: "agent hook observation",
+      } as unknown as NexusStreamRow["evidence"],
+    });
+
+    const laneKey = ui.sessionLaneKey("bea");
+    // Seed BOTH a legacy unkeyed thinking/compaction "pre" AND a canonical keyed kind="compaction" "started",
+    // PLUS a live observer compaction row for the exact same compaction episode.
+    ui.sessionStream.seed(
+      laneKey,
+      [
+        makeSavedDoc("ev-1", 1, 1_700_000_000_000, "text", { text: "Status summary" }),
+        makeSavedDoc("ev-2", 2, 1_700_000_001_000, "thinking", {
+          status: "compaction",
+          phase: "pre",
+          trigger: "manual",
+          text: "",
+        }),
+        makeSavedDoc("ev-3", 3, 1_700_000_001_050, "compaction", {
+          operationId: "cmp-bea-1",
+          source: "claude-hook",
+          phase: "started",
+          trigger: "manual",
+        }),
+      ],
+      false,
+    );
+    ui.sessionStream.apply({
+      session: laneKey,
+      op: "upsert",
+      row: {
+        id: "compaction:claude-hook:cmp-bea-1",
+        occurrenceId: "compaction:claude-hook:cmp-bea-1",
+        role: "system",
+        channel: "compaction",
+        when: 1_700_000_001_050,
+        text: "",
+        compaction: {
+          operationId: "cmp-bea-1",
+          source: "claude-hook",
+          phase: "started",
+          trigger: "manual",
+          startedAt: 1_700_000_001_050,
+        },
+      },
+    });
+
+    const rows = ui.sessionConversationRows("bea", "Earl");
+    const compactionRows = rows.filter((row) => row.channel === "compaction");
+    expect(compactionRows).toHaveLength(1);
+    expect(compactionRows[0]?.compaction).toMatchObject({
+      operationId: "cmp-bea-1",
+      source: "claude-hook",
+      phase: "started",
+      trigger: "manual",
+    });
+
+    // When the live observer receives completion, the merged single row upgrades cleanly to "ended".
+    ui.sessionStream.apply({
+      session: laneKey,
+      op: "upsert",
+      row: {
+        id: "compaction:claude-hook:cmp-bea-1",
+        occurrenceId: "compaction:claude-hook:cmp-bea-1",
+        role: "system",
+        channel: "compaction",
+        when: 1_700_000_012_000,
+        text: "",
+        compaction: {
+          operationId: "cmp-bea-1",
+          source: "claude-hook",
+          phase: "ended",
+          trigger: "manual",
+          startedAt: 1_700_000_001_050,
+          endedAt: 1_700_000_012_000,
+        },
+      },
+    });
+    const afterEnd = ui.sessionConversationRows("bea", "Earl").filter((row) => row.channel === "compaction");
+    expect(afterEnd).toHaveLength(1);
+    expect(afterEnd[0]?.compaction?.phase).toBe("ended");
+    ui.dispose();
+  });
+
+  it("T-641: settles an unended active compaction quietly after COMPACTION_STALE_TIMEOUT_MS without fabricating completion", () => {
+    vi.useFakeTimers();
+    try {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("bea", "s_bea");
+      store.apply({
+        session: "bea",
+        runtimeSessionId: "s_bea",
+        op: "compaction_state",
+        state: "active",
+        compaction: {
+          operationId: "cmp-stuck",
+          phase: "started",
+          source: "claude-hook",
+          trigger: "manual",
+        },
+      });
+      store.apply({
+        session: "bea",
+        runtimeSessionId: "s_bea",
+        op: "upsert",
+        row: {
+          id: "compaction:claude-hook:cmp-stuck",
+          role: "system",
+          channel: "compaction",
+          when: Date.now(),
+          text: "",
+          compaction: {
+            operationId: "cmp-stuck",
+            phase: "started",
+            source: "claude-hook",
+            trigger: "manual",
+          },
+        },
+      });
+      expect(store.getSnapshot("bea").compaction.active?.operationId).toBe("cmp-stuck");
+
+      vi.advanceTimersByTime(COMPACTION_STALE_TIMEOUT_MS - 1);
+      expect(store.getSnapshot("bea").compaction.active?.operationId).toBe("cmp-stuck");
+
+      vi.advanceTimersByTime(1);
+      expect(store.getSnapshot("bea").compaction).toEqual({ active: null, lastCompleted: null });
+      expect(store.getSnapshot("bea").rows.has("compaction:claude-hook:cmp-stuck")).toBe(false);
+      store.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

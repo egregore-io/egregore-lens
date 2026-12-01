@@ -810,6 +810,7 @@ export class NexusUi {
     this.reconcileOfflineRetry();
     this.hookRequests.dispose();
     this.unread.dispose();
+    this.sessionStream.dispose();
     if (this.gatewayHistoryTimer !== null) clearTimeout(this.gatewayHistoryTimer);
     this.gatewayHistoryTimer = null;
     this.submissionRecovery.dispose();
@@ -2771,13 +2772,45 @@ export class NexusUi {
               : null;
         const correlationKey = rawOpId ? JSON.stringify([source ?? "", rawOpId]) : null;
         const legacySourceKey = source ?? "";
+        const sourcesCompatible = (a: string | null | undefined, b: string | null | undefined): boolean =>
+          !a || !b || a === b;
+        const triggersCompatible = (a: string | null | undefined, b: string | null | undefined): boolean =>
+          !a || !b || a === b;
         if (rawPhase === "pre" || rawPhase === "started") {
           if (correlationKey && terminatedCompactionKeys.has(correlationKey)) {
             continue;
           }
-          const existingOpen = correlationKey
+          let existingOpen = correlationKey
             ? openCompactionsByKey.get(correlationKey)
             : openLegacyCompactionsBySource.get(legacySourceKey);
+          // T-641: coalesce an unkeyed legacy thinking/compaction "pre" record and
+          // a canonical keyed kind="compaction" "started" record for the same
+          // compaction into ONE row rather than stacking two "Compacting…" pills.
+          let upgradedLegacyKey: string | null = null;
+          if (!existingOpen && correlationKey !== null) {
+            for (const [legKey, legRow] of openLegacyCompactionsBySource) {
+              if (
+                legRow.compaction?.phase === "started" &&
+                sourcesCompatible(legRow.compaction.source, source) &&
+                triggersCompatible(legRow.compaction.trigger, trigger)
+              ) {
+                existingOpen = legRow;
+                upgradedLegacyKey = legKey;
+                break;
+              }
+            }
+          } else if (!existingOpen && correlationKey === null) {
+            for (const keyedRow of openCompactionsByKey.values()) {
+              if (
+                keyedRow.compaction?.phase === "started" &&
+                sourcesCompatible(keyedRow.compaction.source, source) &&
+                triggersCompatible(keyedRow.compaction.trigger, trigger)
+              ) {
+                existingOpen = keyedRow;
+                break;
+              }
+            }
+          }
           const sameLegacyEpisode =
             correlationKey !== null ||
             !existingOpen?.compaction?.trigger ||
@@ -2786,6 +2819,8 @@ export class NexusUi {
           if (existingOpen?.compaction && sameLegacyEpisode) {
             existingOpen.compaction = {
               ...existingOpen.compaction,
+              ...(rawOpId ? { operationId: rawOpId } : {}),
+              ...(source ? { source } : {}),
               trigger: trigger ?? existingOpen.compaction.trigger ?? null,
               ...(existingOpen.compaction.startedAt != null
                 ? { startedAt: existingOpen.compaction.startedAt }
@@ -2793,6 +2828,10 @@ export class NexusUi {
                   ? { startedAt }
                   : {}),
             };
+            if (upgradedLegacyKey !== null && correlationKey !== null) {
+              openLegacyCompactionsBySource.delete(upgradedLegacyKey);
+              openCompactionsByKey.set(correlationKey, existingOpen);
+            }
             continue;
           }
           const episode: NexusCompactionEpisode = {
@@ -2978,7 +3017,9 @@ export class NexusUi {
     const saved = events.filter(event => event.evidence);
     const live = events.filter(event => !event.evidence);
     if (!saved.some(event => savedHookDocument(event))) {
-      return events.map(event => this.conversationRow(target, me, authority, state, event, breaks.has(rowIdentity(event))));
+      return dedupeCompactionHistoryRows(
+        events.map(event => this.conversationRow(target, me, authority, state, event, breaks.has(rowIdentity(event)))),
+      );
     }
     // The two streams have separate identities. Join at an input/tool present
     // on both sides, never at equal text (two turns can say the same thing).
@@ -3365,7 +3406,7 @@ export class NexusUi {
         result.push(shared);
       }
     }
-    return result;
+    return dedupeCompactionHistoryRows(result);
   }
 
   /** Read the moments preceding an offer without mounting a lane or starting an observer. */
@@ -7127,4 +7168,111 @@ function stringArray(value: unknown): readonly string[] {
   return value.filter(
     (item): item is string => typeof item === "string" && item.length > 0,
   );
+}
+
+/**
+ * T-641: Deduplicates `channel: "compaction"` rows when saved PACT history and
+ * the live observer stream (or legacy unkeyed + canonical keyed records) emit
+ * copies of the same compaction episode. Preserves chronological position,
+ * upgrades `"started"` to `"ended"` when either side completed, and keeps
+ * unread-history `gapBefore` dividers intact.
+ */
+function dedupeCompactionHistoryRows(rows: HistoryRow[]): HistoryRow[] {
+  let compactionCount = 0;
+  for (const row of rows) {
+    if (row.channel === "compaction" && row.compaction) {
+      compactionCount += 1;
+      if (compactionCount >= 2) break;
+    }
+  }
+  if (compactionCount < 2) return rows;
+
+  const isKeyedEpisode = (row: HistoryRow): boolean =>
+    Boolean(row.compaction?.operationId && row.compaction.operationId !== row.key);
+  const canonicalKey = (row: HistoryRow): string | null =>
+    isKeyedEpisode(row)
+      ? JSON.stringify([row.compaction!.source ?? "", row.compaction!.operationId])
+      : null;
+  const compatible = (a: NexusCompactionEpisode, b: NexusCompactionEpisode): boolean =>
+    (!a.source || !b.source || a.source === b.source) &&
+    (!a.trigger || !b.trigger || a.trigger === b.trigger);
+  const mergeEpisode = (
+    first: HistoryRow,
+    second: HistoryRow,
+  ): HistoryRow => {
+    const a = first.compaction!;
+    const b = second.compaction!;
+    const ended = a.phase === "ended" || b.phase === "ended";
+    const primary = isKeyedEpisode(second) && !isKeyedEpisode(first) ? b : a;
+    const secondary = primary === a ? b : a;
+    const merged: NexusCompactionEpisode = {
+      ...secondary,
+      ...primary,
+      operationId: isKeyedEpisode(second) ? b.operationId : a.operationId,
+      phase: ended ? "ended" : "started",
+      source: primary.source ?? secondary.source ?? null,
+      trigger: primary.trigger ?? secondary.trigger ?? null,
+      vendorVersion: primary.vendorVersion ?? secondary.vendorVersion ?? null,
+      startedAt: a.startedAt ?? b.startedAt ?? null,
+      ...(ended
+        ? {
+            endedAt: b.endedAt ?? a.endedAt ?? null,
+            durationMs: b.durationMs ?? a.durationMs ?? null,
+          }
+        : {}),
+    };
+    return {
+      ...first,
+      gapBefore: Boolean(first.gapBefore || second.gapBefore),
+      compaction: merged,
+    };
+  };
+
+  const out: HistoryRow[] = [];
+  const keyedIndex = new Map<string, number>();
+  // Tracks adjacent compaction row indices since the last non-compaction message/break.
+  let recentCompactionIndices: number[] = [];
+
+  for (const row of rows) {
+    if (row.channel !== "compaction" || !row.compaction) {
+      recentCompactionIndices = [];
+      out.push(row);
+      continue;
+    }
+    if (row.gapBefore) {
+      recentCompactionIndices = [];
+    }
+    const key = canonicalKey(row);
+    if (key !== null && keyedIndex.has(key)) {
+      const idx = keyedIndex.get(key)!;
+      out[idx] = mergeEpisode(out[idx]!, row);
+      continue;
+    }
+    let mergedIntoRecent = false;
+    for (const idx of recentCompactionIndices) {
+      const prev = out[idx]!;
+      if (!prev.compaction) continue;
+      const prevKey = canonicalKey(prev);
+      const canCollapseUnkeyed =
+        (key === null || prevKey === null) && compatible(prev.compaction, row.compaction);
+      const canCollapseAdjacentStarted =
+        prev.compaction.phase === "started" &&
+        row.compaction.phase === "started" &&
+        compatible(prev.compaction, row.compaction);
+      if (canCollapseUnkeyed || canCollapseAdjacentStarted) {
+        out[idx] = mergeEpisode(prev, row);
+        const mergedKey = canonicalKey(out[idx]!);
+        if (mergedKey !== null) keyedIndex.set(mergedKey, idx);
+        mergedIntoRecent = true;
+        break;
+      }
+    }
+    if (mergedIntoRecent) continue;
+
+    const nextIdx = out.length;
+    out.push(row);
+    if (key !== null) keyedIndex.set(key, nextIdx);
+    recentCompactionIndices.push(nextIdx);
+  }
+  return out;
 }

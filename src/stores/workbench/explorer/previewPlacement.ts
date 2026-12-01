@@ -649,7 +649,16 @@ export function usePreviewPlacement(surfaceId?: string | null) {
     }
     const targetId = findFilesSurfaceId(layout.state, surfaceId);
     if (!targetId) return;
-    if (isFilesFloating(layout.state, targetId)) return;
+    const placement = currentFilesPlacement(layout.state, targetId);
+    if (
+      !placement ||
+      placement === "floating" ||
+      placement === "bottom" ||
+      placement === "center"
+    ) {
+      lastAutoChatSideRef.current = activeChatSide;
+      return;
+    }
     const prevChatSide = lastAutoChatSideRef.current;
     lastAutoChatSideRef.current = activeChatSide;
     // Skip re-docking on initial mount unless chat already switched sides or

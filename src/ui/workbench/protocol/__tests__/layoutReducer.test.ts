@@ -1669,3 +1669,21 @@ test("T-639 Slice 3 (P1): openFloatingSurface ignores closed previousTree, opens
   const restored = restoreRegion(floated.state, "right", ids);
   assert.deepEqual(logicalKindsInRegion(restored, "right"), ["context"]);
 });
+
+test("R1-3: moveSurface clears maximized when another surface in targetRegion is maximized", () => {
+  const { state, ids } = mkStateWithRight();
+  const files = filesId(state);
+  const rightSibling = openSurface(
+    state,
+    { kind: "logs", title: "Logs", regionAffinity: "right", placement: "tab" },
+    ids,
+  );
+  const inMain = moveSurface(rightSibling.state, files, "main", ids);
+  const maximizedSibling = maximizeSurface(inMain, rightSibling.surfaceId);
+  assert.equal(maximizedSibling.maximized?.surfaceId, rightSibling.surfaceId);
+  assert.equal(maximizedSibling.maximized?.regionId, "right");
+
+  const movedBack = moveSurface(maximizedSibling, files, "right", ids);
+  assert.equal(movedBack.maximized, null);
+  assert.equal(movedBack.regions.right.activeSurfaceId, files);
+});

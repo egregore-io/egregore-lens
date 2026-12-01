@@ -10,13 +10,13 @@ import {
 import { ArrowUp } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { ReferenceText } from "../ReferenceLink";
 import {
   openScopedChannelPeekSession,
   scopedPeekKey,
   subscribeScopedReferences,
   type ChannelPeekSession,
   type ReferencePeekMessage,
+  type ReferenceScope as ReferenceScopeValue,
 } from "../references";
 import {
   clearAgentPeekDraft,
@@ -26,6 +26,8 @@ import {
 } from "./agentPeekDrafts";
 import { ChannelMark } from "./ReferenceChip";
 import { PeekFoot as Foot } from "./PeekFoot";
+import { PeekMessageBody } from "./PeekMessageBody";
+import { decodePeekMessageText } from "./peekMessageContent";
 import type { PeekActions, PeekTarget } from "./ReferencePeek";
 
 function clock(when: number | null | undefined): string {
@@ -37,11 +39,15 @@ function clock(when: number | null | undefined): string {
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
-function firstLines(text: string): string {
-  return text.replace(/\s+/g, " ").trim().slice(0, 400);
-}
-
-function ChannelMessageRow({ message, expanded }: { message: ReferencePeekMessage; expanded: boolean }) {
+function ChannelMessageRow({
+  message,
+  expanded,
+  scope,
+}: {
+  message: ReferencePeekMessage;
+  expanded: boolean;
+  scope: ReferenceScopeValue | null;
+}) {
   return (
     <div className="lens-peek-row">
       <span className="lens-peek-lead" data-lead="avatar"><Identicon seed={message.from} /></span>
@@ -50,7 +56,9 @@ function ChannelMessageRow({ message, expanded }: { message: ReferencePeekMessag
           <span className="lens-peek-who" data-quiet="true">{message.from}</span>
           <span className="lens-peek-when">{clock(message.when)}</span>
         </div>
-        <div className="lens-peek-text"><ReferenceText text={expanded ? message.text : firstLines(message.text)} /></div>
+        <div className="lens-peek-text">
+          <PeekMessageBody content={message.text} scope={scope} compact={!expanded} showCopy={expanded} />
+        </div>
       </div>
     </div>
   );
@@ -140,8 +148,13 @@ export function ChannelPeekCard({
     }
   };
 
-  const last = data.messages[data.messages.length - 1];
-  const senders = [...new Set(data.messages.map((message) => message.from))];
+  const visibleMessages = data.messages.flatMap((message) => {
+    const decoded = decodePeekMessageText(message.text);
+    if (!decoded || !decoded.trim()) return [];
+    return decoded === message.text ? [message] : [{ ...message, text: decoded }];
+  });
+  const last = visibleMessages[visibleMessages.length - 1];
+  const senders = [...new Set(visibleMessages.map((message) => message.from))];
   const card = (
     <>
       <div className="lens-peek-row">
@@ -160,10 +173,15 @@ export function ChannelPeekCard({
           ) : null}
         </div>
       </div>
-      {data.messages.length ? (
+      {visibleMessages.length ? (
         <div className="lens-peek-msgs">
-          {data.messages.map((message, index) => (
-            <ChannelMessageRow expanded={expanded} key={`${message.from}:${message.when ?? index}:${index}`} message={message} />
+          {visibleMessages.map((message, index) => (
+            <ChannelMessageRow
+              expanded={expanded}
+              key={`${message.from}:${message.when ?? index}:${index}`}
+              message={message}
+              scope={target.scope}
+            />
           ))}
         </div>
       ) : (

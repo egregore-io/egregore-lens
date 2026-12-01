@@ -272,4 +272,39 @@ describe("nexusChannelPeek (T-481)", () => {
 
     unsub();
   });
+
+  it("filters raw nexus.agent-hook/v1 envelopes and preserves full Markdown body when expanded (T-621)", async () => {
+    const { channel, entry, historyRows } = await fixture();
+    const longBody = `Updated **T-621** for @paul:\n\n\`\`\`ts\n${"const x = 1;\n".repeat(60)}\`\`\``;
+    const rawToolEvidence =
+      'Saved evidence · tool_call · agent hook observation\n{"protocol":"nexus.agent-hook/v1","document":{"kind":"tool_call","data":{"tool":"run_command"}}}';
+    historyRows.mockResolvedValueOnce({
+      entries: [
+        { from: "rook", when: 1000, body: rawToolEvidence, summary: null },
+        { from: "paul", when: 2000, body: longBody, summary: "short summary" },
+      ],
+    });
+    const session = channel.openChannelPeekSession!("Nexus", entry, SCOPE)!;
+    const unsub = session.subscribe(() => undefined);
+    await flushMicrotasks();
+
+    // Compact mode filters hook JSON without poisoning the snapshot.
+    expect(session.getSnapshot()!.messages.map((m) => m.text)).toEqual(["short summary"]);
+
+    // Expanded mode prefers full rich body (above 600 chars) over summary and still filters hook JSON.
+    historyRows.mockResolvedValueOnce({
+      entries: [
+        { from: "rook", when: 1000, body: rawToolEvidence, summary: null },
+        { from: "paul", when: 2000, body: longBody, summary: "short summary" },
+      ],
+    });
+    session.setExpanded?.(true);
+    await flushMicrotasks();
+
+    const expandedMessages = session.getSnapshot()!.messages;
+    expect(expandedMessages).toHaveLength(1);
+    expect(expandedMessages[0]!.text).toBe(longBody);
+    expect(expandedMessages[0]!.text.length).toBeGreaterThan(600);
+    unsub();
+  });
 });

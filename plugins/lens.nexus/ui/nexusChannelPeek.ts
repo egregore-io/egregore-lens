@@ -1,14 +1,17 @@
 // Live channel peek session bridge for Nexus #channel references (T-481).
 // Reads real Gateway channel history and fences reply-in-place posting to the
 // exact captured Gateway, sourceEpoch, and live channel membership.
+import { decodePeekMessageText } from "@/ui/features/references/chips/peekMessageContent";
 import type {
   ChannelPeekLiveState,
   ChannelPeekSession,
   ReferencePeekMessage,
 } from "@/ui/features/references/references";
+import { parseTaskDiscussion } from "./messageThread";
 import { membershipThread, type NexusSnapshot } from "./store";
 
 const PEEK_TEXT = 600;
+const PEEK_TEXT_EXPANDED = 4000;
 const COMPACT_LIMIT = 2;
 const EXPANDED_LIMIT = 8;
 
@@ -45,18 +48,27 @@ export type NexusChannelPeekRuntime = {
 function parsePeekMessages(
   rows: readonly { from?: unknown; when?: unknown; summary?: unknown; body?: unknown }[],
   limit: number,
+  options?: { preferBody?: boolean; maxChars?: number },
 ): readonly ReferencePeekMessage[] | null {
   if (!Array.isArray(rows)) return null;
+  const preferBody = options?.preferBody === true;
+  const maxChars = options?.maxChars ?? PEEK_TEXT;
   const messages: ReferencePeekMessage[] = [];
   for (const row of rows.slice(-limit)) {
     const from = row?.from;
-    const text = typeof row?.summary === "string" && row.summary.trim() ? row.summary : row?.body;
-    if (typeof from !== "string" || !from.trim() || typeof text !== "string" || !text.trim()) return null;
+    const bodyStr = typeof row?.body === "string" && row.body.trim() ? row.body : null;
+    const summaryStr = typeof row?.summary === "string" && row.summary.trim() ? row.summary : null;
+    const rawText = preferBody ? (bodyStr ?? summaryStr) : (summaryStr ?? bodyStr);
+    if (typeof from !== "string" || !from.trim() || typeof rawText !== "string" || !rawText.trim()) return null;
+    const discussion = parseTaskDiscussion(rawText);
+    const unwrapped = discussion ? discussion.content : rawText;
+    const decoded = decodePeekMessageText(unwrapped);
+    if (!decoded || !decoded.trim()) continue;
     messages.push(
       Object.freeze({
         from,
         when: typeof row.when === "number" ? row.when : null,
-        text: text.trim().slice(0, PEEK_TEXT),
+        text: decoded.trim().slice(0, maxChars),
       }),
     );
   }
@@ -176,7 +188,10 @@ export function createNexusChannelPeekSession(
     const after = runtime.store.getSnapshot();
     const thread = liveThread(after);
     if (!thread || !Array.isArray(thread.members)) return;
-    const parsed = parsePeekMessages(rows, limit);
+    const parsed = parsePeekMessages(rows, limit, {
+      preferBody: expanded,
+      maxChars: expanded ? PEEK_TEXT_EXPANDED : PEEK_TEXT,
+    });
     if (!parsed) return;
     lastMemberCount = thread.members.length;
     loadedMessages = parsed;
@@ -209,7 +224,10 @@ export function createNexusChannelPeekSession(
     const lane = runtime.channelLanes.peek(source.gatewayUrl, channelName);
     if (!lane || lane.entries.length === 0) return;
     const limit = expanded ? EXPANDED_LIMIT : COMPACT_LIMIT;
-    const parsed = parsePeekMessages(lane.entries, limit);
+    const parsed = parsePeekMessages(lane.entries, limit, {
+      preferBody: expanded,
+      maxChars: expanded ? PEEK_TEXT_EXPANDED : PEEK_TEXT,
+    });
     if (!parsed) return;
     loadedMessages = parsed;
     recompute();

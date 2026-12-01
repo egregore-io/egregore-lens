@@ -185,6 +185,7 @@ export function buildSurfaceContractFromInstance(
       surface,
     }),
     actions: surfaceActions({
+      frame,
       layoutActions: input.layoutActions,
       splitDirection: input.splitDirection ?? "row",
       surface,
@@ -384,15 +385,19 @@ export function memoryCompositionStorage(
 }
 
 function surfaceActions({
+  frame,
   layoutActions,
   splitDirection,
   surface,
 }: {
+  frame: SurfaceContract["chrome"]["frame"];
   layoutActions?: SurfaceContractLayoutActions;
   splitDirection: TileDirection;
   surface: SurfaceInstance;
 }): SurfaceActions {
   const canClose =
+    frame !== "floating" &&
+    frame !== "native" &&
     typeof layoutActions?.closeSurface === "function" &&
     surface.closePolicy !== "locked";
   return {

@@ -10,8 +10,10 @@ import {
   type SurfaceStateStore,
 } from "@/stores/workbench/engine";
 import {
+  closeSurface,
   createDefaultLayout,
   createIdFactory,
+  floatSurface,
   openSurface,
   type SurfaceInstance,
 } from "../protocol";
@@ -234,6 +236,34 @@ describe("surface contract builder", () => {
       layoutActions: { closeSurface() {} },
     });
     expect(lockedWithLayout.actions.canClose).toBe(false);
+  });
+
+  it("does not advertise Close for a floating root unless the delegate can close it", () => {
+    const ids = createIdFactory();
+    const opened = openSurface(createDefaultLayout(ids), {
+      kind: "extension",
+      title: "Nexus",
+      regionAffinity: "right",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+    }, ids);
+    let layout = floatSurface(opened.state, opened.surfaceId, ids);
+    expect(layout.floating.map((overlay) => overlay.ref.surfaceId)).toContain(opened.surfaceId);
+    const contract = buildSurfaceContractFromInstance({
+      surface: layout.surfaces[opened.surfaceId]!,
+      active: true,
+      frame: "floating",
+      layoutActions: {
+        closeSurface(surfaceId) {
+          layout = closeSurface(layout, surfaceId, ids);
+        },
+      },
+    });
+    expect(contract.actions.canClose).toBe(false);
+    if (contract.actions.canClose) {
+      contract.actions.close();
+      expect(layout.floating.map((overlay) => overlay.ref.surfaceId)).not.toContain(opened.surfaceId);
+    }
   });
 
   it("builds a surface contract registry from structural layout state", () => {

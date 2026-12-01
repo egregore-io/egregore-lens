@@ -287,7 +287,8 @@ deletion, and history, observation, composer, and writes stay gated by existing
 authority checks. The pane renders a quiet inline `"This session no longer
 exists"` notice and offers `Close` only when the host `SurfaceContract` owns an
 executable close delegate (`actions.canClose === true`, omitted in placements
-such as detached native windows that lack a layout close delegate).
+such as detached native windows or floating overlays that lack a layout close
+delegate).
 
 1. PACT is the only durable row authority. WebStream/AG-UI events are live
    overlays and invalidation hints; Lens viewport rows are rebuildable shadows.

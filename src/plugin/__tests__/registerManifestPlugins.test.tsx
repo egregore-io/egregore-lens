@@ -3800,6 +3800,7 @@ describe("project integration open admission (C35)", () => {
 
   it("raises the existing floating chat without docking it or adding a tab", async () => {
     const side = await mountedSide();
+    const mainSurfaceId = side.layout().activeSurfaceId;
     providerOpen = () => sideTarget();
     const first = side.open() as { surfaceId: string };
     await waitFor(() => expect(side.rightIds()).toEqual([first.surfaceId]));
@@ -3811,9 +3812,13 @@ describe("project integration open admission (C35)", () => {
     expect(side.open()).toEqual({ status: "refocused", surfaceId: first.surfaceId });
     expect(side.layout()).toBe(focused);
 
-    act(() => side.mounted.current().layout.restoreLayout({ ...focused, activeSurfaceId: null }));
+    act(() => side.mounted.current().layout.restoreLayout({
+      ...focused,
+      activeRegionId: "main",
+      activeSurfaceId: mainSurfaceId,
+    }));
     const before = side.layout().floating[0]!;
-    expect(side.layout().activeSurfaceId).toBeNull();
+    expect(side.layout().activeSurfaceId).toBe(mainSurfaceId);
     expect(side.open()).toEqual({ status: "refocused", surfaceId: first.surfaceId });
     expect(openReports()).toHaveLength(0);
     expect(side.rightIds()).toEqual([]);

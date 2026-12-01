@@ -14,7 +14,9 @@ import time
 
 # Keep real page boundaries so the oldest kept record always has a valid
 # Gateway cursor. Opaque cursors cannot be constructed for arbitrary rows.
-MAX_RECORDS = 2000
+# Bounded to a warm cache (~2-3 pages) so incremental polls and cold opens
+# never deserialize/re-serialize multi-MB blobs (older pages load from Gateway).
+MAX_RECORDS = 300
 MAX_PAGE_LIMIT = 80
 MAX_SDK_PAGE_BYTES = 6 * 1024 * 1024
 MAX_BRIDGE_LINE_CHARS = int(os.getenv("LENS_BRIDGE_MAX_LINE_CHARS", "12000000"))
@@ -29,8 +31,8 @@ MAX_IPC_EVENTS = min(1000, MAX_BRIDGE_LIST_ITEMS)
 MAX_CATCHUP_REQUESTS = 16
 MAX_CATCHUP_SECONDS = 5.0
 MAX_LIVE = 200
-MAX_COPY_BYTES = 12 * 1024 * 1024
-MAX_TOTAL_BYTES = 128 * 1024 * 1024
+MAX_COPY_BYTES = 8 * 1024 * 1024
+MAX_TOTAL_BYTES = 32 * 1024 * 1024
 MAX_COPIES = 256
 
 

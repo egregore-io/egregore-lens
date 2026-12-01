@@ -172,3 +172,61 @@ def test_timeout_holds_worker_slot_and_close_is_exactly_once(monkeypatch) -> Non
     assert len(second) == 1
     assert second[0]["ok"] is False
     assert "shutting down" in second[0]["error"]
+
+
+def test_allocator_trim_throttles_and_runs_after_large_payload(monkeypatch) -> None:
+    calls: list[int] = []
+    now = [5.0]
+    monkeypatch.setattr(electron_bridge, "_TRIM_PENDING", False)
+    monkeypatch.setattr(electron_bridge, "_LAST_TRIM_AT", None)
+    monkeypatch.setattr(electron_bridge, "_load_malloc_trim", lambda: lambda pad: (calls.append(pad), 1)[1])
+    monkeypatch.setattr(electron_bridge.time, "monotonic", lambda: now[0])
+
+    # Small payload does not trigger trim.
+    electron_bridge._note_large_payload(1024)
+    assert electron_bridge._maybe_trim_allocator() is False
+    assert calls == []
+
+    # First large payload triggers trim even when monotonic() < interval.
+    electron_bridge._note_large_payload(electron_bridge._TRIM_RESPONSE_MIN_CHARS)
+    assert electron_bridge._maybe_trim_allocator() is True
+    assert calls == [0]
+
+    # Second large payload within cooldown is deferred until interval elapses.
+    now[0] = 10.0
+    electron_bridge._note_large_payload(electron_bridge._TRIM_RESPONSE_MIN_CHARS)
+    assert electron_bridge._maybe_trim_allocator() is False
+    assert calls == [0]
+
+    now[0] = 5.0 + electron_bridge._ALLOCATOR_TRIM_INTERVAL_S
+    assert electron_bridge._maybe_trim_allocator() is True
+    assert calls == [0, 0]
+
+
+def test_log_bridge_silences_noisy_http_transport_loggers(monkeypatch) -> None:
+    import logging
+    from lens import log_bridge
+
+    for name in ("httpcore", "httpx"):
+        logging.getLogger(name).setLevel(logging.NOTSET)
+    monkeypatch.delenv("LENS_DEBUG_HTTP", raising=False)
+    monkeypatch.delenv("LENS_DEBUG_LOGS", raising=False)
+    log_bridge._install()
+    assert logging.getLogger("httpcore").level == logging.WARNING
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("lens").level == logging.INFO
+
+    # Explicit opt-in restores DEBUG on lens.* and leaves httpcore/httpx NOTSET.
+    for name in ("httpcore", "httpx"):
+        logging.getLogger(name).setLevel(logging.NOTSET)
+    monkeypatch.setenv("LENS_DEBUG_HTTP", "1")
+    monkeypatch.setenv("LENS_DEBUG_LOGS", "1")
+    log_bridge._install()
+    assert logging.getLogger("httpcore").level == logging.NOTSET
+    assert logging.getLogger("httpx").level == logging.NOTSET
+    assert logging.getLogger("lens").level == logging.DEBUG
+
+    # Restore quiet defaults for the rest of the test process.
+    monkeypatch.delenv("LENS_DEBUG_HTTP", raising=False)
+    monkeypatch.delenv("LENS_DEBUG_LOGS", raising=False)
+    log_bridge._install()

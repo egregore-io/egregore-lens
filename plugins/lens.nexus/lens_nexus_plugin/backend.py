@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import OrderedDict
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 import json
 import logging
 import os
@@ -573,9 +573,8 @@ class _CommandIntentClient:
             await self._hrana_execute(sql, params)
             return
         path = self._sqlite_path()
-        with sqlite3.connect(path, timeout=10) as conn:
+        with closing(sqlite3.connect(path, timeout=10)) as conn, conn:
             conn.execute(sql, params)
-            conn.commit()
 
     async def _query_one(
         self, sql: str, params: list[object | None]
@@ -583,7 +582,7 @@ class _CommandIntentClient:
         if self.location.startswith(("http://", "https://")):
             return await self._hrana_query_one(sql, params)
         path = self._sqlite_path()
-        with sqlite3.connect(path, timeout=10) as conn:
+        with closing(sqlite3.connect(path, timeout=10)) as conn, conn:
             row = conn.execute(sql, params).fetchone()
         if row is None:
             return None

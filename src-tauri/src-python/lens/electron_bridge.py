@@ -14,11 +14,13 @@ bounding that keeps multi-megabyte blobs out of Electron's V8 heap.
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import json
 import logging
 import os
 import sys
 import threading
+import time
 import traceback
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -43,6 +45,66 @@ _TRANSPORT_KEY = "__lens_transport__"
 # Events can originate on plugin threads while invokes finish on the main
 # loop. Large pipe writes release the GIL; serialize the entire JSON line.
 _STDOUT_LOCK = threading.Lock()
+
+# Linux glibc retains freed multi-MB transcript/JSON arenas until trimmed.
+_TRIM_RESPONSE_MIN_CHARS = 512 * 1024
+_ALLOCATOR_TRIM_INTERVAL_S = 30.0
+_TRIM_LOCK = threading.Lock()
+_TRIM_PENDING = False
+_LAST_TRIM_AT: float | None = None
+_MALLOC_TRIM_FN: Callable[[int], int] | None = None
+_MALLOC_TRIM_LOADED = False
+
+
+def _load_malloc_trim() -> Callable[[int], int] | None:
+    global _MALLOC_TRIM_FN, _MALLOC_TRIM_LOADED
+    if _MALLOC_TRIM_LOADED:
+        return _MALLOC_TRIM_FN
+    _MALLOC_TRIM_LOADED = True
+    if sys.platform != "linux":
+        return None
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        fn = libc.malloc_trim
+        fn.argtypes = [ctypes.c_size_t]
+        fn.restype = ctypes.c_int
+        _MALLOC_TRIM_FN = fn
+    except (OSError, AttributeError):
+        _MALLOC_TRIM_FN = None
+    return _MALLOC_TRIM_FN
+
+
+def _note_large_payload(chars: int) -> None:
+    global _TRIM_PENDING
+    if chars < _TRIM_RESPONSE_MIN_CHARS:
+        return
+    with _TRIM_LOCK:
+        _TRIM_PENDING = True
+
+
+def _maybe_trim_allocator(*, force: bool = False) -> bool:
+    """Release freed glibc arena pages back to Linux after large bridge payloads."""
+    global _TRIM_PENDING, _LAST_TRIM_AT
+    now = time.monotonic()
+    with _TRIM_LOCK:
+        if not force and not _TRIM_PENDING:
+            return False
+        if (
+            not force
+            and _LAST_TRIM_AT is not None
+            and (now - _LAST_TRIM_AT) < _ALLOCATOR_TRIM_INTERVAL_S
+        ):
+            return False
+        _TRIM_PENDING = False
+        _LAST_TRIM_AT = now
+    fn = _load_malloc_trim()
+    if fn is None:
+        return False
+    try:
+        fn(0)
+        return True
+    except Exception:
+        return False
 
 
 def _positive_int_env(name: str, default: int) -> int:
@@ -261,7 +323,9 @@ class InvokeScheduler:
                 )
                 write_line(_error_response(message, str(exc)))
             finally:
+                task = None
                 self._queue.task_done()
+                _maybe_trim_allocator()
 
     def _timeout_response(self, message: dict[str, Any]) -> dict[str, Any]:
         return _error_response(
@@ -392,9 +456,12 @@ def write_line(payload: dict[str, Any]) -> None:
             # It may now be shortened: it says so itself, and names no revision.
             payload = {**payload, "result": _marked_incomplete(payload.get("result"))}
         encoded = _encode_compacted(payload)
+    encoded_len = len(encoded)
     with _STDOUT_LOCK:
         sys.stdout.write(encoded + "\n")
         sys.stdout.flush()
+    del encoded
+    _note_large_payload(encoded_len)
 
 
 def _encode_compacted(payload: dict[str, Any]) -> str:

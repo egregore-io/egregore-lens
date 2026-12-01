@@ -1083,3 +1083,72 @@ def test_semantic_fallback_lines_do_not_include_tagged_overlapping_lines(
 
     assert result.hits
     assert [line.message for line in result.hits[0].lines] == [legacy_line.message]
+
+
+def test_t610_stores_deterministically_close_every_sqlite_connection(monkeypatch, tmp_path: Path):
+    """T-610: LogIndexStore, SessionUiCache, SessionEventStore, and DisplayShapeStore
+    must close every sqlite3.Connection on method exit without relying on GC."""
+    from lens.stores.display_shape import DisplayShapeStore
+    from lens.stores.event_store import SessionEventStore
+    from lens.stores.ui_cache import SessionUiCache
+
+    opened = 0
+    closed = 0
+    real_connect = sqlite3.connect
+
+    class TrackedConn:
+        def __init__(self, inner):
+            self._inner = inner
+            self._closed = False
+
+        def close(self):
+            nonlocal closed
+            if not self._closed:
+                self._closed = True
+                closed += 1
+            return self._inner.close()
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return self._inner.__exit__(exc_type, exc, tb)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def __setattr__(self, name, value):
+            if name in ("_inner", "_closed"):
+                super().__setattr__(name, value)
+            else:
+                setattr(self._inner, name, value)
+
+    def tracked_connect(*args, **kwargs):
+        nonlocal opened
+        opened += 1
+        return TrackedConn(real_connect(*args, **kwargs))
+
+    monkeypatch.setattr(sqlite3, "connect", tracked_connect)
+
+    log_store = LogIndexStore(tmp_path / "logs.sqlite3")
+    line = _line("close check", 1, "s1")
+    log_store.ingest_lines("lens", [line], chunk_lines([line]))
+    log_store.search(pattern="close", flags="", scope="workspace", session_id=None, source="all", limit=10)
+    log_store.facets(scope="workspace", session_id=None, source="all")
+    log_store.window(source_id="lens", line_number=1, before=2, after=2, scope="workspace", session_id=None)
+
+    ui_cache = SessionUiCache(tmp_path / "ui.sqlite3")
+    ui_cache.upsert_state("s1", active_surface="chat")
+    ui_cache.get_state("s1")
+
+    event_store = SessionEventStore(tmp_path / "events.sqlite3")
+    event_store.append(session_id="s1", kind="turn.started", payload={"ok": True})
+    event_store.list_after("s1")
+
+    shape_store = DisplayShapeStore(tmp_path / "shape.sqlite3")
+    shape_store.list_rows("s1", "rev1")
+    shape_store.latest_revision("s1")
+
+    assert opened >= 10
+    assert closed == opened

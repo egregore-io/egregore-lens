@@ -58,3 +58,74 @@ def test_fresh_socket_subscribes_from_zero_not_the_stored_cursor():
         {"t": "subscribe", "topic": "sys.other.topic", "afterSeq": 0},
     ]
     assert cursors == {FLEET_STATUS_TOPIC: 0, "sys.other.topic": 0}
+
+
+def test_topic_event_reader_stop_exits_idle_websocket_promptly(monkeypatch):
+    """stop() must cancel an idle ws receive immediately so replaced readers
+    never leak zombie nexus-topic-events threads or open sockets (T-645)."""
+    import asyncio
+    import threading
+    from lens_nexus_plugin.projections import observe as observe_mod
+
+    connected = threading.Event()
+    closed = threading.Event()
+    emitted: list[dict] = []
+
+    class _IdleWs:
+        close_code = None
+
+        async def send_json(self, _frame):
+            return None
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            connected.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                closed.set()
+                raise
+            raise StopAsyncIteration
+
+    class _FakeWsCtx:
+        async def __aenter__(self):
+            return _IdleWs()
+
+        async def __aexit__(self, *args):
+            closed.set()
+            return False
+
+    class _FakeSession:
+        def __init__(self, **_kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def ws_connect(self, *_args, **_kw):
+            return _FakeWsCtx()
+
+    async def _emit(event):
+        emitted.append(event)
+
+    monkeypatch.setattr(observe_mod.aiohttp, "ClientSession", _FakeSession)
+    reader = observe_mod.TopicEventReader(
+        "http://127.0.0.1:4100", {}, TOPICS, _emit
+    )
+    try:
+        assert connected.wait(timeout=2.0), "mock websocket never connected"
+        assert reader.live is True
+        reader.stop()
+        reader._thread.join(timeout=2.0)
+        assert not reader._thread.is_alive(), "TopicEventReader thread leaked after stop()"
+        assert closed.is_set()
+        assert reader.live is False
+        assert emitted == []
+    finally:
+        reader.stop()
+        reader._thread.join(timeout=1.0)

@@ -86,3 +86,61 @@ def test_auth_invalidation_revokes_every_reader_even_when_ui_emission_fails(monk
     registry.invalidate_all()
     assert all(stream.closed for stream in streams)
     assert received == [{"watchId": "two", "gatewayUrl": "http://localhost:1", "agentId": "b", "kind": "closed"}]
+
+
+def test_runtime_and_hook_watch_registries_multiplex_many_watches_onto_one_thread_each(monkeypatch):
+    """T-610: starting 10 concurrent watches must spawn only 1 daemon event-loop
+    thread per registry instead of 1 OS thread + asyncio loop per watch."""
+    from lens_nexus_plugin import hook_watches as hook_module
+    from lens_nexus_plugin.hook_watches import HookWatchRegistry
+
+    rt_streams = []
+    hk_streams = []
+
+    class SharedStream:
+        def __init__(self, bucket, *args, **kwargs):
+            self.ready = threading.Event()
+            self.closed = threading.Event()
+            self.thread_id = None
+            self.target = args[0] if args else None
+            self.auth = args[1] if len(args) > 1 else kwargs.get("auth")
+            bucket.append(self)
+
+        async def run(self, emit):
+            self.thread_id = threading.get_ident()
+            self.loop = asyncio.get_running_loop()
+            self.done = asyncio.Event()
+            self.ready.set()
+            await self.done.wait()
+            self.closed.set()
+
+        def invalidate(self):
+            if hasattr(self, "loop") and hasattr(self, "done"):
+                self.loop.call_soon_threadsafe(self.done.set)
+
+    monkeypatch.setattr(module, "RuntimeSnapshotStream", lambda *a, **kw: SharedStream(rt_streams, *a, **kw))
+    monkeypatch.setattr(hook_module, "HookStream", lambda *a, **kw: SharedStream(hk_streams, *a, **kw))
+
+    rt_reg = RuntimeWatchRegistry()
+    hk_reg = HookWatchRegistry()
+    auth = NexusAuth(bearer="test", gateway="http://localhost:1")
+    try:
+        for i in range(10):
+            rt_reg.start(f"rt-{i}", auth.gateway, f"a_{i}", auth, lambda _e: None)
+            body = SimpleNamespace(
+                watch_id=f"hk-{i}",
+                agent_id=f"a_{i}",
+                session_id=f"s_{i}",
+                model_dump=lambda by_alias=True, idx=i: {"watchId": f"hk-{idx}", "agentId": f"a_{idx}", "sessionId": f"s_{idx}"},
+            )
+            hk_reg.start(body, auth.gateway, auth, lambda _e: None)
+
+        assert all(s.ready.wait(2) for s in rt_streams)
+        assert all(s.ready.wait(2) for s in hk_streams)
+        assert len({s.thread_id for s in rt_streams}) == 1
+        assert len({s.thread_id for s in hk_streams}) == 1
+    finally:
+        rt_reg.invalidate_all()
+        hk_reg.invalidate_all()
+        assert all(s.closed.wait(2) for s in rt_streams)
+        assert all(s.closed.wait(2) for s in hk_streams)

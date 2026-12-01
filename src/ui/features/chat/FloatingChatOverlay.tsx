@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { useLayoutMax } from "@/stores/workbench/layout";
 import { useChatPort } from "@/stores/session/sessions";
-import { ChatContractProvider } from "./chatContractContext";
 import { LensChatHistory, chatPortToContract } from "./lens-copilot";
 import { AuxiliaryChatBar } from "./composer/AuxiliaryChatBar";
 import { ComposerInput } from "./composer/ComposerInput";
@@ -28,33 +27,29 @@ export function FloatingChatOverlay() {
   });
 
   return (
-    <ChatContractProvider contract={contract}>
-      <ChatComposerOwnerProvider ownerId={composerOwnerId}>
-        <div className="lens-chat-shell-floating-layer">
-          <div className="lens-chat-shell-floating-column u-stack">
-            {open ? (
-              <div
-                className="lens-floating-transcript lens-chat-shell-floating-transcript"
-                data-open="true"
-              >
-                <LensChatHistory contract={contract} />
-              </div>
-            ) : null}
-
-            <AuxiliaryChatBar
-              forceVisible
-              showWorkingState
-              transcriptOpen={open}
-              onToggleTranscript={() => setOpen((value) => !value)}
-              className="lens-chat-shell-floating-bar"
-            >
-              <div className="lens-floating-composer lens-chat-shell-floating-composer u-relative">
-                <ComposerInput placeholder="Ask for follow-up changes" slim />
-              </div>
-            </AuxiliaryChatBar>
+    <ChatComposerOwnerProvider ownerId={composerOwnerId}>
+      <div className="lens-chat-shell-floating-layer">
+        <div className="lens-chat-shell-floating-column u-stack">
+          <div
+            className="lens-floating-transcript lens-chat-shell-floating-transcript"
+            data-open={open ? "true" : "false"}
+          >
+            <LensChatHistory contract={contract} />
           </div>
+
+          <AuxiliaryChatBar
+            forceVisible
+            showWorkingState
+            transcriptOpen={open}
+            onToggleTranscript={() => setOpen((value) => !value)}
+            className="lens-chat-shell-floating-bar"
+          >
+            <div className="lens-floating-composer lens-chat-shell-floating-composer u-relative">
+              <ComposerInput placeholder="Ask for follow-up changes" slim />
+            </div>
+          </AuxiliaryChatBar>
         </div>
-      </ChatComposerOwnerProvider>
-    </ChatContractProvider>
+      </div>
+    </ChatComposerOwnerProvider>
   );
 }

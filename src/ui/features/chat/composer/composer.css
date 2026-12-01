@@ -2137,6 +2137,19 @@
     border-radius: 0;
     background: transparent;
   }
+
+  /* T-648: Drop expensive GPU backdrop-filter blurs while panels or floating
+     surfaces move so 180 Hz drags stay compositor-only. Placed at the end of
+     @layer lens-features so it wins over @layer base/components/feature blurs. */
+  html[data-lens-panel-drag-active="true"] .lens-composer-auxbar,
+  html[data-lens-panel-drag-active="true"] .lens-floating-composer,
+  html[data-lens-panel-drag-active="true"] .lens-docked-composer,
+  html[data-lens-floating-drag-active="true"] .lens-composer-auxbar,
+  html[data-lens-floating-drag-active="true"] .lens-floating-composer,
+  html[data-lens-floating-drag-active="true"] .lens-docked-composer {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
 
 /* Contract addOns.custom chips (identity / mode affordances). */

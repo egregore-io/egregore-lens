@@ -209,25 +209,12 @@
   }
 
   /* T-648: Prevent embedded browser webviews/iframes from swallowing pointer
-     events during split resizes or floating window drags, and drop expensive
-     GPU backdrop-filter blurs while surfaces move at 180 Hz. */
+     events during split resizes or floating window drags. */
   body[data-lens-panel-dragging] webview,
   body[data-lens-panel-dragging] iframe,
   html[data-lens-floating-drag-active="true"] webview,
   html[data-lens-floating-drag-active="true"] iframe {
     pointer-events: none;
-  }
-
-  html[data-lens-panel-drag-active="true"] .lens-composer-auxbar,
-  html[data-lens-panel-drag-active="true"] .lens-floating-composer,
-  html[data-lens-panel-drag-active="true"] .lens-docked-composer,
-  html[data-lens-panel-drag-active="true"] .lens-floating-chat-window,
-  html[data-lens-floating-drag-active="true"] .lens-composer-auxbar,
-  html[data-lens-floating-drag-active="true"] .lens-floating-composer,
-  html[data-lens-floating-drag-active="true"] .lens-docked-composer,
-  html[data-lens-floating-drag-active="true"] .lens-floating-chat-window {
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
   }
 
 }

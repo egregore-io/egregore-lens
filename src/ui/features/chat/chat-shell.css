@@ -535,8 +535,6 @@
 
   .lens-chat-shell-floating-transcript {
     overflow: hidden;
-    margin-bottom: var(--lens-space-2);
-    max-height: 60vh;
     border-radius: 20px; /* lens-style-allow: legacy floating transcript radius */
     border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
     background: color-mix(in srgb, var(--lens-bg-secondary) 95%, transparent);
@@ -544,18 +542,22 @@
     box-shadow:
       0 0 0 1px rgba(0, 0, 0, 0.35),
       0 25px 50px -12px rgba(0, 0, 0, 0.25); /* lens-style-allow: tailwind ring + shadow-2xl computed values */
-    animation: lens-floating-transcript-in var(--lens-duration-standard) var(--lens-easing-standard);
+    transition:
+      max-height var(--lens-duration-standard) var(--lens-easing-standard),
+      opacity var(--lens-duration-standard) var(--lens-easing-standard),
+      margin var(--lens-duration-standard) var(--lens-easing-standard);
   }
 
-  @keyframes lens-floating-transcript-in {
-    from {
-      opacity: 0;
-      transform: translate3d(0, 8px, 0);
-    }
-    to {
-      opacity: 1;
-      transform: translate3d(0, 0, 0);
-    }
+  .lens-chat-shell-floating-transcript[data-open="true"] {
+    margin-bottom: var(--lens-space-2);
+    max-height: 60vh;
+    opacity: 1;
+  }
+
+  .lens-chat-shell-floating-transcript[data-open="false"] {
+    margin-bottom: 0;
+    max-height: 0;
+    opacity: 0;
   }
 
   .lens-chat-shell-floating-bar {
@@ -924,6 +926,15 @@
   .lens-chat-shell-history-rows {
     left: 0;
     right: 0;
+  }
+
+  /* T-648: Drop expensive GPU backdrop-filter blurs on floating chat windows
+     while panels or floating surfaces drag. Placed at the end of
+     @layer lens-features so it wins over earlier blur declarations. */
+  html[data-lens-panel-drag-active="true"] .lens-floating-chat-window,
+  html[data-lens-floating-drag-active="true"] .lens-floating-chat-window {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
 }
 

@@ -219,18 +219,22 @@ export function LayoutMaxProvider({
     sideOpen,
   ]);
 
-  const toggleCollapsibleSlot = (
-    slot: LayoutSlotKind,
-    setter: (fn: (v: boolean) => boolean) => void,
-  ) => {
-    const target = slot === "side" ? !sideOpen : slot === "dock" ? !dockOpen : !railOpen;
-    const slotId: WorkbenchSlotId =
-      slot === "side" ? "right" : slot === "dock" ? "bottom" : "left";
-    if (!isSlotStateAllowed(slotId, target)) return;
-    setMaximized((cur) => (cur === slot ? null : cur));
-    setter((v) => !v);
-    applyRegionOpen(slotId, target);
-  };
+  const toggleCollapsibleSlot = useCallback(
+    (
+      slot: LayoutSlotKind,
+      setter: (fn: (v: boolean) => boolean) => void,
+    ) => {
+      const target =
+        slot === "side" ? !sideOpen : slot === "dock" ? !dockOpen : !railOpen;
+      const slotId: WorkbenchSlotId =
+        slot === "side" ? "right" : slot === "dock" ? "bottom" : "left";
+      if (!isSlotStateAllowed(slotId, target)) return;
+      setMaximized((cur) => (cur === slot ? null : cur));
+      setter((v) => !v);
+      applyRegionOpen(slotId, target);
+    },
+    [applyRegionOpen, dockOpen, railOpen, sideOpen],
+  );
   const toggleRailWithFade = useCallback(() => {
     if (!isSlotStateAllowed("left", !railOpen)) return;
     setMaximized((cur) => (cur === "rail" ? null : cur));

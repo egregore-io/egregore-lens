@@ -353,3 +353,75 @@ def test_taint_binary_edit_grant_refuses_save_and_allows_discard(tmp_path):
     assert discarded["discarded"] is True
     assert not staged_path.exists()
     assert file_edit.get_binary_edit_grant_taint(grant_id) is None
+
+
+def test_hold_binary_stage_lock_blocks_concurrent_save_and_defers_discard(tmp_path):
+    deck = tmp_path / "locked.pptx"
+    original = b"PK\x03\x04\x00\x00original"
+    updated = b"PK\x03\x04\x00\x00updated"
+    deck.write_bytes(original)
+
+    _open_in_files(deck)
+    opened = _begin_binary(deck)
+    grant_id = opened["grant_id"]
+    staged_path = Path(opened["staged_path"])
+    staging_dir = staged_path.parent
+
+    with file_edit.hold_binary_stage_lock(grant_id, str(staged_path)) as held:
+        assert held == staged_path
+        # Concurrent save while stage_lock is held must refuse immediately without blocking.
+        refused = _save_binary(grant_id, deck, str(staged_path), "act-while-held")
+        assert refused["status"] == "refused"
+        assert refused["refusal"] == "stage_invalid"
+        assert "in progress" in (refused["message"] or "").lower()
+        assert deck.read_bytes() == original
+
+        # Atomic replacement works while stage_lock is held.
+        file_edit.atomic_replace_binary_staged_file(grant_id, str(staged_path), updated)
+        assert staged_path.read_bytes() == updated
+
+    # Once stage_lock is released, save succeeds cleanly.
+    saved = _save_binary(grant_id, deck, str(staged_path), "act-after-release")
+    assert saved["status"] == "saved"
+    assert deck.read_bytes() == updated
+    assert not staging_dir.exists()
+
+    # Now test discard while hold_binary_stage_lock is held: deferred cleanup until lock exit.
+    _open_in_files(deck)
+    opened2 = _begin_binary(deck)
+    grant_id2 = opened2["grant_id"]
+    staged_path2 = Path(opened2["staged_path"])
+    staging_dir2 = staged_path2.parent
+
+    with file_edit.hold_binary_stage_lock(grant_id2, str(staged_path2)):
+        discarded = _discard_binary(grant_id2, visit_id=VISIT)
+        assert discarded["discarded"] is True
+        # Staging dir stays intact while the in-flight op still holds stage_lock.
+        assert staging_dir2.is_dir()
+        # Any subsequent save sees the revoked grant as retired.
+        retired = _save_binary(grant_id2, deck, str(staged_path2), "act-after-deferred-discard")
+        assert retired["status"] == "refused"
+        assert retired["refusal"] == "retired"
+
+    # As soon as hold_binary_stage_lock exits, finally cleans up staging_dir2.
+    assert not staged_path2.exists()
+    assert not staging_dir2.exists()
+
+
+def test_atomic_replace_binary_staged_file_keeps_staged_intact_on_short_write(tmp_path, monkeypatch):
+    deck = tmp_path / "atomic-stage.pptx"
+    original = b"PK\x03\x04\x00\x00initial-stage-bytes"
+    deck.write_bytes(original)
+
+    _open_in_files(deck)
+    opened = _begin_binary(deck)
+    grant_id = opened["grant_id"]
+    staged_path = Path(opened["staged_path"])
+
+    monkeypatch.setattr(file_edit.os, "write", lambda _fd, _buf: 0)
+    with pytest.raises(OSError, match="Short write"):
+        file_edit.atomic_replace_binary_staged_file(
+            grant_id, str(staged_path), b"PK\x03\x04\x00\x00replacement"
+        )
+    # Must never truncate staged_path in place on write failure.
+    assert staged_path.read_bytes() == original

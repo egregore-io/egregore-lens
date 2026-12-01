@@ -22,6 +22,7 @@ import hashlib
 import os
 import struct
 import sys
+import threading
 import zlib
 from pathlib import Path
 
@@ -964,16 +965,14 @@ def test_undo_overwrite_and_rollback_failure_taints_grant_and_blocks_save(
     ).model_dump()
     assert applied["undoDepth"] == 1
 
-    real_overwrite = backend._overwrite_staged_in_place
-    overwrite_calls = {"n": 0}
+    real_replace = backend._replace_staged_atomically
+    replace_calls = {"n": 0}
 
-    def fail_both_overwrites(path: Path, data: bytes) -> None:
-        overwrite_calls["n"] += 1
-        # Simulate a truncated partial write on disk followed by short-write / fsync failure.
-        path.write_bytes(data[:16])
-        raise OSError("simulated short write / sync failure")
+    def fail_both_replacements(gid: str, path: Path, data: bytes) -> None:
+        replace_calls["n"] += 1
+        raise OSError("simulated atomic replace / sync failure")
 
-    monkeypatch.setattr(backend, "_overwrite_staged_in_place", fail_both_overwrites)
+    monkeypatch.setattr(backend, "_replace_staged_atomically", fail_both_replacements)
 
     with pytest.raises(PluginCommandError, match="unknown state"):
         _run(
@@ -988,12 +987,14 @@ def test_undo_overwrite_and_rollback_failure_taints_grant_and_blocks_save(
             )
         )
 
-    # Restore real overwrite; both undo overwrite and rollback overwrite were attempted.
-    monkeypatch.setattr(backend, "_overwrite_staged_in_place", real_overwrite)
-    assert overwrite_calls["n"] == 2
+    # Restore real atomic replace; both undo replace and rollback replace were attempted.
+    monkeypatch.setattr(backend, "_replace_staged_atomically", real_replace)
+    assert replace_calls["n"] == 2
+    assert Path(staged_path).stat().st_size > 0
 
     hist = backend._get_history(grant_id)
     assert hist.unknown_stage_reason is not None
+    assert hist.last_good_snap is not None and hist.last_good_snap.is_file()
     assert file_edit.get_binary_edit_grant_taint(grant_id) is not None
 
     val_res = _run(
@@ -1048,13 +1049,284 @@ def test_undo_overwrite_and_rollback_failure_taints_grant_and_blocks_save(
     ).model_dump()
     assert discard_res["discarded"] is True
     assert not Path(staged_path).exists()
+    assert not Path(staged_path).parent.exists()
 
 
-def test_overwrite_staged_in_place_raises_on_zero_byte_write(tmp_path: Path, monkeypatch):
+def test_atomic_replace_staged_never_truncates_on_zero_byte_write(tmp_path: Path, monkeypatch):
     from lens_slides import backend
 
-    target = tmp_path / "staged.pptx"
-    target.write_bytes(b"initial-bytes")
-    monkeypatch.setattr(backend.os, "write", lambda _fd, _buf: 0)
+    deck = tmp_path / "atomic-replace-fail.pptx"
+    original = b"PK\x03\x04\x00\x00initial-bytes"
+    deck.write_bytes(original)
+    _open_in_files(deck)
+
+    begun = _run(
+        dispatch(
+            "workspace.begin_binary_file_edit",
+            {"path": str(deck), "visit_id": VISIT},
+            object(),
+        )
+    )
+    assert begun.editable is True
+    assert begun.grant_id and begun.staged_path
+    staged = Path(begun.staged_path)
+
+    monkeypatch.setattr(file_edit.os, "write", lambda _fd, _buf: 0)
     with pytest.raises(OSError, match="Short write"):
-        backend._overwrite_staged_in_place(target, b"replacement-bytes")
+        backend._replace_staged_atomically(begun.grant_id, staged, b"PK\x03\x04\x00\x00replacement")
+    assert staged.read_bytes() == original
+
+
+def test_concurrent_save_and_validate_refused_while_undo_paused_and_tainted(
+    tmp_path: Path, monkeypatch
+):
+    from lens_slides import backend
+
+    deck_path = tmp_path / "undo-race-control.pptx"
+    _create_fixture_pptx(deck_path)
+    original_bytes = deck_path.read_bytes()
+    original_sha = hashlib.sha256(original_bytes).hexdigest()
+    _open_in_files(deck_path)
+
+    begin_res = _run(
+        dispatch(
+            "workspace.begin_binary_file_edit",
+            {"path": str(deck_path), "visit_id": VISIT},
+            object(),
+        )
+    )
+    assert begin_res.editable is True
+    grant_id = begin_res.grant_id
+    staged_path = begin_res.staged_path
+    assert grant_id and staged_path
+
+    applied = _run(
+        dispatch(
+            "slides.apply_ops",
+            {
+                "grant_id": grant_id,
+                "staged_path": staged_path,
+                "ops": [{"op": "set_notes", "slideIndex": 1, "notes": "First edit"}],
+            },
+            object(),
+        )
+    ).model_dump()
+    assert applied["undoDepth"] == 1
+    hist = backend._get_history(grant_id)
+    assert hist.last_good_snap is not None and hist.last_good_snap.is_file()
+
+    real_replace = backend._replace_staged_atomically
+    entered_event = threading.Event()
+    resume_event = threading.Event()
+    undo_errors: list[BaseException] = []
+
+    def paused_failing_replace(gid: str, path: Path, data: bytes) -> None:
+        if not entered_event.is_set():
+            entered_event.set()
+            assert resume_event.wait(timeout=5)
+        raise OSError("injected write failure")
+
+    monkeypatch.setattr(backend, "_replace_staged_atomically", paused_failing_replace)
+
+    def run_undo() -> None:
+        try:
+            _run(
+                dispatch(
+                    "slides.apply_ops",
+                    {
+                        "grant_id": grant_id,
+                        "staged_path": staged_path,
+                        "ops": [{"op": "undo"}],
+                    },
+                    object(),
+                )
+            )
+        except BaseException as exc:  # noqa: BLE001
+            undo_errors.append(exc)
+
+    t = threading.Thread(target=run_undo, daemon=True)
+    t.start()
+    assert entered_event.wait(timeout=5)
+
+    # While Undo is paused mid-replace:
+    # 1. staged_path is never 0-byte truncated in place.
+    assert Path(staged_path).stat().st_size > 0
+    # 2. Concurrent confirmed C30 save MUST refuse with stage_invalid & keep original intact.
+    mid_save = _run(
+        dispatch(
+            "workspace.save_binary_file_edit",
+            {
+                "grant_id": grant_id,
+                "path": str(deck_path),
+                "staged_path": staged_path,
+                "action_id": "act-race-mid-undo",
+                "confirmed": True,
+                "visit_id": VISIT,
+            },
+            object(),
+        )
+    ).model_dump()
+    assert mid_save["status"] == "refused"
+    assert mid_save["refusal"] == "stage_invalid"
+    assert hashlib.sha256(deck_path.read_bytes()).hexdigest() == original_sha
+    assert deck_path.read_bytes() == original_bytes
+
+    # 3. Concurrent slides.validate MUST return valid=False while stage is busy.
+    mid_val = _run(
+        dispatch(
+            "slides.validate",
+            {"grant_id": grant_id, "staged_path": staged_path},
+            object(),
+        )
+    ).model_dump()
+    assert mid_val["valid"] is False
+    assert mid_val["errors"]
+
+    # Resume Undo -> fails & taints grant.
+    resume_event.set()
+    t.join(timeout=5)
+    assert not t.is_alive()
+    monkeypatch.setattr(backend, "_replace_staged_atomically", real_replace)
+
+    assert len(undo_errors) == 1
+    assert isinstance(undo_errors[0], PluginCommandError)
+    assert file_edit.get_binary_edit_grant_taint(grant_id) is not None
+    assert hist.last_good_snap is not None and hist.last_good_snap.is_file()
+
+    # Post-Undo save MUST STILL refuse (tainted) and original MUST remain byte-identical.
+    post_save = _run(
+        dispatch(
+            "workspace.save_binary_file_edit",
+            {
+                "grant_id": grant_id,
+                "path": str(deck_path),
+                "staged_path": staged_path,
+                "action_id": "act-race-post-undo",
+                "confirmed": True,
+                "visit_id": VISIT,
+            },
+            object(),
+        )
+    ).model_dump()
+    assert post_save["status"] == "refused"
+    assert post_save["refusal"] == "stage_invalid"
+    assert deck_path.read_bytes() == original_bytes
+
+    discarded = _run(
+        dispatch(
+            "workspace.discard_binary_file_edit",
+            {"grant_id": grant_id, "visit_id": VISIT},
+            object(),
+        )
+    ).model_dump()
+    assert discarded["discarded"] is True
+    assert not Path(staged_path).parent.exists()
+
+
+def test_concurrent_save_refused_during_normal_apply_ops_then_succeeds(
+    tmp_path: Path, monkeypatch
+):
+    from lens_slides import backend
+
+    deck_path = tmp_path / "apply-race-control.pptx"
+    _create_fixture_pptx(deck_path)
+    original_bytes = deck_path.read_bytes()
+    _open_in_files(deck_path)
+
+    begin_res = _run(
+        dispatch(
+            "workspace.begin_binary_file_edit",
+            {"path": str(deck_path), "visit_id": VISIT},
+            object(),
+        )
+    )
+    assert begin_res.editable is True
+    grant_id = begin_res.grant_id
+    staged_path = begin_res.staged_path
+    assert grant_id and staged_path
+
+    real_apply_single_op = backend._apply_single_op
+    entered_event = threading.Event()
+    resume_event = threading.Event()
+    apply_results: list[dict] = []
+    apply_errors: list[BaseException] = []
+
+    def paused_apply_single_op(staged: Path, op_spec: dict, *, binary: Path) -> None:
+        entered_event.set()
+        assert resume_event.wait(timeout=5)
+        real_apply_single_op(staged, op_spec, binary=binary)
+
+    monkeypatch.setattr(backend, "_apply_single_op", paused_apply_single_op)
+
+    def run_apply() -> None:
+        try:
+            res = _run(
+                dispatch(
+                    "slides.apply_ops",
+                    {
+                        "grant_id": grant_id,
+                        "staged_path": staged_path,
+                        "ops": [{"op": "set_notes", "slideIndex": 1, "notes": "Concurrent edit"}],
+                    },
+                    object(),
+                )
+            ).model_dump()
+            apply_results.append(res)
+        except BaseException as exc:  # noqa: BLE001
+            apply_errors.append(exc)
+
+    t = threading.Thread(target=run_apply, daemon=True)
+    t.start()
+    assert entered_event.wait(timeout=5)
+
+    # While normal apply_ops is paused mid-mutation, C30 save MUST refuse immediately.
+    mid_save = _run(
+        dispatch(
+            "workspace.save_binary_file_edit",
+            {
+                "grant_id": grant_id,
+                "path": str(deck_path),
+                "staged_path": staged_path,
+                "action_id": "act-race-mid-apply",
+                "confirmed": True,
+                "visit_id": VISIT,
+            },
+            object(),
+        )
+    ).model_dump()
+    assert mid_save["status"] == "refused"
+    assert mid_save["refusal"] == "stage_invalid"
+    assert deck_path.read_bytes() == original_bytes
+
+    resume_event.set()
+    t.join(timeout=5)
+    assert not t.is_alive()
+    monkeypatch.setattr(backend, "_apply_single_op", real_apply_single_op)
+
+    assert not apply_errors
+    assert len(apply_results) == 1
+    assert apply_results[0]["applied"] == 1
+    assert apply_results[0]["slides"][0]["notes"] == "Concurrent edit"
+
+    hist = backend._get_history(grant_id)
+    assert hist.last_good_snap is not None and hist.last_good_snap.is_file()
+
+    # Subsequent confirmed save succeeds cleanly and cleans up staging dir (including last_good_snap).
+    final_save = _run(
+        dispatch(
+            "workspace.save_binary_file_edit",
+            {
+                "grant_id": grant_id,
+                "path": str(deck_path),
+                "staged_path": staged_path,
+                "action_id": "act-race-final-save",
+                "confirmed": True,
+                "visit_id": VISIT,
+            },
+            object(),
+        )
+    ).model_dump()
+    assert final_save["status"] == "saved"
+    assert final_save["written"] is True
+    assert deck_path.read_bytes() != original_bytes
+    assert not Path(staged_path).parent.exists()

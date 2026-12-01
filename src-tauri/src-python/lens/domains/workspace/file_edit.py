@@ -53,6 +53,7 @@ receipt; any other request with the same id is refused.
 from __future__ import annotations
 
 import atexit
+import contextlib
 import errno
 import hashlib
 import os
@@ -65,6 +66,7 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from contextlib import closing
 from pathlib import Path
@@ -138,6 +140,8 @@ class _BinaryGrant:
     admitted: bool = False
     published: tuple[int, int, str] | None = None
     tainted_reason: str | None = None
+    stage_lock: threading.Lock = field(default_factory=threading.Lock)
+    discard_requested: bool = False
 
 
 @dataclass(frozen=True)
@@ -961,6 +965,10 @@ def _record_binary(
     return result
 
 
+class BinaryStageBusyError(PermissionError):
+    """Raised when a staged binary file already has an operation in progress."""
+
+
 def verify_binary_staged_path(grant_id: str, staged_path: str) -> Path:
     """Verify ``staged_path`` is the authentic host-owned active staging file for ``grant_id``.
 
@@ -972,7 +980,7 @@ def verify_binary_staged_path(grant_id: str, staged_path: str) -> Path:
         raise PermissionError("Binary edit grant and staged path are required.")
     with _lock:
         grant = _state.binary_grants.get(grant_id)
-        if grant is None:
+        if grant is None or grant.discard_requested:
             raise PermissionError("Binary edit grant is unknown or retired.")
         expected_staged = grant.staged_path
         expected_dir = grant.staging_dir
@@ -990,6 +998,105 @@ def verify_binary_staged_path(grant_id: str, staged_path: str) -> Path:
     if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
         raise PermissionError("Staged file must be a singly linked regular file.")
     return Path(resolved)
+
+
+@contextlib.contextmanager
+def hold_binary_stage_lock(
+    grant_id: str,
+    staged_path: str,
+    *,
+    blocking: bool = True,
+) -> Iterator[Path]:
+    """Acquire the host per-grant stage lock and yield the verified staged Path.
+
+    Lock hierarchy is strictly:
+      grant.stage_lock -> plugin locks (e.g. _HISTORY_LOCK) -> file_edit._lock
+    If ``discard_binary_file_edit`` is called while the lock is held, the staging
+    directory is cleaned up deterministically in ``finally`` after lock release.
+    """
+    if not grant_id or not staged_path:
+        raise PermissionError("Binary edit grant and staged path are required.")
+    with _lock:
+        grant = _state.binary_grants.get(grant_id)
+        if grant is None or grant.discard_requested:
+            raise PermissionError("Binary edit grant is unknown or retired.")
+        stage_lock = grant.stage_lock
+
+    acquired = stage_lock.acquire(blocking=blocking)
+    if not acquired:
+        raise BinaryStageBusyError("Staged file is currently being modified.")
+
+    staging_dir_to_clean: str | None = None
+    try:
+        with _lock:
+            current_grant = _state.binary_grants.get(grant_id)
+            if (
+                current_grant is None
+                or current_grant is not grant
+                or grant.discard_requested
+                or grant.published is not None
+            ):
+                raise PermissionError(
+                    "Binary edit grant is unknown, discarded, or already published."
+                )
+        staged = verify_binary_staged_path(grant_id, staged_path)
+        yield staged
+    finally:
+        with _lock:
+            if grant.discard_requested:
+                staging_dir_to_clean = grant.staging_dir
+                if _state.binary_grants.get(grant_id) is grant:
+                    _state.binary_grants.pop(grant_id, None)
+        stage_lock.release()
+        if staging_dir_to_clean:
+            _remove_staging_dir(staging_dir_to_clean)
+
+
+def atomic_replace_binary_staged_file(
+    grant_id: str,
+    staged_path: str,
+    data: bytes,
+) -> Path:
+    """Atomically replace a verified staged binary file without ``O_TRUNC``.
+
+    Writes ``data`` to a private ``0o600`` temporary file in ``staging_dir``,
+    fsyncs and closes it, atomically ``os.replace``s ``staged_path``, and fsyncs
+    ``staging_dir``. Caller must already hold ``grant.stage_lock``.
+    """
+    staged = verify_binary_staged_path(grant_id, staged_path)
+    if len(data) > MAX_BINARY_EDIT_BYTES:
+        raise ValueError("Staged file exceeds the 50 MiB editing limit.")
+
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".staged-tmp-",
+        suffix=staged.suffix or ".bin",
+        dir=str(staged.parent),
+    )
+    closed = False
+    replaced = False
+    try:
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("Short write while updating staged file.")
+            view = view[written:]
+        os.fchmod(fd, 0o600)
+        os.fsync(fd)
+        closed = True
+        os.close(fd)
+        os.replace(tmp_name, str(staged))
+        replaced = True
+        _sync_directory(str(staged.parent))
+    finally:
+        if not closed:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if not replaced:
+            _discard(tmp_name)
+    return staged
 
 
 def binary_staging_dir(grant_id: str, staged_path: str) -> Path:
@@ -1189,179 +1296,217 @@ def save_binary_file_edit(
             return prior.result.model_copy(update={"replayed": True})
 
         grant = _state.binary_grants.get(grant_id)
-        if grant is None:
+        if grant is None or grant.discard_requested:
             return _refused(
                 requested,
                 "retired",
                 f"This edit is no longer linked to {name}. Reopen the file and try again.",
             )
-        if grant.visit_id is not None and visit_id != grant.visit_id:
-            return _refused(
-                requested,
-                "retired",
-                f"This edit belongs to an earlier visit of {name}. Reopen the file and try again.",
-            )
-        if grant.tainted_reason:
-            return _refused(
-                grant.path,
-                "stage_invalid",
-                grant.tainted_reason,
-            )
+        stage_lock = grant.stage_lock
+        grant_path = grant.path
 
-        # Strictly verify staged_path matches the grant's exact host-owned staging file.
-        if (
-            not staged_path
-            or os.path.islink(staged_path)
-            or os.path.abspath(staged_path) != grant.staged_path
-            or os.path.realpath(staged_path) != grant.staged_path
-            or not Path(grant.staged_path).is_relative_to(Path(grant.staging_dir))
-        ):
-            return _refused(
-                grant.path,
-                "stage_invalid",
-                f"The staged file does not belong to this edit session. {_unchanged(name)}",
-            )
-        try:
-            sfd = os.open(grant.staged_path, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
-        except OSError:
-            return _refused(
-                grant.path,
-                "stage_invalid",
-                f"The staged file is missing or cannot be opened safely. {_unchanged(name)}",
-            )
-        try:
-            sst = os.fstat(sfd)
-            if not stat.S_ISREG(sst.st_mode) or sst.st_nlink > 1:
+    # Acquire per-grant stage_lock outside _lock so an in-progress staged op
+    # (mutation, undo/redo, validation) never deadlocks and can never be published mid-flight.
+    if not stage_lock.acquire(blocking=False):
+        return _refused(
+            grant_path,
+            "stage_invalid",
+            "Cannot save while a staged edit is in progress. Wait for the operation to finish and try again.",
+        )
+
+    try:
+        with _lock:
+            prior = _state.binary_ledger.get(action_id)
+            if prior is not None:
+                if prior.request_key != request_key:
+                    return _refused(
+                        requested,
+                        "action_reused",
+                        f"This save id was already used for a different edit. {_unchanged(name)}",
+                    )
+                return prior.result.model_copy(update={"replayed": True})
+
+            current_grant = _state.binary_grants.get(grant_id)
+            if (
+                current_grant is None
+                or current_grant is not grant
+                or grant.discard_requested
+                or grant.published is not None
+            ):
+                return _refused(
+                    requested,
+                    "retired",
+                    f"This edit is no longer linked to {name}. Reopen the file and try again.",
+                )
+            if grant.visit_id is not None and visit_id != grant.visit_id:
+                return _refused(
+                    requested,
+                    "retired",
+                    f"This edit belongs to an earlier visit of {name}. Reopen the file and try again.",
+                )
+            if grant.tainted_reason:
                 return _refused(
                     grant.path,
                     "stage_invalid",
-                    f"The staged file is not a singly linked regular file. {_unchanged(name)}",
+                    grant.tainted_reason,
                 )
-            if sst.st_size > MAX_BINARY_EDIT_BYTES:
+
+            # Strictly verify staged_path matches the grant's exact host-owned staging file.
+            if (
+                not staged_path
+                or os.path.islink(staged_path)
+                or os.path.abspath(staged_path) != grant.staged_path
+                or os.path.realpath(staged_path) != grant.staged_path
+                or not Path(grant.staged_path).is_relative_to(Path(grant.staging_dir))
+            ):
+                return _refused(
+                    grant.path,
+                    "stage_invalid",
+                    f"The staged file does not belong to this edit session. {_unchanged(name)}",
+                )
+            try:
+                sfd = os.open(grant.staged_path, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
+            except OSError:
+                return _refused(
+                    grant.path,
+                    "stage_invalid",
+                    f"The staged file is missing or cannot be opened safely. {_unchanged(name)}",
+                )
+            try:
+                sst = os.fstat(sfd)
+                if not stat.S_ISREG(sst.st_mode) or sst.st_nlink > 1:
+                    return _refused(
+                        grant.path,
+                        "stage_invalid",
+                        f"The staged file is not a singly linked regular file. {_unchanged(name)}",
+                    )
+                if sst.st_size > MAX_BINARY_EDIT_BYTES:
+                    return _refused(
+                        grant.path,
+                        "too_large",
+                        f"The saved file exceeds the 50 MiB editing limit. {_unchanged(name)}",
+                    )
+                new_bytes = _read_all(sfd, MAX_BINARY_EDIT_BYTES + 1)
+            except OSError as error:
+                return _failed(grant.path, name, error)
+            finally:
+                os.close(sfd)
+
+            if len(new_bytes) > MAX_BINARY_EDIT_BYTES:
                 return _refused(
                     grant.path,
                     "too_large",
                     f"The saved file exceeds the 50 MiB editing limit. {_unchanged(name)}",
                 )
-            new_bytes = _read_all(sfd, MAX_BINARY_EDIT_BYTES + 1)
-        except OSError as error:
-            return _failed(grant.path, name, error)
-        finally:
-            os.close(sfd)
 
-        if len(new_bytes) > MAX_BINARY_EDIT_BYTES:
-            return _refused(
-                grant.path,
-                "too_large",
-                f"The saved file exceeds the 50 MiB editing limit. {_unchanged(name)}",
-            )
+            new_sha256 = hashlib.sha256(new_bytes).hexdigest()
+            staged_tmp: str | None = None
+            staged_fd: int | None = None
+            published = False
+            try:
+                refusal, state, source_stat = _publication_refusal(
+                    grant,
+                    requested,
+                    new_bytes,
+                    name,
+                    None,
+                    max_bytes=MAX_BINARY_EDIT_BYTES,
+                )
+                if refusal is not None:
+                    return refusal
+                if state == "already":
+                    durable = _confirm_durable(grant.path)
+                    result = _record_binary(
+                        action_id,
+                        request_key,
+                        WorkspaceFileEditSaveResult(
+                            path=grant.path,
+                            status="saved" if durable else "uncertain",
+                            written=False,
+                            size_bytes=len(new_bytes),
+                            sha256=new_sha256,
+                            message=None if durable else (
+                                f"{name} already holds your changes, but the system could not confirm it "
+                                "reached the disk. Check the file before you edit it again."
+                            ),
+                        ),
+                    )
+                    if durable:
+                        _state.binary_grants.pop(grant_id, None)
+                        _remove_staging_dir(grant.staging_dir)
+                    return result
 
-        new_sha256 = hashlib.sha256(new_bytes).hexdigest()
-        staged_tmp: str | None = None
-        staged_fd: int | None = None
-        published = False
-        try:
-            refusal, state, source_stat = _publication_refusal(
-                grant,
-                requested,
-                new_bytes,
-                name,
-                None,
-                max_bytes=MAX_BINARY_EDIT_BYTES,
-            )
-            if refusal is not None:
-                return refusal
-            if state == "already":
-                durable = _confirm_durable(grant.path)
-                result = _record_binary(
+                assert source_stat is not None
+                staged_tmp, staged_fd = _stage(grant, source_stat, new_bytes)
+                _after_staging(grant)
+                refusal, _state_name, _ = _publication_refusal(
+                    grant,
+                    requested,
+                    new_bytes,
+                    name,
+                    source_stat,
+                    max_bytes=MAX_BINARY_EDIT_BYTES,
+                )
+                if refusal is not None:
+                    return refusal
+                if _state_name != "ok":
+                    return _state_refusal("stale", grant, name)
+                identity = os.fstat(staged_fd)
+                closing, staged_fd = staged_fd, None
+                os.close(closing)
+                os.replace(staged_tmp, grant.path)
+                published = True
+            except _MetadataNotKept:
+                return _refused(
+                    grant.path,
+                    "metadata",
+                    f"Lens could not read or keep {name}'s mode, owner or attributes. {_unchanged(name)}",
+                )
+            except OSError as error:
+                return _failed(grant.path, name, error)
+            finally:
+                if staged_fd is not None:
+                    try:
+                        os.close(staged_fd)
+                    except OSError:
+                        pass
+                if not published:
+                    _discard(staged_tmp)
+
+            grant.published = (identity.st_dev, identity.st_ino, new_sha256)
+            _state.binary_grants.pop(grant_id, None)
+            _remove_staging_dir(grant.staging_dir)
+            try:
+                _sync_directory(os.path.dirname(grant.path))
+            except OSError:
+                return _record_binary(
                     action_id,
                     request_key,
                     WorkspaceFileEditSaveResult(
                         path=grant.path,
-                        status="saved" if durable else "uncertain",
-                        written=False,
+                        status="uncertain",
+                        written=True,
                         size_bytes=len(new_bytes),
                         sha256=new_sha256,
-                        message=None if durable else (
-                            f"{name} already holds your changes, but the system could not confirm it "
+                        message=(
+                            f"{name} was replaced with your changes, but the system could not confirm it "
                             "reached the disk. Check the file before you edit it again."
                         ),
                     ),
                 )
-                if durable:
-                    _state.binary_grants.pop(grant_id, None)
-                    _remove_staging_dir(grant.staging_dir)
-                return result
-
-            assert source_stat is not None
-            staged_tmp, staged_fd = _stage(grant, source_stat, new_bytes)
-            _after_staging(grant)
-            refusal, _state_name, _ = _publication_refusal(
-                grant,
-                requested,
-                new_bytes,
-                name,
-                source_stat,
-                max_bytes=MAX_BINARY_EDIT_BYTES,
-            )
-            if refusal is not None:
-                return refusal
-            if _state_name != "ok":
-                return _state_refusal("stale", grant, name)
-            identity = os.fstat(staged_fd)
-            closing, staged_fd = staged_fd, None
-            os.close(closing)
-            os.replace(staged_tmp, grant.path)
-            published = True
-        except _MetadataNotKept:
-            return _refused(
-                grant.path,
-                "metadata",
-                f"Lens could not read or keep {name}'s mode, owner or attributes. {_unchanged(name)}",
-            )
-        except OSError as error:
-            return _failed(grant.path, name, error)
-        finally:
-            if staged_fd is not None:
-                try:
-                    os.close(staged_fd)
-                except OSError:
-                    pass
-            if not published:
-                _discard(staged_tmp)
-
-        grant.published = (identity.st_dev, identity.st_ino, new_sha256)
-        _state.binary_grants.pop(grant_id, None)
-        _remove_staging_dir(grant.staging_dir)
-        try:
-            _sync_directory(os.path.dirname(grant.path))
-        except OSError:
             return _record_binary(
                 action_id,
                 request_key,
                 WorkspaceFileEditSaveResult(
                     path=grant.path,
-                    status="uncertain",
+                    status="saved",
                     written=True,
                     size_bytes=len(new_bytes),
                     sha256=new_sha256,
-                    message=(
-                        f"{name} was replaced with your changes, but the system could not confirm it "
-                        "reached the disk. Check the file before you edit it again."
-                    ),
                 ),
             )
-        return _record_binary(
-            action_id,
-            request_key,
-            WorkspaceFileEditSaveResult(
-                path=grant.path,
-                status="saved",
-                written=True,
-                size_bytes=len(new_bytes),
-                sha256=new_sha256,
-            ),
-        )
+    finally:
+        stage_lock.release()
 
 
 def discard_binary_file_edit(
@@ -1374,7 +1519,6 @@ def discard_binary_file_edit(
         return WorkspaceBinaryFileEditDiscardResult(
             discarded=False, grant_id="", reason="Grant id is required."
         )
-    staging_dir: str | None = None
     with _lock:
         grant = _state.binary_grants.get(grant_id)
         if grant is None:
@@ -1385,7 +1529,49 @@ def discard_binary_file_edit(
             return WorkspaceBinaryFileEditDiscardResult(
                 discarded=False, grant_id=grant_id, reason="Grant belongs to another visit."
             )
+        stage_lock = grant.stage_lock
+
+    if stage_lock.acquire(blocking=False):
+        staging_dir: str | None = None
+        try:
+            with _lock:
+                current_grant = _state.binary_grants.get(grant_id)
+                if current_grant is None or current_grant is not grant:
+                    return WorkspaceBinaryFileEditDiscardResult(
+                        discarded=False,
+                        grant_id=grant_id,
+                        reason="Grant not found or already closed.",
+                    )
+                if (
+                    visit_id is not None
+                    and grant.visit_id is not None
+                    and visit_id != grant.visit_id
+                ):
+                    return WorkspaceBinaryFileEditDiscardResult(
+                        discarded=False,
+                        grant_id=grant_id,
+                        reason="Grant belongs to another visit.",
+                    )
+                _state.binary_grants.pop(grant_id, None)
+                staging_dir = grant.staging_dir
+        finally:
+            stage_lock.release()
+        _remove_staging_dir(staging_dir)
+        return WorkspaceBinaryFileEditDiscardResult(discarded=True, grant_id=grant_id)
+
+    # An operation currently holds stage_lock: revoke & mark discard_requested under _lock
+    # so hold_binary_stage_lock's finally block cleans up staging_dir as soon as it exits.
+    with _lock:
+        current_grant = _state.binary_grants.get(grant_id)
+        if current_grant is None or current_grant is not grant:
+            return WorkspaceBinaryFileEditDiscardResult(
+                discarded=False, grant_id=grant_id, reason="Grant not found or already closed."
+            )
+        if visit_id is not None and grant.visit_id is not None and visit_id != grant.visit_id:
+            return WorkspaceBinaryFileEditDiscardResult(
+                discarded=False, grant_id=grant_id, reason="Grant belongs to another visit."
+            )
+        grant.discard_requested = True
+        grant.tainted_reason = grant.tainted_reason or "Edit session was discarded."
         _state.binary_grants.pop(grant_id, None)
-        staging_dir = grant.staging_dir
-    _remove_staging_dir(staging_dir)
-    return WorkspaceBinaryFileEditDiscardResult(discarded=True, grant_id=grant_id)
+    return WorkspaceBinaryFileEditDiscardResult(discarded=True, grant_id=grant_id, reason=None)

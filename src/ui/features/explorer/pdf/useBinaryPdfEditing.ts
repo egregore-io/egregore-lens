@@ -121,7 +121,9 @@ export function useBinaryPdfEditing({
   const grantRef = useRef<BinaryGrantBinding | null>(null);
   const actionIdRef = useRef<string | null>(null);
   const savePendingRef = useRef(false);
+  const saveTokenRef = useRef(0);
   const openingRef = useRef(false);
+  const openTokenRef = useRef(0);
   const genRef = useRef(0);
   const mutationRevisionRef = useRef(0);
   const hasDigitalSignatureRef = useRef(false);
@@ -156,6 +158,8 @@ export function useBinaryPdfEditing({
   useEffect(() => {
     return () => {
       genRef.current += 1;
+      openTokenRef.current += 1;
+      saveTokenRef.current += 1;
     };
   }, []);
 
@@ -169,6 +173,10 @@ export function useBinaryPdfEditing({
   // selection visit, or pane admission owner changes.
   useEffect(() => {
     genRef.current += 1;
+    openTokenRef.current += 1;
+    openingRef.current = false;
+    setOpening(false);
+    saveTokenRef.current += 1;
     setAttemptId(genRef.current);
     grantRef.current = null;
     setGrant(null);
@@ -231,6 +239,7 @@ export function useBinaryPdfEditing({
       setOpenError("Binary PDF editing is not available in this host.");
       return;
     }
+    const myOpenToken = ++openTokenRef.current;
     openingRef.current = true;
     setOpening(true);
     setOpenError(null);
@@ -240,6 +249,7 @@ export function useBinaryPdfEditing({
     const visitAtStart = visitRef.current;
     const ownerAtStart = ownerRef.current;
     const ownsBegin = () =>
+      openTokenRef.current === myOpenToken &&
       genRef.current === myGen &&
       visitRef.current === visitAtStart &&
       ownerRef.current === ownerAtStart &&
@@ -358,8 +368,15 @@ export function useBinaryPdfEditing({
       if (!ownsBegin()) return;
       setOpenError(err instanceof Error ? err.message : "Could not open PDF for editing.");
     } finally {
-      openingRef.current = false;
-      setOpening(false);
+      if (
+        openTokenRef.current === myOpenToken &&
+        visitRef.current === visitAtStart &&
+        ownerRef.current === ownerAtStart &&
+        filePathRef.current === targetFilePath
+      ) {
+        openingRef.current = false;
+        setOpening(false);
+      }
     }
   }, [enabled, prepareEdit, runtime]);
 
@@ -443,6 +460,7 @@ export function useBinaryPdfEditing({
 
       const dispatchedBridge = bridgeRef.current;
       const dispatchedRevision = mutationRevisionRef.current;
+      const mySaveToken = ++saveTokenRef.current;
       const genAtStart = genRef.current;
       const visitAtStart = visitRef.current;
       const ownerAtStart = ownerRef.current;
@@ -469,6 +487,7 @@ export function useBinaryPdfEditing({
             }
             return "failed";
           }
+          if (!ownsUi()) return "skipped";
 
           // Exact baseline verification against Begin receipt before dispatching write.
           const bridgeBaseline = dispatchedBridge.getBaseline?.() ?? null;
@@ -531,7 +550,9 @@ export function useBinaryPdfEditing({
           if (ownsUi()) {
             setError(err instanceof Error ? err.message : "Could not save PDF.");
             setConfirmingSave(false);
-            actionIdRef.current = null;
+            if (actionIdRef.current === dispatchedActionId) {
+              actionIdRef.current = null;
+            }
           }
           return "failed";
         }
@@ -559,9 +580,13 @@ export function useBinaryPdfEditing({
             setError(msg);
             setConfirmingSave(false);
             showToast({ message: msg, kind: "error" });
-            grantRef.current = null;
-            setGrant(null);
-            actionIdRef.current = null;
+            if (grantRef.current === activeGrant) {
+              grantRef.current = null;
+              setGrant(null);
+            }
+            if (actionIdRef.current === actionId) {
+              actionIdRef.current = null;
+            }
           }
           return "uncertain";
         }
@@ -578,12 +603,14 @@ export function useBinaryPdfEditing({
           if (ownsUi()) {
             setError(result.message || "Could not save PDF.");
             setConfirmingSave(false);
-            actionIdRef.current = null;
+            if (actionIdRef.current === actionId) {
+              actionIdRef.current = null;
+            }
           }
           return "failed";
         }
 
-        // Terminal commit receipt: emit succeeded once and immediately retire the spent grant ref.
+        // Terminal commit receipt: emit succeeded once regardless of whether the pane has rebound.
         emitUserAction({
           actionId,
           action: "file.edit",
@@ -592,10 +619,16 @@ export function useBinaryPdfEditing({
           target: { kind: "file", id: activeGrant.filePath },
           details: { source: "file-viewer", mode: "workspace" },
         });
-        grantRef.current = null;
-        actionIdRef.current = null;
 
         if (!ownsUi()) return "skipped";
+
+        // Immediately retire the spent grant and action refs on the owning visit.
+        if (grantRef.current === activeGrant) {
+          grantRef.current = null;
+        }
+        if (actionIdRef.current === actionId) {
+          actionIdRef.current = null;
+        }
 
         let savedSha256: string | null = null;
         try {
@@ -650,9 +683,13 @@ export function useBinaryPdfEditing({
         }
 
         if (reloadFailureReason) {
-          grantRef.current = null;
+          if (grantRef.current === activeGrant) {
+            grantRef.current = null;
+          }
           setGrant(null);
-          actionIdRef.current = null;
+          if (actionIdRef.current === actionId) {
+            actionIdRef.current = null;
+          }
           const reloadMsg = `Saved PDF, but the updated preview could not be reloaded (${reloadFailureReason}). Reopen Edit to continue editing.`;
           setOpenError(reloadMsg);
           showToast({ message: reloadMsg, kind: "error" });
@@ -702,22 +739,32 @@ export function useBinaryPdfEditing({
           }
 
           if (renewFailureReason) {
-            grantRef.current = null;
+            if (grantRef.current === activeGrant) {
+              grantRef.current = null;
+            }
             setGrant(null);
-            actionIdRef.current = null;
+            if (actionIdRef.current === actionId) {
+              actionIdRef.current = null;
+            }
             const reopenMsg = `Saved PDF, but Edit could not stay open (${renewFailureReason}). Reopen Edit to continue editing.`;
             setOpenError(reopenMsg);
             showToast({ message: reopenMsg, kind: "info" });
           }
         } else {
-          grantRef.current = null;
+          if (grantRef.current === activeGrant) {
+            grantRef.current = null;
+          }
           setGrant(null);
-          actionIdRef.current = null;
+          if (actionIdRef.current === actionId) {
+            actionIdRef.current = null;
+          }
         }
         return "saved";
       } finally {
-        savePendingRef.current = false;
-        setSavePending(false);
+        if (saveTokenRef.current === mySaveToken && ownsUi()) {
+          savePendingRef.current = false;
+          setSavePending(false);
+        }
       }
     },
     [enabled, onAfterSave, runtime],
@@ -736,6 +783,7 @@ export function useBinaryPdfEditing({
 
     const activeGrant = grantRef.current;
     const dispatchedBridge = bridgeRef.current;
+    const mySaveToken = ++saveTokenRef.current;
     const genAtStart = genRef.current;
     const visitAtStart = visitRef.current;
     const ownerAtStart = ownerRef.current;
@@ -808,7 +856,9 @@ export function useBinaryPdfEditing({
       if (!ownsUi()) return;
 
       dispatchedBridge.discardToBaseline();
-      grantRef.current = null;
+      if (grantRef.current === activeGrant) {
+        grantRef.current = null;
+      }
       setGrant(null);
       setDirty(false);
       setStructuralDirty(false);
@@ -838,8 +888,10 @@ export function useBinaryPdfEditing({
         setError(err instanceof Error ? err.message : "Could not create PDF copy.");
       }
     } finally {
-      savePendingRef.current = false;
-      setSavePending(false);
+      if (saveTokenRef.current === mySaveToken && ownsUi()) {
+        savePendingRef.current = false;
+        setSavePending(false);
+      }
     }
   }, [onOpenPath, runtime]);
 

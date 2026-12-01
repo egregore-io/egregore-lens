@@ -7,6 +7,7 @@ import {
   PDFName,
   PDFNumber,
   PDFRawStream,
+  PDFRef,
   PDFSecurity,
   PDFStream,
   StandardFonts,
@@ -448,5 +449,98 @@ describe("pdfDocumentModel", () => {
     const outLatin1 = new TextDecoder("latin1").decode(output.bytes);
     expect(outLatin1).toContain("T584-CLEAR-XMP-SENTINEL");
     expect(outLatin1).not.toContain("T584-ENCRYPTED-BODY-SECRET");
+  });
+
+  it("preserves indirect /DecodeParms references on cleartext XMP /Metadata stream with /EncryptMetadata false", async () => {
+    const xmpSentinel =
+      '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>' +
+      '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description>T584-INDIRECT-DECODEPARMS-XMP</rdf:Description></rdf:RDF></x:xmpmeta>' +
+      '<?xpacket end="w"?>';
+    const xmpBytes = new TextEncoder().encode(xmpSentinel);
+
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const p1 = doc.addPage([400, 500]);
+    p1.drawText("T584-OBJSTM-SECRET", { x: 24, y: 440, size: 14, font });
+    doc.addPage([600, 700]);
+
+    const decodeParmsRef = doc.context.register(
+      doc.context.obj({
+        Columns: PDFNumber.of(4),
+        Predictor: PDFNumber.of(12),
+      }),
+    );
+    const metaDict = doc.context.obj({
+      Type: PDFName.of("Metadata"),
+      Subtype: PDFName.of("XML"),
+      DecodeParms: decodeParmsRef,
+      Length: PDFNumber.of(xmpBytes.byteLength),
+    });
+    const metaRef = doc.context.register(PDFRawStream.of(metaDict, xmpBytes));
+    doc.catalog.set(PDFName.of("Metadata"), metaRef);
+
+    doc.encrypt({
+      ownerPassword: "xmp-indirect-owner",
+      userPassword: "xmp-indirect-user",
+      algorithm: "AES-256",
+    });
+    await doc.flush();
+    const encDict = doc.context.lookup(doc.context.trailerInfo.Encrypt, PDFDict);
+    encDict.set(PDFName.of("EncryptMetadata"), PDFBool.False);
+    const sec = (doc.context as unknown as { security?: PDFSecurity }).security!;
+    const origGetEncryptFn = sec.getEncryptFn.bind(sec);
+    sec.getEncryptFn = (objNum: number, genNum: number) => {
+      if (objNum === metaRef.objectNumber && genNum === metaRef.generationNumber) {
+        return (b: Uint8Array) => b;
+      }
+      return origGetEncryptFn(objNum, genNum);
+    };
+    // Save with useObjectStreams: true so decodeParmsRef lives inside an encrypted ObjStm
+    // (unreachable in rawDoc with ignoreEncryption: true, reachable only in decryptedDoc).
+    const fixtureBytes = new Uint8Array(
+      await doc.save({ useObjectStreams: true, addDefaultPage: false, updateFieldAppearances: false }),
+    );
+
+    const rawFixture = await PDFDocument.load(fixtureBytes, { ignoreEncryption: true });
+    const rawFixtureMeta = rawFixture.context.lookup(metaRef, PDFStream);
+    const rawDecodeParmsEntry = rawFixtureMeta.dict.get(PDFName.of("DecodeParms"));
+    expect(rawDecodeParmsEntry).toBeInstanceOf(PDFRef);
+    expect(rawFixture.context.lookup(rawDecodeParmsEntry)).toBeUndefined();
+
+    const snap = createInitialSnapshot(2);
+    snap.pages.reverse();
+    const output = await applyPdfEditsToBytes(fixtureBytes, snap, {
+      password: "xmp-indirect-user",
+    });
+
+    const unlocked = await PDFDocument.load(output.bytes, { password: "xmp-indirect-user" });
+    expect(unlocked.getPageCount()).toBe(2);
+    expect(unlocked.getPage(0).getSize()).toEqual({ width: 600, height: 700 });
+
+    const rawSaved = await PDFDocument.load(output.bytes, { ignoreEncryption: true });
+    const savedMetaRef = rawSaved.catalog.get(PDFName.of("Metadata"));
+    const savedMetaStream = rawSaved.context.lookup(savedMetaRef, PDFStream);
+    expect(new TextDecoder().decode(savedMetaStream.getContents())).toBe(xmpSentinel);
+
+    const savedDecodeParmsRef = savedMetaStream.dict.get(PDFName.of("DecodeParms"));
+    expect(savedDecodeParmsRef).toBeInstanceOf(PDFRef);
+    const savedDecodeParms = rawSaved.context.lookupMaybe(savedDecodeParmsRef, PDFDict);
+    expect(savedDecodeParms).toBeDefined();
+    expect(savedDecodeParms!.lookupMaybe(PDFName.of("Columns"), PDFNumber)?.asNumber()).toBe(4);
+    expect(savedDecodeParms!.lookupMaybe(PDFName.of("Predictor"), PDFNumber)?.asNumber()).toBe(12);
+
+    const unlockedMetaRef = unlocked.catalog.get(PDFName.of("Metadata"));
+    const unlockedMetaStream = unlocked.context.lookup(unlockedMetaRef, PDFStream);
+    const unlockedDecodeParms = unlockedMetaStream.dict.lookupMaybe(
+      PDFName.of("DecodeParms"),
+      PDFDict,
+    );
+    expect(unlockedDecodeParms).toBeDefined();
+    expect(unlockedDecodeParms!.lookupMaybe(PDFName.of("Columns"), PDFNumber)?.asNumber()).toBe(4);
+    expect(unlockedDecodeParms!.lookupMaybe(PDFName.of("Predictor"), PDFNumber)?.asNumber()).toBe(12);
+
+    const outLatin1 = new TextDecoder("latin1").decode(output.bytes);
+    expect(outLatin1).toContain("T584-INDIRECT-DECODEPARMS-XMP");
+    expect(outLatin1).not.toContain("T584-OBJSTM-SECRET");
   });
 });

@@ -656,4 +656,400 @@ describe("useBinaryPdfEditing (T-584 C30 hardening)", () => {
       unsubscribe();
     }
   });
+
+  it("preserves PDF B's edit grant and action ID when PDF A's in-flight save settles after pane rebind", async () => {
+    const bytesA = await makePdf(1, "doc-a");
+    const bytesB = await makePdf(1, "doc-b");
+    const shaA = await sha256Hex(bytesA);
+    const shaB = await sha256Hex(bytesB);
+
+    type SaveResult = {
+      path: string;
+      status: "saved";
+      refusal: null;
+      message: null;
+      replayed: boolean;
+      written: boolean;
+      size_bytes: number;
+    };
+    let resolveSaveA!: (value: SaveResult) => void;
+
+    const beginBinaryFileEdit = vi.fn(async (selectedPath: string) => {
+      if (selectedPath === "/repo/doc-a.pdf") {
+        return {
+          path: "/repo/doc-a.pdf",
+          editable: true,
+          reason: null,
+          grant_id: "grant-a",
+          size_bytes: bytesA.byteLength,
+          sha256: shaA,
+          max_bytes: 50 * 1024 * 1024,
+        };
+      }
+      return {
+        path: "/repo/doc-b.pdf",
+        editable: true,
+        reason: null,
+        grant_id: "grant-b",
+        size_bytes: bytesB.byteLength,
+        sha256: shaB,
+        max_bytes: 50 * 1024 * 1024,
+      };
+    });
+
+    const saveBinaryFileEdit = vi.fn(
+      (req: { path: string }) => {
+        if (req.path === "/repo/doc-a.pdf") {
+          return new Promise<SaveResult>((resolve) => {
+            resolveSaveA = resolve;
+          });
+        }
+        return Promise.resolve<SaveResult>({
+          path: "/repo/doc-b.pdf",
+          status: "saved",
+          refusal: null,
+          message: null,
+          replayed: false,
+          written: true,
+          size_bytes: bytesB.byteLength,
+        });
+      },
+    );
+
+    const runtime = createTestRuntime({
+      workspace: {
+        ...createTestRuntime().workspace,
+        beginBinaryFileEdit,
+        saveBinaryFileEdit,
+      },
+    });
+
+    const facts: UserActionFact[] = [];
+    const unsubscribe = subscribeUserActions((fact) => facts.push(fact));
+
+    try {
+      const { result, rerender } = renderHook(
+        (props: { path: string; sizeBytes: number; visit: number; owner: string }) =>
+          useBinaryPdfEditing({
+            enabled: true,
+            visit: props.visit,
+            owner: props.owner,
+            file: {
+              path: props.path,
+              contents: "",
+              lines: 0,
+              tokens: 0,
+              binary: true,
+              truncated: false,
+              size_bytes: props.sizeBytes,
+            },
+          }),
+        {
+          initialProps: {
+            path: "/repo/doc-a.pdf",
+            sizeBytes: bytesA.byteLength,
+            visit: 1,
+            owner: "pane-a",
+          },
+          wrapper: ({ children }: { children: ReactNode }) => (
+            <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+          ),
+        },
+      );
+
+      act(() =>
+        result.current.registerBridge({
+          getBaseline: () => ({ sha256: shaA, sizeBytes: bytesA.byteLength, ready: true }),
+          serializeForSave: async () => ({
+            bytes: bytesA,
+            usedStructuralPass: false,
+            baselineSha256: shaA,
+            baselineSizeBytes: bytesA.byteLength,
+          }),
+          commitSavedBaseline: vi.fn(async () => ({ loaded: true })),
+          discardToBaseline: vi.fn(),
+        }),
+      );
+
+      await act(async () => {
+        await result.current.begin();
+      });
+      expect(result.current.editing).toBe(true);
+      act(() => result.current.reportDirty(true, false));
+
+      let saveAPromise!: Promise<string>;
+      act(() => {
+        saveAPromise = result.current.confirmSave();
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(saveBinaryFileEdit).toHaveBeenCalledTimes(1);
+      expect(saveBinaryFileEdit).toHaveBeenLastCalledWith(
+        expect.objectContaining({ grantId: "grant-a", path: "/repo/doc-a.pdf" }),
+      );
+
+      // Rebind pane to PDF B while A's save is still in flight.
+      rerender({
+        path: "/repo/doc-b.pdf",
+        sizeBytes: bytesB.byteLength,
+        visit: 2,
+        owner: "pane-b",
+      });
+
+      act(() =>
+        result.current.registerBridge({
+          getBaseline: () => ({ sha256: shaB, sizeBytes: bytesB.byteLength, ready: true }),
+          serializeForSave: async () => ({
+            bytes: bytesB,
+            usedStructuralPass: false,
+            baselineSha256: shaB,
+            baselineSizeBytes: bytesB.byteLength,
+          }),
+          commitSavedBaseline: vi.fn(async () => ({ loaded: true })),
+          discardToBaseline: vi.fn(),
+        }),
+      );
+
+      await act(async () => {
+        await result.current.begin();
+      });
+      expect(result.current.editing).toBe(true);
+      act(() => result.current.reportDirty(true, false));
+
+      // Release A's committed "saved" receipt after rebinding to B.
+      let saveAOutcome = "";
+      await act(async () => {
+        resolveSaveA({
+          path: "/repo/doc-a.pdf",
+          status: "saved",
+          refusal: null,
+          message: null,
+          replayed: false,
+          written: true,
+          size_bytes: bytesA.byteLength,
+        });
+        saveAOutcome = await saveAPromise;
+      });
+      expect(saveAOutcome).toBe("skipped");
+
+      // A's terminal "succeeded" telemetry fact must still emit even after rebind.
+      const aSucceeded = facts.filter(
+        (f) => f.action === "file.edit" && f.phase === "succeeded" && f.target?.id === "/repo/doc-a.pdf",
+      );
+      expect(aSucceeded).toHaveLength(1);
+
+      // B's edit grant and action ID must remain intact so B's Save reaches the writer.
+      expect(result.current.editing).toBe(true);
+      let saveBOutcome = "";
+      await act(async () => {
+        saveBOutcome = await result.current.confirmSave();
+      });
+      expect(saveBOutcome).toBe("saved");
+      expect(saveBinaryFileEdit).toHaveBeenCalledTimes(2);
+      expect(saveBinaryFileEdit).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          grantId: "grant-b",
+          visitId: "pane-b",
+          path: "/repo/doc-b.pdf",
+        }),
+      );
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("preserves PDF B's concurrent savePending lock when PDF A's in-flight save settles after pane rebind", async () => {
+    const bytesA = await makePdf(1, "concurrent-a");
+    const bytesB = await makePdf(1, "concurrent-b");
+    const shaA = await sha256Hex(bytesA);
+    const shaB = await sha256Hex(bytesB);
+
+    type SaveResult = {
+      path: string;
+      status: "saved";
+      refusal: null;
+      message: null;
+      replayed: boolean;
+      written: boolean;
+      size_bytes: number;
+    };
+    let resolveSaveA!: (value: SaveResult) => void;
+    let resolveSaveB!: (value: SaveResult) => void;
+
+    const beginBinaryFileEdit = vi.fn(async (selectedPath: string) => {
+      if (selectedPath === "/repo/conc-a.pdf") {
+        return {
+          path: "/repo/conc-a.pdf",
+          editable: true,
+          reason: null,
+          grant_id: "grant-conc-a",
+          size_bytes: bytesA.byteLength,
+          sha256: shaA,
+          max_bytes: 50 * 1024 * 1024,
+        };
+      }
+      return {
+        path: "/repo/conc-b.pdf",
+        editable: true,
+        reason: null,
+        grant_id: "grant-conc-b",
+        size_bytes: bytesB.byteLength,
+        sha256: shaB,
+        max_bytes: 50 * 1024 * 1024,
+      };
+    });
+
+    const saveBinaryFileEdit = vi.fn(
+      (req: { path: string }) => {
+        if (req.path === "/repo/conc-a.pdf") {
+          return new Promise<SaveResult>((resolve) => {
+            resolveSaveA = resolve;
+          });
+        }
+        return new Promise<SaveResult>((resolve) => {
+          resolveSaveB = resolve;
+        });
+      },
+    );
+
+    const runtime = createTestRuntime({
+      workspace: {
+        ...createTestRuntime().workspace,
+        beginBinaryFileEdit,
+        saveBinaryFileEdit,
+      },
+    });
+
+    const { result, rerender } = renderHook(
+      (props: { path: string; sizeBytes: number; visit: number; owner: string }) =>
+        useBinaryPdfEditing({
+          enabled: true,
+          visit: props.visit,
+          owner: props.owner,
+          file: {
+            path: props.path,
+            contents: "",
+            lines: 0,
+            tokens: 0,
+            binary: true,
+            truncated: false,
+            size_bytes: props.sizeBytes,
+          },
+        }),
+      {
+        initialProps: {
+          path: "/repo/conc-a.pdf",
+          sizeBytes: bytesA.byteLength,
+          visit: 1,
+          owner: "conc-owner-a",
+        },
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+        ),
+      },
+    );
+
+    act(() =>
+      result.current.registerBridge({
+        getBaseline: () => ({ sha256: shaA, sizeBytes: bytesA.byteLength, ready: true }),
+        serializeForSave: async () => ({
+          bytes: bytesA,
+          usedStructuralPass: false,
+          baselineSha256: shaA,
+          baselineSizeBytes: bytesA.byteLength,
+        }),
+        commitSavedBaseline: vi.fn(async () => ({ loaded: true })),
+        discardToBaseline: vi.fn(),
+      }),
+    );
+
+    await act(async () => {
+      await result.current.begin();
+    });
+    act(() => result.current.reportDirty(true, false));
+
+    let saveAPromise!: Promise<string>;
+    act(() => {
+      saveAPromise = result.current.confirmSave();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.savePending).toBe(true);
+
+    // Rebind to PDF B while A is still in flight.
+    rerender({
+      path: "/repo/conc-b.pdf",
+      sizeBytes: bytesB.byteLength,
+      visit: 2,
+      owner: "conc-owner-b",
+    });
+    expect(result.current.savePending).toBe(false);
+
+    act(() =>
+      result.current.registerBridge({
+        getBaseline: () => ({ sha256: shaB, sizeBytes: bytesB.byteLength, ready: true }),
+        serializeForSave: async () => ({
+          bytes: bytesB,
+          usedStructuralPass: false,
+          baselineSha256: shaB,
+          baselineSizeBytes: bytesB.byteLength,
+        }),
+        commitSavedBaseline: vi.fn(async () => ({ loaded: true })),
+        discardToBaseline: vi.fn(),
+      }),
+    );
+
+    await act(async () => {
+      await result.current.begin();
+    });
+    act(() => result.current.reportDirty(true, false));
+
+    // Start B's own save and hold it pending BEFORE releasing A's receipt.
+    let saveBPromise!: Promise<string>;
+    act(() => {
+      saveBPromise = result.current.confirmSave();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(saveBinaryFileEdit).toHaveBeenCalledTimes(2);
+    expect(result.current.savePending).toBe(true);
+
+    // Release A's receipt while B's save is still pending — B's savePending must stay true!
+    let saveAOutcome = "";
+    await act(async () => {
+      resolveSaveA({
+        path: "/repo/conc-a.pdf",
+        status: "saved",
+        refusal: null,
+        message: null,
+        replayed: false,
+        written: true,
+        size_bytes: bytesA.byteLength,
+      });
+      saveAOutcome = await saveAPromise;
+    });
+    expect(saveAOutcome).toBe("skipped");
+    expect(result.current.savePending).toBe(true);
+    expect(result.current.editing).toBe(true);
+
+    // Now release B's receipt — B completes as "saved" and releases its own savePending lock.
+    let saveBOutcome = "";
+    await act(async () => {
+      resolveSaveB({
+        path: "/repo/conc-b.pdf",
+        status: "saved",
+        refusal: null,
+        message: null,
+        replayed: false,
+        written: true,
+        size_bytes: bytesB.byteLength,
+      });
+      saveBOutcome = await saveBPromise;
+    });
+    expect(saveBOutcome).toBe("saved");
+    expect(result.current.savePending).toBe(false);
+  });
 });

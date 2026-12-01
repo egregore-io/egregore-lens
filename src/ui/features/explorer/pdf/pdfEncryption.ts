@@ -524,13 +524,21 @@ export async function loadPdfForEditWithEncryptionPreservation(
   // /EncryptMetadata is false (ISO 32000-1 §7.6.1). Restore clear metadata streams verbatim
   // from the unencrypted raw parse so XMP XML is not corrupted on load.
   if (!encryptMetadata) {
-    const rawClearMeta = collectClearMetadataStreamRefs(rawDoc.context);
-    if (rawClearMeta.refs.size > 0) {
-      const rawCopier = PDFObjectCopier.for(rawDoc.context, decryptedDoc.context);
-      for (const ref of rawClearMeta.refs) {
+    const clearMetaRefs = new Set<PDFRef>(collectClearMetadataStreamRefs(rawDoc.context).refs);
+    for (const ref of collectClearMetadataStreamRefs(decryptedDoc.context).refs) {
+      clearMetaRefs.add(ref);
+    }
+    if (clearMetaRefs.size > 0) {
+      for (const ref of clearMetaRefs) {
         const rawObj = rawDoc.context.lookup(ref);
-        if (rawObj instanceof PDFStream) {
-          const restoredDict = rawCopier.copy(rawObj.dict);
+        if (!(rawObj instanceof PDFStream)) continue;
+        const decObj = decryptedDoc.context.lookup(ref);
+        if (decObj instanceof PDFStream) {
+          // Preserve decrypted dictionary & indirect reference identities (e.g. /DecodeParms
+          // decoded from an encrypted ObjStm); restore only the clear stream payload.
+          decryptedDoc.context.assign(ref, PDFRawStream.of(decObj.dict, rawObj.getContents().slice()));
+        } else {
+          const restoredDict = cloneClearMetadataDict(rawObj.dict, decryptedDoc.context);
           decryptedDoc.context.assign(ref, PDFRawStream.of(restoredDict, rawObj.getContents().slice()));
         }
       }
@@ -642,6 +650,46 @@ function collectReferencedIndirectRefs(
       collectReferencedIndirectRefs(val, context, out, visited);
     }
   }
+}
+
+function cloneClearMetadataDict(
+  dict: PDFDict,
+  targetContext: PDFContext,
+  visited: Set<PDFObject> = new Set(),
+): PDFDict {
+  const out = PDFDict.withContext(targetContext);
+  visited.add(dict);
+  const copyValue = (val: PDFObject): PDFObject => {
+    if (val instanceof PDFRef) {
+      const nested = new Set<PDFRef>();
+      collectReferencedIndirectRefs(val, targetContext, nested);
+      for (const r of nested) {
+        if (!targetContext.lookup(r)) {
+          throw new Error(
+            `Cannot preserve cleartext PDF metadata: unresolved indirect reference ${r.toString()} in metadata dictionary.`,
+          );
+        }
+      }
+      return val;
+    }
+    if (visited.has(val)) return val;
+    if (val instanceof PDFDict) {
+      return cloneClearMetadataDict(val, targetContext, visited);
+    }
+    if (val instanceof PDFArray) {
+      visited.add(val);
+      const arr = PDFArray.withContext(targetContext);
+      for (let i = 0; i < val.size(); i += 1) {
+        arr.push(copyValue(val.get(i)));
+      }
+      return arr;
+    }
+    return val.clone(targetContext);
+  };
+  for (const [key, val] of dict.entries()) {
+    out.set(key, copyValue(val));
+  }
+  return out;
 }
 
 function collectClearMetadataStreamRefs(

@@ -6,6 +6,7 @@ import { Mail } from "lucide-react";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
 import {
+  harnessLabel,
   isLivePresence,
   resolveAgentLiveSubagents,
   runtimeCapabilities,
@@ -13,6 +14,14 @@ import {
   shortSession,
   visibleMembers,
 } from "../model";
+import {
+  JobRoleIcon,
+  jobRoleColorVar,
+} from "@/ui/design/patterns/badges/jobRoleVisuals";
+import {
+  resolveJobRole,
+  useJobRoles,
+} from "@/stores/workbench/appChrome/jobRolesSettings";
 import { SubagentListPopover } from "@/ui/features/subagents";
 import { HarnessBadge, Presence } from "../shared";
 import { Identicon } from "../identicon";
@@ -30,6 +39,7 @@ const NOOP_SUBSCRIBE = () => () => {};
 export function AgentsGrid({ ui }: { ui: NexusUi }) {
   const snapshot = useNexusSnapshot(ui.store);
   const offline = Boolean(snapshot.gatewayOffline);
+  const jobRoles = useJobRoles();
   const streamSubscribe = ui.sessionStream?.subscribe ?? NOOP_SUBSCRIBE;
   const streamVersionRef = useRef(0);
   useSyncExternalStore(
@@ -81,6 +91,7 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
                 ui.sessionStream.isQueueCommandDismissed(laneKey, id),
               )
             : 0;
+        const resolvedJobRole = resolveJobRole(jobRoles, member.jobRole);
         return (
           <div
             className="nx-agent-card"
@@ -95,9 +106,6 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
               <b>{member.name}</b>
               <HarnessBadge kind={member.agent} />
               {!offline && <Presence on={isLivePresence(member.presence)} />}
-              {member.role ? (
-                <span className="nx-lane-tag">{member.role}</span>
-              ) : null}
               {activeCompaction ? (
                 <span
                   className="nx-agent-card-compacting"
@@ -122,6 +130,38 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
                 </span>
               ) : null}
             </div>
+            {resolvedJobRole ? (
+              <div
+                className="nx-agent-meta-line"
+                data-testid={`nexus-agent-card-job-role-${member.name}`}
+              >
+                <span className="nx-agent-meta-role">
+                  <span
+                    className="nx-job-role-dot"
+                    style={{ backgroundColor: jobRoleColorVar(resolvedJobRole.color) }}
+                    aria-hidden="true"
+                  />
+                  <JobRoleIcon
+                    icon={resolvedJobRole.icon}
+                    size={11}
+                    style={{ color: jobRoleColorVar(resolvedJobRole.color) }}
+                  />
+                  <span>{resolvedJobRole.label}</span>
+                </span>
+                {member.agent && member.agent !== "human" ? (
+                  <>
+                    <span className="nx-adp-sep" aria-hidden="true">·</span>
+                    <span>{harnessLabel(member.agent)}</span>
+                  </>
+                ) : null}
+                {runtime?.model ? (
+                  <>
+                    <span className="nx-adp-sep" aria-hidden="true">·</span>
+                    <span className="nx-agent-meta-model">{runtime.model}</span>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
             {!offline && <div className="nx-agent-work">
               {member.currentWork ??
                 (member.presence === "busy" ? "busy" : "idle")}

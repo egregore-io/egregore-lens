@@ -10,6 +10,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, D
 import { useProjectWidgetSlots } from "@/ui/design/primitives/projectWidgetSlots";
 import {
   AgentContextMenuContent,
+  AgentJobRoleDropdownSubmenu,
   AgentLifecycleDialog,
   agentMenuAuthorityKey,
   canDispatchAgentMenuAction,
@@ -18,6 +19,10 @@ import {
   useAgentMenuActions,
   type AgentRenameState,
 } from "./components/AgentContextMenu";
+import {
+  resolveJobRole,
+  useJobRoles,
+} from "@/stores/workbench/appChrome/jobRolesSettings";
 import { AgentDetailsPeek, type AgentDetailsPeekProps } from "./components/AgentDetailsPeek";
 import { NewChannelModal } from "./components/NewChannelModal";
 import type {
@@ -178,6 +183,11 @@ export type ProjectNexusUi = {
     currentName: string,
     nextName: string,
   ): Promise<string | null>;
+  setAgentJobRole?(
+    agentRef: string,
+    jobRole: string | null,
+    expectedGatewayUrl?: string,
+  ): Promise<void>;
   killAgent?(source: string): Promise<void>;
   deleteAgent?(
     source: string,
@@ -465,13 +475,26 @@ export function projectNexusFleetRows(
           ...(currentRoster && member.presence === "busy" ? { activity: "working" as const } : {}),
           ...(currentRoster && member.currentWork?.trim() ? { currentWork: member.currentWork.trim() } : {}),
           ...(compacting ? { compacting } : {}),
+          ...(member.jobRole?.trim() ? { jobRole: member.jobRole.trim() } : {}),
           ...detail,
         };
       }
       if (member.presence === "offline") {
-        return { linkId: link.id, label: member.name, state: "offline", ...detail };
+        return {
+          linkId: link.id,
+          label: member.name,
+          state: "offline",
+          ...(member.jobRole?.trim() ? { jobRole: member.jobRole.trim() } : {}),
+          ...detail,
+        };
       }
-      return { linkId: link.id, label: member.name, state: "unavailable", ...detail };
+      return {
+        linkId: link.id,
+        label: member.name,
+        state: "unavailable",
+        ...(member.jobRole?.trim() ? { jobRole: member.jobRole.trim() } : {}),
+        ...detail,
+      };
     });
 }
 
@@ -1558,6 +1581,30 @@ function ProjectNexusLinksView({
                   }
                 }}
                 onRenameAgent={agentMenu.startRename}
+                onSetAgentJobRole={
+                  !agentActionsDisabled && typeof ui.setAgentJobRole === "function"
+                    ? (member, jobRoleId, gateway) => {
+                        const current = ui.store.getSnapshot();
+                        const currentGateway = current.status?.connected
+                          ? current.status.gatewayUrl
+                          : null;
+                        if (
+                          current.gatewayOffline ||
+                          !isRosterCurrentForAuthority(current) ||
+                          (gateway && currentGateway !== gateway) ||
+                          (current.sourceEpoch ?? 0) !== sourceEpoch
+                        ) {
+                          return Promise.resolve();
+                        }
+                        const ref = member.agentId?.trim() || member.name;
+                        return ui.setAgentJobRole!(
+                          ref,
+                          jobRoleId,
+                          gateway ?? currentGateway ?? undefined,
+                        );
+                      }
+                    : undefined
+                }
                 onKillAgent={agentMenu.startKill}
                 onDeleteAgent={agentMenu.startDelete}
                 onRenameValue={agentMenu.updateRenameValue}
@@ -1678,6 +1725,7 @@ function LinkedAgentRow({
   renaming,
   onOpenAgentInMain,
   onOpenAgentInRail,
+  onSetAgentJobRole,
   onRenameAgent,
   onKillAgent,
   onDeleteAgent,
@@ -1696,6 +1744,7 @@ function LinkedAgentRow({
   renaming: AgentRenameState;
   onOpenAgentInMain: (member: NexusMember, gateway: string | null) => void;
   onOpenAgentInRail: (member: NexusMember, gateway: string | null) => void;
+  onSetAgentJobRole?: (member: NexusMember, jobRoleId: string | null, gateway: string | null) => Promise<void> | void;
   onRenameAgent: (member: NexusMember) => void;
   onKillAgent: (member: NexusMember) => void;
   onDeleteAgent: (member: NexusMember) => void;
@@ -1704,6 +1753,7 @@ function LinkedAgentRow({
   onRenameBlur: () => void;
 }) {
   const { link, resolution } = props;
+  const jobRoles = useJobRoles();
   const peekCtx = useMemo(
     () =>
       ui.ctx?.events && ui.ctx?.fail
@@ -1758,15 +1808,43 @@ function LinkedAgentRow({
     );
   }
 
+  const handleSetJobRole =
+    member && !cached && onSetAgentJobRole
+      ? (jobRoleId: string | null) => onSetAgentJobRole(member, jobRoleId, gateway)
+      : undefined;
+  const resolvedJobRole = resolveJobRole(jobRoles, member?.jobRole);
+
   const contextMenu =
     agentMenuEnabled && member && !cached ? (
       <AgentContextMenuContent
         onOpenInMain={() => onOpenAgentInMain(member, gateway)}
         onOpenInRail={() => onOpenAgentInRail(member, gateway)}
+        currentJobRole={member.jobRole}
+        onSetJobRole={
+          handleSetJobRole
+            ? (jobRoleId) => {
+                void Promise.resolve(handleSetJobRole(jobRoleId)).catch(() => undefined);
+              }
+            : undefined
+        }
         onRename={() => onRenameAgent(member)}
         onKill={() => onKillAgent(member)}
         onDelete={() => onDeleteAgent(member)}
       />
+    ) : undefined;
+  const jobRoleDropdownItem =
+    handleSetJobRole && member && !cached ? (
+      <>
+        {menuItem ? <DropdownMenuSeparator /> : null}
+        <AgentJobRoleDropdownSubmenu
+          currentJobRole={member.jobRole}
+          disabled={props.pending}
+          onSetJobRole={(jobRoleId) => {
+            void Promise.resolve(handleSetJobRole(jobRoleId)).catch(() => undefined);
+          }}
+        />
+        {props.onRemove ? <DropdownMenuSeparator /> : null}
+      </>
     ) : undefined;
 
   const exactRuntime = member
@@ -1791,6 +1869,7 @@ function LinkedAgentRow({
           isManager,
           ctx: peekCtx,
           sourceEpoch: snapshot.sourceEpoch,
+          onSetJobRole: handleSetJobRole,
         }
       : undefined;
 
@@ -1799,8 +1878,10 @@ function LinkedAgentRow({
       {...props}
       label={label}
       menuItem={menuItem}
+      jobRoleMenuItem={jobRoleDropdownItem}
       contextMenu={contextMenu}
       agentDetailsPeek={agentDetailsPeek}
+      jobRoleLabel={resolvedJobRole?.label ?? null}
       isManager={isManager}
       waitingRequests={waitingRequests}
     >
@@ -1896,14 +1977,16 @@ function UnreadMark({ mark }: { mark: RailUnreadMark | null }) {
   );
 }
 
-function LinkRow({ link, resolution, unread, label, selected, onSelect, children, menuItem, extraMenuItem, contextMenu, agentDetailsPeek, isManager, waitingRequests = 0, pending, onRemove }:
+function LinkRow({ link, resolution, unread, label, selected, onSelect, children, menuItem, jobRoleMenuItem, extraMenuItem, contextMenu, agentDetailsPeek, jobRoleLabel, isManager, waitingRequests = 0, pending, onRemove }:
   LinkRowProps & {
     label: string;
     children: ReactNode;
     menuItem?: ReactNode;
+    jobRoleMenuItem?: ReactNode;
     extraMenuItem?: ReactNode;
     contextMenu?: ReactNode;
     agentDetailsPeek?: Omit<AgentDetailsPeekProps, "children" | "suppressOpen">;
+    jobRoleLabel?: string | null;
     isManager?: boolean;
     waitingRequests?: number;
   }
@@ -1914,9 +1997,9 @@ function LinkRow({ link, resolution, unread, label, selected, onSelect, children
   const external = link.source !== null && link.provider_id === null;
   const unreadText = unreadWords(unread);
   const waiting = waitingRequests > 0 ? `Waiting on you${waitingRequests > 1 ? ` (${waitingRequests})` : ""}` : null;
-  const description = [unreadText?.name, waiting?.toLowerCase() ?? stateText, isManager && "Project manager", external && "Linked outside this panel"]
+  const description = [jobRoleLabel, unreadText?.name, waiting?.toLowerCase() ?? stateText, isManager && "Project manager", external && "Linked outside this panel"]
     .filter(Boolean).join(", ");
-  const hover = [unreadText?.detail, waiting ?? stateText, isManager && "Project manager", external && "Linked outside this panel"]
+  const hover = [jobRoleLabel, unreadText?.detail, waiting ?? stateText, isManager && "Project manager", external && "Linked outside this panel"]
     .filter(Boolean).join(", ");
   const title = link.kind === NEXUS_THREAD_LINK_KIND ? `${label}, ${hover}` : hover;
   const content = <>
@@ -1964,7 +2047,7 @@ function LinkRow({ link, resolution, unread, label, selected, onSelect, children
   return (
     <li className="nx-project-link-row">
       {resolvedControl}
-      {(menuItem || onRemove) && (
+      {(menuItem || jobRoleMenuItem || extraMenuItem || onRemove) && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <IconButton variant="ghost" size="icon-xs" aria-label={`Actions for ${label}`} title={`Actions for ${label}`}>
@@ -1973,6 +2056,7 @@ function LinkRow({ link, resolution, unread, label, selected, onSelect, children
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             {menuItem}
+            {jobRoleMenuItem}
             {onRemove && (
               <DropdownMenuItem disabled={pending} onSelect={() => onRemove(label)}>Unlink</DropdownMenuItem>
             )}

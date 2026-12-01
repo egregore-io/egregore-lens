@@ -244,6 +244,8 @@ export type ProjectFleetLinkRow = Readonly<{
   detailMark?: PresentationMark;
   /** Live compaction state when the exact bound target is compacting. */
   compacting?: ProjectFleetCompaction;
+  /** Optional Lens metadata job role id or label. */
+  jobRole?: string | null;
 }>;
 
 /**

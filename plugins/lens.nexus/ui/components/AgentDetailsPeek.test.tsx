@@ -16,15 +16,23 @@ import {
 } from "../ProjectNexusIntegration";
 import type { ProjectIntegrationRuntimeLink } from "../plugin-api";
 import telemetryFixture from "../../tests/fixtures/runtime.telemetry.json";
+import {
+  resetJobRolesStoreForTest,
+  updateJobRole,
+} from "@/stores/workbench/appChrome/jobRolesSettings";
 
 const GATEWAY = "http://127.0.0.1:4100";
 
 beforeEach(() => {
+  window.localStorage.clear();
+  resetJobRolesStoreForTest();
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 });
 
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
+  resetJobRolesStoreForTest();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -808,5 +816,179 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
       });
     });
     expect(screen.getByTestId("nexus-agent-details-peek").textContent).not.toContain("Compacting");
+  });
+
+  it("shows quiet Job role and separate Auth role in Details Peek, allows inline reassignment, and live-updates on Settings rename", async () => {
+    vi.useFakeTimers();
+    const base = makeSnapshot(Date.now());
+    let currentSnapshot: NexusSnapshot = {
+      ...base,
+      members: [
+        {
+          ...base.members[0]!,
+          tier: "agent",
+          kind: "agent",
+          jobRole: "designer",
+        },
+      ],
+    };
+    const listeners = new Set<() => void>();
+    const setAgentJobRole = vi.fn(async (_ref: string, jobRole: string | null) => {
+      currentSnapshot = {
+        ...currentSnapshot,
+        members: [{ ...currentSnapshot.members[0]!, jobRole }],
+      };
+      for (const fn of listeners) fn();
+    });
+
+    const ui = {
+      store: {
+        getSnapshot: () => currentSnapshot,
+        subscribe: (fn: () => void) => {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+        refresh: vi.fn(),
+      },
+      ctx: {
+        storage: { get: (_k: string, f: unknown) => f, set: vi.fn() },
+        fail: vi.fn(),
+      },
+      onArchiveChange: () => () => {},
+      archivedThreadNames: () => new Set<string>(),
+      openConversation: vi.fn(),
+      openAgentSession: vi.fn(),
+      openAgentSessionInRail: vi.fn(),
+      renameAgent: vi.fn(),
+      setAgentJobRole,
+      killAgent: vi.fn(),
+      deleteAgent: vi.fn(),
+    } as unknown as NexusUi;
+
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    const row = screen.getByRole("button", { name: /rook/i });
+    // ZERO role pills on rail row.
+    expect(row.querySelector(".nx-lane-tag")).toBeNull();
+    expect(row.textContent).not.toContain("Designer");
+
+    fireEvent.pointerEnter(row, { pointerType: "mouse" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+
+    const peek = screen.getByTestId("nexus-agent-details-peek");
+    // Title row has NO competing role pill.
+    expect(peek.querySelector(".nx-adp-title-row .nx-adp-tag")).toBeNull();
+    expect(peek.textContent).toContain("Job role");
+    expect(peek.textContent).toContain("Designer");
+    expect(peek.textContent).toContain("Auth role");
+    expect(peek.textContent).toContain("agent");
+
+    // Rename in Settings live-updates the displayed label in Details Peek.
+    act(() => {
+      updateJobRole("designer", { label: "UX Lead" });
+    });
+    expect(screen.getByTestId("nexus-agent-details-peek").textContent).toContain("UX Lead");
+
+    // Inline reassignment keeps peek open and calls setAgentJobRole.
+    vi.useRealTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Job role" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Reviewer" }));
+    await vi.waitFor(() => {
+      expect(setAgentJobRole).toHaveBeenCalledWith("a_rook", "reviewer", GATEWAY);
+    });
+    expect(screen.getByTestId("nexus-agent-details-peek").textContent).toContain("Reviewer");
+    // Auth role stays untouched.
+    expect(screen.getByTestId("nexus-agent-details-peek").textContent).toContain("Auth role");
+    expect(screen.getByTestId("nexus-agent-details-peek").textContent).toContain("agent");
+  });
+
+  it("closes the Job role menu on Escape or outside click and closes the HoverCard if pointer left (never stuck open)", async () => {
+    vi.useFakeTimers();
+    const base = makeSnapshot(Date.now());
+    const snapshot: NexusSnapshot = {
+      ...base,
+      members: [
+        {
+          ...base.members[0]!,
+          tier: "agent",
+          kind: "agent",
+          jobRole: "designer",
+        },
+      ],
+    };
+    const ui = {
+      store: {
+        getSnapshot: () => snapshot,
+        subscribe: () => () => {},
+        refresh: vi.fn(),
+      },
+      ctx: {
+        storage: { get: (_k: string, f: unknown) => f, set: vi.fn() },
+        fail: vi.fn(),
+      },
+      onArchiveChange: () => () => {},
+      archivedThreadNames: () => new Set<string>(),
+      openConversation: vi.fn(),
+      openAgentSession: vi.fn(),
+      openAgentSessionInRail: vi.fn(),
+      renameAgent: vi.fn(),
+      setAgentJobRole: vi.fn(async () => undefined),
+      killAgent: vi.fn(),
+      deleteAgent: vi.fn(),
+    } as unknown as NexusUi;
+
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    const row = screen.getByRole("button", { name: /rook/i });
+
+    // 1. Escape closes the role menu while hovered and returns focus to trigger; if pointer already left, HoverCard also closes.
+    fireEvent.pointerEnter(row, { pointerType: "mouse" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+
+    const roleTrigger = screen.getByRole("button", { name: "Job role" });
+    fireEvent.click(roleTrigger);
+    const menu = screen.getByRole("menu", { name: "Select job role" });
+    expect(menu.closest("dd.nx-adp-value")).not.toBeNull();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: "Select job role" })).toBeNull();
+    expect(document.activeElement).toBe(roleTrigger);
+
+    // Re-open menu, move pointer away (HoverCard close timer expires -> open=false), then Escape -> HoverCard closes cleanly.
+    fireEvent.click(roleTrigger);
+    expect(screen.getByRole("menu", { name: "Select job role" })).toBeTruthy();
+    fireEvent.pointerLeave(row, { pointerType: "mouse" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(screen.getByTestId("nexus-agent-details-peek")).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: "Select job role" })).toBeNull();
+    expect(screen.queryByTestId("nexus-agent-details-peek")).toBeNull();
+
+    // 2. Outside pointerdown closes role menu AND closes HoverCard if pointer has left.
+    fireEvent.pointerEnter(row, { pointerType: "mouse" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Job role" }));
+    expect(screen.getByRole("menu", { name: "Select job role" })).toBeTruthy();
+
+    fireEvent.pointerLeave(row, { pointerType: "mouse" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(screen.getByTestId("nexus-agent-details-peek")).toBeTruthy();
+
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("menu", { name: "Select job role" })).toBeNull();
+    expect(screen.queryByTestId("nexus-agent-details-peek")).toBeNull();
   });
 });

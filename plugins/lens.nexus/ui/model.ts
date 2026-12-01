@@ -48,6 +48,8 @@ export type NexusMember = {
   /** Lens affordances joined from metadata.lens, not Gateway identity fields. */
   role: string | null;
   project?: string | null;
+  jobRole?: string | null;
+  tier?: string | null;
   presence: string;
   currentWork: string | null;
   subagents?: readonly NexusSubagent[];

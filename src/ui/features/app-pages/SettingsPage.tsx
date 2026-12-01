@@ -7,6 +7,7 @@ import {
   FlaskConical,
   Palette,
   Puzzle,
+  Tag,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/design/primitives";
@@ -32,6 +33,7 @@ const SETTINGS_ICONS = {
   FileSearch,
   FlaskConical,
   Palette,
+  "job-roles": Tag,
 } as const;
 
 export function SettingsPage() {

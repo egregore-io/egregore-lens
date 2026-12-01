@@ -76,6 +76,8 @@ export type ProjectFleetLinkMember = {
   detailMark?: PresentationMark;
   /** Live compaction state when the exact bound target is compacting. */
   compacting?: ProjectFleetCompaction;
+  /** Optional Lens metadata job role id or label. */
+  jobRole?: string | null;
   /** True only for a row reported by a ready provider. */
   live: boolean;
   /** Unresolved links (no source) are listed but not opened. */
@@ -213,6 +215,7 @@ export function buildProjectFleetLinkMembers({
       const sessionId = readRowIdentity(row, "sessionId");
       const subagents = state === "online" ? readRowSubagents(row) : [];
       const compacting = state === "online" ? readCompacting(row) : undefined;
+      const jobRole = readRowIdentity(row, "jobRole");
       members.push({
         ...base,
         label: boundedText(row.label) ?? stored,
@@ -223,6 +226,7 @@ export function buildProjectFleetLinkMembers({
         ...(activity ? { activity } : {}),
         ...(currentWork ? { currentWork } : {}),
         ...(compacting ? { compacting } : {}),
+        ...(jobRole ? { jobRole } : {}),
         statusLabel: state,
         detail: boundedText(row.detail),
         // Read once and validated inside the containment; a malformed or
@@ -253,7 +257,7 @@ function readCurrentWork(row: ProjectFleetLinkRow): string | null {
 
 function readRowIdentity(
   row: ProjectFleetLinkRow,
-  key: "agentId" | "sessionId",
+  key: "agentId" | "sessionId" | "jobRole",
 ): string | undefined {
   try {
     return boundedText((row as Record<string, unknown>)[key])?.trim() || undefined;

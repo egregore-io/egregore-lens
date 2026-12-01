@@ -323,7 +323,11 @@
 }
 
 .review-note-card {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
   width: min(300px, 100%);
+  max-height: inherit;
   color: var(--lens-text-primary);
   text-align: left;
   background: var(--lens-bg-secondary);
@@ -333,9 +337,28 @@
 }
 .review-card-head {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 6px;
   padding: 8px 7px 7px 12px;
+}
+.review-card-head[data-draggable="true"] {
+  padding-left: 8px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.review-card-head[data-dragging="true"] {
+  cursor: grabbing;
+}
+.review-card-grip {
+  flex: none;
+  color: var(--lens-text-muted);
+  opacity: 0.7;
+}
+.review-card-head[data-draggable="true"]:hover .review-card-grip {
+  opacity: 1;
+  color: var(--lens-text-secondary);
 }
 .review-card-head .review-number {
   align-self: center;
@@ -355,9 +378,43 @@
   height: 25px;
 }
 .review-card-body {
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 0 12px 10px;
   max-height: 250px;
   overflow-y: auto;
+}
+.review-note-pin-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px 4px 5px;
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-pill);
+  background: var(--lens-bg-secondary);
+  color: var(--lens-text-primary);
+  box-shadow: var(--lens-shadow-popover);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.review-note-pin-badge:hover {
+  background: var(--lens-bg-hover);
+  border-color: var(--lens-border-strong);
+}
+.review-note-pin-badge:focus-visible {
+  outline: 1px solid var(--lens-border-focus);
+  outline-offset: 2px;
+}
+.review-note-pin-badge .review-number {
+  align-self: center;
+  margin: 0;
+}
+.review-pin-badge-label {
+  color: var(--lens-text-secondary);
 }
 .review-change {
   display: flex;
@@ -399,6 +456,7 @@
   overflow-wrap: anywhere;
 }
 .review-reply-form {
+  flex: none;
   padding: 8px;
   border-top: 1px solid var(--lens-border-subtle);
 }

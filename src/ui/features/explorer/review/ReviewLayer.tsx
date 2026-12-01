@@ -36,6 +36,7 @@ export function ReviewLayer(props: ReviewLayerProps) {
   const [pages, setPages] = useState(1);
   const [filterReset, setFilterReset] = useState(0);
   const [id, setId] = useState<string | null>(null);
+  const [minimized, setMinimized] = useState(false);
   const [draft, setDraft] = useState<{
     anchor: ReviewAnchor;
     version: number;
@@ -151,6 +152,7 @@ export function ReviewLayer(props: ReviewLayerProps) {
     setReplyVersion(null);
     setDraft(null);
     setId(null);
+    setMinimized(false);
     setError("");
     if (restoreFocus)
       requestAnimationFrame(() => {
@@ -169,6 +171,7 @@ export function ReviewLayer(props: ReviewLayerProps) {
     setDraft(null);
     setError("");
     setId(noteId);
+    setMinimized(false);
     if (jump) setJumpTo({ id: noteId, serial: ++serial.current });
   }
 
@@ -260,6 +263,9 @@ export function ReviewLayer(props: ReviewLayerProps) {
         }
         onReplyDraft={(dirty) => setReplyVersion(dirty ? version : null)}
         busy={busy}
+        minimized={minimized}
+        onMinimize={() => setMinimized(true)}
+        onRestore={() => setMinimized(false)}
         onClose={() => close(true)}
         onDelete={() => {
           if (!active) close(true);
@@ -467,12 +473,14 @@ export function ReviewLayer(props: ReviewLayerProps) {
             onAnchor: (anchor) => {
               setReplyVersion(null);
               setId(null);
+              setMinimized(false);
               setDraft({ anchor, version, serial: ++serial.current });
               setFilterReset(serial.current);
               setError("");
             },
             onOpenNote: (noteId) => {
-              if (noteId === id) close(true);
+              if (noteId === id && minimized) setMinimized(false);
+              else if (noteId === id) close(true);
               else open(noteId);
             },
             jumpTo,
@@ -481,6 +489,7 @@ export function ReviewLayer(props: ReviewLayerProps) {
             onTextEdit: changeText,
             onTextEditActive: handleTextEditActive,
             card,
+            cardMinimized: minimized,
           })}
         </div>
       </section>

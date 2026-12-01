@@ -59,6 +59,7 @@ export interface ReviewCanvasRenderProps {
   onTextEdit: (edit: ReviewTextEdit, baseVersion?: number) => void;
   onTextEditActive?: (active: boolean) => void;
   card: ReactNode;
+  cardMinimized?: boolean;
 }
 
 export interface ReviewLayerProps {

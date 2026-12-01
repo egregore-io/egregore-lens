@@ -274,7 +274,7 @@ function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
     <div
       className="nx-main"
       data-testid="nexus-conversation"
-      data-standalone={contract && identity ? undefined : "true"}
+      data-standalone={surfaceRole !== "side" && (!contract || !identity) ? "true" : undefined}
     >
       {contract && identity ? (
         <ChatPanel
@@ -2034,7 +2034,11 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
 
     if (linkedGatewayUrl && linkedSourceBlocked) {
       return (
-        <div className="nx-main" data-testid="nexus-conversation" data-standalone="true">
+        <div
+          className="nx-main"
+          data-testid="nexus-conversation"
+          data-standalone={surfaceRole === "side" ? undefined : "true"}
+        >
           <div
             className="nx-banner"
             role="status"
@@ -2077,7 +2081,11 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
 
     if (!contract || !conversationIdentity) {
       return (
-        <div className="nx-main" data-testid="nexus-conversation" data-standalone="true">
+        <div
+          className="nx-main"
+          data-testid="nexus-conversation"
+          data-standalone={surfaceRole === "side" ? undefined : "true"}
+        >
           <div className="nx-banner" role="status">
             Resolving the exact Nexus session…
           </div>
@@ -2121,6 +2129,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       bannerCandidates.push({
         id: "recording-warning",
         kind: "recording-warning",
+        dedupeGroup: "history-recording",
         primary: formatted.primary,
         detail: formatted.detail,
         dismissKey: bannerDismissKey(sessionLaneKey, "recording-warning", recordingWarning),
@@ -2134,6 +2143,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       bannerCandidates.push({
         id: "load-error",
         kind: "load-error",
+        dedupeGroup: "history-recording",
         message: formatted.message,
         detail: formatted.detail,
         dismissKey: bannerDismissKey(
@@ -2160,6 +2170,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       bannerCandidates.push({
         id: "queue-authority",
         kind: "queue-authority",
+        dedupeGroup: "queue-authority",
         text,
         dismissKey: bannerDismissKey(
           sessionLaneKey,
@@ -2179,6 +2190,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       bannerCandidates.push({
         id: "model-retry",
         kind: "model-retry",
+        dedupeGroup: "model-retry",
         text,
         dismissKey: bannerDismissKey(
           sessionLaneKey,
@@ -2488,7 +2500,17 @@ function KeptSessionPreview({ ui, target, authority, operator, surfaceRole }: {
   const key = ui.sessionLaneKey(target, authority);
   const state = useSyncExternalStore(ui.sessionStream.subscribe, () => ui.sessionStream.getSnapshot(key));
   const identity = ui.resolveConversationIdentity("session", target, authority);
-  if (!identity || !state.rows.size) return <div className="nx-main" data-standalone="true" role="status">Loading conversation…</div>;
+  if (!identity || !state.rows.size) {
+    return (
+      <div
+        className="nx-main"
+        data-standalone={surfaceRole === "side" ? undefined : "true"}
+        role="status"
+      >
+        Loading conversation…
+      </div>
+    );
+  }
   const contract = buildNexusChatContract({
     chatPlane: ui.ctx.chatPlane!, mode: "session", target, identity, operatorName: operator, surfaceRole,
     rows: ui.sessionConversationRows(target, operator, authority), inFlight: false,
@@ -2642,8 +2664,10 @@ export function makeSideChat(ui: NexusUi) {
     }, [mode, target]);
     if (mismatched) {
       // Nothing loads: no history read, observer, composer or controls.
+      // Right-rail side chats already sit below the rail's own header chrome,
+      // so do not add the global main-pane floating-header inset here.
       return (
-        <div className="nx-main" data-testid="nexus-side-chat-unavailable" data-standalone="true">
+        <div className="nx-main" data-testid="nexus-side-chat-unavailable">
           <div className="nx-banner" role="status">
             {exactThread || mode === "thread"
               ? "Unavailable. Reopen this thread from its project."

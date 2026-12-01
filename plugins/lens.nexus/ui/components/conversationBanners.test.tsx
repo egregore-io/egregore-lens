@@ -2,10 +2,10 @@
 // T-631: Conversation error and recording banners must be dismissible,
 // deduplicated, and placed inside ChatPanel's header slot below the floating
 // app header (never clipped behind it).
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
-import { makeConversation } from "./Conversation";
+import { makeConversation, makeSideChat } from "./Conversation";
 import {
   bannerDismissKey,
   formatLoadErrorBanner,
@@ -14,6 +14,7 @@ import {
   pruneDismissedCategory,
   resolveConversationBanners,
 } from "./conversationBanners";
+import { formatNewChannelError, NewChannelModal } from "./NewChannelModal";
 import { NexusUi } from "../runtime";
 import type { PluginContext } from "../plugin-api";
 
@@ -293,5 +294,158 @@ describe("T-631 mounted Nexus Conversation banners", () => {
       });
     });
     expect(screen.getByTestId("queue-authority-banner")).toBeTruthy();
+  });
+
+  it("keeps load-error and model-retry both visible with their own actions when both report identical diagnostic text", async () => {
+    const mounted = await mountConversation({ historyError: "gateway timeout" });
+    const retrySnapshot = {
+      catalog: null,
+      desired: null,
+      reportedActive: null,
+      retryDraft: {
+        clientMessageId: "client-timeout-1",
+        text: "run check",
+        selection: {
+          catalogRevision: "catalog-1",
+          modelId: "sonnet",
+          options: { effort: "high" },
+          expectedSessionId: authority.sessionId,
+          expectedRuntimeId: `runtime:${authority.sessionId}`,
+          expectedAdapterGeneration: "adapter-1",
+        },
+        error: { code: -32001, message: "gateway timeout" },
+      },
+    };
+    const spy = vi.spyOn(mounted.ui, "sessionModelSnapshot").mockReturnValue(retrySnapshot);
+    const Conversation = makeConversation(mounted.ui);
+    mounted.view.rerender(
+      <Conversation
+        params={{ mode: "session", target: "one", ...authority }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    await act(async () => {});
+
+    // Both independent failure banners must render simultaneously with their distinct actions.
+    expect(screen.getByRole("button", { name: "Retry history" })).toBeTruthy();
+    const retryBanner = screen.getByTestId("session-model-retry");
+    expect(within(retryBanner).getByRole("button", { name: "Retry exact prompt" })).toBeTruthy();
+
+    // Dismissing the history load error leaves the model-retry banner and its action intact.
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss error" }));
+    expect(screen.queryByRole("button", { name: "Retry history" })).toBeNull();
+    expect(screen.getByTestId("session-model-retry")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry exact prompt" })).toBeTruthy();
+    spy.mockRestore();
+  });
+
+  it("shows a later independent queue-authority warning even after dismissing a load-error with the same text", async () => {
+    const mounted = await mountConversation({ historyError: "gateway timeout" });
+    expect(screen.getByRole("button", { name: "Retry history" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss error" }));
+    expect(screen.queryByRole("button", { name: "Retry history" })).toBeNull();
+
+    const laneKey = mounted.ui.sessionLaneKey("one", authority);
+    act(() => {
+      mounted.ui.sessionStream.apply({
+        session: "one",
+        laneKey,
+        op: "queue_authority",
+        available: false,
+        phase: "events",
+        error: "gateway timeout",
+      });
+    });
+
+    const queueBanner = screen.getByTestId("queue-authority-banner");
+    expect(queueBanner.textContent).toContain("gateway timeout");
+  });
+
+  it("does not apply the main-pane floating-header standalone inset to the right-rail mismatch fallback", async () => {
+    const mounted = await mountConversation();
+    const SideChat = makeSideChat(mounted.ui);
+    render(
+      <SideChat
+        params={{
+          mode: "session",
+          target: "one",
+          ...authority,
+          gatewayUrl: "http://other-gateway",
+        }}
+        chatBinding={{
+          resolverId: "lens.nexus.conversation",
+          target: {
+            kind: "nexus-agent",
+            gatewayUrl: "http://gateway",
+            agentId: authority.agentId,
+            sessionId: authority.sessionId,
+          },
+        }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    const fallback = screen.getByTestId("nexus-side-chat-unavailable");
+    expect(fallback.getAttribute("data-standalone")).toBeNull();
+  });
+});
+
+describe("T-640 NewChannelModal duplicate and transport error formatting", () => {
+  it("formats duplicate-channel and raw Electron IPC 502 errors cleanly", () => {
+    expect(
+      formatNewChannelError(
+        new Error(
+          "Error invoking remote method 'nexus:create_thread': Error: 502 Bad Gateway: channel already exists",
+        ),
+        "test",
+      ),
+    ).toEqual({
+      fieldError: "A channel named #test already exists",
+      formError: null,
+    });
+    expect(
+      formatNewChannelError(
+        new Error("Error invoking remote method 'nexus:create_thread': Error: 502 Bad Gateway"),
+        "test",
+      ),
+    ).toEqual({
+      fieldError: null,
+      formError: "Could not complete request. Please try again.",
+    });
+  });
+
+  it("renders duplicate-channel conflict inline next to the channel name field and clears on edit", async () => {
+    const onCreate = vi.fn().mockRejectedValueOnce(
+      new Error(
+        "Error invoking remote method 'nexus:create_thread': Error: 409 Conflict: channel already exists",
+      ),
+    );
+    render(
+      <NewChannelModal
+        open
+        onClose={() => {}}
+        members={[]}
+        onCreate={onCreate}
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "New channel" });
+    const nameInput = within(dialog).getByLabelText("Channel name");
+    fireEvent.change(nameInput, { target: { value: "test" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
+
+    const fieldAlert = await within(dialog).findByText("A channel named #test already exists");
+    expect(fieldAlert.getAttribute("role")).toBe("alert");
+    expect(nameInput.getAttribute("aria-invalid")).toBe("true");
+    expect(nameInput.getAttribute("aria-describedby")).toBe(fieldAlert.id);
+    expect(dialog.textContent).not.toContain("Error invoking remote method");
+    expect(dialog.textContent).not.toContain("409");
+
+    // Editing the channel name clears the inline conflict error immediately.
+    fireEvent.change(nameInput, { target: { value: "test-2" } });
+    expect(within(dialog).queryByText("A channel named #test already exists")).toBeNull();
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
   });
 });

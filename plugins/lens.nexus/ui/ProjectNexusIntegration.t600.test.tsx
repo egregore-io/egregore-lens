@@ -268,7 +268,7 @@ describe("T-600 project rail CHANNELS + and AGENTS context menu", () => {
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
 
-    expect(await within(dialog).findByText("channel already exists")).toBeTruthy();
+    expect(await within(dialog).findByText("A channel named #dup already exists")).toBeTruthy();
     expect(actions.add).not.toHaveBeenCalled();
   });
 

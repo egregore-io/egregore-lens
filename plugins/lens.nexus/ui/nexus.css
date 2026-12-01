@@ -699,11 +699,20 @@
   box-sizing: border-box;
   padding-top: var(--lens-header-height, 48px);
 }
+.nx-chat-plane .lens-chat-panel-header {
+  display: flex;
+  flex-direction: column;
+  max-height: min(168px, 38%);
+}
 .nx-conversation-banners {
   display: flex;
   flex-direction: column;
   gap: var(--lens-space-2, 8px);
   padding: var(--lens-space-2, 8px) var(--lens-space-4, 18px);
+  min-height: 0;
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .nx-conversation-banners:empty {
   display: none;
@@ -713,6 +722,9 @@
 .nx-conversation-banners .nx-conversation-error,
 .nx-conversation-banners .nx-offline-mark {
   margin: 0;
+  flex-shrink: 0;
+  align-items: flex-start;
+  flex-wrap: wrap;
 }
 .nx-banner-body {
   display: flex;
@@ -721,6 +733,7 @@
   gap: 4px 10px;
   min-width: 0;
   flex: 1 1 auto;
+  overflow-wrap: anywhere;
 }
 .nx-banner-actions {
   display: inline-flex;
@@ -1983,6 +1996,12 @@
 }
 .nx-input:focus-within {
   border-color: color-mix(in srgb, var(--lens-text-primary) 32%, transparent);
+}
+.nx-input[data-invalid="true"] {
+  border-color: var(--lens-danger);
+}
+.nx-field-error {
+  margin-top: var(--lens-space-1, 4px);
 }
 .nx-input-prefix {
   font: 400 var(--lens-text-sm, 15px) / 1 var(--lens-font-mono);

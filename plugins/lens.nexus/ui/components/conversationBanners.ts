@@ -115,6 +115,14 @@ export interface ConversationBannerCandidate {
   dismissKey?: string | null;
   fullText: string;
   errorDetail?: string | null;
+  /**
+   * Incident group allowed to collapse duplicate copies that share the same
+   * underlying `errorDetail` (for example, a history load failure and its
+   * matching recording-paused notice). Banners in different groups never
+   * collapse into one another even when they report identical transport text
+   * such as "gateway timeout".
+   */
+  dedupeGroup?: string | null;
   priority?: number;
 }
 
@@ -123,18 +131,30 @@ export interface ResolvedConversationBanner<T extends ConversationBannerCandidat
   dismissKeys: readonly string[];
 }
 
+function effectiveDedupeGroup(candidate: ConversationBannerCandidate): string {
+  if (candidate.dedupeGroup) return candidate.dedupeGroup;
+  if (candidate.id === "recording-warning" || candidate.id === "load-error") {
+    return "history-recording";
+  }
+  return candidate.id;
+}
+
 /**
- * Deduplicates active conversation banners that convey the same message or
- * underlying error detail, preserving the higher-priority banner (for example
- * one carrying an explicit retry action) and binding dismissal across any
- * collapsed duplicates so dismissing a banner never reveals an identical copy
- * underneath.
+ * Deduplicates active conversation banners that represent known copies of the
+ * same incident (same `dedupeGroup` sharing an underlying `errorDetail`, or
+ * identical banner text within the same group), preserving the higher-priority
+ * banner (for example one carrying an explicit retry action) and binding
+ * dismissal only across collapsed copies in that incident group. Independent
+ * operations and warnings (such as configured-prompt retry or live queue
+ * authority) keep their own slots and independent dismissal even if they share
+ * generic error text like "gateway timeout".
  */
 export function resolveConversationBanners<T extends ConversationBannerCandidate>(
   candidates: readonly T[],
   dismissedKeys: ReadonlySet<string>,
 ): ResolvedConversationBanner<T>[] {
   type Slot = {
+    group: string;
     winner: T;
     allDismissKeys: Set<string>;
     textKeys: Set<string>;
@@ -143,14 +163,16 @@ export function resolveConversationBanners<T extends ConversationBannerCandidate
 
   const slots: Slot[] = [];
   for (const candidate of candidates) {
+    const group = effectiveDedupeGroup(candidate);
     const normFull = normalizeBannerText(candidate.fullText);
     const normDetail = normalizeBannerText(candidate.errorDetail);
     const match = slots.find(
       (slot) =>
-        (normFull !== "" &&
+        slot.group === group &&
+        ((normFull !== "" &&
           (slot.textKeys.has(normFull) || slot.detailKeys.has(normFull))) ||
-        (normDetail !== "" &&
-          (slot.detailKeys.has(normDetail) || slot.textKeys.has(normDetail))),
+          (normDetail !== "" &&
+            (slot.detailKeys.has(normDetail) || slot.textKeys.has(normDetail)))),
     );
     if (match) {
       if (candidate.dismissKey) match.allDismissKeys.add(candidate.dismissKey);
@@ -168,6 +190,7 @@ export function resolveConversationBanners<T extends ConversationBannerCandidate
     const detailKeys = new Set<string>();
     if (normDetail) detailKeys.add(normDetail);
     slots.push({
+      group,
       winner: candidate,
       allDismissKeys,
       textKeys,

@@ -19,6 +19,11 @@ export type DeriveViewStateInput = {
    * so that this pure reducer never imports them directly.
    */
   paramPolicy: (ref: ViewRef) => readonly string[];
+  /**
+   * An extension surface's own sub-view (extensionSubView.ts), or null for its
+   * default view. Optional: absent, refs carry no subView (as before).
+   */
+  extensionSubView?: (ref: Extract<ViewRef, { kind: "extension-surface" }>) => Record<string, string | number | boolean> | null;
 };
 
 /**
@@ -57,7 +62,7 @@ function activeMainSurface(layout: WorkbenchLayoutState): SurfaceInstance | null
 }
 
 export function deriveViewState(input: DeriveViewStateInput): ViewState {
-  const { layout, activeSessionId, activeTakeoverViewId, activePage, marketplaceSubView, paramPolicy } = input;
+  const { layout, activeSessionId, activeTakeoverViewId, activePage, marketplaceSubView, paramPolicy, extensionSubView } = input;
 
   const mainSurfaceIds = mainSurfaces(layout).map((s) => s.id);
   const surface = activeMainSurface(layout);
@@ -123,12 +128,17 @@ export function deriveViewState(input: DeriveViewStateInput): ViewState {
       params: {},
     };
     const allowed = paramPolicy(extSkeleton);
+    const extRef: Extract<ViewRef, { kind: "extension-surface" }> = {
+      kind: "extension-surface",
+      extensionId: surface.extensionId,
+      extensionSurfaceId: surface.extensionSurfaceId,
+      params: primitiveParams(surface.params ?? {}, allowed),
+    };
+    const subView = surface.chatBinding ? null : extensionSubView?.(extRef) ?? null;
     return {
       ref: {
-        kind: "extension-surface",
-        extensionId: surface.extensionId,
-        extensionSurfaceId: surface.extensionSurfaceId,
-        params: primitiveParams(surface.params ?? {}, allowed),
+        ...extRef,
+        ...(subView && Object.keys(subView).length > 0 ? { subView } : {}),
         // RP-4 dynamic title: emit ONLY a meaningful title — an empty string
         // is not identity and must not enter the history ref (6 viewState
         // tests). Real plugin/session titles are non-empty and still flow.

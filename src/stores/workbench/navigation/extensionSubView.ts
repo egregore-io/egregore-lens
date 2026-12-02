@@ -1,0 +1,116 @@
+// Generic sub-view bridge for extension surfaces (C-005; design agreed with
+// vega, 2026-12-02). A surface whose own view state should join Back/Forward
+// (the Control Center's tab and Nerve Center page) registers an adapter keyed
+// by (extensionId, extensionSurfaceId):
+//   - get(): its current sub-view, or null for its default view. Derivation
+//     reads it so the nav head and the derived view agree (the default view is
+//     always "no subView", so initial open, remount and record share one key).
+//   - the surface records a ref with `subView` on USER changes only; a restore
+//     never records.
+// Realizing a ref (Back, Forward, `to`) hands its subView to restore(). The
+// request is kept until the owning surface takes it, because the surface may
+// not have its new params yet (Back across a project switch) or may not be
+// mounted at all; the surface takes it only when the params match its own.
+//
+// Sub-view values never become surface params, so restorableParams, remount
+// to the default view and surface matching are unaffected.
+
+export type ExtensionSubView = Record<string, string | number | boolean>;
+
+export type ExtensionSubViewAdapter = {
+  /** The current sub-view, or null for the surface's default view. */
+  get(): ExtensionSubView | null;
+};
+
+export type ExtensionSubViewRequest = Readonly<{
+  params: Readonly<Record<string, string | number | boolean>>;
+  subView: ExtensionSubView | undefined;
+}>;
+
+const adapters = new Map<string, ExtensionSubViewAdapter>();
+const requests = new Map<string, ExtensionSubViewRequest>();
+const listeners = new Map<string, Set<() => void>>();
+
+function keyOf(extensionId: string, extensionSurfaceId: string): string {
+  return `${extensionId}\u0000${extensionSurfaceId}`;
+}
+
+function nonEmpty(subView: ExtensionSubView | null | undefined): ExtensionSubView | null {
+  return subView && Object.keys(subView).length > 0 ? subView : null;
+}
+
+/** Register a surface's adapter; returns the unregister (call on unmount). */
+export function registerExtensionSubView(
+  extensionId: string,
+  extensionSurfaceId: string,
+  adapter: ExtensionSubViewAdapter,
+): () => void {
+  const key = keyOf(extensionId, extensionSurfaceId);
+  adapters.set(key, adapter);
+  return () => {
+    if (adapters.get(key) === adapter) adapters.delete(key);
+  };
+}
+
+/** Derivation hook: the registered surface's current sub-view, if any. */
+export function extensionSubViewFor(ref: {
+  kind: string;
+  extensionId?: string;
+  extensionSurfaceId?: string;
+}): ExtensionSubView | null {
+  if (ref.kind !== "extension-surface" || !ref.extensionId || !ref.extensionSurfaceId) return null;
+  return nonEmpty(adapters.get(keyOf(ref.extensionId, ref.extensionSurfaceId))?.get() ?? null);
+}
+
+/** Called when navigation realizes an extension-surface ref. */
+export function requestExtensionSubView(entry: {
+  extensionId: string;
+  extensionSurfaceId: string;
+  params: Record<string, string | number | boolean>;
+  subView?: ExtensionSubView;
+}): void {
+  const key = keyOf(entry.extensionId, entry.extensionSurfaceId);
+  requests.set(key, { params: { ...entry.params }, subView: nonEmpty(entry.subView) ?? undefined });
+  for (const listener of listeners.get(key) ?? []) listener();
+}
+
+/**
+ * The surface takes a pending request whose params match its own (e.g. the
+ * same projectId), clearing it; returns undefined when there is none for it.
+ * `null` subView means "the default view".
+ */
+export function takeExtensionSubViewRequest(
+  extensionId: string,
+  extensionSurfaceId: string,
+  matches: (params: Readonly<Record<string, string | number | boolean>>) => boolean,
+): { subView: ExtensionSubView | null } | undefined {
+  const key = keyOf(extensionId, extensionSurfaceId);
+  const request = requests.get(key);
+  if (!request || !matches(request.params)) return undefined;
+  requests.delete(key);
+  return { subView: request.subView ?? null };
+}
+
+/** Subscribe to new requests for one surface. */
+export function subscribeExtensionSubViewRequests(
+  extensionId: string,
+  extensionSurfaceId: string,
+  listener: () => void,
+): () => void {
+  const key = keyOf(extensionId, extensionSurfaceId);
+  let set = listeners.get(key);
+  if (!set) {
+    set = new Set();
+    listeners.set(key, set);
+  }
+  set.add(listener);
+  return () => {
+    set!.delete(listener);
+  };
+}
+
+export function resetExtensionSubViewsForTests(): void {
+  adapters.clear();
+  requests.clear();
+  listeners.clear();
+}

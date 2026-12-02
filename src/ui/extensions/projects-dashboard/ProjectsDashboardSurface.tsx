@@ -90,6 +90,12 @@ import {
   type ProjectOpenDecisions,
 } from "./useProjectOpenDecisions";
 import { projectTrackers } from "./overviewTrackers";
+import {
+  registerExtensionSubView,
+  subscribeExtensionSubViewRequests,
+  takeExtensionSubViewRequest,
+} from "@/stores/workbench/navigation/extensionSubView";
+import { PROJECTS_DASHBOARD_SURFACE_ID, dashboardPlaceFromSubView, dashboardSubView } from "./projectsDashboardSubView";
 import { ProjectNerveCenterTab, type NerveCenterPage, type NerveCenterTarget } from "./ProjectNerveCenterTab";
 import { isWorkspaceResource, type FolderLinkOutcome } from "./projectWorkspaces";
 import "./projects-dashboard.css";
@@ -345,6 +351,69 @@ export function ProjectsDashboardSurface({
     setOverviewEditing(false);
     dropLanding();
   }, [dropLanding, projectGeneration]);
+  // C-005: the Control Center's tab and Nerve Center page join Back/Forward
+  // through the generic extension sub-view bridge. They are never surface
+  // params (restorableParams stays ["projectId"], a remount opens Overview);
+  // a user change records the place, a restore applies it without recording.
+  const dashboardPlace = useMemo(
+    () => (scope.kind === "project"
+      ? dashboardSubView({ tab: effectiveDashboardTab, page: nerveState.page })
+      : null),
+    [effectiveDashboardTab, nerveState.page, scope.kind],
+  );
+  const dashboardPlaceRef = useRef(dashboardPlace);
+  dashboardPlaceRef.current = dashboardPlace;
+  useEffect(() => {
+    if (!inMain) return undefined;
+    return registerExtensionSubView(extension.id, PROJECTS_DASHBOARD_SURFACE_ID, {
+      get: () => dashboardPlaceRef.current,
+    });
+  }, [extension.id, inMain]);
+  const placeProjectId = scope.kind === "project" ? scope.projectId : null;
+  const restoredPlaceKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (!inMain || !placeProjectId) return undefined;
+    const currentProjectId = placeProjectId;
+    const take = () => {
+      const request = takeExtensionSubViewRequest(
+        extension.id,
+        PROJECTS_DASHBOARD_SURFACE_ID,
+        (params) => params.projectId === currentProjectId,
+      );
+      if (!request) return;
+      const place = dashboardPlaceFromSubView(request.subView);
+      restoredPlaceKey.current = JSON.stringify([currentProjectId, dashboardSubView(place)]);
+      setBoardTarget(null);
+      setDashboardTabState({ visit: projectGeneration, tab: place.tab });
+      setNerveState({ visit: projectGeneration, target: {}, page: place.page });
+    };
+    take();
+    return subscribeExtensionSubViewRequests(extension.id, PROJECTS_DASHBOARD_SURFACE_ID, take);
+  }, [extension.id, inMain, placeProjectId, projectGeneration]);
+  const recordedPlaceKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (!inMain || !placeProjectId) {
+      recordedPlaceKey.current = null;
+      return;
+    }
+    const key = JSON.stringify([placeProjectId, dashboardPlace]);
+    const previous = recordedPlaceKey.current;
+    recordedPlaceKey.current = key;
+    // The first place of a visit is what opened it (already in history).
+    if (previous === null || previous === key) return;
+    if (JSON.parse(previous)[0] !== placeProjectId) return;
+    if (restoredPlaceKey.current === key) {
+      restoredPlaceKey.current = null;
+      return;
+    }
+    navigation.record({
+      kind: "extension-surface",
+      extensionId: extension.id,
+      extensionSurfaceId: PROJECTS_DASHBOARD_SURFACE_ID,
+      params: { projectId: placeProjectId },
+      ...(dashboardPlace ? { subView: dashboardPlace } : {}),
+    });
+  }, [dashboardPlace, extension.id, inMain, navigation, placeProjectId]);
   const loadProjectDetail = useSequencedProjectDetail(
     currentProjectGeneration,
     detailReads,

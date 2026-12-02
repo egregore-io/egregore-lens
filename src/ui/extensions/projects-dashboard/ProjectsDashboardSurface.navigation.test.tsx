@@ -23,6 +23,7 @@ const {
   mockListProjects,
   mockOpenSurface,
   mockTo,
+  mockRecord,
   mockOpenExtensionSurface,
   mockUpdateParams,
   storageState,
@@ -42,6 +43,7 @@ const {
   mockListProjects: vi.fn(),
   mockOpenSurface: vi.fn(),
   mockTo: vi.fn(),
+  mockRecord: vi.fn(),
   mockOpenExtensionSurface: vi.fn(),
   mockUpdateParams: vi.fn(),
   storageState: new Map<string, unknown>(),
@@ -248,7 +250,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     updateProject: vi.fn(async () => null),
     useNavigation: () => ({
       to: mockTo,
-      record: vi.fn(),
+      record: mockRecord,
       back: vi.fn(),
       forward: vi.fn(),
       reconcile: vi.fn(),
@@ -272,6 +274,7 @@ import {
   projectStatusDigest,
   readProjectDashboardLayout,
 } from "@/ui/extensions/host";
+import { extensionSubViewFor, requestExtensionSubView } from "@/stores/workbench/navigation/extensionSubView";
 import { ProjectsDashboardSurface } from "./ProjectsDashboardSurface";
 
 /**
@@ -2815,6 +2818,60 @@ describe("ProjectsDashboardSurface navigation", () => {
     const live = await screen.findByRole("region", { name: "Agents and channels" });
     expect(within(live).getByText("Live Nexus integration")).toBeTruthy();
     expect(live.textContent).not.toContain("lens.nexus adds this view.");
+  });
+
+  it("joins Back/Forward: a tab or page change records the Control Center's place; a restore applies it without recording (C-005)", async () => {
+    mockGetProject.mockResolvedValue({
+      project: { id: "project-1", name: "Egregore", color: "", purpose: "", description: "", trust_policy: { default_resource_trust: "trusted" } },
+      resources: [], runtime_links: [], sessions: [],
+    });
+    mockRecord.mockClear();
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    render(
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: true, projectId: "project-1" },
+            session: { available: false },
+          },
+          params: { projectId: "project-1" },
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "project-1" } } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+    const nerve = await screen.findByRole("tab", { name: "Nerve Center" });
+    expect(mockRecord).not.toHaveBeenCalled();
+    // Derivation sees the default view as no sub-view.
+    expect(extensionSubViewFor({ kind: "extension-surface", extensionId: "lens.projects", extensionSurfaceId: "projects-dashboard" })).toBeNull();
+    fireEvent.click(nerve);
+    expect(mockRecord).toHaveBeenLastCalledWith({
+      kind: "extension-surface",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "projects-dashboard",
+      params: { projectId: "project-1" },
+      subView: { tab: "nerve-center" },
+    });
+    expect(extensionSubViewFor({ kind: "extension-surface", extensionId: "lens.projects", extensionSurfaceId: "projects-dashboard" }))
+      .toEqual({ tab: "nerve-center" });
+    // Back to Overview (as navigation realizes it): applied, not recorded.
+    mockRecord.mockClear();
+    act(() => requestExtensionSubView({ extensionId: "lens.projects", extensionSurfaceId: "projects-dashboard", params: { projectId: "project-1" } }));
+    expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+    expect(mockRecord).not.toHaveBeenCalled();
+    // Forward to Decisions: applied, not recorded. Another project's request is not taken.
+    act(() => requestExtensionSubView({ extensionId: "lens.projects", extensionSurfaceId: "projects-dashboard", params: { projectId: "project-2" }, subView: { tab: "threads" } }));
+    expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+    act(() => requestExtensionSubView({ extensionId: "lens.projects", extensionSurfaceId: "projects-dashboard", params: { projectId: "project-1" }, subView: { tab: "decisions" } }));
+    expect(screen.getByRole("tab", { name: /^Decisions/ }).getAttribute("aria-selected")).toBe("true");
+    expect(mockRecord).not.toHaveBeenCalled();
+    // A user change after a restore records again.
+    fireEvent.click(screen.getByRole("tab", { name: /comment threads/i }));
+    expect(mockRecord).toHaveBeenLastCalledWith(expect.objectContaining({ subView: { tab: "threads" } }));
   });
 
   it("opens Documents as the Nerve Center tab, and no longer opens a Documents tab beside the Control Center", async () => {

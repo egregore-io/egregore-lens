@@ -6,6 +6,7 @@ import {
   useRef,
   type ReactNode,
 } from "react";
+import { extensionSubViewFor, requestExtensionSubView } from "./extensionSubView";
 import { useStore } from "zustand";
 import {
   isSlotStateAllowed,
@@ -421,6 +422,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
         loadSession: sessionChrome.loadSession,
         resolveExtensionSurfaceTitle: (extensionId, extensionSurfaceId) =>
           getExtensionSurface(extensionId, extensionSurfaceId)?.surface.label,
+        requestExtensionSubView,
         openExtensionSurface: (entry) => {
           const inputs = buildExtensionSurfaceOpenInputs({
             extensionId: entry.extensionId,
@@ -618,6 +620,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
       activePage,
       marketplaceSubView: subViewForPage(marketplaceSubView, activePage),
       paramPolicy: buildParamPolicy,
+      extensionSubView: extensionSubViewFor,
       ...overrides,
     };
   }

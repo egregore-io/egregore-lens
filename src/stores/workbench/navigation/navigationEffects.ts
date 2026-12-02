@@ -38,6 +38,13 @@ export type NavigationEffectDeps = {
   }): void;
   closePane(): void;
   restoreMarketplace(page: "profiles" | "scaffolds", subView: MarketplaceSubViewRef): void;
+  /** Hands an extension-surface ref's sub-view (or its default) to the surface. */
+  requestExtensionSubView?(entry: {
+    extensionId: string;
+    extensionSurfaceId: string;
+    params: Record<string, string | number | boolean>;
+    subView?: Record<string, string | number | boolean>;
+  }): void;
 };
 
 export function createNavigationEffects(deps: NavigationEffectDeps): NavigationEffects {
@@ -73,6 +80,14 @@ export function createNavigationEffects(deps: NavigationEffectDeps): NavigationE
               ? { paneContextBinding: ref.paneContextBinding }
               : {}),
           });
+          if (!ref.chatBinding) {
+            deps.requestExtensionSubView?.({
+              extensionId: ref.extensionId,
+              extensionSurfaceId: ref.extensionSurfaceId,
+              params: ref.params,
+              ...(ref.subView ? { subView: ref.subView } : {}),
+            });
+          }
           return;
         case "app-page":
           deps.openAppPage(ref.page);

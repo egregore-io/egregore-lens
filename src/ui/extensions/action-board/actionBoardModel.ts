@@ -17,7 +17,7 @@ export type ActionOrigin = {
 };
 export type ActionMetadataValue = string | number | boolean | null;
 /** The board's views. "ideas" is the uncounted place (ruling 3); the Projects view is retired (C-094). */
-export type ActionView = "list" | "kanban" | "calendar" | "ideas" | "projects";
+export type ActionView = "list" | "kanban" | "calendar" | "ideas";
 /** Epic, story and ticket are one record with a kind (ruling 2). */
 export type ActionItemKind = "epic" | "story" | "ticket";
 export type CaptureMode = "idle" | "chooser" | "aided";
@@ -552,7 +552,7 @@ function normalizeActionFilter(value: string | undefined): ActionFilter {
 
 /** A retired or unknown view (the old Projects view among them) opens the List. */
 function normalizeActionView(value: string | undefined): ActionView {
-  const views: ActionView[] = ["list", "kanban", "calendar", "ideas", "projects"];
+  const views: ActionView[] = ["list", "kanban", "calendar", "ideas"];
   return views.includes(value as ActionView) ? (value as ActionView) : "list";
 }
 

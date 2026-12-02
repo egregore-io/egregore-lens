@@ -151,3 +151,23 @@
   .lens-board-pick { inline-size: 14px; block-size: 14px; margin: 0; accent-color: var(--lens-text-primary); }
   .lens-abl-row[data-picking] { cursor: pointer; }
 }
+
+@layer lens-features {
+  /* ---------- the project toolbar (C-095, v27): one row ---------- */
+  .lens-board-project-toolbar {
+    display: flex; align-items: center; flex-wrap: wrap; gap: var(--lens-space-2);
+    padding: var(--lens-space-2) var(--lens-space-4);
+    border-block-end: 1px solid var(--lens-border-subtle);
+  }
+  .lens-board-project-toolbar .lens-board-search-wrap { flex: 0 1 12rem; min-inline-size: 8rem; }
+  .lens-board-project-toolbar .lens-abl-filters { flex: 0 1 auto; min-inline-size: 0; }
+  .lens-board-project-toolbar .lens-abl-tb2 { padding: 0; }
+  .lens-board-toolbar-spacer { flex: 1 1 0; min-inline-size: 0; }
+  .lens-board-segment {
+    display: inline-flex; align-items: center; flex: 0 0 auto; gap: 0; padding: 2px;
+    border: 1px solid var(--lens-border-subtle); border-radius: var(--lens-radius-md);
+    background: var(--lens-surface-inset);
+  }
+  .lens-board-segment .lens-board-view-btn { border-radius: var(--lens-radius-sm); }
+  .lens-board-project-toolbar .lens-board-new-btn { flex: 0 0 auto; }
+}

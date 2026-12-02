@@ -111,9 +111,8 @@ export function ActionBoardRail({
     typeof activeParams.project === "string"
       ? activeParams.project
       : "";
-  // A filter applies to the Projects view too, so picking one keeps that
-  // view; from any other view it opens the list, as before.
-  const filterView = activeParams.view === "projects" ? "projects" : "list";
+  // Picking a filter opens the list (the Projects view is retired, C-094).
+  const filterView = "list";
   const openFilter = useCallback(
     (filter: ActionBoardFilter) => {
       openActionBoardRailSurface({

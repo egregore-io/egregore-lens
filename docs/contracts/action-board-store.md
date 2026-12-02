@@ -782,8 +782,18 @@ an instance differs only in where its UI state lives.
 
 ## Projects view
 
-The fourth view (`view=projects`, a restorable route value like `list`,
-`kanban` and `calendar`) is one outline over every project
+**Retired from the board (redesign iteration 2, C-094).** The board's views
+are List, Board and Calendar (and Ideas, the uncounted place); Projects
+Center is the separate destination for every project. An old `view=projects`
+route opens the List. The outline and projects-source modules below are kept
+(with their tests) for reuse; the view component and its seat are gone. The
+project board's one toolbar (C-095) holds search, the quick pills (All with
+its count, Need you, In review, Blocked, Stale) and one Filter menu, the Ideas
+door, List / Board / Calendar, the List's grouping (Status, Stories, Owner,
+Priority) and New ticket.
+
+What follows describes the view as it was. The fourth view (`view=projects`,
+a restorable route value like `list`, `kanban` and `calendar`) was one outline over every project
 (`ActionBoardProjectsView.tsx`; grouping in `actionBoardProjectsOutline.ts`).
 
 - Projects, in the app's project order, come through the bundled-extension

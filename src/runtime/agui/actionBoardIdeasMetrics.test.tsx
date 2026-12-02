@@ -92,7 +92,6 @@ describe("the project board: one counting rule", () => {
     await waitFor(() => expect(tab().getByRole("button", { name: "All: 2 counted" })).toBeTruthy());
     expect(tab().getByRole("button", { name: "All: 2 counted" }).getAttribute("title")).toBe("1 more in columns left out of metrics");
     expect(tab().getByRole("button", { name: "0 in review" })).toBeTruthy();
-    expect(screen.getByTestId("project-tab").querySelector(".lens-board-header-count")?.textContent).toContain("2 open");
     const review = screen.getByTestId("project-tab").querySelector('[data-group="in_review"]') as HTMLElement;
     expect(within(review).getByText("not counted")).toBeTruthy();
   });

@@ -55,7 +55,7 @@ async function openStories() {
     </Bridge>,
   );
   await waitFor(() => expect(root().querySelectorAll(".lens-abl-row").length).toBeGreaterThan(0));
-  fireEvent.change(tab().getByRole("combobox", { name: "Group by" }), { target: { value: "story" } });
+  fireEvent.click(within(tab().getByRole("group", { name: "Group by" })).getByRole("button", { name: "Stories" }));
   await waitFor(() => expect(tab().getByText("Not in a story")).toBeTruthy());
 }
 

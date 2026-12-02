@@ -475,12 +475,17 @@ export function Pie({ done, total }: { done: number; total: number }) {
 
 // --- Summary strip and filter chips -----------------------------------------------
 
+/**
+ * The quick pills (C-097: All with its count, Need you, In review, Blocked,
+ * Stale) and the filters. "tab": a filter chip per field; "toolbar" (the
+ * project toolbar, v27): one Filter menu holding every field; "widget": pills only.
+ */
 export function SummaryAndFilters({ counts, filter, setFilter, items, variant }: {
   counts: ReturnType<typeof summaryCounts>;
   filter: ListFilter;
   setFilter(next: ListFilter): void;
   items: readonly ActionItem[];
-  variant: "tab" | "widget";
+  variant: "tab" | "widget" | "toolbar";
 }) {
   const chip = (key: SummaryFilter, lead: ReactNode, n: number, word: string, extra?: string) => (
     <Button variant="quiet" size="xs" type="button" className={cn("lens-abl-smc", extra)} aria-pressed={filter.summary === key} aria-label={`${n} ${word}`} title={filter.summary === key ? "Click again to clear" : `Show only: ${n} ${word}`}
@@ -490,7 +495,7 @@ export function SummaryAndFilters({ counts, filter, setFilter, items, variant }:
   );
   const options = useMemo(() => filterOptions(items), [items]);
   return (
-    <div className="lens-abl lens-abl-filters">
+    <div className="lens-abl lens-abl-filters" data-variant={variant}>
       <div className="lens-abl-tb2" role="toolbar" aria-label="Summary and filters">
         <div className="lens-abl-sum">
           <Button variant="quiet" size="xs" type="button" className="lens-abl-smc lens-abl-all" aria-pressed={filter.summary === null}
@@ -520,6 +525,8 @@ export function SummaryAndFilters({ counts, filter, setFilter, items, variant }:
               name={(value) => value} chosen={filter.tags} onChange={(tags) => setFilter({ ...filter, tags })} />
             <FilterMenu all label="Filter" icon={<Filter aria-hidden="true" className="lens-abl-i" />} filter={filter} options={options} setFilter={setFilter} />
           </>
+        ) : variant === "toolbar" ? (
+          <FilterMenu all label="Filter" icon={<Filter aria-hidden="true" className="lens-abl-i" />} filter={filter} options={options} setFilter={setFilter} />
         ) : null}
         {listFilterActive(filter) && (
           <Button variant="quiet" size="xs" type="button" className="lens-abl-clear" aria-label="Clear filters" onClick={() => setFilter(EMPTY_LIST_FILTER)}>

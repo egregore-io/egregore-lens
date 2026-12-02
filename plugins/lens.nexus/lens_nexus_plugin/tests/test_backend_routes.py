@@ -960,6 +960,96 @@ def test_thread_load_r2_read_message_refuses_a_previous_login_generation_on_the_
     assert requests == []
 
 
+def test_thread_load_r3_read_message_rechecks_generation_after_capture_before_http(monkeypatch):
+    backend = _backend(monkeypatch)
+    gateway = "http://localhost:19999"
+    message_id = "m_" + "2" * 32
+    before = backend._session_source_generation
+    original_capture = backend._captured_source
+    requests = []
+
+    def response(request):
+        requests.append(request.url.path)
+        return httpx.Response(200, json={"id": message_id, "scope": "thread", "thread": "ops", "body": "not for the retired request"})
+
+    _mock_async_client(monkeypatch, response)
+    async def changed_during_capture(expected_gateway, **kwargs):
+        backend._session_source_generation = "successor-login"
+        return await original_capture(expected_gateway, **kwargs)
+    monkeypatch.setattr(backend, "_captured_source", changed_during_capture)
+    body = bridge_models_module.NexusReadMessageArgs.model_validate({
+        "id": message_id, "expectedGatewayUrl": gateway, "expectedSourceGeneration": before,
+    })
+    with pytest.raises(backend_module.PluginCommandError, match="source"):
+        _run(backend.read_message(body, None))
+    assert requests == []
+
+
+def test_thread_load_read_message_rechecks_generation_at_http_dispatch_boundary(monkeypatch):
+    backend = _backend(monkeypatch)
+    gateway = "http://localhost:19999"
+    message_id = "m_" + "3" * 32
+    before = backend._session_source_generation
+    original_client = backend._client
+    requests = []
+
+    def response(request):
+        requests.append(request.url.path)
+        return httpx.Response(200, json={"id": message_id, "scope": "thread", "thread": "ops", "body": "stale dispatch body"})
+
+    _mock_async_client(monkeypatch, response)
+
+    async def changed_during_client_resolution():
+        client, url = await original_client()
+        backend._session_source_generation = "successor-login"
+        return client, url
+
+    monkeypatch.setattr(backend, "_client", changed_during_client_resolution)
+    body = bridge_models_module.NexusReadMessageArgs.model_validate({
+        "id": message_id,
+        "expectedGatewayUrl": gateway,
+        "expectedSourceGeneration": before,
+    })
+    with pytest.raises(backend_module.PluginCommandError, match="source"):
+        _run(backend.read_message(body, None))
+    assert requests == []
+
+
+def test_thread_load_read_message_rechecks_generation_after_pooled_client_before_http(monkeypatch):
+    backend = _backend(monkeypatch)
+    gateway = "http://localhost:19999"
+    message_id = "m_" + "4" * 32
+    before = backend._session_source_generation
+    original_pooled_client = backend._pooled_client
+    dispatched = []
+
+    async def changed_during_pooled_client():
+        client, url = await original_pooled_client()
+
+        async def fail_send(*_args, **_kwargs):
+            dispatched.append(True)
+            raise AssertionError("stale generation dispatched pooled HTTP request")
+
+        monkeypatch.setattr(client, "send", fail_send)
+        monkeypatch.setattr(client, "get", fail_send)
+        backend._session_source_generation = "successor-login"
+        return client, url
+
+    monkeypatch.setattr(backend, "_pooled_client", changed_during_pooled_client)
+    body = bridge_models_module.NexusReadMessageArgs.model_validate({
+        "id": message_id,
+        "expectedGatewayUrl": gateway,
+        "expectedSourceGeneration": before,
+    })
+    try:
+        with pytest.raises(backend_module.PluginCommandError, match="source"):
+            _run(backend.read_message(body, None))
+        assert dispatched == []
+    finally:
+        for client in list(backend._http_pool.values()):
+            _run(client.aclose())
+
+
 def test_thread_load_review_pool_key_matches_built_client_across_gateway_change(monkeypatch):
     backend = _backend(monkeypatch)
     a, b = "http://localhost:19999", "http://localhost:20000"

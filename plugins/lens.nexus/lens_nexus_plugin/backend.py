@@ -761,14 +761,30 @@ class _IntegrationTransport:
     dispatch only; an uncertain write is reported, never retried."""
 
     def __init__(
-        self, backend: "NexusBackend", gateway: str, auth: NexusAuth, *, captured: bool = False
+        self,
+        backend: "NexusBackend",
+        gateway: str,
+        auth: NexusAuth,
+        *,
+        captured: bool = False,
+        expected_source_generation: str | None = None,
     ) -> None:
         self._backend = backend
         self.gateway = gateway
         self._auth = auth
         self._captured = captured
+        self._expected_source_generation = expected_source_generation
         scope = backend._control_scope
         self._control_scope = scope if scope and auth.bearer and backend._control_auth.bearer(scope) == auth.bearer else None
+
+    def _check_source_generation(self, stage: str = "before dispatch") -> None:
+        if (
+            self._expected_source_generation is not None
+            and self._expected_source_generation != self._backend._session_source_generation
+        ):
+            raise PluginCommandError(
+                f"Gateway source generation changed {stage}", kind="upstream"
+            )
 
     async def _check_control_auth(self) -> None:
         if self._control_scope is not None:
@@ -792,12 +808,20 @@ class _IntegrationTransport:
         anonymous: bool = False,
     ) -> Any:
         await self._check_control_auth()
+        self._check_source_generation("before dispatch")
+        generation_kwargs = (
+            {"expected_source_generation": self._expected_source_generation}
+            if self._expected_source_generation is not None
+            else {}
+        )
         if self._captured:
             payload = await self._backend._get(
                 path, params=params, anonymous=anonymous,
                 captured_scope=(self.gateway, self._auth),
+                **generation_kwargs,
             )
             await self._backend._check_captured_source(self.gateway, self._auth)
+            self._check_source_generation("during read")
             return payload
         parts = path.split("/")
         exact_session_models = (
@@ -809,10 +833,15 @@ class _IntegrationTransport:
         if exact_session_models or (path == "/api/conversation/prompt" and params and (
             "expectedSessionId" in params or "eventsAfter" in params
         )):
-            return await self._backend._get(path, params=params, anonymous=anonymous, captured_scope=(self.gateway, self._auth))
+            return await self._backend._get(
+                path, params=params, anonymous=anonymous,
+                captured_scope=(self.gateway, self._auth),
+                **generation_kwargs,
+            )
         return await self._backend._get(
             path, params=params, anonymous=anonymous,
-            **({"captured_scope": (self.gateway, self._auth)} if self._control_scope else {})
+            **({"captured_scope": (self.gateway, self._auth)} if self._control_scope else {}),
+            **generation_kwargs,
         )
 
     async def post(self, path: str, payload: dict[str, Any]) -> Any:
@@ -940,11 +969,20 @@ class NexusBackend:
         return client
 
     async def _captured_source(
-        self, expected_gateway_url: str, *, mismatch: str = "thread gateway no longer matches the captured gateway"
+        self,
+        expected_gateway_url: str,
+        *,
+        mismatch: str = "thread gateway no longer matches the captured gateway",
+        expected_source_generation: str | None = None,
     ) -> tuple[Nexus, str, NexusAuth]:
         """`_source_client` with a selector, also returning the captured
         Gateway URL and auth for callers that subscribe on that source."""
         portable = await self._nexus()
+        if (
+            expected_source_generation is not None
+            and expected_source_generation != self._session_source_generation
+        ):
+            raise PluginCommandError("Gateway source generation changed before read", kind="upstream")
         # `_nexus()` set the key of the client it returned synchronously, with
         # no await since: (resolved URL as the HTTP client will use it, bearer,
         # cookie, csrf).
@@ -960,7 +998,13 @@ class NexusBackend:
         client = Nexus(
             gateway=url,
             auth=auth,
-            http_transport=_IntegrationTransport(self, url, auth, captured=True),
+            http_transport=_IntegrationTransport(
+                self,
+                url,
+                auth,
+                captured=True,
+                expected_source_generation=expected_source_generation,
+            ),
         )
         return client, url, auth
 
@@ -1442,7 +1486,18 @@ class NexusBackend:
         params: dict[str, Any] | None = None,
         anonymous: bool = False,
         captured_scope: tuple[str, NexusAuth] | None = None,
+        expected_source_generation: str | None = None,
     ) -> Any:
+        def _check_source_generation(stage: str = "before dispatch") -> None:
+            if (
+                expected_source_generation is not None
+                and expected_source_generation != self._session_source_generation
+            ):
+                raise PluginCommandError(
+                    f"Gateway source generation changed {stage}", kind="upstream"
+                )
+
+        _check_source_generation("before dispatch")
         pooled = (
             not anonymous
             and httpx.AsyncClient is _REAL_ASYNC_CLIENT
@@ -1450,6 +1505,7 @@ class NexusBackend:
         )
         if pooled:
             client, url = await self._pooled_client()
+            _check_source_generation("before dispatch")
         else:
             client, url = await self._client()
         if anonymous:
@@ -1467,6 +1523,7 @@ class NexusBackend:
             client.headers.get("Authorization") or client.headers.get("Cookie")
         )
         async def _dispatch(http_client: httpx.AsyncClient) -> httpx.Response:
+            _check_source_generation("before dispatch")
             if captured_scope is not None:
                 gateway, auth = captured_scope
                 outgoing = http_client.build_request("GET", path, params=params or {})
@@ -1477,6 +1534,8 @@ class NexusBackend:
                     for key in ("authorization", "cookie", "x-nexus-csrf")
                 ):
                     raise PluginCommandError("queue read HTTP scope changed after client construction", kind="upstream")
+                # Recheck right before the wire send with no awaits remaining.
+                _check_source_generation("before dispatch")
                 # Send the inspected immutable request, without a second ambient header/URL build.
                 return await http_client.send(outgoing, auth=None, follow_redirects=False)
             return await http_client.get(path, params=params or {})
@@ -1493,6 +1552,7 @@ class NexusBackend:
             raise _GatewayOffline(
                 f"nexus gateway unreachable at {url}: {err}", url, kind="upstream"
             ) from err
+        _check_source_generation("during read")
         if response.status_code >= 400:
             if response.status_code >= 500:
                 message = f"nexus gateway {response.status_code} on {path}: {response.text[:200]}"
@@ -2435,9 +2495,32 @@ class NexusBackend:
         ):
             raise PluginCommandError("Gateway source generation changed before read", kind="upstream")
         if body.expected_gateway_url:
-            client, _gateway, _auth = await self._captured_source(body.expected_gateway_url)
+            client, _gateway, _auth = await self._captured_source(
+                body.expected_gateway_url,
+                expected_source_generation=body.expected_source_generation,
+            )
         else:
             client = await self._nexus()
+            if body.expected_source_generation is not None and isinstance(client, Nexus):
+                scope = getattr(self, "_portable_scope", None)
+                if scope is not None and scope[0] == client.configured_gateway:
+                    url, bearer, cookie, csrf = scope
+                    auth = NexusAuth(bearer=bearer, human_cookie=cookie, csrf_token=csrf, gateway=url)
+                    client = Nexus(
+                        gateway=url,
+                        auth=auth,
+                        http_transport=_IntegrationTransport(
+                            self,
+                            url,
+                            auth,
+                            expected_source_generation=body.expected_source_generation,
+                        ),
+                    )
+        if (
+            body.expected_source_generation is not None
+            and body.expected_source_generation != self._session_source_generation
+        ):
+            raise PluginCommandError("Gateway source generation changed before read", kind="upstream")
         message = await client.messages.read(body.id)
         if (
             body.expected_source_generation is not None

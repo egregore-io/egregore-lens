@@ -30,6 +30,8 @@ from lens.schemas import (
     ActionItemAssociationsResult,
     ActionItemCreateArgs,
     ActionItemDeleteArgs,
+    ActionItemsGroupIntoStoryArgs,
+    ActionItemsGroupIntoStoryResult,
     ActionItemDocument,
     ActionItemDocumentAddArgs,
     ActionItemDocumentImageResult,
@@ -372,6 +374,14 @@ class ProjectsService(CommandService):
         """wire: projects.action_item_delete"""
         from lens.domains.projects.action_items import action_item_delete_impl
         return await action_item_delete_impl(body, app_handle)
+
+    @register_command
+    async def action_items_group_into_story(
+        self, body: ActionItemsGroupIntoStoryArgs, app_handle: "AppHandle"
+    ) -> ActionItemsGroupIntoStoryResult:
+        """wire: projects.action_items_group_into_story"""
+        from lens.domains.projects.action_items import action_items_group_into_story_impl
+        return await action_items_group_into_story_impl(body, app_handle)
 
     @register_command
     async def action_item_updates_list(

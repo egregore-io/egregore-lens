@@ -300,6 +300,44 @@ nothing enumerates other projects' columns for them.
   - a refusal leaves no ticket, keeps the capture open and shows the store's
     message.
 
+## Count in metrics and Ideas (redesign iteration 2)
+
+Rulings of 2 Dec 2026 (Earl): Later is out of every count and lives in Ideas;
+the user's own columns carry a "Count in metrics" switch.
+
+- **The column flag.** `action_columns.counts_in_metrics INTEGER` (additive,
+  nullable). `NULL` (every row stored before the flag) and `1` are counted;
+  `0` is not. Served as `ActionColumn.counts_in_metrics: bool` (default
+  `true`; a built-in scope reads `true`). `action_column_create` and
+  `action_column_update` take an optional `counts_in_metrics: bool`; other
+  edits keep it; an update that changes it reports `countsInMetrics` in its
+  `{kind: "column", change: "updated"}` event. Turning it off never moves or
+  hides a ticket: the column and its tickets stay on the board, marked "not
+  counted".
+- **Ideas.** `ActionItem.idea: bool` (in `item_json`, default `false`). An
+  idea is a record like any ticket (it keeps its id, alias, updates and
+  discussion), off every board view (List, Board, Calendar) and out of every
+  count until it is promoted. Rules, checked in the write transaction:
+  - an idea has no story: creating one with a parent is refused; moving a
+    subtask into Ideas detaches it in the same write (an echoed parent, as
+    the board sends whole items, is not a request; naming another parent is
+    refused);
+  - a story with subtasks cannot move into Ideas (detach or move them first);
+  - an idea cannot be a parent (adding a subtask under it is refused).
+  Promote is one update: `{idea: false, kind, status}` (a column of the
+  idea's board). Discard is the ordinary delete.
+- **The one counting rule.** `countsInMetrics(item)` in
+  `src/stores/actionColumns/actionColumns.ts`: false when the ticket is in
+  Ideas or its column has the flag off; a column not read yet, or an id the
+  board lacks, counts (nothing is invented). `countedActionItems(items, all)`
+  applies it after the subtask rule (stories and standalone tickets only), so
+  every aggregate that already counted through it obeys it alike: the board
+  header, the quick pills ("All" by `countedActionItems`; Needs you, In
+  review, Blocked and Stale skip uncounted tickets and a pill filter never
+  shows one), the scope rail's counts, the Overview panel's rows and the
+  dashboard widget. The Control Center Overview and the 24-hour report read
+  the same helper.
+
 ## Stories and subtasks
 
 A board card is a user story; the slices it is delivered in are its

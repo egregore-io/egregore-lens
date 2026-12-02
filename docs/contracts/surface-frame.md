@@ -27,6 +27,12 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
 - A surface alone in main has its row seated in the app header's title
   slot (H0's seat). A pane of a split in main draws its own row under the
   header. The app header's title slot is empty while main is split.
+- v23 rail header: the right rail's tab strip is its header. A lone rail
+  pane (no pair, not expanded) has its row seated at the end of the strip,
+  without its identity (the tab names it): the pane's items, then the
+  corner capsule. It draws no second row of its own. When two rail panes
+  are paired in a split, each draws its own row; an expanded rail pane
+  draws its own row too, so Restore is on it.
 - A surface never draws expand, split, pop out, dock or close.
 
 ## Invariants

@@ -92,3 +92,28 @@ it("dismisses the right overlay on a press outside it", () => {
   act(() => { fireEvent.pointerDown(document.body); });
   expect(harness.side()).toBeNull();
 });
+
+it("widens the right rail while two of its panes sit side by side, and only then", () => {
+  const harness = mount();
+  const flex = () => harness.side()?.style.flex ?? "";
+  const base = flex();
+  const right = harness.layout.state.regions.right;
+  expect(base).toBe(`0 0 ${right.size * 100}%`);
+  act(() => {
+    harness.layout.splitSurface(right.activeSurfaceId!, "row", { kind: "terminal", title: "Terminal B", regionAffinity: "right" });
+  });
+  expect(harness.side()?.dataset.railPair).toBe("row");
+  expect(flex()).toBe(`0 0 ${Math.min(right.size * 1.75, 0.58) * 100}%`);
+  // The saved size is unchanged.
+  expect(harness.layout.state.regions.right.size).toBe(right.size);
+});
+
+it("does not widen the right rail for panes stacked one above the other", () => {
+  const harness = mount();
+  const right = harness.layout.state.regions.right;
+  act(() => {
+    harness.layout.splitSurface(right.activeSurfaceId!, "column", { kind: "terminal", title: "Terminal B", regionAffinity: "right" });
+  });
+  expect(harness.side()?.dataset.railPair).toBeUndefined();
+  expect(harness.side()?.style.flex).toBe(`0 0 ${right.size * 100}%`);
+});

@@ -29,6 +29,7 @@ import { DEFAULT_HEADER_CHROME, buildChromeContract } from "@/ui/workbench/contr
 import { TiledRegion } from "@/ui/workbench/layout/TiledRegion";
 import { FloatingSurfaceLayer } from "@/ui/workbench/layout/FloatingSurfaceLayer";
 import { RailRegion } from "@/ui/workbench/layout/RailRegion";
+import { SurfaceFrameRailSeat } from "../SurfaceFrameRailSeat";
 import { SurfaceFrame } from "../SurfaceFrame";
 import { SurfaceFrameHeaderSeat } from "../SurfaceFrameHeaderSeat";
 import {
@@ -164,16 +165,25 @@ describe("the general header: same controls in every placement, by policy", () =
     state = openSurface(state, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab" }, ids).state;
     state = restoreRegion(state, "right", ids);
     const port = mockPort(state);
+    const railSurface = state.surfaces[state.regions.right.activeSurfaceId!]!;
     render(
-      <TiledRegion
-        renderContext={renderContext("right")}
-        node={state.regions.right.tree!}
-        port={port}
-        renderSurface={(s) => <DeclaringSurface id={s.id} />}
-        activeSurfaceId={state.regions.right.activeSurfaceId}
-      />,
+      <>
+        <TiledRegion
+          renderContext={renderContext("right")}
+          node={state.regions.right.tree!}
+          port={port}
+          renderSurface={(s) => <DeclaringSurface id={s.id} />}
+          activeSurfaceId={state.regions.right.activeSurfaceId}
+        />
+        {/* The app header seats a lone rail pane's row at the end of the tab strip. */}
+        <SurfaceFrameRailSeat surface={railSurface} port={port} />
+      </>,
     );
-    const row = document.querySelector<HTMLElement>('[data-surface-frame-row="rail"]')!;
+    // v23 B-074: the tab strip is the rail's header; the pane draws no second row.
+    expect(document.querySelector('[data-surface-frame="rail"] [data-surface-frame-row]')).toBeNull();
+    const row = document.querySelector<HTMLElement>('[data-seat="rail-strip"]')!;
+    expect(row.dataset.surfaceFrameRow).toBe("rail");
+    expect(row.querySelector("[data-frame-identity]")).toBeNull();
     expect(generalLabels(row)).toEqual(["split-right", "expand", "pop-out", "more", "close"]);
   });
 
@@ -322,6 +332,7 @@ describe("the individual part: declared items render in every placement", () => 
           renderSurface={(s) => <DeclaringSurface id={s.id} />} activeSurfaceId={split.activeSurfaceId} />
         <TiledRegion renderContext={renderContext("right")} node={state.regions.right.tree!} port={mockPort(state)}
           renderSurface={(s) => <DeclaringSurface id={s.id} />} activeSurfaceId={railId} />
+        <SurfaceFrameRailSeat surface={state.surfaces[railId]!} port={mockPort(state)} />
         <FloatingSurfaceLayer chrome={buildChromeContract({ layout: floated })} port={mockPort(floated)}
           renderSurface={(s) => <DeclaringSurface id={s.id} />} />
         <SurfaceFrame frameKey="win" placement="window" title="Win" policy={() => ({ placement: "window", title: "Win", handlers: {} })}>
@@ -338,7 +349,10 @@ describe("the individual part: declared items render in every placement", () => 
       expect(state, row.dataset.surfaceFrameRow).not.toBeNull();
       expect(state!.textContent).toContain("working");
       expect(row.querySelector('[data-frame-item="edit"][data-kind="tool"]')).not.toBeNull();
-      expect(row.querySelector("[data-frame-title]")!.textContent).toMatch(/^Declared /);
+      // The rail strip seat leaves the name to the tab.
+      if (row.dataset.seat !== "rail-strip") {
+        expect(row.querySelector("[data-frame-title]")!.textContent).toMatch(/^Declared /);
+      }
     }
   });
 
@@ -377,9 +391,13 @@ describe("keyboard reachability", () => {
     let state = createDefaultLayout(ids);
     state = openSurface(state, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab" }, ids).state;
     state = restoreRegion(state, "right", ids);
+    const port = mockPort(state);
     render(
-      <TiledRegion renderContext={renderContext("right")} node={state.regions.right.tree!} port={mockPort(state)}
-        renderSurface={(s) => <DeclaringSurface id={s.id} />} activeSurfaceId={state.regions.right.activeSurfaceId} />,
+      <>
+        <TiledRegion renderContext={renderContext("right")} node={state.regions.right.tree!} port={port}
+          renderSurface={(s) => <DeclaringSurface id={s.id} />} activeSurfaceId={state.regions.right.activeSurfaceId} />
+        <SurfaceFrameRailSeat surface={state.surfaces[state.regions.right.activeSurfaceId!]!} port={port} />
+      </>,
     );
     const row = document.querySelector<HTMLElement>('[data-surface-frame-row="rail"]')!;
     for (const button of general(row)!.querySelectorAll("button")) {

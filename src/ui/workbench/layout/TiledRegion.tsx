@@ -144,7 +144,10 @@ export function TiledRegion({
           placement={placement}
           port={port}
           // Alone in main, the row is seated in the app header's title slot.
-          seat={placement === "main" ? "header" : "tile"}
+          // Alone in the right rail (no pair), it is seated at the end of
+          // the rail's tab strip, which is the rail's header (v23 B-074).
+          // Expanded, a rail pane keeps its own row so Restore is on it.
+          seat={placement === "main" || (placement === "rail" && isRoot && !isMaximized) ? "header" : "tile"}
           expanded={isMaximized}
           onFocus={() => port.focusSurface(surface.id)}
         >

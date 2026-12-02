@@ -124,7 +124,7 @@ test("RegionFrame renders nothing for a closed region", () => {
   assert.equal(markup, "", "closed region renders empty");
 });
 
-test("right region tile wears the frame row: identity plus general controls", () => {
+test("a lone right-rail tile leaves its row to the tab strip seat (v23: no second row)", () => {
   const ids = createIdFactory();
   const state = restoreRegion(createDefaultLayout(ids), "right", ids);
   const chrome = buildChromeContract({ layout: state });
@@ -138,9 +138,10 @@ test("right region tile wears the frame row: identity plus general controls", ()
     />,
   );
 
-  assert.ok(markup.includes('data-surface-frame-row="rail"'));
+  assert.ok(!markup.includes('data-surface-frame-row="rail"'));
+  assert.ok(markup.includes('data-frame-seat="header"'));
   assert.ok(markup.includes("lens-region-header-offset"));
-  assert.ok(markup.includes("data-frame-title"));
+  assert.ok(!markup.includes("data-frame-title"));
   assert.ok(markup.includes("Files body"));
 });
 
@@ -170,7 +171,8 @@ test("tabbed right region renders the active tab surface", () => {
 
   assert.ok(markup.includes("Context body"));
   assert.ok(!markup.includes("Files body"));
-  assert.ok(markup.includes('aria-label="Expand"'));
+  // The active tab's controls are seated in the tab strip (app header), not the tile.
+  assert.ok(!markup.includes('aria-label="Expand"'));
 });
 
 test("a lone main surface seats its row in the app header (no row in the tile)", () => {

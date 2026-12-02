@@ -616,4 +616,21 @@
     background: var(--lens-accent-wash);
     color: var(--lens-accent);
   }
+
+  /* v23 rail header: the active rail pane's items and corner capsule, seated
+     at the end of the tab strip. It may shrink; the row folds by its own
+     width into ⋯ like any frame row. */
+  .lens-header-rail-seat {
+    display: flex;
+    flex: 0 1 auto;
+    min-width: 0;
+    align-items: center;
+    pointer-events: auto;
+  }
+
+  .lens-header-rail-seat > .lens-surface-frame-row {
+    min-width: 0;
+    border-bottom: 0;
+    background: transparent;
+  }
 }

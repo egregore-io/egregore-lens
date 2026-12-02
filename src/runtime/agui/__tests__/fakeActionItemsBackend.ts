@@ -290,6 +290,8 @@ export function createFakeActionItemsBackend() {
     failDelete: null as Error | null,
     holdDeletes: false,
     heldDeletes: [] as Array<() => void>,
+    holdGroups: false,
+    heldGroups: [] as Array<() => void>,
     /** Every command received, in order (to prove what was and was not called). */
     calls: [] as Array<{ command: string; args: Record<string, unknown> }>,
     /** When set, projects.action_decisions_list rejects with it. */
@@ -750,7 +752,13 @@ export function createFakeActionItemsBackend() {
           if (!item) fail(command, `ticket not found: ${id}`);
           if ((item.egregoreProjectId ?? "") !== projectId) fail(command, `${item.ref ?? id} is in another project: a story holds tickets of its own project`);
           if (item.idea) fail(command, `${item.ref ?? id} is in Ideas: promote it first`);
+          const seen = (args.expected_updated_at as Record<string, number> | undefined)?.[id];
+          if (seen !== undefined && item.updatedAt !== seen) fail(command, `${item.ref ?? id} changed since you picked it: nothing was grouped. Review it and pick again.`);
+          if (item.parent_id && (args.expected_parent_ids as Record<string, string> | undefined)?.[id] !== item.parent_id) {
+            fail(command, `${item.ref ?? id} is already in a story: nothing was grouped`);
+          }
         }
+        if (state.holdGroups) await new Promise<void>((resolve) => state.heldGroups.push(resolve));
         state.clock += 1000;
         const storyId = `story-${state.clock}`;
         const story = {
@@ -761,7 +769,8 @@ export function createFakeActionItemsBackend() {
         } as PersistedActionItem;
         table.set(storyId, story);
         const items = ids.map((id) => {
-          const next = { ...table.get(id)!, parent_id: storyId, updatedAt: state.clock };
+          const previous = table.get(id)!;
+          const next = { ...previous, parent_id: storyId, updatedAt: Math.max(state.clock, previous.updatedAt + 1) };
           table.set(id, next);
           return projectItemUpdates(next);
         });
@@ -1086,6 +1095,9 @@ export function createFakeActionItemsBackend() {
     releaseHeld(count = Number.POSITIVE_INFINITY) {
       for (const resolve of state.held.splice(0, count)) resolve();
     },
+    releaseHeldGroups(count = Number.POSITIVE_INFINITY) {
+      for (const resolve of state.heldGroups.splice(0, count)) resolve();
+    },
     releaseHeldDeletes(count = Number.POSITIVE_INFINITY) {
       for (const resolve of state.heldDeletes.splice(0, count)) resolve();
     },
@@ -1152,6 +1164,8 @@ export function createFakeActionItemsBackend() {
       state.failTrackList = null;
       state.failDelete = null;
       state.holdDeletes = false;
+      state.holdGroups = false;
+      state.heldGroups = [];
       state.heldDeletes = [];
       state.trackListCalls = 0;
       state.holdTracks = false;

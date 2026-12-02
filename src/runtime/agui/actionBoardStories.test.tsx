@@ -119,12 +119,49 @@ describe("the project board's List by Stories", () => {
     fireEvent.click(within(loose()).getByRole("button", { name: "Create story" }));
     await waitFor(() => {
       const call = backend.state.calls.find((entry) => entry.command === "projects.action_items_group_into_story");
-      expect(call?.args).toEqual({ project_id: "p1", title: "Window polish", item_ids: ["l1", "l2"] });
+      // Fenced at the write door with the snapshot each ticket was picked from.
+      expect(call?.args).toEqual({ project_id: "p1", title: "Window polish", item_ids: ["l1", "l2"], expected_updated_at: { l1: 6, l2: 5 } });
     });
     await waitFor(() => expect(tab().getByText("Window polish")).toBeTruthy());
     const story = tab().getByText("Window polish").closest("section") as HTMLElement;
     expect(Array.from(story.querySelectorAll(".lens-abl-tt")).map((node) => node.textContent).sort()).toEqual(["Loose one", "Loose two"]);
     expect(root().querySelector('[data-group="loose"]')!.querySelectorAll(".lens-abl-row")).toHaveLength(0);
+  });
+
+  // Bob's source hold (32dd21dd, P1): a repeat while a create is in flight
+  // sends nothing; one story, and the tickets stay in it.
+  it("sends one write for a repeated Create story while the first is in flight", async () => {
+    await openStories();
+    backend.state.holdGroups = true;
+    const loose = () => root().querySelector('[data-group="loose"]') as HTMLElement;
+    fireEvent.click(within(loose()).getByRole("button", { name: "Group into a story…" }));
+    fireEvent.click(within(loose()).getByRole("checkbox", { name: "Pick T-13 Loose one" }));
+    const name = within(loose()).getByRole("textbox", { name: "Story name" });
+    fireEvent.change(name, { target: { value: "Window polish" } });
+    fireEvent.click(within(loose()).getByRole("button", { name: "Create story" }));
+    fireEvent.keyDown(name, { key: "Enter" });
+    fireEvent.keyDown(name, { key: "Enter" });
+    expect((within(loose()).getByRole("button", { name: "Creating…" }) as HTMLButtonElement).disabled).toBe(true);
+    await flush();
+    const groups = () => backend.state.calls.filter((entry) => entry.command === "projects.action_items_group_into_story");
+    expect(groups()).toHaveLength(1);
+    backend.releaseHeldGroups();
+    await waitFor(() => expect(tab().getByText("Window polish")).toBeTruthy());
+    expect(groups()).toHaveLength(1);
+    expect([...backend.table.values()].filter((entry) => entry.kind === "story" && entry.title === "Window polish")).toHaveLength(1);
+  });
+
+  it("is refused at the write door when a picked ticket changed meanwhile, and says so", async () => {
+    await openStories();
+    const loose = () => root().querySelector('[data-group="loose"]') as HTMLElement;
+    fireEvent.click(within(loose()).getByRole("button", { name: "Group into a story…" }));
+    fireEvent.click(within(loose()).getByRole("checkbox", { name: "Pick T-13 Loose one" }));
+    // Another writer edits the ticket after it was picked.
+    backend.table.set("l1", { ...backend.table.get("l1")!, updatedAt: 99 });
+    fireEvent.change(within(loose()).getByRole("textbox", { name: "Story name" }), { target: { value: "Late" } });
+    fireEvent.click(within(loose()).getByRole("button", { name: "Create story" }));
+    await waitFor(() => expect(tab().getByRole("alert").textContent).toContain("changed since you picked it"));
+    expect(backend.table.get("l1")!.parent_id ?? null).toBeNull();
   });
 
   it("marks a subtask with its story's chip in the Status grouping", async () => {

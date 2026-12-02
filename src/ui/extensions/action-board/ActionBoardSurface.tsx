@@ -924,6 +924,9 @@ function ProjectToolbar({ project, params, writeParams, items, filter, setFilter
   // A locked board's route never carries its project: the lock does.
   const write = (patch: Record<string, unknown>) =>
     writeParams({ filter: route.filter, q: route.search, view: route.view, group: grouping, ...patch });
+  // Track Overview shows no view: choosing one (Ideas included) leaves it for
+  // the whole board, so every control in this row does what it says.
+  const chooseView = (view: ActionView) => write(route.routeTrack === "overview" ? { view, track: "all" } : { view });
   return (
     <div className="lens-board-project-toolbar" role="toolbar" aria-label={`${project.name} board`}>
       <div className="lens-board-search-wrap u-relative">
@@ -933,8 +936,8 @@ function ProjectToolbar({ project, params, writeParams, items, filter, setFilter
       </div>
       <SummaryAndFilters counts={counts} items={items} filter={filter} setFilter={setFilter} variant="toolbar" />
       <span className="lens-board-toolbar-spacer" />
-      <IdeasDoor view={route.view} count={ideaCount} onChoose={(view) => write({ view })} />
-      <ActionBoardViewToggles className="lens-board-segment" toggles={VIEW_TOGGLES} view={route.view} onChoose={(view) => write({ view })} />
+      <IdeasDoor view={route.routeTrack === "overview" ? "list" : route.view} count={ideaCount} onChoose={chooseView} />
+      <ActionBoardViewToggles className="lens-board-segment" toggles={VIEW_TOGGLES} view={route.view} onChoose={chooseView} />
       {route.view === "list" ? (
         <div className="lens-board-segment" role="group" aria-label="Group by">
           {GROUPINGS.map(({ id, label }) => (

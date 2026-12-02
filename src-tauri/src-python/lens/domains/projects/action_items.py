@@ -904,6 +904,17 @@ async def action_items_group_into_story_impl(
                 raise RuntimeError(f"{label} is a {payload['kind']}: only tickets become subtasks")
             if _subtask_count(conn, item_id):
                 raise RuntimeError(f"{label} has subtasks of its own: subtasks have one level")
+            # Fenced against the snapshot the person picked from: a ticket
+            # changed since (a repeat submit included) is refused, and one
+            # that already has a story moves only when the write names that
+            # story as explicit intent. A repeat never makes a second story.
+            stored = _normalize_action_item_dict(payload)
+            expected_at = body.expected_updated_at.get(item_id)
+            if expected_at is not None and stored["updatedAt"] != expected_at:
+                raise RuntimeError(f"{label} changed since you picked it: nothing was grouped. Review it and pick again.")
+            current_parent = stored.get("parent_id")
+            if current_parent and body.expected_parent_ids.get(item_id) != current_parent:
+                raise RuntimeError(f"{label} is already in a story: nothing was grouped")
             rows.append((item_id, payload, row[1]))
         columns = ColumnsCache(conn)
         scope = columns.get(project_id)
@@ -922,9 +933,11 @@ async def action_items_group_into_story_impl(
         story_ref = _upsert_action_item(conn, story)
         grouped: list[ActionItem] = []
         for item_id, payload, ref_number in rows:
-            _patch_stored_item(conn, item_id, payload, {"parent_id": story["id"], "updatedAt": now_ms})
+            # Each ticket's write clock only moves forward (as every update: max(now, previous + 1)).
+            written_at = max(now_ms, _normalize_action_item_dict(payload)["updatedAt"] + 1)
+            _patch_stored_item(conn, item_id, payload, {"parent_id": story["id"], "updatedAt": written_at})
             conn.execute("UPDATE action_items SET parent_id = ? WHERE id = ?", (story["id"], item_id))
-            stored = _normalize_action_item_dict({**payload, "parent_id": story["id"], "updatedAt": now_ms})
+            stored = _normalize_action_item_dict({**payload, "parent_id": story["id"], "updatedAt": written_at})
             grouped.append(served_item(columns, _action_item_model(stored, ref_number)))
         served_story = served_item(columns, _action_item_model(story, story_ref))
     emit_change(

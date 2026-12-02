@@ -60,11 +60,23 @@ export function ActionBoardIdeas({ ideas, scope, projectName, projectLabel }: {
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { input.current?.focus({ preventScroll: true }); }, []);
 
-  const jot = (title: string) => {
+  // A jot is kept, apart from the field, until the store confirms it: the
+  // field is free for the next idea at once, and a refused save stays shown
+  // (with Retry) instead of vanishing.
+  const [jots, setJots] = useState<ReadonlyArray<{ key: number; title: string; failed: boolean }>>([]);
+  const jotKey = useRef(0);
+  const jot = (title: string, key = ++jotKey.current) => {
     const intent = captureBoardIntent(scope ?? "", "");
     setError(null);
-    reportBoardGesture(intent, createBoardTicket(intent, projectName, { title, idea: true }), setError, backendRefusalText);
+    setJots((current) => [{ key, title, failed: false }, ...current.filter((entry) => entry.key !== key)]);
+    const pending = createBoardTicket(intent, projectName, { title, idea: true });
+    pending.then(
+      () => setJots((current) => current.filter((entry) => entry.key !== key)),
+      () => setJots((current) => current.map((entry) => entry.key === key ? { ...entry, failed: true } : entry)),
+    );
+    reportBoardGesture(intent, pending, setError, backendRefusalText);
   };
+  const dropJot = (key: number) => setJots((current) => current.filter((entry) => entry.key !== key));
   const run = (item: ActionItem, write: (intent: BoardIntent) => Promise<unknown>) => {
     const intent = captureBoardIntent(item.egregoreProjectId || "", item.id);
     setError(null);
@@ -110,6 +122,29 @@ export function ActionBoardIdeas({ ideas, scope, projectName, projectLabel }: {
         <kbd>Enter</kbd>
       </label>
       {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
+      {jots.length ? (
+        <ul className="lens-board-ideas-list" aria-label="Ideas not saved yet">
+          {jots.map((entry) => (
+            <li key={entry.key} className="lens-board-idea" data-pending={entry.failed ? "failed" : "saving"}>
+              <span className="lens-board-idea-main">
+                <span className="lens-board-idea-dot" aria-hidden="true" />
+                <span className="lens-board-idea-title">{entry.title}</span>
+              </span>
+              <span className="lens-board-idea-meta">{entry.failed ? "Not saved" : "Saving…"}</span>
+              <span className="lens-board-idea-acts" data-shown={entry.failed || undefined}>
+                {entry.failed ? (
+                  <>
+                    <Button variant="outline" size="xs" type="button" aria-label={`Retry ${entry.title}`} onClick={() => jot(entry.title, entry.key)}>Retry</Button>
+                    <IconButton variant="ghost" size="icon-xs" type="button" aria-label={`Drop ${entry.title}`} title="Drop" onClick={() => dropJot(entry.key)}>
+                      <Trash2 aria-hidden="true" />
+                    </IconButton>
+                  </>
+                ) : null}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {ideas.length ? (
         <ul className="lens-board-ideas-list">
           {ideas.map((item) => (

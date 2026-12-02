@@ -59,6 +59,7 @@ import {
 } from "@/ports/comments/CommentsPort";
 
 export const THREAD_PAGE_SIZE = 10;
+export const FILTERED_THREAD_PAGE_SIZE = 50;
 export const ENTRY_PAGE_SIZE = 20;
 export const OLDER_ENTRIES_PAGE_SIZE = 50;
 /** Max concurrent recipient reads per panel (leaves headroom on the shared 96-slot bridge). */
@@ -365,6 +366,66 @@ function freshThread(thread: CommentThreadView, page?: CommentThreadPageView): C
     deliveryNotices: {},
     recipientNotices: {},
   };
+}
+
+/**
+ * Apply inline recipients/repliers carried on a thread page when no membership
+ * change or membership write raced the read. Pure: caller commits seq/stale
+ * bookkeeping only after the state update is adopted.
+ */
+function withInlineRecipients(
+  controller: Controller,
+  base: CommentThreadState,
+  threadPage: CommentThreadPageView,
+  mode: "panel" | "preview",
+  startedMemberGen: ReadonlyMap<string, number>,
+  force: boolean,
+): { state: CommentThreadState; applied: boolean; satisfied: boolean } {
+  if (
+    mode === "preview" ||
+    threadPage.recipients === undefined ||
+    threadPage.repliers === undefined
+  ) {
+    return { state: base, applied: false, satisfied: false };
+  }
+  const threadId = threadPage.thread.id;
+  const memberMoved =
+    (controller.memberGen.get(threadId) ?? 0) !== (startedMemberGen.get(threadId) ?? 0) ||
+    (controller.memberOps.get(threadId) ?? 0) > 0;
+  if (memberMoved) {
+    return { state: base, applied: false, satisfied: false };
+  }
+  const needsUpdate = force || !base.recipientsLoaded || controller.staleRecipients.has(threadId);
+  if (!needsUpdate) {
+    return { state: base, applied: false, satisfied: true };
+  }
+  return {
+    applied: true,
+    satisfied: true,
+    state: {
+      ...base,
+      recipients: threadPage.recipients.filter((recipient) => !recipient.removed),
+      removedRecipients: threadPage.recipients.filter((recipient) => recipient.removed),
+      repliers: threadPage.repliers,
+      membershipKnown: true,
+      removalsKnown: true,
+      recipientsLoaded: true,
+      recipientsError: null,
+    },
+  };
+}
+
+function commitInlineRecipients(
+  controller: Controller,
+  appliedIds: readonly string[],
+  startedStaleGen: ReadonlyMap<string, number>,
+): void {
+  for (const threadId of appliedIds) {
+    controller.recipientsSeq.set(threadId, (controller.recipientsSeq.get(threadId) ?? 0) + 1);
+    if (controller.staleRecipients.get(threadId) === startedStaleGen.get(threadId)) {
+      controller.staleRecipients.delete(threadId);
+    }
+  }
 }
 
 /**
@@ -857,6 +918,8 @@ export function useCommentThreads(
             if (recipientsFor === "all") controller.pendingRecipients = "all";
           };
           const startedAt = controller.localRevision;
+          const startedMemberGen = new Map(controller.memberGen);
+          const startedStaleGen = new Map(controller.staleRecipients);
           // Only a read that starts after the latest refusal may clear it.
           const refusalAtStart = controller.refused ? controller.refusalSeq : null;
           const loaded = storeRef.current.threads.length;
@@ -913,14 +976,29 @@ export function useCommentThreads(
           // that state is adopted for this current owner. A page that cannot
           // be applied leaves both closed.
           let recovers = false;
+          const inlineApplied: string[] = [];
+          const inlineSatisfied = new Set<string>();
           const adopted = apply(controller, (state) => {
+            inlineApplied.length = 0;
+            inlineSatisfied.clear();
             const previous = new Map(state.threads.map((thread) => [thread.thread.id, thread]));
             const threads = result.threads.map((threadPage) => {
               const before = previous.get(threadPage.thread.id);
               const merged = mergeEntries(before, threadPage);
-              return before
+              const base = before
                 ? { ...before, thread: threadPage.thread, ...merged }
                 : { ...freshThread(threadPage.thread, threadPage), ...merged };
+              const next = withInlineRecipients(
+                controller,
+                base,
+                threadPage,
+                mode,
+                startedMemberGen,
+                recipientsFor === "all",
+              );
+              if (next.applied) inlineApplied.push(threadPage.thread.id);
+              if (next.satisfied) inlineSatisfied.add(threadPage.thread.id);
+              return next.state;
             });
             recovers =
               controller.refused && refusalAtStart !== null && refusalAtStart === controller.refusalSeq;
@@ -943,11 +1021,20 @@ export function useCommentThreads(
             };
           });
           // Same synchronous step as the adoption: nothing can run between.
-          if (adopted && recovers) controller.refused = false;
+          if (adopted) {
+            if (recovers) controller.refused = false;
+            commitInlineRecipients(controller, inlineApplied, startedStaleGen);
+          }
           const visibleFilter = filterRef.current;
           if (recipientsFor === "all") {
             const hiddenLoadedIds = storeRef.current.threads
-              .filter((thread) => visibleFilter && !visibleFilter(thread.thread) && thread.recipientsLoaded)
+              .filter(
+                (thread) =>
+                  visibleFilter &&
+                  !visibleFilter(thread.thread) &&
+                  thread.recipientsLoaded &&
+                  !inlineSatisfied.has(thread.thread.id),
+              )
               .map((thread) => thread.thread.id);
             markRecipientsStale(controller, hiddenLoadedIds);
           }
@@ -955,6 +1042,7 @@ export function useCommentThreads(
             .filter(
               (thread) =>
                 (!visibleFilter || visibleFilter(thread.thread)) &&
+                !inlineSatisfied.has(thread.thread.id) &&
                 (recipientsFor === "all" || !thread.recipientsLoaded),
             )
             .map((thread) => thread.thread.id);
@@ -967,7 +1055,7 @@ export function useCommentThreads(
         controller.inFlight = false;
       }
     },
-    [apply, entryLimit, latch, loadRecipients, markRecipientsStale, scheduleOlderProbe],
+    [apply, entryLimit, latch, loadRecipients, markRecipientsStale, mode, scheduleOlderProbe],
   );
 
   useEffect(() => {
@@ -1098,20 +1186,25 @@ export function useCommentThreads(
       let cursor: number | null = initialCursor;
       let pagesRead = 0;
       const filter = matches ?? filterRef.current;
+      const pageLimit = matches ? FILTERED_THREAD_PAGE_SIZE : THREAD_PAGE_SIZE;
       try {
         while (cursor !== null) {
           const pageCursor: number = cursor;
+          const startedMemberGen = new Map(controller.memberGen);
+          const startedStaleGen = new Map(controller.staleRecipients);
           const page: CommentThreadsPageView = await contained(() =>
             current.listThreads(controller.subject, {
               entryLimit,
-              threadLimit: THREAD_PAGE_SIZE,
+              threadLimit: pageLimit,
               olderThan: pageCursor,
             }),
           );
           if (seq !== controller.olderThreadsSeq) return;
           let matched = !matches;
           let advanced = false;
+          const inlineApplied: string[] = [];
           const adopted = apply(controller, (state) => {
+            inlineApplied.length = 0;
             if (state.olderThreads !== pageCursor) return { ...state, loadingOlderThreads: false };
             const known = new Set(state.threads.map((thread) => thread.thread.id));
             const added = page.threads.filter((threadPage) => !known.has(threadPage.thread.id));
@@ -1127,18 +1220,29 @@ export function useCommentThreads(
               nextCursor < pageCursor &&
               page.threads.length > 0 &&
               pagesRead + 1 < MAX_FILTERED_PAGES;
-            const willProbe = Boolean(filter) && !willContinue && nextCursor !== null;
+            const nextThreads = added.map((threadPage) => {
+              const next = withInlineRecipients(
+                controller,
+                freshThread(threadPage.thread, threadPage),
+                threadPage,
+                mode,
+                startedMemberGen,
+                true,
+              );
+              if (next.applied) inlineApplied.push(threadPage.thread.id);
+              return next.state;
+            });
             return {
               ...state,
-              loadingOlderThreads: willContinue || willProbe,
+              loadingOlderThreads: willContinue,
               olderThreads: nextCursor,
               hasOlderMatch: nextCursor === null ? false : state.hasOlderMatch,
-              threads: [
-                ...state.threads,
-                ...added.map((threadPage) => freshThread(threadPage.thread, threadPage)),
-              ],
+              threads: [...state.threads, ...nextThreads],
             };
           });
+          if (adopted) {
+            commitInlineRecipients(controller, inlineApplied, startedStaleGen);
+          }
           if (!adopted || !advanced || controller.disposed || controller.refused) break;
           pagesRead += 1;
           const nextCursor = page.olderThreads;
@@ -1155,23 +1259,7 @@ export function useCommentThreads(
           cursor = nextCursor;
         }
         if (seq !== controller.olderThreadsSeq) return;
-        const remainingCursor = storeRef.current.olderThreads;
-        const probeSeq = ++controller.probeSeq;
-        const hasOlderMatch = filter
-          ? await probeOlderMatch(controller, remainingCursor, filter)
-          : null;
-        if (seq !== controller.olderThreadsSeq) return;
-        apply(controller, (state) => ({
-          ...state,
-          loadingOlderThreads: false,
-          hasOlderMatch:
-            filter &&
-            filterRef.current === filter &&
-            probeSeq === controller.probeSeq &&
-            state.olderThreads === remainingCursor
-              ? hasOlderMatch
-              : state.hasOlderMatch,
-        }));
+        apply(controller, (state) => (state.loadingOlderThreads ? { ...state, loadingOlderThreads: false } : state));
         const ids = storeRef.current.threads
           .filter(
             (thread) =>
@@ -1180,6 +1268,7 @@ export function useCommentThreads(
           )
           .map((thread) => thread.thread.id);
         loadRecipients(controller, ids);
+        scheduleOlderProbe(controller, storeRef.current.olderThreads, filter);
       } catch (error) {
         // A refusal latches its captured owner even if this page was superseded.
         const problem = failure(error);
@@ -1194,7 +1283,7 @@ export function useCommentThreads(
         }));
       }
     },
-    [apply, entryLimit, latch, loadRecipients, probeOlderMatch],
+    [apply, entryLimit, latch, loadRecipients, mode, scheduleOlderProbe],
   );
 
   const loadOlderEntries = useCallback(

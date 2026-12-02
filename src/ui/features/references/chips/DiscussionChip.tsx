@@ -2,6 +2,7 @@ import type { MouseEvent, ReactNode } from "react";
 import { lensRuntimeVisitFor, useLensRuntimeOptional } from "@/runtime";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { openDiscussionReference } from "../openDiscussionReference";
+import { useChipActivation } from "./chipViewport";
 import { MessageMark, ReferenceChip } from "./ReferenceChip";
 import { ReferencePeek } from "./ReferencePeek";
 import { ReferenceMenu } from "./kindChips";
@@ -13,12 +14,32 @@ export function DiscussionChip({ written, children }: { written: string; childre
   const layout = useLayoutPortOptional();
   const runtime = useLensRuntimeOptional();
   const visit = lensRuntimeVisitFor(runtime);
+  const activation = useChipActivation();
   const key = visit !== null ? `ref:discussion:${visit}:${written}` : null;
-  const state = useReferenceData<DiscussionReference>(key && layout ? key : null, async signal => {
-    const data = await loadDiscussionReference(written, runtime, signal);
-    return data ? { status: "ready", data } : { status: "missing" };
-  });
-  if (!layout || state?.status !== "ready") return <>{children}</>;
+  const state = useReferenceData<DiscussionReference>(
+    key && layout ? key : null,
+    async (signal) => {
+      const data = await loadDiscussionReference(written, runtime, signal);
+      return data ? { status: "ready", data } : { status: "missing" };
+    },
+    {
+      enabled: activation.active,
+      priority: activation.engaged ? "high" : "normal",
+      cancelIfQueued: true,
+      retryNonce: activation.engageNonce,
+    },
+  );
+  if (!layout || state?.status !== "ready") {
+    return (
+      <span
+        ref={activation.ref}
+        onPointerEnter={activation.engage}
+        onFocus={activation.engage}
+      >
+        {children}
+      </span>
+    );
+  }
   const discussion = state.data;
   const open = () => { void openDiscussionReference(written, layout, discussion, runtime); };
   const click = (event: MouseEvent) => {
@@ -30,8 +51,18 @@ export function DiscussionChip({ written, children }: { written: string; childre
     <ReferencePeek key={key ?? written} anchor="text" target={{ kind: "discussion", discussion }}
       actions={{ label: "Open discussion", open }} label={`${written} preview`}>
       <ReferenceMenu source={{ kind: "discussion", written, expected: discussion }} link={written} id={discussion.threadId}>
-        <ReferenceChip kind="discussion" referenceKind="discussion" written={written} label={written}
-          mark={<MessageMark />} className="lens-ref-link" onClick={click} />
+        <ReferenceChip
+          ref={activation.ref}
+          kind="discussion"
+          referenceKind="discussion"
+          written={written}
+          label={written}
+          mark={<MessageMark />}
+          className="lens-ref-link"
+          onPointerEnter={activation.engage}
+          onFocus={activation.engage}
+          onClick={click}
+        />
       </ReferenceMenu>
     </ReferencePeek>
   );

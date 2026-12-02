@@ -264,6 +264,9 @@ export type ReadMessage = (id: string) => Promise<{
 
 /** At most this many messages read by id are kept (per activation). */
 export const READ_BY_ID_MAX = 200;
+/** Cap concurrent `nexus.read_message` bridge lookups so opening a channel never floods the bridge. */
+export const READ_BY_ID_MAX_CONCURRENT = 2;
+const READ_BY_ID_MAX_QUEUED = READ_BY_ID_MAX * 2;
 
 /** A full Gateway message id (`m_` and 32 hex digits) names a message wherever it is written. */
 const FULL_MESSAGE_ID = /^[0-9a-f]{32}$/;
@@ -284,25 +287,48 @@ export function createNexusReferenceOwners(deps: {
   type ReadOne = NonNullable<Awaited<ReturnType<ReadMessage>>>;
   const readById = new Map<string, ReadOne | null>();
   const reading = new Set<string>();
+  const readQueue: Array<{ key: string; id: string }> = [];
+  let activeReads = 0;
+  let notifyScheduled = false;
   const readListeners = new Set<() => void>();
   let readVersion = 0;
+  const scheduleNotify = () => {
+    if (notifyScheduled) return;
+    notifyScheduled = true;
+    queueMicrotask(() => {
+      notifyScheduled = false;
+      readVersion += 1;
+      for (const listener of [...readListeners]) listener();
+    });
+  };
+  const drainReads = () => {
+    if (!readMessage) return;
+    while (activeReads < READ_BY_ID_MAX_CONCURRENT && readQueue.length > 0) {
+      const next = readQueue.shift()!;
+      activeReads += 1;
+      const keep = (value: ReadOne | null) => {
+        readById.set(next.key, value);
+        // Bounded: the oldest answers go first (a message read again is read once more).
+        while (readById.size > READ_BY_ID_MAX) readById.delete(readById.keys().next().value as string);
+      };
+      void readMessage(next.id)
+        .then((message) => keep(message && typeof message.body === "string" ? message : null))
+        .catch(() => keep(null))
+        .finally(() => {
+          activeReads = Math.max(0, activeReads - 1);
+          reading.delete(next.key);
+          scheduleNotify();
+          drainReads();
+        });
+    }
+  };
   const readOnce = (gateway: string, id: string) => {
     const key = `${gateway}\n${id}`;
     if (!readMessage || readById.has(key) || reading.has(key)) return;
+    if (readQueue.length >= READ_BY_ID_MAX_QUEUED) return;
     reading.add(key);
-    const keep = (value: ReadOne | null) => {
-      readById.set(key, value);
-      // Bounded: the oldest answers go first (a message read again is read once more).
-      while (readById.size > READ_BY_ID_MAX) readById.delete(readById.keys().next().value as string);
-    };
-    void readMessage(id)
-      .then((message) => keep(message && typeof message.body === "string" ? message : null))
-      .catch(() => keep(null))
-      .finally(() => {
-        reading.delete(key);
-        readVersion += 1;
-        for (const listener of readListeners) listener();
-      });
+    readQueue.push({ key, id });
+    drainReads();
   };
   const readMessageOf = (gateway: string, id: string) => readById.get(`${gateway}\n${id}`) ?? null;
   // One answer per snapshot and scope: drawing many references costs one build.

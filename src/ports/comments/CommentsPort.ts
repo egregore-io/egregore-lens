@@ -309,6 +309,10 @@ export type CommentThreadPageView = {
   /** Oldest first: the thread's newest comments. */
   entries: CommentEntryView[];
   olderEntries: CommentCursor;
+  /** Inline recipients (including removed tombstones) when supplied by the backend. */
+  recipients?: CommentRecipientView[];
+  /** Inline agent repliers (newest first, suggestions only) when supplied by the backend. */
+  repliers?: CommentReplierView[];
 };
 
 export type CommentThreadsPageView = {

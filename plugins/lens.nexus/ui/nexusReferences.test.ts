@@ -229,4 +229,45 @@ describe("messages read by id are kept bounded (reviewer P2)", () => {
     expect(reads).toHaveLength(max + 6);
     expect(reads.at(-1)).toBe(`m_${token(1)}`);
   });
+
+  it("caps concurrent readMessage flights at READ_BY_ID_MAX_CONCURRENT and coalesces notifications", async () => {
+    let active = 0;
+    let peakActive = 0;
+    const resolvers: Array<() => void> = [];
+    const store = { getSnapshot: () => snapshotOf(), subscribe: () => () => undefined };
+    const create = api.createNexusReferenceOwners as unknown as (deps: unknown) => { message: Owner };
+    const message = create({
+      store,
+      messages: new api.NexusLoadedMessages(),
+      readMessage: async () => {
+        active += 1;
+        peakActive = Math.max(peakActive, active);
+        await new Promise<void>((resolve) => { resolvers.push(resolve); });
+        active -= 1;
+        return { from: "paul", scope: "thread", thread: "lens", body: "ok", createdAt: 1 };
+      },
+    }).message;
+    let notifications = 0;
+    const unsub = message.subscribe?.(() => { notifications += 1; });
+    const maxConcurrent = (nexus as unknown as { READ_BY_ID_MAX_CONCURRENT: number }).READ_BY_ID_MAX_CONCURRENT;
+    expect(maxConcurrent).toBe(2);
+    const token = (n: number) => n.toString(16).padStart(32, "0");
+    for (let n = 1; n <= 8; n += 1) message.index({ gateway: G })?.get(token(n));
+    expect(peakActive).toBe(maxConcurrent);
+    expect(resolvers).toHaveLength(maxConcurrent);
+    // Resolve the first batch simultaneously: both completions coalesce into one microtask notify.
+    const batch = resolvers.splice(0, maxConcurrent);
+    for (const resolve of batch) resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(notifications).toBe(1);
+    expect(peakActive).toBe(maxConcurrent);
+    // Drain the rest.
+    while (resolvers.length > 0) {
+      for (const resolve of resolvers.splice(0)) resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(peakActive).toBe(maxConcurrent);
+    expect(message.index({ gateway: G })?.get(token(8))).toBeDefined();
+    unsub?.();
+  });
 });

@@ -1217,6 +1217,8 @@ export interface CommentThreadPage {
   thread: CommentThread;
   entries: CommentEntry[];
   entries_before: number | null;
+  recipients?: CommentThreadRecipient[] | null;
+  repliers?: CommentReplier[] | null;
 }
 
 export interface CommentThreadsListResult {

@@ -90,6 +90,7 @@ from lens.schemas import (
     CommentThreadStateArgs,
 )
 from lens.stores import comment_lifecycle as lifecycle
+from lens.stores.blocking import run_blocking
 from lens.stores.comment_replies import SCRIPT_PROVIDER_ID
 
 if TYPE_CHECKING:
@@ -323,34 +324,44 @@ def _receipt_from_row(row: Any) -> CommentReceipt:
     )
 
 
+_SQL_IN_CHUNK = 400
+
+
 def _snapshots(conn: Any, entry_ids: list[str]) -> dict[str, list[CommentEntryRecipient]]:
     """Each comment's frozen recipient snapshot with its latest receipt."""
     if not entry_ids:
         return {}
-    marks = ", ".join("?" for _ in entry_ids)
-    rows = conn.execute(
-        f"SELECT {_SNAPSHOT_READ_COLUMNS} FROM comment_entry_recipients"
-        f" WHERE entry_id IN ({marks}) ORDER BY admitted_at, rowid",
-        entry_ids,
-    ).fetchall()
+    rows: list[Any] = []
+    for start in range(0, len(entry_ids), _SQL_IN_CHUNK):
+        chunk = entry_ids[start : start + _SQL_IN_CHUNK]
+        marks = ", ".join("?" for _ in chunk)
+        rows.extend(
+            conn.execute(
+                f"SELECT {_SNAPSHOT_READ_COLUMNS} FROM comment_entry_recipients"
+                f" WHERE entry_id IN ({marks}) ORDER BY admitted_at, rowid",
+                chunk,
+            ).fetchall()
+        )
     snapshot_ids = [str(row[0]) for row in rows]
     latest: dict[str, CommentReceipt] = {}
     if snapshot_ids:
-        marks = ", ".join("?" for _ in snapshot_ids)
         prefixed = ", ".join(f"r.{name.strip()}" for name in _RECEIPT_COLUMNS.split(","))
-        for receipt_row in conn.execute(
-            f"""
-            SELECT {prefixed} FROM comment_entry_receipts r
-            JOIN (
-                SELECT entry_recipient_id, MAX(number) AS number
-                FROM comment_entry_receipts
-                WHERE entry_recipient_id IN ({marks})
-                GROUP BY entry_recipient_id
-            ) m ON m.entry_recipient_id = r.entry_recipient_id AND m.number = r.number
-            """,
-            snapshot_ids,
-        ).fetchall():
-            latest[str(receipt_row[1])] = _receipt_from_row(receipt_row)
+        for start in range(0, len(snapshot_ids), _SQL_IN_CHUNK):
+            chunk = snapshot_ids[start : start + _SQL_IN_CHUNK]
+            marks = ", ".join("?" for _ in chunk)
+            for receipt_row in conn.execute(
+                f"""
+                SELECT {prefixed} FROM comment_entry_receipts r
+                JOIN (
+                    SELECT entry_recipient_id, MAX(number) AS number
+                    FROM comment_entry_receipts
+                    WHERE entry_recipient_id IN ({marks})
+                    GROUP BY entry_recipient_id
+                ) m ON m.entry_recipient_id = r.entry_recipient_id AND m.number = r.number
+                """,
+                chunk,
+            ).fetchall():
+                latest[str(receipt_row[1])] = _receipt_from_row(receipt_row)
     out: dict[str, list[CommentEntryRecipient]] = {}
     for row in rows:
         (
@@ -385,8 +396,14 @@ def _provenance(
     return source, None
 
 
-def _entries_from_rows(conn: Any, rows: list[Any], thread: CommentThread) -> list[CommentEntry]:
-    snapshots = _snapshots(conn, [str(row[0]) for row in rows])
+def _entries_from_rows(
+    conn: Any,
+    rows: list[Any],
+    thread: CommentThread,
+    snapshots: dict[str, list[CommentEntryRecipient]] | None = None,
+) -> list[CommentEntry]:
+    if snapshots is None:
+        snapshots = _snapshots(conn, [str(row[0]) for row in rows])
     entries = []
     for row in rows:
         (
@@ -717,25 +734,110 @@ def comment_decision_summaries(body: CommentDecisionSummariesArgs) -> DecisionDi
     ])
 
 
-async def comment_threads_list_impl(
-    body: CommentThreadsListArgs,
-    app_handle: "AppHandle",
+def _entry_pages_batch(
+    conn: Any, threads: list[CommentThread], entry_limit: int,
+) -> dict[str, tuple[list[CommentEntry], int | None]]:
+    """Fetch the newest ``entry_limit`` comments for every thread in one window query."""
+    if not threads:
+        return {}
+    thread_ids = [thread.id for thread in threads]
+    marks = ", ".join("?" for _ in thread_ids)
+    rows = conn.execute(
+        f"""
+        SELECT {_ENTRY_READ_COLUMNS}
+        FROM (
+            SELECT {_ENTRY_READ_COLUMNS},
+                   ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY number DESC) AS rn
+            FROM comment_entries
+            WHERE thread_id IN ({marks})
+        )
+        WHERE rn <= ?
+        ORDER BY thread_id, number DESC
+        """,
+        (*thread_ids, entry_limit + 1),
+    ).fetchall()
+    rows_by_thread: dict[str, list[Any]] = {}
+    for row in rows:
+        rows_by_thread.setdefault(str(row[1]), []).append(row)
+    kept_by_thread: dict[str, tuple[list[Any], bool]] = {}
+    all_entry_ids: list[str] = []
+    for thread in threads:
+        thread_rows = rows_by_thread.get(thread.id, [])
+        more = len(thread_rows) > entry_limit
+        kept = list(reversed(thread_rows[:entry_limit]))
+        kept_by_thread[thread.id] = (kept, more)
+        all_entry_ids.extend(str(row[0]) for row in kept)
+    snapshots = _snapshots(conn, all_entry_ids)
+    result: dict[str, tuple[list[CommentEntry], int | None]] = {}
+    for thread in threads:
+        kept, more = kept_by_thread[thread.id]
+        entries = _entries_from_rows(conn, kept, thread, snapshots=snapshots)
+        result[thread.id] = (entries, (entries[0].number if more and entries else None))
+    return result
+
+
+def _recipients_and_repliers_batch(
+    conn: Any, thread_ids: list[str],
+) -> tuple[dict[str, list[CommentThreadRecipient]], dict[str, list[CommentReplier]]]:
+    """Fetch recipients (including tombstones) and repliers for a page of threads in two queries."""
+    recipients_by_thread: dict[str, list[CommentThreadRecipient]] = {tid: [] for tid in thread_ids}
+    repliers_by_thread: dict[str, list[CommentReplier]] = {tid: [] for tid in thread_ids}
+    if not thread_ids:
+        return recipients_by_thread, repliers_by_thread
+    marks = ", ".join("?" for _ in thread_ids)
+    for row in conn.execute(
+        f"""
+        SELECT {_RECIPIENT_COLUMNS} FROM comment_thread_recipients
+        WHERE thread_id IN ({marks})
+        ORDER BY added_at, rowid
+        """,
+        thread_ids,
+    ).fetchall():
+        recipient = _recipient_from_row(row)
+        recipients_by_thread.setdefault(recipient.thread_id, []).append(recipient)
+    groups_by_thread: dict[str, dict[tuple[str, str], CommentReplier]] = {}
+    for row in conn.execute(
+        f"""
+        SELECT thread_id, id, source, relay_provider_id, relay_message_id, author_id, author_label, created_at
+        FROM (
+            SELECT thread_id, id, source, relay_provider_id, relay_message_id, author_id, author_label, created_at,
+                   ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY created_at DESC, number DESC) AS rn
+            FROM comment_entries
+            WHERE thread_id IN ({marks}) AND author_type = 'agent' AND author_id IS NOT NULL AND author_id <> ''
+        )
+        WHERE rn <= ?
+        ORDER BY thread_id, rn ASC
+        """,
+        (*thread_ids, _REPLIER_ROWS_MAX),
+    ).fetchall():
+        thread_id, entry_id, source, provider, message_id, author_id, label, created_at = row
+        tid = str(thread_id)
+        groups = groups_by_thread.setdefault(tid, {})
+        if len(groups) >= _ACTIVE_RECIPIENTS_MAX:
+            continue
+        how = "local_script" if source == "relay" and provider == SCRIPT_PROVIDER_ID and message_id == entry_id else str(source)
+        key = (how, str(author_id))
+        if key in groups:
+            continue
+        groups[key] = CommentReplier(
+            source=how,
+            author_id=str(author_id),
+            author_label=str(label or ""),
+            last_reply_at=_project_ms(created_at),
+        )
+    for tid, groups in groups_by_thread.items():
+        repliers_by_thread[tid] = list(groups.values())
+    return recipients_by_thread, repliers_by_thread
+
+
+def _comment_threads_list_sync(
+    where: list[str],
+    params: list[Any],
+    entry_limit: int,
+    thread_limit: int,
+    before: int | None,
+    subject_kind_key: tuple[str, str] | None,
 ) -> CommentThreadsListResult:
-    """Threads for a subject and/or project, newest first, each with its newest comments."""
-    if body.subject is None and body.project_id is None:
-        raise RuntimeError("list comment threads by subject, project_id or both")
-    where: list[str] = []
-    params: list[Any] = []
-    if body.subject is not None:
-        kind, key = subject_filter(body.subject)
-        where.append("t.subject_kind = ? AND t.subject_key = ?")
-        params += [kind, key]
-    if body.project_id is not None:
-        where.append("t.project_id = ?")
-        params.append(_validate_project_id(body.project_id))
-    entry_limit = _bounded_int(body.entry_limit, "entry_limit", _ENTRY_LIMIT_MAX)
-    thread_limit = _bounded_int(body.thread_limit, "thread_limit", _THREAD_LIMIT_MAX)
-    before = _cursor(body.threads_before, "threads_before")
     with _comment_read() as conn:
         rows = conn.execute(
             f"""
@@ -748,13 +850,30 @@ async def comment_threads_list_impl(
         ).fetchall()
         more = len(rows) > thread_limit
         threads = with_file_anchors(conn, [_thread_from_row(row) for row in rows[:thread_limit]])
+        entry_pages = _entry_pages_batch(conn, threads, entry_limit)
+        include_context = entry_limit > 1 and bool(threads)
+        if include_context:
+            recipients_by_thread, repliers_by_thread = _recipients_and_repliers_batch(
+                conn, [thread.id for thread in threads],
+            )
+        else:
+            recipients_by_thread, repliers_by_thread = {}, {}
         pages = []
         for thread in threads:
-            entries, entries_before = _entry_page(conn, thread, None, entry_limit)
-            pages.append(CommentThreadPage(thread=thread, entries=entries, entries_before=entries_before))
-        last_sent = _last_sent(conn)
+            entries, entries_before = entry_pages.get(thread.id, ([], None))
+            pages.append(
+                CommentThreadPage(
+                    thread=thread,
+                    entries=entries,
+                    entries_before=entries_before,
+                    recipients=recipients_by_thread.get(thread.id, []) if include_context else None,
+                    repliers=repliers_by_thread.get(thread.id, []) if include_context else None,
+                )
+            )
+        last_sent = _last_sent(conn) if before is None else None
         subject_closed = None
-        if body.subject is not None:
+        if subject_kind_key is not None:
+            kind, key = subject_kind_key
             ref, word = lifecycle.subject_terminal(conn, kind, key)
             if word is not None and not lifecycle.allows_decision_followup(conn, kind, key):
                 subject_closed = lifecycle.closed_subject_message(kind, ref, word)
@@ -766,6 +885,47 @@ async def comment_threads_list_impl(
     )
 
 
+async def comment_threads_list_impl(
+    body: CommentThreadsListArgs,
+    app_handle: "AppHandle",
+) -> CommentThreadsListResult:
+    """Threads for a subject and/or project, newest first, each with its newest comments."""
+    if body.subject is None and body.project_id is None:
+        raise RuntimeError("list comment threads by subject, project_id or both")
+    where: list[str] = []
+    params: list[Any] = []
+    subject_kind_key: tuple[str, str] | None = None
+    if body.subject is not None:
+        kind, key = subject_filter(body.subject)
+        subject_kind_key = (kind, key)
+        where.append("t.subject_kind = ? AND t.subject_key = ?")
+        params += [kind, key]
+    if body.project_id is not None:
+        where.append("t.project_id = ?")
+        params.append(_validate_project_id(body.project_id))
+    entry_limit = _bounded_int(body.entry_limit, "entry_limit", _ENTRY_LIMIT_MAX)
+    thread_limit = _bounded_int(body.thread_limit, "thread_limit", _THREAD_LIMIT_MAX)
+    before = _cursor(body.threads_before, "threads_before")
+    return await run_blocking(
+        _comment_threads_list_sync,
+        where,
+        params,
+        entry_limit,
+        thread_limit,
+        before,
+        subject_kind_key,
+    )
+
+
+def _comment_entries_list_sync(
+    thread_id: str, before: int | None, limit: int,
+) -> CommentEntriesListResult:
+    with _comment_read() as conn:
+        thread = _require_thread(conn, thread_id)
+        entries, next_before = _entry_page(conn, thread, before, limit)
+    return CommentEntriesListResult(thread_id=thread_id, entries=entries, before=next_before)
+
+
 async def comment_entries_list_impl(
     body: CommentEntriesListArgs,
     app_handle: "AppHandle",
@@ -774,18 +934,12 @@ async def comment_entries_list_impl(
     thread_id = entity_id(body.thread_id, "thread id")
     limit = _bounded_int(body.limit, "limit", _ENTRIES_PAGE_MAX)
     before = _cursor(body.before, "before")
-    with _comment_read() as conn:
-        thread = _require_thread(conn, thread_id)
-        entries, next_before = _entry_page(conn, thread, before, limit)
-    return CommentEntriesListResult(thread_id=thread_id, entries=entries, before=next_before)
+    return await run_blocking(_comment_entries_list_sync, thread_id, before, limit)
 
 
-async def comment_recipients_list_impl(
-    body: CommentRecipientsListArgs,
-    app_handle: "AppHandle",
+def _comment_recipients_list_sync(
+    thread_id: str, include_removed: bool,
 ) -> CommentRecipientsListResult:
-    """A thread's recipients in the order added; tombstoned ones only when asked."""
-    thread_id = entity_id(body.thread_id, "thread id")
     with _comment_read() as conn:
         _require_thread(conn, thread_id)
         rows = conn.execute(
@@ -794,11 +948,22 @@ async def comment_recipients_list_impl(
             WHERE thread_id = ? AND (? OR removed_at IS NULL)
             ORDER BY added_at, rowid
             """,
-            (thread_id, 1 if body.include_removed else 0),
+            (thread_id, 1 if include_removed else 0),
         ).fetchall()
         repliers = _repliers(conn, thread_id)
     return CommentRecipientsListResult(
         thread_id=thread_id, recipients=[_recipient_from_row(row) for row in rows], repliers=repliers,
+    )
+
+
+async def comment_recipients_list_impl(
+    body: CommentRecipientsListArgs,
+    app_handle: "AppHandle",
+) -> CommentRecipientsListResult:
+    """A thread's recipients in the order added; tombstoned ones only when asked."""
+    thread_id = entity_id(body.thread_id, "thread id")
+    return await run_blocking(
+        _comment_recipients_list_sync, thread_id, bool(body.include_removed),
     )
 
 

@@ -22,6 +22,42 @@ export type DiscussionReference = Readonly<{
 const visits = new WeakMap<DiscussionReference, number>();
 const runtimes = new WeakMap<DiscussionReference, LensRuntimeContract>();
 
+// Share owner (T-*/D-*) lookups across sibling TH-* discussion chips within one
+// runtime visit (short TTL) so a DM with dozens of TH-* chips on the same tasks
+// doesn't issue duplicate `projects.ref_lookup` calls for the same owner.
+const OWNER_CACHE_TTL_MS = 60_000;
+const OWNER_CACHE_MAX = 256;
+type OwnerLookupEntry = { at: number; promise: Promise<RefLookupResult | null> };
+const ownerLookupCache = new WeakMap<LensRuntimeContract, Map<string, OwnerLookupEntry>>();
+
+function lookupOwnerCached(
+  runtime: LensRuntimeContract,
+  visit: number,
+  ownerRef: string,
+): Promise<RefLookupResult | null> {
+  let cache = ownerLookupCache.get(runtime);
+  if (!cache) {
+    cache = new Map();
+    ownerLookupCache.set(runtime, cache);
+  }
+  const key = `${visit}\0${ownerRef}`;
+  const existing = cache.get(key);
+  const now = Date.now();
+  if (existing && now - existing.at <= OWNER_CACHE_TTL_MS) {
+    return existing.promise;
+  }
+  const promise = runtime.projects.lookupRef(ownerRef).catch(() => {
+    // Do not poison cache on transient transport failure.
+    if (cache?.get(key)?.promise === promise) cache.delete(key);
+    return null;
+  });
+  cache.set(key, { at: now, promise });
+  while (cache.size > OWNER_CACHE_MAX) {
+    cache.delete(cache.keys().next().value as string);
+  }
+  return promise;
+}
+
 export function isCurrentDiscussion(target: DiscussionReference): boolean {
   return visits.get(target) === lensRuntimeVisit();
 }
@@ -66,7 +102,7 @@ export async function loadDiscussionReference(
     if (grammar.exact(compound)?.text !== compound) return null;
     if (slash >= 0 && written.slice(0, slash) !== ownerRef) return null;
 
-    const owner = await projects.lookupRef(ownerRef);
+    const owner = await lookupOwnerCached(runtime, visit, ownerRef);
     if (!current(visit, signal) || owner?.ref !== ownerRef || owner.kind !== kind || !onlyRecord(owner, kind)) return null;
     const record = owner[kind];
     if (!record || record.id !== ownerId || record.ref !== ownerRef) return null;

@@ -21,7 +21,7 @@ import type {
   CommentsPort,
 } from "@/ports/comments/CommentsPort";
 
-export const FILE_OBSERVE_INTERVAL_MS = 3000;
+export const FILE_OBSERVE_INTERVAL_MS = 15_000;
 const THREADS_PAGE = 50;
 const THREADS_MAX = 200;
 

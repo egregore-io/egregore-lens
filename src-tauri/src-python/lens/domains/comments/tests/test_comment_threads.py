@@ -1121,3 +1121,49 @@ def test_storing_and_listing_reads_no_files(tmp_path, events, monkeypatch):
     _list(subject={"kind": "file_range", "path": "secret/notes.md"})
     assert not any("notes.md" in path for path in opened)
     assert json.loads(_tables(tmp_path)["comment_threads"][0][5])["path"] == "secret/notes.md"
+
+
+def test_batched_threads_list_inlines_recipients_repliers_and_skips_last_sent_on_pagination(tmp_path, events):
+    task, linked = _linked("paul", "bob")
+    t1 = _open_task(task.id, title="Older")
+    t2 = _open_task(task.id, title="Newer")
+    _append(t1.id, "note", "first")
+    _append(t1.id, "note", "second")
+    e2 = _append(t2.id, "ask", "question")
+    r1 = _add_recipient(t2.id, linked[0])
+    r2 = _add_recipient(t2.id, linked[1])
+    _remove_recipient(t2.id, r2.id)
+    (snap,) = _admit(e2.id, [{"thread_recipient_id": r1.id}])
+    _receipt(snap.id, "accepted_by_bus", provider_id="nexus", message_id="m_1")
+
+    # Full page (entry_limit > 1): inline recipients (including removed) & repliers match recipients_list.
+    page = _list(subject={"kind": "task", "taskId": task.id}, entry_limit=2, thread_limit=1)
+    assert len(page.threads) == 1
+    assert page.threads[0].thread.id == t2.id
+    assert page.last_sent is not None
+    from lens.domains.comments.threads import comment_recipients_list_impl
+    from lens.schemas import CommentRecipientsListArgs
+
+    expected_ctx = _run(
+        comment_recipients_list_impl(
+            CommentRecipientsListArgs(thread_id=t2.id, include_removed=True), _FakeHandle()
+        )
+    )
+    assert page.threads[0].recipients == expected_ctx.recipients
+    assert page.threads[0].repliers == expected_ctx.repliers
+
+    # Paginated page (threads_before set): skips last_sent and preserves entries_before cursor.
+    older = _list(
+        subject={"kind": "task", "taskId": task.id},
+        entry_limit=1,
+        thread_limit=10,
+        threads_before=page.threads_before,
+    )
+    assert older.last_sent is None
+    assert len(older.threads) == 1
+    assert older.threads[0].thread.id == t1.id
+    assert [e.body for e in older.threads[0].entries] == ["second"]
+    assert older.threads[0].entries_before == 2
+    # Probe-sized read (entry_limit == 1) leaves inline recipient context omitted (None).
+    assert older.threads[0].recipients is None
+    assert older.threads[0].repliers is None

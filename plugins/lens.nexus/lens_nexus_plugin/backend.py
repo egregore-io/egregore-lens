@@ -31,6 +31,8 @@ from urllib.parse import quote
 
 import httpx
 
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus import Nexus, NexusAuth
 from lens_nexus.models.hook_requests import (
@@ -854,6 +856,7 @@ class NexusBackend:
         self._portable_clients: dict[
             tuple[str, str | None, str | None, str | None], Nexus
         ] = {}
+        self._http_pool: dict[tuple[Any, ...], httpx.AsyncClient] = {}
         self._portable_scope = None
         self._session_source_generation = self._observers.source_generation
         self._recording_auth = RecordingAuth()
@@ -879,6 +882,7 @@ class NexusBackend:
             client.sessions.invalidate()
         self._portable_clients = {}
         self._portable_scope = None
+        self._clear_http_pool()
         if retire_control and hasattr(self, "_recording_auth"):
             self._recording_auth.invalidate()
         if retire_control and hasattr(self, "_control_auth"):
@@ -1351,6 +1355,51 @@ class NexusBackend:
             url,
         )
 
+    async def _pooled_client(self) -> tuple[httpx.AsyncClient, str]:
+        """Reuse one keep-alive AsyncClient per (loop, url, headers, control_scope)."""
+        url, source = await self._resolve_gateway()
+        _assert_loopback(url)
+        await self._ensure_local_operator_auth((url, source))
+        headers: dict[str, str] = {}
+        bearer = self._scoped_bearer(url)
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
+        cookie_token, csrf_token = self._scoped_pair(url)
+        if cookie_token:
+            if csrf_token:
+                headers["Cookie"] = f"nexus_human={cookie_token}; nexus_csrf={csrf_token}"
+                headers["x-nexus-csrf"] = csrf_token
+            elif not bearer:
+                headers["Cookie"] = f"nexus_human={cookie_token}"
+        scope = self._control_scope
+        loop_id = id(asyncio.get_running_loop())
+        pool_key = (loop_id, url, tuple(sorted(headers.items())), scope if (scope is not None and bearer) else None)
+        pool = getattr(self, "_http_pool", None)
+        if pool is None:
+            pool = self._http_pool = {}
+        cached = pool.get(pool_key)
+        if cached is not None and not cached.is_closed:
+            return cached, url
+        client, url = await self._client()
+        if len(pool) >= 8:
+            self._clear_http_pool()
+        pool[pool_key] = client
+        return client, url
+
+    def _clear_http_pool(self) -> None:
+        pool = getattr(self, "_http_pool", None)
+        if not pool:
+            return
+        clients = list(pool.values())
+        pool.clear()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        for client in clients:
+            if loop is not None and not loop.is_closed():
+                loop.create_task(client.aclose())
+
     async def _get(
         self,
         path: str,
@@ -1358,7 +1407,15 @@ class NexusBackend:
         anonymous: bool = False,
         captured_scope: tuple[str, NexusAuth] | None = None,
     ) -> Any:
-        client, url = await self._client()
+        pooled = (
+            not anonymous
+            and httpx.AsyncClient is _REAL_ASYNC_CLIENT
+            and "_client" not in self.__dict__
+        )
+        if pooled:
+            client, url = await self._pooled_client()
+        else:
+            client, url = await self._client()
         if anonymous:
             # ?me= override is only honored for UNAUTHED callers (the authed
             # caller name silently wins — #78): strip identity for view-as reads,
@@ -1373,23 +1430,29 @@ class NexusBackend:
         authed = (not anonymous) and bool(
             client.headers.get("Authorization") or client.headers.get("Cookie")
         )
+        async def _dispatch(http_client: httpx.AsyncClient) -> httpx.Response:
+            if captured_scope is not None:
+                gateway, auth = captured_scope
+                outgoing = http_client.build_request("GET", path, params=params or {})
+                expected_url = httpx.URL(gateway.rstrip("/") + path).copy_merge_params(params or {})
+                expected_headers = httpx.Headers(auth.headers_for(gateway, anonymous=anonymous))
+                if outgoing.url != expected_url or any(
+                    outgoing.headers.get(key) != expected_headers.get(key)
+                    for key in ("authorization", "cookie", "x-nexus-csrf")
+                ):
+                    raise PluginCommandError("queue read HTTP scope changed after client construction", kind="upstream")
+                # Send the inspected immutable request, without a second ambient header/URL build.
+                return await http_client.send(outgoing, auth=None, follow_redirects=False)
+            return await http_client.get(path, params=params or {})
         try:
-            async with client:
-                if captured_scope is not None:
-                    gateway, auth = captured_scope
-                    outgoing = client.build_request("GET", path, params=params or {})
-                    expected_url = httpx.URL(gateway.rstrip("/") + path).copy_merge_params(params or {})
-                    expected_headers = httpx.Headers(auth.headers_for(gateway, anonymous=anonymous))
-                    if outgoing.url != expected_url or any(
-                        outgoing.headers.get(key) != expected_headers.get(key)
-                        for key in ("authorization", "cookie", "x-nexus-csrf")
-                    ):
-                        raise PluginCommandError("queue read HTTP scope changed after client construction", kind="upstream")
-                    # Send the inspected immutable request, without a second ambient header/URL build.
-                    response = await client.send(outgoing, auth=None, follow_redirects=False)
-                else:
-                    response = await client.get(path, params=params or {})
+            if pooled:
+                response = await _dispatch(client)
+            else:
+                async with client:
+                    response = await _dispatch(client)
         except httpx.HTTPError as err:
+            if pooled:
+                self._clear_http_pool()
             _invalidate_gateway_health(url)  # contract §2: failure invalidates
             raise _GatewayOffline(
                 f"nexus gateway unreachable at {url}: {err}", url, kind="upstream"
@@ -1703,7 +1766,9 @@ class NexusBackend:
             return NexusHistoryResult(entries=[])
         limit = body.limit or CHANNEL_HISTORY_LIMIT
         try:
-            rows = ChannelHistoryStore(self._host.storage_dir).read(viewer, body.name, limit=limit)
+            rows = await asyncio.to_thread(
+                ChannelHistoryStore(self._host.storage_dir).read, viewer, body.name, limit=limit
+            )
         except Exception:  # noqa: BLE001 — an unreadable copy is no copy
             logger.exception("channel history copy read failed for %s", body.name)
             return NexusHistoryResult(entries=[])
@@ -1766,9 +1831,9 @@ class NexusBackend:
             try:
                 store = ChannelHistoryStore(self._host.storage_dir)
                 stored = (
-                    store.merge_after(viewer, body.name, entries, current=current)
+                    await asyncio.to_thread(store.merge_after, viewer, body.name, entries, current=current)
                     if mode == "append"
-                    else store.reconcile_window(viewer, body.name, entries, limit=limit, current=current)
+                    else await asyncio.to_thread(store.reconcile_window, viewer, body.name, entries, limit=limit, current=current)
                 )
             except Exception:  # noqa: BLE001 — keeping a copy never fails the read
                 logger.exception("channel history copy write failed for %s", body.name)

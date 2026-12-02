@@ -55,7 +55,7 @@ const UNAVAILABLE_TTL_MS = 15_000;
  * long chat never saturates Electron's 96-slot PendingInvokeRegistry or
  * starves interactive board writes and chat commands (T-662).
  */
-export const REFERENCE_MAX_CONCURRENT_LOADS = 4;
+export const REFERENCE_MAX_CONCURRENT_LOADS = 2;
 /** The cache's bounds: at most this many answers and this many (estimated) bytes. */
 export const REFERENCE_CACHE_MAX_ENTRIES = 800;
 export const REFERENCE_CACHE_MAX_BYTES = 4 * 1024 * 1024;

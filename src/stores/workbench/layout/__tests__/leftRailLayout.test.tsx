@@ -7,11 +7,10 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { WindowStoreProvider, useWindowPort } from "@/stores/workbench/windows";
 import {
   activateRailDomain,
-  closeRailPeek,
   getRailShellState,
   resetRailShellForTests,
+  setRailDomain,
   setRailShellMode,
-  setRailShellNarrowForTests,
   useRailShell,
 } from "@/stores/workbench/railShell";
 import {
@@ -118,7 +117,7 @@ describe("T-639 Step 5: left rail panes and railShell chrome unified inside Layo
     expect(window.localStorage.length).toBe(1);
   });
 
-  it("preserves Orin v23 X-001 narrow/peek behavior without clobbering persisted LayoutStore chromeMode", () => {
+  it("keeps railShell toggle/domain updates synchronized with LayoutStore without viewport override", () => {
     render(
       <WorkbenchEngineProvider>
         <WindowStoreProvider>
@@ -130,48 +129,31 @@ describe("T-639 Step 5: left rail panes and railShell chrome unified inside Layo
     );
 
     expect(capturedLayout!.state.regions.left.chromeMode).toBe("expanded");
+    expect(capturedLayout!.state.regions.left.railDomain).toBe("sessions");
 
-    // Narrow below 1000px holds effective mode to spine while keeping persisted mode "expanded".
+    // Clicking the active domain while expanded toggles back to spine in LayoutStore.
     act(() => {
-      setRailShellNarrowForTests(true);
+      activateRailDomain("sessions");
     });
-    expect(capturedRail).toEqual({
-      mode: "spine",
-      domain: "sessions",
-      narrow: true,
-      peek: false,
-    });
-    expect(capturedLayout!.state.regions.left.chromeMode).toBe("expanded");
+    expect(capturedRail).toEqual({ mode: "spine", domain: "sessions" });
+    expect(capturedLayout!.state.regions.left.chromeMode).toBe("spine");
 
-    // Activating a domain while narrow opens overlay peek without changing persisted chromeMode.
+    // Switching domain while in spine expands into that domain.
     act(() => {
       activateRailDomain("extensions");
     });
-    expect(capturedRail).toEqual({
-      mode: "expanded",
-      domain: "extensions",
-      narrow: true,
-      peek: true,
-    });
+    expect(capturedRail).toEqual({ mode: "expanded", domain: "extensions" });
     expect(capturedLayout!.state.regions.left.chromeMode).toBe("expanded");
     expect(capturedLayout!.state.regions.left.railDomain).toBe("extensions");
 
-    // Closing peek collapses back to spine while preserving persisted expanded preference.
+    // Programmatic domain follows preserve the current mode without collapsing.
     act(() => {
-      closeRailPeek();
+      setRailShellMode("spine");
+      setRailDomain("agents");
     });
-    expect(capturedRail).toEqual({
-      mode: "spine",
-      domain: "extensions",
-      narrow: true,
-      peek: false,
-    });
-
-    // Returning to wide width restores persisted "expanded" mode automatically.
-    act(() => {
-      setRailShellNarrowForTests(false);
-    });
-    expect(capturedRail).toEqual({ mode: "expanded", domain: "extensions" });
+    expect(capturedRail).toEqual({ mode: "spine", domain: "agents" });
+    expect(capturedLayout!.state.regions.left.chromeMode).toBe("spine");
+    expect(capturedLayout!.state.regions.left.railDomain).toBe("agents");
   });
 
   it("evicts a stranded left-rail companion pane inside LayoutStore the moment its owner leaves main", () => {

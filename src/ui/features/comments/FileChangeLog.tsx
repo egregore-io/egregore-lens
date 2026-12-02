@@ -178,10 +178,7 @@ export function FileChangeLog({ path, port, focusAlias, marks, contentHash, onCl
                     const Icon = moved.state === "placed"
                       ? MoveVertical
                       : moved.state === "edited" ? PencilLine : TriangleAlert;
-                    const original = moved.state === "drifted" ? marks?.find(mark => mark.thread.id === moved.threadId)?.thread.location : null;
-                    const where = original?.block === "list_item"
-                      ? `from ${lineLabel(original.placedStartLine, original.placedEndLine)}`
-                      : `${lineLabel(moved.fromLines[0], moved.fromLines[1])} → ${lineLabel(moved.toLines[0], moved.toLines[1])}`;
+                    const where = `${lineLabel(moved.fromLines[0], moved.fromLines[1])} → ${lineLabel(moved.toLines[0], moved.toLines[1])}`;
                     return (
                       <button
                         key={moved.threadId}

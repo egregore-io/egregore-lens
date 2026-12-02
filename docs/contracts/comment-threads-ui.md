@@ -1003,13 +1003,15 @@ expansion and scrolling the last table column into view inside the comment.
   word, warning tone when drifted or edited) and an add mark on the block
   under the pointer. Each Markdown list item also has its own margin control.
   It saves the item's source lines, including continuations and nested items,
-  as `list_item`. The whole-list control saves `list`. On the captured
-  revision, each discussion opens on its own target, including when both
-  cover the same lines. Existing whole-list discussions stay on the list
-  as it grows. A drifted item discussion is available by its thread and
-  change history, with the original excerpt and line range. It has no
-  badge or highlight on a current item. Highlighted words retain their
-  quote and exact source range.
+  as `list_item`. The whole-list control saves `list`. Each discussion opens
+  on its own target, including when both cover the same lines. On file edits,
+  every open thread (including `list_item`) re-anchors by its saved anchor
+  text so moved lines follow their text; if the anchor text is gone, the
+  thread stays visible in the margin and panel as Outdated with its original
+  quote/excerpt, pinned near its old position (or at the top of the margin if
+  the file has no blocks left). A thread only disappears from the open marks
+  when explicitly closed. Highlighted words retain their quote and exact
+  source range.
   A Markdown table row is one source line, so each
   rendered row (the header row and body rows, never the delimiter; in a list
   or quote too; not an HTML table's) also carries `data-source-row` (its line,

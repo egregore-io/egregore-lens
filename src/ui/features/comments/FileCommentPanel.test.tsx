@@ -77,11 +77,31 @@ describe("file comment panel", () => {
     const onFocus = vi.fn();
     render(<FileCommentPanel focus={focus} marks={marks} port={port} contents="Changed" onClose={() => undefined} onFocus={onFocus} />);
     expect(screen.getByText("Originally L3–4")).toBeTruthy();
+    expect(screen.getByText("Outdated")).toBeTruthy();
     expect(screen.getByRole("blockquote").textContent).toBe(anchor);
     expect((await screen.findByRole("article")).textContent).toContain("Discuss the original item");
     expect(screen.queryByText("A different discussion here today")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Show change FC-1" }));
     expect(onFocus).toHaveBeenCalledWith({ kind: "changes", path: PATH, changeAlias: "FC-1" });
+  });
+
+  it("shows a drifted thread as Outdated with its original anchor and quote until closed", async () => {
+    const anchor = "- Old task line that was deleted";
+    const quote = "Old task line";
+    const thread = await domain.openCommentThread({
+      kind: "file", v: 1, path: PATH, block: "list_item", startLine: 3, endLine: 3, anchor, quote,
+    });
+    await domain.appendComment(thread.id, { kind: "note", body: "Please keep this note visible" });
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const listed = await port.listThreads({ kind: "file", path: PATH });
+    const item = listed.threads.find(row => row.thread.id === thread.id)!.thread;
+    const marks = [{ thread: { ...item, location: { ...item.location!, state: "drifted" as const, changeAlias: "FC-2" } }, latest: null }];
+    const focus = { ...focusOn(BLOCKS[1]), threadAlias: item.alias };
+    render(<FileCommentPanel focus={focus} marks={marks} port={port} contents="Completely different text" onClose={() => undefined} onFocus={() => undefined} />);
+    expect(screen.getByText("Outdated")).toBeTruthy();
+    expect(screen.getByRole("blockquote").textContent).toBe(anchor);
+    expect(screen.getByText(quote)).toBeTruthy();
+    expect((await screen.findByRole("article")).textContent).toContain("Please keep this note visible");
   });
 
   it("review: the header range and the whole table have independent drafts", async () => {

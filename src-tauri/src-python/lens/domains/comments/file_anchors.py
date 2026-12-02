@@ -16,8 +16,8 @@ its line numbers:
 5. otherwise the comment is ``drifted``: kept, near where its line went, with
    its original anchor shown. A comment is never dropped.
 
-Explicit list-item captures stay at their original lines. The observer
-checks their document version separately before using this text relocator.
+All file comment blocks — including explicit list items — are relocated by
+their saved anchor text so edits elsewhere in the file never hide a thread.
 
 The old position is first mapped through the change (when the previous text
 is known), so a repeated block resolves to the copy that the edit moved.
@@ -200,6 +200,17 @@ def relocate(
     loose = [i for i in indices if normal_lines[i:i + height] == normal_target]
     if loose:
         return at(nearest(loose), "placed")
+    if block == "list_item" and marker and not quoted_number:
+        # Removing or inserting an earlier ordered list item renumbers later
+        # items (`2. Foo` -> `1. Foo`); keep the comment placed on its text.
+        renumbered_target = [ORDERED_MARKER.sub(r"\1#\3", normal_target[0], count=1), *normal_target[1:]]
+        renumbered = [
+            i for i in indices
+            if [ORDERED_MARKER.sub(r"\1#\3", normal_lines[i], count=1), *normal_lines[i + 1:i + height]]
+            == renumbered_target
+        ]
+        if renumbered:
+            return at(nearest(renumbered), "placed")
     if quote and quote.strip():
         numbered_code = block == "code" and any(ORDERED_MARKER.match(line) for line in split_lines(quote))
         words = find_quote(quote, new_lines, hint, keep_number=quoted_number or numbered_code)

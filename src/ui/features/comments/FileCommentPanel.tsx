@@ -154,8 +154,7 @@ export function FileCommentPanel({
   }, [focus.choices, port]);
   const notRows = focus.rendered && !rowsOfOneTable(blocks, placement) ? CODE_LINE_REFUSALS.changed : null;
   const originalOnly = focus.originalOnly;
-  const itemUnavailable = placement.block === "list_item" && (!placement.contentHash || placement.contentHash !== contentHash);
-  const itemRefusal = originalOnly || itemUnavailable
+  const itemRefusal = originalOnly
     ? "Choose an item in the complete, current saved file to start a new discussion."
     : null;
   const newThreadBlocked = itemRefusal || unproved || (focus.exact
@@ -257,7 +256,7 @@ export function FileCommentPanel({
             <span className="lens-file-comment-drift-head">
               <StateIcon aria-hidden="true" />
               <span>{thread.alias}</span>
-              <span className="lens-comments-sr-only">{drifted ? "drifted" : "edited"}</span>
+              <span className="lens-file-comment-drift-word">{drifted ? "Outdated" : "Edited"}</span>
               {location.changeAlias ? (
                 <button
                   type="button"
@@ -270,6 +269,9 @@ export function FileCommentPanel({
               ) : null}
             </span>
             <blockquote className="lens-file-comment-drift-anchor">{location.anchor}</blockquote>
+            {location.quote && location.quote !== location.anchor ? (
+              <q className="lens-file-comment-panel-quote" title={location.quote}>{location.quote}</q>
+            ) : null}
           </div>
         );
       })}

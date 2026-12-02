@@ -158,20 +158,17 @@ derived from the subject at creation that never changes afterwards.
   placed; `quote` (1 to 2000) the exact selected words of a highlight.
   A whole list and a single list item retain distinct kinds even when they
   span identical lines. Existing whole-list subjects keep the `list` kind.
-  An explicit list-item discussion belongs to the file revision shown when
-  the item was picked. The reader passes the SHA-256 digest of the saved
-  file bytes in `contentHash` for this placement on a complete text read.
-  A new item without a captured revision is drifted. The captured range includes
-  the item's continuation lines and nested content. Reopening that revision
-  preserves placement.
-  A timestamp-only touch preserves it too. After an observed content
-  change, the item is marked `drifted`, including when only an unrelated
-  footer changed. Lens retains the original range, excerpt, quote, thread
-  and change history. Restoring the original bytes after observed drift
-  leaves the thread drifted. The file observer has no edit mapping that
-  would identify a surviving item across revisions.
-  For other block kinds the existing relocation rules apply. A change to
-  a number inside fenced code counts as an edit when the quote is lost.
+  The captured range of a `list_item` includes the item's continuation lines
+  and nested content; `contentHash` records the SHA-256 digest of the saved
+  file bytes when known.
+  A thread only goes away when explicitly closed: on any file edit, every
+  block kind (including `list_item`) re-anchors by its saved anchor text
+  (lines inserted above or deleted elsewhere follow the item, including
+  ordered-list renumbering). If the anchor text was rewritten or removed, the
+  thread stays visible as `edited` or `drifted` (shown as Outdated with its
+  original excerpt and quote), pinned near its old position or in the panel;
+  it is never hidden or dropped. A change to a number inside fenced code
+  counts as an edit when the quote is lost.
   The Files code view places the same subject on lines chosen in its
   line-number gutter: `block` `code` (`block` for a Markdown or HTML file's
   source view) and the chosen lines' text as `anchor`.
@@ -200,11 +197,10 @@ derived from the subject at creation that never changes afterwards.
   - `comments.file_observe {path}` is the one verb that reads a file, and
     only a file that has `file` threads. Against the file's baseline
     (`file_comment_baselines`, the last observed text, replaced on every
-    change; no version history is kept) a change marks explicit item comments
-    as described above and relocates other comments by anchor text (exact
-    lines nearest to where the old line went,
-    then whitespace-insensitive, then the most similar window, else drifted),
-    records ONE `file_change_log` entry (`FC-<n>`: the file's modification
+    change; no version history is kept) a change relocates all open comments
+    (including `list_item`) by anchor text (exact lines nearest to where the
+    old line went, ordered-list renumbering, then whitespace-insensitive, then
+    the most similar window, else drifted), records ONE `file_change_log` entry (`FC-<n>`: the file's modification
     time, a bounded unified diff of the affected lines, added/removed counts,
     the comments it moved; `author` only when actually known, never guessed),
     links each edited or drifted comment to it (`change_id`) and emits

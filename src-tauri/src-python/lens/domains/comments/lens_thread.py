@@ -235,12 +235,17 @@ def verb_history(conn: sqlite3.Connection, args: argparse.Namespace, home: Path)
                 if isinstance(kept_version, int) and not isinstance(kept_version, bool)
                 else int(location["version"])
             )
-            addressed_base = (
-                file_reviews.addressed_version_for_entry(
-                    conn, thread_id, pending_entry, fallback_base
-                )
-                or fallback_base
+            addressed_base, frozen_hash = file_reviews.addressed_witness_for_entry(
+                conn, thread_id, pending_entry, fallback_base
             )
+            addressed_base = addressed_base or fallback_base
+            addressed = file_reviews.version(conn, path, addressed_base)
+            location["addressed_rendition"] = {
+                "version": addressed_base,
+                "file": str(file_reviews.blob_path(home, path, addressed[2])),
+                "source_hash": frozen_hash or str(addressed[2]),
+                "edits": json.loads(addressed[3]),
+            }
             example = [
                 {
                     "kind": "text_replace",

@@ -77,7 +77,11 @@ def ensure(conn: sqlite3.Connection) -> None:
         thread_id TEXT NOT NULL REFERENCES comment_threads(id) ON DELETE CASCADE,
         entry_number INTEGER NOT NULL,
         version INTEGER NOT NULL,
+        source_hash TEXT,
         PRIMARY KEY(thread_id, entry_number))""")
+    sv_cols = {row[1] for row in conn.execute("PRAGMA table_info(review_send_versions)").fetchall()}
+    if "source_hash" not in sv_cols:
+        conn.execute("ALTER TABLE review_send_versions ADD COLUMN source_hash TEXT")
     conn.execute("""CREATE TABLE IF NOT EXISTS review_suggestions (
         id TEXT PRIMARY KEY,
         path TEXT NOT NULL,
@@ -533,7 +537,15 @@ def _mark_references_version(conn: sqlite3.Connection, path: str, version_number
             subject = None
         if isinstance(subject, dict) and subject.get("version") == version_number:
             return True
-    return False
+    send_ref = conn.execute(
+        """SELECT 1
+           FROM review_send_versions sv
+           JOIN review_marks m ON m.thread_id = sv.thread_id
+           WHERE m.path = ? AND sv.version = ?
+           LIMIT 1""",
+        (path, int(version_number)),
+    ).fetchone()
+    return send_ref is not None
 
 
 def record_save_with_conflicts(
@@ -584,6 +596,17 @@ def record_save_with_conflicts(
             ).fetchone()
             is not None
         )
+        has_send_hash = (
+            conn.execute(
+                """SELECT 1
+                   FROM review_send_versions sv
+                   JOIN review_marks m ON m.thread_id = sv.thread_id
+                   WHERE m.path = ? AND sv.source_hash = ?
+                   LIMIT 1""",
+                (path, latest_blob),
+            ).fetchone()
+            is not None
+        )
         can_merge = (
             latest_kind == "manual"
             and latest_author == author
@@ -591,6 +614,7 @@ def record_save_with_conflicts(
             and within_window
             and not has_mark
             and not has_suggestion
+            and not has_send_hash
         )
     if can_merge:
         assert latest is not None
@@ -790,12 +814,59 @@ def record_send_version(
     conn: sqlite3.Connection, thread_id: str, entry_number: int, version_number: int
 ) -> None:
     ensure(conn)
+    mark_row = conn.execute(
+        "SELECT path FROM review_marks WHERE thread_id=?",
+        (thread_id,),
+    ).fetchone()
+    source_hash: str | None = None
+    if mark_row and mark_row[0]:
+        source_hash = str(version(conn, str(mark_row[0]), int(version_number))[2])
+    existing = conn.execute(
+        "SELECT version, source_hash FROM review_send_versions WHERE thread_id=? AND entry_number=?",
+        (thread_id, int(entry_number)),
+    ).fetchone()
+    if existing is not None:
+        existing_version = int(existing[0])
+        existing_hash = existing[1]
+        if existing_version != int(version_number) or (
+            existing_hash is not None
+            and source_hash is not None
+            and str(existing_hash) != source_hash
+        ):
+            raise ValueError(
+                f"Send entry {int(entry_number)} is already bound to v{existing_version}"
+            )
+        if existing_hash is None and source_hash is not None:
+            conn.execute(
+                "UPDATE review_send_versions SET source_hash=? WHERE thread_id=? AND entry_number=?",
+                (source_hash, thread_id, int(entry_number)),
+            )
+        return
     conn.execute(
-        """INSERT INTO review_send_versions(thread_id, entry_number, version)
-           VALUES(?, ?, ?)
-           ON CONFLICT(thread_id, entry_number) DO UPDATE SET version=excluded.version""",
-        (thread_id, int(entry_number), int(version_number)),
+        """INSERT INTO review_send_versions(thread_id, entry_number, version, source_hash)
+           VALUES(?, ?, ?, ?)""",
+        (thread_id, int(entry_number), int(version_number), source_hash),
     )
+
+
+def addressed_witness_for_entry(
+    conn: sqlite3.Connection,
+    thread_id: str,
+    entry_number: int | None,
+    fallback_version: int | None,
+) -> tuple[int | None, str | None]:
+    if entry_number is not None:
+        ensure(conn)
+        row = conn.execute(
+            "SELECT version, source_hash FROM review_send_versions WHERE thread_id=? AND entry_number=?",
+            (thread_id, int(entry_number)),
+        ).fetchone()
+        if row and isinstance(row[0], int) and not isinstance(row[0], bool):
+            frozen_hash = str(row[1]) if isinstance(row[1], str) and row[1] else None
+            return int(row[0]), frozen_hash
+    if isinstance(fallback_version, int) and not isinstance(fallback_version, bool):
+        return int(fallback_version), None
+    return None, None
 
 
 def addressed_version_for_entry(
@@ -804,17 +875,10 @@ def addressed_version_for_entry(
     entry_number: int | None,
     fallback_version: int | None,
 ) -> int | None:
-    if entry_number is not None:
-        ensure(conn)
-        row = conn.execute(
-            "SELECT version FROM review_send_versions WHERE thread_id=? AND entry_number=?",
-            (thread_id, int(entry_number)),
-        ).fetchone()
-        if row and isinstance(row[0], int) and not isinstance(row[0], bool):
-            return int(row[0])
-    if isinstance(fallback_version, int) and not isinstance(fallback_version, bool):
-        return int(fallback_version)
-    return None
+    resolved_version, _ = addressed_witness_for_entry(
+        conn, thread_id, entry_number, fallback_version
+    )
+    return resolved_version
 
 
 def resolve_suggestion_base(
@@ -859,7 +923,7 @@ def resolve_suggestion_base(
                 author,
                 for_entry=for_entry,
             )
-            anchored_version = addressed_version_for_entry(
+            anchored_version, frozen_hash = addressed_witness_for_entry(
                 conn, thread_id, delivered_entry, fallback_anchored
             )
             if base_version is not None:
@@ -871,9 +935,23 @@ def resolve_suggestion_base(
                     raise ValueError(
                         f"Addressed send entry {for_entry} targets v{anchored_version}, not v{base_version}"
                     )
-                return str(version(conn, path, base_version)[2])
+                resolved_hash = str(version(conn, path, base_version)[2])
+                if (
+                    frozen_hash is not None
+                    and anchored_version == base_version
+                    and resolved_hash != frozen_hash
+                ):
+                    raise ValueError(
+                        f"Addressed rendition v{base_version} no longer matches frozen send hash"
+                    )
+                return frozen_hash if (frozen_hash is not None and anchored_version == base_version) else resolved_hash
             if anchored_version is not None:
-                return str(version(conn, path, anchored_version)[2])
+                resolved_hash = str(version(conn, path, anchored_version)[2])
+                if frozen_hash is not None and resolved_hash != frozen_hash:
+                    raise ValueError(
+                        f"Addressed rendition v{anchored_version} no longer matches frozen send hash"
+                    )
+                return frozen_hash or resolved_hash
         anchored_version = addressed_version_for_entry(conn, thread_id, None, fallback_anchored)
         if anchored_version is not None:
             return str(version(conn, path, anchored_version)[2])

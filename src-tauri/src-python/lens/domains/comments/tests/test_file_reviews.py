@@ -1545,6 +1545,32 @@ def test_cli_suggestions_bind_base_version_and_for_entry(store):
     history_v2 = json.loads(cli(home, "history", mark.thread.ref).stdout.splitlines()[0])
     assert f"--base-version 2 --for-entry {sent_v2.number}" in history_v2["submit_suggestions"]
 
+    # A rapid manual save while the agent is working must not rewrite v2.
+    v3_bytes = b"%PDF-1.4\n%v3-after-dispatch\n"
+    doc.write_bytes(v3_bytes)
+    latest = _dispatch(
+        "comments.review_record_save",
+        {"path": str(doc), "author": "You", "summary": "Newer v3", "kind": "manual"},
+    )
+    assert latest.versions[-1].number == 3
+    assert next(v for v in latest.versions if v.number == 2).source_hash == v2_sha
+
+    # CLI History surfaces the addressed v2 rendition directly even after v3 exists.
+    from pathlib import Path
+    import sqlite3
+    from lens.stores import file_reviews as fr_store
+
+    history_after_v3 = json.loads(cli(home, "history", mark.thread.ref).stdout.splitlines()[0])
+    assert history_after_v3["latest_rendition"]["version"] == 3
+    assert history_after_v3["addressed_rendition"]["version"] == 2
+    assert history_after_v3["addressed_rendition"]["source_hash"] == v2_sha
+    assert Path(history_after_v3["addressed_rendition"]["file"]).read_bytes() == v2_bytes
+
+    # Already-bound entry refuses being overwritten with a different revision.
+    with sqlite3.connect(store["db"]) as check_conn:
+        with pytest.raises(ValueError, match="already bound to v2"):
+            fr_store.record_send_version(check_conn, mark.thread.id, sent_v2.number, 3)
+
     # Refuses claiming v1 on the v2-bound entry, accepts v2 and stamps v2's exact blob.
     wrong_v1 = cli(
         home,

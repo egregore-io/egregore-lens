@@ -7,6 +7,8 @@ import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { resetRailShellForTests, setRailShellNarrowForTests } from "@/stores/workbench/railShell";
 import { createDefaultLayout, createIdFactory, openSurface } from "@/ui/workbench/protocol";
 import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { TiledLayout } from "../TiledLayout";
 
 // X-001: a narrow window must collapse the rails instead of clipping them.
@@ -221,4 +223,30 @@ it("does not widen the right rail for panes stacked one above the other", () => 
   });
   expect(harness.side()?.dataset.railPair).toBeUndefined();
   expect(harness.side()?.style.flex).toBe(`0 0 ${right.size * 100}%`);
+});
+
+it("stacks both narrow overlays above the app header and below tooltips, toasts, floating panes, dialogs and popovers", () => {
+  // Real Chromium hit-testing is in Bob's gate repro; this pins the order the
+  // fix relies on: header 50 < overlay < tooltip 60 (and so the rest).
+  const plates = readFileSync(resolve(__dirname, "../plates.css"), "utf8");
+  const shell = readFileSync(resolve(__dirname, "../../../../app/styles/shell-base.css"), "utf8");
+  const tokens = readFileSync(resolve(__dirname, "../../../design/foundations/tokens.css"), "utf8");
+  const zOf = (css: string, selector: string) => {
+    const at = css.indexOf(selector);
+    expect(at, selector).toBeGreaterThanOrEqual(0);
+    const rule = css.slice(at, css.indexOf("}", at));
+    return Number(/z-index:\s*(\d+)/.exec(rule)?.[1]);
+  };
+  const header = zOf(shell, "--lens-header-side-width: var(--side-panel-width-px, 0px);");
+  const token = (name: string) => Number(new RegExp(`${name}:\\s*(\\d+)`).exec(tokens + shell)?.[1]);
+  for (const selector of [
+    '.lens-tiled-root > .lens-tiled-rail[data-narrow-overlay="true"]',
+    '.lens-tiled-content-row > .lens-tiled-side[data-narrow-overlay="true"]',
+  ]) {
+    const z = zOf(plates, selector);
+    expect(z, selector).toBeGreaterThan(header);
+    for (const above of ["--lens-z-tooltip", "--lens-z-toast", "--lens-z-floating", "--lens-z-modal", "--lens-z-popover"]) {
+      expect(z, `${selector} below ${above}`).toBeLessThan(token(above));
+    }
+  }
 });

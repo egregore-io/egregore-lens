@@ -88,8 +88,7 @@ def _sync_lazy_store_to_egregore() -> None:
 
     current = getattr(egregore_appspace, "current", None)
     if current is not None and isinstance(getattr(current, "store", None), dict):
-        for key, value in list(_LAZY_STORE.items()):
-            current.store.setdefault(key, value)
+        current.store.update(_LAZY_STORE)
         _LAZY_STORE.clear()
 
 
@@ -113,7 +112,7 @@ class CommandService(ABC):
     def store(self) -> dict[str, Any]:
         import lens.appspace as lens_appspace
 
-        if lens_appspace.is_egregore_configured() or "egregore.core.appspace" in sys.modules:
+        if lens_appspace.is_egregore_configured():
             eg_appspace = sys.modules.get("egregore.appspace") or sys.modules.get("egregore.core.appspace")
             current = getattr(eg_appspace, "current", None) if eg_appspace is not None else None
             if current is not None and isinstance(getattr(current, "store", None), dict):

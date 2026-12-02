@@ -21,6 +21,7 @@ def _make_reader(
     *,
     turn_active: bool = False,
     pending_input: bool = False,
+    parked: bool = False,
 ) -> observe.ObserveReader:
     reader = registry.ensure(
         "http://127.0.0.1:4242",
@@ -35,6 +36,8 @@ def _make_reader(
     reader._settled_messages.add(f"m-{idx}")
     if pending_input:
         reader._pending_inputs[f"cid-{idx}"] = {"t": "input", "clientMessageId": f"cid-{idx}"}
+    if parked:
+        reader.mark_parked()
     return reader
 
 
@@ -42,12 +45,12 @@ def test_observe_registry_lru_eviction_releases_buffers_and_protects_pending_wor
     monkeypatch.setattr(threading.Thread, "start", lambda self: None)
     registry = observe.ObserveRegistry(max_readers=3)
 
-    r0 = _make_reader(registry, 0)
-    r1 = _make_reader(registry, 1, pending_input=True)
-    r2 = _make_reader(registry, 2)
+    r0 = _make_reader(registry, 0, parked=True)
+    r1 = _make_reader(registry, 1, pending_input=True, parked=True)
+    r2 = _make_reader(registry, 2, parked=True)
     assert len(registry._readers) == 3
 
-    # Touch r0 via lookup so r0 becomes MRU; r1 has pending work, so r2 is the LRU evictable idle reader.
+    # Touch r0 via lookup so r0 becomes MRU; r1 has pending work, so r2 is the LRU evictable parked reader.
     assert registry.lookup("http://127.0.0.1:4242", "aid-0", "sess-0") is r0
 
     r3 = _make_reader(registry, 3)
@@ -57,14 +60,15 @@ def test_observe_registry_lru_eviction_releases_buffers_and_protects_pending_wor
     assert len(r2._seen_event_keys) == 0
     assert len(r2._settled_messages) == 0
 
-    # r0 (MRU) and r1 (protected by pending input) and r3 (new) remain live.
+    # r0 (MRU parked), r1 (protected by pending input), and r3 (new active) remain live.
     assert registry.lookup("http://127.0.0.1:4242", "aid-0", "sess-0") is r0
     assert registry.lookup("http://127.0.0.1:4242", "aid-1", "sess-1") is r1
     assert registry.lookup("http://127.0.0.1:4242", "aid-3", "sess-3") is r3
     assert registry.lookup("http://127.0.0.1:4242", "aid-2", "sess-2") is None
 
-    # Active-turn readers are preserved over idle ones.
+    # Active-turn parked readers are preserved over idle parked ones; ensure() also unparks.
     r0.turn_active = True
+    assert registry.park("agent-3", "sess-3", expected_agent_id="aid-3", base_url="http://127.0.0.1:4242") is True
     r3.turn_active = False
     r4 = _make_reader(registry, 4)
     assert r3._stop.is_set()
@@ -84,13 +88,13 @@ def test_observe_buffer_and_dedupe_bounds_are_tightened():
     assert observe._MAX_OBSERVE_READERS >= 1
 
 
-def test_overflow_does_not_stop_unsettled_running_turns_or_leased_readers(monkeypatch):
+def test_overflow_does_not_stop_unparked_running_turns_or_leased_readers(monkeypatch):
     monkeypatch.setattr(threading.Thread, "start", lambda self: None)
     registry = observe.ObserveRegistry(max_readers=2)
-    first = _make_reader(registry, 0, turn_active=True)
+    first = _make_reader(registry, 0, turn_active=False)
     second = _make_reader(registry, 1, turn_active=True)
     try:
-        # A read-only peek on another lane must not stop a current turn.
+        # Unparked idle readers (mounted panes) and running turns are never evicted on overflow.
         third = _make_reader(registry, 2)
         assert not first._stop.is_set()
         assert not second._stop.is_set()
@@ -98,22 +102,108 @@ def test_overflow_does_not_stop_unsettled_running_turns_or_leased_readers(monkey
         assert registry.lookup("http://127.0.0.1:4242", "aid-1", "sess-1") is second
         assert registry.lookup("http://127.0.0.1:4242", "aid-2", "sess-2") is third
 
-        # Active leases also protect an idle reader from eviction until released.
-        first.turn_active = False
+        # Active leases also protect a positively parked idle reader from eviction until released.
         second.turn_active = False
         with first.lease(), second.lease(), third.lease():
+            assert registry.park("agent-0", "sess-0", expected_agent_id="aid-0", base_url="http://127.0.0.1:4242") is True
+            assert registry.park("agent-1", "sess-1", expected_agent_id="aid-1", base_url="http://127.0.0.1:4242") is True
+            assert registry.park("agent-2", "sess-2", expected_agent_id="aid-2", base_url="http://127.0.0.1:4242") is True
             fourth = _make_reader(registry, 3)
             assert not first._stop.is_set()
             assert not second._stop.is_set()
             assert not third._stop.is_set()
             assert registry.lookup("http://127.0.0.1:4242", "aid-3", "sess-3") is fourth
 
-        # Once idle and unleased, subsequent ensure reaps overflow back within cap.
+        # Once idle, parked, and unleased, subsequent ensure reaps parked overflow back within cap.
         _make_reader(registry, 4)
         assert len(registry._readers) == 2
         assert first._stop.is_set()
+        assert second._stop.is_set()
+        assert third._stop.is_set()
     finally:
         registry.stop_all()
+
+
+def test_production_rpc_holds_reader_lease_against_concurrent_park(monkeypatch):
+    monkeypatch.setattr(threading.Thread, "start", lambda self: None)
+    registry = observe.ObserveRegistry(max_readers=1)
+    be = object.__new__(backend_mod.NexusBackend)
+    be._observers = registry
+    be._bind_session_stream_emitter = lambda _app: None  # type: ignore[method-assign]
+    url = "http://127.0.0.1:4242"
+
+    reader = _make_reader(registry, 0)
+    monkeypatch.setattr(reader, "send_commands_list", lambda: None)
+
+    async def fake_session_reader(*_args, **_kwargs):
+        return reader
+
+    be._session_reader = fake_session_reader  # type: ignore[method-assign]
+    lease_seen_during_poll: list[bool] = []
+    polls = 0
+
+    def fake_catalog():
+        nonlocal polls
+        polls += 1
+        if polls == 1:
+            return None
+        # Concurrent park + overflow while commands() is awaiting reply:
+        # production _lease_reader must keep the reader protected.
+        lease_seen_during_poll.append(reader.has_pending_work())
+        registry.park("agent-0", "sess-0", expected_agent_id="aid-0", base_url=url)
+        _make_reader(registry, 1)
+        assert not reader._stop.is_set()
+        return {"catalogVersion": "1", "commands": []}
+
+    monkeypatch.setattr(reader, "catalog", fake_catalog)
+
+    async def exercise():
+        result = await be.commands(
+            backend_mod.NexusObserveArgs(name="agent-0", agentId="aid-0", sessionId="sess-0"),
+            object(),
+        )
+        assert result.commands == []
+
+    try:
+        asyncio.run(exercise())
+        assert lease_seen_during_poll == [True]
+        assert not reader.has_pending_work()
+        # After RPC finishes and releases its lease, parked overflow reaps reader 0.
+        _make_reader(registry, 2)
+        assert reader._stop.is_set()
+    finally:
+        registry.stop_all()
+
+
+def test_command_service_store_uses_appspace_configured_as_sole_witness(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    import lens.appspace as lens_appspace
+    from lens.runtime import command as command_mod
+
+    class _ProbeService(command_mod.CommandService):
+        name = "health"
+
+    svc = _ProbeService()
+    fake_real_store = {"active": "stale-default"}
+    fake_eg_mod = SimpleNamespace(current=SimpleNamespace(store=fake_real_store))
+    monkeypatch.setitem(sys.modules, "egregore", SimpleNamespace(appspace=fake_eg_mod))
+    monkeypatch.setitem(sys.modules, "egregore.core.appspace", fake_eg_mod)
+    monkeypatch.setitem(sys.modules, "egregore.appspace", fake_eg_mod)
+    monkeypatch.setattr(lens_appspace, "is_egregore_configured", lambda: False)
+    monkeypatch.setattr(command_mod, "_LAZY_STORE", {})
+
+    # Incidental Egregore module presence must NOT switch away from _LAZY_STORE before configuration completes.
+    assert svc.store is command_mod._LAZY_STORE
+    svc.store["active"] = "cold-write"
+
+    # On configuration handoff, cold-store writes win over pre-existing entries.
+    command_mod._sync_lazy_store_to_egregore()
+    assert fake_real_store["active"] == "cold-write"
+    assert command_mod._LAZY_STORE == {}
+
+    monkeypatch.setattr(lens_appspace, "is_egregore_configured", lambda: True)
+    assert svc.store is fake_real_store
 
 
 def test_transcript_cache_hit_does_not_cancel_idle_retirement(tmp_path, monkeypatch):

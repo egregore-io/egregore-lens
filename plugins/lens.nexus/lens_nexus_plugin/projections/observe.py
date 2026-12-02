@@ -522,6 +522,7 @@ class ObserveReader:
         self._queued_mutation_ids: set[str] = set()
         self._lock = threading.Lock()
         self._active_leases = 0
+        self._parked = False
         self._stop = threading.Event()
         self.live = False
         # Per-socket queue hydration state. queue.err is only socket-fatal
@@ -782,9 +783,37 @@ class ObserveReader:
                 or getattr(self, "_pending_record_turns", None)
             )
 
+    @property
+    def parked(self) -> bool:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return bool(getattr(self, "_parked", False))
+        with lock:
+            return bool(getattr(self, "_parked", False))
+
+    def mark_parked(self) -> None:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            self._parked = True
+            return
+        with lock:
+            self._parked = True
+
+    def mark_active(self) -> None:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            self._parked = False
+            return
+        with lock:
+            self._parked = False
+
     def is_evictable(self) -> bool:
-        """Only parked, idle, unleased readers with no pending work may be evicted."""
-        return not getattr(self, "turn_active", False) and not self.has_pending_work()
+        """Only positively parked, idle, unleased readers with no pending work may be evicted."""
+        return (
+            self.parked
+            and not getattr(self, "turn_active", False)
+            and not self.has_pending_work()
+        )
 
     def release_buffers(self) -> None:
         """Drop retained event/dedupe buffers after eviction or registry shutdown."""
@@ -4641,16 +4670,20 @@ class ObserveRegistry:
         self._lock = threading.Lock()
         self.source_generation = uuid.uuid4().hex
 
-    def _evict_overflow_locked(self) -> list[ObserveReader]:
-        """Evict least-recently-used idle readers to stay within ``self._max_readers``.
+    def _evict_overflow_locked(self, *, reserve_slot: bool = True) -> list[ObserveReader]:
+        """Evict least-recently-used positively parked idle readers to stay within ``self._max_readers``.
 
-        Never evicts readers with an active turn, an active RPC/mount lease,
-        pending outbound inputs/mutations/commands, or unrecorded turns. If all
-        current readers are live/busy, allow temporary overshoot rather than
-        stopping an active lane.
+        Never evicts mounted/active readers, or readers with an active turn, an
+        active RPC/mount lease, pending outbound inputs/mutations/commands, or
+        unrecorded turns. If all current readers are active/protected, allow
+        temporary overshoot rather than stopping a live lane.
         """
         evicted: list[ObserveReader] = []
-        while len(self._readers) >= self._max_readers:
+        while (
+            len(self._readers) >= self._max_readers
+            if reserve_slot
+            else len(self._readers) > self._max_readers
+        ):
             victim_key = None
             for candidate_key, candidate in self._readers.items():
                 is_evictable = getattr(candidate, "is_evictable", None)
@@ -4658,6 +4691,8 @@ class ObserveRegistry:
                     if not is_evictable():
                         continue
                 else:
+                    if not getattr(candidate, "parked", False):
+                        continue
                     has_pending = getattr(candidate, "has_pending_work", None)
                     if (callable(has_pending) and has_pending()) or getattr(candidate, "turn_active", False):
                         continue
@@ -4802,6 +4837,9 @@ class ObserveRegistry:
                 ):
                     if hasattr(self._readers, "move_to_end"):
                         self._readers.move_to_end(key)
+                    mark_active = getattr(reader, "mark_active", None)
+                    if callable(mark_active):
+                        mark_active()
                     return reader
                 self._invalidate_reader(reader)
                 self._readers.pop(key, None)
@@ -4823,6 +4861,9 @@ class ObserveRegistry:
                     matched_key, matched_reader = matches[0]
                     if hasattr(self._readers, "move_to_end"):
                         self._readers.move_to_end(matched_key)
+                    mark_active = getattr(matched_reader, "mark_active", None)
+                    if callable(mark_active):
+                        mark_active()
                     return matched_reader
                 if len(matches) > 1:
                     raise RuntimeError(
@@ -4860,6 +4901,74 @@ class ObserveRegistry:
             if callable(release):
                 release()
         return reader
+
+    def park(
+        self,
+        name: str,
+        expected_session_id: str | None = None,
+        expected_agent_id: str | None = None,
+        base_url: str | None = None,
+    ) -> bool:
+        """Mark one matching reader as positively parked and reap parked overflow."""
+        evicted: list[ObserveReader] = []
+        parked_any = False
+        with self._lock:
+            require_unbound = (
+                expected_agent_id is None and expected_session_id is None
+            )
+            matches = [
+                (key, reader)
+                for key, reader in self._readers.items()
+                if (
+                    (
+                        expected_agent_id is not None
+                        and expected_session_id is not None
+                    )
+                    or reader.name == name
+                )
+                and (
+                    not require_unbound
+                    or (
+                        getattr(reader, "expected_agent_id", None) is None
+                        and getattr(reader, "expected_session_id", None) is None
+                    )
+                )
+                and (
+                    expected_session_id is None
+                    or getattr(reader, "expected_session_id", None)
+                    == expected_session_id
+                )
+                and (
+                    expected_agent_id is None
+                    or getattr(reader, "expected_agent_id", None)
+                    == expected_agent_id
+                )
+                and (
+                    base_url is None
+                    or getattr(reader, "_base_url", None) == base_url
+                )
+            ]
+            if not matches:
+                return False
+            if len(matches) > 1:
+                raise RuntimeError(
+                    f"ambiguous observed session for {name}; "
+                    "stable agentId and sessionId are required"
+                )
+            _key, reader = matches[0]
+            mark_parked = getattr(reader, "mark_parked", None)
+            if callable(mark_parked):
+                mark_parked()
+            else:
+                setattr(reader, "_parked", True)
+            parked_any = True
+            evicted = self._evict_overflow_locked(reserve_slot=False)
+        for old_reader in evicted:
+            self._invalidate_reader(old_reader)
+            release = getattr(old_reader, "release_buffers", None)
+            if callable(release):
+                release()
+        return parked_any
 
     def stop(
         self,

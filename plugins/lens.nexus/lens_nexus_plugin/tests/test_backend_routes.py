@@ -1725,6 +1725,55 @@ def test_observe_tail_preserves_existing_authenticated_reader(monkeypatch, cooki
         registry.stop_all()
 
 
+def test_review_visible_idle_observe_tail_is_not_evicted_by_another_lane(monkeypatch):
+    from lens.plugin import PluginCommandError
+
+    backend = _backend(monkeypatch)
+    registry = observe_module.ObserveRegistry(max_readers=1)
+    backend._observers = registry
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    monkeypatch.setattr(backend, "_bind_session_stream_emitter", lambda _app: None)
+    url = "http://localhost:19999"
+
+    async def portable():
+        return SimpleNamespace(
+            configured_gateway=url,
+            sessions=SimpleNamespace(source_generation=registry.source_generation),
+        )
+
+    monkeypatch.setattr(backend, "_nexus", portable)
+
+    async def scenario():
+        async def tail(name):
+            return await backend.observe_tail(
+                NexusObserveArgs(name=name, agentId=f"a_{name}", sessionId=f"s_{name}"),
+                object(),
+            )
+
+        # The mounted renderer's production bootstrap/poll entry point.
+        await tail("otto")
+        reader = registry.lookup(url, "a_otto", "s_otto")
+        assert reader is not None
+        reader.live = True
+        assert not reader.turn_active
+        reader._events.append({
+            "id": "mounted-live-tail", "role": "agent", "when": 1, "text": "keep this live tail",
+        })
+        # An additional exact pane/peek opens while the first remains mounted.
+        try:
+            await tail("aesop")
+        except PluginCommandError:
+            pass  # Backpressure can refuse the new lane, not silently stop the first.
+        assert registry.lookup(url, "a_otto", "s_otto") is reader
+        assert not reader._stop.is_set()
+        assert [row.text for row in (await tail("otto")).events] == ["keep this live tail"]
+
+    try:
+        _run(scenario())
+    finally:
+        registry.stop_all()
+
+
 def test_observe_tail_accepts_numeric_stream_event_ids(monkeypatch):
     backend = _backend(monkeypatch)
     monkeypatch.setattr(backend, "_bind_session_stream_emitter", lambda _app: None)

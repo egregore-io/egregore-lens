@@ -36,3 +36,17 @@ it("leaves the chord to text fields", () => {
   fireEvent.keyDown(view.getByLabelText("field"), { key: "ArrowLeft", altKey: true });
   expect(back).not.toHaveBeenCalled();
 });
+
+it("leaves Alt+Left to the modal that owns the focused button", () => {
+  const back = vi.fn();
+  const view = render(<>
+    <Harness canGoBack canGoForward back={back} forward={vi.fn()} />
+    <div role="dialog" aria-modal="true" aria-label="Confirm">
+      <button type="button">Keep editing</button>
+    </div>
+  </>);
+  const control = view.getByRole("button", { name: "Keep editing" });
+  control.focus();
+  fireEvent.keyDown(control, { key: "ArrowLeft", altKey: true });
+  expect(back).not.toHaveBeenCalled();
+});

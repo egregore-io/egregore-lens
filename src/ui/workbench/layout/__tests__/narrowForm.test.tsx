@@ -44,7 +44,9 @@ function mount() {
   return {
     view,
     get layout() { return layout; },
-    side: () => view.container.querySelector<HTMLElement>(".lens-tiled-side"),
+    // The right rail as shown: a stepped-aside rail stays mounted, hidden.
+    side: () => view.container.querySelector<HTMLElement>(".lens-tiled-side:not([hidden])"),
+    stashed: () => view.container.querySelector<HTMLElement>(".lens-tiled-side[hidden]"),
   };
 }
 
@@ -91,6 +93,69 @@ it("dismisses the right overlay on a press outside it", () => {
   expect(harness.side()?.dataset.narrowOverlay).toBe("true");
   act(() => { fireEvent.pointerDown(document.body); });
   expect(harness.side()).toBeNull();
+});
+
+it("reveals the same right pane again on an explicit open after Escape", () => {
+  const harness = mount();
+  act(() => setRailShellNarrowForTests(true));
+  const input = { kind: "terminal", title: "Terminal B", regionAffinity: "right", placement: "tab" } as const;
+  let surfaceId = "";
+  act(() => { surfaceId = harness.layout.openSurface(input); });
+  expect(harness.side()?.dataset.narrowOverlay).toBe("true");
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(harness.side()).toBeNull();
+  act(() => { harness.layout.openSurface({ ...input, surfaceId }); });
+  expect(harness.layout.state.regions.right.activeSurfaceId).toBe(surfaceId);
+  expect(harness.side()?.dataset.narrowOverlay).toBe("true");
+});
+
+it("keeps a stepped-aside rail mounted (hidden, inert) and hands the active pane back to main on dismissal", () => {
+  const harness = mount();
+  act(() => setRailShellNarrowForTests(true));
+  let surfaceId = "";
+  act(() => {
+    surfaceId = harness.layout.openSurface({ kind: "terminal", title: "Terminal B", regionAffinity: "right", placement: "tab" });
+  });
+  act(() => harness.layout.focusSurface(surfaceId));
+  expect(harness.layout.state.activeSurfaceId).toBe(surfaceId);
+  fireEvent.keyDown(window, { key: "Escape" });
+  const stashed = harness.stashed();
+  expect(stashed).not.toBeNull();
+  expect(stashed!.inert).toBe(true);
+  expect(stashed!.textContent).toContain("Terminal B");
+  expect(harness.layout.state.activeSurfaceId).toBe(harness.layout.state.regions.main.activeSurfaceId);
+});
+
+it("leaves Escape to a dialog that owns the keyboard while a narrow overlay is open", () => {
+  const harness = mount();
+  act(() => setRailShellNarrowForTests(true));
+  act(() => {
+    harness.layout.openSurface({ kind: "terminal", title: "Terminal B", regionAffinity: "right", placement: "tab" });
+  });
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-modal", "true");
+  const button = document.createElement("button");
+  dialog.appendChild(button);
+  document.body.appendChild(dialog);
+  try {
+    button.focus();
+    fireEvent.keyDown(button, { key: "Escape" });
+    expect(harness.side()?.dataset.narrowOverlay).toBe("true");
+  } finally {
+    dialog.remove();
+  }
+});
+
+it("does not dismiss a narrow overlay on an Escape used by an IME composition", () => {
+  const harness = mount();
+  act(() => setRailShellNarrowForTests(true));
+  act(() => {
+    harness.layout.openSurface({ kind: "terminal", title: "Terminal B", regionAffinity: "right", placement: "tab" });
+  });
+  expect(harness.side()?.dataset.narrowOverlay).toBe("true");
+  fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+  expect(harness.side()?.dataset.narrowOverlay).toBe("true");
 });
 
 it("widens the right rail while two of its panes sit side by side, and only then", () => {

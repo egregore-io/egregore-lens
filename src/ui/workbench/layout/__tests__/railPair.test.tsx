@@ -5,6 +5,7 @@ import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { railSplit } from "@/ui/workbench/frame/surfaceFrameLayout";
+import { RailStripSeat } from "@/ui/workbench/frame/SurfaceFrameRailSeat";
 import { createDefaultLayout, createIdFactory, openSurface, surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { TiledLayout } from "../TiledLayout";
 
@@ -20,19 +21,28 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function mount(tabs: ReadonlyArray<"logs" | "terminal">) {
+function mount(tabs: ReadonlyArray<"logs" | "terminal" | "files">) {
   const ids = createIdFactory();
   let state = createDefaultLayout(ids);
   const opened: string[] = [];
   for (const kind of tabs) {
-    const result = openSurface(state, { kind, title: kind === "logs" ? "Logs A" : "Terminal B", regionAffinity: "right", placement: "tab" }, ids);
+    const result = openSurface(state, {
+      kind,
+      title: kind === "logs" ? "Logs A" : kind === "terminal" ? "Terminal B" : "Files",
+      regionAffinity: "right",
+      placement: "tab",
+      ...(kind === "files" ? { cardinality: 1 as const } : {}),
+    }, ids);
     state = result.state;
     opened.push(result.surfaceId);
   }
   let layout!: ReturnType<typeof useLayoutPort>;
   function Workbench() {
     layout = useLayoutPort();
-    return <TiledLayout port={layout} renderSurface={(surface) => <div>{surface.title}</div>} />;
+    return <>
+      <TiledLayout port={layout} renderSurface={(surface) => <div>{surface.title}</div>} />
+      <RailStripSeat port={layout} />
+    </>;
   }
   const view = render(
     <LensRuntimeProvider runtime={createTestRuntime()}>
@@ -45,6 +55,27 @@ function mount(tabs: ReadonlyArray<"logs" | "terminal">) {
   );
   return { view, opened, get layout() { return layout; } };
 }
+
+it("pairs a singleton Files tab with an existing rail tab through the real Split button", () => {
+  const harness = mount(["logs", "files"]);
+  const [logs, files] = harness.opened;
+  const button = harness.view.getByRole("button", { name: /^Split right/ });
+  fireEvent.click(button);
+  const tree = harness.layout.state.regions.right.tree!;
+  expect(tree.type).toBe("split");
+  expect(surfaceIdsInTree(tree).sort()).toEqual([logs, files].sort());
+});
+
+it("does not seat the hidden selected tab's actions when a background rail tab is expanded", () => {
+  const harness = mount(["logs", "terminal"]);
+  const [logs, terminal] = harness.opened;
+  expect(harness.layout.state.regions.right.activeSurfaceId).toBe(terminal);
+  act(() => harness.layout.maximizeSurface(logs!));
+  expect(harness.layout.state.maximized?.surfaceId).toBe(logs);
+  expect(harness.view.container.querySelector(
+    `[data-surface-id-seated="${terminal}"] [data-frame-action="close"]`,
+  )).toBeNull();
+});
 
 it("pairs the rail pane with the other open tab, without opening a copy", () => {
   const harness = mount(["logs", "terminal"]);

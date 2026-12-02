@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { LayoutPort } from "@/ports";
+import { surfaceIdsInTree } from "@/ui/workbench/protocol";
 import {
   appHeaderStyleVars,
   buildChromeContract,
@@ -7,7 +8,12 @@ import {
   type RailContract,
 } from "@/ui/workbench/contracts";
 import { closeRailPeek, useRailShell } from "@/stores/workbench/railShell";
-import { WORKBENCH_SURFACE_REVEALED } from "@/stores/workbench/layout/surfaceReveal";
+import {
+  WORKBENCH_SURFACE_OPEN_REQUESTED,
+  WORKBENCH_SURFACE_REVEALED,
+  type SurfaceOpenRequest,
+} from "@/stores/workbench/layout/surfaceReveal";
+import { workbenchShortcutOwner } from "@/ui/workbench/overlays/workbenchShortcutOwner";
 import { RegionFrame } from "./RegionFrame";
 import { RailRegion, type RenderRailPane } from "./RailRegion";
 import { SplitHandle } from "./SplitHandle";
@@ -136,8 +142,10 @@ export function TiledLayout({
   // X-001 narrow form. The left rail holds to its spine (railShell does that)
   // and opens its panel as an overlay; the right rail steps aside, and comes
   // back as an overlay only when something new is opened into it while narrow
-  // (a new tab, a different active pane, or the region being reopened). The
-  // persisted layout is never changed, so widening the window restores it.
+  // (a new tab, a different active pane, the region being reopened, or an
+  // explicit open of the pane it already shows). The persisted layout is never
+  // changed, so widening the window restores it, and the stepped-aside rail
+  // stays mounted (hidden and inert) so unsaved edits and writers survive.
   const narrow = railShell.narrow === true;
   const leftOverlay = narrow && showLeft && !spineOnly;
   const rightKey = `${right.mode}:${right.activeSurfaceId ?? ""}`;
@@ -150,10 +158,26 @@ export function TiledLayout({
     previousNarrow.current = narrow;
     setRightSuppressedKey(narrow ? rightKey : null);
   }, [narrow, rightKey]);
+  const narrowRef = useRef(narrow);
+  narrowRef.current = narrow;
+  useEffect(() => {
+    const onOpenRequested = (event: Event) => {
+      if (!narrowRef.current) return;
+      const request = (event as CustomEvent<SurfaceOpenRequest>).detail;
+      const state = port.getState ? port.getState() : port.state;
+      const rightTree = state.regions.right.tree;
+      const inRight =
+        request?.regionId === "right" ||
+        (typeof request?.surfaceId === "string" && surfaceIdsInTree(rightTree).includes(request.surfaceId));
+      if (inRight) setRightSuppressedKey(null);
+    };
+    window.addEventListener(WORKBENCH_SURFACE_OPEN_REQUESTED, onOpenRequested);
+    return () => window.removeEventListener(WORKBENCH_SURFACE_OPEN_REQUESTED, onOpenRequested);
+  }, [port]);
   const rightOverlay = narrow && rightVisible && !rightHasMaximized && rightKey !== rightSuppressedKey;
-  const showRight = narrow
-    ? rightOverlay || rightHasMaximized
-    : rightVisible || rightHasMaximized;
+  // Narrow and stepped aside: still mounted, but hidden and inert.
+  const rightStashed = narrow && rightVisible && !rightOverlay && !rightHasMaximized;
+  const showRight = rightVisible || rightHasMaximized;
 
   // v23 rail split (B-080): two rail panes side by side need room, so the
   // rail widens while its root is a row split (1.75x, at most 58% of the
@@ -173,10 +197,31 @@ export function TiledLayout({
     if (!leftOverlay && !rightOverlay) return;
     const dismiss = () => {
       if (leftOverlay) closeRailPeek();
-      if (rightOverlay) setRightSuppressedKey(rightKey);
+      if (rightOverlay) {
+        setRightSuppressedKey(rightKey);
+        // Retire the hidden rail's keyboard ownership: focus leaves it and the
+        // main pane becomes the active one again.
+        const side = sideOverlayRef.current;
+        if (side && document.activeElement instanceof HTMLElement && side.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+        const state = port.getState ? port.getState() : port.state;
+        const active = state.activeSurfaceId;
+        const mainActive = state.regions.main.activeSurfaceId;
+        if (active && mainActive && surfaceIdsInTree(state.regions.right.tree).includes(active)) {
+          port.focusSurface?.(mainActive);
+        }
+      }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
+      // An Escape that ends an IME composition belongs to the composition.
+      if (event.isComposing || event.keyCode === 229) return;
+      // Dialogs, the palette and terminals own their Escape; a floating pane
+      // handles its own (it returns to its slot).
+      if (workbenchShortcutOwner(event.target) !== "pane") return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("[data-floating-overlay]")) return;
       dismiss();
     };
     const onPointerDown = (event: PointerEvent) => {
@@ -195,7 +240,7 @@ export function TiledLayout({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("pointerdown", onPointerDown, true);
     };
-  }, [leftOverlay, rightOverlay, rightKey]);
+  }, [leftOverlay, rightOverlay, rightKey, port]);
   const mainActiveSurfaceId = main.activeSurfaceId;
   const previousMainActive = useRef(mainActiveSurfaceId);
   useEffect(() => {
@@ -315,7 +360,7 @@ export function TiledLayout({
           </div>
           {showRight ? (
             <>
-              {rightOverlay ? null : (
+              {rightOverlay || rightStashed ? null : (
                 <SplitHandle
                   axis="row"
                   // While widened for a pair, store the unwidened size so the
@@ -327,13 +372,23 @@ export function TiledLayout({
                 ref={(node) => {
                   sideRef.current = node;
                   sideOverlayRef.current = rightOverlay ? node : null;
+                  if (node) node.inert = rightStashed;
                 }}
                 className="lens-tiled-side"
                 data-lens-slot="side"
                 data-region="right-wrap"
                 data-narrow-overlay={rightOverlay ? "true" : undefined}
+                data-narrow-stashed={rightStashed ? "true" : undefined}
                 data-rail-pair={rightPairedSideBySide ? "row" : undefined}
-                style={rightOverlay ? undefined : { flex: `0 0 ${rightFlexPercent}%` }}
+                hidden={rightStashed || undefined}
+                aria-hidden={rightStashed || undefined}
+                style={
+                  rightStashed
+                    ? { display: "none" }
+                    : rightOverlay
+                      ? undefined
+                      : { flex: `0 0 ${rightFlexPercent}%` }
+                }
               >
                 <RegionFrame
                   chrome={rightChrome}

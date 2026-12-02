@@ -6,7 +6,7 @@
  * panes are paired in a split, each keeps its own row (the companion header).
  */
 import type { LayoutPort } from "@/ports";
-import type { SurfaceInstance } from "@/ui/workbench/protocol";
+import { surfaceIdsInTree, type SurfaceInstance } from "@/ui/workbench/protocol";
 import { SurfaceFrameRow } from "./SurfaceFrameRow";
 import { SurfaceMark } from "./SurfaceMark";
 import { surfaceFrameActions, surfaceFrameMenuActions } from "./surfaceFrameActions";
@@ -52,6 +52,9 @@ export function RailStripSeat({ port }: { port: LayoutPort }) {
 export function railStripSeatSurface(port: LayoutPort): SurfaceInstance | null {
   const right = port.state.regions.right;
   if (right.mode !== "open" || right.tree?.type !== "leaf" || !right.activeSurfaceId) return null;
-  if (port.state.maximized?.surfaceId === right.activeSurfaceId) return null;
+  // While any right-rail pane is expanded (even a background tab), that pane
+  // draws its own row; the strip seat would act on a pane not on screen.
+  const expanded = port.state.maximized?.surfaceId;
+  if (expanded && (expanded === right.activeSurfaceId || surfaceIdsInTree(right.tree).includes(expanded))) return null;
   return port.state.surfaces[right.activeSurfaceId] ?? null;
 }

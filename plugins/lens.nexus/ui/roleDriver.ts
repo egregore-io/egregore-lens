@@ -66,9 +66,14 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
       const found = pinned(ui.store.getSnapshot(), agent);
       if ("refused" in found) return { status: "refused", reason: found.refused };
       const input = { agentId: agent.agentId, name: found.member.name, message, idempotencyKey, gatewayUrl: agent.gatewayUrl };
-      // An unknown answer may have been sent; the same key makes one retry safe.
+      // An unknown answer may have been sent; the same key makes one retry
+      // safe. Uncertainty is sticky: once any attempt may have been sent,
+      // only an accepted receipt settles it. A refusal is authoritative only
+      // for the first attempt; a refused retry proves nothing about the
+      // attempt before it, so the outcome stays unknown (never undone).
       let last = NOTE_LOST;
       for (let attempt = 0; attempt < 2; attempt += 1) {
+        const uncertain = attempt > 0;
         let raw: unknown;
         try {
           raw = await ui.sendAgentDm(input);
@@ -79,7 +84,10 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
         const answer = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
         const reason = typeof answer.reason === "string" && answer.reason.trim() ? answer.reason : null;
         if (answer.status === "accepted") return { status: "accepted" };
-        if (answer.status === "refused") return { status: "refused", reason: reason ?? "Nexus did not send the note" };
+        if (answer.status === "refused") {
+          if (!uncertain) return { status: "refused", reason: reason ?? "Nexus did not send the note" };
+          return { status: "unknown", reason: `${last}; the retry was refused (${reason ?? "no reason"}), so the first attempt may still have arrived` };
+        }
         last = reason ?? NOTE_LOST;
       }
       return { status: "unknown", reason: last };

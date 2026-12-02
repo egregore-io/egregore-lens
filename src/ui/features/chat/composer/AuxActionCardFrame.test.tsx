@@ -327,5 +327,37 @@ describe("AuxActionCardFrame", () => {
     expect(screen.getByText("1/3")).toBeTruthy();
     expect(prevBtn.disabled).toBe(true);
     expect(document.activeElement).toBe(nextBtn);
+
+    // Repeated held Space/Enter keydowns must not re-arm onPressStart and are prevented.
+    onPressStart.mockClear();
+    const initialSpace = new KeyboardEvent("keydown", {
+      key: " ",
+      repeat: false,
+      bubbles: true,
+      cancelable: true,
+    });
+    nextBtn.dispatchEvent(initialSpace);
+    expect(onPressStart).toHaveBeenCalledTimes(1);
+    expect(onPressStart).toHaveBeenCalledWith("next");
+
+    const repeatedSpace = new KeyboardEvent("keydown", {
+      key: " ",
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    nextBtn.dispatchEvent(repeatedSpace);
+    expect(repeatedSpace.defaultPrevented).toBe(true);
+    expect(onPressStart).toHaveBeenCalledTimes(1);
+
+    const repeatedEnter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    nextBtn.dispatchEvent(repeatedEnter);
+    expect(repeatedEnter.defaultPrevented).toBe(true);
+    expect(onPressStart).toHaveBeenCalledTimes(1);
   });
 });

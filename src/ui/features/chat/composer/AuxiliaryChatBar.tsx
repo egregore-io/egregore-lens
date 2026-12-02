@@ -1723,9 +1723,12 @@ function ControlRequestRow({
     onPointerDown: () => pressGuard.beginPress(requestIdentity, action),
     onMouseDown: () => pressGuard.beginPress(requestIdentity, action),
     onKeyDown: (event: ReactKeyboardEvent) => {
-      if (event.key === " " || event.key === "Enter") {
-        pressGuard.beginPress(requestIdentity, action);
+      if (event.key !== " " && event.key !== "Enter") return;
+      if (event.repeat) {
+        event.preventDefault();
+        return;
       }
+      pressGuard.beginPress(requestIdentity, action);
     },
     onClick: () => {
       if (!pressGuard.consumeClick(requestIdentity, action)) return;

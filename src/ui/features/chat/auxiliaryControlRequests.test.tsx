@@ -1298,5 +1298,27 @@ it("pages multi-question cards in chat with keyboard-safe focus, exact requestId
     outside.remove();
   }
 
+  // Holding Space on the stable Next button while a same-key successor replaces the request
+  // (including OS key-repeat events while Space remains held) must not re-arm pressGuard or
+  // advance the successor on release.
+  const reqHold1 = makeQuestionReq("multi-hold-1", fourFields.slice(0, 2), vi.fn(async () => {}), sharedKey);
+  const reqHold2 = makeQuestionReq("multi-hold-2", fourFields.slice(0, 2), vi.fn(async () => {}), sharedKey);
+  view.rerender(chat([reqHold1]));
+  const stableNext = screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
+  stableNext.focus();
+  fireEvent.keyDown(stableNext, { key: " ", repeat: false });
+  view.rerender(chat([reqHold2]));
+  expect(screen.getByRole("button", { name: "Next" })).toBe(stableNext);
+  fireEvent.keyDown(stableNext, { key: " ", repeat: true });
+  fireEvent.keyUp(stableNext, { key: " " });
+  fireEvent.click(stableNext);
+  expect(screen.getByText("1/2")).toBeTruthy();
+
+  // A subsequent deliberate press on the successor's Next button advances normally.
+  fireEvent.keyDown(stableNext, { key: " ", repeat: false });
+  fireEvent.keyUp(stableNext, { key: " " });
+  fireEvent.click(stableNext);
+  expect(screen.getByText("2/2")).toBeTruthy();
+
   view.unmount();
 });

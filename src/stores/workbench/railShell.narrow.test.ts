@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   activateRailDomain,
+  bindRailShellLayoutSink,
   closeRailPeek,
   getRailShellState,
   resetRailShellForTests,
@@ -9,20 +10,40 @@ import {
   setRailShellNarrowForTests,
 } from "./railShell";
 
-const STORAGE_KEY = "lens.rail-shell.v1";
-
+// The saved preference is the layout store's left-rail chrome (T-639 Step 5);
+// a sink stands in for it. Narrow and peek never reach it.
+let saved: { mode: string; domain: string } | null = null;
 function persisted() {
-  return JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "null");
+  return saved;
 }
 
+function bindSink() {
+  bindRailShellLayoutSink({
+    setChrome: ({ chromeMode, railDomain }) => {
+      saved = { mode: chromeMode, domain: railDomain };
+    },
+  });
+}
+
+/** Reset the shell (which unbinds any sink), then bind the stand-in sink. */
+function reset(next?: Parameters<typeof resetRailShellForTests>[0]) {
+  resetRailShellForTests(next);
+  saved = null;
+  bindSink();
+}
+
+beforeEach(() => {
+  saved = null;
+  bindSink();
+});
+
 afterEach(() => {
-  window.localStorage.clear();
   resetRailShellForTests();
 });
 
 describe("rail shell narrow form (X-001)", () => {
   it("holds an expanded rail to its spine while narrow, and restores it after", () => {
-    resetRailShellForTests({ mode: "expanded", domain: "sessions" });
+    reset({ mode: "expanded", domain: "sessions" });
     setRailShellNarrowForTests(true);
     expect(getRailShellState()).toMatchObject({ mode: "spine", narrow: true, peek: false });
     setRailShellNarrowForTests(false);
@@ -30,7 +51,7 @@ describe("rail shell narrow form (X-001)", () => {
   });
 
   it("opens and closes the panel as an overlay without touching the saved preference", () => {
-    resetRailShellForTests({ mode: "spine", domain: "sessions" });
+    reset({ mode: "spine", domain: "sessions" });
     setRailShellNarrowForTests(true);
 
     activateRailDomain("agents");
@@ -40,11 +61,11 @@ describe("rail shell narrow form (X-001)", () => {
     // The same icon again closes the overlay.
     activateRailDomain("agents");
     expect(getRailShellState()).toMatchObject({ mode: "spine", peek: false });
-    expect(persisted().mode).toBe("spine");
+    expect(persisted()?.mode).toBe("spine");
   });
 
   it("routes the collapse control and Ctrl+B to the overlay while narrow", () => {
-    resetRailShellForTests({ mode: "expanded", domain: "sessions" });
+    reset({ mode: "expanded", domain: "sessions" });
     setRailShellNarrowForTests(true);
     setRailShellMode("expanded");
     expect(getRailShellState()).toMatchObject({ mode: "expanded", peek: true });
@@ -56,7 +77,7 @@ describe("rail shell narrow form (X-001)", () => {
   });
 
   it("drops an open overlay when the window widens", () => {
-    resetRailShellForTests({ mode: "spine", domain: "sessions" });
+    reset({ mode: "spine", domain: "sessions" });
     setRailShellNarrowForTests(true);
     activateRailDomain("sessions");
     setRailShellNarrowForTests(false);
@@ -65,7 +86,7 @@ describe("rail shell narrow form (X-001)", () => {
   });
 
   it("keeps the same state object while nothing changes", () => {
-    resetRailShellForTests({ mode: "expanded", domain: "sessions" });
+    reset({ mode: "expanded", domain: "sessions" });
     const before = getRailShellState();
     closeRailPeek();
     expect(getRailShellState()).toBe(before);

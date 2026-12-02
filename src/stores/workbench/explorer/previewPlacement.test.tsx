@@ -764,16 +764,20 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     function WorkbenchHarness() {
       port = useLayoutPort();
       return (
-        <TiledLayout
-          port={port}
-          renderSurface={(surface) =>
-            surface.kind === "files" ? (
-              <FilesHarness surface={surface} />
-            ) : (
-              <div data-testid="chat-pane">{surface.title}</div>
-            )
-          }
-        />
+        <>
+          <TiledLayout
+            port={port}
+            renderSurface={(surface) =>
+              surface.kind === "files" ? (
+                <FilesHarness surface={surface} />
+              ) : (
+                <div data-testid="chat-pane">{surface.title}</div>
+              )
+            }
+          />
+          {/* As the app header does: a lone rail pane's row sits in the tab strip. */}
+          <RailStripSeat port={port} />
+        </>
       );
     }
 
@@ -1667,16 +1671,20 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     function WorkbenchHarness() {
       port = useLayoutPort();
       return (
-        <TiledLayout
-          port={port}
-          renderSurface={(surface) =>
-            surface.kind === "files" ? (
-              <FilesHarness surface={surface} />
-            ) : (
-              <div data-testid="chat-pane">{surface.title}</div>
-            )
-          }
-        />
+        <>
+          <TiledLayout
+            port={port}
+            renderSurface={(surface) =>
+              surface.kind === "files" ? (
+                <FilesHarness surface={surface} />
+              ) : (
+                <div data-testid="chat-pane">{surface.title}</div>
+              )
+            }
+          />
+          {/* As the app header does: a lone rail pane's row sits in the tab strip. */}
+          <RailStripSeat port={port} />
+        </>
       );
     }
 

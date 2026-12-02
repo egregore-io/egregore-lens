@@ -1268,3 +1268,71 @@ test("deserializeLayout self-heals a legacy singleton nexus-conversation corrupt
   assert.equal(tampered.chatBinding?.target.mode, "session");
   assert.equal(tampered.params?.mode, "thread");
 });
+
+test("reuses a restored name-only unbound channel-chip tab on re-click while keeping exact-bound and cross-channel fences intact", () => {
+  const ids = createIdFactory();
+  const opsChip = {
+    kind: "extension" as const,
+    extensionId: "lens.nexus",
+    extensionSurfaceId: "nexus-conversation",
+    surfaceId: "extension:lens.nexus:nexus-conversation:main",
+    regionAffinity: "main" as const,
+    placement: "tab" as const,
+    navProvenance: markNavDriven("to"),
+    params: { mode: "thread", target: "Ops" },
+    title: "#Ops",
+  };
+  const opened = openSurface(createDefaultLayout(ids), opsChip, ids);
+  assert.equal(opened.state.surfaces[opened.surfaceId]?.chatBinding, undefined);
+
+  const restored = deserializeLayout(serializeLayout(opened.state));
+  assert.ok(restored);
+  assert.deepEqual(restored.surfaces[opened.surfaceId]?.params, opsChip.params);
+
+  // Clicking the exact same unbound #Ops chip after restart reuses the restored tab (no duplicate).
+  const reopened = openSurface(restored, opsChip, ids);
+  assert.deepEqual(
+    surfaceIdsInTree(reopened.state.regions.main.tree),
+    surfaceIdsInTree(restored.regions.main.tree),
+  );
+  assert.equal(reopened.surfaceId, opened.surfaceId);
+
+  // Clicking a DIFFERENT unbound channel chip (#Nexus) still avoids overwriting #Ops.
+  const otherChip = openSurface(
+    reopened.state,
+    { ...opsChip, params: { mode: "thread", target: "Nexus" }, title: "#Nexus" },
+    ids,
+  );
+  assert.notEqual(otherChip.surfaceId, opened.surfaceId);
+  assert.deepEqual(otherChip.state.surfaces[opened.surfaceId]?.params, opsChip.params);
+  assert.deepEqual(otherChip.state.surfaces[otherChip.surfaceId]?.params, {
+    mode: "thread",
+    target: "Nexus",
+  });
+
+  // An exact gateway-bound #Ops tab is still NEVER matched or overwritten by an unbound #Ops chip.
+  const boundOpened = openSurface(
+    createDefaultLayout(ids),
+    {
+      ...opsChip,
+      params: { mode: "thread", target: "Ops", gatewayUrl: "http://127.0.0.1:4100" },
+      chatBinding: {
+        resolverId: "lens.nexus.conversation",
+        target: { mode: "thread", target: "Ops", gatewayUrl: "http://127.0.0.1:4100" },
+        bindingRef: {
+          subject: { kind: "lens.plugins.nexus.thread", id: "ops", label: "#Ops" },
+          title: "#Ops",
+        },
+      },
+    },
+    ids,
+  );
+  const boundRestored = deserializeLayout(serializeLayout(boundOpened.state));
+  assert.ok(boundRestored);
+  const unboundOnBound = openSurface(boundRestored, opsChip, ids);
+  assert.notEqual(unboundOnBound.surfaceId, boundOpened.surfaceId);
+  assert.equal(
+    unboundOnBound.state.surfaces[boundOpened.surfaceId]?.chatBinding?.target.gatewayUrl,
+    "http://127.0.0.1:4100",
+  );
+});

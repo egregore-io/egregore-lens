@@ -339,6 +339,23 @@ describe("ThreadBrief component", () => {
     expect(openConversation).not.toHaveBeenCalled();
   });
 
+  it("refuses a tombstoned channel even while the previous same-ID roster row is retained", async () => {
+    const { ui, openConversation } = makeUi({
+      snapshot: snapshot("https://a", {
+        threads: [{ name: "beta", threadId: "thread-beta", members: [], lastAt: null }],
+      }),
+      threadHistory: vi.fn(async () => [rowB]),
+    });
+    const deleted = vi.fn(() => false);
+    ui.isThreadIncarnationDeleted = deleted;
+    render(<ThreadBrief ui={ui} name="beta" gatewayUrl="https://a" threadId="thread-beta" />);
+    await screen.findByText("fresh beta row");
+    deleted.mockReturnValue(true);
+    const viewBtn = screen.queryByRole("button", { name: "View" });
+    if (viewBtn) fireEvent.click(viewBtn);
+    expect(openConversation).not.toHaveBeenCalled();
+  });
+
   it("refreshes the same channel on conversationRevisions and preserves labeled last-known data on transient refresh failure", async () => {
     const rowA2 = {
       messageId: "m3",

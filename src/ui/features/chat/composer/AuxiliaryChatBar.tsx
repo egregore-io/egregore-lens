@@ -862,16 +862,38 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
         (message.state ?? "queued") === "queued" && message.mode !== "redirect",
     )
     .map((message) => message.id);
-  const stillQueuedCount = queue.pendingMessages.filter(
-    (message) => (message.state ?? "queued") === "queued",
-  ).length;
-  const attentionCount = queue.pendingMessages.length - stillQueuedCount;
+  let queuedCount = 0;
+  let inProgressCount = 0;
+  let attentionCount = 0;
+  for (const message of queue.pendingMessages) {
+    const evidence = message.deliveryEvidence;
+    const state = message.state ?? "queued";
+    const uncertain =
+      evidence === "ack_pending_uncertain" ||
+      evidence === "terminal_uncertain";
+    if (uncertain || state === "failed") {
+      attentionCount += 1;
+    } else if (
+      evidence === "native_queued" ||
+      (!evidence && state === "queued")
+    ) {
+      queuedCount += 1;
+    } else {
+      inProgressCount += 1;
+    }
+  }
   const queueSummary =
-    attentionCount === 0
-      ? `${stillQueuedCount} queued · sent when this turn ends`
-      : stillQueuedCount > 0
-        ? `${stillQueuedCount} queued · ${attentionCount} need attention`
-        : `${attentionCount} ${attentionCount === 1 ? "message needs" : "messages need"} attention`;
+    attentionCount > 0
+      ? queuedCount > 0
+        ? `${queuedCount} queued · ${attentionCount} need attention`
+        : inProgressCount > 0
+          ? `${inProgressCount} in progress · ${attentionCount} need attention`
+          : `${attentionCount} ${attentionCount === 1 ? "message needs" : "messages need"} attention`
+      : queuedCount > 0
+        ? inProgressCount > 0
+          ? `${queuedCount} queued · ${inProgressCount} in progress`
+          : `${queuedCount} queued · sent when this turn ends`
+        : `${inProgressCount} ${inProgressCount === 1 ? "message" : "messages"} in progress`;
   return (
     <div
       className="lens-composer-auxbar-queue u-stack"
@@ -1042,7 +1064,9 @@ function DurableQueueRow({
       : nativeQueued
         ? "queued"
         : state;
-  const waited = useQueuedWait(message.timestamp ?? null);
+  const isQueuedWaiting =
+    nativeQueued || (!message.deliveryEvidence && state === "queued");
+  const waited = useQueuedWait(isQueuedWaiting ? (message.timestamp ?? null) : null);
   const parsedReply = parseReplyMessage(message.content);
   const displayContent = parsedReply.reply ? parsedReply.body : message.content;
   const uncertain =

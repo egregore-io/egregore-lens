@@ -31,7 +31,7 @@ import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { SessionArtifactGroup } from "@/runtime/implementations/tauriCommands";
 import { isOperatorStoppedRuntime } from "./agentLifecycle";
 import type { NexusUi, NexusSessionLaneAuthority } from "./runtime";
-import { avatarForMember, type NexusAvatar } from "./store";
+import { avatarForMember, isThreadsCurrentForAuthority, type NexusAvatar } from "./store";
 import type { NexusMember, NexusRuntime, NexusSubagent, NexusThread } from "./model";
 import {
   harnessKind,
@@ -579,9 +579,10 @@ function buildAgentBriefContract({
     hookRequests,
   });
   const lastSeen = runtime?.lastHeartbeat ?? runtime?.startedAt ?? null;
-  const joinedThreads = liveSource
-    ? threads.filter((thread) => thread.members.includes(name))
-    : [];
+  const joinedThreads =
+    liveSource && isThreadsCurrentForAuthority(ui.store.getSnapshot())
+      ? threads.filter((thread) => thread.members.includes(name))
+      : [];
   const capabilities = runtime?.capabilities ?? [];
   const runLifecycle = async (verb: LifecycleVerb) => {
     try {

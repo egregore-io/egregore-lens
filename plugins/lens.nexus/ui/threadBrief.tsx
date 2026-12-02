@@ -13,6 +13,7 @@ import {
 import type { NexusMember, NexusStatus, NexusThread } from "./model";
 import { harnessKind, isLivePresence, memberIdentity } from "./model";
 import type { NexusUi } from "./runtime";
+import { isThreadsCurrentForAuthority } from "./store";
 import { useNexusSnapshot } from "./hooks";
 
 export const THREAD_BRIEF_HISTORY_LIMIT = 200;
@@ -57,9 +58,10 @@ function channelOwnerKey(
 }
 
 /** Single exact owner witness for ThreadBrief loads and actions. When a durable
- *  threadId was captured, requires positive same-ID proof in the live thread
- *  list (no name-only adoption after deletion or when durable ID is absent). */
+ *  threadId was captured, requires current thread-roster authority, absence of
+ *  a deletion tombstone, and positive same-ID proof in the live thread list. */
 function resolveThreadBriefOwner(
+  ui: NexusUi,
   name: string,
   snapshot: ReturnType<NexusUi["store"]["getSnapshot"]>,
   gatewayUrl: string | undefined,
@@ -73,6 +75,9 @@ function resolveThreadBriefOwner(
   if (!base) return null;
   const live = snapshot.threads.find((candidate) => candidate.name === name) ?? null;
   if (threadId) {
+    if (!isThreadsCurrentForAuthority(snapshot)) return null;
+    const authorityGateway = base.expectedGatewayUrl ?? snapshot.status?.gatewayUrl ?? null;
+    if (ui.isThreadIncarnationDeleted?.(authorityGateway, threadId)) return null;
     if (!live || live.threadId !== threadId) return null;
     return {
       ownerKey: `${base.ownerKey}\0${threadId}`,
@@ -99,7 +104,7 @@ export function ThreadBrief({
   threadId?: string;
 }) {
   const snapshot = useNexusSnapshot(ui.store);
-  const resolvedOwner = resolveThreadBriefOwner(name, snapshot, gatewayUrl, threadId);
+  const resolvedOwner = resolveThreadBriefOwner(ui, name, snapshot, gatewayUrl, threadId);
   const ownerKey = resolvedOwner?.ownerKey ?? null;
   const expectedGatewayUrl = resolvedOwner?.expectedGatewayUrl;
   const rawThread = resolvedOwner?.thread ?? null;
@@ -127,7 +132,7 @@ export function ThreadBrief({
         return false;
       }
       return (
-        resolveThreadBriefOwner(name, ui.store.getSnapshot(), gatewayUrl, threadId)
+        resolveThreadBriefOwner(ui, name, ui.store.getSnapshot(), gatewayUrl, threadId)
           ?.ownerKey === capturedOwnerKey
       );
     };
@@ -198,7 +203,7 @@ export function ThreadBrief({
     const isOwnerCurrent = () =>
       Boolean(ownerKey) &&
       ownerKeyRef.current === ownerKey &&
-      resolveThreadBriefOwner(name, ui.store.getSnapshot(), gatewayUrl, threadId)
+      resolveThreadBriefOwner(ui, name, ui.store.getSnapshot(), gatewayUrl, threadId)
         ?.ownerKey === ownerKey;
     return buildThreadBriefContract({
       thread: thread ?? { name, members: [], lastAt: null },

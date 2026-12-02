@@ -1194,7 +1194,7 @@ describe("ComposerInput image attachments", () => {
     expect(mockSendMessage).not.toHaveBeenCalled();
   });
 
-  it("marks mention session and command shortcuts as coming soon instead of fake actions", async () => {
+  it("wires mention, channel, and slash-command items in the + menu as active actions", async () => {
     renderComposer();
 
     const textarea = screen.getByPlaceholderText(
@@ -1206,19 +1206,19 @@ describe("ComposerInput image attachments", () => {
     const mention = await screen.findByRole("menuitem", {
       name: /Insert @ mention/,
     });
-    const session = await screen.findByRole("menuitem", {
-      name: /Insert # session/,
+    const channel = await screen.findByRole("menuitem", {
+      name: /Insert # channel/,
     });
     const command = await screen.findByRole("menuitem", {
       name: /Insert \/ command/,
     });
 
-    for (const item of [mention, session, command]) {
-      expect(item.getAttribute("data-disabled")).toBe("");
-      expect(item.textContent).toContain("Coming soon");
-      fireEvent.click(item);
-    }
-    expect(textarea.value).toBe("hello");
+    expect(mention.getAttribute("data-disabled")).toBeNull();
+    expect(channel.getAttribute("data-disabled")).toBeNull();
+    // Slash command stays honestly disabled when this chat declares no commands.
+    expect(command.getAttribute("data-disabled")).toBe("");
+    fireEvent.click(mention);
+    await waitFor(() => expect(textarea.value).toContain("@"));
   });
 
   it("uses the effective active model for attachment capability when the profile snapshot is stale", async () => {
@@ -2185,6 +2185,8 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
         const state = screen.getByLabelText("Queue state: Queued");
         expect(state.closest(".lens-composer-queue-row")?.getAttribute("data-state"))
           .toBe("queued");
+        expect(screen.queryByText(/message needs attention/)).toBeNull();
+        expect(screen.getByText("1 queued · sent when this turn ends")).toBeTruthy();
         expect(screen.getByLabelText("Waiting 5s")).toBeTruthy();
         expect(screen.queryByText("Unconfirmed")).toBeNull();
         expect(screen.queryByText("Sent")).toBeNull();
@@ -2226,7 +2228,7 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
       renderComposerWithAuxiliaryBar(nativeQueueContract({ sendQueuedNow, messageCount: 2 }));
 
       const button = screen.getByRole("button", { name: "Send queued now" });
-      expect(screen.getByTestId("durable-command-queue").firstElementChild).toBe(button);
+      expect(screen.getByTestId("durable-command-queue").firstElementChild?.contains(button)).toBe(true);
       expect(button.closest(".lens-composer-queue-row")).toBeNull();
       expect(button.title).toBe("Send all queued messages for this agent");
       fireEvent.click(button);

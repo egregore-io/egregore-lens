@@ -716,3 +716,13 @@ queue implements this boundary.
 
 Candidate and activation evidence: `../superpowers/plans/2026-09-18-nexus-recording-restart.md`.
 One-time notice follow-up: `../superpowers/plans/2026-09-18-history-gap-notice-once.md`.
+
+## Producer-identity saved/live merge (December 2)
+
+Every producer-emitted renderable item (`user_input` via `clientMessageId`, assistant `text` and `thinking` via `itemId`, `tool_call` via `id`/`toolCallId`) carries one stable producer ID identically on both the live AG-UI stream and the saved `nexus.recording.hook.v1` record. `observe.py` preserves `row["messageId"]` / `row["mid"]` verbatim (never overwriting them with `nexus-occurrence:v1:...`, while keeping `occurrenceId` solely for PACT replay deduplication), and `sessionStreamStore` rejects synthetic prefixes (`nexus-occurrence:v1:`, `legacy:`, `legacy-block:`).
+
+`sessionConversationRows` anchors live and saved rows strictly by `(kind, producerId)` with zero text-overlap heuristics:
+- Monotone ID matches delimit ordered intervals; non-monotone ID matches suppress the duplicate saved copy so no producer ID renders twice.
+- Within each mixed interval, emitted saved rows and live rows are merged stably preserving each source's internal order and provable cross-source chronology (`when > 0`) rather than forcing later saved rows ahead of earlier live rows.
+- At a shared non-tool anchor, the live representative (`key`, `messageId`, `occurrenceId`, `projection`, and proved `markdownSettled`) is always preserved; when the saved projection has longer text (or equal/longer text for a settled live row), only the body (and unknown `when`) is attached to that live row so item-level reply affordances and keyed UI state remain intact.
+- Unread history gaps (`historyBreaks`) carried past invisible or suppressed saved rows (such as `turn_end`) propagate forward to the next actually emitted saved row or shared anchor (including live tool rows) without moving backwards across content.

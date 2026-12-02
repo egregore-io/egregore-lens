@@ -3979,45 +3979,88 @@ export class NexusUi {
     const intervals = [...anchors, { saved: saved.length, live: live.length }];
     let scanSaved = 0;
     let scanLive = 0;
+    let carriedGap = false;
     for (const end of intervals) {
-      let breakAt = -1;
-      if (scanSaved > 0 && scanLive < end.live) {
-        for (let i = scanSaved; i < end.saved; i++) {
-          if (breaks.has(rowIdentity(saved[i]!))) {
-            breakAt = i;
-            break;
-          }
+      // Collect emitted saved rows in [scanSaved, end.saved), carrying any
+      // unread gap across suppressed or non-emitting saved events (such as
+      // invisible turn_end records) forward to the next actually emitted row.
+      const savedSlice: HistoryRow[] = [];
+      for (let i = scanSaved; i < end.saved; i++) {
+        const savedEvent = saved[i]!;
+        const projected = byKey.get(observeEventKey(savedEvent));
+        const hasBreak =
+          breaks.has(rowIdentity(savedEvent)) || Boolean(projected?.gapBefore);
+        if (suppressedSavedIndices.has(i) || !projected) {
+          if (hasBreak) carriedGap = true;
+          continue;
         }
+        const row =
+          carriedGap || hasBreak
+            ? projected.gapBefore
+              ? projected
+              : { ...projected, gapBefore: true }
+            : projected;
+        carriedGap = false;
+        savedSlice.push(row);
       }
-      const savedPreEnd = breakAt >= 0 ? breakAt : end.saved;
-      for (let i = scanSaved; i < savedPreEnd; i++) {
-        if (suppressedSavedIndices.has(i)) continue;
-        const row = byKey.get(observeEventKey(saved[i]!));
-        if (row) result.push(row);
-      }
+      const liveSlice: HistoryRow[] = [];
       for (let j = scanLive; j < end.live; j++) {
-        result.push(raw(live[j]!));
+        liveSlice.push(raw(live[j]!));
       }
-      if (breakAt >= 0) {
-        for (let i = breakAt; i < end.saved; i++) {
-          if (suppressedSavedIndices.has(i)) continue;
-          const row = byKey.get(observeEventKey(saved[i]!));
-          if (row) result.push(row);
+      // Stable two-pointer merge: preserves each source's internal order and
+      // orders cross-source rows by provable timestamp (when > 0) instead of
+      // unconditionally placing later saved rows ahead of earlier live rows.
+      let si = 0;
+      let li = 0;
+      while (si < savedSlice.length && li < liveSlice.length) {
+        const s = savedSlice[si]!;
+        const l = liveSlice[li]!;
+        const liveProvablyEarlier =
+          (l.when > 0 && s.when > 0 && l.when < s.when) ||
+          (s.gapBefore === true &&
+            scanSaved > 0 &&
+            !(s.when > 0 && l.when > 0 && s.when <= l.when));
+        if (liveProvablyEarlier) {
+          result.push(l);
+          li += 1;
+        } else {
+          result.push(s);
+          si += 1;
         }
       }
+      while (si < savedSlice.length) result.push(savedSlice[si++]!);
+      while (li < liveSlice.length) result.push(liveSlice[li++]!);
+
       if (end.live < live.length) {
         const liveRow = live[end.live]!;
         const savedEvent = saved[end.saved]!;
         const savedRow = byKey.get(observeEventKey(savedEvent));
+        const liveProjected = raw(liveRow);
         const liveIncomplete = isLiveRowIncomplete(liveRow);
-        const preferSaved =
+        const preferSavedBody =
           savedRow !== undefined &&
           !liveRow.tool &&
           (savedRow.body.length > liveRow.text.length ||
             (!liveIncomplete && savedRow.body.length >= liveRow.text.length));
-        const chosen = preferSaved ? savedRow : raw(liveRow);
-        if (breaks.has(rowIdentity(savedEvent))) chosen.gapBefore = true;
-        result.push(chosen);
+        const merged: HistoryRow = preferSavedBody
+          ? {
+              ...liveProjected,
+              body: savedRow.body,
+              ...(liveProjected.when <= 0 && savedRow.when > 0
+                ? { when: savedRow.when }
+                : {}),
+            }
+          : liveProjected;
+        const hasAnchorGap =
+          carriedGap ||
+          breaks.has(rowIdentity(savedEvent)) ||
+          Boolean(savedRow?.gapBefore);
+        carriedGap = false;
+        result.push(
+          hasAnchorGap && !merged.gapBefore
+            ? { ...merged, gapBefore: true }
+            : merged,
+        );
       }
       scanSaved = end.saved + 1;
       scanLive = end.live + 1;

@@ -1573,8 +1573,8 @@ it("T-616 R7 (Bob R5 + R6): partial repair requires positive same-item ID correl
   );
   expect(unprovedTexts).toEqual([
     "Shared question",
-    "Completed from recorder",
     "First response",
+    "Completed from recorder",
     "Partial live response",
   ]);
 
@@ -1631,10 +1631,10 @@ it("T-616 R7 (Bob R5 + R6): partial repair requires positive same-item ID correl
   );
   expect(disjointTexts).toEqual([
     "Shared question",
-    "Third response",
-    "Fourth response",
     "First response",
     "Second response",
+    "Third response",
+    "Fourth response",
   ]);
 
   // 6) Bob R8 counterexample: confirmed native IDs act as monotone anchors so an
@@ -1702,7 +1702,7 @@ it("T-616 R7 (Bob R5 + R6): partial repair requires positive same-item ID correl
       { id: "live-a", messageId: "native-a", role: "agent", when: 11, text: "Reply A", settled: true },
     ],
   );
-  expect(outOfOrderTexts).toEqual(["Shared question", "Reply C", "Reply D", "Reply A"]);
+  expect(outOfOrderTexts).toEqual(["Shared question", "Reply C", "Reply A", "Reply D"]);
 });
 
 it("T-659: coalesces unkeyed Claude MessageDisplay table chunks across followingHistory, saved-only history, and completed saved turns", async () => {
@@ -2052,6 +2052,97 @@ it("unified message identity: keeps live ahead while streaming, preserves distin
     "Saved legacy",
     "Live legacy",
   ]);
+});
+
+it("identity review: a matched saved copy keeps the live reply's stable identity while repairing content", async () => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const live = [{ id: "live-1", messageId: "producer-1", role: "agent", when: 10, text: "1. First option.", settled: true }];
+  ui.sessionStream.seed(key, live as never, false, 0, {
+    liveRowIds: ["live-1"],
+    hasBefore: false,
+    beforeCursor: null,
+  });
+  const original = ui.sessionConversationRows("trisha", "Earl", authority)[0]!;
+  expect(original.messageId).toBe("producer-1");
+  const body = "1. First option.\n2. Second option.";
+  const saved = [savedHookEvent(1, { kind: "text", data: { itemId: "producer-1", text: body } }, 10)];
+  ui.sessionStream.seed(key, [...saved, ...live] as never, false, ui.sessionStream.getSnapshot(key).revision, {
+    canonicalRowIds: saved.map(row => row.id),
+    canonicalContent: saved as never,
+    liveRowIds: ["live-1"],
+    hasBefore: false,
+    hasAfter: false,
+    beforeCursor: null,
+    headRootId: "file-reply",
+    headRevision: 1,
+  });
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({
+    body, key: original.key, messageId: original.messageId, projection: original.projection,
+  });
+});
+
+it("identity review: a same-length saved copy keeps the live reply's key, messageId, and settlement", async () => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const text = "Exact same settled reply.";
+  const live = [{ id: "live-eq", messageId: "producer-eq", role: "agent", when: 10, text, settled: true }];
+  ui.sessionStream.seed(key, live as never, false, 0, {
+    liveRowIds: ["live-eq"],
+    hasBefore: false,
+    beforeCursor: null,
+  });
+  const original = ui.sessionConversationRows("trisha", "Earl", authority)[0]!;
+  const saved = [savedHookEvent(1, { kind: "text", data: { itemId: "producer-eq", text } }, 10)];
+  ui.sessionStream.seed(key, [...saved, ...live] as never, false, ui.sessionStream.getSnapshot(key).revision, {
+    canonicalRowIds: saved.map(row => row.id),
+    canonicalContent: saved as never,
+    liveRowIds: ["live-eq"],
+    hasBefore: false,
+    hasAfter: false,
+    beforeCursor: null,
+    headRootId: "file-reply-eq",
+    headRevision: 1,
+  });
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({
+    body: text,
+    key: original.key,
+    messageId: original.messageId,
+    projection: original.projection,
+  });
+});
+
+it("identity review: a shared tool preserves the saved unread gap carried past an invisible turn end", async () => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const window1 = [savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "prompt", text: "Please check." } }, 10)];
+  ui.sessionStream.seed(key, window1 as never, false, 0, {
+    canonicalRowIds: window1.map(row => row.id), canonicalContent: window1 as never,
+    hasBefore: false, hasAfter: false, beforeCursor: null, headRootId: "file-gap", headRevision: 1,
+  });
+  const tool = { id: "tool-gap", name: "Read", status: "completed", args: "{}", result: "ok" };
+  const window2 = [
+    savedHookEvent(20, { kind: "turn_end", data: {} }, 20),
+    savedHookEvent(21, { kind: "tool_call", data: tool }, 21),
+  ];
+  const live = [
+    { id: "live-prompt", messageId: "prompt", role: "operator", when: 10, text: "Please check.", settled: true },
+    { id: "live-tool", role: "tool", when: 21, text: "", tool },
+  ];
+  ui.sessionStream.seed(key, [...window2, ...live] as never, false, ui.sessionStream.getSnapshot(key).revision, {
+    canonicalRowIds: window2.map(row => row.id), canonicalContent: window2 as never, liveRowIds: live.map(row => row.id),
+    hasBefore: true, hasAfter: false, beforeCursor: { rowId: "20:20" }, headRootId: "file-gap", headRevision: 21,
+  });
+  expect(ui.sessionStream.historyBreaks(key).has(window2[0]!.id)).toBe(true);
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  expect(rows.filter(row => row.tool?.id === "tool-gap")).toEqual([expect.objectContaining({ gapBefore: true })]);
 });
 
 it("T-659: waitingRequestContext returns the full coalesced unkeyed reply", async () => {

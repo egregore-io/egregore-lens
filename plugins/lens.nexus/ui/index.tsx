@@ -18,6 +18,8 @@ import {
   RecordingEvidenceTurn,
 } from "./recordingEvidence";
 import type { LensPlugin } from "./plugin-api";
+import { registerRoleAgentDriver } from "@/stores/roles";
+import { createNexusRoleDriver } from "./roleDriver";
 import {
   ChannelMessageTurn,
   NEXUS_CHANNEL_MESSAGE_KIND,
@@ -74,6 +76,7 @@ let unregisterConversationResolver: (() => void) | null = null;
 let disposeWaitingRequests: (() => void) | null = null;
 let disposePaletteItems: (() => void) | null = null;
 let activeUi: NexusUi | null = null;
+let unregisterRoleDriver: (() => void) | null = null;
 
 const plugin: LensPlugin = {
   activate(ctx) {
@@ -109,6 +112,9 @@ const plugin: LensPlugin = {
     activeUi?.dispose();
     const ui = new NexusUi(ctx);
     activeUi = ui;
+    // The Control Center's Roles tab acts on agents through this seat (T-646).
+    unregisterRoleDriver?.();
+    unregisterRoleDriver = registerRoleAgentDriver(createNexusRoleDriver(ui));
     unregisterConversationResolver?.();
     unregisterConversationResolver = ctx.chatPlane.registerResolver({
       id: "lens.nexus.conversation",
@@ -367,6 +373,8 @@ const plugin: LensPlugin = {
     disposeWaitingRequests = null;
     disposePaletteItems?.();
     disposePaletteItems = null;
+    unregisterRoleDriver?.();
+    unregisterRoleDriver = null;
     activeUi?.dispose();
     activeUi = null;
     unregisterChannelMessage?.();

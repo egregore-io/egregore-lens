@@ -1379,6 +1379,12 @@
     gap: var(--lens-space-1);
   }
 
+  .lens-settings-nav .lens-settings-nav-item {
+    width: 100%;
+    justify-content: flex-start;
+    text-align: left;
+  }
+
   /* settings-final shell: mono glyph column, version footer, section head. */
   .lens-settings-nav-glyph {
     width: 16px; /* lens-style-allow: settings-final metrics */

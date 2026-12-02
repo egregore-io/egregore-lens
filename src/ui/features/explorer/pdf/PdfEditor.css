@@ -1967,9 +1967,9 @@
    ========================================================================== */
 
 .pdf-toolbar {
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
+  flex-wrap: wrap;
+  row-gap: var(--lens-space-1);
+  overflow-x: visible;
 }
 
 .pdf-toolbar::-webkit-scrollbar {

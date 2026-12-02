@@ -188,14 +188,37 @@ export function usePaneActivationEvents(): void {
         surfaceKind &&
         (paneInput.slot === "right" || paneInput.slot === "bottom")
       ) {
+        if (!isSlotStateAllowed(paneInput.slot, true)) {
+          uiDebug(
+            "pane-activation",
+            `refused "${targetId}" into locked slot ${paneInput.slot}`,
+          );
+          return;
+        }
+        const targetRegion = tiledLayout.state.regions[paneInput.slot];
+        if (
+          surfaceKind === "files" &&
+          !exclusive &&
+          targetRegion.mode === "open" &&
+          regionHoldsExclusiveSurface(
+            tiledLayout.state.surfaces,
+            targetRegion.tree ?? null,
+          )
+        ) {
+          uiDebug(
+            "pane-activation",
+            `refused "${targetId}" into exclusively claimed slot ${paneInput.slot}`,
+          );
+          return;
+        }
         uiDebug(
           "pane-activation",
           `activate "${targetId}" via surface ${surfaceKind} -> ${paneInput.slot}${exclusive ? " (exclusive)" : ""}`,
         );
         if (event.detail?.reveal === true && !exclusive) {
-          const region = tiledLayout.state.regions[paneInput.slot];
-          const existingId = surfaceIdsInTree(region.tree ?? region.previousTree ?? null)
-            .find((id) => tiledLayout.state.surfaces[id]?.kind === surfaceKind);
+          const existingId = surfaceIdsInTree(
+            targetRegion.tree ?? targetRegion.previousTree ?? null,
+          ).find((id) => tiledLayout.state.surfaces[id]?.kind === surfaceKind);
           if (existingId) {
             // Revealing is visibility-only: generic openSurface refreshes
             // per-open context bindings and can reset the Files tab state.

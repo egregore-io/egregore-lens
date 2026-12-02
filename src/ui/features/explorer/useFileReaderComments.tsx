@@ -83,6 +83,10 @@ export function useFileReaderComments({
 }): {
   margin: FileReaderComments | null;
   panel: ReactNode;
+  panelOpen: boolean;
+  commentCount: number;
+  canTogglePanel: boolean;
+  togglePanel: () => void;
   close: () => void;
   ownerControl: ReactNode;
   ownershipBar: ReactNode;
@@ -139,13 +143,18 @@ export function useFileReaderComments({
   // agents it offers; a linked folder's project is the backend's to find.
   const subjectProjectId = effectiveFileProjectId ? null : projectId;
   const [focus, setFocus] = useState<FileCommentFocus | null>(null);
+  const [overviewOpenPath, setOverviewOpenPath] = useState<string | null>(null);
   // The code view's refusal of new exact-line comments (draft differs from the saved file).
   const [sourceBlocked, setSourceBlocked] = useState<string | null>(null);
   useEffect(() => {
     setFocus((current) => (current && current.path === path ? current : null));
+    setOverviewOpenPath((current) => (current === path ? current : null));
     setSourceBlocked(null);
   }, [path]);
-  const close = useCallback(() => setFocus(null), []);
+  const close = useCallback(() => {
+    setFocus(null);
+    setOverviewOpenPath(null);
+  }, []);
   // A fresh read of the saved file (also refreshing what the reader shows).
   const readSaved = useCallback(async () => {
     if (!path) return null;
@@ -222,13 +231,88 @@ export function useFileReaderComments({
       onClose={close}
       onOpenThread={(threadAlias) => setFocus({ kind: "thread", path: current.path, threadAlias })}
     />
+  ) : path && overviewOpenPath === path ? (
+    <aside className="lens-file-comment-panel" aria-label="File comments" data-testid="file-comments-overview">
+      <header className="lens-file-comment-panel-head">
+        <p className="lens-file-comment-panel-lines">
+          Comments{comments.marks.length > 0 ? ` · ${comments.marks.length}` : ""}
+        </p>
+        <IconButton aria-label="Close comments" title="Close comments" variant="ghost" onClick={close}>
+          <X aria-hidden="true" />
+        </IconButton>
+      </header>
+      <div className="lens-file-comment-overview-body">
+        {comments.marks.length === 0 ? (
+          <p className="lens-file-comment-overview-empty">
+            No comments on this file yet. Select text or click a line marker to start a thread.
+          </p>
+        ) : (
+          <ul className="lens-file-comment-overview-list">
+            {comments.marks.map((mark) => {
+              const startLine = mark.thread.location?.placedStartLine ?? 1;
+              const endLine = mark.thread.location?.placedEndLine ?? startLine;
+              const excerpt =
+                mark.latest?.body?.trim() ||
+                mark.thread.location?.quote?.trim() ||
+                mark.thread.alias;
+              const count = mark.thread.entryCount;
+              return (
+                <li key={mark.thread.id}>
+                  <button
+                    type="button"
+                    className="lens-file-comment-overview-item"
+                    onClick={() => {
+                      setOverviewOpenPath(null);
+                      setFocus({
+                        kind: "thread",
+                        path,
+                        threadAlias: mark.thread.alias,
+                      });
+                    }}
+                  >
+                    <span className="lens-file-comment-overview-meta">
+                      <span>{startLine === endLine ? `Line ${startLine}` : `Lines ${startLine}–${endLine}`}</span>
+                      <span>{count} {count === 1 ? "note" : "notes"}</span>
+                    </span>
+                    <span className="lens-file-comment-overview-excerpt">{excerpt}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </aside>
   ) : null;
+  const panelOpen = Boolean(panel);
+  const canTogglePanel = Boolean(path);
+  const togglePanel = useCallback(() => {
+    if (!path) return;
+    if (panelOpen || current) {
+      setFocus(null);
+      setOverviewOpenPath(null);
+      return;
+    }
+    if (comments.marks.length > 0) {
+      const first = comments.marks[0];
+      setOverviewOpenPath(null);
+      setFocus({
+        kind: "thread",
+        path,
+        threadAlias: first.thread.alias,
+      });
+      return;
+    }
+    setFocus(null);
+    setOverviewOpenPath(path);
+  }, [comments.marks, current, panelOpen, path]);
   const ownershipSupported = Boolean(ownerPath && port && typeof port.getFileOwner === "function");
   const ownerControl = ownershipSupported ? (
     <FileOwnerChip
       ownership={ownership.ownership}
       targets={delivery?.targets ?? []}
       pmLinkId={delivery?.projectManagerLinkId ?? null}
+      hasDrafts={ownership.unsent.length > 0}
       loading={ownership.loading}
       saving={ownership.saving}
       error={ownership.error}
@@ -257,5 +341,15 @@ export function useFileReaderComments({
       onOpenOwnerPicker={() => setOwnerPickerOpen(true)}
     />
   ) : null;
-  return { margin, panel, close, ownerControl, ownershipBar };
+  return {
+    margin,
+    panel,
+    panelOpen,
+    commentCount: comments.marks.length,
+    canTogglePanel,
+    togglePanel,
+    close,
+    ownerControl,
+    ownershipBar,
+  };
 }

@@ -67,6 +67,7 @@ export type ExplorerSurfaceStateInput =
       instanceState?: SurfaceInstanceStateContract;
       /** Guard invoked before an external file-open request replaces the active file. */
       onBeforeExternalOpen?: (path: string, run: () => void) => void;
+      onExternalFileOpen?: (path: string, run: () => void) => void;
       preferredScaffoldKey?: string;
       surfaceId?: string | null;
     }
@@ -462,10 +463,20 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
 
   // Chat tool chips (and other surfaces) focus files here via the request
   // store; consume once handled so a remount doesn't replay a stale open.
+  const onExternalFileOpenRef = useRef(
+    input?.onExternalFileOpen ?? input?.onBeforeExternalOpen,
+  );
+  onExternalFileOpenRef.current =
+    input?.onExternalFileOpen ?? input?.onBeforeExternalOpen;
   const openRequest = useExplorerFileOpenRequest();
   useEffect(() => {
     if (!openRequest) return;
-    if (openRequest.targetSurfaceId && openRequest.targetSurfaceId !== binding.surfaceId) {
+    // Requests addressed to a specific Files seat must never be consumed by
+    // another mounted Files pane (e.g. "Open in right rail" from main Files).
+    if (
+      openRequest.targetSurfaceId &&
+      openRequest.targetSurfaceId !== binding.surfaceId
+    ) {
       return;
     }
     // consume returns false on an already-handled nonce (StrictMode runs
@@ -474,8 +485,8 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     const run = () => {
       void selectOpenFile(openRequest.path);
     };
-    if (onBeforeExternalOpenRef.current) {
-      onBeforeExternalOpenRef.current(openRequest.path, run);
+    if (onExternalFileOpenRef.current) {
+      onExternalFileOpenRef.current(openRequest.path, run);
       return;
     }
     run();

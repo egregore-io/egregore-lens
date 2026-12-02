@@ -8,7 +8,11 @@ import { useSyncExternalStore } from "react";
 export interface ExplorerFileOpenRequest {
   path: string;
   nonce: number;
-  /** Optional exact Files surface ID when the caller already revealed a specific seat. */
+  /** When set, only the Files surface with this exact surfaceId may consume the request. */
+  targetSurfaceId?: string;
+}
+
+export interface ExplorerFileOpenRequestOptions {
   targetSurfaceId?: string;
 }
 
@@ -18,7 +22,7 @@ const listeners = new Set<() => void>();
 
 export function requestExplorerFileOpen(
   path: string,
-  options?: { targetSurfaceId?: string },
+  options?: ExplorerFileOpenRequestOptions,
 ): void {
   nonce += 1;
   pending = {

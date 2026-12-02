@@ -8,6 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
+  requestExplorerFileOpen,
   useExplorerSurfaceState,
   useFileVersionRecovery,
 } from "@/stores/workbench/explorer";
@@ -15,7 +16,7 @@ import { usePreviewPlacement } from "@/stores/workbench/explorer/previewPlacemen
 import { useContextScopeSnapshot } from "@/stores/workbench/layout";
 import { scaffoldAssociationsFromSurfaceAssociations } from "@/ui/workbench/contracts/scaffoldAssociations";
 import { ResizeHandle } from "@/ui/design/patterns";
-import { setPanelDragActive } from "@/ui/workbench/routing";
+import { requestPaneActivation, setPanelDragActive } from "@/ui/workbench/routing";
 import {
   useLensRuntime,
   type LensArtifactsRuntime,
@@ -26,7 +27,7 @@ import { FileViewer, type FileViewerLeaveGuard } from "./FileViewer";
 import { FileVersionRail } from "./FileVersionRail";
 import { useActiveProjectId, useFileReaderComments } from "./useFileReaderComments";
 import { contentTypeFor } from "./browserTabs";
-import { FILES_SCAFFOLD_KEY } from "@/ui/features/files/filesSurface";
+import { FILES_SCAFFOLD_KEY, FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import "./ExplorerSurface.css";
 import type { FileTreeNode } from "@/lib/types";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
@@ -61,7 +62,7 @@ export function ExplorerSurface({
     contextScopeBinding: pane?.contextScopeBinding,
     contextScopeSnapshot,
     instanceState: contract?.instanceState,
-    onBeforeExternalOpen: (path, run) => {
+    onExternalFileOpen: (path, run) => {
       if (leaveGuardRef.current) {
         const name = path.split("/").filter(Boolean).pop() || path;
         leaveGuardRef.current({ targetLabel: name, targetPath: path, run });
@@ -86,13 +87,13 @@ export function ExplorerSurface({
     refreshFile: explorer.refreshFile,
   });
   const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
-  // The comment panel has its own width: readable by default, the user's once dragged.
+  // The comment panel sits in its own right-side seat alongside the left tree (v27 B-179 / B-202).
   const [commentsWidthPx, setCommentsWidthPx] = useState<number | null>(null);
-  const commentsInPane = Boolean(comments.panel) && !versions.panelPath;
-  const paneWidthPx = commentsInPane ? commentsWidthPx : treeWidthPx;
   const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const sidePaneOpen = explorer.treeOpen || Boolean(versions.panelPath) || Boolean(comments.panel);
+  const leftPaneOpen = explorer.treeOpen || Boolean(versions.panelPath);
+  const commentsPaneOpen = Boolean(comments.panel);
+  const sidePaneOpen = leftPaneOpen || commentsPaneOpen;
   const openTreeFile = (node: FileTreeNode) => {
     const run = () => {
       void openFileWithProjectRoot({
@@ -108,6 +109,16 @@ export function ExplorerSurface({
     }
     run();
   };
+  const openInRightRail = (path: string) => {
+    const targetSurfaceId = requestPaneActivation(FILES_SURFACE_ID, {
+      slot: "right",
+      reveal: true,
+    });
+    if (!targetSurfaceId) return;
+    requestExplorerFileOpen(path, { targetSurfaceId });
+  };
+  const openDefaultPath = (path: string) =>
+    runtime.workspace.openDefaultApplication(path).then(() => undefined);
   const openPath = (path: string) => {
     void openFileWithProjectRoot({
       path,
@@ -117,6 +128,10 @@ export function ExplorerSurface({
     });
   };
   const openFileVersions = async (path: string) => {
+    if (versions.panelPath === path) {
+      versions.closeVersions();
+      return;
+    }
     if (explorer.activePath !== path) await explorer.selectOpenFile(path);
     if (await versions.openVersions(path)) explorer.setTreeOpen(false);
   };
@@ -177,10 +192,13 @@ export function ExplorerSurface({
         ref={bodyRef}
         className="explorer-body"
         data-file-tree-open={sidePaneOpen ? "true" : "false"}
+        data-left-pane-open={leftPaneOpen ? "true" : "false"}
+        data-comments-pane-open={commentsPaneOpen ? "true" : "false"}
         style={
           {
-            "--explorer-tree-width":
-              paneWidthPx === null ? COMMENTS_DEFAULT_WIDTH : `${paneWidthPx}px`,
+            "--explorer-tree-width": `${treeWidthPx}px`,
+            "--explorer-comments-width":
+              commentsWidthPx === null ? COMMENTS_DEFAULT_WIDTH : `${commentsWidthPx}px`,
           } as CSSProperties
         }
       >
@@ -232,24 +250,21 @@ export function ExplorerSurface({
           ownerControl={comments.ownerControl}
           ownershipBar={comments.ownershipBar}
           treeResizeHandle={
-            sidePaneOpen ? (
+            leftPaneOpen ? (
               <ResizeHandle
                 aria-label="Resize directory tree"
                 className="explorer-tree-resize-handle"
                 onPointerDown={(event) =>
-                  startTreeResize({
+                  startSidePaneResize({
                     event,
+                    side: "left",
+                    cssVar: "--explorer-tree-width",
                     getBodyElement: () => bodyRef.current,
                     getContainerWidth: () =>
                       bodyRef.current?.getBoundingClientRect().width ??
                       window.innerWidth,
-                    initialWidthPx:
-                      paneWidthPx ??
-                      bodyRef.current
-                        ?.querySelector(".lens-file-comment-panel")
-                        ?.getBoundingClientRect().width ??
-                      TREE_DEFAULT_WIDTH_PX,
-                    setWidthPx: commentsInPane ? setCommentsWidthPx : setTreeWidthPx,
+                    initialWidthPx: treeWidthPx,
+                    setWidthPx: setTreeWidthPx,
                   })
                 }
                 role="separator"
@@ -269,8 +284,6 @@ export function ExplorerSurface({
                 onSelect={(item) => void versions.selectVersion(item)}
                 onLoadOlder={() => void versions.loadOlder()}
               />
-            ) : comments.panel ? (
-              comments.panel
             ) : explorer.treeOpen ? (
               <FileTreePane
                 tree={explorer.tree}
@@ -278,6 +291,8 @@ export function ExplorerSurface({
                 error={explorer.treeError}
                 activePath={explorer.activePath}
                 onOpenFile={openTreeFile}
+                onOpenInRightRail={openInRightRail}
+                onOpenDefault={openDefaultPath}
                 syncedPaths={syncedPaths}
                 readingPaths={readingPaths}
                 onSyncFile={syncFileToContext}
@@ -288,12 +303,41 @@ export function ExplorerSurface({
               />
             ) : null
           }
+          commentsResizeHandle={
+            commentsPaneOpen ? (
+              <ResizeHandle
+                aria-label="Resize comments rail"
+                className="explorer-comments-resize-handle"
+                onPointerDown={(event) =>
+                  startSidePaneResize({
+                    event,
+                    side: "right",
+                    cssVar: "--explorer-comments-width",
+                    getBodyElement: () => bodyRef.current,
+                    getContainerWidth: () =>
+                      bodyRef.current?.getBoundingClientRect().width ??
+                      window.innerWidth,
+                    initialWidthPx:
+                      commentsWidthPx ??
+                      bodyRef.current
+                        ?.querySelector(".lens-file-comment-panel")
+                        ?.getBoundingClientRect().width ??
+                      300,
+                    setWidthPx: setCommentsWidthPx,
+                  })
+                }
+                role="separator"
+                tabIndex={0}
+              />
+            ) : null
+          }
+          commentsPane={comments.panel}
+          commentsOpen={commentsPaneOpen}
+          commentCount={comments.commentCount}
+          onToggleComments={comments.canTogglePanel ? comments.togglePanel : undefined}
           onToggleTree={() => {
             if (versions.panelPath) {
               versions.closeVersions();
-              explorer.setTreeOpen(true);
-            } else if (comments.panel) {
-              comments.close();
               explorer.setTreeOpen(true);
             } else {
               explorer.toggleTree();
@@ -303,9 +347,7 @@ export function ExplorerSurface({
           onCloseFile={explorer.closeOpenFile}
           onNewTab={explorer.startNewFileTab}
           onOpenPath={openPath}
-          onOpenDefault={(path) =>
-            runtime.workspace.openDefaultApplication(path).then(() => undefined)
-          }
+          onOpenDefault={openDefaultPath}
           versionPreview={versions.preview}
           versionCompare={versions.compare}
           versionRestoreConfirmation={versions.restoreConfirmation}
@@ -456,14 +498,18 @@ function normalizePath(value: string): string {
   return isAbsolute ? `/${joined}` : joined;
 }
 
-function startTreeResize({
+function startSidePaneResize({
   event,
+  side,
+  cssVar,
   getBodyElement,
   getContainerWidth,
   initialWidthPx,
   setWidthPx,
 }: {
   event: ReactPointerEvent<HTMLElement>;
+  side: "left" | "right";
+  cssVar: "--explorer-tree-width" | "--explorer-comments-width";
   getBodyElement: () => HTMLElement | null;
   getContainerWidth: () => number;
   initialWidthPx: number;
@@ -487,7 +533,7 @@ function startTreeResize({
   setPanelDragActive(true, "vertical");
 
   const widthForClient = (clientX: number) => {
-    const delta = startClientX - clientX;
+    const delta = side === "left" ? clientX - startClientX : startClientX - clientX;
     const containerWidth = getContainerWidth();
     const maxWidth = Math.max(
       TREE_MIN_WIDTH_PX,
@@ -502,7 +548,7 @@ function startTreeResize({
 
   const writeTreeWidth = (widthPx: number) => {
     getBodyElement()?.style.setProperty(
-      "--explorer-tree-width",
+      cssVar,
       `${Math.round(widthPx)}px`,
     );
   };

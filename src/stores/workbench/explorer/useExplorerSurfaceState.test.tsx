@@ -715,6 +715,65 @@ describe("useExplorerSurfaceState", () => {
     expect(view.result.current.activePath).toBe("/repo/missing.md");
   });
 
+  it("delivers targetSurfaceId-bound opens only to the addressed Files seat and respects its leave guard", async () => {
+    mockReadFile.mockImplementation(async (path: string) => ({
+      binary: false,
+      contents: `contents:${path}`,
+      lines: 1,
+      path,
+      size_bytes: path.length,
+      tokens: 2,
+      truncated: false,
+    }));
+    const mainHarness = createFilesStateHarness("files-main-seat");
+    const rightHarness = createFilesStateHarness("files-right-seat");
+    let pendingProceed: (() => void) | null = null;
+    const rightGuard = vi.fn((_path: string, run: () => void) => {
+      pendingProceed = run;
+    });
+
+    const mainView = renderHook(() =>
+      useExplorerSurfaceState({
+        instanceState: mainHarness.contract,
+        surfaceId: "files-main-seat",
+      }),
+    );
+    const rightView = renderHook(() =>
+      useExplorerSurfaceState({
+        instanceState: rightHarness.contract,
+        surfaceId: "files-right-seat",
+        onExternalFileOpen: rightGuard,
+      }),
+    );
+
+    await act(async () => {
+      await mainView.result.current.selectOpenFile("/repo/deck.pptx");
+      await rightView.result.current.selectOpenFile("/repo/dirty-slides.pptx");
+    });
+
+    act(() => {
+      requestExplorerFileOpen("/repo/notes.md", {
+        targetSurfaceId: "files-right-seat",
+      });
+    });
+
+    // Originating main pane must never consume or replace its own open file.
+    expect(mainView.result.current.activePath).toBe("/repo/deck.pptx");
+    // Target right seat runs through its leave guard before replacing its dirty file.
+    expect(rightGuard).toHaveBeenCalledTimes(1);
+    expect(rightGuard).toHaveBeenCalledWith("/repo/notes.md", expect.any(Function));
+    expect(rightView.result.current.activePath).toBe("/repo/dirty-slides.pptx");
+
+    // Only after the guard confirms does the target seat switch to the requested file.
+    await act(async () => {
+      pendingProceed?.();
+    });
+    await waitFor(() => {
+      expect(rightView.result.current.activePath).toBe("/repo/notes.md");
+    });
+    expect(mainView.result.current.activePath).toBe("/repo/deck.pptx");
+  });
+
   it("starts a path draft without discarding real tabs and materializes the selected file", async () => {
     mockReadFile.mockImplementation(async (path: string) => ({
       binary: false,

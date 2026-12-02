@@ -861,13 +861,15 @@ describe("SlidesEditor Read mode", () => {
     fireEvent.click(screen.getByRole("button", { name: "125%" }));
     expect(screen.getByTestId("slides-canvas").getAttribute("data-zoom")).toBe("125");
 
-    // Speaker notes drawer opens and shows Read-only notes.
+    // Speaker notes drawer is open by default (v27 B-223) and toggles cleanly.
     const drawer = screen.getByTestId("slides-notes-drawer");
-    expect(drawer.classList.contains("is-open")).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Toggle speaker notes" }));
     expect(drawer.classList.contains("is-open")).toBe(true);
     expect(screen.getByTestId("slides-notes-hint").textContent).toBe("Read-only");
     expect(screen.getByTestId("slides-notes-read").textContent).toBe("Slide 1 opening notes.");
+    fireEvent.click(screen.getByRole("button", { name: "Toggle speaker notes" }));
+    expect(drawer.classList.contains("is-open")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Toggle speaker notes" }));
+    expect(drawer.classList.contains("is-open")).toBe(true);
   });
 });
 
@@ -1421,7 +1423,8 @@ describe("SlidesEditor Edit mode", () => {
     );
     expect(screen.getByTestId("slides-nav-count").textContent).toBe("2 / 2");
     expect(screen.getByTestId("slides-canvas").getAttribute("data-zoom")).toBe("100");
-    expect(screen.getByTestId("slides-notes-drawer").classList.contains("is-open")).toBe(true);
+    // Toggling notes from the B-223 open default to closed must survive remount.
+    expect(screen.getByTestId("slides-notes-drawer").classList.contains("is-open")).toBe(false);
     expect(document.querySelectorAll(".sl-el").length).toBe(3);
     expect(
       document.querySelector<HTMLElement>(".sl-el.is-selected")?.getAttribute("data-path"),

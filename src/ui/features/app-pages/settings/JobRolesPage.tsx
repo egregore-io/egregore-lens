@@ -199,7 +199,6 @@ function JobRoleRow({
         ) : (
           <div className="lens-job-role-label-wrap">
             <span className="lens-job-role-label">{role.label}</span>
-            <span className="lens-job-role-slug">{role.id}</span>
           </div>
         )}
       </div>
@@ -328,7 +327,7 @@ export function JobRolesPage() {
     <div className="lens-settings-stack">
       <SettingsGroup
         title="Job roles"
-        hint="Stored as Lens metadata (metadata.lens.jobRole) — strictly distinct from Gateway auth roles (admin, human, system, agent)."
+        hint="Roles describe what an agent is for. They never limit what it can do. Skills and Jobs for a role are set per project, in Control Center → Roles."
         actions={
           <div className="lens-job-role-group-actions">
             <span className="lens-job-role-count-tag">
@@ -437,29 +436,9 @@ export function JobRolesPage() {
         )}
       </SettingsGroup>
 
-      <SettingsGroup
-        title="Gateway auth roles (separate layer)"
-        hint="Daemon security credentials stay untouched by Lens job role configuration."
-      >
-        <div className="lens-settings-row">
-          <div className="lens-settings-row-label">
-            <div className="lens-settings-row-label-text">Auth roles</div>
-            <div className="lens-settings-row-hint">
-              Gateway-enforced actor types (<code>admin</code>, <code>human</code>, <code>system</code>, <code>agent</code>) controlling permissions and bus provenance.
-            </div>
-          </div>
-          <span className="lens-job-role-readonly-pill">Read-only · Gateway</span>
-        </div>
-        <div className="lens-settings-row">
-          <div className="lens-settings-row-label">
-            <div className="lens-settings-row-label-text">Job role storage</div>
-            <div className="lens-settings-row-hint">
-              Assigned per-agent in Lens preferences; deleting a role keeps saved agent metadata intact without crashing.
-            </div>
-          </div>
-          <span className="lens-job-role-readonly-pill">metadata.lens.jobRole</span>
-        </div>
-      </SettingsGroup>
+      <p className="lens-job-role-footer-note">
+        Gateway access permissions (admin, human, system, agent) are managed separately by the Gateway.
+      </p>
     </div>
   );
 }

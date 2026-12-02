@@ -96,22 +96,25 @@ export type SurfaceFramePolicyInput = Readonly<{
   handlers: SurfaceFrameHandlers;
 }>;
 
-/** Which rows each placement offers, and which of them sit in the row as icons. */
+/** Which rows each placement offers, and which of them sit in the row as icons.
+ * v23 corner capsule (register A-007, B-092): every docked pane carries the
+ * same capsule, in this order: Split right, Expand, Pop out, ⋯, Close. Split
+ * down stays in the menu. An action that cannot apply here is left out. */
 const POLICY: Readonly<Record<SurfacePlacement, Readonly<{
   menu: readonly SurfaceFrameActionId[];
   row: readonly SurfaceFrameActionId[];
 }>>> = {
   main: {
     menu: ["expand", "split-right", "split-down", "move-to-right", "pop-out", "copy-link", "close", "close-others"],
-    row: ["expand", "close"],
+    row: ["split-right", "expand", "pop-out", "close"],
   },
   split: {
     menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "pop-out", "copy-link", "close", "close-others"],
-    row: ["expand", "close"],
+    row: ["split-right", "expand", "pop-out", "close"],
   },
   rail: {
     menu: ["expand", "split-right", "split-down", "move-to-main", "pop-out", "copy-link", "keep-open", "close", "close-others"],
-    row: ["pop-out", "expand", "close"],
+    row: ["split-right", "expand", "pop-out", "close"],
   },
   overlay: {
     menu: ["dock-left", "dock-right", "dock-center", "dock-bottom", "copy-link", "close"],

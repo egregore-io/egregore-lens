@@ -42,15 +42,20 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    | Action | main | split | rail | popped out | window |
    | --- | --- | --- | --- | --- | --- |
    | Expand (Restore while expanded) | row | row | row | – | OS |
-   | Split right / down | menu | menu | menu | – | – |
+   | Split right | row | row | row | – | – |
+   | Split down | menu | menu | menu | – | – |
    | Move to center | – | menu | menu | – | – |
    | Move to right rail | menu | menu | – | – | – |
-   | Pop out | menu | menu | row | here | – |
+   | Pop out | row | row | row | here | – |
    | Pop out to its own window | disabled | disabled | disabled | – | here |
    | Copy link | menu | menu | menu | – | – |
    | Keep tab open | – | – | menu | – | – |
    | Close | row | row | row | row (puts it back) | OS |
    | Close others | menu | menu | menu | – | – |
+
+   "row" = drawn in the corner capsule as well as listed in ⋯. The v23
+   capsule order is the same everywhere: Split right, Expand, Pop out, ⋯,
+   Close; an action that cannot apply here is left out of the capsule.
 
    A row that cannot apply stays in the menu, greyed, with the reason in
    place of the key ("main lane stays open", "one ticket per rail", "no

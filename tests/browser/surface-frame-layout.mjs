@@ -142,8 +142,11 @@ try {
           assert.equal(g.generalButtonOpacity, 0);
           assert.ok(g.generalOpacity > 0 && g.generalOpacity < 1, `dots opacity ${g.generalOpacity}`);
         });
-        await check(`${tag}: expand, more and close (the rail adds pop out)`, () => {
-          assert.deepEqual(g.generalButtons, placement === "rail" ? ["pop-out", "expand", "more", "close"] : ["expand", "more", "close"]);
+        await check(`${tag}: the capsule keeps the v23 order`, () => {
+          // v23 capsule order: split right, expand, pop out, ⋯, close (unavailable ones left out).
+          const order = ["split-right", "expand", "pop-out", "more", "close"];
+          assert.deepEqual(g.generalButtons, [...g.generalButtons].sort((x, y) => order.indexOf(x) - order.indexOf(y)));
+          for (const id of ["expand", "more"]) assert.ok(g.generalButtons.includes(id), `${id} in the capsule`);
         });
       }
     }

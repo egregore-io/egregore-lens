@@ -55,11 +55,10 @@ const menuIds = (placement: SurfacePlacement, extra?: Partial<SurfaceFramePolicy
   surfaceFrameMenuActions(input(placement, extra)).map((a) => a.id);
 
 describe("one action list, placements differ only by policy", () => {
-  it("main, split and rail show expand and close in the row; the rail adds pop out", () => {
-    expect(rowIds("main")).toEqual(["expand", "close"]);
-    expect(rowIds("split")).toEqual(["expand", "close"]);
-    // Mock-up screen 3: pop out · expand · more · close.
-    expect(rowIds("rail")).toEqual(["pop-out", "expand", "close"]);
+  it("main, split and rail share the v23 capsule: split right, expand, pop out, close (⋯ sits before close)", () => {
+    expect(rowIds("main")).toEqual(["split-right", "expand", "pop-out", "close"]);
+    expect(rowIds("split")).toEqual(["split-right", "expand", "pop-out", "close"]);
+    expect(rowIds("rail")).toEqual(["split-right", "expand", "pop-out", "close"]);
   });
 
   it("the ⋯ menu offers split, pop out, copy link and close in every tiled placement (no separate OS window action)", () => {

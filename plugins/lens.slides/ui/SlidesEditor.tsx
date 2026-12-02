@@ -215,6 +215,12 @@ export function SlidesEditor({
   const mountedRef = useRef(true);
   const requestEpochRef = useRef(0);
   const inspectPromiseRef = useRef<Promise<void>>(Promise.resolve());
+  const inspectedTargetRef = useRef<{
+    epoch: number;
+    path: string;
+    grantId: string | null;
+    stagedPath: string | null;
+  } | null>(null);
   const opChainRef = useRef<Promise<void>>(Promise.resolve());
   const pendingAddFirstSlideRef = useRef(false);
 
@@ -743,7 +749,17 @@ export function SlidesEditor({
       }
       try {
         await inspectPromiseRef.current;
-        if (!deckRef.current) {
+        const inspected = inspectedTargetRef.current;
+        const target = activeTargetRef.current;
+        const inspectCurrent = Boolean(
+          deckRef.current &&
+            inspected &&
+            inspected.epoch === requestEpochRef.current &&
+            inspected.path === target.path &&
+            inspected.grantId === target.grantId &&
+            inspected.stagedPath === target.stagedPath,
+        );
+        if (!inspectCurrent) {
           return {
             ok: false,
             error: `Cannot ${actionLabel}: presentation is still loading or failed to inspect.`,
@@ -890,6 +906,7 @@ export function SlidesEditor({
   // Inspect presentation whenever (file.path, binarySession?.grantId, binarySession?.stagedPath) changes.
   useEffect(() => {
     clearPendingTimers(true);
+    inspectedTargetRef.current = null;
     const epoch = ++requestEpochRef.current;
     const captured = {
       path: file.path,
@@ -935,6 +952,7 @@ export function SlidesEditor({
     const inspectTask = invokeRef.current<SlidesInspectResult>("inspect", args).then(
       (res) => {
         if (!isTargetStillCurrent(epoch, captured)) return;
+        inspectedTargetRef.current = { epoch, ...captured };
         deckRef.current = res;
         setDeck(res);
         setLoading(false);
@@ -1007,10 +1025,16 @@ export function SlidesEditor({
           const hasPendingText = Boolean(pendingTextRef.current);
           const hasPendingNotes = Boolean(pendingNotesRef.current);
           const hasPendingDraft = hasPendingText || hasPendingNotes;
-          reportDirty(
-            res.undoDepth > 0 || hasPendingDraft,
-            res.undoDepth > 0 ? res.undoDepth : hasPendingDraft ? 1 : 0,
-          );
+          const nextDirty = res.undoDepth > 0 || hasPendingDraft;
+          const nextEditCount =
+            res.undoDepth > 0 ? res.undoDepth : hasPendingDraft ? 1 : 0;
+          // Reconciliation during an in-flight Save validation only confirms an
+          // already-reported dirty draft; re-reporting dirty here bumps the
+          // host dirty revision and makes runBeforeSaveValidation drop
+          // confirmation. Real user edits still report dirty unconditionally.
+          if (!(flushingForValidationRef.current && reportedDirtyRef.current && nextDirty)) {
+            reportDirty(nextDirty, nextEditCount);
+          }
           if (hasPendingText && pendingTextTimerRef.current === null) {
             pendingTextTimerRef.current = setTimeout(() => {
               pendingTextTimerRef.current = null;

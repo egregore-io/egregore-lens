@@ -119,9 +119,12 @@ export type RelocatedBinaryEditSnapshot = {
   confirmingSave: boolean;
   validationError: { title?: string; message: string; errors?: readonly string[] } | null;
   saveError: string | null;
+  /** Best-effort grant discard callback used if a suspended (background) Files tab is closed without remounting. */
+  onDiscard?: () => void;
 };
 
 const relocatingSurfaces = new Map<string, ReturnType<typeof setTimeout> | null>();
+const suspendedSurfaces = new Set<string>();
 const relocatedExplorerSnapshots = new Map<string, RelocatedExplorerSnapshot>();
 const relocatedBinaryEditSnapshots = new Map<string, RelocatedBinaryEditSnapshot>();
 
@@ -144,6 +147,47 @@ export function clearSurfaceRelocating(surfaceId: string | null | undefined): vo
   const timer = relocatingSurfaces.get(surfaceId);
   if (timer) clearTimeout(timer);
   relocatingSurfaces.delete(surfaceId);
+}
+
+/**
+ * Mark a Files surface as suspended (still alive in layout, e.g. hidden as a
+ * background tab or in a collapsed region) so its unmount preserves visit +
+ * binary staging state until the tab is re-shown or genuinely closed.
+ */
+export function markSurfaceSuspended(surfaceId: string): void {
+  suspendedSurfaces.add(surfaceId);
+}
+
+export function isSurfaceSuspended(surfaceId: string | null | undefined): boolean {
+  return Boolean(surfaceId && suspendedSurfaces.has(surfaceId));
+}
+
+export function clearSurfaceSuspended(surfaceId: string | null | undefined): void {
+  if (!surfaceId) return;
+  suspendedSurfaces.delete(surfaceId);
+}
+
+export function isSurfacePreserving(surfaceId: string | null | undefined): boolean {
+  return isSurfaceRelocating(surfaceId) || isSurfaceSuspended(surfaceId);
+}
+
+export function clearSurfacePreserving(surfaceId: string | null | undefined): void {
+  clearSurfaceRelocating(surfaceId);
+  clearSurfaceSuspended(surfaceId);
+}
+
+/**
+ * Retire a suspended background Files surface when it is removed from layout
+ * without remounting, discarding any held binary staging grant so nothing leaks.
+ */
+export function retireSuspendedFilesSurface(surfaceId: string | null | undefined): void {
+  if (!surfaceId) return;
+  const wasSuspended = suspendedSurfaces.has(surfaceId);
+  const snapshot = relocatedBinaryEditSnapshots.get(surfaceId);
+  clearRelocatedSnapshots(surfaceId);
+  if (wasSuspended && snapshot?.onDiscard) {
+    snapshot.onDiscard();
+  }
 }
 
 export function saveRelocatedExplorerSnapshot(
@@ -195,6 +239,7 @@ export function peekRelocatedBinaryEditSnapshot(
 export function clearRelocatedSnapshots(surfaceId: string | null | undefined): void {
   if (!surfaceId) return;
   clearSurfaceRelocating(surfaceId);
+  suspendedSurfaces.delete(surfaceId);
   relocatedExplorerSnapshots.delete(surfaceId);
   relocatedBinaryEditSnapshots.delete(surfaceId);
 }
@@ -700,6 +745,7 @@ export function resetPreviewPlacementForTest(): void {
     if (timer) clearTimeout(timer);
   }
   relocatingSurfaces.clear();
+  suspendedSurfaces.clear();
   relocatedExplorerSnapshots.clear();
   relocatedBinaryEditSnapshots.clear();
   for (const listener of [...placementListeners]) listener();

@@ -16,9 +16,12 @@ import {
   maximizeSurface,
   openSurface,
   pairSurfaces,
+  resizeSplit,
   surfaceIdsInTree,
   swapSplitCompanion,
+  unpairSurface,
 } from "../layoutReducer";
+import { markNavDriven } from "../../contracts/conformanceGate";
 
 function buildRightRailWithThreeTabs() {
   const ids = createIdFactory(100);
@@ -169,14 +172,81 @@ describe("swapSplitCompanion", () => {
     const nested = pairSurfaces(paired, b, c, "column", ids);
     expect(swapSplitCompanion(nested, split.id, a, ids)).toBe(nested);
   });
+
+  it("preserves existing split sizing when repeating pairSurfaces in the same direction", () => {
+    const { ids, state, a, b } = buildRightRailWithThreeTabs();
+    const paired = pairSurfaces(state, a, b, "row", ids);
+    const split = paired.regions.right.tree as TileSplit;
+    const resized = resizeSplit(paired, split.id, [0.3, 0.7]);
+
+    const repeated = pairSurfaces(resized, a, b, "row", ids);
+    const afterSplit = repeated.regions.right.tree as TileSplit;
+    expect(afterSplit.id).toBe(split.id);
+    expect(afterSplit.direction).toBe("row");
+    expect(afterSplit.sizes).toEqual([0.3, 0.7]);
+  });
+
+  it("unpairSurface clears a rail split and returns the companion to partner tabs without closing it (B-083)", () => {
+    const { ids, state, a, b, c } = buildRightRailWithThreeTabs();
+    const paired = pairSurfaces(state, a, b, "row", ids);
+    expect(leaves(paired.regions.right.tree)).toHaveLength(2);
+
+    const unpaired = unpairSurface(paired, b);
+    expect(unpaired.regions.right.tree?.type).toBe("leaf");
+    expect(leaves(unpaired.regions.right.tree)).toHaveLength(1);
+    expect(surfaceIdsInTree(unpaired.regions.right.tree)).toEqual([a, c, b]);
+    expect(unpaired.surfaces[b]).toBeDefined();
+    expect(unpaired.regions.right.activeSurfaceId).toBe(b);
+    expect(unpaired.activeSurfaceId).toBe(b);
+
+    // No-op when not in a split of two leaves.
+    expect(unpairSurface(unpaired, b)).toBe(unpaired);
+  });
+
+  it("refuses pairSurfaces, swapSplitCompanion, and unpairSurface in main (rail-only scope)", () => {
+    const ids = createIdFactory(300);
+    let state = createDefaultLayout(ids);
+    const mainA = state.regions.main.activeSurfaceId!;
+    const openedB = openSurface(
+      state,
+      {
+        kind: "chat",
+        sessionId: "s-main-b",
+        regionAffinity: "main",
+        placement: "tab",
+        navProvenance: markNavDriven("to"),
+      },
+      ids,
+    );
+    state = openedB.state;
+    expect(pairSurfaces(state, mainA, openedB.surfaceId, "row", ids)).toBe(state);
+
+    const splitInMain = openSurface(
+      state,
+      {
+        kind: "chat",
+        sessionId: "s-main-c",
+        regionAffinity: "main",
+        placement: "split",
+        navProvenance: markNavDriven("to"),
+      },
+      ids,
+    );
+    const mainSplit = splitInMain.state.regions.main.tree as TileSplit;
+    expect(mainSplit.type).toBe("split");
+    expect(swapSplitCompanion(splitInMain.state, mainSplit.id, openedB.surfaceId, ids)).toBe(
+      splitInMain.state,
+    );
+    expect(unpairSurface(splitInMain.state, splitInMain.surfaceId)).toBe(splitInMain.state);
+  });
 });
 
-describe("LayoutStoreProvider pairSurface / swapSplitCompanion wrappers", () => {
+describe("LayoutStoreProvider pairSurface / swapSplitCompanion / unpairSurface wrappers", () => {
   afterEach(() => {
     cleanup();
   });
 
-  it("exposes pairSurface and swapSplitCompanion on LayoutPort", () => {
+  it("exposes pairSurface, swapSplitCompanion, and unpairSurface on LayoutPort", () => {
     installLensRuntime(createTestRuntime());
     let port: LayoutPort | null = null;
     function Capture() {
@@ -216,6 +286,14 @@ describe("LayoutStoreProvider pairSurface / swapSplitCompanion wrappers", () => 
 
     const swapped = port!.state.regions.right.tree as TileSplit;
     expect(swapped.children[1].type === "leaf" && swapped.children[1].surfaceId).toBe(c);
+    expect(port!.state.regions.right.activeSurfaceId).toBe(c);
+
+    act(() => {
+      port!.unpairSurface!(c);
+    });
+    expect(port!.state.regions.right.tree?.type).toBe("leaf");
+    expect(surfaceIdsInTree(port!.state.regions.right.tree)).toContain(c);
+    expect(port!.state.surfaces[c]).toBeDefined();
     expect(port!.state.regions.right.activeSurfaceId).toBe(c);
   });
 });

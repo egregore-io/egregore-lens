@@ -752,25 +752,28 @@ function HeaderEditorTabs({
           ref={strip}
           className="lens-header-side-tabs"
         >
-          <Button
-            {...paneTabShortcutTarget(sessionSurfaceId)}
-            data-frame-shortcut-owner={sessionSurfaceId ?? ""}
-            aria-selected={exclusive ? undefined : sessionActive}
-            aria-label="Session"
-            disabled={!sessionAvailable}
-            onClick={onOpenSession}
-            role={exclusive ? undefined : "tab"}
-            title={
-              sessionAvailable
-                ? "Session brief"
-                : "Session brief — open a session first"
-            }
-            variant={sessionActive ? "primary" : "ghost"}
-          >
-            <span className="lens-header-pane-tab-label">
-              <Info aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0" />
-            </span>
-          </Button>
+          {/* v23 Brief mini tab (B-077): ⓘ only, first, never closable. It is
+              offered only while the main window is a chat (or the Brief is
+              already showing); on other screens it is not in the strip. */}
+          {sessionAvailable || sessionActive ? (
+            <Button
+              {...paneTabShortcutTarget(sessionSurfaceId)}
+              data-frame-shortcut-owner={sessionSurfaceId ?? ""}
+              aria-selected={exclusive ? undefined : sessionActive}
+              aria-label="Session"
+              className="lens-header-brief-tab"
+              disabled={!sessionAvailable}
+              onClick={onOpenSession}
+              role={exclusive ? undefined : "tab"}
+              title="Session brief"
+              variant="ghost"
+              data-active={sessionActive ? "true" : undefined}
+            >
+              <span className="lens-header-pane-tab-label">
+                <Info aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0" />
+              </span>
+            </Button>
+          ) : null}
           {panes.map((pane) => {
             const surface = surfaces.find(
               (candidate) => candidate.id === (pane.surfaceId ?? pane.id),

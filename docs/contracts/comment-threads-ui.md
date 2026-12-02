@@ -1213,11 +1213,26 @@ not close the overlay into an invisible rail. Retry refreshes the alias cache.
 
 ## Files review layer
 
-The Files toolbar opens review for PDFs, images and HTML. A numbered region
-or text selection owns a discussion. The page and notes rail share selection,
-filter, resolved state and shown version. PDF and HTML text edits can be
-discarded or saved as a new version. The frozen local HTML rendition and text
-hit map are captured inside an isolated desktop renderer.
+Image and HTML files keep `FileReviewHost` via the Files `Review file` toggle:
+a numbered region or text selection owns a discussion, the page and notes rail
+share selection, filter, resolved state and shown version, and HTML text edits
+can be discarded or saved as a new version. The frozen local HTML rendition and
+text hit map are captured inside an isolated desktop renderer.
+
+PDFs open directly in one unified surface (`PdfFileViewer`) combining manual
+editing, inline/ambient AI asks (saving dirty edits fail-closed before agent
+dispatch), beside-mark comments, on-document tracked AI suggestions, and a
+unified undo + version history drawer (`PdfHistoryDrawer`) without a separate
+Review mode switcher. Pending tracked suggestions render by stable original
+page identity (`origin === "source"` + `sourceIndex`), flag and refuse stale
+`base_hash` or deleted-page targets, stay out of saved PDF bytes until
+accepted, and commit durable `accepted` status atomically in
+`comments.review_record_save` only after the C30 binary save succeeds (with
+rejections serialized by a per-suggestion sequence fence). Full-PDF candidate
+loads (version restore and `pdf_patch`) pre-validate candidate bytes before
+replacing live state, refuse when unsaved local edits exist, and preserve
+disk-baseline signature and encryption protections. Legacy overlay versions
+(`edits.length > 0`) cannot be restored as raw PDF bytes.
 
 Saving a note writes locally. Send uses the chosen linked agent in the file’s
 project and freezes the admitted audience for retries. A bus receipt shows

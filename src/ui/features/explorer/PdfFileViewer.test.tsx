@@ -110,8 +110,14 @@ const baseProps = {
 };
 
 describe("PdfFileViewer + FileViewer binary edit integration (T-584)", () => {
-  it("enables Edit for normal PDFs and blocks > 50 MiB PDFs with an explicit cap reason", () => {
-    const runtime = createTestRuntime();
+  it("enables editing tools immediately for normal PDFs and blocks > 50 MiB PDFs with an explicit cap reason", async () => {
+    const bytes = await makeTestPdfBytes();
+    const runtime = createTestRuntime({
+      workspace: {
+        ...createTestRuntime().workspace,
+        readBinaryFile: vi.fn().mockResolvedValue(bytes),
+      },
+    });
     const { rerender } = render(
       <LensRuntimeProvider runtime={runtime}>
         <FileViewer
@@ -121,7 +127,7 @@ describe("PdfFileViewer + FileViewer binary edit integration (T-584)", () => {
             contents: "",
             lines: 0,
             tokens: 0,
-            size_bytes: 120_000,
+            size_bytes: bytes.byteLength,
             truncated: false,
             binary: true,
           }}
@@ -129,8 +135,11 @@ describe("PdfFileViewer + FileViewer binary edit integration (T-584)", () => {
       </LensRuntimeProvider>,
     );
 
-    const editBtn = screen.getByRole("button", { name: "Edit file" });
-    expect((editBtn as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByRole("button", { name: "Edit file" })).toBeNull();
+    await waitFor(() => {
+      const highlightBtn = screen.getByRole("button", { name: "Highlight" }) as HTMLButtonElement;
+      expect(highlightBtn.disabled).toBe(false);
+    });
 
     rerender(
       <LensRuntimeProvider runtime={runtime}>
@@ -149,12 +158,12 @@ describe("PdfFileViewer + FileViewer binary edit integration (T-584)", () => {
       </LensRuntimeProvider>,
     );
 
-    const oversizeBtn = screen.getByRole("button", { name: "Edit file" });
-    expect((oversizeBtn as HTMLButtonElement).disabled).toBe(true);
+    const oversizeHighlight = screen.getByRole("button", { name: "Highlight" }) as HTMLButtonElement;
+    expect(oversizeHighlight.disabled).toBe(true);
     expect(screen.getByText(/50 MiB binary edit limit/i)).toBeTruthy();
   });
 
-  it("opens PDF Edit mode using fileEditOwner (never fileVisit counter), verifies baseline, and shows honest tools", async () => {
+  it("acquires PDF binary edit lock lazily using fileEditOwner (never fileVisit counter) on first mutation, and shows honest tools", async () => {
     const bytes = await makeTestPdfBytes();
     const digest = await sha256Hex(bytes);
     const beginBinaryFileEdit = vi.fn().mockResolvedValue({
@@ -195,23 +204,32 @@ describe("PdfFileViewer + FileViewer binary edit integration (T-584)", () => {
       </LensRuntimeProvider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
-
     await waitFor(() => {
-      expect(beginBinaryFileEdit).toHaveBeenCalledWith("/repo/contract.pdf", "pane-visit-token");
-      expect(screen.getByRole("toolbar", { name: "PDF editing tools" })).toBeTruthy();
+      expect(screen.getByText(/Pages · 2/i)).toBeTruthy();
     });
+    // Reading/opening a PDF does NOT eagerly lock the file on disk!
+    expect(beginBinaryFileEdit).not.toHaveBeenCalled();
+    expect(screen.getByRole("toolbar", { name: "PDF editing tools" })).toBeTruthy();
 
     // Honest Whiteout framing (never called Redact)
     fireEvent.click(screen.getByRole("button", { name: "Whiteout" }));
     expect(screen.getByText(/underlying PDF text is not stripped/i)).toBeTruthy();
+    expect(beginBinaryFileEdit).not.toHaveBeenCalled();
 
     // Visual Sign drawer framing (Visual stamp only, non-X.509)
     fireEvent.click(screen.getByRole("button", { name: "Sign" }));
     expect(screen.getByText(/Visual stamp only \(non-X\.509\)/i)).toBeTruthy();
+    expect(beginBinaryFileEdit).not.toHaveBeenCalled();
+
+    // First actual mutation lazily acquires the binary edit session with fileEditOwner
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    await waitFor(() => {
+      expect(beginBinaryFileEdit).toHaveBeenCalledWith("/repo/contract.pdf", "pane-visit-token");
+      expect(screen.getByText(/Pages · 3/i)).toBeTruthy();
+    });
   });
 
-  it("keeps C39/C40 Review button available in Read mode alongside Read | Edit", () => {
+  it("mounts unified PDF surface without a separate Review file toggle or Read | Edit wall", () => {
     const runtime = createTestRuntime();
     const renderReview = vi.fn(() => <div data-testid="review-host">PDF Review Host</div>);
 
@@ -233,9 +251,12 @@ describe("PdfFileViewer + FileViewer binary edit integration (T-584)", () => {
       </LensRuntimeProvider>,
     );
 
-    const reviewBtn = screen.getByRole("button", { name: "Review file" });
-    fireEvent.click(reviewBtn);
-    expect(screen.getByTestId("review-host")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Review file" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit file" })).toBeNull();
+    expect(screen.queryByTestId("review-host")).toBeNull();
+    expect(screen.getByRole("toolbar", { name: "PDF editing tools" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /History/i })).toBeTruthy();
+    expect(screen.getByLabelText("Ask AI about this PDF")).toBeTruthy();
   });
 
   it("locks all PDF mutators while a Save is pending", async () => {
@@ -306,18 +327,14 @@ describe("PdfFileViewer + FileViewer binary edit integration (T-584)", () => {
       expect(screen.getByText(/Pages · 2/i)).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    // Insert a blank page (lazily acquires grant and marks PDF dirty at 3 pages)
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Insert blank page" })).toBeTruthy();
+      expect(screen.getByText(/Pages · 3/i)).toBeTruthy();
     });
 
-    // Insert a blank page so the PDF becomes dirty (3 pages)
-    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
-    expect(screen.getByText(/Pages · 3/i)).toBeTruthy();
-
-    // Start Save -> Confirm Save
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    // Click Save in the unified toolbar
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => {
       expect(saveBinaryFileEdit).toHaveBeenCalledTimes(1);
@@ -533,27 +550,23 @@ describe("PdfFileViewer + FileViewer binary edit integration (T-584)", () => {
       expect(screen.getByText("Pages · 1")).toBeTruthy();
     });
 
-    // Enter Edit mode and add a blank page (1 -> 2 pages).
-    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    // First edit lazily acquires the binary edit grant and adds a blank page (1 -> 2 pages).
+    expect(initialDigest.length).toBe(64);
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
     await waitFor(() => {
       expect(beginBinaryFileEdit).toHaveBeenCalledTimes(1);
-      expect((screen.getByRole("button", { name: "Insert blank page" }) as HTMLButtonElement).disabled).toBe(false);
+      expect(screen.getByText("Pages · 2")).toBeTruthy();
     });
-    expect(initialDigest.length).toBe(64);
 
-    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
-    expect(screen.getByText("Pages · 2")).toBeTruthy();
-
-    // Gate the post-save PDF.js reload so grant renewal / save return happens while reload is still pending.
+    // Gate the post-save PDF.js reload so save return happens while reload is still pending.
     let releaseReload!: () => void;
     pdfjsMockControl.nextLoadGate = () =>
       new Promise<void>((resolve) => {
         releaseReload = resolve;
       });
 
-    // Request + confirm Save.
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    // Click Save in the unified toolbar.
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => {
       expect(saveBinaryFileEdit).toHaveBeenCalledTimes(1);
@@ -573,21 +586,23 @@ describe("PdfFileViewer + FileViewer binary edit integration (T-584)", () => {
     fireEvent.click(insertBtnDuringReload);
     expect(screen.getByText("Pages · 2")).toBeTruthy();
 
-    // Release the delayed reload; once seated + grant renewed, mutators unlock cleanly.
+    // Release the delayed reload; once seated, mutators unlock cleanly.
     await act(async () => {
       releaseReload();
     });
 
     await waitFor(() => {
-      expect(beginBinaryFileEdit).toHaveBeenCalledTimes(2);
       expect(
         (screen.getByRole("button", { name: "Insert blank page" }) as HTMLButtonElement).disabled,
       ).toBe(false);
     });
     expect(screen.getByText("Pages · 2")).toBeTruthy();
 
-    // A new edit made after unlock is preserved cleanly (2 -> 3 pages).
+    // A new edit made after unlock lazily acquires a fresh grant and is preserved cleanly (2 -> 3 pages).
     fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
-    expect(screen.getByText("Pages · 3")).toBeTruthy();
+    await waitFor(() => {
+      expect(beginBinaryFileEdit).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("Pages · 3")).toBeTruthy();
+    });
   });
 });

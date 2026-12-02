@@ -102,6 +102,7 @@ const doc = (path = "/sample.pdf"): ReviewFile => ({
     },
   ],
   marks: [],
+  suggestions: [],
   sidecar_error: null,
   created_thread_id: null,
 });

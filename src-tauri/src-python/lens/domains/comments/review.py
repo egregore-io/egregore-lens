@@ -82,6 +82,7 @@ def _view(conn, path):
         project_id=project_for_path(conn, path),
         versions=files.versions(conn, path),
         marks=marks,
+        suggestions=files.suggestions(conn, path),
     )
 
 
@@ -261,7 +262,11 @@ def send_entry(body, handle):
         previously_admitted = conn.execute(
             "SELECT 1 FROM comment_entry_recipients WHERE entry_id=? LIMIT 1", (latest[2],)
         ).fetchone()
+        if body.version is not None:
+            files.version(conn, path, body.version)
         if latest[0] > row[0] or not previously_admitted:
+            if body.version is not None:
+                files.record_send_version(conn, thread.id, int(latest[0]), int(body.version))
             return threads._read_entry(conn, thread, latest[0])
         number = thread.entry_count + 1
         conn.execute(
@@ -269,7 +274,106 @@ def send_entry(body, handle):
             author_label,source,body,created_at) VALUES(?,?,?,'note','user',?,?,'local_user',?,?)""",
             (uuid.uuid4().hex, thread.id, number, author_id, label, latest[1], time.time()),
         )
+        if body.version is not None:
+            files.record_send_version(conn, thread.id, int(number), int(body.version))
         entry = threads._read_entry(conn, thread, number)
     threads._export_review_thread(thread)
     emit_change(handle, threads._CHANGE_CHANNEL, threads._event(thread, "appended", entryId=entry.id))
     return entry
+
+
+def record_save(body):
+    path = files.canonical(body.path)
+    author = single_line_text(body.author, "author", max_len=120, required=True)
+    summary = single_line_text(body.summary, "summary", max_len=500, required=False)
+    with threads._comment_write() as conn:
+        _, conflict_ids = files.record_save_with_conflicts(
+            conn,
+            appspace.LENS_DATA_HOME,
+            path,
+            author=author,
+            summary=summary,
+            kind=body.kind,
+            merge_window_sec=body.merge_window_sec,
+            expected_sha256=body.expected_sha256,
+            accepted_suggestion_ids=body.accepted_suggestion_ids,
+        )
+    view = _view_export(path)
+    if conflict_ids:
+        view = view.model_copy(update={"conflict_suggestion_ids": conflict_ids})
+    return view
+
+
+def suggestion_create(body):
+    path = files.canonical(body.path)
+    author = single_line_text(body.author, "author", max_len=120, required=True)
+    summary = multiline_text(body.summary, "summary", max_len=1000)
+    thread_id = (
+        single_line_text(body.thread_id, "thread_id", max_len=128, required=False) or None
+        if body.thread_id is not None
+        else None
+    )
+    anchor_key = single_line_text(body.anchor_key, "anchor_key", max_len=2048, required=False)
+    with threads._comment_write() as conn:
+        _head(conn, path)
+        base_hash = (
+            single_line_text(body.base_hash, "base_hash", max_len=128, required=True)
+            if body.base_hash is not None
+            else files.version(conn, path)[2]
+        )
+        files.create_suggestion(
+            conn,
+            path,
+            author=author,
+            kind=body.kind,
+            page=body.page,
+            base_hash=base_hash,
+            thread_id=thread_id,
+            summary=summary,
+            rect=body.rect.model_dump() if body.rect else None,
+            before_text=body.before_text,
+            after_text=body.after_text,
+            anchor_key=anchor_key,
+            payload=body.payload,
+        )
+    return _view_export(path)
+
+
+def suggestion_set_status(body):
+    path = files.canonical(body.path)
+    suggestion_id = single_line_text(body.suggestion_id, "suggestion_id", max_len=128, required=True)
+    with threads._comment_write() as conn:
+        _head(conn, path)
+        files.set_suggestion_status(conn, path, suggestion_id, body.status)
+    return _view_export(path)
+
+
+def restore_version(body):
+    path = files.canonical(body.path)
+    with threads._comment_read() as conn:
+        ver_num, _, blob, raw_edits = files.version(conn, path, body.version)
+    if json.loads(raw_edits):
+        raise ValueError(
+            "This legacy review version contains unbaked text overlays that cannot be restored as raw PDF bytes."
+        )
+    blob_file = files.blob_path(appspace.LENS_DATA_HOME, path, blob)
+    actual_sha, _, data = files._hash_and_maybe_read(
+        str(blob_file), max_blob_bytes=files.MAX_HISTORY_BLOB_BYTES
+    )
+    if actual_sha != blob or data is None:
+        raise ValueError("Stored rendition failed its integrity check")
+    mime = files.MEDIA[Path(path).suffix.lower()]
+    size_bytes = len(data)
+    inline_data_url = (
+        f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+        if size_bytes <= files.MAX_BYTES
+        else ""
+    )
+    return wire.ReviewRestoreVersion(
+        path=path,
+        version=ver_num,
+        hash=blob,
+        data_url=inline_data_url,
+        size_bytes=size_bytes,
+        blob_path=str(blob_file),
+    )

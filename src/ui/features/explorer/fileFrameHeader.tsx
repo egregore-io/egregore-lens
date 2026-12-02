@@ -14,6 +14,7 @@ export function fileFrameDeclaration({
   findAvailable,
   editDisabledReason,
   ownerControl,
+  hideModeSwitch = false,
   placementControl,
   onFind,
   onRead,
@@ -30,6 +31,8 @@ export function fileFrameDeclaration({
   editDisabledReason: string | null;
   /** Optional one-click File Owner chip + popover control (T-660). */
   ownerControl?: ReactNode;
+  /** True for unified single-surface editors (e.g. PDF) with no Read/Edit wall. */
+  hideModeSwitch?: boolean;
   /** Optional preview placement dropdown control. */
   placementControl?: ReactNode;
   onFind: () => void;
@@ -49,7 +52,7 @@ export function fileFrameDeclaration({
       ...(segments.length ? { crumb: segments.slice(-3).join(" / ") } : {}),
     },
     items: [
-      ...(editing
+      ...(editing || (hideModeSwitch && dirty)
         ? [{
             id: "saved",
             label: dirty ? "edited" : "saved",
@@ -105,17 +108,19 @@ export function fileFrameDeclaration({
         disabled: findAvailable ? null : "Find works in the source view",
         onSelect: onFind,
       },
-      {
-        id: "mode",
-        label: "File mode",
-        kind: "tool" as const,
-        options: [
-          { id: "read", label: "Read", icon: <Eye aria-hidden="true" />, selected: !editing,
-            disabled: editing && busy ? "Saving…" : null, onSelect: onRead },
-          { id: "edit", label: "Edit", icon: <Pencil aria-hidden="true" />, selected: editing,
-            disabled: !editing ? editDisabledReason : null, onSelect: onEdit },
-        ],
-      },
+      ...(!hideModeSwitch
+        ? [{
+            id: "mode",
+            label: "File mode",
+            kind: "tool" as const,
+            options: [
+              { id: "read", label: "Read", icon: <Eye aria-hidden="true" />, selected: !editing,
+                disabled: editing && busy ? "Saving…" : null, onSelect: onRead },
+              { id: "edit", label: "Edit", icon: <Pencil aria-hidden="true" />, selected: editing,
+                disabled: !editing ? editDisabledReason : null, onSelect: onEdit },
+            ],
+          }]
+        : []),
     ],
     link: path,
   };

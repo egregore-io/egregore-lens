@@ -24,7 +24,7 @@ import {
 import { FileTreePane } from "./FileTreePane";
 import { FileViewer, type FileViewerLeaveGuard } from "./FileViewer";
 import { FileVersionRail } from "./FileVersionRail";
-import { useFileReaderComments } from "./useFileReaderComments";
+import { useActiveProjectId, useFileReaderComments } from "./useFileReaderComments";
 import { contentTypeFor } from "./browserTabs";
 import { FILES_SCAFFOLD_KEY } from "@/ui/features/files/filesSurface";
 import "./ExplorerSurface.css";
@@ -120,6 +120,7 @@ export function ExplorerSurface({
           : null,
       treeRoot: explorer.tree?.path,
     });
+  const activeProjectId = useActiveProjectId();
   const activeProjectRoot = explorer.activeFile
     ? projectRootForPath(explorer.activeFile.path)
     : null;
@@ -178,6 +179,7 @@ export function ExplorerSurface({
         <FileViewer
           file={explorer.activeFile}
           projectRoot={activeProjectRoot}
+          projectId={activeProjectId}
           surfaceId={surfaceId}
           cwd={explorer.workingDir ?? activeProjectRoot}
           renderReview={(file, kind) => (

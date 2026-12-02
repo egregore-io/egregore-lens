@@ -759,20 +759,37 @@ and quote. Opening, replying, resolving, reopening, sending and recording
 delivery evidence use the thread's stable identity.
 
 The `comments.review_open`, `review_content`, `review_note`, `review_edit`,
-`review_keep`, `review_remove` and `review_send_entry` verbs are exposed
-under `runtime.comments.review`. Lens keeps the review in the profile database,
-stores immutable source bytes by hash, and exports a sibling
+`review_keep`, `review_remove`, `review_send_entry`, `review_record_save`,
+`review_suggestion_create`, `review_suggestion_set_status`, and
+`review_restore_version` verbs are exposed under `runtime.comments.review`.
+Lens keeps the review in the profile database, stores immutable source bytes
+by hash (up to 50 MiB via streaming hash for `review_record_save`, 16 MiB for
+base64 IPC `review_content` / inline `review_restore_version` with a bounded
+chunked `blob_path` fallback for 16–50 MiB PDFs), and exports a sibling
 `<filename>.review.json`. An export conflict is visible in the review.
-Human text edits extend a version with anchored replacements. A new source
-file or an agent's returned file establishes a new byte snapshot.
+Image and HTML reviews continue to use `FileReviewHost` with anchored text
+edits (`review_edit`) and returned renditions (`--review-file`). For unified
+PDF editing, `review_record_save` verifies the optional `expected_sha256` save
+receipt against the file on disk, records unified version metadata (`kind`,
+`summary`, `merged_count`, `updated_at`, coalescing rapid manual saves when
+unreferenced by marks/suggestions), and atomically commits
+`accepted_suggestion_ids` from `pending` to `accepted` in the same SQLite write
+transaction so durable acceptance never outlives committed PDF bytes.
+`review_restore_version` refuses legacy versions that still hold unbaked
+`edits` overlays rather than silently returning raw base bytes.
 
 The local `lens_thread.py reply` command accepts `--review-file`,
-`--base-version` and optional `--for-entry` for an addressed mark. A matching
-pending send (unambiguous or identified by `--for-entry`) and base version are
-required; addressed status binds to that delivered entry. The accepted file
-return and reply commit together. Speaker attribution uses the existing
-same-user local script provenance. Thread history includes the version,
-pending-send entry, and text-edit information used for review.
+`--base-version` and optional `--for-entry` for an addressed mark, and for PDF
+reviews also accepts `--suggestions` (inline JSON or `@file`) optionally paired
+with `--base-version` and `--for-entry`. A matching pending send (unambiguous
+or identified by `--for-entry`) and base version are validated using the same
+delivery/version rules when provided, and every created suggestion is stamped
+with `base_hash` from that exact resolved base version's `blob` (or the mark's
+anchored version when omitted). Accepted returns/suggestions and replies commit
+together. Speaker attribution uses the existing same-user local script
+provenance. Thread history includes the version, pending-send entry,
+`--base-version`/`--for-entry` suggestion flags for PDFs, and text-edit
+information used for review.
 
 ## Synthetic file ownership and durable batch delivery (T-660)
 

@@ -1,0 +1,421 @@
+// @vitest-environment jsdom
+import { createRef } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import type { ReviewMark, ReviewSuggestion, ReviewVersion } from "@/runtime/types/reviews";
+import { PdfTrackedSuggestionsOverlay } from "./PdfTrackedSuggestionsOverlay";
+import { PdfInlineAskPopover } from "./PdfInlineAskPopover";
+import { PdfAmbientAiBar } from "./PdfAmbientAiBar";
+import { PdfHistoryDrawer } from "./PdfHistoryDrawer";
+import { PdfMarkFloatingCard, PdfPageMarksLayer } from "./PdfMarkOverlay";
+import { createInitialSnapshot } from "./pdfDocumentModel";
+
+afterEach(() => {
+  cleanup();
+});
+
+const TARGETS: CommentDeliveryTarget[] = [
+  {
+    linkId: "link-trisha",
+    label: "trisha",
+    state: "online",
+    recipient: { projectId: "proj-1", kind: "nexus", source: "nexus", targetId: "trisha" },
+  },
+  {
+    linkId: "link-peeta",
+    label: "peeta",
+    state: "online",
+    recipient: { projectId: "proj-1", kind: "nexus", source: "nexus", targetId: "peeta" },
+  },
+];
+
+function makeSuggestion(overrides: Partial<ReviewSuggestion> = {}): ReviewSuggestion {
+  return {
+    id: "SUG-1",
+    path: "/tmp/doc.pdf",
+    thread_id: null,
+    author: "trisha",
+    summary: "Tighten latency clause",
+    base_hash: "h1",
+    kind: "text_replace",
+    page: 1,
+    rect: { x: 0.1, y: 0.2, width: 0.4, height: 0.05 },
+    before_text: "2.4x under burst load",
+    after_text: "3.1x under peak load",
+    anchor_key: "p1:b1",
+    payload: {},
+    status: "pending",
+    created_at: 1000,
+    updated_at: 1000,
+    ...overrides,
+  };
+}
+
+describe("T-652 Slice 2 unified PDF components", () => {
+  it("renders pending tracked suggestions on the page, supports Accept/Reject/Follow up, and stops pointer propagation", () => {
+    const onAccept = vi.fn();
+    const onReject = vi.fn();
+    const onFollowUp = vi.fn();
+    const parentPointerDown = vi.fn();
+
+    render(
+      <div onPointerDown={parentPointerDown}>
+        <PdfTrackedSuggestionsOverlay
+          pageNumber={1}
+          suggestions={[
+            makeSuggestion({ id: "SUG-1" }),
+            makeSuggestion({
+              id: "SUG-2",
+              kind: "pdf_patch",
+              rect: null,
+              author: "peeta",
+              summary: "Update table utilization",
+            }),
+            makeSuggestion({ id: "SUG-ACCEPTED", status: "accepted" }),
+            makeSuggestion({ id: "SUG-PAGE2", page: 2 }),
+          ]}
+          onAccept={onAccept}
+          onReject={onReject}
+          onFollowUp={onFollowUp}
+        />
+      </div>,
+    );
+
+    expect(screen.getByText("2.4x under burst load")).toBeTruthy();
+    expect(screen.getByText("3.1x under peak load")).toBeTruthy();
+    expect(screen.getByText("Update table utilization")).toBeTruthy();
+    expect(screen.queryByText("SUG-ACCEPTED")).toBeNull();
+
+    const acceptBtn = screen.getByRole("button", { name: "Accept @trisha suggestion" });
+    fireEvent.pointerDown(acceptBtn);
+    fireEvent.click(acceptBtn);
+    expect(parentPointerDown).not.toHaveBeenCalled();
+    expect(onAccept).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Reject @trisha suggestion" }));
+    expect(onReject).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Follow up with @trisha" }));
+    expect(onFollowUp).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders PdfInlineAskPopover with @agent selector, Saves first indicator, quick chips, Comment switch, and preserves input on error", async () => {
+    const onSend = vi.fn().mockRejectedValueOnce(new Error("Network error"));
+    const onSwitchToComment = vi.fn();
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <PdfInlineAskPopover
+        open={true}
+        selection={{
+          page: 1,
+          rect: { x: 0.1, y: 0.2, width: 0.4, height: 0.05 },
+          quote: "Executive summary",
+        }}
+        anchorBounds={{ left: 80, top: 120, right: 320, bottom: 150 }}
+        containerBounds={{ left: 0, top: 0, right: 640, bottom: 700 }}
+        targets={TARGETS}
+        selectedLinkId="link-trisha"
+        onSelectLinkId={vi.fn()}
+        dirty={true}
+        phase="idle"
+        onSend={onSend}
+        onSwitchToComment={onSwitchToComment}
+        onClose={onClose}
+      />,
+    );
+
+    expect(screen.getByText("Saves first")).toBeTruthy();
+    const input = screen.getByLabelText("Prompt for selected PDF region") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "Verify Q4 numbers" } });
+    fireEvent.submit(input.closest("form")!);
+    expect(onSend).toHaveBeenCalledWith("Verify Q4 numbers", TARGETS[0]);
+    await Promise.resolve();
+    // Prompt text stays intact on failure
+    expect(input.value).toBe("Verify Q4 numbers");
+
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    expect(onSwitchToComment).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Gracefully handles no configured agents
+    rerender(
+      <PdfInlineAskPopover
+        open={true}
+        selection={{ page: 1, rect: { x: 0.1, y: 0.2, width: 0.4, height: 0.05 } }}
+        targets={[]}
+        selectedLinkId=""
+        onSelectLinkId={vi.fn()}
+        deliveryUnavailableReason="No agent linked to this project yet."
+        onSend={onSend}
+        onSwitchToComment={onSwitchToComment}
+        onClose={onClose}
+      />,
+    );
+    expect(screen.getByText("No agent linked to this project yet.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Send prompt" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("focuses PdfAmbientAiBar on Cmd/Ctrl+K inside scope and shows Saves first when dirty", () => {
+    const scopeRef = createRef<HTMLDivElement>();
+    const onSend = vi.fn();
+
+    render(
+      <div ref={scopeRef}>
+        <button type="button">Inside PDF</button>
+        <PdfAmbientAiBar
+          targets={TARGETS}
+          selectedLinkId="link-peeta"
+          onSelectLinkId={vi.fn()}
+          dirty={true}
+          scopeRef={scopeRef}
+          onSend={onSend}
+        />
+      </div>,
+    );
+
+    const insideBtn = screen.getByRole("button", { name: "Inside PDF" });
+    insideBtn.focus();
+    fireEvent.keyDown(insideBtn, { key: "k", metaKey: true });
+
+    const ambientInput = screen.getByLabelText("Ask AI about this PDF") as HTMLInputElement;
+    expect(document.activeElement).toBe(ambientInput);
+    expect(screen.getByText("Saves first")).toBeTruthy();
+
+    fireEvent.change(ambientInput, { target: { value: "Summarize risk" } });
+    fireEvent.submit(ambientInput.closest("form")!);
+    expect(onSend).toHaveBeenCalledWith("Summarize risk", TARGETS[1]);
+  });
+
+  it("renders PdfHistoryDrawer with Unified Undo Stack, merged quick saves, pending AI count, and Restore", () => {
+    const onUndo = vi.fn();
+    const onRedo = vi.fn();
+    const onRestoreVersion = vi.fn();
+    const snap = createInitialSnapshot(1);
+
+    const versions: ReviewVersion[] = [
+      {
+        number: 1,
+        hash: "h1",
+        source_hash: "h1",
+        author: "Earl",
+        created_at: 1000,
+        edits: [],
+        texts: {},
+        kind: "initial",
+        summary: "Initial PDF",
+        merged_count: 1,
+      },
+      {
+        number: 2,
+        hash: "h2",
+        source_hash: "h2",
+        author: "Earl",
+        created_at: 2000,
+        edits: [],
+        texts: {},
+        kind: "manual",
+        summary: "Manual edits",
+        merged_count: 3,
+      },
+      {
+        number: 3,
+        hash: "h3",
+        source_hash: "h3",
+        author: "trisha",
+        created_at: 3000,
+        edits: [],
+        texts: {},
+        kind: "return",
+        summary: "Raw return blob",
+      },
+      {
+        number: 4,
+        hash: "h4",
+        source_hash: "h4",
+        author: "Earl",
+        created_at: 4000,
+        edits: [
+          {
+            key: "pdf:0.0",
+            page: 1,
+            before: "Old",
+            after: "New",
+            anchor: { x: 0.1, y: 0.1, width: 0.3, height: 0.05, page: 1 },
+          },
+        ],
+        texts: {},
+        kind: "manual",
+        summary: "Legacy overlay snapshot",
+      },
+    ];
+
+    render(
+      <PdfHistoryDrawer
+        open={true}
+        onClose={vi.fn()}
+        undoEntries={[
+          { snapshot: snap, label: "Manual edit", kind: "manual" },
+          { snapshot: snap, label: "Accepted @trisha", kind: "ai_accept" },
+        ]}
+        redoEntries={[{ snapshot: snap, label: "Rejected @peeta", kind: "ai_reject" }]}
+        canUndo={true}
+        canRedo={true}
+        onUndo={onUndo}
+        onRedo={onRedo}
+        versions={versions}
+        currentVersionNumber={2}
+        pendingSuggestionsCount={2}
+        onRestoreVersion={onRestoreVersion}
+      />,
+    );
+
+    expect(screen.getByText("Accepted @trisha")).toBeTruthy();
+    expect(screen.getByText("Manual edit")).toBeTruthy();
+    expect(screen.getByText("Rejected @peeta")).toBeTruthy();
+    expect(screen.getByText("3 quick saves merged")).toBeTruthy();
+    expect(screen.getByText("2 AI pending")).toBeTruthy();
+    expect(screen.queryByText("Raw return blob")).toBeNull();
+    expect(screen.getByText("Legacy overlays")).toBeTruthy();
+
+    const legacyRestoreBtn = screen.getByRole("button", { name: "Restore v4" }) as HTMLButtonElement;
+    expect(legacyRestoreBtn.disabled).toBe(true);
+    expect(legacyRestoreBtn.title).toContain("Legacy overlay version");
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo last action" }));
+    expect(onUndo).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Restore v1" }));
+    expect(onRestoreVersion).toHaveBeenCalledWith(1);
+  });
+
+  it("renders numbered mark pins and movable/minimisable PdfMarkFloatingCard with @agent reply & Saves first", () => {
+    const stageRef = createRef<HTMLDivElement>();
+    const scrollRef = createRef<HTMLDivElement>();
+    const onSelectMark = vi.fn();
+    const onReplyMark = vi.fn();
+
+    const mark: ReviewMark = {
+      number: 1,
+      version: 1,
+      page: 1,
+      rect: [0.2, 0.3, 0.25, 0.08],
+      key: null,
+      quote: "Regional latency",
+      kept_version: null,
+      addressed_version: null,
+      sent: false,
+      working: false,
+      agent: "trisha",
+      thread: {
+        id: "th-1",
+        ref: "thread:th-1",
+        subject_kind: "file_mark",
+        subject_key: "/tmp/doc.pdf",
+        subject: { kind: "file_mark" } as unknown as ReviewMark["thread"]["subject"],
+        subject_ref: null,
+        project_id: "proj-1",
+        title: null,
+        state: "open",
+        entry_count: 1,
+        created_at: 1000,
+        closed_at: null,
+      },
+      entries: [
+        {
+          id: "e1",
+          ref: "entry:e1",
+          thread_id: "th-1",
+          number: 1,
+          kind: "note",
+          author: { type: "user", id: "earl", label: "Earl" },
+          source: "local_user",
+          relay: null,
+          body: "Verify 15s failover",
+          created_at: 1000,
+          recipients: [],
+        },
+      ],
+    };
+
+    const { rerender } = render(
+      <div ref={stageRef}>
+        <div ref={scrollRef}>
+          <div data-pdf-page-number="1">
+            <PdfPageMarksLayer
+              pageNumber={1}
+              marks={[mark]}
+              activeMarkId="th-1"
+              onSelectMark={onSelectMark}
+            />
+          </div>
+        </div>
+        <PdfMarkFloatingCard
+          stageRef={stageRef}
+          scrollRef={scrollRef}
+          positionKey="/tmp/doc.pdf"
+          pageCount={1}
+          displayWidth={680}
+          zoom={1}
+          activeMark={mark}
+          draftAnchor={null}
+          minimized={false}
+          onMinimize={vi.fn()}
+          onRestore={vi.fn()}
+          onClose={vi.fn()}
+          targets={TARGETS}
+          selectedLinkId="link-trisha"
+          onSelectLinkId={vi.fn()}
+          dirty={true}
+          onCreateMark={vi.fn()}
+          onReplyMark={onReplyMark}
+          onResolveMark={vi.fn()}
+          onDeleteMark={vi.fn()}
+        />
+      </div>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Comment thread 1" }));
+    expect(onSelectMark).toHaveBeenCalledWith("th-1");
+
+    const replyInput = screen.getByLabelText("Reply to comment thread") as HTMLInputElement;
+    fireEvent.change(replyInput, { target: { value: "@trisha please verify" } });
+    expect(screen.getByText("Will send to @trisha")).toBeTruthy();
+    expect(screen.getByText("Saves first")).toBeTruthy();
+
+    fireEvent.submit(replyInput.closest("form")!);
+    expect(onReplyMark).toHaveBeenCalledWith(mark, "@trisha please verify", TARGETS[0]);
+
+    // Minimized state renders pin badge
+    rerender(
+      <div ref={stageRef}>
+        <div ref={scrollRef} />
+        <PdfMarkFloatingCard
+          stageRef={stageRef}
+          scrollRef={scrollRef}
+          positionKey="/tmp/doc.pdf"
+          pageCount={1}
+          displayWidth={680}
+          zoom={1}
+          activeMark={mark}
+          draftAnchor={null}
+          minimized={true}
+          onMinimize={vi.fn()}
+          onRestore={vi.fn()}
+          onClose={vi.fn()}
+          targets={TARGETS}
+          selectedLinkId="link-trisha"
+          onSelectLinkId={vi.fn()}
+          onCreateMark={vi.fn()}
+          onReplyMark={onReplyMark}
+          onResolveMark={vi.fn()}
+          onDeleteMark={vi.fn()}
+        />
+      </div>,
+    );
+    expect(screen.getByRole("button", { name: "Restore Note 1" })).toBeTruthy();
+  });
+});

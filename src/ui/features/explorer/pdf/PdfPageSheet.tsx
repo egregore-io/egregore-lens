@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
+import type { ReviewMark, ReviewSuggestion } from "@/runtime/types/reviews";
+import type { ReviewAnchor } from "../review/reviewTypes";
+import { PdfPageMarksLayer } from "./PdfMarkOverlay";
+import type { PdfInlineAskSelection } from "./PdfInlineAskPopover";
+import { PdfTrackedSuggestionsOverlay } from "./PdfTrackedSuggestionsOverlay";
 import {
   normalizePageRotation,
   type HighlightSwatch,
@@ -10,6 +15,27 @@ import {
   type PdfPoint,
   type PdfTool,
 } from "./pdfDocumentModel";
+
+interface NormalizedTextRun {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  str: string;
+}
+
+function mulAffine(m1: number[], m2: number[]): number[] {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
+
+const noop = () => {};
 
 export interface PdfSearchHit {
   pageId: string;
@@ -192,6 +218,21 @@ export function PdfPageSheet({
   onSelectPage,
   registerPageEl,
   onViewportGeometry,
+  suggestions = [],
+  currentBaseHash = null,
+  suggestionsBusy = false,
+  activeSuggestionId = null,
+  onAcceptSuggestion,
+  onRejectSuggestion,
+  onFollowUpSuggestion,
+  marks = [],
+  activeMarkId = null,
+  draftAnchor = null,
+  onSelectMark,
+  activeSelection = null,
+  onSelectRegion,
+  onClearSelection,
+  onStartCommentAnchor,
 }: {
   pdfDoc: pdfjs.PDFDocumentProxy | null;
   title: string;
@@ -215,9 +256,25 @@ export function PdfPageSheet({
   onSelectPage: () => void;
   registerPageEl: (pageId: string, el: HTMLDivElement | null) => void;
   onViewportGeometry?: (pageId: string, geom: PdfPageViewportGeometry) => void;
+  suggestions?: readonly ReviewSuggestion[];
+  currentBaseHash?: string | null;
+  suggestionsBusy?: boolean;
+  activeSuggestionId?: string | null;
+  onAcceptSuggestion?: (suggestion: ReviewSuggestion) => void;
+  onRejectSuggestion?: (suggestion: ReviewSuggestion) => void;
+  onFollowUpSuggestion?: (suggestion: ReviewSuggestion) => void;
+  marks?: readonly ReviewMark[];
+  activeMarkId?: string | null;
+  draftAnchor?: ReviewAnchor | null;
+  onSelectMark?: (markId: string) => void;
+  activeSelection?: PdfInlineAskSelection | null;
+  onSelectRegion?: (selection: PdfInlineAskSelection) => void;
+  onClearSelection?: () => void;
+  onStartCommentAnchor?: (anchor: ReviewAnchor) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
+  const pageTextRunsRef = useRef<NormalizedTextRun[]>([]);
   const onViewportGeometryRef = useRef(onViewportGeometry);
   onViewportGeometryRef.current = onViewportGeometry;
   const [dims, setDims] = useState<{ width: number; height: number }>({
@@ -225,7 +282,13 @@ export function PdfPageSheet({
     height: Math.round(zoomWidthPx * (792 / 612)),
   });
   const [widgets, setWidgets] = useState<WidgetRect[]>([]);
-  const [dragBox, setDragBox] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const [dragBox, setDragBox] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    shiftKey?: boolean;
+  } | null>(null);
   const [liveStroke, setLiveStroke] = useState<PdfPoint[] | null>(null);
 
   useEffect(() => {
@@ -313,6 +376,39 @@ export function PdfPageSheet({
         } else {
           setWidgets([]);
         }
+        if (typeof page.getTextContent === "function") {
+          try {
+            const textContent = await page.getTextContent();
+            if (!cancelled && Array.isArray(textContent?.items)) {
+              const runs: NormalizedTextRun[] = [];
+              const vpTransform = Array.isArray(baseVp.transform) ? baseVp.transform : [1, 0, 0, -1, 0, baseVp.height];
+              const vpW = Math.max(1, baseVp.width);
+              const vpH = Math.max(1, baseVp.height);
+              for (const rawItem of textContent.items) {
+                const it = rawItem as { str?: string; transform?: number[]; width?: number; height?: number };
+                const str = (it.str ?? "").trim();
+                if (!str || !Array.isArray(it.transform) || it.transform.length < 6) continue;
+                const tx = mulAffine(vpTransform, it.transform);
+                const h = Math.max(8, Math.hypot(tx[2], tx[3]) || it.height || 10);
+                const w = Math.max(12, it.width || str.length * 5);
+                const nx = Math.max(0, Math.min(1, tx[4] / vpW));
+                const ny = Math.max(0, Math.min(1, (tx[5] - h) / vpH));
+                runs.push({
+                  x: nx,
+                  y: ny,
+                  width: Math.max(0.01, Math.min(1 - nx, w / vpW)),
+                  height: Math.max(0.015, Math.min(1 - ny, h / vpH)),
+                  str,
+                });
+              }
+              pageTextRunsRef.current = runs;
+            }
+          } catch {
+            pageTextRunsRef.current = [];
+          }
+        } else {
+          pageTextRunsRef.current = [];
+        }
         if (typeof page.cleanup === "function") {
           page.cleanup();
         }
@@ -329,26 +425,61 @@ export function PdfPageSheet({
 
   const normPoint = (event: React.PointerEvent<HTMLDivElement>): PdfPoint => {
     const rect = sheetRef.current?.getBoundingClientRect();
-    if (!rect || rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
+    const w = rect && rect.width > 0 ? rect.width : dims.width;
+    const h = rect && rect.height > 0 ? rect.height : dims.height;
+    const left = rect && rect.width > 0 ? rect.left : 0;
+    const top = rect && rect.height > 0 ? rect.top : 0;
+    if (w <= 0 || h <= 0) return { x: 0, y: 0 };
     return {
-      x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
-      y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)),
+      x: Math.max(0, Math.min(1, (event.clientX - left) / w)),
+      y: Math.max(0, Math.min(1, (event.clientY - top) / h)),
     };
+  };
+
+  const captureQuoteInRect = (rx: number, ry: number, rw: number, rh: number): string | undefined => {
+    const x2 = rx + rw;
+    const y2 = ry + rh;
+    const hits = pageTextRunsRef.current.filter(
+      (r) => r.x < x2 && r.x + r.width > rx && r.y < y2 && r.y + r.height > ry,
+    );
+    if (hits.length === 0) return undefined;
+    const joined = hits.map((h) => h.str).join(" ").trim();
+    return joined ? joined.slice(0, 500) : undefined;
+  };
+
+  const findTextRunAtPoint = (pt: PdfPoint): NormalizedTextRun | null => {
+    const tol = 0.008;
+    return (
+      pageTextRunsRef.current.find(
+        (r) =>
+          pt.x >= r.x - tol &&
+          pt.x <= r.x + r.width + tol &&
+          pt.y >= r.y - tol &&
+          pt.y <= r.y + r.height + tol,
+      ) ?? null
+    );
   };
 
   const drawingToolActive =
     editable &&
     !saving &&
     (activeTool === "highlight" || activeTool === "whiteout" || activeTool === "draw" || activeTool === "note" || activeTool === "text");
+  const selectAskActive = !saving && activeTool === "select" && Boolean(onSelectRegion);
+  const commentToolActive = !saving && activeTool === "comment" && Boolean(onStartCommentAnchor);
+  const overlayInteractive = drawingToolActive || selectAskActive || commentToolActive;
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!drawingToolActive || event.button !== 0) return;
-    if ((event.target as HTMLElement).closest(".pdf-ann-note, .pdf-ann-text, .pdf-ann-del, .pdf-form-field")) {
+    if (!overlayInteractive || event.button !== 0) return;
+    if (
+      (event.target as HTMLElement).closest(
+        ".pdf-ann-note, .pdf-ann-text, .pdf-ann-del, .pdf-form-field, .pdf-sug-anchor, .pdf-sug-pinned-card, .pdf-sug-controls, .pdf-mark-pin",
+      )
+    ) {
       return;
     }
     onSelectPage();
     const pt = normPoint(event);
-    if (activeTool === "note") {
+    if (drawingToolActive && activeTool === "note") {
       onAddAnnotation({
         id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         pageId: item.id,
@@ -359,7 +490,7 @@ export function PdfPageSheet({
       });
       return;
     }
-    if (activeTool === "text") {
+    if (drawingToolActive && activeTool === "text") {
       onAddAnnotation({
         id: `txt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         pageId: item.id,
@@ -373,11 +504,15 @@ export function PdfPageSheet({
       });
       return;
     }
-    event.currentTarget.setPointerCapture(event.pointerId);
-    if (activeTool === "draw") {
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Synthetic pointer events in tests may not support capture.
+    }
+    if (drawingToolActive && activeTool === "draw") {
       setLiveStroke([pt]);
     } else {
-      setDragBox({ x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y });
+      setDragBox({ x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y, shiftKey: event.shiftKey });
     }
   };
 
@@ -391,7 +526,7 @@ export function PdfPageSheet({
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
     if (saving) {
       setLiveStroke(null);
       setDragBox(null);
@@ -411,10 +546,79 @@ export function PdfPageSheet({
       return;
     }
     if (dragBox) {
-      const x = Math.min(dragBox.x1, dragBox.x2);
-      const y = Math.min(dragBox.y1, dragBox.y2);
-      const width = Math.max(0.06, Math.abs(dragBox.x2 - dragBox.x1));
-      const height = Math.max(0.025, Math.abs(dragBox.y2 - dragBox.y1));
+      const endPt = normPoint(event);
+      const x2 =
+        dragBox.x2 !== dragBox.x1 || dragBox.y2 !== dragBox.y1
+          ? dragBox.x2
+          : endPt.x;
+      const y2 =
+        dragBox.x2 !== dragBox.x1 || dragBox.y2 !== dragBox.y1
+          ? dragBox.y2
+          : endPt.y;
+      const dx = Math.abs(x2 - dragBox.x1);
+      const dy = Math.abs(y2 - dragBox.y1);
+      if (activeTool === "select" && onSelectRegion) {
+        if (dx >= 0.015 || dy >= 0.015) {
+          const x = Math.min(dragBox.x1, x2);
+          const y = Math.min(dragBox.y1, y2);
+          const width = Math.min(1 - x, Math.max(0.04, dx));
+          const height = Math.min(1 - y, Math.max(0.025, dy));
+          const quote = captureQuoteInRect(x, y, width, height);
+          onSelectRegion({
+            page: displayNumber,
+            rect: { x, y, width, height },
+            ...(quote ? { quote } : {}),
+          });
+        } else {
+          const hit = findTextRunAtPoint({ x: dragBox.x1, y: dragBox.y1 });
+          if (hit) {
+            onSelectRegion({
+              page: displayNumber,
+              rect: { x: hit.x, y: hit.y, width: hit.width, height: hit.height },
+              quote: hit.str,
+            });
+          } else if (dragBox.shiftKey) {
+            const rx = Math.max(0, Math.min(0.76, dragBox.x1 - 0.04));
+            const ry = Math.max(0, Math.min(0.94, dragBox.y1 - 0.015));
+            onSelectRegion({
+              page: displayNumber,
+              rect: { x: rx, y: ry, width: 0.24, height: 0.045 },
+            });
+          } else {
+            onClearSelection?.();
+          }
+        }
+        setDragBox(null);
+        return;
+      }
+
+      if (activeTool === "comment" && onStartCommentAnchor) {
+        const isDrag = dx >= 0.015 || dy >= 0.015;
+        const x = isDrag
+          ? Math.min(dragBox.x1, x2)
+          : Math.max(0, Math.min(0.76, dragBox.x1 - 0.02));
+        const y = isDrag
+          ? Math.min(dragBox.y1, y2)
+          : Math.max(0, Math.min(0.94, dragBox.y1 - 0.015));
+        const width = isDrag ? Math.min(1 - x, Math.max(0.04, dx)) : 0.22;
+        const height = isDrag ? Math.min(1 - y, Math.max(0.025, dy)) : 0.04;
+        const quote = captureQuoteInRect(x, y, width, height);
+        onStartCommentAnchor({
+          page: displayNumber,
+          x,
+          y,
+          width,
+          height,
+          ...(quote ? { quote } : {}),
+        });
+        setDragBox(null);
+        return;
+      }
+
+      const x = Math.min(dragBox.x1, x2);
+      const y = Math.min(dragBox.y1, y2);
+      const width = Math.max(0.06, dx);
+      const height = Math.max(0.025, dy);
       if (activeTool === "highlight") {
         onAddAnnotation({
           id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -451,6 +655,7 @@ export function PdfPageSheet({
       }}
       className="pdf-sheet-wrap"
       data-pdf-page-id={item.id}
+      data-pdf-page-number={displayNumber}
       data-pdf-rotation={item.rotationDelta}
       role="document"
       style={{ width: `${dims.width}px`, height: `${dims.height}px` }}
@@ -507,18 +712,34 @@ export function PdfPageSheet({
 
       {/* Interactive overlay layer */}
       <div
-        className={`pdf-overlay-layer${drawingToolActive ? " is-drawing" : ""}`}
+        className={`pdf-overlay-layer${drawingToolActive || commentToolActive ? " is-drawing" : selectAskActive ? " is-selecting" : ""}`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
       >
+        {/* Active Select-to-Ask highlight */}
+        {activeSelection && activeSelection.page === displayNumber ? (
+          <div
+            className="pdf-select-region"
+            style={{
+              left: `${activeSelection.rect.x * 100}%`,
+              top: `${activeSelection.rect.y * 100}%`,
+              width: `${activeSelection.rect.width * 100}%`,
+              height: `${activeSelection.rect.height * 100}%`,
+            }}
+            aria-hidden="true"
+          />
+        ) : null}
+
         {/* Live drag preview box */}
         {dragBox ? (
           <div
             className={
               activeTool === "whiteout"
                 ? "pdf-ann-whiteout"
-                : `pdf-ann-highlight is-${highlightSwatch}`
+                : activeTool === "select" || activeTool === "comment"
+                  ? "pdf-select-region"
+                  : `pdf-ann-highlight is-${highlightSwatch}`
             }
             style={{
               left: `${Math.min(dragBox.x1, dragBox.x2) * 100}%`,
@@ -528,6 +749,27 @@ export function PdfPageSheet({
             }}
           />
         ) : null}
+
+        {/* Persisted beside-mark comment pins (always visible) */}
+        <PdfPageMarksLayer
+          pageNumber={displayNumber}
+          marks={marks}
+          activeMarkId={activeMarkId}
+          draftAnchor={draftAnchor}
+          onSelectMark={onSelectMark ?? noop}
+        />
+
+        {/* Tracked AI suggestions (always visible, bound to stable original page identity) */}
+        <PdfTrackedSuggestionsOverlay
+          pageNumber={item.origin === "source" ? item.sourceIndex + 1 : null}
+          suggestions={suggestions}
+          currentBaseHash={currentBaseHash}
+          busy={suggestionsBusy}
+          activeSuggestionId={activeSuggestionId}
+          onAccept={onAcceptSuggestion ?? noop}
+          onReject={onRejectSuggestion ?? noop}
+          onFollowUp={onFollowUpSuggestion ?? noop}
+        />
 
         {/* AcroForm widgets */}
         {widgets.map((w) => {

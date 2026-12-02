@@ -137,6 +137,7 @@ test("surface rehydration schema classifies every SurfaceInstance field", () => 
       "presentation",
       "regionAffinity",
       "regionClaim",
+      "remappedFromSurfaceId",
       "sessionId",
       "title",
     ].sort(),

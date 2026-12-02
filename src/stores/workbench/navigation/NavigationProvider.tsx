@@ -38,6 +38,7 @@ import {
   cardinalOccupant,
   chatPaneBindingEquals,
   egregoreSessionChatBinding,
+  findCrossRegionMatch,
   findSurfaceRegion,
   regionHasExclusiveOccupant,
   surfaceIdsInTree,
@@ -310,21 +311,20 @@ function findMountedExtensionSurface(
       }
     }
     if (deterministicSurfaceId) {
-      const deterministicPrefix = `extension:${entry.extensionId}:${entry.extensionSurfaceId}:`;
-      const collidingBound = Boolean(state.surfaces[deterministicSurfaceId]?.chatBinding);
-      const isRemappedUnbound = (surface: SurfaceInstance | undefined): surface is SurfaceInstance =>
+      const isRemappedSlotOwner = (
+        surface: SurfaceInstance | undefined,
+      ): surface is SurfaceInstance =>
         extensionSurfaceMatchesEntry(surface, entry) &&
-        !surface.id.startsWith(deterministicPrefix) &&
-        (surface.regionAffinity === "main" || collidingBound);
+        surface.remappedFromSurfaceId === deterministicSurfaceId;
 
       for (const overlay of state.floating) {
         const candidate = state.surfaces[overlay.ref.surfaceId];
-        if (isRemappedUnbound(candidate)) {
+        if (isRemappedSlotOwner(candidate)) {
           return { placement: "floating", overlayId: overlay.id, surface: candidate };
         }
       }
       for (const surface of Object.values(state.surfaces)) {
-        if (!isRemappedUnbound(surface)) continue;
+        if (!isRemappedSlotOwner(surface)) continue;
         const located = liveLocationOfSurface(state, surface);
         if (located) return located;
       }
@@ -339,6 +339,43 @@ function findMountedExtensionSurface(
   return null;
 }
 
+function resolvesToFloatingExtensionSurface(
+  state: WorkbenchLayoutState,
+  ref: ViewRef,
+): boolean {
+  if (ref.kind !== "extension-surface") return false;
+  const inputs = buildExtensionSurfaceOpenInputs({
+    extensionId: ref.extensionId,
+    surfaceId: ref.extensionSurfaceId,
+    params: ref.params,
+    title: ref.title,
+    ...(ref.paneContextBinding
+      ? { paneContextBinding: ref.paneContextBinding }
+      : {}),
+    ...(ref.chatBinding
+      ? { chatBinding: ref.chatBinding, regionAffinity: "main" }
+      : {}),
+  });
+  const deterministicMainId =
+    !ref.chatBinding && inputs[0]?.regionAffinity === "main"
+      ? inputs[0].surfaceId
+      : undefined;
+  const mounted = findMountedExtensionSurface(state, ref, deterministicMainId);
+  if (mounted?.placement === "floating") return true;
+  if (!mounted && inputs[0]) {
+    const crossRegion = findCrossRegionMatch(state, inputs[0]);
+    if (
+      crossRegion &&
+      state.floating.some(
+        (overlay) => overlay.ref.surfaceId === crossRegion.surface.id,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function focusMainChat(
   layout: ReturnType<typeof useLayoutPort>,
   targetSessionId?: string,
@@ -350,6 +387,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
   const layout = useLayoutPort();
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
+  const navigatingHistoryRef = useRef(false);
   const sessionChrome = useSessionChromePort();
   const panes = usePaneNavigation();
 
@@ -416,6 +454,11 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
               layout.restoreMaximizedSurface();
             }
             if (mounted.placement === "floating") {
+              if (navigatingHistoryRef.current) {
+                // Center Back/Forward must never silently rewrite a popped-out
+                // floating pane to another channel.
+                return;
+              }
               if (!refreshesThroughOpen) {
                 layout.focusFloatingSurface(mounted.overlayId);
                 return;
@@ -712,10 +755,31 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<Navigation>(
     () => ({
-      to: (ref) => store.getState().actions.openView(ref, effects),
+      to: (ref) => {
+        if (resolvesToFloatingExtensionSurface(layout.state, ref)) {
+          // Float-only focus/refresh leaves center unchanged — keep it out of center history.
+          effects.enterView(ref);
+          return;
+        }
+        store.getState().actions.openView(ref, effects);
+      },
       record: (ref) => store.getState().actions.record(ref),
-      back: () => store.getState().actions.navigate(-1, effects),
-      forward: () => store.getState().actions.navigate(1, effects),
+      back: () => {
+        navigatingHistoryRef.current = true;
+        try {
+          store.getState().actions.navigate(-1, effects);
+        } finally {
+          navigatingHistoryRef.current = false;
+        }
+      },
+      forward: () => {
+        navigatingHistoryRef.current = true;
+        try {
+          store.getState().actions.navigate(1, effects);
+        } finally {
+          navigatingHistoryRef.current = false;
+        }
+      },
       reconcile: () => {
         // Derive the current ViewRef using the existing nullable deriveViewState
         // (the strict-throwing variant is Task 4). No-ops when there is no

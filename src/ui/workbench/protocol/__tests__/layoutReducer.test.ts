@@ -33,6 +33,7 @@ import {
 } from "../layoutReducer";
 import {
   isTileSplit,
+  surfaceOpenInputFromInstance,
   type TileNode,
   type TileSplit,
   type WorkbenchLayoutState,
@@ -88,6 +89,30 @@ function logicalKindsInRegion(
 function mainHasChat(state: WorkbenchLayoutState): boolean {
   return kindsInRegion(state, "main").includes("chat");
 }
+
+test("review: a floated split is not evidence of a collision-remapped main slot", () => {
+  const { state, ids } = mkState();
+  const input = {
+    kind: "extension" as const,
+    extensionId: "lens.nexus",
+    extensionSurfaceId: "nexus-conversation",
+    surfaceId: "extension:lens.nexus:nexus-conversation:main",
+    regionAffinity: "main" as const,
+    placement: "tab" as const,
+    navProvenance: markNavDriven("to"),
+    title: "# Ops",
+    params: { mode: "thread", target: "Ops" },
+  };
+  const ops = openSurface(state, input, ids);
+  const split = splitSurface(ops.state, ops.surfaceId, "row", surfaceOpenInputFromInstance(ops.state.surfaces[ops.surfaceId]!), ids);
+  const before = closeSurface(floatSurface(split.state, split.surfaceId, ids), ops.surfaceId, ids);
+  assert.equal(before.surfaces[input.surfaceId], undefined);
+  assert.equal(before.floating[0]?.ref.surfaceId, split.surfaceId);
+  const release = openSurface(before, { ...input, title: "# Release", params: { mode: "thread", target: "Release" } }, ids);
+  assert.equal(release.state.surfaces[split.surfaceId]?.params?.target, "Ops");
+  assert.equal(release.state.regions.main.activeSurfaceId, release.surfaceId);
+  assert.notEqual(release.surfaceId, split.surfaceId);
+});
 
 function assertMainInvariant(state: WorkbenchLayoutState): void {
   assert.ok(state.regions.main, "main region exists");

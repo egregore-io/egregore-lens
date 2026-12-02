@@ -124,6 +124,10 @@ export type SurfaceInstance = {
   presentation?: "chat" | "view" | "inspector";
   /** Whether this surface may open in a detached OS window (gate-checked). */
   detachable?: boolean;
+  /** Positive slot-ownership proof stamped ONLY when an explicit-ID collision
+   * forced `avoidSurfaceIdCollision` to mint a fresh `id`. Never copied by
+   * `surfaceOpenInputFromInstance` (so splits/clones never inherit it). */
+  remappedFromSurfaceId?: string;
 };
 
 export type TileDirection = "row" | "column";

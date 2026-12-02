@@ -905,6 +905,12 @@ describe("useNavigation", () => {
       expect(
         result.current.layout.state.surfaces["extension:lens.nexus:nexus-conversation:main"]?.chatBinding,
       ).toEqual(legacySessionBinding);
+      // Center Back (and Forward) must not rewrite the floating pane to another channel.
+      expect(result.current.navigation.canGoBack).toBe(true);
+      act(() => result.current.navigation.back());
+      expect(result.current.layout.state.surfaces[remappedId]?.params?.target).toBe("Dev");
+      act(() => result.current.navigation.forward());
+      expect(result.current.layout.state.surfaces[remappedId]?.params?.target).toBe("Dev");
     } finally {
       await extension.dispose();
     }

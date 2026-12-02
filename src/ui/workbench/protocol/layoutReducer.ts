@@ -591,6 +591,7 @@ function materializeSurface(
   region: RegionId,
   ids: IdFactory,
   isRootMain: boolean,
+  remappedFromSurfaceId?: string,
 ): SurfaceInstance {
   const checkedInput = enforceSurfaceOpenInputPolicy(normalizeSurfaceOpenInput(input));
   assertNavProvenance(region, checkedInput.navProvenance ?? { kind: "direct" });
@@ -681,6 +682,9 @@ function materializeSurface(
       : {}),
     detachable:
       checkedInput.detachable ?? defaultDetachableForSurface(checkedInput),
+    ...(remappedFromSurfaceId !== undefined
+      ? { remappedFromSurfaceId }
+      : {}),
   };
 }
 
@@ -1074,11 +1078,13 @@ export function openSurface(
     }
   }
 
+  const resolvedOpen = avoidSurfaceIdCollision(input, next.surfaces, ids);
   const surface = materializeSurface(
-    avoidSurfaceIdCollision(input, next.surfaces, ids),
+    resolvedOpen.input,
     regionId,
     ids,
     false,
+    resolvedOpen.remappedFromSurfaceId,
   );
   const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId: surface.id };
 
@@ -1273,45 +1279,37 @@ function avoidSurfaceIdCollision(
   input: SurfaceOpenInput,
   surfaces: Record<string, SurfaceInstance>,
   ids: IdFactory,
-): SurfaceOpenInput {
-  if (!input.surfaceId || !surfaces[input.surfaceId]) return input;
+): { input: SurfaceOpenInput; remappedFromSurfaceId?: string } {
+  if (!input.surfaceId || !surfaces[input.surfaceId]) return { input };
   const freshId = ids("surface");
   return {
-    ...input,
-    surfaceId: freshId,
-    ...(input.exit?.kind === "close-surface" &&
-    input.exit.surfaceId === input.surfaceId
-      ? { exit: { ...input.exit, surfaceId: freshId } }
-      : {}),
+    input: {
+      ...input,
+      surfaceId: freshId,
+      ...(input.exit?.kind === "close-surface" &&
+      input.exit.surfaceId === input.surfaceId
+        ? { exit: { ...input.exit, surfaceId: freshId } }
+        : {}),
+    },
+    remappedFromSurfaceId: input.surfaceId,
   };
 }
 
 function matchesCollisionRemappedUnboundExtension(
   surface: SurfaceInstance,
   input: SurfaceOpenInput,
-  state: WorkbenchLayoutState,
 ): boolean {
   if (
     !input.surfaceId ||
     input.chatBinding !== undefined ||
     surface.chatBinding !== undefined ||
+    surface.remappedFromSurfaceId !== input.surfaceId ||
     input.kind !== "extension" ||
     surface.kind !== "extension" ||
     !input.extensionId ||
     !input.extensionSurfaceId ||
     surface.extensionId !== input.extensionId ||
     surface.extensionSurfaceId !== input.extensionSurfaceId
-  ) {
-    return false;
-  }
-  const deterministicPrefix = `extension:${input.extensionId}:${input.extensionSurfaceId}:`;
-  if (surface.id.startsWith(deterministicPrefix)) {
-    return false;
-  }
-  const targetRegion = input.regionAffinity ?? defaultRegionForKind(input.kind);
-  if (
-    surface.regionAffinity !== targetRegion &&
-    !state.surfaces[input.surfaceId]?.chatBinding
   ) {
     return false;
   }
@@ -1439,14 +1437,14 @@ export function findCrossRegionMatch(
   ) {
     for (const overlay of state.floating) {
       const surface = state.surfaces[overlay.ref.surfaceId];
-      if (surface && matchesCollisionRemappedUnboundExtension(surface, input, state)) {
+      if (surface && matchesCollisionRemappedUnboundExtension(surface, input)) {
         return { regionId: surface.regionAffinity, surface };
       }
     }
     for (const region of Object.values(state.regions)) {
       for (const surfaceId of surfaceIdsInTree(region.tree)) {
         const surface = state.surfaces[surfaceId];
-        if (surface && matchesCollisionRemappedUnboundExtension(surface, input, state)) {
+        if (surface && matchesCollisionRemappedUnboundExtension(surface, input)) {
           return { regionId: region.id, surface };
         }
       }
@@ -1458,7 +1456,7 @@ export function findCrossRegionMatch(
         if (
           surface &&
           surface.regionAffinity === region.id &&
-          matchesCollisionRemappedUnboundExtension(surface, input, state)
+          matchesCollisionRemappedUnboundExtension(surface, input)
         ) {
           return { regionId: region.id, surface };
         }
@@ -1600,18 +1598,20 @@ export function replaceRegionSurface(
     };
   }
   const region = cloneRegion(state.regions[regionId]);
+  const resolvedReplace = avoidSurfaceIdCollision(
+    {
+      ...input,
+      regionAffinity: regionId,
+    },
+    state.surfaces,
+    ids,
+  );
   const surface = materializeSurface(
-    avoidSurfaceIdCollision(
-      {
-        ...input,
-        regionAffinity: regionId,
-      },
-      state.surfaces,
-      ids,
-    ),
+    resolvedReplace.input,
     regionId,
     ids,
     regionId === "main" && input.kind === "chat",
+    resolvedReplace.remappedFromSurfaceId,
   );
   const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId: surface.id };
   let next = withRegion(state, regionId, {
@@ -2421,11 +2421,13 @@ export function openFloatingSurface(
   }
 
   const regionAffinity = input.regionAffinity ?? defaultRegionForKind(input.kind);
+  const resolvedFloat = avoidSurfaceIdCollision(input, baseState.surfaces, ids);
   const surface = materializeSurface(
-    avoidSurfaceIdCollision(input, baseState.surfaces, ids),
+    resolvedFloat.input,
     regionAffinity,
     ids,
     false,
+    resolvedFloat.remappedFromSurfaceId,
   );
   const overlay: FloatingOverlay = {
     id: ids("overlay"),

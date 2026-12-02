@@ -1804,4 +1804,121 @@ test("unbound extension open on deterministic legacy singleton ID never overwrit
     target: "ops",
   });
   assert.equal(reopenedChannel.state.surfaces[legacyId]?.params?.mode, "session");
+
+  // Floating the collision-remapped unbound surface and reopening with the colliding deterministic ID
+  // must focus and refresh the floated pane instead of creating a duplicate.
+  const floated = floatSurface(reopenedChannel.state, reopenedChannel.surfaceId, ids);
+  assert.deepEqual(
+    floated.floating.map((overlay) => overlay.ref.surfaceId),
+    [reopenedChannel.surfaceId],
+  );
+  const afterFloatReopen = openSurface(
+    floated,
+    {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: legacyId,
+      regionAffinity: "main",
+      placement: "tab",
+      navProvenance: markNavDriven("to"),
+      title: "# release",
+      params: { mode: "thread", target: "release" },
+    },
+    ids,
+  );
+  assert.equal(afterFloatReopen.surfaceId, reopenedChannel.surfaceId);
+  assert.deepEqual(
+    afterFloatReopen.state.floating.map((overlay) => overlay.ref.surfaceId),
+    [reopenedChannel.surfaceId],
+  );
+  assert.equal(afterFloatReopen.state.activeSurfaceId, reopenedChannel.surfaceId);
+  assert.deepEqual(afterFloatReopen.state.surfaces[reopenedChannel.surfaceId]?.params, {
+    mode: "thread",
+    target: "release",
+  });
+  assert.deepEqual(afterFloatReopen.state.surfaces[legacyId]?.chatBinding, sessionBinding);
+});
+
+test("openFloatingSurface avoids explicit surfaceId collision with an incompatible bound surface", () => {
+  const { state, ids } = mkState();
+  const legacyId = "extension:lens.nexus:nexus-conversation:main";
+  const sessionBinding = {
+    resolverId: "lens.nexus.conversation",
+    target: {
+      mode: "session",
+      gatewayUrl: "http://127.0.0.1:4100",
+      agentId: "a_legacy",
+      sessionId: "s_legacy",
+    },
+  };
+  const withBound = openSurface(
+    state,
+    {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: legacyId,
+      regionAffinity: "right",
+      placement: "tab",
+      title: "legacy-agent",
+      params: {
+        mode: "session",
+        target: "legacy-agent",
+        gatewayUrl: "http://127.0.0.1:4100",
+        agentId: "a_legacy",
+        sessionId: "s_legacy",
+      },
+      chatBinding: sessionBinding,
+    },
+    ids,
+  );
+
+  const floatedUnbound = openFloatingSurface(
+    withBound.state,
+    {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: legacyId,
+      regionAffinity: "main",
+      placement: "tab",
+      navProvenance: markNavDriven("to"),
+      title: "# Nexus",
+      params: { mode: "thread", target: "Nexus" },
+    },
+    ids,
+  );
+
+  // Must remap to a fresh floating ID and preserve the bound right-rail surface verbatim.
+  assert.notEqual(floatedUnbound.surfaceId, legacyId);
+  assert.equal(floatedUnbound.state.surfaces[legacyId]?.title, "legacy-agent");
+  assert.deepEqual(floatedUnbound.state.surfaces[legacyId]?.chatBinding, sessionBinding);
+  assert.equal(floatedUnbound.state.surfaces[floatedUnbound.surfaceId]?.chatBinding, undefined);
+  assert.deepEqual(
+    floatedUnbound.state.floating.map((overlay) => overlay.ref.surfaceId),
+    [floatedUnbound.surfaceId],
+  );
+
+  // Repeat openFloatingSurface call reuses the remapped floating pane without duplicating.
+  const repeatFloat = openFloatingSurface(
+    floatedUnbound.state,
+    {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: legacyId,
+      regionAffinity: "main",
+      placement: "tab",
+      navProvenance: markNavDriven("to"),
+      title: "# Nexus",
+      params: { mode: "thread", target: "Nexus" },
+    },
+    ids,
+  );
+  assert.equal(repeatFloat.surfaceId, floatedUnbound.surfaceId);
+  assert.deepEqual(
+    repeatFloat.state.floating.map((overlay) => overlay.ref.surfaceId),
+    [floatedUnbound.surfaceId],
+  );
 });

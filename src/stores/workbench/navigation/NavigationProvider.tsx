@@ -309,6 +309,26 @@ function findMountedExtensionSurface(
         if (located) return located;
       }
     }
+    if (deterministicSurfaceId) {
+      const deterministicPrefix = `extension:${entry.extensionId}:${entry.extensionSurfaceId}:`;
+      const collidingBound = Boolean(state.surfaces[deterministicSurfaceId]?.chatBinding);
+      const isRemappedUnbound = (surface: SurfaceInstance | undefined): surface is SurfaceInstance =>
+        extensionSurfaceMatchesEntry(surface, entry) &&
+        !surface.id.startsWith(deterministicPrefix) &&
+        (surface.regionAffinity === "main" || collidingBound);
+
+      for (const overlay of state.floating) {
+        const candidate = state.surfaces[overlay.ref.surfaceId];
+        if (isRemappedUnbound(candidate)) {
+          return { placement: "floating", overlayId: overlay.id, surface: candidate };
+        }
+      }
+      for (const surface of Object.values(state.surfaces)) {
+        if (!isRemappedUnbound(surface)) continue;
+        const located = liveLocationOfSurface(state, surface);
+        if (located) return located;
+      }
+    }
     return null;
   }
   for (const surface of Object.values(state.surfaces)) {

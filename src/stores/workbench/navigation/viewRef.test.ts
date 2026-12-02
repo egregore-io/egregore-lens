@@ -111,3 +111,65 @@ describe("viewRefKey excludes paneContextBinding (C16 A2/I5 at the nav layer)", 
     expect(viewRefEquals(withCtx, base)).toBe(true);
   });
 });
+
+describe("viewRefKey name-only Nexus conversation equivalence", () => {
+  it("matches a restored name-only Nexus binding with the equivalent unbound chip ref", () => {
+    const unbound: ViewRef = {
+      kind: "extension-surface",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      params: { mode: "thread", target: "Ops" },
+    };
+    const restoredNameOnly: ViewRef = {
+      kind: "extension-surface",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      params: { mode: "thread", target: "Ops" },
+      surfaceId: "extension:lens.nexus:nexus-conversation:main",
+      chatBinding: {
+        resolverId: "lens.nexus.conversation",
+        target: { mode: "thread", target: "Ops" },
+      },
+    };
+    expect(viewRefKey(restoredNameOnly)).toBe(viewRefKey(unbound));
+    expect(viewRefEquals(restoredNameOnly, unbound)).toBe(true);
+  });
+
+  it("keeps exact-bound Nexus bindings distinct from unbound name-only refs", () => {
+    const unbound: ViewRef = {
+      kind: "extension-surface",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      params: { mode: "thread", target: "Ops" },
+    };
+    const gatewayBound: ViewRef = {
+      ...unbound,
+      chatBinding: {
+        resolverId: "lens.nexus.conversation",
+        target: { mode: "thread", target: "Ops", gatewayUrl: "http://127.0.0.1:4100" },
+      },
+    };
+    const refBound: ViewRef = {
+      ...unbound,
+      chatBinding: {
+        resolverId: "lens.nexus.conversation",
+        target: { mode: "thread", target: "Ops" },
+        bindingRef: { subject: { kind: "thread", id: "th_ops" } },
+      },
+    };
+    expect(viewRefEquals(gatewayBound, unbound)).toBe(false);
+    expect(viewRefEquals(refBound, unbound)).toBe(false);
+    expect(
+      viewRefEquals(
+        {
+          ...unbound,
+          chatBinding: {
+            resolverId: "lens.nexus.conversation",
+            target: { mode: "dm", target: "Ops" },
+          },
+        },
+        unbound,
+      ),
+    ).toBe(false);
+  });
+});

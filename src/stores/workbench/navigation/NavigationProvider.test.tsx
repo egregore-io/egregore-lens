@@ -228,6 +228,8 @@ import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { NavigationProvider, useNavigation } from "./NavigationProvider";
 import { registerBundledExtension } from "@/stores/extensions/extensionHost";
+import { createDefaultLayout, createIdFactory, openSurface, surfaceIdsInTree } from "@/ui/workbench/protocol";
+import { deserializeLayout, serializeLayout, TILING_LAYOUT_STORAGE_KEY } from "@/stores/workbench/layout/persistence";
 
 function FullProviderWrapper({ children }: { children: React.ReactNode }) {
   return (
@@ -761,6 +763,148 @@ describe("useNavigation", () => {
       });
       expect(result.current.layout.state.surfaces[rightChannelId]?.chatBinding).toEqual(channelBinding);
       expect(result.current.layout.state.regions.right.activeSurfaceId).not.toBe(rightChannelId);
+    } finally {
+      await extension.dispose();
+    }
+  });
+
+  it("review: reselecting the same restored unbound channel is not a new history stop", async () => {
+    const extension = registerBundledExtension(
+      { id: "lens.nexus", name: "Nexus", description: "Nexus test extension", status: "installed", Icon: () => null },
+      (host) => host.surfaces.register({
+        id: "nexus-conversation", label: "Nexus", description: "Nexus conversation", preferredChrome: "main",
+        preferredSlot: "main", headerInset: "under", presentation: "chat",
+        restorableParams: ["mode", "target"], Render: () => null,
+      }),
+      { source: "manifest" },
+    );
+    const ids = createIdFactory();
+    const chipParams = { mode: "thread", target: "Ops" };
+    const opened = openSurface(createDefaultLayout(ids), {
+      kind: "extension", extensionId: "lens.nexus", extensionSurfaceId: "nexus-conversation",
+      surfaceId: "extension:lens.nexus:nexus-conversation:main",
+      regionAffinity: "main", placement: "tab", navProvenance: EXEMPT_LAYOUT_BOOTSTRAP,
+      title: "# Ops", params: chipParams,
+    }, ids);
+    const persisted = serializeLayout(opened.state);
+    expect(deserializeLayout(persisted)?.surfaces[opened.surfaceId].chatBinding).toBeDefined();
+    window.localStorage.setItem(TILING_LAYOUT_STORAGE_KEY, persisted);
+    const hook = renderHook(() => ({ layout: useLayoutPort(), navigation: useNavigation() }), { wrapper: FullProviderWrapper });
+    try {
+      expect(hook.result.current.navigation.canGoBack).toBe(false);
+      act(() => hook.result.current.navigation.to({
+        kind: "extension-surface", extensionId: "lens.nexus", extensionSurfaceId: "nexus-conversation",
+        params: chipParams, title: "# Ops",
+      }));
+      expect(surfaceIdsInTree(hook.result.current.layout.state.regions.main.tree)).toEqual(surfaceIdsInTree(opened.state.regions.main.tree));
+      expect(hook.result.current.navigation.canGoBack).toBe(false);
+    } finally {
+      hook.unmount();
+      window.localStorage.removeItem(TILING_LAYOUT_STORAGE_KEY);
+      await extension.dispose();
+    }
+  });
+
+  it("preserves and refreshes a collision-remapped unbound pane across float and subsequent chip reopen", async () => {
+    const extension = registerBundledExtension(
+      { id: "lens.nexus", name: "Nexus", description: "Nexus test extension", status: "installed", Icon: () => null },
+      (host) => host.surfaces.register({
+        id: "nexus-conversation", label: "Nexus", description: "Nexus conversation", preferredChrome: "main",
+        preferredSlot: "main", headerInset: "under", presentation: "chat",
+        restorableParams: ["mode", "target", "gatewayUrl", "agentId", "sessionId"], Render: () => null,
+      }),
+      { source: "manifest" },
+    );
+
+    try {
+      const { result } = renderHook(
+        () => ({ layout: useLayoutPort(), navigation: useNavigation() }),
+        { wrapper: FullProviderWrapper },
+      );
+
+      const legacySessionBinding = {
+        resolverId: "lens.nexus.conversation",
+        target: {
+          mode: "session",
+          gatewayUrl: "http://127.0.0.1:4100",
+          agentId: "a_legacy",
+          sessionId: "s_legacy",
+        },
+      };
+
+      act(() => {
+        result.current.layout.openSurface({
+          kind: "extension",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-conversation",
+          surfaceId: "extension:lens.nexus:nexus-conversation:main",
+          regionAffinity: "main",
+          placement: "tab",
+          navProvenance: EXEMPT_LAYOUT_BOOTSTRAP,
+          title: "legacy-agent",
+          params: {
+            mode: "session",
+            target: "legacy-agent",
+            gatewayUrl: "http://127.0.0.1:4100",
+            agentId: "a_legacy",
+            sessionId: "s_legacy",
+          },
+          chatBinding: legacySessionBinding,
+        });
+      });
+
+      // Open unbound chip -> collides with bound deterministic ID -> remapped to fresh surface ID.
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-conversation",
+          params: { mode: "thread", target: "Ops" },
+          title: "# Ops",
+        });
+      });
+
+      const remappedId = result.current.layout.state.regions.main.activeSurfaceId!;
+      expect(remappedId).not.toBe("extension:lens.nexus:nexus-conversation:main");
+      expect(result.current.layout.state.surfaces[remappedId]?.chatBinding).toBeUndefined();
+
+      // Float the collision-remapped unbound pane.
+      act(() => {
+        result.current.layout.floatSurface(remappedId);
+      });
+      expect(result.current.layout.state.floating.map((o) => o.ref.surfaceId)).toEqual([remappedId]);
+      expect(surfaceIdsInTree(result.current.layout.state.regions.main.tree)).not.toContain(remappedId);
+
+      // Reopen via another unbound chip -> must reuse, focus, and refresh the floated remapped pane
+      // without creating a duplicate or touching the bound legacy surface.
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-conversation",
+          params: { mode: "thread", target: "Dev" },
+          title: "# Dev",
+        });
+      });
+
+      expect(result.current.layout.state.floating.map((o) => o.ref.surfaceId)).toEqual([remappedId]);
+      expect(result.current.layout.state.activeSurfaceId).toBe(remappedId);
+      expect(result.current.layout.state.surfaces[remappedId]?.params).toEqual({
+        mode: "thread",
+        target: "Dev",
+      });
+      expect(result.current.layout.state.surfaces[remappedId]?.title).toBe("# Dev");
+      const unboundNexusSurfaces = Object.values(result.current.layout.state.surfaces).filter(
+        (s) =>
+          s.kind === "extension" &&
+          s.extensionId === "lens.nexus" &&
+          s.extensionSurfaceId === "nexus-conversation" &&
+          !s.chatBinding,
+      );
+      expect(unboundNexusSurfaces.map((s) => s.id)).toEqual([remappedId]);
+      expect(
+        result.current.layout.state.surfaces["extension:lens.nexus:nexus-conversation:main"]?.chatBinding,
+      ).toEqual(legacySessionBinding);
     } finally {
       await extension.dispose();
     }

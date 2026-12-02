@@ -1,0 +1,1153 @@
+"""Generic Nexus MCP Hub dynamic provider host for Lens plugins (Slice 2B).
+
+Registers manifest-declared plugin MCP tools (grouped by client-neutral plugin
+namespace, e.g. ``action_board``) with the local ``nexus-mcp-hub`` control API
+and serves tool invocations over the hub's dynamic provider contract:
+
+- Discovery from ``$NEXUS_HOME/mcp-hub/hub.json`` + ``admin.token`` (strict
+  loopback ``http://`` validation, symlink rejection, ``trust_env=False``).
+- Primary portless ``pull`` transport (``POST /providers/register``,
+  ``POST /providers/:id/heartbeat``, ``PUT /providers/:id/catalog``,
+  ``POST /providers/:id/invocations/poll``,
+  ``POST /providers/:id/invocations/:request_id/result``,
+  ``DELETE /providers/:id``) plus optional ``http_callback`` verification.
+- Trusted caller identity derived strictly from the hub's ``VerifiedCaller``
+  payload (never from tool arguments; ``origin != "local"`` fails closed as
+  remote; Nexus bus namespace ``caller.project`` is NEVER mapped to a Lens
+  ``project_id``).
+- Automatic hub-restart / lease-expiry recovery and clean deregistration on
+  shutdown.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+import logging
+import os
+import re
+import secrets
+import stat
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urlsplit
+
+import httpx
+
+from lens.plugin.tool_permissions import PluginToolCaller
+from lens.plugin.tools import (
+    PluginToolError,
+    PluginToolRegistry,
+    ProviderCatalogSnapshot,
+    RegisteredPluginTool,
+    ToolInvalidInputError,
+    ToolNotFoundError,
+    ToolPermissionDeniedError,
+    default_tool_registry,
+)
+
+logger = logging.getLogger(__name__)
+
+TransportMode = Literal["pull", "http_callback"]
+
+DEFAULT_LEASE_TTL_SEC = 30
+MIN_LEASE_TTL_SEC = 5
+MAX_LEASE_TTL_SEC = 300
+DEFAULT_POLL_WAIT_MS = 25_000
+MAX_POLL_WAIT_MS = 30_000
+DEFAULT_CONTROL_TIMEOUT_SEC = 10.0
+DEFAULT_UNREGISTER_TIMEOUT_SEC = 2.0
+DEFAULT_INITIAL_RETRY_SEC = 1.0
+DEFAULT_MAX_RETRY_SEC = 15.0
+DEFAULT_MAX_CONCURRENT_INVOCATIONS = 16
+
+_MAX_HUB_JSON_BYTES = 64 * 1024
+_MAX_ADMIN_TOKEN_BYTES = 4 * 1024
+
+_PROVIDER_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+_TOOL_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_LOOPBACK_HOSTS = frozenset(("127.0.0.1", "localhost", "::1"))
+_STALE_REGISTRATION_STATUSES = frozenset((401, 403, 404, 409, 410))
+_RESULT_STALE_STATUSES = frozenset((401, 403, 409, 410))
+_TRUTHY_ENV = frozenset(("1", "true", "yes", "on"))
+
+
+def is_mcp_hub_provider_disabled() -> bool:
+    """Return True when ``LENS_DISABLE_MCP_HUB_PROVIDER`` opts out of hub registration."""
+    raw = os.environ.get("LENS_DISABLE_MCP_HUB_PROVIDER", "").strip().lower()
+    return raw in _TRUTHY_ENV
+
+
+def _has_control_or_whitespace(text: str) -> bool:
+    return any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in text)
+
+
+def _has_control(text: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
+
+
+def resolve_hub_state_dir(explicit: Path | None = None) -> Path:
+    """Resolve the local Nexus MCP Hub runtime state directory."""
+    if explicit is not None:
+        return Path(explicit)
+    override = os.environ.get("LENS_MCP_HUB_STATE_DIR", "").strip()
+    if override:
+        return Path(override)
+    nexus_home = os.environ.get("NEXUS_HOME", "").strip()
+    if nexus_home:
+        return Path(nexus_home) / "mcp-hub"
+    return Path.home() / ".nexus" / "mcp-hub"
+
+
+def validate_loopback_http_url(raw: str) -> str:
+    """Strictly validate an ``http://`` loopback URL with an explicit port.
+
+    Rejects non-HTTP schemes, non-loopback hosts, missing ports, userinfo,
+    queries, fragments, backslashes, whitespace, and control characters.
+    Returns the normalized URL with any trailing slash removed.
+    """
+    if (
+        not isinstance(raw, str)
+        or not raw
+        or not raw.startswith("http://")
+        or _has_control_or_whitespace(raw)
+        or any(ch in raw for ch in ("@", "#", "?", "\\"))
+    ):
+        raise ValueError(f"invalid loopback hub URL: {raw!r}")
+
+    parsed = urlsplit(raw)
+    if parsed.scheme != "http":
+        raise ValueError(f"hub URL must use http:// scheme: {raw!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"hub URL must not contain userinfo: {raw!r}")
+    if parsed.query or parsed.fragment:
+        raise ValueError(f"hub URL must not contain query or fragment: {raw!r}")
+
+    host = (parsed.hostname or "").lower()
+    if host not in _LOOPBACK_HOSTS:
+        raise ValueError(f"hub URL must target loopback (127.0.0.1, localhost, or ::1): {raw!r}")
+
+    try:
+        port = parsed.port
+    except ValueError as err:
+        raise ValueError(f"hub URL has invalid port: {raw!r}") from err
+    if port is None or port < 1 or port > 65535:
+        raise ValueError(f"hub URL must include an explicit port (1..=65535): {raw!r}")
+
+    formatted_host = "[::1]" if host == "::1" else host
+    clean_path = parsed.path.rstrip("/")
+    return f"http://{formatted_host}:{port}{clean_path}"
+
+
+def _read_regular_file_no_symlink(path: Path, *, max_bytes: int) -> bytes | None:
+    """Read a regular file without following a symlink at the final component."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    if st.st_size > max_bytes:
+        return None
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or fst.st_size > max_bytes:
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(8192, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                return None
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+@dataclass(frozen=True)
+class HubDiscovery:
+    """Validated discovery snapshot from ``$NEXUS_HOME/mcp-hub/``."""
+
+    state_dir: Path
+    admin_base_url: str
+    admin_token: str
+    pid: int | None = None
+    node: str | None = None
+
+
+def discover_hub(state_dir: Path | None = None) -> HubDiscovery | None:
+    """Read and validate ``hub.json`` and ``admin.token`` from *state_dir*.
+
+    Returns ``None`` when the hub is absent, not ready, symlinked, or fails
+    strict loopback / token validation.
+    """
+    resolved_dir = resolve_hub_state_dir(state_dir)
+    try:
+        dir_stat = os.lstat(resolved_dir)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(dir_stat.st_mode):
+        return None
+
+    raw_hub = _read_regular_file_no_symlink(
+        resolved_dir / "hub.json",
+        max_bytes=_MAX_HUB_JSON_BYTES,
+    )
+    if raw_hub is None:
+        return None
+    try:
+        data = json.loads(raw_hub.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or data.get("ready") is not True:
+        return None
+
+    raw_base = data.get("adminBaseUrl")
+    if not isinstance(raw_base, str):
+        return None
+    try:
+        admin_base_url = validate_loopback_http_url(raw_base)
+    except ValueError:
+        logger.warning("[mcp-hub-provider] ignoring non-loopback or invalid adminBaseUrl in hub.json")
+        return None
+
+    raw_token = _read_regular_file_no_symlink(
+        resolved_dir / "admin.token",
+        max_bytes=_MAX_ADMIN_TOKEN_BYTES,
+    )
+    if raw_token is None:
+        return None
+    try:
+        admin_token = raw_token.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return None
+    if not admin_token or _has_control(admin_token):
+        return None
+
+    pid = data.get("pid") if isinstance(data.get("pid"), int) and not isinstance(data.get("pid"), bool) else None
+    node = data.get("node") if isinstance(data.get("node"), str) and data.get("node").strip() else None
+    return HubDiscovery(
+        state_dir=resolved_dir,
+        admin_base_url=admin_base_url,
+        admin_token=admin_token,
+        pid=pid,
+        node=node,
+    )
+
+
+def build_hub_tool_spec(tool: RegisteredPluginTool) -> dict[str, Any]:
+    """Build a client-neutral Slice 2B ``DynamicToolDecl`` for *tool*."""
+    spec: dict[str, Any] = {
+        "id": tool.tool_id,
+        "title": tool.title,
+        "description": tool.description,
+        "inputSchema": dict(tool.input_schema),
+        "effect": tool.effect,
+        "annotations": tool.mcp_annotations(),
+        "resourceScope": tool.resource_scope,
+        "timeoutMs": tool.timeout_ms,
+    }
+    if tool.output_schema is not None:
+        spec["outputSchema"] = dict(tool.output_schema)
+    return spec
+
+
+def build_provider_tool_specs(snapshot: ProviderCatalogSnapshot) -> list[dict[str, Any]]:
+    """Build the full ``tools[]`` array for a provider catalog snapshot."""
+    return [build_hub_tool_spec(tool) for tool in snapshot.tools]
+
+
+def _catalog_digest(tools: list[dict[str, Any]]) -> str:
+    return json.dumps(tools, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def caller_from_hub_payload(raw_caller: Any) -> PluginToolCaller | None:
+    """Convert a hub ``VerifiedCaller`` JSON object into a ``PluginToolCaller``.
+
+    Security invariants:
+    - Caller identity comes strictly from the hub's authenticated ``caller``
+      envelope, never from tool arguments.
+    - Only exact ``origin == "local"`` is trusted as local; ``"remote"``,
+      missing, or unknown origins fail closed as ``"remote"`` (which
+      ``PluginToolRegistry.call_tool`` refuses before scope resolution and logs
+      in ``tool_audit_log``).
+    - Nexus ``caller.project`` is a bus namespace (e.g. ``"default"``), NOT a
+      Lens project UUID. Per T-781 R7 it MUST NEVER be bound to ``project_id``.
+    """
+    if not isinstance(raw_caller, dict):
+        return None
+    agent_id = raw_caller.get("agentId")
+    name = raw_caller.get("name")
+    if not isinstance(agent_id, str) or not isinstance(name, str):
+        return None
+
+    raw_origin = raw_caller.get("origin")
+    origin: Literal["local", "remote"] = "local" if raw_origin == "local" else "remote"
+
+    session_id = raw_caller.get("sessionId")
+    if not isinstance(session_id, str) or not session_id.strip():
+        session_id = None
+
+    role = raw_caller.get("role")
+    if not isinstance(role, str) or not role.strip():
+        role = None
+
+    try:
+        return PluginToolCaller(
+            agent_id=agent_id,
+            name=name,
+            session_id=session_id,
+            role=role,
+            origin=origin,
+            project_id=None,
+        ).validated()
+    except ValueError:
+        return None
+
+
+async def execute_hub_invocation(
+    registry: PluginToolRegistry,
+    *,
+    provider_id: str,
+    tool_id: str,
+    arguments: Any,
+    raw_caller: Any,
+    app_handle: Any = None,
+) -> dict[str, Any]:
+    """Execute one hub-dispatched tool call through *registry*.
+
+    Returns a ``SubmitInvocationResultRequest``-compatible dict containing
+    either MCP ``content``/``isError``/``structuredContent`` or a structured
+    hub ``error`` object for protocol/auth failures.
+    """
+    if not isinstance(provider_id, str) or not _PROVIDER_ID_RE.fullmatch(provider_id):
+        return {
+            "error": {
+                "code": "invalid_arguments",
+                "message": "invalid providerId",
+            }
+        }
+    if not isinstance(tool_id, str) or not _TOOL_ID_RE.fullmatch(tool_id) or "__" in tool_id:
+        return {
+            "error": {
+                "code": "unknown_tool",
+                "message": "invalid toolId",
+            }
+        }
+    if arguments is None:
+        args: dict[str, Any] = {}
+    elif type(arguments) is dict:
+        args = arguments
+    else:
+        return {
+            "error": {
+                "code": "invalid_arguments",
+                "message": "arguments must be a JSON object",
+            }
+        }
+
+    caller = caller_from_hub_payload(raw_caller)
+    if caller is None:
+        return {
+            "error": {
+                "code": "permission_denied",
+                "message": "missing or invalid verified caller identity",
+            }
+        }
+
+    wire_name = f"{provider_id}__{tool_id}"
+    try:
+        result = await registry.call_tool(
+            wire_name,
+            args,
+            caller,
+            app_handle=app_handle,
+        )
+        return {
+            "content": [{"type": "text", "text": result["text"]}],
+            "isError": False,
+            "structuredContent": result["structuredContent"],
+        }
+    except ToolNotFoundError as exc:
+        return {
+            "error": {
+                "code": "unknown_tool",
+                "message": str(exc),
+            }
+        }
+    except ToolInvalidInputError as exc:
+        return {
+            "error": {
+                "code": "invalid_arguments",
+                "message": str(exc),
+            }
+        }
+    except ToolPermissionDeniedError as exc:
+        return {
+            "error": {
+                "code": "permission_denied",
+                "message": str(exc),
+            }
+        }
+    except PluginToolError as exc:
+        payload = {
+            "ok": False,
+            "errorCode": exc.error_code,
+            "error": str(exc),
+        }
+        return {
+            "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+            "isError": True,
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[mcp-hub-provider] unexpected error executing %s", wire_name)
+        payload = {
+            "ok": False,
+            "errorCode": "internal_error",
+            "error": str(exc),
+        }
+        return {
+            "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+            "isError": True,
+        }
+
+
+def _extract_bearer(header_value: str | None) -> str | None:
+    if not isinstance(header_value, str):
+        return None
+    trimmed = header_value.strip()
+    if trimmed.startswith("Bearer "):
+        token = trimmed[7:].strip()
+    elif trimmed.startswith("bearer "):
+        token = trimmed[7:].strip()
+    else:
+        return None
+    return token or None
+
+
+@dataclass
+class _ProviderRegistration:
+    provider_id: str
+    display_name: str
+    version: str | None
+    hub_base_url: str
+    discovery_admin_token: str
+    hub_pid: int | None
+    registration_id: str
+    provider_token: str
+    catalog_digest: str
+    lease_ttl_sec: int
+    transport: TransportMode
+    callback_token: str | None = None
+    heartbeat_task: asyncio.Task[None] | None = None
+    poll_task: asyncio.Task[None] | None = None
+    in_flight_tasks: set[asyncio.Task[None]] = field(default_factory=set)
+
+
+class McpHubProviderHost:
+    """Manages dynamic provider registrations for all tool-contributing plugins."""
+
+    def __init__(
+        self,
+        registry: PluginToolRegistry | None = None,
+        *,
+        app_handle: Any = None,
+        state_dir: Path | None = None,
+        transport: TransportMode = "pull",
+        callback_url: str | None = None,
+        callback_token: str | None = None,
+        lease_ttl_sec: int = DEFAULT_LEASE_TTL_SEC,
+        heartbeat_interval_sec: float | None = None,
+        poll_wait_ms: int = DEFAULT_POLL_WAIT_MS,
+        initial_retry_sec: float = DEFAULT_INITIAL_RETRY_SEC,
+        max_retry_sec: float = DEFAULT_MAX_RETRY_SEC,
+        max_concurrent_invocations: int = DEFAULT_MAX_CONCURRENT_INVOCATIONS,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        if transport not in ("pull", "http_callback"):
+            raise ValueError(f"unsupported transport: {transport!r}")
+        if transport == "http_callback":
+            if not callback_url:
+                raise ValueError("callback_url is required for http_callback transport")
+            callback_url = validate_loopback_http_url(callback_url)
+            if callback_token is not None and (not callback_token or _has_control(callback_token)):
+                raise ValueError("callback_token must be non-empty without control characters")
+
+        self._registry = registry if registry is not None else default_tool_registry()
+        self._app_handle = app_handle
+        self._state_dir = state_dir
+        self._transport: TransportMode = transport
+        self._callback_url = callback_url
+        self._configured_callback_token = callback_token
+        self._lease_ttl_sec = max(MIN_LEASE_TTL_SEC, min(MAX_LEASE_TTL_SEC, int(lease_ttl_sec)))
+        self._heartbeat_interval_sec = (
+            float(heartbeat_interval_sec)
+            if heartbeat_interval_sec is not None
+            else max(1.0, self._lease_ttl_sec / 3.0)
+        )
+        self._poll_wait_ms = max(100, min(MAX_POLL_WAIT_MS, int(poll_wait_ms)))
+        self._initial_retry_sec = max(0.05, float(initial_retry_sec))
+        self._max_retry_sec = max(self._initial_retry_sec, float(max_retry_sec))
+        self._invoke_semaphore = asyncio.Semaphore(max(1, int(max_concurrent_invocations)))
+
+        self._owns_client = http_client is None
+        self._client = (
+            http_client
+            if http_client is not None
+            else httpx.AsyncClient(
+                trust_env=False,
+                follow_redirects=False,
+                timeout=DEFAULT_CONTROL_TIMEOUT_SEC,
+            )
+        )
+
+        self._registrations: dict[str, _ProviderRegistration] = {}
+        self._state_lock = asyncio.Lock()
+        self._wake_event = asyncio.Event()
+        self._supervisor_task: asyncio.Task[None] | None = None
+        self._unsubscribe_registry: Any = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._started = False
+        self._stopped = False
+
+    @property
+    def active_registrations(self) -> dict[str, str]:
+        """Map of currently registered ``provider_id -> registration_id``."""
+        return {pid: reg.registration_id for pid, reg in self._registrations.items()}
+
+    def start(self) -> None:
+        """Start the background hub discovery, registration, and poll supervisor."""
+        if self._started and not self._stopped:
+            return
+        self._loop = asyncio.get_running_loop()
+        self._started = True
+        self._stopped = False
+        self._wake_event.clear()
+        self._unsubscribe_registry = self._registry.on_list_changed(self._on_registry_changed)
+        self._supervisor_task = asyncio.create_task(
+            self._supervisor_loop(),
+            name="lens-mcp-hub-provider-supervisor",
+        )
+
+    async def stop(self) -> None:
+        """Stop all background tasks and cleanly unregister active providers."""
+        self._stopped = True
+        self._wake_event.set()
+        if self._unsubscribe_registry is not None:
+            try:
+                self._unsubscribe_registry()
+            except Exception:
+                pass
+            self._unsubscribe_registry = None
+
+        sup = self._supervisor_task
+        self._supervisor_task = None
+        if sup is not None:
+            sup.cancel()
+            try:
+                await sup
+            except asyncio.CancelledError:
+                pass
+
+        async with self._state_lock:
+            regs = list(self._registrations.values())
+            self._registrations.clear()
+
+        for reg in regs:
+            await self._teardown_registration(reg, send_unregister=True)
+
+        if self._owns_client:
+            await self._client.aclose()
+
+    def _on_registry_changed(self, _revision: int) -> None:
+        loop = self._loop
+        if loop is None or self._stopped:
+            return
+        try:
+            loop.call_soon_threadsafe(self._wake_event.set)
+        except RuntimeError:
+            pass
+
+    async def _supervisor_loop(self) -> None:
+        retry_delay = self._initial_retry_sec
+        while not self._stopped:
+            self._wake_event.clear()
+            try:
+                all_synced = await self.reconcile_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.warning("[mcp-hub-provider] reconciliation error", exc_info=True)
+                all_synced = False
+
+            if self._stopped:
+                return
+
+            if all_synced:
+                retry_delay = self._initial_retry_sec
+                # Wait for catalog change, registration invalidation, or periodic hub health check.
+                wait_sec = max(self._heartbeat_interval_sec, 1.0)
+            else:
+                wait_sec = retry_delay
+                retry_delay = min(self._max_retry_sec, retry_delay * 2.0)
+
+            try:
+                await asyncio.wait_for(self._wake_event.wait(), timeout=wait_sec)
+            except asyncio.TimeoutError:
+                continue
+            except asyncio.CancelledError:
+                raise
+
+    async def reconcile_once(self) -> bool:
+        """Synchronize all enabled plugin tool catalogs with the local MCP hub.
+
+        Returns ``True`` when every desired provider is synchronized (or there
+        are no tool-contributing plugins to publish), or ``False`` when the hub
+        is offline or any register/update call needs retry.
+        """
+        catalogs = self._registry.provider_catalogs()
+        valid_catalogs: dict[str, ProviderCatalogSnapshot] = {}
+        for provider_id, snapshot in catalogs.items():
+            if not _PROVIDER_ID_RE.fullmatch(provider_id):
+                logger.warning(
+                    "[mcp-hub-provider] skipping invalid provider id %r",
+                    provider_id,
+                )
+                continue
+            valid_catalogs[provider_id] = snapshot
+
+        discovery = discover_hub(self._state_dir)
+
+        # Unregister providers that are no longer enabled/present.
+        to_remove: list[_ProviderRegistration] = []
+        async with self._state_lock:
+            for provider_id in list(self._registrations):
+                if provider_id not in valid_catalogs:
+                    to_remove.append(self._registrations.pop(provider_id))
+        for reg in to_remove:
+            await self._teardown_registration(reg, send_unregister=True)
+
+        if not valid_catalogs:
+            return True
+
+        if discovery is None:
+            # Hub went away (hub.json removed or not ready): drop stale local loops.
+            stale_regs: list[_ProviderRegistration] = []
+            async with self._state_lock:
+                if self._registrations:
+                    stale_regs = list(self._registrations.values())
+                    self._registrations.clear()
+            for reg in stale_regs:
+                await self._teardown_registration(reg, send_unregister=False)
+            return False
+
+        all_ok = True
+        for provider_id, snapshot in valid_catalogs.items():
+            if self._stopped:
+                return False
+            tools = build_provider_tool_specs(snapshot)
+            digest = _catalog_digest(tools)
+            existing = self._registrations.get(provider_id)
+
+            # Hub restarted on a different bind URL, pid, or rotated admin token -> re-register.
+            if existing is not None and (
+                existing.hub_base_url != discovery.admin_base_url
+                or existing.hub_pid != discovery.pid
+                or not hmac.compare_digest(existing.discovery_admin_token, discovery.admin_token)
+            ):
+                await self._invalidate_registration(
+                    provider_id,
+                    expected_registration_id=existing.registration_id,
+                )
+                existing = None
+
+            if existing is None:
+                ok = await self._register_provider(discovery, snapshot, tools, digest)
+                if not ok:
+                    all_ok = False
+            elif existing.catalog_digest != digest:
+                ok = await self._update_catalog(discovery, existing, snapshot, tools, digest)
+                if not ok:
+                    all_ok = False
+
+        return all_ok
+
+    async def _register_provider(
+        self,
+        discovery: HubDiscovery,
+        snapshot: ProviderCatalogSnapshot,
+        tools: list[dict[str, Any]],
+        digest: str,
+    ) -> bool:
+        callback_token: str | None = None
+        if self._transport == "http_callback":
+            assert self._callback_url is not None
+            callback_token = self._configured_callback_token or secrets.token_urlsafe(32)
+            invoke_spec: dict[str, Any] = {
+                "transport": "http_callback",
+                "url": self._callback_url,
+                "bearerToken": callback_token,
+            }
+        else:
+            invoke_spec = {"transport": "pull"}
+
+        body: dict[str, Any] = {
+            "providerId": snapshot.provider_id,
+            "displayName": snapshot.display_name,
+            "leaseTtlSec": self._lease_ttl_sec,
+            "invoke": invoke_spec,
+            "tools": tools,
+        }
+        if snapshot.version:
+            body["version"] = snapshot.version
+
+        try:
+            resp = await self._client.post(
+                f"{discovery.admin_base_url}/providers/register",
+                headers={"Authorization": f"Bearer {discovery.admin_token}"},
+                json=body,
+                timeout=DEFAULT_CONTROL_TIMEOUT_SEC,
+            )
+        except httpx.HTTPError as err:
+            logger.debug(
+                "[mcp-hub-provider] register %s failed (hub unreachable): %s",
+                snapshot.provider_id,
+                err,
+            )
+            return False
+
+        if resp.status_code != 200:
+            logger.warning(
+                "[mcp-hub-provider] register %s returned HTTP %s: %s",
+                snapshot.provider_id,
+                resp.status_code,
+                resp.text[:256],
+            )
+            return False
+
+        try:
+            data = resp.json()
+        except ValueError:
+            logger.warning("[mcp-hub-provider] register %s returned invalid JSON", snapshot.provider_id)
+            return False
+
+        registration_id = data.get("registrationId")
+        provider_token = data.get("providerToken")
+        if not isinstance(registration_id, str) or not registration_id:
+            return False
+        if not isinstance(provider_token, str) or not provider_token:
+            return False
+
+        if self._stopped:
+            # Stopped mid-register: clean up on hub side immediately.
+            await self._send_unregister_raw(
+                discovery.admin_base_url,
+                snapshot.provider_id,
+                registration_id,
+                provider_token,
+            )
+            return False
+
+        reg = _ProviderRegistration(
+            provider_id=snapshot.provider_id,
+            display_name=snapshot.display_name,
+            version=snapshot.version,
+            hub_base_url=discovery.admin_base_url,
+            discovery_admin_token=discovery.admin_token,
+            hub_pid=discovery.pid,
+            registration_id=registration_id,
+            provider_token=provider_token,
+            catalog_digest=digest,
+            lease_ttl_sec=self._lease_ttl_sec,
+            transport=self._transport,
+            callback_token=callback_token,
+        )
+
+        old_reg: _ProviderRegistration | None = None
+        async with self._state_lock:
+            if self._stopped:
+                await self._send_unregister_raw(
+                    discovery.admin_base_url,
+                    snapshot.provider_id,
+                    registration_id,
+                    provider_token,
+                )
+                return False
+            old_reg = self._registrations.get(snapshot.provider_id)
+            self._registrations[snapshot.provider_id] = reg
+            reg.heartbeat_task = asyncio.create_task(
+                self._heartbeat_loop(reg),
+                name=f"lens-mcp-hub-heartbeat-{snapshot.provider_id}",
+            )
+            if self._transport == "pull":
+                reg.poll_task = asyncio.create_task(
+                    self._poll_loop(reg),
+                    name=f"lens-mcp-hub-poll-{snapshot.provider_id}",
+                )
+
+        if old_reg is not None:
+            await self._teardown_registration(old_reg, send_unregister=False)
+
+        logger.info(
+            "[mcp-hub-provider] registered provider %s (%d tools, transport=%s)",
+            snapshot.provider_id,
+            len(tools),
+            self._transport,
+        )
+        return True
+
+    async def _update_catalog(
+        self,
+        discovery: HubDiscovery,
+        reg: _ProviderRegistration,
+        snapshot: ProviderCatalogSnapshot,
+        tools: list[dict[str, Any]],
+        digest: str,
+    ) -> bool:
+        try:
+            resp = await self._client.put(
+                f"{reg.hub_base_url}/providers/{reg.provider_id}/catalog",
+                headers={"Authorization": f"Bearer {reg.provider_token}"},
+                json={
+                    "registrationId": reg.registration_id,
+                    "tools": tools,
+                },
+                timeout=DEFAULT_CONTROL_TIMEOUT_SEC,
+            )
+        except httpx.HTTPError as err:
+            logger.debug("[mcp-hub-provider] catalog update %s failed: %s", reg.provider_id, err)
+            await self._invalidate_registration(
+                reg.provider_id,
+                expected_registration_id=reg.registration_id,
+            )
+            return False
+
+        if resp.status_code == 200:
+            reg.catalog_digest = digest
+            return True
+
+        if resp.status_code in _STALE_REGISTRATION_STATUSES:
+            await self._invalidate_registration(
+                reg.provider_id,
+                expected_registration_id=reg.registration_id,
+            )
+            return await self._register_provider(discovery, snapshot, tools, digest)
+
+        logger.warning(
+            "[mcp-hub-provider] catalog update %s returned HTTP %s: %s",
+            reg.provider_id,
+            resp.status_code,
+            resp.text[:256],
+        )
+        return False
+
+    async def _heartbeat_loop(self, reg: _ProviderRegistration) -> None:
+        while not self._stopped:
+            try:
+                await asyncio.sleep(self._heartbeat_interval_sec)
+            except asyncio.CancelledError:
+                return
+            if self._stopped:
+                return
+            try:
+                resp = await self._client.post(
+                    f"{reg.hub_base_url}/providers/{reg.provider_id}/heartbeat",
+                    headers={"Authorization": f"Bearer {reg.provider_token}"},
+                    json={
+                        "registrationId": reg.registration_id,
+                        "leaseTtlSec": reg.lease_ttl_sec,
+                    },
+                    timeout=DEFAULT_CONTROL_TIMEOUT_SEC,
+                )
+            except asyncio.CancelledError:
+                return
+            except httpx.HTTPError as err:
+                logger.debug("[mcp-hub-provider] heartbeat %s error: %s", reg.provider_id, err)
+                await self._invalidate_registration(
+                    reg.provider_id,
+                    expected_registration_id=reg.registration_id,
+                )
+                return
+
+            if resp.status_code == 200:
+                continue
+
+            if resp.status_code in _STALE_REGISTRATION_STATUSES:
+                logger.info(
+                    "[mcp-hub-provider] heartbeat %s invalidated (HTTP %s); scheduling re-register",
+                    reg.provider_id,
+                    resp.status_code,
+                )
+                await self._invalidate_registration(
+                    reg.provider_id,
+                    expected_registration_id=reg.registration_id,
+                )
+                return
+
+            logger.warning(
+                "[mcp-hub-provider] heartbeat %s unexpected HTTP %s",
+                reg.provider_id,
+                resp.status_code,
+            )
+
+    async def _poll_loop(self, reg: _ProviderRegistration) -> None:
+        poll_timeout = (self._poll_wait_ms / 1000.0) + 10.0
+        while not self._stopped:
+            try:
+                resp = await self._client.post(
+                    f"{reg.hub_base_url}/providers/{reg.provider_id}/invocations/poll",
+                    headers={"Authorization": f"Bearer {reg.provider_token}"},
+                    json={
+                        "registrationId": reg.registration_id,
+                        "waitMs": self._poll_wait_ms,
+                    },
+                    timeout=poll_timeout,
+                )
+            except asyncio.CancelledError:
+                return
+            except httpx.HTTPError as err:
+                logger.debug("[mcp-hub-provider] poll %s error: %s", reg.provider_id, err)
+                await self._invalidate_registration(
+                    reg.provider_id,
+                    expected_registration_id=reg.registration_id,
+                )
+                return
+
+            if resp.status_code == 204:
+                continue
+
+            if resp.status_code == 200:
+                try:
+                    payload = resp.json()
+                except ValueError:
+                    logger.warning("[mcp-hub-provider] poll %s returned invalid JSON", reg.provider_id)
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                payload_reg = payload.get("registrationId")
+                if isinstance(payload_reg, str) and payload_reg != reg.registration_id:
+                    continue
+                payload_provider = payload.get("providerId")
+                if isinstance(payload_provider, str) and payload_provider != reg.provider_id:
+                    continue
+                request_id = payload.get("requestId")
+                if not isinstance(request_id, str) or not _REQUEST_ID_RE.fullmatch(request_id):
+                    logger.warning("[mcp-hub-provider] ignoring invocation with invalid requestId")
+                    continue
+                task = asyncio.create_task(
+                    self._dispatch_polled_invocation(reg, request_id, payload),
+                    name=f"lens-mcp-hub-invoke-{reg.provider_id}-{request_id}",
+                )
+                reg.in_flight_tasks.add(task)
+                task.add_done_callback(reg.in_flight_tasks.discard)
+                continue
+
+            if resp.status_code in _STALE_REGISTRATION_STATUSES:
+                logger.info(
+                    "[mcp-hub-provider] poll %s invalidated (HTTP %s); scheduling re-register",
+                    reg.provider_id,
+                    resp.status_code,
+                )
+                await self._invalidate_registration(
+                    reg.provider_id,
+                    expected_registration_id=reg.registration_id,
+                )
+                return
+
+            logger.warning(
+                "[mcp-hub-provider] poll %s unexpected HTTP %s",
+                reg.provider_id,
+                resp.status_code,
+            )
+            try:
+                await asyncio.sleep(0.25)
+            except asyncio.CancelledError:
+                return
+
+    async def _dispatch_polled_invocation(
+        self,
+        reg: _ProviderRegistration,
+        request_id: str,
+        payload: dict[str, Any],
+    ) -> None:
+        async with self._invoke_semaphore:
+            outcome = await execute_hub_invocation(
+                self._registry,
+                provider_id=reg.provider_id,
+                tool_id=payload.get("toolId"),
+                arguments=payload.get("arguments"),
+                raw_caller=payload.get("caller"),
+                app_handle=self._app_handle,
+            )
+        outcome["registrationId"] = reg.registration_id
+        try:
+            resp = await self._client.post(
+                f"{reg.hub_base_url}/providers/{reg.provider_id}/invocations/{request_id}/result",
+                headers={"Authorization": f"Bearer {reg.provider_token}"},
+                json=outcome,
+                timeout=DEFAULT_CONTROL_TIMEOUT_SEC,
+            )
+        except asyncio.CancelledError:
+            return
+        except httpx.HTTPError as err:
+            logger.debug(
+                "[mcp-hub-provider] submit result %s/%s failed: %s",
+                reg.provider_id,
+                request_id,
+                err,
+            )
+            return
+
+        # 404 on /result means the individual request timed out on the hub side,
+        # NOT that the provider registration itself is dead.
+        if resp.status_code in _RESULT_STALE_STATUSES:
+            await self._invalidate_registration(
+                reg.provider_id,
+                expected_registration_id=reg.registration_id,
+            )
+
+    async def handle_http_callback(
+        self,
+        *,
+        provider_id: str,
+        authorization_header: str | None,
+        payload: Any,
+    ) -> tuple[int, dict[str, Any]]:
+        """Authenticate and execute an inbound ``http_callback`` invocation."""
+        reg = self._registrations.get(provider_id)
+        if reg is None or reg.transport != "http_callback" or not reg.callback_token:
+            return 404, {"error": f"provider '{provider_id}' callback not active"}
+
+        token = _extract_bearer(authorization_header)
+        if token is None:
+            return 401, {"error": "missing Authorization bearer token"}
+        if not hmac.compare_digest(token, reg.callback_token):
+            return 403, {"error": "invalid callback bearer token"}
+
+        if not isinstance(payload, dict):
+            return 400, {"error": "callback body must be a JSON object"}
+        if payload.get("providerId") != provider_id:
+            return 400, {"error": "providerId mismatch"}
+        if payload.get("registrationId") != reg.registration_id:
+            return 409, {"error": "stale registrationId"}
+
+        outcome = await execute_hub_invocation(
+            self._registry,
+            provider_id=provider_id,
+            tool_id=payload.get("toolId"),
+            arguments=payload.get("arguments"),
+            raw_caller=payload.get("caller"),
+            app_handle=self._app_handle,
+        )
+        outcome["registrationId"] = reg.registration_id
+        return 200, outcome
+
+    async def _invalidate_registration(
+        self,
+        provider_id: str,
+        *,
+        expected_registration_id: str,
+    ) -> None:
+        removed: _ProviderRegistration | None = None
+        async with self._state_lock:
+            current = self._registrations.get(provider_id)
+            if current is not None and current.registration_id == expected_registration_id:
+                removed = self._registrations.pop(provider_id)
+        if removed is not None:
+            await self._teardown_registration(removed, send_unregister=False)
+            if not self._stopped:
+                self._wake_event.set()
+
+    async def _teardown_registration(
+        self,
+        reg: _ProviderRegistration,
+        *,
+        send_unregister: bool,
+    ) -> None:
+        current_task = asyncio.current_task()
+        tasks_to_cancel: list[asyncio.Task[Any]] = []
+        for task in (reg.heartbeat_task, reg.poll_task, *list(reg.in_flight_tasks)):
+            if task is not None and task is not current_task and not task.done():
+                task.cancel()
+                tasks_to_cancel.append(task)
+        if tasks_to_cancel:
+            await asyncio.gather(*tasks_to_cancel, return_exceptions=True)
+        reg.in_flight_tasks.clear()
+
+        if send_unregister:
+            await self._send_unregister_raw(
+                reg.hub_base_url,
+                reg.provider_id,
+                reg.registration_id,
+                reg.provider_token,
+            )
+
+    async def _send_unregister_raw(
+        self,
+        hub_base_url: str,
+        provider_id: str,
+        registration_id: str,
+        provider_token: str,
+    ) -> None:
+        try:
+            await self._client.delete(
+                f"{hub_base_url}/providers/{provider_id}",
+                params={"registrationId": registration_id},
+                headers={"Authorization": f"Bearer {provider_token}"},
+                timeout=DEFAULT_UNREGISTER_TIMEOUT_SEC,
+            )
+        except httpx.HTTPError:
+            pass
+
+
+_ACTIVE_HOST: McpHubProviderHost | None = None
+
+
+def get_mcp_hub_provider_host() -> McpHubProviderHost | None:
+    """Return the active module-level provider host, if started."""
+    return _ACTIVE_HOST
+
+
+async def start_mcp_hub_providers(
+    app_handle: Any = None,
+    *,
+    registry: PluginToolRegistry | None = None,
+    state_dir: Path | None = None,
+) -> McpHubProviderHost | None:
+    """Start the Lens dynamic MCP hub provider host for enabled plugins."""
+    global _ACTIVE_HOST
+    if is_mcp_hub_provider_disabled():
+        logger.info("[mcp-hub-provider] disabled by LENS_DISABLE_MCP_HUB_PROVIDER")
+        return None
+    if _ACTIVE_HOST is not None:
+        return _ACTIVE_HOST
+    host = McpHubProviderHost(
+        registry=registry,
+        app_handle=app_handle,
+        state_dir=state_dir,
+    )
+    host.start()
+    _ACTIVE_HOST = host
+    return host
+
+
+async def stop_mcp_hub_providers() -> None:
+    """Stop the active Lens dynamic MCP hub provider host and unregister."""
+    global _ACTIVE_HOST
+    host = _ACTIVE_HOST
+    _ACTIVE_HOST = None
+    if host is not None:
+        await host.stop()

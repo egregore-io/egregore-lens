@@ -131,6 +131,8 @@ class RegisteredPluginTool:
     output_schema: dict[str, Any] | None
     handler: ToolHandler
     scope_resolver: ScopeResolver | None = None
+    plugin_name: str = ""
+    plugin_version: str = ""
 
     def mcp_annotations(self) -> dict[str, bool]:
         return {
@@ -165,6 +167,16 @@ class RegisteredPluginTool:
         if focus is not None:
             out["focus"] = focus
         return out
+
+
+@dataclass(frozen=True)
+class ProviderCatalogSnapshot:
+    """Enabled tool catalog grouped by client-neutral provider namespace."""
+
+    provider_id: str
+    display_name: str
+    version: str | None
+    tools: tuple[RegisteredPluginTool, ...]
 
 
 def _resolve_scope_template(template: str, arguments: dict[str, Any], caller: PluginToolCaller) -> str:
@@ -305,6 +317,8 @@ class PluginToolRegistry:
                 output_schema=None if tool.output_schema is None else dict(tool.output_schema),
                 handler=handler,
                 scope_resolver=scope_resolver,
+                plugin_name=manifest.name,
+                plugin_version=manifest.version,
             )
             registered_names.append(wire_name)
 
@@ -359,6 +373,29 @@ class PluginToolRegistry:
         if tool is None or not self.is_plugin_enabled(tool.plugin_id):
             return None
         return tool
+
+    def provider_catalogs(self) -> dict[str, ProviderCatalogSnapshot]:
+        """Return enabled registered tools grouped by client-neutral provider id."""
+        grouped: dict[str, list[RegisteredPluginTool]] = {}
+        for wire_name in sorted(self._tools):
+            tool = self._tools[wire_name]
+            if not self.is_plugin_enabled(tool.plugin_id):
+                continue
+            grouped.setdefault(tool.namespace, []).append(tool)
+
+        snapshots: dict[str, ProviderCatalogSnapshot] = {}
+        for provider_id in sorted(grouped):
+            tools = tuple(sorted(grouped[provider_id], key=lambda item: item.tool_id))
+            first = tools[0]
+            display_name = (first.plugin_name or provider_id).strip() or provider_id
+            version = (first.plugin_version or "").strip() or None
+            snapshots[provider_id] = ProviderCatalogSnapshot(
+                provider_id=provider_id,
+                display_name=display_name,
+                version=version,
+                tools=tools,
+            )
+        return snapshots
 
     def list_tools(
         self,

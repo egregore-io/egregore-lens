@@ -1,0 +1,948 @@
+"""Tests for Lens MCP Hub Slice 2B dynamic provider registration and invocation."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from lens.plugin.loader import load_bundled_plugins
+from lens.plugin.mcp_hub_provider import (
+    McpHubProviderHost,
+    build_hub_tool_spec,
+    caller_from_hub_payload,
+    discover_hub,
+    execute_hub_invocation,
+    resolve_hub_state_dir,
+    start_mcp_hub_providers,
+    stop_mcp_hub_providers,
+    validate_loopback_http_url,
+)
+from lens.plugin.tool_permissions import PluginToolPermissionStore
+from lens.plugin.tools import PluginToolRegistry
+
+
+class FakeAppHandle:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, Any]] = []
+
+    def emit(self, event: str, payload: Any) -> None:
+        self.events.append((event, payload))
+
+
+@pytest.fixture()
+def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Isolate Action Board SQLite, comments store, and plugin tool permissions DB."""
+    import lens.domains.comments.threads as comments_threads
+    import lens.domains.projects.action_items as action_items_mod
+    import lens.stores.scaffold_cache as sc
+
+    db_path = tmp_path / "ui_cache.sqlite3"
+    data_home = tmp_path / "lens-data"
+    data_home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("LENS_DATA_HOME", str(data_home))
+    monkeypatch.setattr(sc, "UI_CACHE_DB_PATH", db_path)
+    monkeypatch.setattr(action_items_mod, "_ACTION_BOARD_READY_PATH", None, raising=False)
+    with sc._connect_ui_cache_db() as conn:
+        from lens.stores.action_board_schema import ensure_action_board_schema
+        from lens.stores.comment_threads_schema import ensure_comment_threads_schema
+
+        ensure_action_board_schema(conn)
+        ensure_comment_threads_schema(conn)
+        conn.commit()
+    monkeypatch.setattr(comments_threads, "_COMMENTS_READY_PATH", None, raising=False)
+    return tmp_path
+
+
+@pytest.fixture()
+def action_board_registry(isolated_env: Path) -> PluginToolRegistry:
+    """Load the real bundled lens.action-board plugin into an isolated PluginToolRegistry."""
+    perm_store = PluginToolPermissionStore(isolated_env / "permissions.sqlite3")
+    registry = PluginToolRegistry(permission_store=perm_store)
+    plugins_dir = Path(__file__).resolve().parents[5] / "plugins"
+    action_board_dir = plugins_dir / "lens.action-board"
+    assert action_board_dir.is_dir(), f"missing {action_board_dir}"
+
+    staging = isolated_env / "bundled-plugins"
+    staging.mkdir()
+    (staging / "lens.action-board").symlink_to(action_board_dir)
+
+    loaded = load_bundled_plugins(staging, tool_registry=registry)
+    rec = loaded.get("lens.action-board")
+    assert rec is not None and rec.ok, f"lens.action-board failed to load: {rec.error if rec else 'missing'}"
+    try:
+        yield registry
+    finally:
+        perm_store.close()
+
+
+def _write_hub_state(
+    state_dir: Path,
+    *,
+    admin_base_url: str = "http://127.0.0.1:4102",
+    admin_token: str = "adm_secret_token_1",
+    ready: bool = True,
+    pid: int = 12345,
+) -> None:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "admin.token").write_text(admin_token + "\n", encoding="utf-8")
+    (state_dir / "hub.json").write_text(
+        json.dumps(
+            {
+                "pid": pid,
+                "node": "local",
+                "brokerMode": "live",
+                "ready": ready,
+                "bindAddr": admin_base_url.removeprefix("http://"),
+                "mcpUrl": f"{admin_base_url}/mcp",
+                "adminBaseUrl": admin_base_url,
+                "adminTokenPath": str(state_dir / "admin.token"),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _verified_caller(
+    *,
+    agent_id: str = "a_nel_1",
+    session_id: str = "s_nel_1",
+    name: str = "nel",
+    project: str = "default",
+    role: str = "builder",
+    origin: str = "local",
+    node: str = "local",
+) -> dict[str, Any]:
+    return {
+        "agentId": agent_id,
+        "sessionId": session_id,
+        "incarnationId": "inc_1",
+        "name": name,
+        "project": project,
+        "role": role,
+        "origin": origin,
+        "node": node,
+    }
+
+
+class FakeMcpHub:
+    """In-process Slice 2B control-plane server for deterministic httpx.MockTransport tests."""
+
+    def __init__(self, *, base_url: str = "http://127.0.0.1:4102", admin_token: str = "adm_secret_token_1") -> None:
+        self.base_url = base_url.rstrip("/")
+        self.admin_token = admin_token
+        self.reg_counter = 0
+        self.providers: dict[str, dict[str, Any]] = {}
+        self.register_calls: list[dict[str, Any]] = []
+        self.catalog_updates: list[dict[str, Any]] = []
+        self.heartbeats: list[dict[str, Any]] = []
+        self.unregisters: list[dict[str, Any]] = []
+        self.submitted_results: dict[str, dict[str, Any]] = {}
+        self.poll_queues: dict[str, asyncio.Queue[dict[str, Any] | None]] = {}
+        self.result_events: dict[str, asyncio.Event] = {}
+        self.expired_result_ids: set[str] = set()
+        self.offline = False
+
+    def enqueue_invocation(self, provider_id: str, payload: dict[str, Any] | None) -> asyncio.Event:
+        q = self.poll_queues.setdefault(provider_id, asyncio.Queue())
+        evt = asyncio.Event()
+        if payload is not None:
+            self.result_events[payload["requestId"]] = evt
+        q.put_nowait(payload)
+        return evt
+
+    def reset_for_restart(self, *, base_url: str, admin_token: str) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.admin_token = admin_token
+        self.providers.clear()
+        self.poll_queues.clear()
+
+    def _bearer(self, request: httpx.Request) -> str | None:
+        raw = request.headers.get("authorization", "")
+        if raw.startswith("Bearer "):
+            return raw[7:].strip()
+        return None
+
+    async def handle(self, request: httpx.Request) -> httpx.Response:
+        if self.offline:
+            raise httpx.ConnectError("hub offline", request=request)
+
+        url = str(request.url)
+        if not url.startswith(self.base_url):
+            return httpx.Response(401, json={"error": "wrong hub instance"})
+
+        path = request.url.path
+        method = request.method
+        token = self._bearer(request)
+
+        if method == "POST" and path == "/providers/register":
+            if token != self.admin_token:
+                return httpx.Response(403, json={"error": "invalid admin bearer token"})
+            body = json.loads(request.content.decode("utf-8"))
+            self.register_calls.append(body)
+            pid = body["providerId"]
+            self.reg_counter += 1
+            reg_id = f"reg_{self.reg_counter}"
+            prov_token = f"nxprov_tok_{self.reg_counter}"
+            self.providers[pid] = {
+                "providerId": pid,
+                "displayName": body["displayName"],
+                "version": body.get("version"),
+                "invoke": body["invoke"],
+                "tools": body["tools"],
+                "registrationId": reg_id,
+                "providerToken": prov_token,
+                "leaseTtlSec": body.get("leaseTtlSec", 30),
+            }
+            self.poll_queues.setdefault(pid, asyncio.Queue())
+            return httpx.Response(
+                200,
+                json={
+                    "providerId": pid,
+                    "registrationId": reg_id,
+                    "providerToken": prov_token,
+                    "leaseExpiresAtMs": 9_999_999_999_999,
+                    "toolCount": len(body["tools"]),
+                },
+            )
+
+        parts = [p for p in path.split("/") if p]
+        if len(parts) >= 2 and parts[0] == "providers":
+            pid = parts[1]
+            prov = self.providers.get(pid)
+            if prov is None:
+                status = 404 if token == self.admin_token else 401
+                return httpx.Response(status, json={"error": "provider not found"})
+            if token != prov["providerToken"] and token != self.admin_token:
+                return httpx.Response(403, json={"error": "invalid provider token"})
+
+            # DELETE /providers/:id?registrationId=...
+            if method == "DELETE" and len(parts) == 2:
+                req_reg = request.url.params.get("registrationId")
+                if req_reg and req_reg != prov["registrationId"]:
+                    return httpx.Response(409, json={"error": "stale registration"})
+                self.providers.pop(pid, None)
+                self.unregisters.append({"providerId": pid, "registrationId": req_reg})
+                return httpx.Response(204)
+
+            # PUT /providers/:id/catalog
+            if method == "PUT" and len(parts) == 3 and parts[2] == "catalog":
+                body = json.loads(request.content.decode("utf-8"))
+                if body.get("registrationId") and body["registrationId"] != prov["registrationId"]:
+                    return httpx.Response(409, json={"error": "stale registration"})
+                prov["tools"] = body["tools"]
+                self.catalog_updates.append({"providerId": pid, **body})
+                return httpx.Response(
+                    200,
+                    json={
+                        "ok": True,
+                        "providerId": pid,
+                        "registrationId": prov["registrationId"],
+                        "toolCount": len(body["tools"]),
+                    },
+                )
+
+            # POST /providers/:id/heartbeat
+            if method == "POST" and len(parts) == 3 and parts[2] == "heartbeat":
+                body = json.loads(request.content.decode("utf-8")) if request.content else {}
+                if body.get("registrationId") and body["registrationId"] != prov["registrationId"]:
+                    return httpx.Response(409, json={"error": "stale registration"})
+                self.heartbeats.append({"providerId": pid, **body})
+                return httpx.Response(
+                    200,
+                    json={
+                        "providerId": pid,
+                        "registrationId": prov["registrationId"],
+                        "leaseExpiresAtMs": 9_999_999_999_999,
+                    },
+                )
+
+            # POST /providers/:id/invocations/poll
+            if method == "POST" and len(parts) == 4 and parts[2] == "invocations" and parts[3] == "poll":
+                body = json.loads(request.content.decode("utf-8")) if request.content else {}
+                if body.get("registrationId") and body["registrationId"] != prov["registrationId"]:
+                    return httpx.Response(409, json={"error": "stale registration"})
+                q = self.poll_queues.setdefault(pid, asyncio.Queue())
+                wait_sec = min(0.08, float(body.get("waitMs", 100)) / 1000.0)
+                try:
+                    item = await asyncio.wait_for(q.get(), timeout=wait_sec)
+                except asyncio.TimeoutError:
+                    return httpx.Response(204)
+                if item is None:
+                    return httpx.Response(204)
+                return httpx.Response(200, json=item)
+
+            # POST /providers/:id/invocations/:req_id/result
+            if (
+                method == "POST"
+                and len(parts) == 5
+                and parts[2] == "invocations"
+                and parts[4] == "result"
+            ):
+                req_id = parts[3]
+                body = json.loads(request.content.decode("utf-8"))
+                if body.get("registrationId") and body["registrationId"] != prov["registrationId"]:
+                    return httpx.Response(409, json={"error": "stale registration"})
+                if req_id in self.expired_result_ids:
+                    evt = self.result_events.get(req_id)
+                    if evt is not None:
+                        evt.set()
+                    return httpx.Response(404, json={"error": f"unknown or expired invocation '{req_id}'"})
+                self.submitted_results[req_id] = body
+                evt = self.result_events.get(req_id)
+                if evt is not None:
+                    evt.set()
+                return httpx.Response(200, json={"ok": True, "requestId": req_id})
+
+        return httpx.Response(404, json={"error": f"unhandled route {method} {path}"})
+
+
+# ---------------------------------------------------------------------------
+# 1. Discovery & loopback URL security
+# ---------------------------------------------------------------------------
+
+
+def test_validate_loopback_http_url_strict() -> None:
+    assert validate_loopback_http_url("http://127.0.0.1:4102/") == "http://127.0.0.1:4102"
+    assert validate_loopback_http_url("http://localhost:4102") == "http://localhost:4102"
+    assert validate_loopback_http_url("http://[::1]:4102/cb") == "http://[::1]:4102/cb"
+
+    invalid = [
+        "",
+        "https://127.0.0.1:4102",
+        "http://127.0.0.1",
+        "http://127.0.0.1:0",
+        "http://192.168.1.10:4102",
+        "http://example.com:4102",
+        "http://user@127.0.0.1:4102",
+        "http://127.0.0.1:4102?x=1",
+        "http://127.0.0.1:4102#frag",
+        "http://127.0.0.1:4102\\evil",
+        "http://127.0.0.1:4102\n",
+    ]
+    for bad in invalid:
+        with pytest.raises(ValueError):
+            validate_loopback_http_url(bad)
+
+
+def test_resolve_hub_state_dir_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    explicit = tmp_path / "explicit"
+    override = tmp_path / "override"
+    nexus_home = tmp_path / "nexus-home"
+    monkeypatch.setenv("LENS_MCP_HUB_STATE_DIR", str(override))
+    monkeypatch.setenv("NEXUS_HOME", str(nexus_home))
+
+    assert resolve_hub_state_dir(explicit) == explicit
+    assert resolve_hub_state_dir() == override
+
+    monkeypatch.delenv("LENS_MCP_HUB_STATE_DIR")
+    assert resolve_hub_state_dir() == nexus_home / "mcp-hub"
+
+
+def test_discover_hub_valid_and_rejections(tmp_path: Path) -> None:
+    state_dir = tmp_path / "mcp-hub"
+    assert discover_hub(state_dir) is None
+
+    _write_hub_state(state_dir, ready=False)
+    assert discover_hub(state_dir) is None
+
+    _write_hub_state(state_dir, admin_base_url="http://192.168.1.50:4102", ready=True)
+    assert discover_hub(state_dir) is None
+
+    _write_hub_state(state_dir, admin_base_url="http://127.0.0.1:4102", admin_token="tok_ok_1", ready=True, pid=777)
+    found = discover_hub(state_dir)
+    assert found is not None
+    assert found.admin_base_url == "http://127.0.0.1:4102"
+    assert found.admin_token == "tok_ok_1"
+    assert found.pid == 777
+
+    # Symlinked admin.token MUST be rejected.
+    secret_elsewhere = tmp_path / "elsewhere.token"
+    secret_elsewhere.write_text("stolen_secret\n", encoding="utf-8")
+    (state_dir / "admin.token").unlink()
+    (state_dir / "admin.token").symlink_to(secret_elsewhere)
+    assert discover_hub(state_dir) is None
+
+    # Symlinked hub.json MUST be rejected.
+    (state_dir / "admin.token").unlink()
+    (state_dir / "admin.token").write_text("tok_ok_1\n", encoding="utf-8")
+    other_hub = tmp_path / "other-hub.json"
+    other_hub.write_text((state_dir / "hub.json").read_text(encoding="utf-8"), encoding="utf-8")
+    (state_dir / "hub.json").unlink()
+    (state_dir / "hub.json").symlink_to(other_hub)
+    assert discover_hub(state_dir) is None
+
+    # Symlinked state_dir MUST be rejected.
+    real_dir = tmp_path / "real-hub"
+    _write_hub_state(real_dir)
+    linked_dir = tmp_path / "linked-hub"
+    linked_dir.symlink_to(real_dir)
+    assert discover_hub(linked_dir) is None
+
+
+# ---------------------------------------------------------------------------
+# 2. Caller security, bus-namespace isolation, and real Action Board execution
+# ---------------------------------------------------------------------------
+
+
+def test_caller_from_hub_payload_never_maps_bus_namespace_to_project_id() -> None:
+    local = caller_from_hub_payload(_verified_caller(project="default", origin="local"))
+    assert local is not None
+    assert local.agent_id == "a_nel_1"
+    assert local.name == "nel"
+    assert local.session_id == "s_nel_1"
+    assert local.role == "builder"
+    assert local.origin == "local"
+    assert local.project_id is None
+
+    # Remote and missing/unknown origins fail closed as remote.
+    remote = caller_from_hub_payload(_verified_caller(origin="remote"))
+    assert remote is not None and remote.origin == "remote"
+
+    unknown_origin = caller_from_hub_payload(_verified_caller(origin="lan"))
+    assert unknown_origin is not None and unknown_origin.origin == "remote"
+
+    missing_origin = _verified_caller()
+    missing_origin.pop("origin")
+    parsed_missing = caller_from_hub_payload(missing_origin)
+    assert parsed_missing is not None and parsed_missing.origin == "remote"
+
+    assert caller_from_hub_payload(None) is None
+    assert caller_from_hub_payload({"name": "nel"}) is None
+
+
+@pytest.mark.asyncio
+async def test_execute_hub_invocation_real_action_board_and_security_controls(
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    app_handle = FakeAppHandle()
+    local_caller = _verified_caller(agent_id="a_nel_7", name="nel", project="default", origin="local")
+
+    # 1. T-781 R7 invariant: caller.project="default" MUST NOT put a ticket onto a "default" board.
+    missing_proj = await execute_hub_invocation(
+        action_board_registry,
+        provider_id="action_board",
+        tool_id="create_item",
+        arguments={"title": "Must fail without explicit projectId"},
+        raw_caller=local_caller,
+        app_handle=app_handle,
+    )
+    assert missing_proj["error"]["code"] == "invalid_arguments"
+
+    # 2. Explicit Lens projectId creates ticket with verified calling-agent attribution + UI event + audit.
+    created = await execute_hub_invocation(
+        action_board_registry,
+        provider_id="action_board",
+        tool_id="create_item",
+        arguments={"projectId": "proj-lens-real", "title": "Wire dynamic hub provider"},
+        raw_caller=local_caller,
+        app_handle=app_handle,
+    )
+    assert "error" not in created
+    assert created["isError"] is False
+    item = created["structuredContent"]["item"]
+    assert item["egregoreProjectId"] == "proj-lens-real"
+    assert item["title"] == "Wire dynamic hub provider"
+    assert item["origin"] == {"type": "agent", "id": "a_nel_7"}
+    assert created["structuredContent"]["createdByAgentName"] == "nel"
+    assert json.loads(created["content"][0]["text"])["item"]["id"] == item["id"]
+    assert len(app_handle.events) > 0
+
+    # 3. Remote caller is refused fail-closed before handler runs and audited.
+    remote_caller = _verified_caller(agent_id="a_remote_1", name="remote-bot", origin="remote")
+    denied = await execute_hub_invocation(
+        action_board_registry,
+        provider_id="action_board",
+        tool_id="list_items",
+        arguments={"projectId": "proj-lens-real"},
+        raw_caller=remote_caller,
+        app_handle=app_handle,
+    )
+    assert denied["error"]["code"] == "permission_denied"
+    audit = action_board_registry.permissions.list_audit(limit=10)
+    assert any(
+        row["agentId"] == "a_remote_1" and row["decision"] == "deny" and row["errorCode"] == "permission_denied"
+        for row in audit
+    )
+    assert any(
+        row["agentId"] == "a_nel_7" and row["toolName"] == "action_board__create_item" and row["ok"] is True
+        for row in audit
+    )
+
+    # 4. Spoofed caller fields in arguments are rejected by strict schema and never override VerifiedCaller.
+    spoofed = await execute_hub_invocation(
+        action_board_registry,
+        provider_id="action_board",
+        tool_id="list_items",
+        arguments={"projectId": "proj-lens-real", "caller": {"agentId": "a_admin", "name": "admin"}},
+        raw_caller=local_caller,
+        app_handle=app_handle,
+    )
+    assert spoofed["error"]["code"] == "invalid_arguments"
+
+    # 5. Missing tool returns unknown_tool; missing ticket returns MCP tool isError=True.
+    unknown = await execute_hub_invocation(
+        action_board_registry,
+        provider_id="action_board",
+        tool_id="no_such_tool",
+        arguments={},
+        raw_caller=local_caller,
+        app_handle=app_handle,
+    )
+    assert unknown["error"]["code"] == "unknown_tool"
+
+    not_found = await execute_hub_invocation(
+        action_board_registry,
+        provider_id="action_board",
+        tool_id="get_item",
+        arguments={"itemId": "T-999999"},
+        raw_caller=local_caller,
+        app_handle=app_handle,
+    )
+    assert not_found["isError"] is True
+    assert json.loads(not_found["content"][0]["text"])["errorCode"] == "not_found"
+
+
+# ---------------------------------------------------------------------------
+# 3. Full pull lifecycle: register, heartbeat, poll/result, catalog swap,
+#    hub restart recovery, and clean shutdown unregister
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_pull_provider_full_lifecycle_against_mock_hub(
+    tmp_path: Path,
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    state_dir = tmp_path / "mcp-hub"
+    _write_hub_state(state_dir, admin_base_url="http://127.0.0.1:4102", admin_token="adm_1", pid=1001)
+    hub = FakeMcpHub(base_url="http://127.0.0.1:4102", admin_token="adm_1")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(hub.handle), trust_env=False)
+    app_handle = FakeAppHandle()
+
+    host = McpHubProviderHost(
+        action_board_registry,
+        app_handle=app_handle,
+        state_dir=state_dir,
+        transport="pull",
+        lease_ttl_sec=10,
+        heartbeat_interval_sec=0.05,
+        poll_wait_ms=100,
+        initial_retry_sec=0.05,
+        max_retry_sec=0.2,
+        http_client=client,
+    )
+    try:
+        host.start()
+
+        # Wait for initial registration.
+        for _ in range(50):
+            if "action_board" in host.active_registrations:
+                break
+            await asyncio.sleep(0.02)
+
+        assert "action_board" in host.active_registrations
+        reg_id_1 = host.active_registrations["action_board"]
+        assert len(hub.register_calls) == 1
+        reg_body = hub.register_calls[0]
+        assert reg_body["providerId"] == "action_board"
+        assert reg_body["displayName"] == "Action Board"
+        assert reg_body["version"] == "0.1.0"
+        assert reg_body["invoke"] == {"transport": "pull"}
+        tool_map = {t["id"]: t for t in reg_body["tools"]}
+        assert len(tool_map) == 9
+        assert tool_map["list_items"]["effect"] == "read"
+        assert tool_map["list_items"]["annotations"]["readOnlyHint"] is True
+        assert tool_map["delete_item"]["effect"] == "destructive"
+        assert tool_map["delete_item"]["annotations"]["destructiveHint"] is True
+        assert "outputSchema" in tool_map["create_item"]
+
+        # Wait for at least one heartbeat.
+        for _ in range(50):
+            if hub.heartbeats:
+                break
+            await asyncio.sleep(0.02)
+        assert hub.heartbeats[0]["registrationId"] == reg_id_1
+
+        # Enqueue an idle 204 followed by a real create_item invocation + list_items invocation.
+        hub.enqueue_invocation("action_board", None)
+        create_done = hub.enqueue_invocation(
+            "action_board",
+            {
+                "requestId": "req_create_1",
+                "providerId": "action_board",
+                "registrationId": reg_id_1,
+                "toolId": "create_item",
+                "arguments": {"projectId": "proj-hub", "title": "Pulled via MCP Hub"},
+                "caller": _verified_caller(agent_id="a_bob", name="Bob", project="default", origin="local"),
+                "timeoutMs": 15000,
+            },
+        )
+        await asyncio.wait_for(create_done.wait(), timeout=2.0)
+        create_res = hub.submitted_results["req_create_1"]
+        assert create_res["registrationId"] == reg_id_1
+        assert create_res["isError"] is False
+        assert create_res["structuredContent"]["item"]["title"] == "Pulled via MCP Hub"
+        assert create_res["structuredContent"]["item"]["origin"] == {"type": "agent", "id": "a_bob"}
+        assert create_res["structuredContent"]["createdByAgentName"] == "Bob"
+
+        # 404 on /invocations/:req/result (timed-out call on hub) MUST NOT drop registration.
+        hub.expired_result_ids.add("req_expired_1")
+        expired_done = hub.enqueue_invocation(
+            "action_board",
+            {
+                "requestId": "req_expired_1",
+                "providerId": "action_board",
+                "registrationId": reg_id_1,
+                "toolId": "list_items",
+                "arguments": {"projectId": "proj-hub"},
+                "caller": _verified_caller(),
+                "timeoutMs": 15000,
+            },
+        )
+        await asyncio.wait_for(expired_done.wait(), timeout=2.0)
+        await asyncio.sleep(0.05)
+        assert host.active_registrations.get("action_board") == reg_id_1
+
+        # Disabling plugin unregisters provider; re-enabling registers it again.
+        action_board_registry.set_plugin_enabled("lens.action-board", False)
+        for _ in range(50):
+            if "action_board" not in host.active_registrations:
+                break
+            await asyncio.sleep(0.02)
+        assert "action_board" not in host.active_registrations
+        assert any(u["providerId"] == "action_board" and u["registrationId"] == reg_id_1 for u in hub.unregisters)
+
+        action_board_registry.set_plugin_enabled("lens.action-board", True)
+        for _ in range(50):
+            if "action_board" in host.active_registrations:
+                break
+            await asyncio.sleep(0.02)
+        reg_id_2 = host.active_registrations["action_board"]
+        assert reg_id_2 != reg_id_1
+
+        # Simulate hub restart on a new port + new admin token + new pid.
+        hub.reset_for_restart(base_url="http://127.0.0.1:4199", admin_token="adm_2")
+        _write_hub_state(state_dir, admin_base_url="http://127.0.0.1:4199", admin_token="adm_2", pid=2002)
+        for _ in range(80):
+            if host.active_registrations.get("action_board") not in (None, reg_id_2):
+                break
+            await asyncio.sleep(0.02)
+        reg_id_3 = host.active_registrations["action_board"]
+        assert reg_id_3 != reg_id_2
+
+        # Verify invocations work after restart recovery.
+        list_done = hub.enqueue_invocation(
+            "action_board",
+            {
+                "requestId": "req_list_after_restart",
+                "providerId": "action_board",
+                "registrationId": reg_id_3,
+                "toolId": "list_items",
+                "arguments": {"projectId": "proj-hub"},
+                "caller": _verified_caller(),
+                "timeoutMs": 15000,
+            },
+        )
+        await asyncio.wait_for(list_done.wait(), timeout=2.0)
+        list_res = hub.submitted_results["req_list_after_restart"]
+        assert list_res["isError"] is False
+        assert list_res["structuredContent"]["total"] == 1
+    finally:
+        await host.stop()
+        await client.aclose()
+
+    # Stop MUST cleanly send DELETE /providers/action_board.
+    assert "action_board" not in hub.providers
+    assert host.active_registrations == {}
+
+
+@pytest.mark.asyncio
+async def test_catalog_update_and_late_hub_startup(
+    tmp_path: Path,
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    state_dir = tmp_path / "mcp-hub-late"
+    hub = FakeMcpHub(base_url="http://127.0.0.1:4105", admin_token="adm_late")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(hub.handle), trust_env=False)
+
+    host = McpHubProviderHost(
+        action_board_registry,
+        state_dir=state_dir,
+        lease_ttl_sec=10,
+        heartbeat_interval_sec=0.5,
+        poll_wait_ms=100,
+        initial_retry_sec=0.05,
+        max_retry_sec=0.1,
+        http_client=client,
+    )
+    try:
+        # Start while hub is absent — must not crash and must stay empty.
+        host.start()
+        await asyncio.sleep(0.08)
+        assert host.active_registrations == {}
+
+        # Hub comes online later -> supervisor discovers and registers.
+        _write_hub_state(state_dir, admin_base_url="http://127.0.0.1:4105", admin_token="adm_late", pid=3003)
+        for _ in range(60):
+            if "action_board" in host.active_registrations:
+                break
+            await asyncio.sleep(0.02)
+        assert "action_board" in host.active_registrations
+        reg_id = host.active_registrations["action_board"]
+
+        # Mutate the registered tool catalog in place (e.g. plugin reload adds/changes a tool description)
+        # and trigger registry list_changed -> PUT /providers/action_board/catalog.
+        original_tool = action_board_registry._tools["action_board__list_items"]
+        updated_tool = type(original_tool)(
+            **{**original_tool.__dict__, "description": "Updated Action Board list description"}
+        )
+        action_board_registry._tools["action_board__list_items"] = updated_tool
+        action_board_registry._notify_list_changed()
+
+        for _ in range(60):
+            if hub.catalog_updates:
+                break
+            await asyncio.sleep(0.02)
+        assert len(hub.catalog_updates) == 1
+        assert hub.catalog_updates[0]["registrationId"] == reg_id
+        assert host.active_registrations["action_board"] == reg_id
+        assert any(
+            t["id"] == "list_items" and t["description"] == "Updated Action Board list description"
+            for t in hub.providers["action_board"]["tools"]
+        )
+    finally:
+        await host.stop()
+        await client.aclose()
+
+
+# ---------------------------------------------------------------------------
+# 4. http_callback transport & auth verification + env opt-out
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_http_callback_transport_authentication_and_dispatch(
+    tmp_path: Path,
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    state_dir = tmp_path / "mcp-hub-cb"
+    _write_hub_state(state_dir, admin_base_url="http://127.0.0.1:4110", admin_token="adm_cb", pid=4004)
+    hub = FakeMcpHub(base_url="http://127.0.0.1:4110", admin_token="adm_cb")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(hub.handle), trust_env=False)
+
+    host = McpHubProviderHost(
+        action_board_registry,
+        state_dir=state_dir,
+        transport="http_callback",
+        callback_url="http://127.0.0.1:49123/providers/action_board/invoke",
+        lease_ttl_sec=10,
+        heartbeat_interval_sec=5.0,
+        http_client=client,
+    )
+    try:
+        assert await host.reconcile_once() is True
+        reg_body = hub.register_calls[0]
+        assert reg_body["invoke"]["transport"] == "http_callback"
+        assert reg_body["invoke"]["url"] == "http://127.0.0.1:49123/providers/action_board/invoke"
+        cb_token = reg_body["invoke"]["bearerToken"]
+        assert isinstance(cb_token, str) and len(cb_token) >= 32
+        reg_id = host.active_registrations["action_board"]
+
+        valid_payload = {
+            "requestId": "req_cb_1",
+            "providerId": "action_board",
+            "registrationId": reg_id,
+            "toolId": "list_items",
+            "arguments": {},
+            "caller": _verified_caller(),
+            "timeoutMs": 15000,
+        }
+
+        status, _ = await host.handle_http_callback(
+            provider_id="action_board",
+            authorization_header=None,
+            payload=valid_payload,
+        )
+        assert status == 401
+
+        status, _ = await host.handle_http_callback(
+            provider_id="action_board",
+            authorization_header="Bearer wrong-token",
+            payload=valid_payload,
+        )
+        assert status == 403
+
+        status, _ = await host.handle_http_callback(
+            provider_id="action_board",
+            authorization_header=f"Bearer {cb_token}",
+            payload={**valid_payload, "registrationId": "reg_stale"},
+        )
+        assert status == 409
+
+        status, body = await host.handle_http_callback(
+            provider_id="action_board",
+            authorization_header=f"Bearer {cb_token}",
+            payload=valid_payload,
+        )
+        assert status == 200
+        assert body["registrationId"] == reg_id
+        assert body["isError"] is False
+        assert body["structuredContent"]["total"] == 0
+    finally:
+        await host.stop()
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_env_disable_opt_out(monkeypatch: pytest.MonkeyPatch, action_board_registry: PluginToolRegistry) -> None:
+    monkeypatch.setenv("LENS_DISABLE_MCP_HUB_PROVIDER", "1")
+    try:
+        host = await start_mcp_hub_providers(registry=action_board_registry)
+        assert host is None
+    finally:
+        await stop_mcp_hub_providers()
+
+
+def test_build_hub_tool_spec_matches_slice_2b_fields(action_board_registry: PluginToolRegistry) -> None:
+    catalogs = action_board_registry.provider_catalogs()
+    assert list(catalogs) == ["action_board"]
+    snap = catalogs["action_board"]
+    assert snap.display_name == "Action Board"
+    assert snap.version == "0.1.0"
+    specs = [build_hub_tool_spec(t) for t in snap.tools]
+    assert len(specs) == 9
+    for spec in specs:
+        assert set(spec.keys()) <= {
+            "id",
+            "title",
+            "description",
+            "inputSchema",
+            "outputSchema",
+            "effect",
+            "annotations",
+            "resourceScope",
+            "timeoutMs",
+        }
+        assert "__" not in spec["id"]
+        assert spec["inputSchema"]["type"] == "object"
+
+
+@pytest.mark.asyncio
+async def test_hub_restart_same_port_same_admin_token_new_pid_reregisters(
+    tmp_path: Path,
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    """Real nexus mcp-hub persists admin.token across restarts; new pid must still trigger re-register."""
+    state_dir = tmp_path / "mcp-hub-pid"
+    _write_hub_state(state_dir, admin_base_url="http://127.0.0.1:4102", admin_token="adm_persist", pid=5001)
+    hub = FakeMcpHub(base_url="http://127.0.0.1:4102", admin_token="adm_persist")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(hub.handle), trust_env=False)
+
+    host = McpHubProviderHost(
+        action_board_registry,
+        state_dir=state_dir,
+        transport="http_callback",
+        callback_url="http://127.0.0.1:49124/cb",
+        lease_ttl_sec=30,
+        heartbeat_interval_sec=30.0,
+        http_client=client,
+    )
+    try:
+        assert await host.reconcile_once() is True
+        reg_1 = host.active_registrations["action_board"]
+
+        # Hub restarts on the same port and with the same persisted admin.token, wiping in-memory providers.
+        hub.reset_for_restart(base_url="http://127.0.0.1:4102", admin_token="adm_persist")
+        _write_hub_state(state_dir, admin_base_url="http://127.0.0.1:4102", admin_token="adm_persist", pid=5002)
+
+        assert await host.reconcile_once() is True
+        reg_2 = host.active_registrations["action_board"]
+        assert reg_2 != reg_1
+        assert "action_board" in hub.providers
+    finally:
+        await host.stop()
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_polled_invocations_both_complete(
+    tmp_path: Path,
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    state_dir = tmp_path / "mcp-hub-concurrent"
+    _write_hub_state(state_dir, admin_base_url="http://127.0.0.1:4120", admin_token="adm_conc", pid=6001)
+    hub = FakeMcpHub(base_url="http://127.0.0.1:4120", admin_token="adm_conc")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(hub.handle), trust_env=False)
+
+    host = McpHubProviderHost(
+        action_board_registry,
+        state_dir=state_dir,
+        lease_ttl_sec=10,
+        heartbeat_interval_sec=5.0,
+        poll_wait_ms=100,
+        http_client=client,
+    )
+    try:
+        host.start()
+        for _ in range(50):
+            if "action_board" in host.active_registrations:
+                break
+            await asyncio.sleep(0.02)
+        reg_id = host.active_registrations["action_board"]
+
+        e1 = hub.enqueue_invocation(
+            "action_board",
+            {
+                "requestId": "req_c1",
+                "providerId": "action_board",
+                "registrationId": reg_id,
+                "toolId": "create_item",
+                "arguments": {"projectId": "proj-c", "title": "First concurrent"},
+                "caller": _verified_caller(agent_id="a_1", name="AgentOne"),
+                "timeoutMs": 15000,
+            },
+        )
+        e2 = hub.enqueue_invocation(
+            "action_board",
+            {
+                "requestId": "req_c2",
+                "providerId": "action_board",
+                "registrationId": reg_id,
+                "toolId": "create_item",
+                "arguments": {"projectId": "proj-c", "title": "Second concurrent"},
+                "caller": _verified_caller(agent_id="a_2", name="AgentTwo"),
+                "timeoutMs": 15000,
+            },
+        )
+        await asyncio.wait_for(asyncio.gather(e1.wait(), e2.wait()), timeout=3.0)
+        assert hub.submitted_results["req_c1"]["isError"] is False
+        assert hub.submitted_results["req_c2"]["isError"] is False
+        assert hub.submitted_results["req_c1"]["structuredContent"]["createdByAgentName"] == "AgentOne"
+        assert hub.submitted_results["req_c2"]["structuredContent"]["createdByAgentName"] == "AgentTwo"
+    finally:
+        await host.stop()
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_electron_bridge_mcp_hub_provider_lifecycle_hooks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lens import electron_bridge
+    from lens.plugin.mcp_hub_provider import get_mcp_hub_provider_host
+
+    monkeypatch.delenv("LENS_DISABLE_MCP_HUB_PROVIDER", raising=False)
+    monkeypatch.setenv("LENS_MCP_HUB_STATE_DIR", str(tmp_path / "absent-hub"))
+    await stop_mcp_hub_providers()
+    try:
+        await electron_bridge._start_mcp_hub_providers(FakeAppHandle())
+        assert get_mcp_hub_provider_host() is not None
+    finally:
+        await electron_bridge._stop_mcp_hub_providers()
+    assert get_mcp_hub_provider_host() is None

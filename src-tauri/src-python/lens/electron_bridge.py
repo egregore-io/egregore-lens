@@ -388,7 +388,11 @@ async def main() -> None:
     logger.info("[electron-bridge] ready — %d commands registered", len(_REGISTRY))
     app_handle = ElectronAppHandle()
     await _start_comment_reply_door(app_handle)
-    await read_stdin(app_handle)
+    await _start_mcp_hub_providers(app_handle)
+    try:
+        await read_stdin(app_handle)
+    finally:
+        await _stop_mcp_hub_providers()
 
 
 async def _start_comment_reply_door(app_handle: ElectronAppHandle) -> None:
@@ -404,6 +408,30 @@ async def _start_comment_reply_door(app_handle: ElectronAppHandle) -> None:
         logger.info("[electron-bridge] comment reply door: %s %s", status.state, status.reason)
     except Exception:  # noqa: BLE001 - never take the bridge down
         logger.warning("[electron-bridge] comment reply door failed to start", exc_info=True)
+
+
+async def _start_mcp_hub_providers(app_handle: ElectronAppHandle) -> None:
+    """Publish manifest-declared plugin MCP tools to the local Nexus MCP Hub.
+
+    Optional: when the hub is offline or unavailable, Lens keeps running and
+    the background supervisor retries cleanly until the hub becomes ready."""
+    try:
+        from lens.plugin.mcp_hub_provider import start_mcp_hub_providers
+
+        host = await start_mcp_hub_providers(app_handle)
+        if host is not None:
+            logger.info("[electron-bridge] MCP hub dynamic provider host started")
+    except Exception:  # noqa: BLE001 - never take the bridge down
+        logger.warning("[electron-bridge] MCP hub provider host failed to start", exc_info=True)
+
+
+async def _stop_mcp_hub_providers() -> None:
+    try:
+        from lens.plugin.mcp_hub_provider import stop_mcp_hub_providers
+
+        await stop_mcp_hub_providers()
+    except Exception:  # noqa: BLE001 - shutdown best-effort
+        logger.warning("[electron-bridge] MCP hub provider host stop failed", exc_info=True)
 
 
 # ---------------------------------------------------------------------------

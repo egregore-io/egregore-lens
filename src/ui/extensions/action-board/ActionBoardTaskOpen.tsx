@@ -242,16 +242,23 @@ export function TaskCriteria({ text }: { text: string }) {
 }
 
 /** The tickets above a task that stands on its own, root first: each opens. */
-export function TaskPath({ path, onOpen, progress = null }: {
+export function TaskPath({ path, onOpen, progress = null, position = null }: {
   path: readonly ActionItem[];
   onOpen: (item: ActionItem) => void;
   /** The story's own subtasks done out of total, at the end of the line (the mock-up, screen 10). */
   progress?: { done: number; total: number } | null;
+  /**
+   * This ticket's place among its story's subtasks (v27's story strip, C-120):
+   * the line reads "Subtask of <story>" and ends with "2 of 5".
+   */
+  position?: { index: number; total: number } | null;
 }) {
   if (!path.length) return null;
+  const story = path.at(-1)!;
   return (
-    <nav className="lens-task-path" aria-label="Parent tasks">
+    <nav className="lens-task-path" aria-label="Parent tasks" data-strip={position ? "story" : undefined}>
       <CornerLeftUp aria-hidden="true" className="lens-project-action-glyph" />
+      {position ? <span className="lens-task-path-lead">Subtask of</span> : null}
       {path.map((item) => {
         const title = actionDisplayTitle(item);
         const step = (
@@ -271,6 +278,12 @@ export function TaskPath({ path, onOpen, progress = null }: {
         <span className="lens-task-path-progress" title={`${progress.done} of ${progress.total} subtasks done`}>
           <StatusRing status={progress.done === progress.total ? "done" : "todo"} />
           {progress.done}/{progress.total}
+        </span>
+      ) : null}
+      {position ? (
+        <span className="lens-task-path-position"
+          title={`Subtask ${position.index} of ${position.total} of ${story.ref ?? actionDisplayTitle(story)}`}>
+          {position.index} of {position.total}
         </span>
       ) : null}
     </nav>

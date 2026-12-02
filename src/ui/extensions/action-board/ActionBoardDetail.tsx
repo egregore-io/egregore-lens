@@ -51,10 +51,11 @@ import type { DraftField } from "./actionBoardDraft";
 import { revealBlock } from "./ActionBoardExpand";
 import { TicketTags, CopyAlias, Field, Pill, SelectField, StatusRing, statusTone } from "./ActionBoardShared";
 import {
-  CARD_SUBTASKS_SHOWN, SUBTASKS_SHOWN, TaskCriteria, TaskCut, TaskDescription, TaskMetaLine, TaskPath, TaskSubtasks,
+  CARD_SUBTASKS_SHOWN, SUBTASKS_SHOWN, TaskCriteria, TaskCut, TaskDescription, TaskMetaLine, TaskSubtasks,
   TaskTextField, TaskTitleField, type TaskOwnerControl,
 } from "./ActionBoardTaskOpen";
 import { ActionBoardAssociations, hasDraggedFilePath, LENS_FILE_PATH_MIME } from "./ActionBoardAssociations";
+import { TicketStoryStrip } from "./TicketStoryStrip";
 
 const DRAFT_FIELD_LABEL: Partial<Record<DraftField, string>> = {
   title: "Title",
@@ -355,7 +356,9 @@ export function ActionDetail({
       <div className="u-stack u-min-h-0">
         <div className="lens-board-detail-header" hidden={!showHeader}>
           {/* A task on its own: its story is the first line, above its title (the mock-up, screen 10). */}
-          {depth === 0 && showHeading && !form ? <TaskPath path={path} progress={pathProgress} onOpen={(item) => onOpenTask?.(item)} /> : null}
+          {depth === 0 && showHeading && !form && path.length ? (
+            <TicketStoryStrip ticketId={selected.id} path={path} progress={pathProgress} onOpen={(item) => onOpenTask?.(item)} />
+          ) : null}
           <div className="lens-board-detail-header-row u-row" data-inline-controls={!showHeading || undefined}>
             {showHeading && showBack && (
               <IconButton

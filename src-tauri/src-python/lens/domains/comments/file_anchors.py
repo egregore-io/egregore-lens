@@ -219,7 +219,7 @@ def relocate(
     # A long anchor may be stored truncated (keep its stored extent), while a
     # quoted highlight already proved on a narrower span keeps that proved span
     # across later edits instead of widening back to the full captured block.
-    narrowed_quote = has_quote and current_state == "placed" and current_span < height
+    narrowed_quote = has_quote and current_state in ("placed", "edited") and current_span < height
     span_len = current_span if narrowed_quote else height
     extent = current_span if narrowed_quote else max(height, current_span)
     hint = map_line(old_lines, new_lines, start_line) if old_lines is not None else start_line
@@ -405,6 +405,17 @@ def relocate(
                             index, size = similar
                             if matches_item(index):
                                 return at(index, "placed")
+                            if has_quote:
+                                restored_spans = _find_quote_spans(
+                                    quote or "",
+                                    new_lines[index:index + size],
+                                    keep_number=keep_quote_number,
+                                )
+                                if len(restored_spans) == 1:
+                                    q_start, q_end = restored_spans[0]
+                                    return Placement(index + q_start, index + q_end, "placed")
+                                if restored_spans:
+                                    return at(index, "placed")
                             start = index + 1
                             return Placement(start, _clamp(start + max(size, extent) - 1, start, last), "edited")
                     local_matches = [i for i in hunk_indices if matches_item(i)]

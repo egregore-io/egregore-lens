@@ -343,6 +343,49 @@ def test_r5_review_a_located_quote_stays_placed_after_unrelated_edit(doc):
     observe(doc)
     current = anchor_of(doc, thread.id)
     assert (current.start_line, current.end_line, current.state, current.change_ref) == (1, 1, "placed", None)
+
+
+def test_r6_followup_restored_quote_with_surrounding_context_rewrite_refreshes_placed(doc):
+    old = "Review the migration plan tomorrow.\n"
+    write(doc, old, 4_000_000_000)
+    thread = open_file_thread(file_subject(doc, 1, 1, old.rstrip(), "paragraph", quote="migration plan"))
+    observe(doc)
+    # 1) Change the quoted words themselves -> Edited.
+    write(doc, "Review the rollout plan tomorrow.\n", 5_000_000_000)
+    observe(doc)
+    edited = anchor_of(doc, thread.id)
+    assert (edited.start_line, edited.end_line, edited.state) == (1, 1, "edited")
+    assert edited.change_ref is not None
+    # 2) Restore the exact quoted words while also rewriting surrounding context -> back to Placed.
+    write(doc, "Review the migration plan today.\n", 6_000_000_000)
+    observe(doc)
+    restored = anchor_of(doc, thread.id)
+    assert (restored.start_line, restored.end_line, restored.state, restored.change_ref) == (1, 1, "placed", None)
+
+
+def test_r6_followup_narrowed_edited_quote_restored_with_context_rewrite_keeps_span_and_placed(doc):
+    before = "Intro sentence.\nKeep the migration plan clear.\nClosing sentence.\n"
+    write(doc, before, 4_000_000_000)
+    thread = open_file_thread(file_subject(doc, 1, 3, before.rstrip(), "paragraph", quote="migration plan"))
+    observe(doc)
+    # 1) Rewrite line 1 so the quote narrows to proved span L2..L2.
+    step1 = "Updated intro sentence.\nKeep the migration plan clear.\nClosing sentence.\n"
+    write(doc, step1, 5_000_000_000)
+    observe(doc)
+    narrowed = anchor_of(doc, thread.id)
+    assert (narrowed.start_line, narrowed.end_line, narrowed.state) == (2, 2, "placed")
+    # 2) Edit the quoted phrase itself on L2 -> Edited on L2..L2.
+    step2 = "Updated intro sentence.\nKeep the rollout plan clear.\nClosing sentence.\n"
+    write(doc, step2, 6_000_000_000)
+    observe(doc)
+    edited = anchor_of(doc, thread.id)
+    assert (edited.start_line, edited.end_line, edited.state) == (2, 2, "edited")
+    # 3) Restore the exact quote alongside surrounding context rewrite on L2 -> Placed on L2..L2.
+    step3 = "Updated intro sentence.\nKeep the migration plan crisp.\nClosing sentence.\n"
+    write(doc, step3, 7_000_000_000)
+    observe(doc)
+    restored = anchor_of(doc, thread.id)
+    assert (restored.start_line, restored.end_line, restored.state, restored.change_ref) == (2, 2, "placed", None)
 BUILD_ROW = "| Build the installer | Ada Lovelace |"
 SMOKE_ROW = "| Run the smoke tests | Grace Hopper |"
 NOTES_ROW = "| Publish release notes | Linus Torvalds |"

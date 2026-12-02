@@ -1244,7 +1244,38 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     }
   });
 
-  it("T-650: folds bare /compact user bubbles into subsequent compaction episodes, preserves gapBefore, and keeps /compact <note>", () => {
+  it("keeps an operator request separate from a neighboring automatic or unlabelled compaction", () => {
+    const ui = new NexusUi(makeFakeCtx());
+    const lane = ui.sessionLaneKey("paul");
+    ui.sessionStream.seed(lane, [
+      { id: "request", role: "operator", when: 1, text: "/compact", settled: true },
+      {
+        id: "auto",
+        role: "system",
+        channel: "compaction",
+        when: 2,
+        text: "",
+        compaction: { operationId: "automatic", phase: "ended", trigger: "auto" },
+      },
+      { id: "request-unlabelled", role: "operator", when: 3, text: "/compact", settled: true },
+      {
+        id: "unlabelled",
+        role: "system",
+        channel: "compaction",
+        when: 4,
+        text: "",
+        compaction: { operationId: "unlabelled", phase: "ended" },
+      },
+    ], false);
+    const rows = ui.sessionConversationRows("paul", "Earl");
+    expect(rows.map((row) => row.body)).toContain("/compact");
+    expect(rows.filter((row) => row.body === "/compact")).toHaveLength(2);
+    const unlabelledRow = rows.find((row) => row.compaction?.operationId === "unlabelled");
+    expect(unlabelledRow?.compaction?.trigger).toBeUndefined();
+    ui.dispose();
+  });
+
+  it("T-650: folds bare /compact user bubbles into subsequent manual compaction episodes, preserves gapBefore, and keeps /compact <note>", () => {
     const ctx = makeFakeCtx();
     const ui = new NexusUi(ctx);
     const makeSavedDoc = (
@@ -1293,16 +1324,18 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     const page2 = [
       // Bare /compact sits right after the unread gap (carries gapBefore: true)
       makeSavedDoc("b-1", 5, 1_700_000_010_000, "user_input", { text: "/compact" }),
-      // Unkeyed compaction missing trigger -> must receive gapBefore + default trigger: "manual"
-      makeSavedDoc("b-2", 6, 1_700_000_011_000, "thinking", {
-        status: "compaction",
-        phase: "pre",
-        text: "",
+      // Affirmatively manual compaction -> absorbs bare /compact and preserves gapBefore
+      makeSavedDoc("b-2", 6, 1_700_000_011_000, "compaction", {
+        operationId: "cmp-manual-1",
+        source: "claude-hook",
+        phase: "started",
+        trigger: "manual",
       }),
-      makeSavedDoc("b-3", 7, 1_700_000_015_000, "thinking", {
-        status: "compaction",
-        phase: "post",
-        text: "",
+      makeSavedDoc("b-3", 7, 1_700_000_015_000, "compaction", {
+        operationId: "cmp-manual-1",
+        source: "claude-hook",
+        phase: "ended",
+        trigger: "manual",
       }),
       // /compact <note> MUST stay visible even when followed by compaction
       makeSavedDoc("b-4", 8, 1_700_000_020_000, "user_input", { text: "/compact keep the API decisions" }),
@@ -1337,7 +1370,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     const compactions = rows.filter((r) => r.channel === "compaction");
     expect(compactions[0]?.compaction).toMatchObject({ phase: "ended", trigger: "manual" });
 
-    // Non-followingHistory mixed live+saved stream: bare /compact in live rows before live compaction folds cleanly too.
+    // Non-followingHistory mixed live+saved stream: bare /compact before affirmative manual compaction folds cleanly too.
     const paulLane = ui.sessionLaneKey("paul");
     ui.sessionStream.seed(
       paulLane,
@@ -1349,7 +1382,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
           channel: "compaction",
           when: 2,
           text: "",
-          compaction: { operationId: "cmp-live", phase: "ended" },
+          compaction: { operationId: "cmp-live", phase: "ended", trigger: "manual" },
         },
       ],
       false,

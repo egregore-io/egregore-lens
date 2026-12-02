@@ -868,7 +868,7 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       renderKind: NEXUS_SLASH_COMMAND_KIND,
       metadata: {
         source: "nexus-slash-command",
-        slashCommand: { command: "model", args: "claude-opus-4-6", phase: "done" },
+        slashCommand: { command: "model", args: "claude-opus-4-6", phase: "sent" },
       },
     });
     expect(byId.get("u-clear")).toMatchObject({
@@ -876,7 +876,7 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       renderKind: NEXUS_SLASH_COMMAND_KIND,
       metadata: {
         source: "nexus-slash-command",
-        slashCommand: { command: "clear", phase: "done" },
+        slashCommand: { command: "clear", phase: "sent" },
       },
     });
     expect(byId.get("u-compact-bare")).toMatchObject({
@@ -884,7 +884,7 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       renderKind: NEXUS_SLASH_COMMAND_KIND,
       metadata: {
         source: "nexus-slash-command",
-        slashCommand: { command: "compact", phase: "done" },
+        slashCommand: { command: "compact", phase: "sent" },
       },
     });
 
@@ -897,6 +897,32 @@ describe("buildNexusChatContract (session-lane suite)", () => {
     const assistantEcho = byId.get("a-clear");
     expect(assistantEcho).toMatchObject({ kind: "message", role: "assistant" });
     expect(assistantEcho).not.toHaveProperty("renderKind");
+  });
+
+  it("does not claim context was cleared when only the operator input is known", () => {
+    const contract = buildNexusChatContract({
+      chatPlane: chatPlane2,
+      mode: "session",
+      target: "hugo",
+      operatorName: "me",
+      inFlight: false,
+      onSubmit: async () => {},
+      rows: [
+        { ...ROWS[0], key: "clear-input-only", mine: true, channel: null, body: "/clear" },
+        {
+          ...ROWS[0],
+          key: "typed-no-phase",
+          mine: false,
+          channel: "command",
+          body: "/clear",
+          slashCommand: { command: "clear" },
+        },
+      ],
+    });
+    const row = contract.core.transcript.rows.find((r) => r.id === "clear-input-only");
+    expect(row && row.kind === "message" ? row.metadata?.slashCommand : undefined).not.toMatchObject({ phase: "done" });
+    const typedRow = contract.core.transcript.rows.find((r) => r.id === "typed-no-phase");
+    expect(typedRow && typedRow.kind === "message" ? typedRow.metadata?.slashCommand : undefined).not.toMatchObject({ phase: "done" });
   });
 
   it("T-650: keeps /model, /clear, and /compact on the channel renderer in thread and DM modes", () => {

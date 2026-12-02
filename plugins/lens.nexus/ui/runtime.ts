@@ -8840,10 +8840,11 @@ function isBareCompactBubble(row: HistoryRow): boolean {
 }
 
 /**
- * T-650: Folds bare `/compact` user bubbles into an immediately subsequent
- * `channel: "compaction"` episode within the same contiguous window, preserving
- * `gapBefore` and defaulting missing `compaction.trigger` to `"manual"`.
- * `/compact <note>` bubbles never match and stay visible.
+ * T-650: Fold bare `/compact` operator bubbles into an immediately following
+ * affirmatively-matched manual compaction episode (`compaction.trigger === "manual"`),
+ * preserving any `gapBefore` boundary. Automatic (`trigger: "auto"`) or unlabelled
+ * compactions never absorb a bare `/compact` request and never have a manual trigger
+ * invented from adjacency alone. `/compact <note>` bubbles stay visible.
  */
 function foldBareCompactBubbles(rows: HistoryRow[]): HistoryRow[] {
   let hasBareCompact = false;
@@ -8868,7 +8869,10 @@ function foldBareCompactBubbles(rows: HistoryRow[]): HistoryRow[] {
       const candidate = work[j]!;
       if (candidate.gapBefore) break;
       if (candidate.evidence) continue;
-      if (candidate.channel === "compaction") {
+      if (
+        candidate.channel === "compaction" &&
+        candidate.compaction?.trigger === "manual"
+      ) {
         compactionIndex = j;
       }
       break;
@@ -8878,14 +8882,6 @@ function foldBareCompactBubbles(rows: HistoryRow[]): HistoryRow[] {
       work[compactionIndex] = {
         ...target,
         ...(row.gapBefore ? { gapBefore: true } : {}),
-        ...(target.compaction
-          ? {
-              compaction: {
-                ...target.compaction,
-                trigger: target.compaction.trigger ?? "manual",
-              },
-            }
-          : {}),
       };
       continue;
     }

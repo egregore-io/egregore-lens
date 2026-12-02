@@ -289,7 +289,7 @@ export function toChatMessage(
     const slashCommand: NexusSlashCommandPayload = {
       command,
       ...(parsed && "args" in parsed && parsed.args ? { args: parsed.args } : {}),
-      ...(row.slashCommand?.phase ? { phase: row.slashCommand.phase } : { phase: "done" }),
+      phase: row.slashCommand?.phase ?? "sent",
       ...(row.slashCommand?.detail ? { detail: row.slashCommand.detail } : {}),
     };
     return {
@@ -531,7 +531,7 @@ export function buildNexusChatContract(options: {
           slashCommand: {
             command: controlCommand.command,
             ...(controlCommand.args ? { args: controlCommand.args } : {}),
-            phase: "done",
+            phase: "sent",
           },
         }
       : row;

@@ -40,6 +40,31 @@ describe("parseControlSlashCommand", () => {
 });
 
 describe("SlashCommandMarker", () => {
+  it("does not show a successful outcome for an explicitly failed or neutral sent command", () => {
+    const { rerender } = render(
+      <SlashCommandMarker
+        role="system"
+        content="/clear"
+        metadata={{ slashCommand: { command: "clear", phase: "failed" } }}
+      />,
+    );
+    const marker = screen.getByTestId("nexus-slash-command-marker");
+    expect(marker.getAttribute("data-state")).toBe("failed");
+    expect(marker.textContent).not.toContain("Context cleared");
+    expect(marker.textContent).toContain("Failed");
+
+    rerender(
+      <SlashCommandMarker
+        role="system"
+        content="/clear"
+        metadata={{ slashCommand: { command: "clear", phase: "sent" } }}
+      />,
+    );
+    const sent = screen.getByTestId("nexus-slash-command-marker");
+    expect(sent.getAttribute("data-state")).toBe("sent");
+    expect(sent.textContent).not.toContain("Context cleared");
+  });
+
   it("renders centred hairline separator for /model, /clear, running/done /compact, and failed commands", () => {
     const { rerender } = render(
       <SlashCommandMarker

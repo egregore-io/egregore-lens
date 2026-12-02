@@ -2,7 +2,7 @@ import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/c
 
 export const NEXUS_SLASH_COMMAND_KIND = "nexus_slash_command";
 
-export type NexusSlashCommandPhase = "running" | "done" | "failed";
+export type NexusSlashCommandPhase = "sent" | "running" | "done" | "failed";
 
 export type NexusSlashCommandPayload = {
   command: string;
@@ -32,8 +32,10 @@ export function parseControlSlashCommand(
 }
 
 function normalizePhase(raw: unknown): NexusSlashCommandPhase {
-  if (raw === "running" || raw === "failed" || raw === "done") return raw;
-  return "done";
+  if (raw === "sent" || raw === "running" || raw === "failed" || raw === "done") {
+    return raw;
+  }
+  return "sent";
 }
 
 function readSlashCommand(
@@ -61,9 +63,18 @@ function defaultDetailFor(
   detail: string | null | undefined,
   phase: NexusSlashCommandPhase,
 ): string | null {
+  if (phase === "failed") {
+    if (args && detail && detail !== args) return `${args} · ${detail}`;
+    if (detail) return detail;
+    if (args) return `${args} · Failed`;
+    return "Failed";
+  }
   if (args && detail && detail !== args) return `${args} · ${detail}`;
   if (detail) return detail;
   if (args) return args;
+  if (phase === "sent") {
+    return null;
+  }
   if (command === "clear") {
     return phase === "running" ? "Clearing context…" : "Context cleared";
   }

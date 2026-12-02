@@ -67,6 +67,7 @@ import {
 import {
   AuxActionCardFrame,
   AuxActionCardPager,
+  type AuxActionCardPressInput,
 } from "./AuxActionCardFrame";
 import { AuxNoticeStrip, type AuxNoticeStripTone } from "./AuxNoticeStrip";
 import {
@@ -86,25 +87,50 @@ import "./composer.css";
 /** T-479: the write-in box on every question card, in place of the harness description. */
 const WRITE_IN_PROMPT = "Type your own answer...";
 
+export type HeldControlPressInput = AuxActionCardPressInput;
+
+function normalizeActivationKey(key: string): " " | "Enter" | null {
+  if (key === " " || key === "Spacebar") return " ";
+  if (key === "Enter") return "Enter";
+  return null;
+}
+
 type HeldControlPress = {
   requestIdentity: string;
   action: string;
+  input: HeldControlPressInput | null;
   released: boolean;
 };
 
 type ControlPressGuard = {
-  beginPress(requestIdentity: string, action: string): void;
+  beginPress(
+    requestIdentity: string,
+    action: string,
+    input?: HeldControlPressInput,
+  ): void;
   consumeClick(requestIdentity: string, action: string): boolean;
 };
+
+function releaseMatchesHeldInput(
+  held: HeldControlPressInput | null,
+  released?: HeldControlPressInput,
+): boolean {
+  if (!released || !held) return true;
+  if (held.kind === "pointer" || released.kind === "pointer") {
+    return held.kind === released.kind;
+  }
+  return held.key === released.key;
+}
 
 export function useHeldControlPressGuard(): ControlPressGuard {
   const heldRef = useRef<HeldControlPress | null>(null);
   const clearTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const scheduleRelease = () => {
-      if (!heldRef.current) return;
-      heldRef.current.released = true;
+    const scheduleRelease = (released?: HeldControlPressInput) => {
+      const held = heldRef.current;
+      if (!held || !releaseMatchesHeldInput(held.input, released)) return;
+      held.released = true;
       if (clearTimerRef.current !== null) {
         window.clearTimeout(clearTimerRef.current);
       }
@@ -115,15 +141,23 @@ export function useHeldControlPressGuard(): ControlPressGuard {
         }
       }, 0);
     };
-    window.addEventListener("pointerup", scheduleRelease, true);
-    window.addEventListener("mouseup", scheduleRelease, true);
-    window.addEventListener("keyup", scheduleRelease, true);
-    window.addEventListener("blur", scheduleRelease);
+    const onPointerRelease = () => scheduleRelease({ kind: "pointer" });
+    const onKeyUp = (event: KeyboardEvent) => {
+      const key = normalizeActivationKey(event.key);
+      if (key) scheduleRelease({ kind: "key", key });
+    };
+    const onWindowBlur = () => scheduleRelease();
+    window.addEventListener("pointerup", onPointerRelease, true);
+    window.addEventListener("pointercancel", onPointerRelease, true);
+    window.addEventListener("mouseup", onPointerRelease, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onWindowBlur);
     return () => {
-      window.removeEventListener("pointerup", scheduleRelease, true);
-      window.removeEventListener("mouseup", scheduleRelease, true);
-      window.removeEventListener("keyup", scheduleRelease, true);
-      window.removeEventListener("blur", scheduleRelease);
+      window.removeEventListener("pointerup", onPointerRelease, true);
+      window.removeEventListener("pointercancel", onPointerRelease, true);
+      window.removeEventListener("mouseup", onPointerRelease, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onWindowBlur);
       if (clearTimerRef.current !== null) {
         window.clearTimeout(clearTimerRef.current);
         clearTimerRef.current = null;
@@ -133,12 +167,17 @@ export function useHeldControlPressGuard(): ControlPressGuard {
 
   return useMemo<ControlPressGuard>(
     () => ({
-      beginPress(requestIdentity, action) {
+      beginPress(requestIdentity, action, input) {
         if (clearTimerRef.current !== null) {
           window.clearTimeout(clearTimerRef.current);
           clearTimerRef.current = null;
         }
-        heldRef.current = { requestIdentity, action, released: false };
+        heldRef.current = {
+          requestIdentity,
+          action,
+          input: input ?? null,
+          released: false,
+        };
       },
       consumeClick(requestIdentity, action) {
         const held = heldRef.current;
@@ -1720,15 +1759,18 @@ function ControlRequestRow({
   ]);
 
   const guardedButtonProps = (action: string, onConfirmed: () => void) => ({
-    onPointerDown: () => pressGuard.beginPress(requestIdentity, action),
-    onMouseDown: () => pressGuard.beginPress(requestIdentity, action),
+    onPointerDown: () =>
+      pressGuard.beginPress(requestIdentity, action, { kind: "pointer" }),
+    onMouseDown: () =>
+      pressGuard.beginPress(requestIdentity, action, { kind: "pointer" }),
     onKeyDown: (event: ReactKeyboardEvent) => {
-      if (event.key !== " " && event.key !== "Enter") return;
+      const key = normalizeActivationKey(event.key);
+      if (!key) return;
       if (event.repeat) {
         event.preventDefault();
         return;
       }
-      pressGuard.beginPress(requestIdentity, action);
+      pressGuard.beginPress(requestIdentity, action, { kind: "key", key });
     },
     onClick: () => {
       if (!pressGuard.consumeClick(requestIdentity, action)) return;
@@ -2386,10 +2428,11 @@ function ControlRequestRow({
                 nextTitle="Next question"
                 countAriaLabel={`Question ${questionPageIndex + 1} of ${questionPages.length}`}
                 pendingFocusRef={pendingQuestionPagerFocusRef}
-                onPressStart={(dir) =>
+                onPressStart={(dir, input) =>
                   pressGuard.beginPress(
                     requestIdentity,
                     dir === "prev" ? "question-prev" : "question-next",
+                    input,
                   )
                 }
                 canActivate={(dir) =>

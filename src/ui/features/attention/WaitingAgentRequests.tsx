@@ -225,15 +225,16 @@ export function WaitingAgentToast({
   const inline = (request.kind === "command" || request.kind === "edit") && request.quickActions
     && (request.quickActions.allow || request.quickActions.deny);
   const guardedOpenProps = (action: "see" | "answer") => ({
-    onPointerDown: () => pressGuard.beginPress(request.key, action),
-    onMouseDown: () => pressGuard.beginPress(request.key, action),
+    onPointerDown: () => pressGuard.beginPress(request.key, action, { kind: "pointer" }),
+    onMouseDown: () => pressGuard.beginPress(request.key, action, { kind: "pointer" }),
     onKeyDown: (event: ReactKeyboardEvent) => {
-      if (event.key !== " " && event.key !== "Enter") return;
+      const key = event.key === "Spacebar" ? " " : event.key;
+      if (key !== " " && key !== "Enter") return;
       if (event.repeat) {
         event.preventDefault();
         return;
       }
-      pressGuard.beginPress(request.key, action);
+      pressGuard.beginPress(request.key, action, { kind: "key", key });
     },
     onClick: () => {
       if (!pressGuard.consumeClick(request.key, action)) return;

@@ -218,6 +218,8 @@ export function ExplorerSurface({
           onRefreshCleanPreview={explorer.refreshCleanPreview}
           leaveGuardRef={leaveGuardRef}
           fileComments={comments.margin}
+          ownerControl={comments.ownerControl}
+          ownershipBar={comments.ownershipBar}
           treeResizeHandle={
             sidePaneOpen ? (
               <ResizeHandle

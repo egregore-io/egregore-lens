@@ -1224,3 +1224,31 @@ project and freezes the admitted audience for retries. A bus receipt shows
 the note awaiting a return. A version-bearing reply to that discussion makes
 the return available to inspect, accept, or follow up. An edited anchor
 can be kept against the newer rendition.
+
+## Synthetic file ownership and batch send (T-660)
+
+The Files reader exposes a one-click `Owner` chip (`FileOwnerChip`) in the
+header and a Batch Send Bar (`FileOwnershipBar`) when unsent drafts exist,
+backed by `CommentsPort.getFileOwner` / `setFileOwner` / `listFileUnsent` /
+`prepareDeliveryBatch` / `recordBatchReceipt`:
+
+- **Exact owner resolution:** when a stored agent owner carries a persisted
+  exact `recipient` identity, `resolveOwnerTarget` matches only that exact
+  linked target and fails closed (`null`, showing "Owner not found") if it is
+  retired or unlinked rather than guessing a namesake. Handle-only lookup is
+  reserved for genuinely unbound legacy `.mockup-owner` records and requires a
+  unique match within the active project's linked targets.
+- **Individual compose vs Batch Send:** when ownership has settled to a live
+  linked agent owner, `useFileOwnership` sets `askerLinkId` to that owner so
+  individual comments default to it; when settled as human (`Earl`),
+  unassigned, or owner-not-found, `ownerDelivery` clears automatic PM/assignee
+  defaults so individual comments never auto-ping an unintended agent.
+- **Safe batch delivery:** `sendFileCommentsBatch` validates the 20,000-
+  character send limit before admitting any entry, reads full recipient context
+  (`listRecipientContext`, including removed tombstones) to prepare
+  `expectedMembership` identically to individual C40 Send, admits each eligible
+  unsent entry under C39/C40 preconditions, ratifies or replays one immutable
+  durable batch via `prepareDeliveryBatch` (skipping `delivery.send` when
+  already `accepted_by_bus`), delivers one Nexus DM with the bounded
+  `[A-Za-z0-9._:-]{1,128}` key, and records one atomic batch receipt across all
+  members via `recordBatchReceipt`.

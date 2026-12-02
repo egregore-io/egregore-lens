@@ -10,9 +10,12 @@ import {
   type CommentDecisionSummary,
   type CommentDeliveryRecipient,
   type CommentEntry,
+  type CommentDeliveryBatch,
   type CommentEntryPreview,
   type CommentEntryRecipient,
   type CommentFileChange,
+  type CommentFileOwner,
+  type CommentFileOwnerResult,
   type CommentLastSent,
   type CommentRecipientIdentity,
   type CommentReplier,
@@ -30,10 +33,16 @@ import {
   type CommentEntryView,
   type CommentExpectedMembershipView,
   type CommentLinkProof,
+  type CommentDeliveryBatchMemberInputView,
+  type CommentDeliveryBatchView,
   type CommentFileBlockKind,
   type CommentFileChangeView,
   type CommentFileLocationView,
+  type CommentFileOwnershipView,
+  type CommentFileOwnerView,
+  type CommentFileUnsentItemView,
   type CommentProvenance,
+  type CommentReceiptInputView,
   type CommentReceiptStateView,
   type CommentRecipientInput,
   type CommentLastSentView,
@@ -290,6 +299,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
           })),
           expectedWire(options?.expectedMembership),
           linksWire(options?.expectedLinks),
+          options?.forBatch,
         );
         return {
           entryId: result.entry_id,
@@ -335,6 +345,84 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
           olderChanges: result.before,
         };
       }),
+    ...(typeof runtime.getFileOwner === "function"
+      ? {
+          getFileOwner: (path: string) =>
+            call(async () => fileOwnershipView(await runtime.getFileOwner!(path))),
+        }
+      : {}),
+    ...(typeof runtime.setFileOwner === "function"
+      ? {
+          setFileOwner: (path: string, owner: CommentFileOwnerView | null) =>
+            call(async () =>
+              fileOwnershipView(
+                await runtime.setFileOwner!(path, owner ? fileOwnerWire(owner) : null),
+              ),
+            ),
+        }
+      : {}),
+    ...(typeof runtime.listFileUnsent === "function"
+      ? {
+          listFileUnsent: (path: string, options: { limit?: number } = {}) =>
+            call(async (): Promise<CommentFileUnsentItemView[]> => {
+              const result = await runtime.listFileUnsent!(path, options);
+              return result.items.map((item) => ({
+                thread: threadView(item.thread),
+                entry: entryView(item.entry),
+              }));
+            }),
+        }
+      : {}),
+    ...(typeof runtime.prepareDeliveryBatch === "function"
+      ? {
+          prepareDeliveryBatch: (args: {
+            path: string;
+            recipient: CommentRecipientInput;
+            recipientLabel: string;
+            messageBody: string;
+            members: readonly CommentDeliveryBatchMemberInputView[];
+            replayOnly?: boolean;
+          }) =>
+            call(async () => {
+              const result = await runtime.prepareDeliveryBatch!({
+                path: args.path,
+                recipient: {
+                  project_id: args.recipient.projectId,
+                  kind: args.recipient.kind,
+                  source: args.recipient.source,
+                  target_id: args.recipient.targetId,
+                },
+                recipient_label: args.recipientLabel,
+                message_body: args.messageBody,
+                members: args.members.map((member) => ({
+                  entry_recipient_id: member.entryRecipientId,
+                  thread_id: member.threadId,
+                  entry_id: member.entryId,
+                })),
+                ...(args.replayOnly ? { replay_only: true } : {}),
+              });
+              return {
+                batch: result.batch ? deliveryBatchView(result.batch) : null,
+                replayed: Boolean(result.replayed),
+              };
+            }),
+        }
+      : {}),
+    ...(typeof runtime.recordBatchReceipt === "function"
+      ? {
+          recordBatchReceipt: (batchId: string, receipt: CommentReceiptInputView) =>
+            call(async () =>
+              deliveryBatchView(
+                await runtime.recordBatchReceipt!(
+                  batchId,
+                  receipt.state === "accepted_by_bus"
+                    ? { state: receipt.state, provider_id: receipt.providerId, message_id: receipt.messageId }
+                    : { state: receipt.state, detail: receipt.detail },
+                ),
+              ),
+            ),
+        }
+      : {}),
     subscribe: (listener) => subscribeToChanges(runtime, listener),
   };
 }
@@ -478,6 +566,82 @@ function fileChangeView(change: CommentFileChange): CommentFileChangeView {
       fromLines: [item.from_start, item.from_end],
       toLines: [item.to_start, item.to_end],
     })),
+  };
+}
+
+function fileOwnerWire(owner: CommentFileOwnerView): CommentFileOwner {
+  return {
+    kind: owner.kind,
+    id: owner.id,
+    label: owner.label,
+    recipient: owner.recipient
+      ? {
+          project_id: owner.recipient.projectId,
+          kind: owner.recipient.kind,
+          source: owner.recipient.source,
+          target_id: owner.recipient.targetId,
+        }
+      : null,
+  };
+}
+
+function fileOwnershipView(result: CommentFileOwnerResult): CommentFileOwnershipView {
+  const owner = result.owner
+    ? {
+        kind: result.owner.kind === "human" ? ("human" as const) : ("agent" as const),
+        id: result.owner.id,
+        label: result.owner.label,
+        recipient: result.owner.recipient
+          ? {
+              projectId: result.owner.recipient.project_id,
+              kind: result.owner.recipient.kind,
+              source: result.owner.recipient.source,
+              targetId: result.owner.recipient.target_id,
+            }
+          : null,
+      }
+    : null;
+  return {
+    path: result.path,
+    storageKind: "record",
+    owner,
+    source:
+      result.source === "record" || result.source === "mockup_owner"
+        ? result.source
+        : "none",
+    projectId: typeof result.project_id === "string" && result.project_id ? result.project_id : null,
+  };
+}
+
+function deliveryBatchView(batch: CommentDeliveryBatch): CommentDeliveryBatchView {
+  const state =
+    batch.state === "accepted_by_bus" || batch.state === "failed" || batch.state === "unknown"
+      ? batch.state
+      : "pending";
+  return {
+    id: batch.id,
+    path: batch.path,
+    idempotencyKey: batch.idempotency_key,
+    recipient: {
+      projectId: batch.recipient.project_id,
+      kind: batch.recipient.kind,
+      source: batch.recipient.source,
+      targetId: batch.recipient.target_id,
+    },
+    recipientLabel: batch.recipient_label,
+    messageBody: batch.message_body,
+    state,
+    providerId: batch.provider_id ?? null,
+    messageId: batch.message_id ?? null,
+    detail: batch.detail ?? "",
+    members: (Array.isArray(batch.members) ? batch.members : []).map((member) => ({
+      ordinal: member.ordinal,
+      entryRecipientId: member.entry_recipient_id,
+      threadId: member.thread_id,
+      entryId: member.entry_id,
+    })),
+    createdAt: batch.created_at,
+    updatedAt: batch.updated_at,
   };
 }
 

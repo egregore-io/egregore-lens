@@ -21,8 +21,16 @@ import {
 } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
-import type { CommentCursor, CommentFilePlacement, CommentSubjectInput, CommentThreadView, CommentsPort } from "@/ports/comments/CommentsPort";
+import type {
+  CommentCursor,
+  CommentFileOwnerView,
+  CommentFilePlacement,
+  CommentSubjectInput,
+  CommentThreadView,
+  CommentsPort,
+} from "@/ports/comments/CommentsPort";
 import { CommentThreads } from "./CommentThreads";
+import { formatOwnerDisplay } from "./useFileOwnership";
 import { CODE_LINE_REFUSALS, codeLineRefusal } from "./codeLineComments";
 import {
   detachedListItem,
@@ -77,6 +85,12 @@ export type FileCommentPanelProps = {
    * failure is unreadable.
    */
   readSaved?: () => Promise<{ contents: string; truncated: boolean; contentHash?: string | null } | null>;
+  /** Current file owner when known (shows the pending draft recipient pill). */
+  fileOwner?: CommentFileOwnerView | null;
+  /** True when file ownership has settled so an absent owner shows the no-owner guard pill. */
+  fileOwnerSettled?: boolean;
+  /** True when an agent file owner resolves to a live linked target in this project. */
+  fileOwnerResolved?: boolean;
   onClose: () => void;
   /** Open another view of this file's comments (its change log entry). */
   onFocus: (focus: FileCommentFocus) => void;
@@ -113,7 +127,7 @@ function rowsOfOneTable(blocks: readonly SourceBlock[], placement: CommentFilePl
 }
 
 export function FileCommentPanel({
-  focus, marks, port, delivery, projectId, contents, contentHash, truncated, sourceBlocked, readSaved, onClose, onFocus,
+  focus, marks, port, delivery, projectId, contents, contentHash, truncated, sourceBlocked, readSaved, fileOwner = null, fileOwnerSettled = false, fileOwnerResolved = true, onClose, onFocus,
 }: FileCommentPanelProps) {
   const { block, blocks, placement, path, threadAlias } = focus;
   const subject = useMemo<CommentSubjectInput>(
@@ -274,6 +288,39 @@ export function FileCommentPanel({
           <X aria-hidden="true" />
         </IconButton>
       </header>
+      {fileOwnerSettled ? (
+        <div
+          className="lens-file-owner-draft-pill"
+          data-state={
+            !fileOwner || (fileOwner.kind === "agent" && !fileOwnerResolved)
+              ? "warning"
+              : fileOwner.kind === "human"
+                ? "human"
+                : "agent"
+          }
+        >
+          <span
+            className="lens-file-owner-dot"
+            data-state={
+              !fileOwner || (fileOwner.kind === "agent" && !fileOwnerResolved)
+                ? "warning"
+                : fileOwner.kind === "human"
+                  ? "human"
+                  : "agent"
+            }
+            aria-hidden="true"
+          />
+          <span>
+            {!fileOwner
+              ? "Draft · needs owner"
+              : fileOwner.kind === "human"
+                ? `Draft · local note (owner: ${fileOwner.label || "Earl"})`
+                : !fileOwnerResolved
+                  ? `Draft · owner not found (${formatOwnerDisplay(fileOwner)})`
+                  : `Draft · goes to ${formatOwnerDisplay(fileOwner)}`}
+          </span>
+        </div>
+      ) : null}
       {moved.map(({ thread }) => {
         const location = thread.location!;
         const drifted = originalOnly || location.state === "drifted";

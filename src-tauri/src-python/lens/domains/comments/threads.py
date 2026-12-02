@@ -1484,6 +1484,12 @@ def delete_subject_threads(conn: Any, kind: str, key: str, label: str, *, delete
     snapshots = f"SELECT id FROM comment_entry_recipients WHERE entry_id IN ({entries})"
     # Capabilities and admissions go first, in the same transaction: a deleted
     # target can never accept a reply and is never recreated.
+    conn.execute(f"DELETE FROM comment_dispatch_claims WHERE entry_recipient_id IN ({snapshots})", (kind, key))
+    conn.execute(f"DELETE FROM comment_delivery_batch_members WHERE entry_recipient_id IN ({snapshots})", (kind, key))
+    conn.execute(
+        "DELETE FROM comment_delivery_batches "
+        "WHERE id NOT IN (SELECT DISTINCT batch_id FROM comment_delivery_batch_members)"
+    )
     conn.execute(f"DELETE FROM comment_reply_capabilities WHERE thread_id IN ({threads})", (kind, key))
     conn.execute(f"DELETE FROM comment_entry_admissions WHERE thread_id IN ({threads})", (kind, key))
     conn.execute(f"DELETE FROM comment_entry_receipts WHERE entry_recipient_id IN ({snapshots})", (kind, key))

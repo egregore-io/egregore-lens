@@ -14,6 +14,25 @@ export {
 } from "./codeLineComments";
 export { FileCommentMarks, type FileCommentMarksProps } from "./FileCommentMarks";
 export { FileCommentPanel, type FileCommentPanelProps } from "./FileCommentPanel";
+export { FileOwnerChip, type FileOwnerChipProps } from "./FileOwnerChip";
+export { FileOwnershipBar, type FileOwnershipBarProps } from "./FileOwnershipBar";
+export {
+  formatOwnerDisplay,
+  HUMAN_OWNER_EARL,
+  resolveOwnerTarget,
+  useFileOwnership,
+  type FileOwnershipController,
+} from "./useFileOwnership";
+export {
+  batchIdempotencyKey,
+  formatBatchCommentMessage,
+  sendFileCommentsBatch,
+  unsentFileComments,
+  type AdmittedBatchItem,
+  type FileBatchSendResult,
+  type UnsentFileComment,
+} from "./batchSendFileComments";
+export { canDeliver } from "./useCommentThreads";
 export { useFileComments, type FileCommentMark, type FileCommentsState } from "./useFileComments";
 export {
   detachedListItem,

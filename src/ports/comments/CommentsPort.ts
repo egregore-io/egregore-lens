@@ -110,6 +110,65 @@ export type CommentFileChangesPageView = {
   olderChanges: number | null;
 };
 
+/** One file's synthetic comment-routing owner: either a linked/named agent or a human (e.g. Earl). */
+export type CommentFileOwnerView = {
+  kind: "agent" | "human";
+  id: string;
+  label: string;
+  recipient?: CommentRecipientInput | null;
+};
+
+/** Resolved file ownership stored in Lens's own database (with legacy .mockup-owner fallback). */
+export type CommentFileOwnershipView = {
+  path: string;
+  storageKind: "record";
+  owner: CommentFileOwnerView | null;
+  source: "record" | "mockup_owner" | "none";
+  projectId: string | null;
+};
+
+/** One open unsent local user comment on a file (including earlier drafts on multi-entry threads). */
+export type CommentFileUnsentItemView = {
+  thread: CommentThreadView;
+  entry: CommentEntryView;
+};
+
+/** One member snapshot frozen into a durable batch delivery attempt. */
+export type CommentDeliveryBatchMemberInputView = {
+  entryRecipientId: string;
+  threadId: string;
+  entryId: string;
+};
+
+export type CommentDeliveryBatchMemberView = {
+  ordinal: number;
+  entryRecipientId: string;
+  threadId: string;
+  entryId: string;
+};
+
+/** One durable, immutable batch delivery attempt (C39/C40). */
+export type CommentDeliveryBatchView = {
+  id: string;
+  path: string;
+  idempotencyKey: string;
+  recipient: CommentRecipientInput;
+  recipientLabel: string;
+  messageBody: string;
+  state: "pending" | "accepted_by_bus" | "failed" | "unknown";
+  providerId: string | null;
+  messageId: string | null;
+  detail: string;
+  members: CommentDeliveryBatchMemberView[];
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type CommentDeliveryBatchPrepareResultView = {
+  batch: CommentDeliveryBatchView | null;
+  replayed: boolean;
+};
+
 /**
  * What a thread is about, as the host knows it. `alias` and `title` on a task
  * are display hints for the subject chip only; they are never stored.
@@ -481,7 +540,7 @@ export interface CommentsPort {
     entryId: string,
     recipients: readonly { threadRecipientId: string; label: string }[],
     /** For a NEW admission only (a frozen replay ignores it), as on `addRecipient`. */
-    options?: CommentWritePreconditions,
+    options?: CommentWritePreconditions & { forBatch?: boolean },
   ): Promise<CommentAdmissionView>;
   /** Record the provider's answer for one admitted recipient. */
   recordReceipt?(snapshotId: string, receipt: CommentReceiptInputView): Promise<void>;
@@ -495,6 +554,29 @@ export interface CommentsPort {
     path: string,
     options?: { olderThan?: number; limit?: number },
   ): Promise<CommentFileChangesPageView>;
+  /** File ownership: read the file's synthetic owner from Lens's store. */
+  getFileOwner?(path: string): Promise<CommentFileOwnershipView>;
+  /** File ownership: assign or clear the file's synthetic owner in Lens's store. */
+  setFileOwner?(
+    path: string,
+    owner: CommentFileOwnerView | null,
+  ): Promise<CommentFileOwnershipView>;
+  /** File batch delivery: enumerate all unsent open local user comments for a file. */
+  listFileUnsent?(path: string, options?: { limit?: number }): Promise<CommentFileUnsentItemView[]>;
+  /** File batch delivery: ratify or replay one immutable durable batch attempt. */
+  prepareDeliveryBatch?(args: {
+    path: string;
+    recipient: CommentRecipientInput;
+    recipientLabel: string;
+    messageBody: string;
+    members: readonly CommentDeliveryBatchMemberInputView[];
+    replayOnly?: boolean;
+  }): Promise<CommentDeliveryBatchPrepareResultView>;
+  /** File batch delivery: atomically link one delivery outcome to every member of a durable batch. */
+  recordBatchReceipt?(
+    batchId: string,
+    receipt: CommentReceiptInputView,
+  ): Promise<CommentDeliveryBatchView>;
   /** Committed changes; the returned function is idempotent. */
   subscribe(listener: (change: CommentsChange) => void): () => void;
 }

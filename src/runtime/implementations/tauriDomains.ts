@@ -1083,6 +1083,65 @@ export interface CommentFileChangesListResult {
   before: number | null;
 }
 
+export interface CommentFileOwner {
+  kind: "agent" | "human";
+  id: string;
+  label: string;
+  recipient?: CommentRecipientIdentity | null;
+}
+
+export interface CommentFileOwnerResult {
+  path: string;
+  storage_kind: "record";
+  owner: CommentFileOwner | null;
+  source: "record" | "mockup_owner" | "none";
+  project_id: string | null;
+}
+
+export interface CommentFileUnsentItem {
+  thread: CommentThread;
+  entry: CommentEntry;
+}
+
+export interface CommentFileUnsentListResult {
+  path: string;
+  items: CommentFileUnsentItem[];
+}
+
+export interface CommentDeliveryBatchMemberInput {
+  entry_recipient_id: string;
+  thread_id: string;
+  entry_id: string;
+}
+
+export interface CommentDeliveryBatchMember {
+  ordinal: number;
+  entry_recipient_id: string;
+  thread_id: string;
+  entry_id: string;
+}
+
+export interface CommentDeliveryBatch {
+  id: string;
+  path: string;
+  idempotency_key: string;
+  recipient: CommentRecipientIdentity;
+  recipient_label: string;
+  message_body: string;
+  state: "pending" | "accepted_by_bus" | "failed" | "unknown";
+  provider_id: string | null;
+  message_id: string | null;
+  detail: string;
+  members: CommentDeliveryBatchMember[];
+  created_at: number;
+  updated_at: number;
+}
+
+export interface CommentDeliveryBatchPrepareResult {
+  batch: CommentDeliveryBatch | null;
+  replayed: boolean;
+}
+
 /** An opaque project runtime-link identity; stored verbatim, never resolved. */
 export interface CommentRecipientIdentity {
   project_id: string;
@@ -2433,6 +2492,7 @@ export async function admitComment(
   recipients: CommentAdmitRecipient[],
   expected_membership?: CommentExpectedMembership,
   expected_links?: CommentExpectedLink[],
+  for_batch?: boolean,
 ): Promise<CommentEntryAdmitResult> {
   const result = (await invokeBackend<CommentEntryAdmitResult>("comments.entry_admit", {
     entry_id,
@@ -2442,6 +2502,7 @@ export async function admitComment(
     })),
     ...(expected_membership ? { expected_membership } : {}),
     ...(expected_links ? { expected_links } : {}),
+    ...(for_batch ? { for_batch: true } : {}),
   })) as Partial<CommentEntryAdmitResult> | null;
   return {
     entry_id: result?.entry_id ?? entry_id,
@@ -2485,6 +2546,56 @@ export async function listCommentFileChanges(
     changes: Array.isArray(result?.changes) ? result.changes : [],
     before: typeof result?.before === "number" ? result.before : null,
   };
+}
+
+/** Read a file's synthetic owner from Lens's store (with read-only legacy .mockup-owner fallback). */
+export function getCommentFileOwner(path: string): Promise<CommentFileOwnerResult> {
+  return invokeBackend<CommentFileOwnerResult>("comments.file_owner_get", { path });
+}
+
+/** Assign or clear a file's synthetic owner in Lens's store (never mutates files on disk). */
+export function setCommentFileOwner(
+  path: string,
+  owner: CommentFileOwner | null,
+): Promise<CommentFileOwnerResult> {
+  return invokeBackend<CommentFileOwnerResult>("comments.file_owner_set", {
+    path,
+    owner,
+  });
+}
+
+/** Enumerate all unsent open local user comments for a file (including earlier drafts on multi-entry threads). */
+export function listCommentFileUnsent(
+  path: string,
+  options: { limit?: number } = {},
+): Promise<CommentFileUnsentListResult> {
+  return invokeBackend<CommentFileUnsentListResult>("comments.file_unsent_list", {
+    path,
+    ...definedArgs(options),
+  });
+}
+
+/** Ratify or replay one immutable durable batch delivery attempt for admitted file comments. */
+export function prepareCommentDeliveryBatch(args: {
+  path: string;
+  recipient: CommentRecipientIdentity;
+  recipient_label: string;
+  message_body: string;
+  members: CommentDeliveryBatchMemberInput[];
+  replay_only?: boolean;
+}): Promise<CommentDeliveryBatchPrepareResult> {
+  return invokeBackend<CommentDeliveryBatchPrepareResult>("comments.batch_prepare", args);
+}
+
+/** Atomically link one delivery outcome to every member snapshot of a durable batch. */
+export function recordCommentBatchReceipt(
+  batch_id: string,
+  receipt: CommentReceiptInput,
+): Promise<CommentDeliveryBatch> {
+  return invokeBackend<CommentDeliveryBatch>("comments.batch_record_receipt", {
+    batch_id,
+    ...receipt,
+  });
 }
 
 export async function updateProject(

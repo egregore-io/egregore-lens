@@ -148,6 +148,8 @@ export function FileViewer({
   onRefreshCleanPreview,
   leaveGuardRef,
   fileComments,
+  ownerControl,
+  ownershipBar,
   renderReview,
 }: {
   renderReview?: (file: WorkspaceFileReadResult, kind: "pdf" | "image" | "html") => ReactNode;
@@ -218,6 +220,10 @@ export function FileViewer({
   leaveGuardRef?: MutableRefObject<FileViewerLeaveGuard | null>;
   /** Comment margin for the rendered Markdown of this file (its panel is the host's side pane). */
   fileComments?: FileReaderComments | null;
+  /** Optional one-click File Owner chip in the file header (T-660). */
+  ownerControl?: ReactNode;
+  /** Optional Batch Send Bar shown below the file header when drafts are pending (T-660). */
+  ownershipBar?: ReactNode;
 }) {
   const [viewModesByPath, setViewModesByPath] = useState<Record<string, FileViewMode>>({});
   const [allowedRemoteHtmlByPath, setAllowedRemoteHtmlByPath] = useState<Record<string, boolean>>({});
@@ -962,6 +968,7 @@ export function FileViewer({
             busy: headerBusy,
             findAvailable: openFind !== null,
             editDisabledReason: editDisabled ? editTitle : null,
+            ownerControl: versionPreview ? null : ownerControl,
             placementControl,
             onExportPdf: onExportPdfAction,
             onOpenDefault: onSeatedOpenDefaultAction,
@@ -980,7 +987,9 @@ export function FileViewer({
       onExportPdfAction,
       onSeatedOpenDefaultAction,
       openFind,
+      ownerControl,
       placementControl,
+      versionPreview,
     ],
   );
   const frameOwnsMode = useSurfaceHeader(frameDecl);
@@ -1296,6 +1305,9 @@ export function FileViewer({
                 <span>Read-only · {staticReadOnlyReason}</span>
               </span>
             ) : null}
+            {!frameOwnsMode && !versionPreview && ownerControl ? (
+              <div className="file-mode-owner">{ownerControl}</div>
+            ) : null}
             {!frameOwnsMode && placementControl ? (
               <div className="file-mode-placement">{placementControl}</div>
             ) : null}
@@ -1336,6 +1348,7 @@ export function FileViewer({
           </div>
         </div>
       ) : null}
+      {!loading && !error && !versionPreview && displayedFile ? ownershipBar : null}
       {versionPreview && onBackToCurrentVersion && onToggleVersionCompare && onBeginVersionRestore && onCancelVersionRestore && onConfirmVersionRestore ? (
         <FileVersionPreviewBar
           preview={versionPreview}

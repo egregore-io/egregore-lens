@@ -37,12 +37,17 @@ const MEMBER_LIVE: NexusMember = {
   currentWork: null,
 };
 
+const INC_OLD = { id: `ri_${"a".repeat(64)}`, startedAt: 100 };
+const INC_NEW = { id: `ri_${"b".repeat(64)}`, startedAt: 200 };
+
 const RUNTIME_LIVE: NexusRuntime = {
   agentId: "a_rook",
   runtimeId: "s_rook",
   active: true,
   presence: "online",
   harness: "claude",
+  incarnation: INC_OLD,
+  incarnationRevision: 1,
 };
 
 const RUNTIME_OPERATOR_STOPPED: NexusRuntime = {
@@ -227,6 +232,8 @@ describe("T-795 operator lifecycle authority & availability", () => {
         receiptStatus: "pending",
         phase: "waiting_for_idle",
         reason,
+        memory: null,
+        reboundIncarnation: null,
         revision: 1,
         submitting: false,
         error: null,
@@ -246,6 +253,8 @@ describe("T-795 operator lifecycle authority & availability", () => {
       receiptStatus: "done",
       phase: "resumed",
       reason: null,
+      memory: null,
+      reboundIncarnation: INC_NEW,
       revision: 5,
       submitting: false,
       error: null,
@@ -253,17 +262,149 @@ describe("T-795 operator lifecycle authority & availability", () => {
     });
     expect(resumed?.shortLabel).toBe("Restarted — awaiting runtime");
     expect(resumed?.detailLabel).not.toMatch(/\bReady\b|memory freed|RSS/i);
+
+    const resumedWithMemory = formatAgentLifecycleStatus({
+      gatewayUrl: GATEWAY,
+      agentId: "a_rook",
+      sessionId: "s_rook",
+      action: "restart",
+      idempotencyKey: "k",
+      commandId: "cmd_1",
+      receiptStatus: "done",
+      phase: "resumed",
+      reason: null,
+      memory: {
+        state: "available",
+        method: "process_tree_rss",
+        rssBeforeBytes: 420 * 1024 * 1024,
+        rssAfterBytes: 278 * 1024 * 1024,
+        memoryFreedBytes: 142 * 1024 * 1024,
+      },
+      reboundIncarnation: INC_NEW,
+      revision: 6,
+      submitting: false,
+      error: null,
+      updatedAt: 6,
+    });
+    expect(resumedWithMemory?.shortLabel).toBe("Restarted · 142 MB freed");
+    expect(resumedWithMemory?.detailLabel).toContain("process-tree RSS freed");
+
+    // Unavailable memory never fabricates 0 B freed.
+    const resumedUnavailable = formatAgentLifecycleStatus({
+      gatewayUrl: GATEWAY,
+      agentId: "a_rook",
+      sessionId: "s_rook",
+      action: "restart",
+      idempotencyKey: "k",
+      commandId: "cmd_1",
+      receiptStatus: "done",
+      phase: "resumed",
+      reason: null,
+      memory: { state: "unavailable", reason: "idle_not_confirmed" },
+      reboundIncarnation: INC_NEW,
+      revision: 6,
+      submitting: false,
+      error: null,
+      updatedAt: 6,
+    });
+    expect(resumedUnavailable?.shortLabel).toBe("Restarted — awaiting runtime");
+    expect(resumedUnavailable?.detailLabel).not.toMatch(/0 B|freed/i);
+  });
+
+  it("validates strict memory and reboundIncarnation fields on parseLifecycleStatus", () => {
+    const ok = parseLifecycleStatus(
+      {
+        commandId: "cmd_1",
+        agentId: "a_rook",
+        sessionId: "s_rook",
+        action: "restart",
+        phase: "resumed",
+        revision: 4,
+        reboundIncarnation: INC_NEW,
+        memory: {
+          state: "available",
+          method: "process_tree_rss",
+          rssBeforeBytes: 500,
+          rssAfterBytes: 300,
+          memoryFreedBytes: 200,
+        },
+      },
+      { commandId: "cmd_1", agentId: "a_rook", sessionId: "s_rook", action: "restart" },
+    );
+    expect(ok.reboundIncarnation).toEqual(INC_NEW);
+    expect(ok.memory?.state).toBe("available");
+
+    // Stop must never carry reboundIncarnation.
+    expect(() =>
+      parseLifecycleStatus(
+        {
+          commandId: "cmd_2",
+          agentId: "a_rook",
+          sessionId: "s_rook",
+          action: "stop",
+          phase: "stopped",
+          revision: 2,
+          reboundIncarnation: INC_NEW,
+        },
+        { commandId: "cmd_2", agentId: "a_rook", sessionId: "s_rook", action: "stop" },
+      ),
+    ).toThrow(/reboundIncarnation/i);
+
+    // Rejects invalid incarnation ID or invalid memory method / missing bytes.
+    expect(() =>
+      parseLifecycleStatus(
+        {
+          commandId: "cmd_1",
+          agentId: "a_rook",
+          sessionId: "s_rook",
+          action: "restart",
+          phase: "resumed",
+          revision: 4,
+          reboundIncarnation: { id: "not-a-valid-ri", startedAt: 200 },
+        },
+        { commandId: "cmd_1", agentId: "a_rook", sessionId: "s_rook", action: "restart" },
+      ),
+    ).toThrow(/reboundIncarnation\.id/i);
+    expect(() =>
+      parseLifecycleStatus(
+        {
+          commandId: "cmd_1",
+          agentId: "a_rook",
+          sessionId: "s_rook",
+          action: "restart",
+          phase: "resumed",
+          revision: 4,
+          memory: { state: "available", method: "bogus", rssBeforeBytes: 10, rssAfterBytes: 5, memoryFreedBytes: 5 },
+        },
+        { commandId: "cmd_1", agentId: "a_rook", sessionId: "s_rook", action: "restart" },
+      ),
+    ).toThrow(/memory method/i);
   });
 });
 
 describe("T-795 AgentLifecycleTracker", () => {
-  it("retains exact (agentId, sessionId), enforces monotonic revision, and clears resumed only on canonical live runtime", async () => {
+  it("retains exact (agentId, sessionId), enforces monotonic revision, and clears resumed only on matching reboundIncarnation idle", async () => {
     vi.useFakeTimers();
     const responses = [
       { commandId: "cmd_1", agentId: "a_rook", sessionId: "s_rook", action: "restart", phase: "waiting_for_idle", reason: "busy", revision: 2 },
       // Stale out-of-order lower revision must be ignored!
       { commandId: "cmd_1", agentId: "a_rook", sessionId: "s_rook", action: "restart", phase: "queued", revision: 1 },
-      { commandId: "cmd_1", agentId: "a_rook", sessionId: "s_rook", action: "restart", phase: "resumed", revision: 4 },
+      {
+        commandId: "cmd_1",
+        agentId: "a_rook",
+        sessionId: "s_rook",
+        action: "restart",
+        phase: "resumed",
+        reboundIncarnation: INC_NEW,
+        memory: {
+          state: "available",
+          method: "process_tree_rss",
+          rssBeforeBytes: 300 * 1024 * 1024,
+          rssAfterBytes: 180 * 1024 * 1024,
+          memoryFreedBytes: 120 * 1024 * 1024,
+        },
+        revision: 4,
+      },
     ];
     let pollIdx = 0;
     const onTerminal = vi.fn();
@@ -304,21 +445,37 @@ describe("T-795 AgentLifecycleTracker", () => {
       revision: 2,
     });
 
-    // Third poll returns resumed rev 4 -> terminal, triggers onTerminal, does NOT disappear until canonical runtime is live.
+    // Third poll returns resumed rev 4 -> terminal, triggers onTerminal, does NOT disappear until matching INC_NEW is idle.
     await vi.advanceTimersByTimeAsync(60);
     expect(tracker.getOperation(GATEWAY, "a_rook", "s_rook")).toMatchObject({
       phase: "resumed",
+      reboundIncarnation: INC_NEW,
       revision: 4,
     });
     expect(onTerminal).toHaveBeenCalledTimes(1);
 
-    // Offline runtime does NOT clear resumed banner.
+    // Offline runtime or old incarnation or busy new incarnation do NOT clear resumed banner.
     tracker.reconcileCanonicalRuntimes(GATEWAY, [RUNTIME_OPERATOR_STOPPED]);
     expect(tracker.getOperation(GATEWAY, "a_rook", "s_rook")?.phase).toBe("resumed");
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [{ ...RUNTIME_LIVE, incarnation: INC_OLD, incarnationRevision: 2 }]);
+    expect(tracker.getOperation(GATEWAY, "a_rook", "s_rook")?.phase).toBe("resumed");
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [
+      { ...RUNTIME_LIVE, presence: "busy", incarnation: INC_NEW, incarnationRevision: 3 },
+    ]);
+    expect(tracker.getOperation(GATEWAY, "a_rook", "s_rook")?.phase).toBe("resumed");
 
-    // Canonical live runtime clears the transient awaiting-runtime banner.
-    tracker.reconcileCanonicalRuntimes(GATEWAY, [RUNTIME_LIVE]);
+    // Matching INC_NEW + authoritative native idle ("online") clears awaiting-runtime and retains settled memory freed.
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [
+      { ...RUNTIME_LIVE, presence: "online", incarnation: INC_NEW, incarnationRevision: 4 },
+    ]);
     expect(tracker.getOperation(GATEWAY, "a_rook", "s_rook")).toBeNull();
+    const settled = tracker.getSettledResult(GATEWAY, "a_rook", "s_rook");
+    expect(settled?.memory.memoryFreedBytes).toBe(120 * 1024 * 1024);
+    expect(formatAgentLifecycleStatus(null, settled)?.shortLabel).toBe("Restarted · 120 MB freed");
+
+    // If the runtime later stops (operator_stop), the settled memory badge clears so Stopped wins.
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [RUNTIME_OPERATOR_STOPPED]);
+    expect(tracker.getSettledResult(GATEWAY, "a_rook", "s_rook")).toBeNull();
   });
 
   it("allows Stop to preempt a waiting_for_idle Restart immediately with a fresh Idempotency-Key", async () => {
@@ -405,11 +562,11 @@ describe("T-795 AgentLifecycleTracker", () => {
       })),
       readStatus: vi.fn(async () => ({
         commandId: "cmd_rebound", agentId: "a_rook", sessionId: "s_rook",
-        action: "restart", phase: "resumed", revision: 2,
+        action: "restart", phase: "resumed", reboundIncarnation: INC_NEW, revision: 2,
       })),
     };
     const tracker = new AgentLifecycleTracker(transport, { activePollMs: 50, waitingPollMs: 50 });
-    const heldBeforeRestart = { ...RUNTIME_LIVE };
+    const heldBeforeRestart = { ...RUNTIME_LIVE, incarnation: INC_OLD };
     tracker.reconcileCanonicalRuntimes(GATEWAY, [heldBeforeRestart]);
     await tracker.submit({ gatewayUrl: GATEWAY, agentId: "a_rook", sessionId: "s_rook" }, "restart", CONTEXT);
     await vi.advanceTimersByTimeAsync(0);
@@ -417,15 +574,19 @@ describe("T-795 AgentLifecycleTracker", () => {
     tracker.reconcileCanonicalRuntimes(GATEWAY, [heldBeforeRestart]);
     expect(tracker.getOperation(GATEWAY, "a_rook", "s_rook")?.phase).toBe("resumed");
 
-    // A genuinely fresh post-restart runtime (newer startedAt) clears the rebound wait.
+    // A genuinely fresh post-restart runtime carrying matching reboundIncarnation clears the rebound wait.
     tracker.reconcileCanonicalRuntimes(GATEWAY, [
-      { ...RUNTIME_LIVE, startedAt: 1700000009999 },
+      { ...RUNTIME_LIVE, incarnation: INC_NEW, incarnationRevision: 2 },
     ]);
     expect(tracker.getOperation(GATEWAY, "a_rook", "s_rook")).toBeNull();
   });
 
-  it.each(["old-process heartbeat while waiting for idle", "another open pane's snapshot"])(
-    "R2 review: %s cannot satisfy the restart rebound wait",
+  it.each([
+    "old-process heartbeat while waiting for idle",
+    "another open pane's snapshot",
+    "old-process fleet presence changes while waiting for idle",
+  ])(
+    "R2/R3 review: %s cannot satisfy the restart rebound wait",
     async (scenario) => {
       vi.useFakeTimers();
       const target = { gatewayUrl: GATEWAY, agentId: "a_rook", sessionId: "s_rook" };
@@ -439,29 +600,70 @@ describe("T-795 AgentLifecycleTracker", () => {
         })),
         readStatus: vi.fn<LifecycleTransport["readStatus"]>()
           .mockResolvedValueOnce({ ...status, phase: "waiting_for_idle", revision: 2 })
-          .mockResolvedValueOnce({ ...status, phase: "resumed", revision: 3 }),
+          .mockResolvedValueOnce({ ...status, phase: "resumed", reboundIncarnation: INC_NEW, revision: 3 }),
       };
       const tracker = new AgentLifecycleTracker(transport, { activePollMs: 50, waitingPollMs: 50 });
-      const old = { ...RUNTIME_LIVE, startedAt: 100, lastHeartbeat: 110 };
-      tracker.reconcileCanonicalRuntimes(GATEWAY, [old]);
+      const fleet = scenario.includes("fleet presence");
+      const old = { ...RUNTIME_LIVE, startedAt: 100, lastHeartbeat: fleet ? 100 : 110, incarnation: INC_OLD, incarnationRevision: 1 };
+      tracker.reconcileCanonicalRuntimes(GATEWAY, [old], { authoritativeFleet: fleet });
       await tracker.submit(target, "restart", CONTEXT);
       await vi.advanceTimersByTimeAsync(0);
       expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("waiting_for_idle");
 
-      const held = scenario.startsWith("old-process") ? { ...old, lastHeartbeat: 120 } : old;
-      tracker.reconcileCanonicalRuntimes(GATEWAY, scenario.startsWith("old-process")
-        ? [held]
-        : [{ ...RUNTIME_LIVE, agentId: "a_other", runtimeId: "s_other" }]);
+      // Even if mutable startedAt/lastHeartbeat bump during busy->idle on the old incarnation,
+      // the incarnation ID is still INC_OLD and must NEVER satisfy reboundIncarnation INC_NEW.
+      const held = scenario.startsWith("old-process")
+        ? { ...old, ...(fleet ? { startedAt: 120 } : {}), lastHeartbeat: 120 }
+        : old;
+      tracker.reconcileCanonicalRuntimes(
+        GATEWAY,
+        scenario.startsWith("old-process")
+          ? [held]
+          : [{ ...RUNTIME_LIVE, agentId: "a_other", runtimeId: "s_other" }],
+        { authoritativeFleet: fleet },
+      );
       await vi.advanceTimersByTimeAsync(50);
       expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("resumed");
-      tracker.reconcileCanonicalRuntimes(GATEWAY, [held]);
+      tracker.reconcileCanonicalRuntimes(GATEWAY, [held], { authoritativeFleet: fleet });
       expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("resumed");
-      tracker.reconcileCanonicalRuntimes(GATEWAY, [{ ...held, startedAt: 200, lastHeartbeat: 210 }]);
+
+      // Matching reboundIncarnation INC_NEW + online clears rebound.
+      tracker.reconcileCanonicalRuntimes(GATEWAY, [
+        { ...held, incarnation: INC_NEW, incarnationRevision: 2 },
+      ]);
       expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)).toBeNull();
     },
   );
 
-  it("treats absence as stop evidence only on authoritativeFleet snapshots while still rejecting stale old-incarnation replays", async () => {
+  it("R3 review: a cold Resume settles immediately when the new incarnation arrived idle before status reached resumed", async () => {
+    vi.useFakeTimers();
+    const target = { gatewayUrl: GATEWAY, agentId: "a_rook", sessionId: "s_rook" };
+    const status = {
+      commandId: "cmd_cold", agentId: target.agentId, sessionId: target.sessionId, action: "resume" as const,
+    };
+    const transport: LifecycleTransport = {
+      submit: vi.fn(async () => ({
+        commandId: status.commandId, status: "pending", createdAt: 100, revision: 1, seq: 1,
+      })),
+      readStatus: vi.fn<LifecycleTransport["readStatus"]>()
+        .mockResolvedValueOnce({ ...status, phase: "resuming", revision: 2 })
+        .mockResolvedValueOnce({ ...status, phase: "resumed", reboundIncarnation: INC_NEW, revision: 3 }),
+    };
+    const tracker = new AgentLifecycleTracker(transport, { activePollMs: 50, waitingPollMs: 50 });
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [RUNTIME_OPERATOR_STOPPED], { authoritativeFleet: true });
+    await tracker.submit(target, "resume", CONTEXT);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("resuming");
+
+    // New incarnation arrives idle BEFORE the status poll returns "resumed".
+    const firstLive = { ...RUNTIME_LIVE, startedAt: 200, lastHeartbeat: 200, incarnation: INC_NEW, incarnationRevision: 2 };
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [firstLive], { authoritativeFleet: true });
+    // As soon as status reaches "resumed" naming INC_NEW, it settles immediately without waiting for another fleet poll!
+    await vi.advanceTimersByTimeAsync(50);
+    expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)).toBeNull();
+  });
+
+  it("ignores out-of-order lower incarnationRevision rows and rejects stale replays after stop", async () => {
     vi.useFakeTimers();
     const target = { gatewayUrl: GATEWAY, agentId: "a_rook", sessionId: "s_rook" };
     const status = {
@@ -474,22 +676,23 @@ describe("T-795 AgentLifecycleTracker", () => {
       })),
       readStatus: vi.fn<LifecycleTransport["readStatus"]>()
         .mockResolvedValueOnce({ ...status, phase: "stopping", revision: 2 })
-        .mockResolvedValueOnce({ ...status, phase: "resumed", revision: 3 }),
+        .mockResolvedValueOnce({ ...status, phase: "resumed", reboundIncarnation: INC_NEW, revision: 3 }),
     };
     const tracker = new AgentLifecycleTracker(transport, { activePollMs: 50, waitingPollMs: 50 });
-    const old = { ...RUNTIME_LIVE, startedAt: 100, lastHeartbeat: 110 };
+    const old = { ...RUNTIME_LIVE, startedAt: 100, lastHeartbeat: 110, incarnation: INC_OLD, incarnationRevision: 1 };
     tracker.reconcileCanonicalRuntimes(GATEWAY, [old], { authoritativeFleet: true });
     await tracker.submit(target, "restart", CONTEXT);
     await vi.advanceTimersByTimeAsync(0);
-    // Authoritative empty fleet proves old process exited.
-    tracker.reconcileCanonicalRuntimes(GATEWAY, [], { authoritativeFleet: true });
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [RUNTIME_OPERATOR_STOPPED], { authoritativeFleet: true });
     await vi.advanceTimersByTimeAsync(50);
     expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("resumed");
-    // Even after authoritative exit, a stale cached replay with the old startedAt must NOT clear rebound.
+    // Stale old-incarnation replay must NOT clear rebound.
     tracker.reconcileCanonicalRuntimes(GATEWAY, [old], { authoritativeFleet: false });
     expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("resumed");
-    // A positively newer incarnation clears rebound.
-    tracker.reconcileCanonicalRuntimes(GATEWAY, [{ ...RUNTIME_LIVE, startedAt: 200, lastHeartbeat: 210 }]);
+    // Matching INC_NEW clears rebound.
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [
+      { ...RUNTIME_LIVE, incarnation: INC_NEW, incarnationRevision: 2 },
+    ]);
     expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)).toBeNull();
   });
 

@@ -14,6 +14,7 @@ import {
   formatAgentLifecycleStatus,
   resolveAgentLifecycleAvailability,
   type AgentLifecycleOperation,
+  type AgentLifecycleSettledResult,
   type RuntimeLifecycleAction,
 } from "./agentLifecycle";
 import {
@@ -203,6 +204,11 @@ export type ProjectNexusUi = {
   ): Promise<AgentLifecycleOperation | null>;
   subscribeAgentLifecycle?(listener: () => void): () => void;
   getAgentLifecycleSnapshot?(): ReadonlyMap<string, AgentLifecycleOperation>;
+  getAgentLifecycleSettledResult?(
+    gatewayUrl: string,
+    agentId: string,
+    sessionId: string,
+  ): AgentLifecycleSettledResult | null;
 };
 
 export type NexusLinkResolution =
@@ -1804,7 +1810,18 @@ function LinkedAgentRow({
     runtime: exactLifecycleRuntime,
     operation: lifecycleOp,
   });
-  const lifecycleDisplay = formatAgentLifecycleStatus(lifecycleOp);
+  const lifecycleSettled =
+    gateway && member?.agentId && member?.sessionId
+      ? (ui.getAgentLifecycleSettledResult?.(
+          gateway,
+          member.agentId,
+          member.sessionId,
+        ) ?? null)
+      : null;
+  const lifecycleDisplay = formatAgentLifecycleStatus(
+    lifecycleOp,
+    lifecycleSettled,
+  );
   const canInvokeLifecycle = Boolean(
     lifecycleAvail.authorized && ui.runAgentLifecycleAction && member,
   );

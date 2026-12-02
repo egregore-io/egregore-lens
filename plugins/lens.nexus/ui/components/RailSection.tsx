@@ -496,7 +496,18 @@ export function makeRailSection(ui: NexusUi) {
                 runtime: exactLifecycleRuntime,
                 operation: lifecycleOp,
               });
-              const lifecycleDisplay = formatAgentLifecycleStatus(lifecycleOp);
+              const lifecycleSettled =
+                peekGateway && member.agentId && member.sessionId
+                  ? (ui.agentLifecycle?.getSettledResult(
+                      peekGateway,
+                      member.agentId,
+                      member.sessionId,
+                    ) ?? null)
+                  : null;
+              const lifecycleDisplay = formatAgentLifecycleStatus(
+                lifecycleOp,
+                lifecycleSettled,
+              );
               const canInvokeLifecycle = Boolean(
                 lifecycleAvail.authorized && ui.runAgentLifecycleAction,
               );

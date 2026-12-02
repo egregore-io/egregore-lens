@@ -1,12 +1,24 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+import re
+from typing import Annotated, Any, Literal
 
-from pydantic import ConfigDict, Field, StrictInt, StrictStr, field_validator
+from pydantic import ConfigDict, Field, StrictInt, StrictStr, field_validator, model_validator
 
 from .common import WireModel
 from .runtime_telemetry import RuntimeModelReport
 from .subagents import Subagent, parse_subagents_field
+
+_MAX_SAFE_INT = 9007199254740991
+_INCARNATION_ID_RE = re.compile(r"^ri_[0-9a-f]{64}$")
+
+RuntimeLifecycleMemoryUnavailableReason = Literal[
+    "unsupported_platform",
+    "process_unavailable",
+    "ownership_changed",
+    "measurement_failed",
+    "idle_not_confirmed",
+]
 
 
 RuntimeLifecycleAction = Literal["restart", "stop", "resume"]
@@ -82,8 +94,70 @@ class RuntimeLifecycleReceipt(WireModel):
         return _validate_lifecycle_id(value, "sessionId") if value is not None else None
 
 
+class RuntimeIncarnation(WireModel):
+    """Stable opaque native process incarnation witness (Nexus 2abcf06c)."""
+
+    model_config = ConfigDict(
+        populate_by_name=True,
+        serialize_by_alias=True,
+        extra="forbid",
+    )
+
+    id: StrictStr = Field(min_length=67, max_length=67)
+    started_at: StrictInt = Field(alias="startedAt", ge=0, le=_MAX_SAFE_INT)
+
+    @field_validator("id")
+    @classmethod
+    def _valid_incarnation_id(cls, value: str) -> str:
+        if not _INCARNATION_ID_RE.fullmatch(value):
+            raise ValueError("invalid incarnation id")
+        return value
+
+
+class RuntimeLifecycleMemoryAvailable(WireModel):
+    """Measured process-tree RSS change across a checked stop and rebound idle (Nexus a0955b23)."""
+
+    model_config = ConfigDict(
+        populate_by_name=True,
+        serialize_by_alias=True,
+        extra="forbid",
+    )
+
+    state: Literal["available"]
+    method: Literal["process_tree_rss"]
+    rss_before_bytes: StrictInt = Field(alias="rssBeforeBytes", ge=0, le=_MAX_SAFE_INT)
+    rss_after_bytes: StrictInt = Field(alias="rssAfterBytes", ge=0, le=_MAX_SAFE_INT)
+    memory_freed_bytes: StrictInt = Field(alias="memoryFreedBytes", ge=0, le=_MAX_SAFE_INT)
+
+
+class RuntimeLifecycleMemoryUnavailable(WireModel):
+    """Explicitly unavailable RSS measurement (Nexus a0955b23); never fabricates zero bytes."""
+
+    model_config = ConfigDict(
+        populate_by_name=True,
+        serialize_by_alias=True,
+        extra="forbid",
+    )
+
+    state: Literal["unavailable"]
+    reason: RuntimeLifecycleMemoryUnavailableReason
+    rss_before_bytes: StrictInt | None = Field(
+        default=None,
+        alias="rssBeforeBytes",
+        ge=0,
+        le=_MAX_SAFE_INT,
+        exclude_if=lambda value: value is None,
+    )
+
+
+RuntimeLifecycleMemory = Annotated[
+    RuntimeLifecycleMemoryAvailable | RuntimeLifecycleMemoryUnavailable,
+    Field(discriminator="state"),
+]
+
+
 class RuntimeLifecycleStatus(WireModel):
-    """Exact-target operator lifecycle status read; no nested result or RSS fields."""
+    """Exact-target operator lifecycle status read (Nexus 54fee9fe / a0955b23 / 2abcf06c)."""
 
     model_config = ConfigDict(
         populate_by_name=True,
@@ -99,7 +173,15 @@ class RuntimeLifecycleStatus(WireModel):
     reason: RuntimeLifecycleReason | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    revision: StrictInt = Field(ge=0)
+    memory: RuntimeLifecycleMemory | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    rebound_incarnation: RuntimeIncarnation | None = Field(
+        default=None,
+        alias="reboundIncarnation",
+        exclude_if=lambda value: value is None,
+    )
+    revision: StrictInt = Field(ge=0, le=_MAX_SAFE_INT)
 
     @field_validator("command_id")
     @classmethod
@@ -115,6 +197,12 @@ class RuntimeLifecycleStatus(WireModel):
     @classmethod
     def _valid_session_id(cls, value: str) -> str:
         return _validate_lifecycle_id(value, "sessionId")
+
+    @model_validator(mode="after")
+    def _validate_rebound_incarnation_action(self) -> "RuntimeLifecycleStatus":
+        if self.action == "stop" and self.rebound_incarnation is not None:
+            raise ValueError("stop lifecycle status cannot carry reboundIncarnation")
+        return self
 
 
 class Agent(WireModel):
@@ -138,6 +226,16 @@ class Runtime(WireModel):
         default=None, alias="stoppedAt", exclude_if=lambda value: value is None
     )
     last_heartbeat: int | None = Field(default=None, alias="lastHeartbeat")
+    incarnation: RuntimeIncarnation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    incarnation_revision: StrictInt | None = Field(
+        default=None,
+        alias="incarnationRevision",
+        ge=0,
+        le=_MAX_SAFE_INT,
+        exclude_if=lambda value: value is None,
+    )
     capabilities: list[str] | None = None
     model: str | None = None
     model_report: RuntimeModelReport | None = Field(default=None, alias="modelReport")

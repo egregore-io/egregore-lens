@@ -63,6 +63,11 @@ export type NexusSupervisionReport = {
   detail?: string | null;
 };
 
+export type NexusRuntimeIncarnation = {
+  id: string;
+  startedAt: number;
+};
+
 export type NexusRuntime = {
   // Live rows carry runtimeId/agentId/active and no name (re-pinned 2026-07-05).
   name?: string | null;
@@ -76,6 +81,10 @@ export type NexusRuntime = {
   startedAt?: number | null;
   stoppedAt?: number | null;
   lastHeartbeat?: number | null;
+  /** Stable opaque native process incarnation witness (Nexus 2abcf06c). */
+  incarnation?: NexusRuntimeIncarnation | null;
+  /** Monotonic safe-integer incarnation revision (0/omitted = unknown legacy). */
+  incarnationRevision?: number | null;
   capabilities?: readonly string[];
   // Reported model from the gateway row; absent renders "not reported".
   model?: string | null;

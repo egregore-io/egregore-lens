@@ -27,8 +27,10 @@ from pydantic import (
 from lens_nexus.models import (
     AppliedSessionModel,
     FrozenSessionModelSelection,
+    RuntimeIncarnation,
     RuntimeLifecycleAction,
     RuntimeLifecycleJournalStatus,
+    RuntimeLifecycleMemory,
     RuntimeLifecyclePhase,
     RuntimeLifecycleReason,
     SessionModelCatalog,
@@ -254,6 +256,16 @@ class NexusRuntime(_Camel):
         default=None, alias="stoppedAt", exclude_if=lambda value: value is None
     )
     last_heartbeat: int | None = Field(default=None, alias="lastHeartbeat")
+    incarnation: RuntimeIncarnation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    incarnation_revision: StrictInt | None = Field(
+        default=None,
+        alias="incarnationRevision",
+        ge=0,
+        le=9007199254740991,
+        exclude_if=lambda value: value is None,
+    )
     capabilities: list[str] | None = None
     # Reported model, straight from the gateway row. Optional: absent rows
     # render as "not reported" — nothing downstream may fabricate one.
@@ -1368,7 +1380,7 @@ class NexusAgentLifecycleStatusArgs(_Camel):
 
 
 class NexusAgentLifecycleStatusResult(_Camel):
-    """Bounded operator lifecycle status DTO (no nested result or RSS/memoryFreed field)."""
+    """Bounded operator lifecycle status DTO (Nexus 54fee9fe / a0955b23 / 2abcf06c)."""
 
     model_config = ConfigDict(
         populate_by_name=True, serialize_by_alias=True, extra="forbid"
@@ -1382,4 +1394,18 @@ class NexusAgentLifecycleStatusResult(_Camel):
     reason: RuntimeLifecycleReason | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    revision: StrictInt
+    memory: RuntimeLifecycleMemory | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    rebound_incarnation: RuntimeIncarnation | None = Field(
+        default=None,
+        alias="reboundIncarnation",
+        exclude_if=lambda value: value is None,
+    )
+    revision: StrictInt = Field(ge=0, le=9007199254740991)
+
+    @model_validator(mode="after")
+    def _validate_rebound_incarnation_action(self) -> "NexusAgentLifecycleStatusResult":
+        if self.action == "stop" and self.rebound_incarnation is not None:
+            raise ValueError("stop lifecycle status cannot carry reboundIncarnation")
+        return self

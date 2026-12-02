@@ -717,7 +717,18 @@ function makeLiveConversation(ui: NexusUi) {
       snapshot.gatewayOffline,
       status,
     ]);
-    const sessionLifecycleDisplay = formatAgentLifecycleStatus(sessionLifecycleOp);
+    const sessionLifecycleSettled =
+      expectedRuntimeGateway && sessionAuthority?.agentId && sessionAuthority?.sessionId
+        ? (ui.agentLifecycle?.getSettledResult(
+            expectedRuntimeGateway,
+            sessionAuthority.agentId,
+            sessionAuthority.sessionId,
+          ) ?? null)
+        : null;
+    const sessionLifecycleDisplay = formatAgentLifecycleStatus(
+      sessionLifecycleOp,
+      sessionLifecycleSettled,
+    );
     useEffect(() => {
       if (
         mode !== "session" ||

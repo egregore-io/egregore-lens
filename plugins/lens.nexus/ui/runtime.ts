@@ -5765,6 +5765,12 @@ export class NexusUi {
   getAgentLifecycleSnapshot = (): ReadonlyMap<string, AgentLifecycleOperation> =>
     this.agentLifecycle.getSnapshot();
 
+  getAgentLifecycleSettledResult = (
+    gatewayUrl: string,
+    agentId: string,
+    sessionId: string,
+  ) => this.agentLifecycle.getSettledResult(gatewayUrl, agentId, sessionId);
+
   /** Submit an exact-target T-795 operator lifecycle action (restart|stop|resume). */
   async runAgentLifecycleAction(
     member: Pick<NexusMember, "agentId" | "sessionId" | "kind" | "agent" | "name">,

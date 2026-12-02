@@ -1588,13 +1588,19 @@ class NexusBackend:
     @staticmethod
     def _is_verified_human_lifecycle_whoami(payload: object) -> bool:
         """True only when /api/v1/whoami proves a human Admin principal with
-        `agent:lifecycle` or covering `admin:*` scope (never an agent credential
-        with admin tier, and never `writeAuthenticated` alone)."""
+        absent agentId and `agent:lifecycle` or covering `admin:*` scope
+        (Nexus d0f0e67c: never infer human, never accept an agent credential
+        with admin tier, and never rely on `writeAuthenticated` alone)."""
         if not isinstance(payload, dict):
             return False
         if payload.get("kind") != "human":
             return False
+        entity_kind = payload.get("entityKind")
+        if entity_kind is not None and entity_kind != "human":
+            return False
         if payload.get("tier") != "admin":
+            return False
+        if payload.get("agentId") is not None:
             return False
         scopes = payload.get("scopes")
         if not isinstance(scopes, list) or not all(isinstance(item, str) for item in scopes):

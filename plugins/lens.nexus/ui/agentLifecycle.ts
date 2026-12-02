@@ -1,15 +1,49 @@
 // T-795 exact-target operator agent lifecycle (Restart, Stop, Resume).
-// Contract: Nexus 54fee9fe / 2d99d912 (t795-lens-contract.md).
+// Contract: Nexus 54fee9fe / 2d99d912 / d0f0e67c / a0955b23 / 2abcf06c (t795-lens-contract.md).
 // - POST /api/v1/agents/:agentId/lifecycle { sessionId, action } -> 202 generic receipt
 // - GET  /api/v1/agents/:agentId/lifecycle/:commandId?sessionId=... -> RuntimeLifecycleStatus
-// - No RSS / memoryFreed / result fields exist in this contract.
-// - Never infer Ready from 202 / done / resumed; canonical runtime/model evidence owns readiness.
+// - Settle resumed Restart/Resume strictly on exact AID/SID + reboundIncarnation.id === row.incarnation.id
+//   plus authoritative native idle (`active === true && presence === "online"`), handling either ordering.
+// - Never infer Ready from 202 / done / resumed / memory; canonical runtime/model evidence owns readiness.
 
-import type { NexusMember, NexusRuntime, NexusStatus, NexusSupervisionReport } from "./model";
+import type {
+  NexusMember,
+  NexusRuntime,
+  NexusRuntimeIncarnation,
+  NexusStatus,
+  NexusSupervisionReport,
+} from "./model";
 import { isLivePresence } from "./model";
 import { normalizeGatewayUrl } from "./runtimeSnapshotState";
 
 export type RuntimeLifecycleAction = "restart" | "stop" | "resume";
+
+export type RuntimeIncarnation = NexusRuntimeIncarnation;
+
+export type RuntimeLifecycleMemoryUnavailableReason =
+  | "unsupported_platform"
+  | "process_unavailable"
+  | "ownership_changed"
+  | "measurement_failed"
+  | "idle_not_confirmed";
+
+export type RuntimeLifecycleMemoryAvailable = Readonly<{
+  state: "available";
+  method: "process_tree_rss";
+  rssBeforeBytes: number;
+  rssAfterBytes: number;
+  memoryFreedBytes: number;
+}>;
+
+export type RuntimeLifecycleMemoryUnavailable = Readonly<{
+  state: "unavailable";
+  reason: RuntimeLifecycleMemoryUnavailableReason;
+  rssBeforeBytes?: number;
+}>;
+
+export type RuntimeLifecycleMemory =
+  | RuntimeLifecycleMemoryAvailable
+  | RuntimeLifecycleMemoryUnavailable;
 
 export type RuntimeLifecycleJournalStatus =
   | "pending"
@@ -62,6 +96,8 @@ export type RuntimeLifecycleStatus = {
   action: RuntimeLifecycleAction;
   phase: RuntimeLifecyclePhase;
   reason?: RuntimeLifecycleReason | null;
+  memory?: RuntimeLifecycleMemory | null;
+  reboundIncarnation?: RuntimeIncarnation | null;
   revision: number;
 };
 
@@ -81,11 +117,23 @@ export type AgentLifecycleOperation = Readonly<{
   receiptStatus: RuntimeLifecycleJournalStatus | null;
   phase: RuntimeLifecyclePhase;
   reason: RuntimeLifecycleReason | null;
+  memory?: RuntimeLifecycleMemory | null;
+  reboundIncarnation?: RuntimeIncarnation | null;
   /** Highest applied status revision (-1 before first GET status response). */
   revision: number;
   submitting: boolean;
   error: string | null;
   updatedAt: number;
+}>;
+
+export type AgentLifecycleSettledResult = Readonly<{
+  gatewayUrl: string;
+  agentId: string;
+  sessionId: string;
+  action: RuntimeLifecycleAction;
+  incarnationId: string;
+  memory: RuntimeLifecycleMemoryAvailable;
+  settledAt: number;
 }>;
 
 export type AgentLifecycleAvailability = Readonly<{
@@ -366,6 +414,153 @@ export function resolveAgentLifecycleAvailability(options: {
   };
 }
 
+const VALID_MEMORY_UNAVAILABLE_REASONS: ReadonlySet<string> = new Set([
+  "unsupported_platform",
+  "process_unavailable",
+  "ownership_changed",
+  "measurement_failed",
+  "idle_not_confirmed",
+]);
+
+const INCARNATION_ID_RE = /^ri_[0-9a-f]{64}$/;
+
+export function isValidIncarnationId(value: unknown): value is string {
+  return typeof value === "string" && INCARNATION_ID_RE.test(value);
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function parseRuntimeIncarnation(
+  value: unknown,
+  field = "incarnation",
+): RuntimeIncarnation {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`Invalid ${field} payload`);
+  }
+  const wire = value as Record<string, unknown>;
+  for (const key of Object.keys(wire)) {
+    if (key !== "id" && key !== "startedAt") {
+      throw new Error(`Unexpected ${field} field: ${key}`);
+    }
+  }
+  if (!isValidIncarnationId(wire.id)) {
+    throw new Error(`Invalid ${field}.id`);
+  }
+  if (!isNonNegativeSafeInteger(wire.startedAt)) {
+    throw new Error(`Invalid ${field}.startedAt`);
+  }
+  return { id: wire.id, startedAt: wire.startedAt };
+}
+
+export function parseLifecycleMemory(value: unknown): RuntimeLifecycleMemory {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Invalid lifecycle status memory payload");
+  }
+  const wire = value as Record<string, unknown>;
+  if (wire.state === "available") {
+    const allowed = new Set([
+      "state",
+      "method",
+      "rssBeforeBytes",
+      "rssAfterBytes",
+      "memoryFreedBytes",
+    ]);
+    for (const key of Object.keys(wire)) {
+      if (!allowed.has(key)) {
+        throw new Error(`Unexpected lifecycle memory field: ${key}`);
+      }
+    }
+    if (wire.method !== "process_tree_rss") {
+      throw new Error("Invalid lifecycle memory method");
+    }
+    if (
+      !isNonNegativeSafeInteger(wire.rssBeforeBytes) ||
+      !isNonNegativeSafeInteger(wire.rssAfterBytes) ||
+      !isNonNegativeSafeInteger(wire.memoryFreedBytes)
+    ) {
+      throw new Error("Invalid lifecycle memory byte counts");
+    }
+    return {
+      state: "available",
+      method: "process_tree_rss",
+      rssBeforeBytes: wire.rssBeforeBytes,
+      rssAfterBytes: wire.rssAfterBytes,
+      memoryFreedBytes: wire.memoryFreedBytes,
+    };
+  }
+  if (wire.state === "unavailable") {
+    const allowed = new Set(["state", "reason", "rssBeforeBytes"]);
+    for (const key of Object.keys(wire)) {
+      if (!allowed.has(key)) {
+        throw new Error(`Unexpected lifecycle memory field: ${key}`);
+      }
+    }
+    if (
+      typeof wire.reason !== "string" ||
+      !VALID_MEMORY_UNAVAILABLE_REASONS.has(wire.reason)
+    ) {
+      throw new Error("Invalid lifecycle memory unavailable reason");
+    }
+    if (
+      wire.rssBeforeBytes !== undefined &&
+      wire.rssBeforeBytes !== null &&
+      !isNonNegativeSafeInteger(wire.rssBeforeBytes)
+    ) {
+      throw new Error("Invalid lifecycle memory rssBeforeBytes");
+    }
+    return {
+      state: "unavailable",
+      reason: wire.reason as RuntimeLifecycleMemoryUnavailableReason,
+      ...(typeof wire.rssBeforeBytes === "number"
+        ? { rssBeforeBytes: wire.rssBeforeBytes }
+        : {}),
+    };
+  }
+  throw new Error("Invalid lifecycle status memory state");
+}
+
+export function formatLifecycleBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"] as const;
+  let value = bytes;
+  let idx = 0;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx += 1;
+  }
+  if (idx === 0) return `${Math.round(value)} B`;
+  const rounded = value >= 100 ? Math.round(value) : Math.round(value * 10) / 10;
+  return `${rounded} ${units[idx]}`;
+}
+
+export function formatAgentLifecycleMemoryFreed(
+  memory: RuntimeLifecycleMemory | null | undefined,
+): Readonly<{ shortLabel: string; detailLabel: string }> | null {
+  if (!memory || memory.state !== "available") return null;
+  const freed = formatLifecycleBytes(memory.memoryFreedBytes);
+  const before = formatLifecycleBytes(memory.rssBeforeBytes);
+  const after = formatLifecycleBytes(memory.rssAfterBytes);
+  return {
+    shortLabel: `${freed} freed`,
+    detailLabel: `${freed} process-tree RSS freed (${before} → ${after})`,
+  };
+}
+
+export function isRuntimeAuthoritativeIdleForLifecycle(
+  runtime:
+    | Pick<NexusRuntime, "active" | "presence" | "stoppedAt" | "supervisionReport">
+    | null
+    | undefined,
+): boolean {
+  if (!runtime) return false;
+  if (isOperatorStoppedRuntime(runtime)) return false;
+  if (runtime.active !== true) return false;
+  if (runtime.stoppedAt != null) return false;
+  return runtime.presence === "online";
+}
+
 export function lifecycleReasonLabel(
   reason: RuntimeLifecycleReason | null | undefined,
 ): string | null {
@@ -374,8 +569,20 @@ export function lifecycleReasonLabel(
 
 export function formatAgentLifecycleStatus(
   operation: AgentLifecycleOperation | null | undefined,
+  settledResult?: AgentLifecycleSettledResult | null,
 ): AgentLifecycleDisplay | null {
-  if (!operation) return null;
+  if (!operation) {
+    if (!settledResult) return null;
+    const mem = formatAgentLifecycleMemoryFreed(settledResult.memory);
+    if (!mem) return null;
+    const verb = settledResult.action === "restart" ? "Restarted" : "Resumed";
+    return {
+      shortLabel: `${verb} · ${mem.shortLabel}`,
+      detailLabel: `${verb} — ${mem.detailLabel}`,
+      tone: "done",
+      isActive: false,
+    };
+  }
   const reasonText = lifecycleReasonLabel(operation.reason);
   const actionTitle =
     operation.action === "restart"
@@ -440,8 +647,23 @@ export function formatAgentLifecycleStatus(
         tone: "done",
         isActive: false,
       };
-    case "resumed":
-      // Never infer Ready from resumed; canonical runtime/model evidence owns readiness.
+    case "resumed": {
+      // Never infer Ready from resumed or memory; canonical runtime/model evidence owns readiness.
+      const mem = formatAgentLifecycleMemoryFreed(operation.memory);
+      if (mem) {
+        return {
+          shortLabel:
+            operation.action === "restart"
+              ? `Restarted · ${mem.shortLabel}`
+              : `Rebound · ${mem.shortLabel}`,
+          detailLabel:
+            operation.action === "restart"
+              ? `Restarted — ${mem.detailLabel}; awaiting live runtime evidence`
+              : `Session rebound — ${mem.detailLabel}; awaiting live runtime evidence`,
+          tone: "done",
+          isActive: false,
+        };
+      }
       return {
         shortLabel:
           operation.action === "restart"
@@ -454,6 +676,7 @@ export function formatAgentLifecycleStatus(
         tone: "done",
         isActive: false,
       };
+    }
     case "cancelled":
       return {
         shortLabel:
@@ -538,7 +761,7 @@ export function parseLifecycleStatus(
     throw new Error("Invalid lifecycle status payload");
   }
   const wire = value as Record<string, unknown>;
-  // Reject unexpected extra fields (including fabricated result / RSS / memoryFreed).
+  // Reject unexpected extra fields (including fabricated result / rss / memoryFreed).
   const allowed = new Set([
     "commandId",
     "agentId",
@@ -546,6 +769,8 @@ export function parseLifecycleStatus(
     "action",
     "phase",
     "reason",
+    "memory",
+    "reboundIncarnation",
     "revision",
   ]);
   for (const key of Object.keys(wire)) {
@@ -579,6 +804,17 @@ export function parseLifecycleStatus(
   ) {
     throw new Error("Invalid lifecycle status reason");
   }
+  const memory =
+    wire.memory !== undefined && wire.memory !== null
+      ? parseLifecycleMemory(wire.memory)
+      : null;
+  const reboundIncarnation =
+    wire.reboundIncarnation !== undefined && wire.reboundIncarnation !== null
+      ? parseRuntimeIncarnation(wire.reboundIncarnation, "reboundIncarnation")
+      : null;
+  if (wire.action === "stop" && reboundIncarnation !== null) {
+    throw new Error("Stop lifecycle status cannot include reboundIncarnation");
+  }
   if (
     typeof wire.revision !== "number" ||
     !Number.isSafeInteger(wire.revision) ||
@@ -593,6 +829,8 @@ export function parseLifecycleStatus(
     action: wire.action as RuntimeLifecycleAction,
     phase: wire.phase as RuntimeLifecyclePhase,
     reason: (wire.reason ?? null) as RuntimeLifecycleReason | null,
+    ...(memory !== null ? { memory } : {}),
+    ...(reboundIncarnation !== null ? { reboundIncarnation } : {}),
     revision: wire.revision,
   };
 }
@@ -644,35 +882,27 @@ const ACTIVE_POLL_MS = 1_000;
 const WAITING_POLL_MS = 2_000;
 const MAX_CONSECUTIVE_POLL_ERRORS = 4;
 
-type RuntimeFreshnessSnapshot = {
-  live: boolean;
-  startedAt: number | null;
-  lastHeartbeat: number | null;
-  reportRevision: number | null;
+type RuntimeIncarnationEvidence = {
+  incarnationId: string | null;
+  incarnationRevision: number;
+  idle: boolean;
 };
 
-type OperationRuntimeBaseline = {
-  baselineLive: boolean;
-  baselineStartedAt: number | null;
-  baselineLastHeartbeat: number | null;
-  baselineReportRevision: number | null;
-  sawNonLiveSinceSubmit: boolean;
-};
-
-function extractReportRevision(runtime: NexusRuntime | null | undefined): number | null {
-  const report = runtime?.modelReport;
-  if (!report || typeof report !== "object") return null;
-  const rev = (report as { reportRevision?: unknown }).reportRevision;
-  return typeof rev === "number" && Number.isSafeInteger(rev) ? rev : null;
-}
-
-function runtimeFreshnessOf(runtime: NexusRuntime): RuntimeFreshnessSnapshot {
+function runtimeIncarnationEvidenceOf(runtime: NexusRuntime): RuntimeIncarnationEvidence {
+  const incId =
+    runtime.incarnation && isValidIncarnationId(runtime.incarnation.id)
+      ? runtime.incarnation.id
+      : null;
+  const rev =
+    typeof runtime.incarnationRevision === "number" &&
+    Number.isSafeInteger(runtime.incarnationRevision) &&
+    runtime.incarnationRevision > 0
+      ? runtime.incarnationRevision
+      : 0;
   return {
-    live: isRuntimeLiveForLifecycle(null, runtime),
-    startedAt: typeof runtime.startedAt === "number" ? runtime.startedAt : null,
-    lastHeartbeat:
-      typeof runtime.lastHeartbeat === "number" ? runtime.lastHeartbeat : null,
-    reportRevision: extractReportRevision(runtime),
+    incarnationId: incId,
+    incarnationRevision: rev,
+    idle: isRuntimeAuthoritativeIdleForLifecycle(runtime),
   };
 }
 
@@ -683,14 +913,17 @@ function runtimeFreshnessOf(runtime: NexusRuntime): RuntimeFreshnessSnapshot {
  *   and polls an already-known commandId rather than minting a second operation.
  * - Polls GET status with monotonic revision enforcement.
  * - Allows Stop to preempt/supersede an active Restart without blocking.
- * - Requires positive post-operation runtime freshness/rebind proof before clearing `resumed`.
+ * - Settles terminal `"resumed"` strictly on exact AID/SID + equality of
+ *   `status.reboundIncarnation.id` to the current row's `incarnation.id`
+ *   plus authoritative native idle (`active === true && presence === "online"`),
+ *   handling either arrival ordering without mutable timestamp heuristics.
  */
 export class AgentLifecycleTracker {
   private readonly listeners = new Set<() => void>();
   private readonly operations = new Map<string, AgentLifecycleOperation>();
+  private readonly settledResults = new Map<string, AgentLifecycleSettledResult>();
   private readonly polls = new Map<string, PollHandle>();
-  private readonly latestCanonicalRuntimes = new Map<string, RuntimeFreshnessSnapshot>();
-  private readonly operationBaselines = new Map<string, OperationRuntimeBaseline>();
+  private readonly latestCanonicalRuntimes = new Map<string, RuntimeIncarnationEvidence>();
   private authorityKey: string | null = null;
   private snapshotCache: ReadonlyMap<string, AgentLifecycleOperation> = new Map();
 
@@ -728,6 +961,29 @@ export class AgentLifecycleTracker {
     );
   }
 
+  getSettledResult(
+    gatewayUrl: string | null | undefined,
+    agentId: string | null | undefined,
+    sessionId: string | null | undefined,
+  ): AgentLifecycleSettledResult | null {
+    if (!gatewayUrl || !agentId || !sessionId) return null;
+    return (
+      this.settledResults.get(agentLifecycleTargetKey(gatewayUrl, agentId, sessionId)) ??
+      null
+    );
+  }
+
+  clearSettledResult(
+    gatewayUrl: string,
+    agentId: string,
+    sessionId: string,
+  ): void {
+    const key = agentLifecycleTargetKey(gatewayUrl, agentId, sessionId);
+    if (this.settledResults.delete(key)) {
+      this.publish();
+    }
+  }
+
   /** Cancel all pending polls and clear operations whenever Gateway/authority changes. */
   syncAuthority(nextAuthorityKey: string | null): void {
     if (this.authorityKey === nextAuthorityKey) return;
@@ -738,29 +994,55 @@ export class AgentLifecycleTracker {
     }
   }
 
+  private settleResumedIfMatched(
+    key: string,
+    op: AgentLifecycleOperation,
+    evidence: RuntimeIncarnationEvidence | undefined,
+    now: () => number,
+  ): boolean {
+    if (op.phase !== "resumed" || !op.reboundIncarnation || !evidence) {
+      return false;
+    }
+    if (!evidence.idle || evidence.incarnationId !== op.reboundIncarnation.id) {
+      return false;
+    }
+    this.operations.delete(key);
+    if (op.memory?.state === "available") {
+      this.settledResults.set(key, {
+        gatewayUrl: op.gatewayUrl,
+        agentId: op.agentId,
+        sessionId: op.sessionId,
+        action: op.action,
+        incarnationId: op.reboundIncarnation.id,
+        memory: op.memory,
+        settledAt: now(),
+      });
+    } else {
+      this.settledResults.delete(key);
+    }
+    return true;
+  }
+
   /**
-   * Reconcile terminal `"resumed"` banners against canonical runtime evidence:
-   * - Absence only counts as observed non-live when `authoritativeFleet: true`
-   *   (a fresh, un-truncated Gateway fleet inventory). Single-lane updates from
-   *   another open pane (`authoritativeFleet: false`, the default) never mark
-   *   unrelated targets as stopped.
-   * - While an operation is still pre-rebind (`phase !== "resumed"`), advance
-   *   the old-incarnation heartbeat/revision watermark so heartbeats published
-   *   by the still-running old process during `waiting_for_idle` cannot later
-   *   clear `"resumed"` when replayed.
-   * - When the old incarnation's `startedAt` is known, require a strictly newer
-   *   incarnation (`startedAt > baselineStartedAt`) rather than letting a late
-   *   sample from the old incarnation satisfy rebound.
+   * Reconcile terminal `"resumed"` banners against canonical runtime incarnation evidence.
+   * Handles either arrival ordering:
+   * - If the new incarnation row arrives idle after `status.phase === "resumed"`,
+   *   this call settles the operation.
+   * - If the new incarnation row arrived idle before `status.phase === "resumed"`,
+   *   `latestCanonicalRuntimes` retains it (never adopting it as an "old baseline")
+   *   so `pollOnce` settles immediately upon receiving the matching `reboundIncarnation`.
+   * - Out-of-order rows with a strictly lower positive `incarnationRevision` are ignored.
    */
   reconcileCanonicalRuntimes(
     gatewayUrl: string | null | undefined,
     runtimes: readonly NexusRuntime[],
-    options: { authoritativeFleet?: boolean } = {},
+    _options: { authoritativeFleet?: boolean } = {},
   ): void {
     const normalizedGateway = normalizeGatewayUrl(gatewayUrl ?? "");
     if (!normalizedGateway) return;
-    const authoritativeFleet = options.authoritativeFleet === true;
 
+    const now = this.options.now ?? Date.now;
+    let changed = false;
     for (const row of runtimes) {
       if (!row.agentId || !row.runtimeId) continue;
       const rowKey = agentLifecycleTargetKey(
@@ -768,87 +1050,42 @@ export class AgentLifecycleTracker {
         row.agentId,
         row.runtimeId,
       );
-      this.latestCanonicalRuntimes.set(rowKey, runtimeFreshnessOf(row));
+      const nextEvidence = runtimeIncarnationEvidenceOf(row);
+      const prevEvidence = this.latestCanonicalRuntimes.get(rowKey);
+      if (
+        prevEvidence &&
+        prevEvidence.incarnationRevision > 0 &&
+        nextEvidence.incarnationRevision > 0 &&
+        nextEvidence.incarnationRevision < prevEvidence.incarnationRevision
+      ) {
+        continue;
+      }
+      this.latestCanonicalRuntimes.set(rowKey, nextEvidence);
+      const settled = this.settledResults.get(rowKey);
+      if (
+        settled &&
+        (!isRuntimeLiveForLifecycle(null, row) ||
+          (nextEvidence.incarnationId !== null &&
+            nextEvidence.incarnationId !== settled.incarnationId))
+      ) {
+        this.settledResults.delete(rowKey);
+        changed = true;
+      }
     }
 
-    if (this.operations.size === 0) return;
-    let changed = false;
-    for (const [key, op] of this.operations.entries()) {
+    if (this.operations.size === 0) {
+      if (changed) this.publish();
+      return;
+    }
+    for (const [key, op] of Array.from(this.operations.entries())) {
       if (op.gatewayUrl !== normalizedGateway) continue;
+      if (op.phase !== "resumed" || !op.reboundIncarnation) continue;
       const runtime = runtimes.find(
         (row) => row.agentId === op.agentId && row.runtimeId === op.sessionId,
       );
-      const baseline = this.operationBaselines.get(key);
-      if (!runtime) {
-        if (authoritativeFleet && baseline) {
-          baseline.sawNonLiveSinceSubmit = true;
-        }
-        continue;
-      }
-      if (!isRuntimeLiveForLifecycle(null, runtime)) {
-        if (baseline) {
-          baseline.sawNonLiveSinceSubmit = true;
-        }
-        continue;
-      }
-
-      const current = runtimeFreshnessOf(runtime);
-      if (op.phase !== "resumed") {
-        if (baseline) {
-          const sameIncarnation =
-            baseline.baselineStartedAt === null ||
-            current.startedAt === null ||
-            current.startedAt <= baseline.baselineStartedAt;
-          if (sameIncarnation) {
-            if (baseline.baselineStartedAt === null && current.startedAt !== null) {
-              baseline.baselineStartedAt = current.startedAt;
-            }
-            if (
-              current.lastHeartbeat !== null &&
-              (baseline.baselineLastHeartbeat === null ||
-                current.lastHeartbeat > baseline.baselineLastHeartbeat)
-            ) {
-              baseline.baselineLastHeartbeat = current.lastHeartbeat;
-            }
-            if (
-              current.reportRevision !== null &&
-              (baseline.baselineReportRevision === null ||
-                current.reportRevision > baseline.baselineReportRevision)
-            ) {
-              baseline.baselineReportRevision = current.reportRevision;
-            }
-          }
-        }
-        continue;
-      }
-
-      if (!baseline) continue;
-      const newerIncarnation =
-        current.startedAt !== null &&
-        (baseline.baselineStartedAt === null ||
-          current.startedAt > baseline.baselineStartedAt);
-      const sameKnownOldIncarnation =
-        baseline.baselineStartedAt !== null &&
-        current.startedAt !== null &&
-        current.startedAt <= baseline.baselineStartedAt;
-      const newerHeartbeatOrRevision =
-        !sameKnownOldIncarnation &&
-        ((current.lastHeartbeat !== null &&
-          (baseline.baselineLastHeartbeat === null ||
-            current.lastHeartbeat > baseline.baselineLastHeartbeat)) ||
-          (current.reportRevision !== null &&
-            (baseline.baselineReportRevision === null ||
-              current.reportRevision > baseline.baselineReportRevision)));
-      const provedFreshAfterOperation = Boolean(
-        newerIncarnation ||
-          (!sameKnownOldIncarnation &&
-            (baseline.sawNonLiveSinceSubmit ||
-              !baseline.baselineLive ||
-              newerHeartbeatOrRevision)),
-      );
-      if (provedFreshAfterOperation) {
-        this.operations.delete(key);
-        this.operationBaselines.delete(key);
+      if (!runtime) continue;
+      const evidence = this.latestCanonicalRuntimes.get(key);
+      if (this.settleResumedIfMatched(key, op, evidence, now)) {
         changed = true;
       }
     }
@@ -862,8 +1099,9 @@ export class AgentLifecycleTracker {
   ): void {
     const key = agentLifecycleTargetKey(gatewayUrl, agentId, sessionId);
     this.cancelPoll(key);
-    this.operationBaselines.delete(key);
-    if (this.operations.delete(key)) {
+    const removedOp = this.operations.delete(key);
+    const removedSettled = this.settledResults.delete(key);
+    if (removedOp || removedSettled) {
       this.publish();
     }
   }
@@ -873,9 +1111,10 @@ export class AgentLifecycleTracker {
       this.cancelPoll(key);
     }
     this.latestCanonicalRuntimes.clear();
-    this.operationBaselines.clear();
-    if (this.operations.size > 0) {
-      this.operations.clear();
+    const hadAny = this.operations.size > 0 || this.settledResults.size > 0;
+    this.operations.clear();
+    this.settledResults.clear();
+    if (hadAny) {
       this.publish();
     }
   }
@@ -928,18 +1167,7 @@ export class AgentLifecycleTracker {
       reusedIdempotencyKey ??
       (this.options.generateKey ?? generateLifecycleIdempotencyKey)(action);
 
-    if (!reusedIdempotencyKey || !this.operationBaselines.has(key)) {
-      const prior = this.latestCanonicalRuntimes.get(key);
-      this.operationBaselines.set(key, {
-        // Restart always targets a running process; if no prior sample was
-        // cached yet, still require positive post-restart freshness proof.
-        baselineLive: prior ? prior.live : action !== "resume",
-        baselineStartedAt: prior?.startedAt ?? null,
-        baselineLastHeartbeat: prior?.lastHeartbeat ?? null,
-        baselineReportRevision: prior?.reportRevision ?? null,
-        sawNonLiveSinceSubmit: false,
-      });
-    }
+    this.settledResults.delete(key);
 
     const pending: AgentLifecycleOperation = {
       gatewayUrl: target.gatewayUrl,
@@ -951,6 +1179,8 @@ export class AgentLifecycleTracker {
       receiptStatus: null,
       phase: "queued",
       reason: null,
+      memory: null,
+      reboundIncarnation: null,
       revision: -1,
       submitting: true,
       error: null,
@@ -1123,11 +1353,23 @@ export class AgentLifecycleTracker {
           ...latest,
           phase: status.phase,
           reason: status.reason ?? null,
+          memory: status.memory ?? null,
+          reboundIncarnation: status.reboundIncarnation ?? null,
           revision: status.revision,
           error: null,
           updatedAt: now(),
         };
         this.operations.set(key, next);
+        // Handle reverse arrival ordering (e.g. cold Resume where the new
+        // incarnation arrived idle before the status poll returned "resumed").
+        if (next.phase === "resumed") {
+          this.settleResumedIfMatched(
+            key,
+            next,
+            this.latestCanonicalRuntimes.get(key),
+            now,
+          );
+        }
         this.publish();
 
         if (isTerminalLifecyclePhase(next.phase)) {

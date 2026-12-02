@@ -520,3 +520,112 @@ def test_local_operator_control_credential_authorizes_lifecycle_and_fences_gener
         assert op_status.revision == 4
 
     asyncio.run(exercise())
+
+
+def test_t795_r4_incarnation_memory_and_whoami_d0f0e67c_witness():
+    inc_id = "ri_" + ("a" * 64)
+    inc_new = "ri_" + ("b" * 64)
+
+    # 1. whoami d0f0e67c contract: explicit kind="human", tier="admin", absent agentId, required scopes
+    assert backend_module.NexusBackend._is_verified_human_lifecycle_whoami(
+        {"kind": "human", "tier": "admin", "scopes": ["agent:lifecycle"]}
+    ) is True
+    assert backend_module.NexusBackend._is_verified_human_lifecycle_whoami(
+        {"kind": "human", "tier": "admin", "scopes": ["admin:*"]}
+    ) is True
+    # Must reject non-absent agentId, missing kind, missing scopes, or agent credential with admin tier
+    assert backend_module.NexusBackend._is_verified_human_lifecycle_whoami(
+        {"kind": "human", "tier": "admin", "agentId": "a_sneaky", "scopes": ["admin:*"]}
+    ) is False
+    assert backend_module.NexusBackend._is_verified_human_lifecycle_whoami(
+        {"tier": "admin", "scopes": ["agent:lifecycle"]}
+    ) is False
+    assert backend_module.NexusBackend._is_verified_human_lifecycle_whoami(
+        {"kind": "human", "tier": "admin"}
+    ) is False
+    assert backend_module.NexusBackend._is_verified_human_lifecycle_whoami(
+        {"kind": "agent", "tier": "admin", "scopes": ["agent:lifecycle"]}
+    ) is False
+
+    # 2. Portable client parses incarnation, incarnationRevision, stopped rows (no includeStopped=false),
+    #    reboundIncarnation, and memory (available & unavailable) while rejecting Stop + reboundIncarnation.
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/api/v1/runtimes":
+            assert "includeStopped" not in request.url.params
+            return httpx.Response(
+                200,
+                json={
+                    "runtimes": [
+                        {
+                            "runtimeId": "s_rook",
+                            "agentId": "a_rook",
+                            "active": False,
+                            "presence": "offline",
+                            "harness": "claude",
+                            "startedAt": 0,
+                            "stoppedAt": 1700000000000,
+                            "incarnation": {"id": inc_id, "startedAt": 1699999999000},
+                            "incarnationRevision": 3,
+                            "supervisionReport": {"state": "disabled", "reason": "operator_stop"},
+                        }
+                    ]
+                },
+            )
+        if request.method == "GET" and request.url.path == "/api/v1/agents/a_rook/lifecycle/cmd_mem":
+            return httpx.Response(
+                200,
+                json={
+                    "commandId": "cmd_mem",
+                    "agentId": "a_rook",
+                    "sessionId": "s_rook",
+                    "action": "restart",
+                    "phase": "resumed",
+                    "reboundIncarnation": {"id": inc_new, "startedAt": 1700000005000},
+                    "memory": {
+                        "state": "available",
+                        "method": "process_tree_rss",
+                        "rssBeforeBytes": 400_000_000,
+                        "rssAfterBytes": 250_000_000,
+                        "memoryFreedBytes": 150_000_000,
+                    },
+                    "revision": 5,
+                },
+            )
+        if request.method == "GET" and request.url.path == "/api/v1/agents/a_rook/lifecycle/cmd_stop_bad":
+            return httpx.Response(
+                200,
+                json={
+                    "commandId": "cmd_stop_bad",
+                    "agentId": "a_rook",
+                    "sessionId": "s_rook",
+                    "action": "stop",
+                    "phase": "stopped",
+                    "reboundIncarnation": {"id": inc_new, "startedAt": 1700000005000},
+                    "revision": 2,
+                },
+            )
+        return httpx.Response(404, json={"error": {"code": "not_found"}})
+
+    client = Nexus(
+        gateway=GATEWAY,
+        auth=NexusAuth(bearer="op-tok", gateway=GATEWAY),
+        client_transport=httpx.MockTransport(handler),
+    )
+
+    async def exercise():
+        page = await client.agents.runtimes()
+        assert len(page.runtimes) == 1
+        row = page.runtimes[0]
+        assert row.incarnation is not None and row.incarnation.id == inc_id
+        assert row.incarnation_revision == 3
+        assert row.supervision_report is not None and row.supervision_report.reason == "operator_stop"
+
+        st = await client.agents.lifecycle_status("a_rook", "cmd_mem", "s_rook", expected_action="restart")
+        assert st.rebound_incarnation is not None and st.rebound_incarnation.id == inc_new
+        assert st.memory is not None and st.memory.state == "available"
+        assert st.memory.memory_freed_bytes == 150_000_000
+
+        with pytest.raises(NexusProtocolError):
+            await client.agents.lifecycle_status("a_rook", "cmd_stop_bad", "s_rook", expected_action="stop")
+
+    asyncio.run(exercise())

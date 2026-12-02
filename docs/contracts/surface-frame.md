@@ -71,12 +71,17 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    explicit Close dismisses it. A locked occupant keeps its slot.
    Pop out makes the floating pane active and focuses its frame. Escape
    or Ctrl+W there returns the pane and focuses its frame in the origin.
-4. **Hidden at rest.** On a fine pointer, general controls keep their space
-   at zero opacity. Hovering the header strip reveals them. Moving the
-   pointer into the pane body hides them unless a control in the strip has
-   keyboard focus or its More menu is open. The same rule applies when
-   the strip sits in the app header. Touch devices always show the controls,
-   and a popped-out surface always shows its Close button.
+4. **Folded into the corner at rest (v23 corner capsule).** On a fine
+   pointer the general controls are folded into three faint dots at the
+   row's top-right corner. The pointer at that corner, keyboard focus on one
+   of its controls, or its open More menu grows the dots into the capsule
+   (a soft overshoot, the icons arriving one after another); it folds back
+   when none of those holds. Hovering the rest of the header, or the pane
+   body, does not open it. The controls stay in the tab order, so Tab
+   reaches them. The same rule applies when the strip sits in the app
+   header. Reduced motion keeps the states and drops the animation. Touch
+   devices always show the capsule open, and a popped-out surface always
+   shows its Close button.
 5. **Items always shown, muted.** A surface's own items are never hidden
    at rest.
 6. **Folding by the row's own width**, not the window's: ≤520 the crumb

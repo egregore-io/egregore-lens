@@ -257,34 +257,123 @@
   color: var(--color-foreground, var(--lens-text-primary));
 }
 
-/* Reserve space for the general controls while they are hidden. */
+/* v23 corner capsule (register A-005 to A-007, B-072, B-073). At rest the
+   pane's window controls are folded into three faint dots at the top-right
+   corner; hovering THAT corner (not the rest of the header), keyboard focus
+   inside it, or its open menu grows the dots into the capsule with a soft
+   overshoot, the icons arriving one after another. It folds back the same
+   way. Touch shows the capsule open; reduced motion drops the animation. */
 .lens-surface-frame-general {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 0;
   flex: 0 0 auto;
-  padding-left: 6px;
-  border-left: 1px solid var(--color-border, var(--lens-border-subtle));
-  opacity: 0;
-  transition: opacity 120ms ease;
+  max-width: 22px;
+  height: 8px;
+  padding: 0;
+  margin-inline-start: 4px;
+  overflow: hidden;
+  border-radius: var(--lens-radius-xs, 6px);
+  background: transparent;
+  box-shadow: none;
+  opacity: 0.5;
+  transition:
+    max-width 420ms cubic-bezier(0.3, 1.45, 0.45, 1),
+    height 360ms cubic-bezier(0.3, 1.45, 0.45, 1),
+    border-radius 300ms ease,
+    background-color 220ms ease,
+    box-shadow 220ms ease,
+    opacity 160ms ease,
+    padding 300ms ease;
 }
 
-.lens-surface-frame-row:hover > .lens-surface-frame-general,
-.lens-surface-frame-row:has(:focus-visible) > .lens-surface-frame-general,
-.lens-surface-frame-row[data-general-visible="true"] > .lens-surface-frame-general,
-.lens-surface-frame-general[data-menu-open="true"] {
+/* The three dots: the folded capsule. */
+.lens-surface-frame-general::before {
+  content: "";
+  position: absolute;
+  inset-inline-end: 2px;
+  top: 50%;
+  width: 17px;
+  height: 3px;
+  margin-top: -1.5px;
+  background: radial-gradient(circle 1.5px at 1.5px 1.5px, var(--lens-text-secondary) 99%, transparent) 0 0 / 7px 3px repeat-x;
+  transition:
+    opacity 120ms ease,
+    transform 300ms ease;
+  pointer-events: none;
+}
+
+.lens-surface-frame-general > * {
+  opacity: 0;
+  transform: scale(0.5);
+  transition:
+    opacity 120ms ease,
+    transform 300ms cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+
+.lens-surface-frame-general:hover,
+.lens-surface-frame-general:focus-within,
+.lens-surface-frame-general[data-menu-open="true"],
+.lens-surface-frame-row[data-general-visible="true"] > .lens-surface-frame-general {
+  max-width: 200px;
+  height: 28px;
+  padding: 0 2px;
+  gap: 2px;
+  border-radius: calc(var(--lens-radius-xs, 6px) + 3px);
+  background: var(--lens-surface-control);
+  box-shadow: inset 0 0 0 1px var(--lens-border-default);
   opacity: 1;
 }
 
-/* Touch has no hover: keep the controls visible. */
+.lens-surface-frame-general:hover::before,
+.lens-surface-frame-general:focus-within::before,
+.lens-surface-frame-general[data-menu-open="true"]::before,
+.lens-surface-frame-row[data-general-visible="true"] > .lens-surface-frame-general::before {
+  opacity: 0;
+  transform: scaleX(2.4);
+}
+
+.lens-surface-frame-general:hover > *,
+.lens-surface-frame-general:focus-within > *,
+.lens-surface-frame-general[data-menu-open="true"] > *,
+.lens-surface-frame-row[data-general-visible="true"] > .lens-surface-frame-general > * {
+  opacity: 1;
+  transform: none;
+}
+
+.lens-surface-frame-general:hover > :nth-child(1) { transition-delay: 60ms; }
+.lens-surface-frame-general:hover > :nth-child(2) { transition-delay: 95ms; }
+.lens-surface-frame-general:hover > :nth-child(3) { transition-delay: 130ms; }
+.lens-surface-frame-general:hover > :nth-child(4) { transition-delay: 165ms; }
+.lens-surface-frame-general:hover > :nth-child(5) { transition-delay: 200ms; }
+
+/* Touch has no hover: keep the capsule open. */
 @media (hover: none), (pointer: coarse) {
   .lens-surface-frame-general {
+    max-width: 200px;
+    height: 28px;
+    padding: 0 2px;
+    gap: 2px;
     opacity: 1;
+    background: var(--lens-surface-control);
+    box-shadow: inset 0 0 0 1px var(--lens-border-default);
+  }
+
+  .lens-surface-frame-general::before {
+    opacity: 0;
+  }
+
+  .lens-surface-frame-general > * {
+    opacity: 1;
+    transform: none;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lens-surface-frame-general {
+  .lens-surface-frame-general,
+  .lens-surface-frame-general::before,
+  .lens-surface-frame-general > * {
     transition: none;
   }
 }

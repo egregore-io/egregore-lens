@@ -3,11 +3,13 @@
 // strictly concurrency-bounded so a long chat with hundreds of chips can never
 // saturate Electron's 96-slot PendingInvokeRegistry or block board writes.
 import { createRequire } from "node:module";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { LayoutStoreProvider } from "@/stores/workbench/layout";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { ReferenceText } from "../ReferenceLink";
 import { FileChip, TicketChip, DecisionChip } from "./kindChips";
@@ -514,9 +516,178 @@ describe("reference chip bridge budget & lazy resolution (T-662)", () => {
       expect(count, `expected ${called} to be probed once`).toBe(1);
     }
     expect(bridge.fileCalls.filter((p) => p.endsWith(".md"))).toHaveLength(60);
-    // Chip probes NEVER exceeded REFERENCE_MAX_CONCURRENT_LOADS (4), and total bridge pending stayed far below 96.
+    // Chip probes NEVER exceeded REFERENCE_MAX_CONCURRENT_LOADS, and total bridge pending stayed far below 96.
     expect(bridge.getMaxConcurrentChipInvokes()).toBeLessThanOrEqual(REFERENCE_MAX_CONCURRENT_LOADS);
     expect(bridge.getMaxPendingTotal()).toBeLessThan(96);
     expect(bridge.getMaxPendingTotal()).toBeLessThanOrEqual(REFERENCE_MAX_CONCURRENT_LOADS + 16);
   }, 15_000);
+
+  it("defers off-screen DiscussionChips until intersection and shares owner lookups across sibling TH-* chips", async () => {
+    vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
+    const lookupCalls: string[] = [];
+    const lookupRef = vi.fn(async (ref: string) => {
+      lookupCalls.push(ref);
+      if (ref.startsWith("TH-")) {
+        return {
+          ref,
+          kind: "comment_thread",
+          thread: {
+            id: `thread-${ref}`,
+            ref,
+            subject_kind: "task",
+            subject_key: "task-99",
+            subject: { kind: "task", v: 1, taskId: "task-99" },
+            subject_ref: "T-99",
+            project_id: "p1",
+            title: `Discussion ${ref}`,
+            state: "open",
+            created_at: Date.now(),
+            closed_at: null,
+            entry_count: 2,
+          },
+        };
+      }
+      return {
+        ref,
+        kind: "task",
+        task: {
+          id: "task-99",
+          ref: "T-99",
+          title: "Shared owner task",
+          description: "",
+          status: "todo",
+          assignee: { type: "profile", id: "vega" },
+          project: "Lens",
+          egregoreProjectId: "p1",
+          updatedAt: Date.now(),
+        },
+      };
+    });
+
+    installLensRuntime(
+      createTestRuntime({
+        projects: { lookupRef },
+        workspace: { getUserHomePath: async () => "/home/u", readFile: vi.fn() },
+      } as never),
+    );
+
+    render(
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider>
+          <ReferenceText text="See TH-10, TH-11, and TH-12." />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>,
+    );
+
+    // Off-screen under IntersectionObserver: zero lookups fire before entering viewport.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    expect(lookupCalls).toEqual([]);
+
+    // Bring all three TH-* chips into view.
+    act(() => {
+      for (const observer of MockIntersectionObserver.instances) {
+        observer.emit([...observer.elements], true);
+      }
+    });
+
+    await waitFor(() => {
+      expect(lookupCalls).toContain("TH-10");
+      expect(lookupCalls).toContain("TH-11");
+      expect(lookupCalls).toContain("TH-12");
+      expect(lookupCalls).toContain("T-99");
+    });
+
+    // All three sibling TH-* chips share ONE owner lookup for T-99.
+    expect(lookupCalls.filter((ref) => ref === "T-99")).toHaveLength(1);
+  });
+
+  it("keeps deferred DiscussionChips keyboard-reachable and routes a pre-resolution click through exact check-and-open", async () => {
+    vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
+    const lookupCalls: string[] = [];
+    const lookupRef = vi.fn(async (ref: string) => {
+      lookupCalls.push(ref);
+      if (ref === "TH-44" || ref === "TH-45") {
+        return {
+          ref,
+          kind: "comment_thread",
+          thread: {
+            id: `thread-${ref}`,
+            ref,
+            subject_kind: "task",
+            subject_key: "task-44",
+            subject: { kind: "task", v: 1, taskId: "task-44" },
+            subject_ref: "T-44",
+            project_id: "p1",
+            title: `Discussion ${ref}`,
+            state: "open",
+            created_at: Date.now(),
+            closed_at: null,
+            entry_count: 1,
+          },
+        };
+      }
+      return {
+        ref,
+        kind: "task",
+        task: {
+          id: "task-44",
+          ref: "T-44",
+          title: "Task 44",
+          description: "",
+          status: "todo",
+          assignee: { type: "profile", id: "vega" },
+          project: "Lens",
+          egregoreProjectId: "p1",
+          updatedAt: Date.now(),
+        },
+      };
+    });
+
+    installLensRuntime(
+      createTestRuntime({
+        projects: { lookupRef },
+        workspace: { getUserHomePath: async () => "/home/u", readFile: vi.fn() },
+      } as never),
+    );
+
+    const rowClick = vi.fn();
+    render(
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider>
+          <div onClick={rowClick}>
+            <ReferenceText text="Pending discussion TH-44 and pre-click TH-45." />
+          </div>
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>,
+    );
+
+    // Off-screen: zero lookups yet, but both pending triggers are keyboard-focusable (tabIndex=0).
+    const pendingFocus = screen.getByText("TH-44");
+    const pendingClick = screen.getByText("TH-45");
+    expect(pendingFocus.tabIndex).toBe(0);
+    expect(pendingClick.tabIndex).toBe(0);
+    expect(lookupCalls).toEqual([]);
+
+    // Focusing wakes the deferred lookup without needing IntersectionObserver
+    // and preserves keyboard focus onto the resolved button before Enter.
+    act(() => {
+      pendingFocus.focus();
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "TH-44" })).toBeTruthy();
+    });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "TH-44" }));
+    expect(lookupCalls).toContain("TH-44");
+
+    // Clicking an unresolved DiscussionChip before intersection/queue wakes it
+    // and runs an exact check-and-open instead of discarding the first click.
+    fireEvent.click(pendingClick);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "TH-45" })).toBeTruthy();
+    });
+    expect(lookupCalls.filter((ref) => ref === "TH-45").length).toBeGreaterThanOrEqual(2);
+    expect(rowClick).not.toHaveBeenCalled();
+  });
 });

@@ -230,3 +230,38 @@ def test_log_bridge_silences_noisy_http_transport_loggers(monkeypatch) -> None:
     monkeypatch.delenv("LENS_DEBUG_HTTP", raising=False)
     monkeypatch.delenv("LENS_DEBUG_LOGS", raising=False)
     log_bridge._install()
+
+
+def test_default_invoke_concurrency_and_primitive_serialization_fast_paths() -> None:
+    import json
+    from pydantic import BaseModel
+
+    class Sample(BaseModel):
+        flag: bool
+        count: int
+        ratio: float
+        label: str
+        empty: None = None
+
+    assert electron_bridge.MAX_INVOKE_CONCURRENCY >= 8
+
+    payload = {
+        "none": None,
+        "bool": True,
+        "int": 42,
+        "float": 3.5,
+        "str": "hello",
+        "list": [None, False, 1, 2.5, "ok", Sample(flag=True, count=7, ratio=1.25, label="x")],
+    }
+    serialized = electron_bridge.serialize(payload)
+    assert serialized == {
+        "none": None,
+        "bool": True,
+        "int": 42,
+        "float": 3.5,
+        "str": "hello",
+        "list": [None, False, 1, 2.5, "ok", {"flag": True, "count": 7, "ratio": 1.25, "label": "x", "empty": None}],
+    }
+    compacted = electron_bridge.compact_for_bridge(serialized)
+    assert compacted == serialized
+    assert json.loads(json.dumps(compacted)) == serialized

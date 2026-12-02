@@ -53,6 +53,20 @@ class CommentThreadRecipient(BaseModel):
     removed_at: int | None = None
 
 
+class CommentReplier(BaseModel):
+    """An agent that replied on a thread: a SUGGESTION source only (the
+    explicit-choice cut, Bob 2026-11-24). No identity is bound here and a
+    reply never makes its author a recipient."""
+
+    #: How the replies arrived: ``relay`` (verified at filing), ``local_reply_door``
+    #: or ``local_script`` (a name given to the board script).
+    source: str
+    author_id: str
+    author_label: str = ""
+    #: The newest reply of this author and way of arriving (epoch ms).
+    last_reply_at: int
+
+
 class CommentReceipt(BaseModel):
     """Evidence about delivering one comment to one snapshot recipient.
 
@@ -195,11 +209,15 @@ class CommentThreadPage(BaseModel):
 
     ``entries_before`` is the comment number to pass as ``before`` to
     ``comments.entries_list`` for older comments, or ``None``.
+    ``recipients`` and ``repliers`` are included inline on full thread pages
+    (``entry_limit > 1``) so the panel avoids per-thread recipient RPCs.
     """
 
     thread: CommentThread
     entries: list[CommentEntry] = []
     entries_before: int | None = None
+    recipients: list[CommentThreadRecipient] | None = None
+    repliers: list[CommentReplier] | None = None
 
 
 class CommentThreadsListArgs(BaseModel):
@@ -346,20 +364,6 @@ class CommentThreadStateArgs(BaseModel):
 class CommentRecipientsListArgs(BaseModel):
     thread_id: str
     include_removed: bool = False
-
-
-class CommentReplier(BaseModel):
-    """An agent that replied on a thread: a SUGGESTION source only (the
-    explicit-choice cut, Bob 2026-11-24). No identity is bound here and a
-    reply never makes its author a recipient."""
-
-    #: How the replies arrived: ``relay`` (verified at filing), ``local_reply_door``
-    #: or ``local_script`` (a name given to the board script).
-    source: str
-    author_id: str
-    author_label: str = ""
-    #: The newest reply of this author and way of arriving (epoch ms).
-    last_reply_at: int
 
 
 class CommentRecipientsListResult(BaseModel):

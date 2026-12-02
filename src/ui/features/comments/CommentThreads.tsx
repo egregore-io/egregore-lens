@@ -350,6 +350,14 @@ function CommentThreadsPanel({
       return;
     }
     if (state.loadingOlderThreads) return;
+    if (showOlderThreads && state.probingOlderMatch) {
+      // Paint is non-blocking, but keep the keyboard focus intent alive until
+      // the older-match probe settles whether the pager stays mounted.
+      if (document.hasFocus() && document.activeElement === document.body && olderTriggerRef.current) {
+        focusWithRing(olderTriggerRef.current);
+      }
+      return;
+    }
     dropOlderFocus();
     if (!document.hasFocus()) return;
     const activeEl = document.activeElement;
@@ -370,7 +378,7 @@ function CommentThreadsPanel({
     if (activeEl === document.body && olderTriggerRef.current) {
       focusWithRing(olderTriggerRef.current);
     }
-  }, [dropOlderFocus, owner, showOlderThreads, state.loadingOlderThreads, visibleThreads]);
+  }, [dropOlderFocus, owner, showOlderThreads, state.loadingOlderThreads, state.probingOlderMatch, visibleThreads]);
   const canWrite = !readOnly && !unavailable && canPage && port !== null;
   const newKey = commentDraftKey(local, null);
   // What the panel is on now, for an answer that arrives after an await.

@@ -441,6 +441,38 @@ describe("file comment panel", () => {
     expect(panel.textContent).toContain("An older thread whose anchor moved to the table");
   });
 
+  it("thread load review: keyboard focus survives a delayed no-more-matches probe with other sections remaining", async () => {
+    for (let i = 0; i < 13; i += 1) await fileThread(3, 3, `Unrelated old ${i}`);
+    await fileThread(6, 6, "Final matching older thread");
+    for (let i = 0; i < 52; i += 1) await fileThread(3, 3, `Unrelated new ${i}`);
+    const base = createRuntimeCommentsPort(domainCommentsRuntime());
+    let loadedOlder = false;
+    let releaseProbe: (() => void) | undefined;
+    const port = {
+      ...base,
+      listThreads: async (...args: Parameters<typeof base.listThreads>) => {
+        const page = await base.listThreads(...args);
+        if (args[1]?.olderThan !== undefined) {
+          if ((args[1]?.entryLimit ?? 20) > 1) loadedOlder = true;
+          else if (loadedOlder && !releaseProbe) {
+            await new Promise<void>((resolve) => { releaseProbe = resolve; });
+          }
+        }
+        return page;
+      },
+    };
+    render(<FileCommentPanel focus={focusOn(BLOCKS[2])} marks={[]} port={port} onClose={() => undefined} onFocus={() => undefined} />);
+    const panel = await screen.findByRole("complementary", { name: "File comments" });
+    const pager = await within(panel).findByRole("button", { name: "Show older comment threads" });
+    pager.focus();
+    fireEvent.click(pager, { detail: 0 });
+    await waitFor(() => expect(releaseProbe).toBeTypeOf("function"));
+    expect((await within(panel).findByRole("article")).textContent).toContain("Final matching older thread");
+    await act(async () => releaseProbe?.());
+    expect(within(panel).queryByRole("button", { name: "Show older comment threads" })).toBeNull();
+    expect(panel.contains(document.activeElement)).toBe(true);
+  });
+
   it("does not steal focus when the user moves elsewhere while Show older is loading", async () => {
     for (let i = 0; i < 12; i += 1) await fileThread(3, 3, `Unrelated older thread ${i}`);
     await fileThread(6, 6, "Last older thread for this section");

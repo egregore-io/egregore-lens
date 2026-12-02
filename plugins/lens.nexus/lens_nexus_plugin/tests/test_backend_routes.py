@@ -907,6 +907,87 @@ def test_session_reads_reject_gateway_changed_during_single_resolution(monkeypat
     _run(scenario())
 
 
+def test_thread_load_review_cached_history_must_retire_with_viewer_during_offload(monkeypatch):
+    backend = _backend(monkeypatch)
+    gateway = "http://localhost:19999"
+    auth = backend_module.NexusAuth(bearer="tok_routes", gateway=gateway)
+    original_generation = backend._session_source_generation
+
+    async def captured(_expected):
+        backend._portable_scope = (gateway, auth.bearer, None, None)
+        return None, gateway, auth
+
+    def viewer(_gateway):
+        return "alice" if backend._session_source_generation == original_generation else "bob"
+
+    async def read_then_change(_reader, *args, **kwargs):
+        backend._session_source_generation = "successor-login"
+        return [{"from": "someone", "when": 1, "body": "old viewer's cache"}]
+
+    monkeypatch.setattr(backend, "_captured_source", captured)
+    monkeypatch.setattr(backend, "_channel_history_viewer", viewer)
+    monkeypatch.setattr(backend_module.asyncio, "to_thread", read_then_change)
+    try:
+        result = _run(backend.thread_history_cached(bridge_models_module.NexusThreadHistoryCachedArgs(
+            name="ops", expectedGatewayUrl=gateway,
+        ), None))
+    except backend_module.PluginCommandError as err:
+        assert "source" in str(err).lower()
+    else:
+        assert result.entries == []
+
+
+def test_thread_load_r2_read_message_refuses_a_previous_login_generation_on_the_same_gateway(monkeypatch):
+    backend = _backend(monkeypatch)
+    gateway = "http://localhost:19999"
+    message_id = "m_" + "1" * 32
+    before = backend._session_source_generation
+    backend._session_source_generation = "successor-login"
+    requests = []
+
+    def response(request):
+        requests.append(request.url.path)
+        return httpx.Response(200, json={"id": message_id, "scope": "thread", "thread": "ops", "body": "new viewer body"})
+
+    _mock_async_client(monkeypatch, response)
+    body = bridge_models_module.NexusReadMessageArgs.model_validate({
+        "id": message_id,
+        "expectedGatewayUrl": gateway,
+        "expectedSourceGeneration": before,
+    })
+    with pytest.raises(backend_module.PluginCommandError, match="source"):
+        _run(backend.read_message(body, None))
+    assert requests == []
+
+
+def test_thread_load_review_pool_key_matches_built_client_across_gateway_change(monkeypatch):
+    backend = _backend(monkeypatch)
+    a, b = "http://localhost:19999", "http://localhost:20000"
+    states = deque([a, b, a])
+
+    async def resolve():
+        return (states.popleft() if states else a), "test"
+
+    async def no_local_auth(_scope):
+        return None
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve)
+    monkeypatch.setattr(backend, "_ensure_local_operator_auth", no_local_auth)
+
+    async def verify():
+        clients = []
+        try:
+            for _ in range(2):
+                client, gateway = await backend._pooled_client()
+                clients.append(client)
+                assert str(client.base_url).rstrip("/") == gateway
+        finally:
+            for client in set(clients):
+                await client.aclose()
+
+    _run(verify())
+
+
 @pytest.mark.parametrize("auth_kind", ["bearer", "cookie"])
 @pytest.mark.parametrize("changed", [None, "gateway", "auth"])
 def test_models_checks_real_http_request_against_captured_portable_scope(monkeypatch, tmp_path, auth_kind, changed):

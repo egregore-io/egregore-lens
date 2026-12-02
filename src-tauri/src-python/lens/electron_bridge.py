@@ -121,7 +121,7 @@ def _positive_float_env(name: str, default: float) -> float:
         return default
 
 
-MAX_INVOKE_CONCURRENCY = _positive_int_env("LENS_BRIDGE_MAX_INVOKE_CONCURRENCY", 4)
+MAX_INVOKE_CONCURRENCY = _positive_int_env("LENS_BRIDGE_MAX_INVOKE_CONCURRENCY", 8)
 MAX_INVOKE_QUEUE = _positive_int_env("LENS_BRIDGE_MAX_INVOKE_QUEUE", 64)
 INVOKE_TIMEOUT_SECONDS = _positive_float_env("LENS_BRIDGE_INVOKE_TIMEOUT_SECONDS", 30.0)
 
@@ -505,6 +505,8 @@ def compact_for_bridge(
     declares ``lens_transport`` and is handled by ``write_line`` (T-517)."""
     if depth > MAX_BRIDGE_DEPTH:
         return {"lens_truncated": True, "reason": "max_bridge_depth"}
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
     if isinstance(value, BaseModel):
         return compact_for_bridge(value.model_dump(), max_string_chars=max_string_chars, max_list_items=max_list_items, depth=depth + 1)
     if isinstance(value, str):
@@ -534,6 +536,8 @@ def compact_for_bridge(
 
 
 def serialize(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
     if isinstance(value, BaseModel):
         return to_jsonable(value)
     if isinstance(value, (list, tuple)):

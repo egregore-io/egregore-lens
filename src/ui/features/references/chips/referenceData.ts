@@ -55,7 +55,7 @@ const UNAVAILABLE_TTL_MS = 15_000;
  * long chat never saturates Electron's 96-slot PendingInvokeRegistry or
  * starves interactive board writes and chat commands (T-662).
  */
-export const REFERENCE_MAX_CONCURRENT_LOADS = 4;
+export const REFERENCE_MAX_CONCURRENT_LOADS = 2;
 /** The cache's bounds: at most this many answers and this many (estimated) bytes. */
 export const REFERENCE_CACHE_MAX_ENTRIES = 800;
 export const REFERENCE_CACHE_MAX_BYTES = 4 * 1024 * 1024;
@@ -69,6 +69,7 @@ const keyListeners = new Map<string, Set<() => void>>();
 const readers = new Map<string, number>();
 const highQueue: Flight[] = [];
 const normalQueue: Flight[] = [];
+const invalidateHooks = new Set<(prefixes: readonly string[]) => void>();
 const resetHooks = new Set<() => void>();
 let activeLoads = 0;
 let resetEpoch = 0;
@@ -334,6 +335,7 @@ export function refreshReferenceData<T>(key: string, confirmed?: T): void {
 
 /** Mark every answer whose key starts with one of `prefixes` as stale: its readers read again. */
 export function invalidateReferenceData(prefixes: readonly string[]): void {
+  for (const hook of invalidateHooks) hook(prefixes);
   for (const key of new Set([...entries.keys(), ...flights.keys()])) {
     if (prefixes.some((prefix) => key.startsWith(prefix))) refreshReferenceData(key);
   }
@@ -402,6 +404,11 @@ export function useReferenceData<T>(
   }
   if (!enabled) return (entry?.state as ReferenceDataState<T> | undefined) ?? null;
   return (entry?.state as ReferenceDataState<T> | undefined) ?? { status: "loading" };
+}
+
+/** Register a sibling cache invalidation hook invoked by `invalidateReferenceData`. */
+export function onReferenceDataInvalidate(hook: (prefixes: readonly string[]) => void): void {
+  invalidateHooks.add(hook);
 }
 
 /** Register a sibling cache reset hook invoked by `resetReferenceDataForTests`. */

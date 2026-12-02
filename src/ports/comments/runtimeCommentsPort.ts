@@ -646,10 +646,17 @@ function deliveryBatchView(batch: CommentDeliveryBatch): CommentDeliveryBatchVie
 }
 
 function threadPageView(page: CommentThreadPage): CommentThreadPageView {
+  const inlineRecipients = Array.isArray(page.recipients) && Array.isArray(page.repliers)
+    ? {
+        recipients: page.recipients.map(recipientView),
+        repliers: page.repliers.flatMap(replierView),
+      }
+    : {};
   return {
     thread: threadView(page.thread),
     entries: (Array.isArray(page.entries) ? page.entries : []).map(entryView),
     olderEntries: typeof page.entries_before === "number" ? page.entries_before : null,
+    ...inlineRecipients,
   };
 }
 

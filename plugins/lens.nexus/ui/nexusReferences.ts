@@ -254,7 +254,11 @@ function scopeKey(scope: ReferenceScope): string {
 const title = (mode: "thread" | "dm", target: string) => (mode === "thread" ? `# ${target}` : `✉ ${target}`);
 
 /** One bus message read by id through the existing `read_message` verb. */
-export type ReadMessage = (id: string) => Promise<{
+export type ReadMessage = (
+  id: string,
+  expectedGatewayUrl?: string,
+  expectedSourceGeneration?: string,
+) => Promise<{
   from?: string | null;
   scope?: string | null;
   thread?: string | null;
@@ -264,6 +268,9 @@ export type ReadMessage = (id: string) => Promise<{
 
 /** At most this many messages read by id are kept (per activation). */
 export const READ_BY_ID_MAX = 200;
+/** Cap concurrent `nexus.read_message` bridge lookups so opening a channel never floods the bridge. */
+export const READ_BY_ID_MAX_CONCURRENT = 2;
+const READ_BY_ID_MAX_QUEUED = READ_BY_ID_MAX * 2;
 
 /** A full Gateway message id (`m_` and 32 hex digits) names a message wherever it is written. */
 const FULL_MESSAGE_ID = /^[0-9a-f]{32}$/;
@@ -280,31 +287,105 @@ export function createNexusReferenceOwners(deps: {
   channelPeek?: NexusChannelPeekRuntime;
 }): { agent: ScopedReferenceProvider; channel: ScopedReferenceProvider; message: ScopedReferenceProvider } {
   const { store, messages, readMessage, agentPeek, channelPeek } = deps;
-  // Full ids read by id, per Gateway: the message, or null when this operator cannot read it.
+  // Full ids read by id, per frozen Gateway + authority: the message, or null when this operator cannot read it.
   type ReadOne = NonNullable<Awaited<ReturnType<ReadMessage>>>;
   const readById = new Map<string, ReadOne | null>();
   const reading = new Set<string>();
+  const readQueue: Array<{
+    key: string;
+    id: string;
+    gateway: string;
+    authority: string;
+    sourceGeneration?: string;
+  }> = [];
+  let activeReads = 0;
+  let notifyScheduled = false;
   const readListeners = new Set<() => void>();
   let readVersion = 0;
-  const readOnce = (gateway: string, id: string) => {
-    const key = `${gateway}\n${id}`;
-    if (!readMessage || readById.has(key) || reading.has(key)) return;
-    reading.add(key);
-    const keep = (value: ReadOne | null) => {
-      readById.set(key, value);
-      // Bounded: the oldest answers go first (a message read again is read once more).
-      while (readById.size > READ_BY_ID_MAX) readById.delete(readById.keys().next().value as string);
-    };
-    void readMessage(id)
-      .then((message) => keep(message && typeof message.body === "string" ? message : null))
-      .catch(() => keep(null))
-      .finally(() => {
-        reading.delete(key);
-        readVersion += 1;
-        for (const listener of readListeners) listener();
-      });
+  let lastAuthority: string | null = null;
+  const currentReadAuthority = (gateway: string): string | null => {
+    const snapshot = store.getSnapshot();
+    const status = snapshot.status;
+    if (readGateway(snapshot) !== gateway || !status) return null;
+    return JSON.stringify([
+      gateway,
+      snapshot.sourceEpoch ?? 0,
+      status.sourceGeneration ?? null,
+      status.writeAuthenticated === true,
+      status.localOperatorName ?? null,
+      status.localOperatorProject ?? null,
+    ]);
   };
-  const readMessageOf = (gateway: string, id: string) => readById.get(`${gateway}\n${id}`) ?? null;
+  const liveSnapshotAuthority = (): string | null => {
+    const gw = store.getSnapshot().status?.gatewayUrl;
+    return gw ? currentReadAuthority(gw) : null;
+  };
+  const syncReadAuthority = () => {
+    const current = liveSnapshotAuthority();
+    if (current === lastAuthority) return;
+    lastAuthority = current;
+    readById.clear();
+    readQueue.length = 0;
+    reading.clear();
+  };
+  const scheduleNotify = () => {
+    if (notifyScheduled) return;
+    notifyScheduled = true;
+    queueMicrotask(() => {
+      notifyScheduled = false;
+      readVersion += 1;
+      for (const listener of [...readListeners]) listener();
+    });
+  };
+  const drainReads = () => {
+    if (!readMessage) return;
+    syncReadAuthority();
+    while (activeReads < READ_BY_ID_MAX_CONCURRENT && readQueue.length > 0) {
+      const next = readQueue.shift()!;
+      if (currentReadAuthority(next.gateway) !== next.authority) {
+        reading.delete(next.key);
+        continue;
+      }
+      activeReads += 1;
+      const keep = (value: ReadOne | null) => {
+        if (currentReadAuthority(next.gateway) !== next.authority) return;
+        readById.set(next.key, value);
+        // Bounded: the oldest answers go first (a message read again is read once more).
+        while (readById.size > READ_BY_ID_MAX) readById.delete(readById.keys().next().value as string);
+      };
+      void readMessage(next.id, next.gateway, next.sourceGeneration)
+        .then((message) => keep(message && typeof message.body === "string" ? message : null))
+        .catch(() => keep(null))
+        .finally(() => {
+          activeReads = Math.max(0, activeReads - 1);
+          reading.delete(next.key);
+          if (currentReadAuthority(next.gateway) === next.authority) {
+            scheduleNotify();
+          }
+          drainReads();
+        });
+    }
+  };
+  const readOnce = (gateway: string, id: string) => {
+    syncReadAuthority();
+    const authority = currentReadAuthority(gateway);
+    if (!readMessage || !authority) return;
+    const key = `${authority}\n${id}`;
+    if (readById.has(key) || reading.has(key)) return;
+    if (readQueue.length >= READ_BY_ID_MAX_QUEUED) return;
+    const rawGeneration = store.getSnapshot().status?.sourceGeneration;
+    const sourceGeneration =
+      typeof rawGeneration === "string" && rawGeneration.trim() ? rawGeneration : undefined;
+    reading.add(key);
+    readQueue.push({ key, id, gateway, authority, sourceGeneration });
+    drainReads();
+  };
+  const readMessageOf = (gateway: string, id: string) => {
+    syncReadAuthority();
+    const authority = currentReadAuthority(gateway);
+    if (!authority) return null;
+    return readById.get(`${authority}\n${id}`) ?? null;
+  };
   // One answer per snapshot and scope: drawing many references costs one build.
   const memo = new WeakMap<object, Map<string, Built | null>>();
   const cached = (kind: string, scope: ReferenceScope, build: (snapshot: NexusSnapshot) => Built | null): Built | null => {

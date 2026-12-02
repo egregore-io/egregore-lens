@@ -30,6 +30,7 @@ from lens.domains.comments.file_anchors import Placement, relocate, short_diff, 
 from lens.domains.comments.subjects import absolute_path
 from lens.domains.projects import _helpers as project_helpers
 from lens.domains.projects._helpers import _project_ms
+from lens.stores.blocking import run_blocking
 from lens.stores.ref_counters import allocate_ref_number
 from lens.schemas import (
     CommentFileAnchor,
@@ -327,11 +328,9 @@ def _remember_healed(db_key: str, path: str, digest: str) -> None:
     _HEALED_BASELINES.add((db_key, path, digest))
 
 
-async def comment_file_observe_impl(body: CommentFileObserveArgs, app_handle: "AppHandle") -> CommentFileObserveResult:
-    """wire: comments.file_observe"""
-    from lens.domains.comments.threads import _CHANGE_CHANNEL, _comment_read, _comment_write
+def _comment_file_observe_sync(path: str) -> tuple[CommentFileObserveResult, bool]:
+    from lens.domains.comments.threads import _comment_read, _comment_write
 
-    path = absolute_path(body.path)
     with _comment_read() as conn:
         db_key = _db_key(conn)
         tracked, has_items, has_drifted_items = conn.execute(
@@ -351,17 +350,17 @@ async def comment_file_observe_impl(body: CommentFileObserveArgs, app_handle: "A
     result = CommentFileObserveResult(path=path, tracked=bool(tracked), exists=os.path.isfile(path),
                                       changed=False, project_id=project_id)
     if not tracked or not result.exists:
-        return result
+        return result, False
     try:
         stat = os.stat(path)
     except OSError:
-        return result.model_copy(update={"exists": False})
+        return result.model_copy(update={"exists": False}), False
     needs_heal = bool(has_drifted_items) and (known is None or (db_key, path, str(known[2])) not in _HEALED_BASELINES)
     if not has_items and not needs_heal and known is not None and (int(known[0]), known[1]) == (stat.st_size, stat.st_mtime_ns):
-        return result
+        return result, False
     read = _read_file(path)
     if read is None:
-        return result
+        return result, False
     stat, data = read
     digest = "sha256:" + hashlib.sha256(data).hexdigest()
     now = time.time()
@@ -373,9 +372,9 @@ async def comment_file_observe_impl(body: CommentFileObserveArgs, app_handle: "A
         try:
             current = os.stat(path)
         except OSError:
-            return result.model_copy(update={"exists": False})
+            return result.model_copy(update={"exists": False}), False
         if (current.st_dev, current.st_ino, current.st_ctime_ns) != (stat.st_dev, stat.st_ino, stat.st_ctime_ns):
-            return result
+            return result, False
         baseline = conn.execute(
             "SELECT content_hash, size, mtime_ns FROM file_comment_baselines WHERE path = ?", (path,)
         ).fetchone()
@@ -426,22 +425,26 @@ async def comment_file_observe_impl(body: CommentFileObserveArgs, app_handle: "A
             )
             _remember_healed(db_key, path, digest)
     relocated = bool(moved)
-    if change is not None or relocated:
+    did_change = change is not None or relocated
+    return result.model_copy(update={"changed": did_change, "change": change}), did_change
+
+
+async def comment_file_observe_impl(body: CommentFileObserveArgs, app_handle: "AppHandle") -> CommentFileObserveResult:
+    """wire: comments.file_observe"""
+    from lens.domains.comments.threads import _CHANGE_CHANNEL
+
+    path = absolute_path(body.path)
+    result, did_change = await run_blocking(_comment_file_observe_sync, path)
+    if did_change:
         emit_change(app_handle, _CHANGE_CHANNEL, {
             "threadId": None, "subjectKind": "file", "subjectKey": path, "change": "file_changed",
         })
-    return result.model_copy(update={"changed": change is not None or relocated, "change": change})
+    return result
 
 
-async def comment_file_changes_list_impl(
-    body: CommentFileChangesListArgs, app_handle: "AppHandle",
-) -> CommentFileChangesListResult:
-    """wire: comments.file_changes_list"""
-    from lens.domains.comments.threads import _bounded_int, _comment_read, _cursor
+def _comment_file_changes_list_sync(path: str, before: int | None, limit: int) -> CommentFileChangesListResult:
+    from lens.domains.comments.threads import _comment_read
 
-    path = absolute_path(body.path)
-    limit = _bounded_int(body.limit, "limit", _CHANGES_LIMIT_MAX)
-    before = _cursor(body.before, "before")
     with _comment_read() as conn:
         rows = conn.execute(
             f"""
@@ -456,3 +459,15 @@ async def comment_file_changes_list_impl(
     return CommentFileChangesListResult(
         path=path, changes=changes, before=int(changes[-1].ref[3:]) if more and changes else None,
     )
+
+
+async def comment_file_changes_list_impl(
+    body: CommentFileChangesListArgs, app_handle: "AppHandle",
+) -> CommentFileChangesListResult:
+    """wire: comments.file_changes_list"""
+    from lens.domains.comments.threads import _bounded_int, _cursor
+
+    path = absolute_path(body.path)
+    limit = _bounded_int(body.limit, "limit", _CHANGES_LIMIT_MAX)
+    before = _cursor(body.before, "before")
+    return await run_blocking(_comment_file_changes_list_sync, path, before, limit)

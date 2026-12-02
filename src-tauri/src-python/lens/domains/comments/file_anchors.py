@@ -43,6 +43,11 @@ class Placement:
     #: ``placed`` (the anchor text is there), ``edited`` (a similar block is
     #: there) or ``drifted`` (the anchor text is gone or heavily rewritten).
     state: str
+    #: Unclamped 1-based insertion boundary when a ``drifted`` anchor was
+    #: clamped onto the last line (e.g. ``len(lines) + 1`` after deleting the
+    #: final item under a heading with no trailing newline), keeping its owning
+    #: heading distinct from its clamped display line.
+    drift_line: int | None = None
 
 
 @dataclass(frozen=True)
@@ -75,12 +80,20 @@ def map_line(old_lines: list[str], new_lines: list[str], line: int) -> int:
     if not new_lines:
         return 1
     matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+    opcodes = matcher.get_opcodes()
+    if index >= len(old_lines):
+        # An unclamped EOF boundary (after the last line of old_lines) stays
+        # immediately after wherever the last line of old_lines mapped.
+        for _tag, i1, i2, _j1, j2 in reversed(opcodes):
+            if i2 > i1:
+                return j2 + 1
+        return len(new_lines) + 1
+    for tag, i1, i2, j1, j2 in opcodes:
         if i1 <= index < i2:
             if tag == "equal":
                 return j1 + (index - i1) + 1
             return j1 + min(index - i1, max(j2 - j1 - 1, 0)) + 1
-    return len(new_lines)
+    return len(new_lines) + 1
 
 
 def _clamp(value: int, low: int, high: int) -> int:
@@ -213,6 +226,7 @@ def relocate(
     *, quote: str | None = None, block: str | None = None,
     capture_hash: str | None = None, current_hash: str | None = None,
     current_state: str = "placed", placed_start_line: int | None = None,
+    drift_line: int | None = None,
 ) -> Placement:
     """Locate ``anchor`` (last at ``start_line``-``end_line`` of ``old_lines``) in ``new_lines``.
 
@@ -230,13 +244,19 @@ def relocate(
     narrowed_quote = has_quote and current_state in ("placed", "edited") and current_span < height
     span_len = current_span if narrowed_quote else height
     extent = current_span if narrowed_quote else max(height, current_span)
-    hint = map_line(old_lines, new_lines, start_line) if old_lines is not None else start_line
+    effective_start = drift_line if current_state == "drifted" and drift_line is not None else start_line
+    hint = map_line(old_lines, new_lines, effective_start) if old_lines is not None else effective_start
     total = len(new_lines)
     last = max(total, 1)
 
     def at(index: int, state: str) -> Placement:
         start = index + 1
         return Placement(start, _clamp(start + extent - 1, start, last), state)
+
+    def drifted_at() -> Placement:
+        start = _clamp(hint, 1, last)
+        unclamped = hint if hint > last else None
+        return Placement(start, _clamp(start + extent - 1, start, last), "drifted", drift_line=unclamped)
 
     def nearest(indices: list[int]) -> int:
         return min(indices, key=lambda index: (abs(index + 1 - hint), index))
@@ -293,8 +313,8 @@ def relocate(
         normalize_ordinal = is_list_item and not quoted_number
         old_keys = [_canonical_key(line, normalize_ordinal=normalize_ordinal) for line in old_lines]
         new_keys = [_canonical_key(line, normalize_ordinal=normalize_ordinal) for line in new_lines]
-        hint = map_line(old_keys, new_keys, start_line)
-        old_idx = max(0, min(start_line - 1, len(old_lines)))
+        hint = map_line(old_keys, new_keys, effective_start)
+        old_idx = max(0, min(effective_start - 1, len(old_lines)))
         old_end = min(len(old_lines), old_idx + span_len)
         old_occurrence_keys = old_keys[old_idx:old_end]
         opcodes = difflib.SequenceMatcher(None, old_keys, new_keys, autojunk=False).get_opcodes()
@@ -380,8 +400,7 @@ def relocate(
             ]
             if len(restored) == 1:
                 return at(restored[0], "placed")
-            start = _clamp(hint, 1, last)
-            return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
+            return drifted_at()
 
         # Live anchor (placed or edited): carry by diff position first, then
         # classify placed vs edited against the stored original anchor (or, for
@@ -402,8 +421,7 @@ def relocate(
             chosen = pick_unique_occurrence(unclaimed_same)
             if chosen is not None:
                 return classify_mapped(chosen)
-            start = _clamp(hint, 1, last)
-            return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
+            return drifted_at()
         if mapped_spans:
             span_start = max(0, min(s for s, _ in mapped_spans))
             span_end = min(total, max(e for _, e in mapped_spans))
@@ -419,8 +437,7 @@ def relocate(
                         chosen = pick_unique_occurrence(same_in_hunk)
                         if chosen is not None:
                             return classify_mapped(chosen)
-                        start = _clamp(hint, 1, last)
-                        return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
+                        return drifted_at()
                 local_excluded = set(range(total)) - set(range(span_start, span_end))
                 if current_state == "edited":
                     if len(old_occurrence_keys) == span_len:
@@ -508,8 +525,7 @@ def relocate(
             ]
             if len(quote_spans) == 1:
                 return Placement(quote_spans[0][0], quote_spans[0][1], "placed")
-        start = _clamp(hint, 1, last)
-        return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
+        return drifted_at()
 
     # Fallback when no prior snapshot exists at all (old_lines is None).
     if current_state == "drifted":
@@ -527,8 +543,7 @@ def relocate(
             orig_start = original_idx + 1
             orig_extent = max(height, current_span)
             return Placement(orig_start, _clamp(orig_start + orig_extent - 1, orig_start, last), "placed")
-        start = _clamp(hint, 1, last)
-        return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
+        return drifted_at()
 
     if is_list_item:
         # Without prior bytes, a differing capture_hash proves the file moved on

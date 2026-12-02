@@ -858,6 +858,82 @@ def test_t782_outdated_item_cannot_reattach_under_neighboring_identical_heading(
     assert (anchor.start_line, anchor.state) == (2, "placed")
 
 
+@pytest.mark.parametrize("restore_to_original", [False, True])
+def test_t782_review_final_item_restoration_keeps_the_original_heading(doc, restore_to_original):
+    original = "# Notes\n- Scope\n# Notes\n- Follow up"
+    write(doc, original, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 4, 4, "- Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    write(doc, "# Notes\n- Scope\n# Notes", 5_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+    current = (
+        "# Notes\n- Revised Scope\n# Notes\n- Follow up"
+        if restore_to_original else "# Notes\n- Scope\n- Follow up\n# Notes"
+    )
+    write(doc, current, 6_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    if restore_to_original:
+        assert (anchor.start_line, anchor.state) == (4, "placed")
+    else:
+        assert anchor.state == "drifted"
+
+
+def test_t782_first_heading_eof_boundary_without_newline_stays_distinct_from_second(doc):
+    original = "# Notes\n- Follow up\n# Notes\n- Scope"
+    write(doc, original, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 2, 2, "- Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    write(doc, "# Notes\n# Notes\n- Scope", 5_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+    # Adding under the second `# Notes` (no trailing newline) must NOT adopt the first `# Notes`'s thread.
+    write(doc, "# Notes\n# Notes\n- Follow up\n- Scope", 6_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+    # Restoring under the first `# Notes` returns it to placed.
+    write(doc, "# Notes\n- Follow up\n# Notes\n- Follow up\n- Scope", 7_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.state) == (2, "placed")
+
+
+def test_t782_additive_drift_line_column_upgrades_existing_file_comment_anchors_table(tmp_path):
+    from lens.stores.file_comments_schema import ensure_file_comments_schema
+
+    db_path = tmp_path / "legacy-file-comments.sqlite3"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            CREATE TABLE file_comment_anchors (
+                thread_id TEXT PRIMARY KEY,
+                path TEXT NOT NULL,
+                start_line INTEGER NOT NULL CHECK (start_line >= 1),
+                end_line INTEGER NOT NULL CHECK (end_line >= start_line),
+                state TEXT NOT NULL CHECK (state IN ('placed', 'edited', 'drifted')),
+                change_id TEXT,
+                updated_at REAL NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO file_comment_anchors VALUES ('th-1', '/doc.md', 3, 3, 'drifted', NULL, 1.0)"
+        )
+        conn.commit()
+        ensure_file_comments_schema(conn)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(file_comment_anchors)").fetchall()}
+        assert "drift_line" in cols
+        assert conn.execute(
+            "SELECT thread_id, start_line, state, drift_line FROM file_comment_anchors WHERE thread_id = 'th-1'"
+        ).fetchone() == ("th-1", 3, "drifted", None)
+
+
 def test_r3_review_an_edited_item_keeps_its_thread_when_the_old_label_is_reused(doc):
     item = "- Follow up the invoice"
     before = f"# First\n\n{item}\n\n# Second\n\n- Scope\n"

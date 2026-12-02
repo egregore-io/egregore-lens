@@ -1,0 +1,26 @@
+import { describe, expect, it } from "vitest";
+import { gestureIsForSurface, mainInspectLane } from "./inspectGesture";
+
+describe("inspect gesture: the brief is the main pane's own", () => {
+  it("reads the main Nexus conversation's lane from the pane the gesture names", () => {
+    expect(mainInspectLane({ mainContributionId: "nexus-conversation", mainSurfaceParams: { mode: "thread", target: " core-leads ", gatewayUrl: "http://g" } }))
+      .toEqual({ mode: "thread", target: "core-leads", gatewayUrl: "http://g" });
+    expect(mainInspectLane({ mainContributionId: "nexus-conversation", mainSurfaceParams: { mode: "session", target: "hugo", agentId: "a1", sessionId: "s_475" } }))
+      .toEqual({ mode: "session", target: "hugo", agentId: "a1", sessionId: "s_475" });
+  });
+
+  it("claims nothing for another contribution, a missing pane identity, or a pane with no target", () => {
+    expect(mainInspectLane({ mainContributionId: "session_brief", mainSurfaceParams: { mode: "dm", target: "x" } })).toBeNull();
+    expect(mainInspectLane({ mainContributionId: "nexus-conversation" })).toBeNull();
+    expect(mainInspectLane({ mainContributionId: "nexus-conversation", mainSurfaceParams: { mode: "dm" } })).toBeNull();
+    expect(mainInspectLane(null)).toBeNull();
+  });
+
+  it("lets a side chat claim only a gesture that names its own surface", () => {
+    expect(gestureIsForSurface({ mainSurfaceId: "main-a" }, "side-b")).toBe(false);
+    expect(gestureIsForSurface({ mainSurfaceId: null }, "side-b")).toBe(false);
+    expect(gestureIsForSurface({ mainSurfaceId: "side-b" }, "side-b")).toBe(true);
+    // An older caller that names no surface keeps the side chat's own claim.
+    expect(gestureIsForSurface({ mainContributionId: "nexus-conversation" }, "side-b")).toBe(true);
+  });
+});

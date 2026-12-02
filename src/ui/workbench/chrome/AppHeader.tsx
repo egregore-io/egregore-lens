@@ -209,6 +209,10 @@ export function AppHeader() {
         detail: {
           mainContributionId,
           mainPanePresentation: mainPane?.presentation ?? null,
+          // The gesture is for THIS main pane: claimants read its identity
+          // here, never a global "last active" lane (Bob, 2026-12-02).
+          mainSurfaceId: mainSurface?.id ?? null,
+          mainSurfaceParams: mainSurface?.params ?? null,
         },
       });
       window.dispatchEvent(event);
@@ -307,6 +311,8 @@ export function AppHeader() {
       detail: {
         mainContributionId,
         mainPanePresentation: mainPane?.presentation ?? null,
+        mainSurfaceId: mainSurface?.id ?? null,
+        mainSurfaceParams: mainSurface?.params ?? null,
       },
     });
     window.dispatchEvent(event);
@@ -316,6 +322,8 @@ export function AppHeader() {
   }, [
     activeSessionIdentity,
     mainContributionId,
+    mainSurface?.id,
+    mainSurface?.params,
     mainPaneSessionId,
     mainPane?.presentation,
     openSessionBriefSurface,

@@ -228,12 +228,14 @@ it("names an extension chat in main by its own surface in the inspect gesture, s
       presentation: "chat",
       regionAffinity: "main",
       title: "trisha",
+      params: { mode: "session", target: "trisha" },
       navProvenance: markNavDriven("to"),
     });
   });
-  const seen: Array<{ mainContributionId?: string | null }> = [];
+  type Detail = { mainContributionId?: string | null; mainSurfaceId?: string | null; mainSurfaceParams?: unknown };
+  const seen: Detail[] = [];
   const listener = (event: Event) => {
-    seen.push((event as CustomEvent<{ mainContributionId?: string | null }>).detail);
+    seen.push((event as CustomEvent<Detail>).detail);
     event.preventDefault();
   };
   window.addEventListener("lens:session-inspect", listener);
@@ -245,6 +247,10 @@ it("names an extension chat in main by its own surface in the inspect gesture, s
   }
   expect(seen).toHaveLength(1);
   expect(seen[0]!.mainContributionId).toBe("nexus-conversation");
+  // And it names THIS main pane (id and params), so the brief is its own,
+  // never a side chat's that happens to be the active one.
+  const main = layout.state.surfaces[layout.state.regions.main.activeSurfaceId!]!;
+  expect(seen[0]).toMatchObject({ mainSurfaceId: main.id, mainSurfaceParams: main.params ?? null });
 });
 
 function mountRightRailTabs(names: readonly string[]) {

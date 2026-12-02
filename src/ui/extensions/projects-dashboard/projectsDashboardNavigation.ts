@@ -1,8 +1,6 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import type { ViewRef } from "@/ui/extensions/host";
-import { extensionSubViewFor } from "@/stores/workbench/navigation/extensionSubView";
 import {
-  dashboardPlaceFromSubView,
   dashboardSubView,
   PROJECTS_DASHBOARD_SURFACE_ID,
   type DashboardPlace,
@@ -37,10 +35,8 @@ export function projectsDashboardViewRef(
 // ---------------------------------------------------------------------------
 // The Control Center's current place, for the project bar's "you are here".
 //
-// The surface publishes its place (tab and Nerve Center page) here whenever it
-// changes; readers subscribe. Until a surface publishes, the place is read
-// from the surface's registered Back/Forward adapter (non-reactive), which is
-// the same value the navigation head carries.
+// The main Control Center publishes its place (tab and Nerve Center page)
+// here whenever it changes; readers subscribe. Nothing published: Overview.
 // ---------------------------------------------------------------------------
 
 type Published = Readonly<{ projectId: string; place: DashboardPlace }>;
@@ -61,46 +57,14 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-function adapterPlace(): DashboardPlace {
-  return dashboardPlaceFromSubView(
-    extensionSubViewFor({
-      kind: "extension-surface",
-      extensionId: PROJECTS_EXTENSION_ID,
-      extensionSurfaceId: PROJECTS_DASHBOARD_SURFACE_ID,
-    }),
-  );
-}
-
-function placeKey(place: DashboardPlace): string {
-  return JSON.stringify(dashboardSubView(place));
-}
-
 /**
  * Where the Control Center of `projectId` is (its tab and Nerve Center page),
- * or null when it is not the one showing (`showing` false). Re-read after
- * every commit of the caller and on every publish.
+ * or null when it is not the one showing (`showing` false).
  */
 export function useProjectsDashboardPlace(projectId: string | null, showing: boolean): DashboardPlace | null {
   const current = useSyncExternalStore(subscribe, () => published, () => published);
-  // Fallback when the surface does not publish: the adapter's value, checked
-  // again one frame after each render (the surface commits its own state
-  // after the navigation that re-rendered this reader).
-  const [fallbackKey, setFallbackKey] = useState<string>(() => placeKey(adapterPlace()));
-  useEffect(() => {
-    if (!showing || current) return undefined;
-    const check = () => {
-      const key = placeKey(adapterPlace());
-      setFallbackKey((previous) => (previous === key ? previous : key));
-    };
-    check();
-    if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") return undefined;
-    const frame = window.requestAnimationFrame(check);
-    return () => window.cancelAnimationFrame(frame);
-  });
   if (!projectId || !showing) return null;
-  if (current) return current.projectId === projectId ? current.place : { tab: "overview", page: null };
-  const parsed = JSON.parse(fallbackKey) as Record<string, string> | null;
-  return dashboardPlaceFromSubView(parsed);
+  return current && current.projectId === projectId ? current.place : { tab: "overview", page: null };
 }
 
 export function resetProjectsDashboardPlaceForTests(): void {

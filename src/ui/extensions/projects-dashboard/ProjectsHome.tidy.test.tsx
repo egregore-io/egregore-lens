@@ -6,7 +6,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import type { AgentHealthAlert } from "@/ports/attention";
-import { registerAgentHealthSource } from "@/stores/attention";
+import { registerAgentHealthSource } from "@/ui/extensions/host";
 import type { PersistedActionItem } from "@/ui/extensions/host";
 import { ProjectsHome } from "./ProjectsHome";
 import { ProjectsHomeCards } from "./ProjectsHomeCards";

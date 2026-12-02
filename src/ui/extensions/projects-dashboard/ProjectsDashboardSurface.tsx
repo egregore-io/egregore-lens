@@ -57,7 +57,7 @@ import { useLensRuntime, type LensRuntimeContract } from "@/runtime";
 import { RegionErrorBoundary } from "@/ui/workbench/layout/RegionErrorBoundary";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { projectDocumentOpenInput } from "../project-wiki/projectDocumentTabs";
-import { PROJECTS_CENTER_TITLE, projectsDashboardViewRef } from "./projectsDashboardNavigation";
+import { PROJECTS_CENTER_TITLE, projectsDashboardViewRef, publishProjectsDashboardPlace } from "./projectsDashboardNavigation";
 import { projectRefreshConcerns } from "./useProjectLinkedFleet";
 import { projectIntegrationViewRef } from "./projectIntegrationNavigation";
 import type { OwnedProjectIntegration } from "./projectDependencyState";
@@ -364,6 +364,14 @@ export function ProjectsDashboardSurface({
   );
   const dashboardPlaceRef = useRef(dashboardPlace);
   dashboardPlaceRef.current = dashboardPlace;
+  // The project bar's "you are here" (C-015): the main Control Center
+  // publishes its tab and Nerve Center page whenever they change.
+  const publishedProjectId = scope.kind === "project" ? scope.projectId : null;
+  useEffect(() => {
+    if (!inMain || !publishedProjectId) return undefined;
+    publishProjectsDashboardPlace(publishedProjectId, { tab: effectiveDashboardTab, page: nerveState.page });
+    return () => publishProjectsDashboardPlace(null, null);
+  }, [inMain, publishedProjectId, effectiveDashboardTab, nerveState.page]);
   // Keyed by this exact instance: derivation reads the main view's own
   // adapter, so a second instance (a split) never answers for it.
   const surfaceInstanceId = contract.identity?.surfaceId ?? null;

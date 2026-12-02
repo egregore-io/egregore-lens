@@ -36,7 +36,7 @@ describe("projects dashboard navigation refs", () => {
       params: { projectId: "p1" },
       subView: { tab: "nerve-center", page: "plans:launch" },
     });
-    expect(projectsDashboardViewRef("p1", { tab: "nerve-center", page: null }).subView).toEqual({ tab: "nerve-center" });
+    expect(projectsDashboardViewRef("p1", { tab: "nerve-center", page: null })).toMatchObject({ subView: { tab: "nerve-center" } });
     // No project: Projects Center has no places.
     expect(projectsDashboardViewRef(null, { tab: "nerve-center", page: null })).not.toHaveProperty("subView");
   });

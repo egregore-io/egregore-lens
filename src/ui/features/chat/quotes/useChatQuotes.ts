@@ -41,21 +41,29 @@ import { CHAT_ROW_ATTRIBUTE } from "./messageSelection";
 const NO_QUOTES: readonly ChatQuote[] = [];
 const NO_ITEMS: readonly ChatItemReply[] = [];
 
-/** Who whole-message Reply belongs to: chat + bound source visit when supplied,
- *  or chatId alone for native chats without a sourceKey. */
-function replyOwnerOf(contract: ChatContract): string {
-  const sourceKey = contract.core.identity.sourceKey;
-  return sourceKey
-    ? `${contract.core.identity.chatId}\u0000${sourceKey}`
-    : contract.core.identity.chatId;
+/** Who whole-message Reply belongs to: chat + bound source visit on any
+ *  source-witnessed lane (null while the lane's source is unproved), or
+ *  chatId alone for native chats with no source witness. */
+function replyOwnerOf(contract: ChatContract): string | null {
+  const identity = contract.core.identity;
+  if (identity.sourceKey) {
+    return `${identity.chatId}\u0000${identity.sourceKey}`;
+  }
+  if (identity.sourceKeyNow) {
+    return null;
+  }
+  return identity.chatId;
 }
 
-/** Whether a reply's source visit is still current NOW. Native chats without
- *  a sourceKey remain bound to their chatId; source-keyed lanes verify sourceKeyNow. */
+/** Whether a reply's source visit is still current NOW. Source-witnessed lanes
+ *  require positive source proof matching sourceKeyNow(); native chats without
+ *  a source witness stay bound to their chatId. */
 function stillBoundForReply(contract: ChatContract): boolean {
   const identity = contract.core.identity;
-  if (!identity.sourceKey) return true;
-  return identity.sourceKeyNow ? identity.sourceKeyNow() === identity.sourceKey : true;
+  if (identity.sourceKeyNow) {
+    return Boolean(identity.sourceKey) && identity.sourceKeyNow() === identity.sourceKey;
+  }
+  return true;
 }
 
 /** Who answers belong to: the chat and its bound source visit, or nobody when no visit is proved. */
@@ -113,6 +121,7 @@ export function withChatQuotes(
     const payload = capture();
     const ownItems = itemOwner !== null && payload.itemOwner === itemOwner && stillBound(contract);
     const ownReply =
+      replyOwner !== null &&
       payload.replyTarget != null &&
       payload.replyOwner === replyOwner &&
       stillBoundForReply(contract);
@@ -138,7 +147,9 @@ export function withChatQuotes(
       await send({
         ...input,
         text: composeReplyMessage(payload.replyTarget ?? null, quotedBody),
-        ...(payload.items.length > 0 && sourceKey ? { sourceKey } : {}),
+        ...((payload.items.length > 0 || payload.replyTarget != null) && sourceKey
+          ? { sourceKey }
+          : {}),
       });
       onSent(payload);
     };
@@ -183,7 +194,7 @@ function orderItems(items: readonly ChatItemReply[], rows: readonly ChatStreamRo
 
 type QuoteState = { chatId: string; quotes: readonly ChatQuote[] };
 type ReplyState = {
-  owner: string;
+  owner: string | null;
   instance: string | null;
   reply: ChatMessageReplyTarget | null;
 };
@@ -218,7 +229,10 @@ export function useChatQuotes({
   // Quotes belong to the chat they were taken in. Whole-message replies and
   // list-item answers belong to the chat's exact bound source visit.
   const quotes = quoteState.chatId === chatId ? quoteState.quotes : NO_QUOTES;
-  const ownReply = replyState.owner === replyOwner && stillBoundForReply(contract);
+  const ownReply =
+    replyOwner !== null &&
+    replyState.owner === replyOwner &&
+    stillBoundForReply(contract);
   const replyTarget = ownReply ? replyState.reply : null;
   const replyInstance = ownReply ? replyState.instance : null;
   const ownItems = itemOwner !== null && itemState.owner === itemOwner;
@@ -401,7 +415,7 @@ export function useChatQuotes({
               timestamp: fallback.timestamp ?? null,
             }
           : null);
-      if (!target || !stillBoundForReply(current.contract)) return;
+      if (!target || current.replyOwner === null || !stillBoundForReply(current.contract)) return;
       nextInstance += 1;
       setReplyState({
         owner: current.replyOwner,

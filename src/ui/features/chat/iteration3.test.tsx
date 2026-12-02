@@ -133,6 +133,14 @@ function HeaderDeclarer({ decl }: { decl: SurfaceHeaderDeclaration }) {
 }
 
 describe("Iteration 3 header centered seat and floating Shell (A-020..A-031, B-114..B-117)", () => {
+  it("keeps distinct Shell drafts separate with the production contribution ID", () => {
+    const first = render(<ShellSurface paneId="shell" pane={{ id: "first-shell", kind: "shell" } as never} />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "echo first draft" } });
+    first.unmount();
+    render(<ShellSurface paneId="shell" pane={{ id: "second-shell", kind: "shell" } as never} />);
+    expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("");
+  });
+
   it("keeps an unsent Shell command across floating-to-right dock", () => {
     const shell = (placement: "overlay" | "rail") => (
       <SurfaceFrame
@@ -476,5 +484,18 @@ describe("Iteration 3 transcript tool raw payload & code card Open (A-087, A-093
     expect(screen.getByText("does/not/exist.ts")).toBeTruthy();
     await waitFor(() => expect(mockReadFile).toHaveBeenCalled());
     expect(screen.queryByTestId("chat-code-open-file")).toBeNull();
+  });
+
+  it("opens the backend-proved file rather than resolving its relative name again", async () => {
+    mockReadFile.mockResolvedValueOnce({
+      path: "/repo-a/src/app.ts",
+      contents: "",
+      size: 1,
+      binary: false,
+      truncated: false,
+    });
+    render(<ChatCodeBlock className="language-ts:src/app.ts">{"const x = 1;"}</ChatCodeBlock>);
+    fireEvent.click(await screen.findByTestId("chat-code-open-file"));
+    expect(requestExplorerFileOpen).toHaveBeenCalledWith("/repo-a/src/app.ts");
   });
 });

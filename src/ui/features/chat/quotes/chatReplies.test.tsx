@@ -276,6 +276,42 @@ describe("mounted ChatPanel whole-message Reply flow (v23 A-095..A-100, Ruling 5
     expect(screen.queryByTestId("chat-reply-chip")).toBeNull();
   });
 
+  it("refuses Reply pick and send on a source-witnessed lane while sourceKey is unproved, and forwards sourceKey when proved", () => {
+    const submit = vi.fn();
+    let provedSource: string | undefined = undefined;
+    const panel = () => (
+      <ChatPanel
+        contract={createChatPlaneContract().buildConversation({
+          identity: {
+            chatId: "dm:trisha",
+            scope: "primary",
+            ...(provedSource ? { sourceKey: provedSource } : {}),
+            sourceKeyNow: () => provedSource,
+          },
+          transcript: { rows: ROWS, messages: [] },
+          composer: { submit },
+        })}
+        composer={<ComposerInput />}
+      />
+    );
+    const view = render(panel());
+    // While sourceKey is absent on a source-witnessed lane, Reply pick is refused.
+    fireEvent.click(screen.getByRole("button", { name: "Reply to r1" }));
+    expect(screen.queryByTestId("chat-reply-chip")).toBeNull();
+
+    // Once proved, Reply pick succeeds and dispatch carries the exact sourceKey witness.
+    provedSource = "gw-live-visit-2";
+    view.rerender(panel());
+    fireEvent.click(screen.getByRole("button", { name: "Reply to r1" }));
+    expect(screen.getByTestId("chat-reply-chip")).toBeTruthy();
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "Verified reply" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit.mock.calls[0]![0].sourceKey).toBe("gw-live-visit-2");
+    expect(parseReplyMessage(submit.mock.calls[0]![0].text).reply?.messageId).toBe("m_4079e6ae");
+  });
+
   it("jumps to the original row when clicking a sent reply header, or informs when unloaded", () => {
     const sentContent = composeReplyMessage(
       {

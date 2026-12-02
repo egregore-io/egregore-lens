@@ -50,7 +50,6 @@ export function resetShellLocalStateForTest(): void {
 export function ShellSurface({
   contract,
   pane,
-  paneId,
 }: Partial<PaneContributionRenderProps>) {
   const scaffolds = useScaffoldPortForSurface(contract, pane, "shell");
   const layout = useLayoutPortOptional();
@@ -66,7 +65,21 @@ export function ShellSurface({
   const loading = data?.status === "loading";
   const hasNativeShell = data != null;
 
-  const surfaceStateKey = paneId ?? pane?.id ?? null;
+  const surfaceStateKey = pane?.surfaceId ?? pane?.id ?? null;
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  useEffect(() => {
+    return () => {
+      if (!surfaceStateKey) return;
+      const currentLayout = layoutRef.current;
+      // Retire cached local draft/clear state when the surface is actually
+      // closed (absent from layout.state.surfaces), while preserving it across
+      // floating <-> docked reparenting where the surface remains in layout.
+      if (currentLayout && !(surfaceStateKey in currentLayout.state.surfaces)) {
+        shellLocalStateBySurface.delete(surfaceStateKey);
+      }
+    };
+  }, [surfaceStateKey]);
   const [draft, setDraftState] = useState(() =>
     surfaceStateKey ? (shellLocalStateBySurface.get(surfaceStateKey)?.draft ?? "") : "",
   );
@@ -119,17 +132,18 @@ export function ShellSurface({
 
   const floatingOverlayId = useMemo(() => {
     if (!layout || placement !== "overlay") return null;
-    const surfaceId = paneId ?? pane?.id ?? null;
-    if (surfaceId) {
-      const exact = layout.state.floating.find((item) => item.ref.surfaceId === surfaceId)?.id;
-      if (exact) return exact;
+    if (surfaceStateKey) {
+      return (
+        layout.state.floating.find((item) => item.ref.surfaceId === surfaceStateKey)
+          ?.id ?? null
+      );
     }
     return (
       layout.state.floating.find(
         (item) => layout.state.surfaces[item.ref.surfaceId]?.kind === "shell",
       )?.id ?? null
     );
-  }, [layout, pane?.id, paneId, placement]);
+  }, [layout, placement, surfaceStateKey]);
 
   const headerDecl = useMemo<SurfaceHeaderDeclaration>(() => {
     const items: SurfaceHeaderItem[] = [

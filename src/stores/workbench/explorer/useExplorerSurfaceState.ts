@@ -465,6 +465,9 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   const openRequest = useExplorerFileOpenRequest();
   useEffect(() => {
     if (!openRequest) return;
+    if (openRequest.targetSurfaceId && openRequest.targetSurfaceId !== binding.surfaceId) {
+      return;
+    }
     // consume returns false on an already-handled nonce (StrictMode runs
     // effects twice) — don't fire a second read for the same request.
     if (!consumeExplorerFileOpenRequest(openRequest.nonce)) return;
@@ -476,7 +479,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       return;
     }
     run();
-  }, [openRequest, selectOpenFile]);
+  }, [binding.surfaceId, openRequest, selectOpenFile]);
 
   // Refs carry the freshest values across the awaited invoke below — other
   // opens/closes can land while it's in flight, and reading render-time

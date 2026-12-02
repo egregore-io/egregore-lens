@@ -835,10 +835,10 @@ describe("dashboard", () => {
     const updateParams = vi.fn();
     const Dashboard = bound.surfaces.get("nexus")!;
     const { rerender } = render(<Dashboard params={{}} updateParams={updateParams} active />);
-    fireEvent.click(await screen.findByRole("button", { name: /^Loops/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Jobs/ }));
     expect(updateParams).toHaveBeenCalledWith({ view: "loops" });
     rerender(<Dashboard params={{ view: "loops" }} updateParams={updateParams} active />);
-    expect(await screen.findByRole("button", { name: "New loop" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "New job" })).toBeTruthy();
     const Rail = bound.rail.get("nexus-section") as RailRender;
     rerender(<Rail />);
     expect(await screen.findByText("Agents")).toBeTruthy();

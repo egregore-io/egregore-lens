@@ -1078,7 +1078,7 @@ describe("Nexus project integration: expanded project hub (Nexus tab)", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("loops_list", {
       project: "project-7", targets: ["agent:a_mel", "agent:mel", "thread:thread-one"], gatewayUrl: GATEWAY,
     }));
-    expect(screen.getByRole("button", { name: "New loop" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New job" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Linked channels" })).toBeNull();
   });
 });

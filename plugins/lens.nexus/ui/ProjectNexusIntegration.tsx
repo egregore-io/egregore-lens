@@ -131,6 +131,8 @@ export type ProjectNexusUi = {
   ctx?: {
     backend: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> };
     events?: import("./plugin-api").PluginContext["events"];
+    /** Opens the plugin's own surfaces (the All jobs door, C-008). */
+    nav?: import("./plugin-api").PluginContext["nav"];
     fail?: (action: string, error: unknown) => void;
   };
   /**
@@ -710,7 +712,8 @@ export function ProjectNexusIntegrationView(props: ProjectNexusProps) {
         : [`thread:${resolution.thread.name}`];
     });
     return <LoopsPage key={projectId} backend={ui.ctx.backend} projectId={projectId} targets={targets} wakeTargets={gateway ? targets : []}
-      gatewayUrl={snapshot.status?.gatewayUrl ?? undefined} />;
+      gatewayUrl={snapshot.status?.gatewayUrl ?? undefined}
+      onOpenAllJobs={ui.ctx.nav ? () => ui.ctx?.nav?.openSurface("nexus", { view: "loops" }, { title: "Nexus" }) : undefined} />;
   }
   return <ProjectNexusLinksView {...props} snapshot={snapshot} agents={agents} threads={threads} />;
 }

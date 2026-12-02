@@ -51,7 +51,7 @@ export function LoopInspector({ item, backend, busy, runUnavailable, close, edit
   return <aside className="nxl-inspector" aria-label={`Inspect ${item.name}`} onKeyDown={event => {
     if (event.key === "Escape" && !event.defaultPrevented) { event.stopPropagation(); close(); }
   }}>
-    <header><Repeat2 size={15} /><b>Loop</b><code title={item.id}>{item.unit ?? item.id}</code>
+    <header><Repeat2 size={15} /><b>Job</b><code title={item.id}>{item.unit ?? item.id}</code>
       <button type="button" ref={closeRef} className="nxl-icon" onClick={close} aria-label="Close inspector"><X size={15} /></button></header>
     <div className="nxl-inspector-body">
       <div className="nxl-inspector-title"><KindMark kind={item.kind} /><div><h2>{item.name}</h2>

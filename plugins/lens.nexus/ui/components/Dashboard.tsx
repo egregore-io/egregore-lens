@@ -224,7 +224,7 @@ function DashboardNavigation({ ui, gatewayOffline, members, online, sessions, ch
           </span>
         </button>
         <button type="button" className="nx-card" onClick={() => open("loops")}>
-          <span className="nx-card-label">Loops</span>
+          <span className="nx-card-label">Jobs</span>
           <span className="nx-card-sub">{data ? summary.join(" · ") : error ? "Unavailable" : "Loading…"}</span>
         </button>
       </div>
@@ -248,7 +248,7 @@ function DashboardNavigation({ ui, gatewayOffline, members, online, sessions, ch
             <span>{loop.attention || (loop.enabled === false ? "Off" : loop.next_run ? loopTime(loop.next_run) : loop.result)}</span>
           </div>
         ))}
-        {data && !loops.length && <div className="nx-admin-row">No loops created yet</div>}
+        {data && !loops.length && <div className="nx-admin-row">No jobs created yet</div>}
         <button type="button" className="nx-admin-row nx-admin-agent" onClick={() => open("loops")}>
           Open all loops <span className="nx-admin-spacer" />
           {data && <span>{data.candidates.length} found on this machine</span>} →

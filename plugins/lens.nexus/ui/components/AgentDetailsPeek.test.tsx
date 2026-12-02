@@ -947,7 +947,7 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
     render(<><Rail /><button type="button">Next workbench control</button></>);
     const row = screen.getByRole("button", { name: /rook/i });
     act(() => row.focus());
-    const roleTrigger = screen.getByRole<HTMLButtonElement>("button", { name: "Job role" });
+    let roleTrigger = screen.getByRole<HTMLButtonElement>("button", { name: "Job role" });
     expect(roleTrigger.tabIndex).toBe(0);
     // jsdom doesn't run native Tab's default action. Run it for the mounted
     // controls in this fixture (all are zero-tabindex DOM-order candidates).
@@ -957,6 +957,18 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
       act(() => controls[controls.indexOf(row) + 1]?.focus());
     }
     expect(document.activeElement).toBe(roleTrigger);
+    // Leave the one-control, non-modal peek in sequential tab order. Simulate
+    // the native default only if the real handlers did not consume Tab.
+    if (fireEvent.keyDown(roleTrigger, { key: "Tab" })) {
+      const controls = Array.from(document.querySelectorAll<HTMLElement>("button, a[href], [tabindex]"))
+        .filter((item) => item.tabIndex === 0 && !item.hasAttribute("disabled") && !item.closest("[hidden]"));
+      act(() => controls[controls.indexOf(roleTrigger) + 1]?.focus());
+    }
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Next workbench control" }));
+
+    act(() => row.focus());
+    fireEvent.keyDown(row, { key: "Tab" });
+    roleTrigger = screen.getByRole<HTMLButtonElement>("button", { name: "Job role" });
     fireEvent.keyDown(roleTrigger, { key: "Enter" });
     const menu = screen.getByRole("menu");
     expect(menu).toBeTruthy();

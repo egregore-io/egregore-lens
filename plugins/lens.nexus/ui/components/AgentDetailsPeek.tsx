@@ -790,7 +790,34 @@ export function AgentDetailsPeek({
                 )
                 ?.focus({ preventScroll: true });
               suppressFocusOpenRef.current = false;
+              return;
             }
+            // Forward Tab past the last peek control exits the non-modal peek
+            // in anchor-relative order instead of looping inside Radix FocusScope.
+            event.preventDefault();
+            const triggerEl = triggerWrapRef.current?.querySelector<HTMLElement>(
+              "button:not(:disabled), [tabindex]:not([tabindex='-1']), a[href]",
+            );
+            const docControls = Array.from(
+              document.querySelectorAll<HTMLElement>(
+                "button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex='-1'])",
+              ),
+            ).filter(
+              (el) =>
+                el.tabIndex >= 0 &&
+                !el.closest("[hidden],[inert]") &&
+                !contentWrapRef.current?.contains(el),
+            );
+            const triggerIdx = triggerEl ? docControls.indexOf(triggerEl) : -1;
+            const afterTrigger =
+              triggerIdx >= 0 ? (docControls[triggerIdx + 1] ?? null) : null;
+            clearTimers();
+            triggerHoveredRef.current = false;
+            triggerFocusedRef.current = false;
+            contentHoveredRef.current = false;
+            contentFocusInsideRef.current = false;
+            setOpen(false);
+            afterTrigger?.focus({ preventScroll: true });
           }}
           onEscapeKeyDown={(event) => {
             if (roleMenuOpen) {

@@ -22,11 +22,12 @@ import { receiptFor, sameRecipient, sendThrough } from "./useCommentThreads";
 export const COMMENT_BATCH_MESSAGE_MAX = 20_000;
 const C35_IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 // Safe upper-bound per-item envelope overhead accounting for absolute file
-// location (`at`), full `python3 -I .../lens_thread.py --home ...` reply and
-// history commands, and JSON envelope framing (lens_thread.py:68-103) so
-// near-limit batches refuse before freezing any C39 recipient or admission.
-const SINGLE_ENVELOPE_SAFE_OVERHEAD = 700;
-const BATCH_ITEM_SAFE_OVERHEAD = 600;
+// location (`at`), long install/data paths in `python3 -I .../lens_thread.py
+// --home ...` reply and history commands, and JSON envelope framing
+// (lens_thread.py:68-103) so near-limit batches refuse before freezing any C39
+// recipient or admission.
+const SINGLE_ENVELOPE_SAFE_OVERHEAD = 1050;
+const BATCH_ITEM_SAFE_OVERHEAD = 950;
 
 export type UnsentFileComment = {
   thread: CommentThreadView;
@@ -263,27 +264,62 @@ export async function sendFileCommentsBatch({
     };
   }
 
-  // Validate bounds BEFORE calling addRecipient or admitForDelivery so an
-  // oversized batch never freezes orphaned C39 admissions.
-  if (estimateBatchMessageLength(path, items) > COMMENT_BATCH_MESSAGE_MAX) {
+  const dispatchBatch = async (
+    batch: NonNullable<Awaited<ReturnType<NonNullable<DeliveringCommentsPort["prepareDeliveryBatch"]>>>["batch"]>,
+    skippedMismatchedAliases: string[],
+  ): Promise<FileBatchSendResult> => {
+    // If this durable batch was already accepted by the bus, never issue a second send.
+    if (batch.state === "accepted_by_bus") {
+      return {
+        status: "accepted",
+        sentCount: batch.members.length,
+        admittedCount: batch.members.length,
+        error: null,
+        skippedMismatchedAliases,
+      };
+    }
+
+    const outcome = await sendThrough(delivery, target, {
+      text: batch.messageBody,
+      key: batch.idempotencyKey,
+    });
+    const receipt = receiptFor(outcome);
+    let receiptError: string | null = null;
+
+    try {
+      await port.recordBatchReceipt!(batch.id, receipt);
+    } catch (error) {
+      receiptError = error instanceof Error ? error.message : String(error);
+    }
+
+    if (outcome.status !== "accepted") {
+      return {
+        status: outcome.status,
+        sentCount: 0,
+        admittedCount: batch.members.length,
+        error: outcome.reason,
+        skippedMismatchedAliases,
+      };
+    }
     return {
-      status: "refused",
-      sentCount: 0,
-      admittedCount: 0,
-      error: `Batch exceeds the ${COMMENT_BATCH_MESSAGE_MAX.toLocaleString()}-character send limit. Send fewer comments at a time or send individually.`,
-      skippedMismatchedAliases: [],
+      status: "accepted",
+      sentCount: batch.members.length,
+      admittedCount: batch.members.length,
+      error: receiptError ? `Sent, but receipt recording failed: ${receiptError}` : null,
+      skippedMismatchedAliases,
     };
-  }
+  };
 
-  const expectedLinks = [{ linkId: target.linkId, recipient: target.recipient }];
-  const admitted: AdmittedBatchItem[] = [];
+  // 1) Replay any existing durable batch for already-frozen members FIRST,
+  // bypassing standalone `entry_admit` (which rightly refuses batch-owned
+  // snapshots). This lets file-bar Retry recover unsettled or receipt-lost
+  // batches without ever granting a standalone dispatch key.
   const skippedMismatchedAliases: string[] = [];
+  const eligibleItems: UnsentFileComment[] = [];
+  const frozenMembers: { entryRecipientId: string; threadId: string; entryId: string }[] = [];
 
-  for (const { thread, entry } of items) {
-    let rowId: string;
-    let label = target.label;
-    let expectedMembership: CommentExpectedMembershipView | undefined;
-
+  for (const item of items) {
+    const { thread, entry } = item;
     if (entry.delivery.length > 0) {
       const frozen = entry.delivery[0];
       const matchesTarget =
@@ -295,6 +331,67 @@ export async function sendFileCommentsBatch({
         skippedMismatchedAliases.push(thread.alias);
         continue;
       }
+      if (frozen.state === "accepted_by_bus") continue;
+      if (frozen.snapshotId) {
+        frozenMembers.push({
+          entryRecipientId: frozen.snapshotId,
+          threadId: thread.id,
+          entryId: entry.id,
+        });
+      }
+    }
+    eligibleItems.push(item);
+  }
+
+  if (frozenMembers.length > 0) {
+    const existing = await port.prepareDeliveryBatch({
+      path,
+      recipient: target.recipient,
+      recipientLabel: target.label,
+      messageBody: "",
+      members: frozenMembers,
+      replayOnly: true,
+    });
+    if (existing.replayed && existing.batch) {
+      return dispatchBatch(existing.batch, skippedMismatchedAliases);
+    }
+  }
+
+  if (!eligibleItems.length) {
+    const error = skippedMismatchedAliases.length
+      ? `${skippedMismatchedAliases.join(", ")} already started sending to another agent. Retry from that thread.`
+      : null;
+    return {
+      status: error ? "refused" : "empty",
+      sentCount: 0,
+      admittedCount: 0,
+      error,
+      skippedMismatchedAliases,
+    };
+  }
+
+  // 2) Validate bounds BEFORE calling addRecipient or admitForDelivery so an
+  // oversized batch never freezes orphaned C39 admissions.
+  if (estimateBatchMessageLength(path, eligibleItems) > COMMENT_BATCH_MESSAGE_MAX) {
+    return {
+      status: "refused",
+      sentCount: 0,
+      admittedCount: 0,
+      error: `Batch exceeds the ${COMMENT_BATCH_MESSAGE_MAX.toLocaleString()}-character send limit. Send fewer comments at a time or send individually.`,
+      skippedMismatchedAliases,
+    };
+  }
+
+  const expectedLinks = [{ linkId: target.linkId, recipient: target.recipient }];
+  const admitted: AdmittedBatchItem[] = [];
+
+  for (const { thread, entry } of eligibleItems) {
+    let rowId: string;
+    let label = target.label;
+    let expectedMembership: CommentExpectedMembershipView | undefined;
+
+    if (entry.delivery.length > 0) {
+      const frozen = entry.delivery[0];
       rowId = frozen.threadRecipientId!;
       label = frozen.recipientLabel || target.label;
     } else {
@@ -333,6 +430,7 @@ export async function sendFileCommentsBatch({
       {
         expectedLinks,
         ...(expectedMembership ? { expectedMembership } : {}),
+        forBatch: true,
       },
     );
     const recipient = admission.recipients[0];
@@ -395,46 +493,14 @@ export async function sendFileCommentsBatch({
       entryId: item.entryId,
     })),
   });
-  const batch = prepared.batch;
-
-  // If this durable batch was already accepted by the bus, never issue a second send.
-  if (batch.state === "accepted_by_bus") {
+  if (!prepared.batch) {
     return {
-      status: "accepted",
-      sentCount: batch.members.length,
-      admittedCount: batch.members.length,
-      error: null,
-      skippedMismatchedAliases,
-    };
-  }
-
-  const outcome = await sendThrough(delivery, target, {
-    text: batch.messageBody,
-    key: batch.idempotencyKey,
-  });
-  const receipt = receiptFor(outcome);
-  let receiptError: string | null = null;
-
-  try {
-    await port.recordBatchReceipt(batch.id, receipt);
-  } catch (error) {
-    receiptError = error instanceof Error ? error.message : String(error);
-  }
-
-  if (outcome.status !== "accepted") {
-    return {
-      status: outcome.status,
+      status: "refused",
       sentCount: 0,
-      admittedCount: batch.members.length,
-      error: outcome.reason,
+      admittedCount: admitted.length,
+      error: "Batch delivery could not be prepared.",
       skippedMismatchedAliases,
     };
   }
-  return {
-    status: "accepted",
-    sentCount: batch.members.length,
-    admittedCount: batch.members.length,
-    error: receiptError ? `Sent, but receipt recording failed: ${receiptError}` : null,
-    skippedMismatchedAliases,
-  };
+  return dispatchBatch(prepared.batch, skippedMismatchedAliases);
 }

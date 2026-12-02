@@ -476,13 +476,14 @@ async def comment_batch_prepare_impl(
         target_id=single_line_text(body.recipient.target_id, "recipient target_id", max_len=256, required=True),
     )
     message_body = body.message_body if isinstance(body.message_body, str) else ""
-    if not message_body.strip():
-        raise ValueError("Batch delivery message cannot be empty.")
-    if len(message_body) > _BATCH_MESSAGE_MAX:
-        raise ValueError(
-            f"Batch message exceeds the {_BATCH_MESSAGE_MAX:,}-character send limit. "
-            "Send fewer comments at a time or send individually."
-        )
+    if not body.replay_only:
+        if not message_body.strip():
+            raise ValueError("Batch delivery message cannot be empty.")
+        if len(message_body) > _BATCH_MESSAGE_MAX:
+            raise ValueError(
+                f"Batch message exceeds the {_BATCH_MESSAGE_MAX:,}-character send limit. "
+                "Send fewer comments at a time or send individually."
+            )
 
     seen_snapshots: set[str] = set()
     members: list[tuple[str, str, str]] = []
@@ -519,14 +520,16 @@ async def comment_batch_prepare_impl(
             ):
                 raise RuntimeError(f"comment recipient {snap_id} does not match batch recipient")
 
-        # Check for any existing non-failed durable batch containing any of these snapshots.
+        # Check for ANY existing durable batch containing any of these snapshots.
+        # Once a batch claims a snapshot, its key stays immutable so retries or
+        # disconnected failures can never re-key previously attempted members.
         marks = ", ".join("?" for _ in snapshot_ids)
         overlapping = conn.execute(
             f"""
             SELECT DISTINCT b.id, b.state
             FROM comment_delivery_batches b
             JOIN comment_delivery_batch_members m ON m.batch_id = b.id
-            WHERE m.entry_recipient_id IN ({marks}) AND b.state <> 'failed'
+            WHERE m.entry_recipient_id IN ({marks})
             ORDER BY CASE b.state
                 WHEN 'accepted_by_bus' THEN 0
                 WHEN 'pending' THEN 1
@@ -561,15 +564,27 @@ async def comment_batch_prepare_impl(
                     )
             return CommentDeliveryBatchPrepareResult(batch=existing, replayed=True)
 
+        if body.replay_only:
+            return CommentDeliveryBatchPrepareResult(batch=None, replayed=False)
+
         # Compute deterministic bounded C35/Nexus idempotency key.
         idem_key = compute_batch_idempotency_key(snapshot_ids)
         if not _BATCH_KEY_RE.fullmatch(idem_key):
             raise RuntimeError("Computed batch delivery key is not valid.")
 
-        # Inverse dispatch identity fence: a snapshot that already has an
-        # unconfirmed standalone attempt (`unknown`) must not be bundled under
-        # a different multi-member batch key.
+        # Inverse dispatch identity fence: a snapshot that already has a durable
+        # standalone dispatch claim (even if its local receipt failed to save!)
+        # or a legacy unknown receipt must never be re-keyed into a new batch.
         for snap_id, _thread_id, _entry_id in members:
+            claim = conn.execute(
+                "SELECT dispatch_key FROM comment_dispatch_claims WHERE entry_recipient_id = ?",
+                (snap_id,),
+            ).fetchone()
+            if claim is not None and str(claim[0]) != idem_key:
+                raise RuntimeError(
+                    "One or more comments already have a claimed individual send attempt. "
+                    "Retry from that thread instead of bundling into a new batch."
+                )
             if idem_key == f"lens-comment:{snap_id}":
                 continue
             standalone_unknown = conn.execute(
@@ -590,27 +605,13 @@ async def comment_batch_prepare_impl(
                     "Retry from that thread instead of bundling into a new batch."
                 )
 
-        # If a previously failed batch had this exact key & member set, reopen it cleanly.
-        prior_failed = conn.execute(
-            "SELECT id, state FROM comment_delivery_batches WHERE idempotency_key = ?",
+        # If a durable batch already exists with this exact key, replay it verbatim.
+        prior_same_key = conn.execute(
+            "SELECT id FROM comment_delivery_batches WHERE idempotency_key = ?",
             (idem_key,),
         ).fetchone()
-        if prior_failed is not None:
-            prior_id, prior_state = str(prior_failed[0]), str(prior_failed[1])
-            if prior_state == "failed":
-                conn.execute(
-                    """
-                    UPDATE comment_delivery_batches
-                    SET message_body = ?, recipient_label = ?, state = 'pending',
-                        provider_id = NULL, message_id = NULL, detail = '', updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (message_body, recipient_label, now, prior_id),
-                )
-                reopened = _load_batch(conn, prior_id)
-                assert reopened is not None
-                return CommentDeliveryBatchPrepareResult(batch=reopened, replayed=False)
-            existing = _load_batch(conn, prior_id)
+        if prior_same_key is not None:
+            existing = _load_batch(conn, str(prior_same_key[0]))
             assert existing is not None
             return CommentDeliveryBatchPrepareResult(batch=existing, replayed=True)
 
@@ -647,6 +648,18 @@ async def comment_batch_prepare_impl(
                 VALUES (?, ?, ?, ?, ?)
                 """,
                 (batch_id, ordinal, snap_id, thread_id, entry_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO comment_dispatch_claims (
+                    entry_recipient_id, dispatch_key, batch_id, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(entry_recipient_id) DO UPDATE SET
+                    batch_id = COALESCE(comment_dispatch_claims.batch_id, excluded.batch_id),
+                    updated_at = excluded.updated_at
+                """,
+                (snap_id, idem_key, batch_id, now, now),
             )
         created = _load_batch(conn, batch_id)
         assert created is not None
@@ -731,14 +744,13 @@ async def comment_batch_record_receipt_impl(
             if foreign_batch is not None:
                 raise RuntimeError(f"message {message_id} already belongs to another comment delivery batch")
 
-        # Historic uncertainty is sticky: a local pre-dispatch failure on a
-        # retry never resolves an earlier unknown send attempt, and must not
-        # downgrade the batch to `failed` (which would drop it from overlap
-        # recovery and allow a new key to be minted on reconnect).
-        sticky_unknown = batch.state == "unknown" and body.state in ("failed", "not_sent")
-        effective_receipt_state = "unknown" if sticky_unknown else body.state
-        stored_state = "unknown" if sticky_unknown else ("pending" if body.state == "not_sent" else body.state)
-        stored_detail = detail or batch.detail if sticky_unknown else detail
+        # A claimed batch (`pending` or `unknown`) can already have been
+        # dispatched upstream (e.g. its first receipt failed to save). Never
+        # downgrade `pending` or `unknown` to `failed` on a pre-dispatch refusal.
+        preserve_uncertainty = batch.state in ("pending", "unknown") and body.state in ("failed", "not_sent")
+        effective_receipt_state = "unknown" if preserve_uncertainty else body.state
+        stored_state = "unknown" if preserve_uncertainty else ("pending" if body.state == "not_sent" else body.state)
+        stored_detail = detail or batch.detail if preserve_uncertainty else detail
         conn.execute(
             """
             UPDATE comment_delivery_batches

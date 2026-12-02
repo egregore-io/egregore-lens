@@ -1138,7 +1138,7 @@ export interface CommentDeliveryBatch {
 }
 
 export interface CommentDeliveryBatchPrepareResult {
-  batch: CommentDeliveryBatch;
+  batch: CommentDeliveryBatch | null;
   replayed: boolean;
 }
 
@@ -2492,6 +2492,7 @@ export async function admitComment(
   recipients: CommentAdmitRecipient[],
   expected_membership?: CommentExpectedMembership,
   expected_links?: CommentExpectedLink[],
+  for_batch?: boolean,
 ): Promise<CommentEntryAdmitResult> {
   const result = (await invokeBackend<CommentEntryAdmitResult>("comments.entry_admit", {
     entry_id,
@@ -2501,6 +2502,7 @@ export async function admitComment(
     })),
     ...(expected_membership ? { expected_membership } : {}),
     ...(expected_links ? { expected_links } : {}),
+    ...(for_batch ? { for_batch: true } : {}),
   })) as Partial<CommentEntryAdmitResult> | null;
   return {
     entry_id: result?.entry_id ?? entry_id,
@@ -2580,6 +2582,7 @@ export function prepareCommentDeliveryBatch(args: {
   recipient_label: string;
   message_body: string;
   members: CommentDeliveryBatchMemberInput[];
+  replay_only?: boolean;
 }): Promise<CommentDeliveryBatchPrepareResult> {
   return invokeBackend<CommentDeliveryBatchPrepareResult>("comments.batch_prepare", args);
 }

@@ -299,6 +299,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
           })),
           expectedWire(options?.expectedMembership),
           linksWire(options?.expectedLinks),
+          options?.forBatch,
         );
         return {
           entryId: result.entry_id,
@@ -380,6 +381,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
             recipientLabel: string;
             messageBody: string;
             members: readonly CommentDeliveryBatchMemberInputView[];
+            replayOnly?: boolean;
           }) =>
             call(async () => {
               const result = await runtime.prepareDeliveryBatch!({
@@ -397,9 +399,10 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
                   thread_id: member.threadId,
                   entry_id: member.entryId,
                 })),
+                ...(args.replayOnly ? { replay_only: true } : {}),
               });
               return {
-                batch: deliveryBatchView(result.batch),
+                batch: result.batch ? deliveryBatchView(result.batch) : null,
                 replayed: Boolean(result.replayed),
               };
             }),

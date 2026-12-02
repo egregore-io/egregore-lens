@@ -185,17 +185,19 @@ def test_t660_r2_uncertain_batch_keeps_its_dispatch_identity(store, monkeypatch,
     ordinary_args = []
     for thread, entry in ((first, entry_a), (second, entry_b)):
         row = _run(comment_recipient_add_impl(CommentRecipientAddArgs(thread_id=thread.id, recipient=rec), None))
-        args = CommentEntryAdmitArgs(
+        ordinary_args.append(CommentEntryAdmitArgs(
             entry_id=entry.id, recipients=[{"thread_recipient_id": row.id, "label": "Trisha"}],
-        )
-        ordinary_args.append(args)
-        admission = _run(comment_entry_admit_impl(args, None))
+        ))
+        admission = _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+            entry_id=entry.id, recipients=[{"thread_recipient_id": row.id, "label": "Trisha"}], for_batch=True,
+        ), None))
         members.append(CommentDeliveryBatchMemberInput(
             entry_recipient_id=admission.recipients[0].snapshot_id, thread_id=thread.id, entry_id=entry.id,
         ))
     batch = _run(comment_batch_prepare_impl(CommentDeliveryBatchPrepareArgs(
         path=str(md), recipient=rec, recipient_label="Trisha", message_body="Both comments", members=members,
     ), None)).batch
+    assert batch is not None
     assert batch.idempotency_key.startswith("lens-comment-batch:")
     _run(comment_batch_record_receipt_impl(CommentDeliveryBatchReceiptArgs(
         batch_id=batch.id, state="unknown", detail="Provider did not confirm",
@@ -207,11 +209,12 @@ def test_t660_r2_uncertain_batch_keeps_its_dispatch_identity(store, monkeypatch,
             batch_id=batch.id, state="failed", detail="Gateway disconnected before dispatch",
         ), None))
         assert retried.state == "unknown"
-        # Re-preparing still replays the original immutable batch rather than minting a new key.
+        # Re-preparing via replay_only or normal prepare still replays the original immutable batch.
         replayed_batch = _run(comment_batch_prepare_impl(CommentDeliveryBatchPrepareArgs(
-            path=str(md), recipient=rec, recipient_label="Trisha", message_body="Changed body", members=members,
+            path=str(md), recipient=rec, recipient_label="Trisha", message_body="", members=[members[1]], replay_only=True,
         ), None))
         assert replayed_batch.replayed is True
+        assert replayed_batch.batch is not None
         assert replayed_batch.batch.id == batch.id
         assert replayed_batch.batch.idempotency_key == batch.idempotency_key
         return
@@ -221,23 +224,22 @@ def test_t660_r2_uncertain_batch_keeps_its_dispatch_identity(store, monkeypatch,
         _run(comment_entry_admit_impl(ordinary_args[0], None))
 
 
-def test_t660_r3_unknown_standalone_attempt_refused_from_new_multi_member_batch(store, monkeypatch):
+def test_t660_r4_pre_dispatch_claims_guard_receipt_lost_standalone_and_pending_batches(store, monkeypatch):
     md, _, rec, first, second, entry_a, _, entry_b = _setup_file_with_admitted_entries(store, monkeypatch)
     r1 = _run(comment_recipient_add_impl(CommentRecipientAddArgs(thread_id=first.id, recipient=rec), None))
     r2 = _run(comment_recipient_add_impl(CommentRecipientAddArgs(thread_id=second.id, recipient=rec), None))
+
+    # Standalone send of entry_a claims lens-comment:<snap> BEFORE any receipt is saved.
+    # Simulate upstream acceptance whose local receipt write failed (zero receipts stored).
     a1 = _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
         entry_id=entry_a.id, recipients=[{"thread_recipient_id": r1.id, "label": "Trisha"}],
     ), None))
     a2 = _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
-        entry_id=entry_b.id, recipients=[{"thread_recipient_id": r2.id, "label": "Trisha"}],
+        entry_id=entry_b.id, recipients=[{"thread_recipient_id": r2.id, "label": "Trisha"}], for_batch=True,
     ), None))
-    # Standalone send of entry_a ended in unknown.
-    _run(comment_receipt_record_impl(CommentReceiptArgs(
-        entry_recipient_id=a1.recipients[0].snapshot_id,
-        state="unknown",
-        detail="Standalone send timed out",
-    ), None))
-    with pytest.raises(RuntimeError, match="unconfirmed individual send"):
+
+    # File-bar batch_prepare must refuse bundling the receipt-lost standalone snapshot into a new key!
+    with pytest.raises(RuntimeError, match="claimed individual send"):
         _run(comment_batch_prepare_impl(CommentDeliveryBatchPrepareArgs(
             path=str(md),
             recipient=rec,
@@ -252,6 +254,53 @@ def test_t660_r3_unknown_standalone_attempt_refused_from_new_multi_member_batch(
                 ),
             ],
         ), None))
+
+    # Standalone thread Retry of entry_a STILL succeeds under its own claimed key.
+    retried_standalone = _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+        entry_id=entry_a.id, recipients=[{"thread_recipient_id": r1.id, "label": "Trisha"}],
+    ), None))
+    assert retried_standalone.recipients[0].snapshot_id == a1.recipients[0].snapshot_id
+
+    # Now test the symmetric pending-batch -> receipt-lost -> disconnected-retry -> replay flow.
+    e3 = _run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=second.id, kind="note", body="Third note"), None))
+    a3 = _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+        entry_id=e3.id, recipients=[{"thread_recipient_id": r2.id, "label": "Trisha"}], for_batch=True,
+    ), None))
+    batch_members = [
+        CommentDeliveryBatchMemberInput(
+            entry_recipient_id=a2.recipients[0].snapshot_id, thread_id=second.id, entry_id=entry_b.id,
+        ),
+        CommentDeliveryBatchMemberInput(
+            entry_recipient_id=a3.recipients[0].snapshot_id, thread_id=second.id, entry_id=e3.id,
+        ),
+    ]
+    pending_batch = _run(comment_batch_prepare_impl(CommentDeliveryBatchPrepareArgs(
+        path=str(md), recipient=rec, recipient_label="Trisha", message_body="Pending batch body", members=batch_members,
+    ), None)).batch
+    assert pending_batch is not None
+    assert pending_batch.state == "pending"
+
+    # Receipt write failed (batch remains pending); standalone thread Retry is refused.
+    with pytest.raises(RuntimeError, match="batch"):
+        _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+            entry_id=entry_b.id, recipients=[{"thread_recipient_id": r2.id, "label": "Trisha"}],
+        ), None))
+
+    # A disconnected Retry records failed -> must preserve uncertainty (`unknown`), never downgrade to `failed`.
+    after_disconnect = _run(comment_batch_record_receipt_impl(CommentDeliveryBatchReceiptArgs(
+        batch_id=pending_batch.id, state="failed", detail="Gateway disconnected before retry",
+    ), None))
+    assert after_disconnect.state == "unknown"
+
+    # File-bar replay_only lookup recovers the exact pending/unknown batch without calling entry_admit.
+    replayed = _run(comment_batch_prepare_impl(CommentDeliveryBatchPrepareArgs(
+        path=str(md), recipient=rec, recipient_label="Trisha", message_body="", members=[batch_members[1]], replay_only=True,
+    ), None))
+    assert replayed.replayed is True
+    assert replayed.batch is not None
+    assert replayed.batch.id == pending_batch.id
+    assert replayed.batch.idempotency_key == pending_batch.idempotency_key
+    assert replayed.batch.message_body == "Pending batch body"
 
 
 def test_file_unsent_list_returns_all_earlier_unsent_entries_and_batch_receipt_atomic(store, monkeypatch):
@@ -284,16 +333,20 @@ def test_file_unsent_list_returns_all_earlier_unsent_entries_and_batch_receipt_a
     unsent_after = _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(md)), None))
     assert [item.entry.id for item in unsent_after.items] == [e1a.id, e2.id]
 
-    # Now admit e1a and e2 and prepare ONE durable batch for both.
+    # Now admit e1a and e2 for batching and prepare ONE durable batch for both.
     admit_1a = _run(
         comment_entry_admit_impl(
-            CommentEntryAdmitArgs(entry_id=e1a.id, recipients=[{"thread_recipient_id": r1.id, "label": "Trisha"}]),
+            CommentEntryAdmitArgs(
+                entry_id=e1a.id, recipients=[{"thread_recipient_id": r1.id, "label": "Trisha"}], for_batch=True,
+            ),
             None,
         )
     )
     admit_2 = _run(
         comment_entry_admit_impl(
-            CommentEntryAdmitArgs(entry_id=e2.id, recipients=[{"thread_recipient_id": r2.id, "label": "Trisha"}]),
+            CommentEntryAdmitArgs(
+                entry_id=e2.id, recipients=[{"thread_recipient_id": r2.id, "label": "Trisha"}], for_batch=True,
+            ),
             None,
         )
     )

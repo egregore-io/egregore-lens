@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from typing import TYPE_CHECKING, Any
 
 from lens import appspace
@@ -102,27 +103,70 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
             home=appspace.LENS_DATA_HOME, location=location,
         )
         snapshots = threads._snapshots(conn, [args.entry_id])[args.entry_id]
-        # Shared dispatch identity fence (T-660): never hand out a standalone
-        # lens-comment:<snapshotId> dispatch grant for a comment already bound
-        # to an unsettled durable batch with a distinct batch key.
+        # Unified durable dispatch-claim authority (T-660):
+        # 1) Never hand out a standalone lens-comment:<snapshotId> dispatch grant
+        #    for a comment already claimed by a distinct batch key.
+        # 2) For standalone sends (`for_batch=False`), durably reserve the
+        #    standalone key BEFORE returning so even a lost local receipt still
+        #    blocks the file bar from re-keying this snapshot into a new batch.
         snapshot_ids = [snapshot.id for snapshot in snapshots]
+        accepted_ids = {
+            snapshot.id
+            for snapshot in snapshots
+            if snapshot.delivery is not None and snapshot.delivery.state == "accepted_by_bus"
+        }
         if snapshot_ids:
             marks = ", ".join("?" for _ in snapshot_ids)
+            claims = conn.execute(
+                f"""
+                SELECT entry_recipient_id, dispatch_key
+                FROM comment_dispatch_claims
+                WHERE entry_recipient_id IN ({marks})
+                """,
+                snapshot_ids,
+            ).fetchall()
+            for snap_id, dispatch_key in claims:
+                snap_key = str(snap_id)
+                if snap_key in accepted_ids:
+                    continue
+                if str(dispatch_key) != f"lens-comment:{snap_key}":
+                    raise RuntimeError(
+                        f"This comment belongs to an unsettled file delivery batch ({dispatch_key}). "
+                        "Retry from the file bar to replay that batch instead of sending individually."
+                    )
             active_batches = conn.execute(
                 f"""
                 SELECT m.entry_recipient_id, b.id, b.idempotency_key, b.state
                 FROM comment_delivery_batch_members m
                 JOIN comment_delivery_batches b ON b.id = m.batch_id
                 WHERE m.entry_recipient_id IN ({marks})
-                  AND b.state IN ('pending', 'unknown')
+                  AND b.state <> 'accepted_by_bus'
                 """,
                 snapshot_ids,
             ).fetchall()
             for snap_id, _batch_id, idem_key, _bstate in active_batches:
-                if str(idem_key) != f"lens-comment:{snap_id}":
+                snap_key = str(snap_id)
+                if snap_key in accepted_ids:
+                    continue
+                if str(idem_key) != f"lens-comment:{snap_key}":
                     raise RuntimeError(
                         f"This comment belongs to an unsettled file delivery batch ({idem_key}). "
                         "Retry from the file bar to replay that batch instead of sending individually."
+                    )
+            if not body.for_batch:
+                now = time.time()
+                for snap_id in snapshot_ids:
+                    if snap_id in accepted_ids:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO comment_dispatch_claims (
+                            entry_recipient_id, dispatch_key, batch_id, created_at, updated_at
+                        )
+                        VALUES (?, ?, NULL, ?, ?)
+                        ON CONFLICT(entry_recipient_id) DO NOTHING
+                        """,
+                        (snap_id, f"lens-comment:{snap_id}", now, now),
                     )
         recipients = [
             CommentDeliveryRecipient(

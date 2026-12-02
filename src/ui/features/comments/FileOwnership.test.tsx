@@ -175,6 +175,9 @@ function Harness({
       recordReceipt: vi.fn(async () => undefined),
       prepareDeliveryBatch: vi.fn<NonNullable<DeliveringCommentsPort["prepareDeliveryBatch"]>>(
         async (args) => {
+          if (args.replayOnly) {
+            return { batch: null, replayed: false };
+          }
           const batch: CommentDeliveryBatchView = {
             id: "batch-1",
             path: args.path,

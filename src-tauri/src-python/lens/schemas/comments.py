@@ -507,6 +507,9 @@ class CommentEntryAdmitArgs(BaseModel):
     #: Optional precondition for a NEW admission, as on recipient_add: every
     #: admitted row has its chosen link, still current. Never dumped.
     expected_links: list[CommentExpectedLink] | None = Field(default=None, exclude=True, max_length=32)
+    #: When True, admission prepares C39 snapshots for an immediately following
+    #: ``comments.batch_prepare`` claim instead of claiming a standalone key.
+    for_batch: bool = Field(default=False, exclude=True)
 
 
 class CommentDeliveryRecipient(BaseModel):
@@ -694,8 +697,9 @@ class CommentDeliveryBatchPrepareArgs(BaseModel):
     path: str
     recipient: CommentRecipientIdentity
     recipient_label: str
-    message_body: str
+    message_body: str = ""
     members: list[CommentDeliveryBatchMemberInput]
+    replay_only: bool = False
 
 
 class CommentDeliveryBatch(BaseModel):
@@ -715,7 +719,7 @@ class CommentDeliveryBatch(BaseModel):
 
 
 class CommentDeliveryBatchPrepareResult(BaseModel):
-    batch: CommentDeliveryBatch
+    batch: CommentDeliveryBatch | None = None
     replayed: bool
 
 

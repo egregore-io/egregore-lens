@@ -154,6 +154,19 @@ FILE_COMMENT_OBJECTS: tuple[tuple[str, str, str], ...] = (
         "CREATE INDEX IF NOT EXISTS idx_comment_delivery_batches_path "
         "ON comment_delivery_batches (path, state)",
     ),
+    (
+        "table",
+        "comment_dispatch_claims",
+        """
+        CREATE TABLE IF NOT EXISTS comment_dispatch_claims (
+            entry_recipient_id TEXT PRIMARY KEY,
+            dispatch_key TEXT NOT NULL,
+            batch_id TEXT REFERENCES comment_delivery_batches(id) ON DELETE CASCADE,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+        """,
+    ),
 )
 
 

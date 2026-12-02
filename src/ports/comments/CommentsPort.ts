@@ -165,7 +165,7 @@ export type CommentDeliveryBatchView = {
 };
 
 export type CommentDeliveryBatchPrepareResultView = {
-  batch: CommentDeliveryBatchView;
+  batch: CommentDeliveryBatchView | null;
   replayed: boolean;
 };
 
@@ -540,7 +540,7 @@ export interface CommentsPort {
     entryId: string,
     recipients: readonly { threadRecipientId: string; label: string }[],
     /** For a NEW admission only (a frozen replay ignores it), as on `addRecipient`. */
-    options?: CommentWritePreconditions,
+    options?: CommentWritePreconditions & { forBatch?: boolean },
   ): Promise<CommentAdmissionView>;
   /** Record the provider's answer for one admitted recipient. */
   recordReceipt?(snapshotId: string, receipt: CommentReceiptInputView): Promise<void>;
@@ -570,6 +570,7 @@ export interface CommentsPort {
     recipientLabel: string;
     messageBody: string;
     members: readonly CommentDeliveryBatchMemberInputView[];
+    replayOnly?: boolean;
   }): Promise<CommentDeliveryBatchPrepareResultView>;
   /** File batch delivery: atomically link one delivery outcome to every member of a durable batch. */
   recordBatchReceipt?(

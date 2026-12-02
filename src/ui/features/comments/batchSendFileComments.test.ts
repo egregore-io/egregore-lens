@@ -155,10 +155,13 @@ function makePort(options: {
           const existingId = snapshotToBatch.get(member.entryRecipientId);
           if (existingId) {
             const existing = batches.get(existingId);
-            if (existing && existing.state !== "failed") {
+            if (existing) {
               return { batch: existing, replayed: true };
             }
           }
+        }
+        if (args.replayOnly) {
+          return { batch: null, replayed: false };
         }
         const id = `batch-${++batchSeq}`;
         const idempotencyKey = batchIdempotencyKey(
@@ -328,6 +331,7 @@ describe("batchSendFileComments (T-660)", () => {
       {
         expectedLinks: [{ linkId: targetTrisha.linkId, recipient: targetTrisha.recipient }],
         expectedMembership: { active: ["rec-t1"], removed: ["rec-removed-1"] },
+        forBatch: true,
       },
     );
   });
@@ -478,6 +482,17 @@ describe("batchSendFileComments (T-660)", () => {
     });
     expect(unknownResult.status).toBe("unknown");
 
+    // Production comments.entry_admit refuses a standalone dispatch grant
+    // once a distinct unresolved batch owns the snapshot.
+    vi.mocked(port.admitForDelivery).mockRejectedValue(new Error(
+      "This comment belongs to an unsettled file delivery batch. Retry from the file bar.",
+    ));
+    second.latest!.delivery = [{
+      snapshotId: "snap-t2", threadRecipientId: "rec-t2", recipientLabel: "Trisha",
+      targetId: "a_trisha", recipient: targetTrisha.recipient, state: "unknown",
+      detail: "Gateway timed out", messageId: null,
+    }];
+
     // Retry with only `second` passed in: durable batch replays the original 2-member key and body!
     const recovered = await sendFileCommentsBatch({
       path: "/repo/brief.md",
@@ -487,9 +502,37 @@ describe("batchSendFileComments (T-660)", () => {
       target: targetTrisha,
     });
     expect(recovered.status).toBe("accepted");
+    expect(recovered.sentCount).toBe(2);
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[1]![1].key).toBe(send.mock.calls[0]![1].key);
     expect(send.mock.calls[1]![1].text).toBe(send.mock.calls[0]![1].text);
+  });
+
+  it("R3 review: long but valid command paths cannot cause post-admission size refusal", async () => {
+    const path = "/home/earl/Projects/product/docs/workbench/implementation/architecture.md";
+    const install = "/home/earl/Projects/" + "workspace-folder/".repeat(9) + "egregore-lens";
+    const data = "/home/earl/.local/state/" + "shared-lens-profile/".repeat(6) + "data";
+    const command = `python3 -I ${install}/src-tauri/src-python/lens/domains/comments/lens_thread.py --home ${data}`;
+    const port = makePort();
+    const original = vi.mocked(port.admitForDelivery).getMockImplementation()!;
+    vi.mocked(port.admitForDelivery).mockImplementation(async (...args) => {
+      const admission = await original(...args);
+      return { ...admission, recipients: admission.recipients.map((recipient) => ({
+        ...recipient,
+        message: JSON.stringify({ type: "message-thread", payload: {
+          at: `${path}:10`, reply: `${command} reply TH-1 "<your reply>"`, history: `${command} history TH-1`,
+        } }),
+      })) };
+    });
+    const send = vi.fn<CommentDelivery["send"]>();
+    const outcome = await sendFileCommentsBatch({
+      path, port, target: targetTrisha, delivery: makeDelivery(send),
+      items: unsentFileComments([1, 2, 3].map((n) => makeMark(`t${n}`, `TH-${n}`, "x".repeat(5900), n))),
+    });
+    expect(outcome.status).toBe("refused");
+    expect(send).not.toHaveBeenCalled();
+    expect(port.admitForDelivery).not.toHaveBeenCalled();
+    expect(port.addRecipient).not.toHaveBeenCalled();
   });
 
   it("skips comments already admitted to another agent without mutating their admission", async () => {

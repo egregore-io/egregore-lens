@@ -339,13 +339,15 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     "floating return",
     "floating return then close hidden",
     "floating return text",
+    "floating return text confirm save",
   ] as const)(
     "preserves the live dirty edit and grant (%s)",
     async (mode) => {
-    const deck =
-      mode === "floating return text"
-        ? { ...deckFile("/repo/notes.md"), binary: false, contents: "# Existing", lines: 1 }
-        : deckFile();
+    const isTextMode =
+      mode === "floating return text" || mode === "floating return text confirm save";
+    const deck = isTextMode
+      ? { ...deckFile("/repo/notes.md"), binary: false, contents: "# Existing", lines: 1 }
+      : deckFile();
     const onBeginBinaryFileEdit = vi.fn(async (path: string) => ({
       path,
       editable: true,
@@ -371,6 +373,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
       grant_id: grantId,
       reason: null,
     }));
+    const onSaveText = vi.fn(async () => deck);
 
     function StatefulSlidesEditor(props: SeatedFileEditorProps) {
       useEffect(() => {
@@ -424,7 +427,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
             grantId: "text-review",
             baseContents: file.contents,
           })}
-          onSaveFile={async () => deck}
+          onSaveFile={onSaveText}
           onBeginBinaryFileEdit={onBeginBinaryFileEdit}
           onSaveBinaryFileEdit={onSaveBinaryFileEdit}
           onDiscardBinaryFileEdit={onDiscardBinaryFileEdit}
@@ -484,7 +487,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
       }
     });
 
-    if (mode === "floating return text") {
+    if (isTextMode) {
       Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
       fireEvent.click(await screen.findByRole("button", { name: "Edit file" }));
       const dom = await waitFor(() => {
@@ -499,10 +502,25 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
           userEvent: "input",
         }),
       );
+      if (mode === "floating return text confirm save") {
+        fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+        expect(screen.getByRole("button", { name: "Save file" })).toBeTruthy();
+      }
       act(() => port.focusSurface(otherLeafId));
       expect(dom.textContent).toContain("unsaved text");
       act(() => port.dockFloatingSurface(floatingId, "right"));
       act(() => port.focusSurface(filesId));
+      if (mode === "floating return text confirm save") {
+        const restoredConfirmation = screen.queryByRole("button", { name: "Save file" });
+        if (restoredConfirmation) {
+          fireEvent.click(restoredConfirmation);
+        } else {
+          fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+          fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+        }
+        await waitFor(() => expect(onSaveText).toHaveBeenCalledTimes(1));
+        return;
+      }
       await waitFor(() => {
         expect(document.querySelector(".cm-content")?.textContent ?? "(editor unmounted)").toContain(
           "unsaved text",
@@ -1095,6 +1113,8 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     mdMount.unmount();
     const mdMountB = render(textViewer("session-B"));
     expect(document.querySelector(".cm-content")?.textContent ?? "").not.toContain("secret draft");
+    expect(screen.getByRole("button", { name: "Copy kept text" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Discard kept text" })).toBeTruthy();
     mdMountB.unmount();
 
     setPreviewPlacement("pinned");

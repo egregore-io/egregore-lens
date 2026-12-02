@@ -150,7 +150,35 @@ export function useFileEditing({
       if (!candidate) return null;
       if (!isRelocatedSnapshotValidForSession(candidate.sessionId, sessionId)) {
         clearRelocatedTextEditSnapshot(surfaceId);
-        return null;
+        // Fence the old session's writer/binding, but retain any unsaved text
+        // as a read-only Copy/Discard retired draft so nothing is silently lost.
+        const retired: RetiredDraft[] = [...candidate.keptDrafts];
+        const prevBinding = candidate.binding as FileEditBinding | null;
+        if (
+          candidate.editingPath &&
+          prevBinding &&
+          candidate.draft !== prevBinding.baseContents
+        ) {
+          retired.push({
+            id: createUserActionId(),
+            path: candidate.editingPath,
+            name: fileNameOf(candidate.editingPath),
+            text: candidate.draft,
+            pending: false,
+          });
+        }
+        return retired.length > 0
+          ? {
+              editingPath: null,
+              binding: null,
+              draft: "",
+              confirmingSave: false,
+              error: null,
+              actionId: null,
+              keptDrafts: retired,
+              sessionId,
+            }
+          : null;
       }
       return candidate;
     })(),
@@ -182,7 +210,7 @@ export function useFileEditing({
     () => initial?.keptDrafts ?? [],
   );
   const [attemptId, setAttemptId] = useState(0);
-  const actionIdRef = useRef<string | null>(null);
+  const actionIdRef = useRef<string | null>(initial?.actionId ?? null);
   const savePendingRef = useRef(false);
   const openingRef = useRef(false);
   // Every begin, reset and discard moves the edit generation; an async result
@@ -240,6 +268,7 @@ export function useFileEditing({
         draft,
         confirmingSave,
         error,
+        actionId: actionIdRef.current,
         keptDrafts,
         sessionId,
       });
@@ -264,6 +293,7 @@ export function useFileEditing({
             draft: cur.draft,
             confirmingSave: cur.confirmingSave,
             error: cur.error,
+            actionId: actionIdRef.current,
             keptDrafts: cur.keptDrafts,
             sessionId: sessionIdRef.current,
           });

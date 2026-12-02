@@ -191,8 +191,10 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       if (!candidate) return null;
       if (!isRelocatedSnapshotValidForSession(candidate.sessionId, sessionId)) {
         // Non-pinned Files tab was hidden across a main-session switch:
-        // retire the stale session's visit & any suspended binary grant.
-        retireSuspendedFilesSurface(surfaceId);
+        // retire the stale session's visit & any suspended binary grant, while
+        // letting useFileEditing surface any unsaved text as a Copy/Discard
+        // retired draft without carrying the old writer into the new session.
+        retireSuspendedFilesSurface(surfaceId, { keepTextDraftForRecovery: true });
         return null;
       }
       return candidate;

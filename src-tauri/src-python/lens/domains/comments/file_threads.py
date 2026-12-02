@@ -117,6 +117,38 @@ def insert_anchor(conn: Any, thread_id: str, subject: dict[str, Any], now: float
         "SELECT content_hash, content FROM file_comment_baselines WHERE path = ?",
         (subject["path"],),
     ).fetchone()
+    if baseline is None:
+        # Seed the bounded last-seen snapshot immediately on first thread
+        # creation so an edit made while Lens is closed or before file_observe
+        # runs still diffs by position instead of falling back to text matching.
+        read = _read_file(subject["path"])
+        if read is not None:
+            stat, data = read
+            digest = "sha256:" + hashlib.sha256(data).hexdigest()
+            text = data.decode("utf-8", errors="replace")
+            capture_hash = subject.get("contentHash")
+            matches_disk = False
+            if isinstance(capture_hash, str):
+                matches_disk = capture_hash == digest
+            else:
+                disk_lines = split_lines(text)
+                target_lines = split_lines(subject["anchor"])
+                while len(target_lines) > 1 and target_lines[-1] == "":
+                    target_lines.pop()
+                matches_disk = (
+                    1 <= start <= end <= len(disk_lines)
+                    and disk_lines[start - 1:start - 1 + len(target_lines)] == target_lines
+                )
+            if matches_disk:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO file_comment_baselines
+                        (path, content_hash, content, size, mtime_ns, observed_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (subject["path"], digest, text, stat.st_size, stat.st_mtime_ns, now),
+                )
+                baseline = (digest, text)
     if baseline is not None:
         base_hash, base_content = str(baseline[0]), str(baseline[1])
         capture_hash = subject.get("contentHash")

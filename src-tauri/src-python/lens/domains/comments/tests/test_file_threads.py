@@ -701,3 +701,94 @@ def test_r3_review_reverting_an_edited_item_in_place_returns_it_to_placed(doc):
     observe(doc)
     anchor = anchor_of(doc, thread.id)
     assert (anchor.start_line, anchor.state) == (3, "placed")
+
+
+@pytest.mark.parametrize("inserted", ["1. Update staging API", "1. Update staging UI"])
+def test_r4_review_renumbered_edited_occurrence_survives_similar_preceding_insert(doc, inserted):
+    anchor = "1. Update staging API"
+    before = f"# Work\n\n{anchor}\n2. Ship\n"
+    write(doc, before, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, anchor, "list_item", contentHash=digest))
+    observe(doc)
+    write(doc, before.replace("staging", "production"), 5_000_000_000)
+    observe(doc)
+    edited = anchor_of(doc, thread.id)
+    assert (edited.start_line, edited.state) == (3, "edited")
+    write(doc, f"# Work\n\n{inserted}\n2. Update production API\n3. Ship\n", 6_000_000_000)
+    observe(doc)
+    after = anchor_of(doc, thread.id)
+    assert (after.start_line, after.state) == (4, "edited")
+
+
+def test_r4_review_same_hunk_preceding_insert_and_further_edit_keeps_edited_occurrence(doc):
+    anchor = "1. Update staging API"
+    before = f"# Work\n\n{anchor}\n2. Ship\n"
+    write(doc, before, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, anchor, "list_item", contentHash=digest))
+    observe(doc)
+    write(doc, before.replace("staging", "production"), 5_000_000_000)
+    observe(doc)
+    assert (anchor_of(doc, thread.id).start_line, anchor_of(doc, thread.id).state) == (3, "edited")
+    # Insert original label above AND edit the already-edited item in one save.
+    write(doc, f"# Work\n\n{anchor}\n2. Update production API v2\n3. Ship\n", 6_000_000_000)
+    observe(doc)
+    after = anchor_of(doc, thread.id)
+    assert (after.start_line, after.state) == (4, "edited")
+
+
+def test_first_thread_seeds_baseline_so_offline_edit_before_observe_diffs_by_position(doc):
+    before = "# First\n\n- Follow up\n\n# Second\n\n- Follow up\n"
+    write(doc, before, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    # Open thread without calling observe() first (simulates Lens closing before poll).
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Follow up", "list_item", contentHash=digest))
+    # External edit deletes # First's item while # Second's twin remains.
+    write(doc, before.replace("\n- Follow up", "", 1), 5_000_000_000)
+    assert observe(doc).changed
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+
+def test_edited_paragraph_also_keeps_position_when_old_text_is_added_elsewhere(doc):
+    old_para = "Ship the staging API on Friday."
+    before = f"# First\n\n{old_para}\n\n# Second\n\nNotes.\n"
+    write(doc, before, 4_000_000_000)
+    thread = open_file_thread(file_subject(doc, 3, 3, old_para, "paragraph"))
+    edited = before.replace("staging", "production")
+    write(doc, edited, 5_000_000_000)
+    observe(doc)
+    assert (anchor_of(doc, thread.id).start_line, anchor_of(doc, thread.id).state) == (3, "edited")
+    write(doc, edited + "\n" + old_para + "\n", 6_000_000_000)
+    observe(doc)
+    assert (anchor_of(doc, thread.id).start_line, anchor_of(doc, thread.id).state) == (3, "edited")
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("# Work\n\n1. Follow up\n2. Ship\n", "# Work\n\n1. Follow up\n2. Follow up\n3. Ship\n"),
+        ("# Work\n\n1. Follow up\n", "# Work\n\n1. Follow up\n2. Follow up\n"),
+    ],
+    ids=["middle-of-list", "end-of-file"],
+)
+def test_ambiguous_inserted_twin_keeps_thread_outdated_instead_of_taking_diff_tie(doc, before, after):
+    write(doc, before, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, "1. Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    write(doc, after, 5_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+
+def test_unambiguous_twin_inserted_in_another_section_keeps_original_placed(doc):
+    before = "# First\n\n1. Audit\n2. Follow up\n\n# Second\n\n1. Scope\n"
+    write(doc, before, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 4, 4, "2. Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    write(doc, before + "2. Follow up\n", 5_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.state) == (4, "placed")

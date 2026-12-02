@@ -41,10 +41,14 @@ import {
   isFilesFloating,
   isSurfaceRelocating,
   markSurfaceSuspended,
+  peekRelocatedTextEditSnapshot,
+  registerInFlightTextSave,
   resetPreviewPlacementForTest,
   resolveActiveChatSide,
   resolvePreviewSide,
+  saveRelocatedTextEditSnapshot,
   setPreviewPlacement,
+  settleInFlightTextSave,
   usePreviewPlacement,
 } from "./previewPlacement";
 
@@ -147,6 +151,37 @@ afterEach(() => {
 });
 
 describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
+  it("does not reconcile a different session's same-path draft on late save settlement", () => {
+    const id = "files-rebound-while-saving";
+    const path = "/repo/shared.md";
+    const sessionA = {
+      editingPath: path,
+      binding: { owner: "visit-a" },
+      contents: "Save from A",
+      actionId: "action-a",
+      owner: "visit-a",
+      sessionId: "session-a",
+      keepEditing: false,
+      settled: false,
+      listeners: new Set<() => void>(),
+    };
+    registerInFlightTextSave(id, sessionA);
+    markSurfaceSuspended(id);
+    const sessionB = {
+      editingPath: path,
+      binding: { owner: "visit-b" },
+      draft: "Unsaved text from B",
+      actionId: "action-b",
+      sessionId: "session-b",
+      confirmingSave: false,
+      error: null,
+      keptDrafts: [],
+    };
+    saveRelocatedTextEditSnapshot(id, sessionB);
+    settleInFlightTextSave(id, sessionA, { outcome: "saved" });
+    expect(peekRelocatedTextEditSnapshot(id)).toEqual(sessionB);
+  });
+
   it("persists placement mode in localStorage and resolves Auto opposite the active chat", () => {
     expect(getPreviewPlacement()).toBe("auto");
     expect(resolvePreviewSide("auto", "left")).toBe("right");
@@ -1531,5 +1566,146 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     expect(screen.getByTestId("session-fenced-slides").getAttribute("data-grant")).toBe("sess-a-grant");
     expect(screen.getByText("Unsaved · 1 edit")).toBeTruthy();
     pinnedMountB.unmount();
+  });
+
+  it("keeps an in-flight Markdown text Save locked across a relayout remount and settles cleanly", async () => {
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+    const notesFile: WorkspaceFileReadResult = {
+      ...deckFile("/repo/inflight.md"),
+      binary: false,
+      contents: "# Before",
+      lines: 1,
+    };
+    let resolveFirstSave!: (result: WorkspaceFileReadResult) => void;
+    let rejectFirstSave!: (err: Error) => void;
+    let callCount = 0;
+    const onSaveText = vi.fn(
+      () =>
+        new Promise<WorkspaceFileReadResult>((resolve, reject) => {
+          callCount += 1;
+          if (callCount === 1) {
+            resolveFirstSave = resolve;
+            rejectFirstSave = reject;
+          } else {
+            resolve(notesFile);
+          }
+        }),
+    );
+
+    function FilesHarness({ surface }: { surface: SurfaceInstance }) {
+      const placement = usePreviewPlacement(surface.id);
+      return (
+        <FileViewer
+          surfaceId={surface.id}
+          file={notesFile}
+          openPaths={[notesFile.path]}
+          activePath={notesFile.path}
+          loading={false}
+          error={null}
+          treeOpen={false}
+          onToggleTree={vi.fn()}
+          onSelectFile={vi.fn()}
+          onCloseFile={vi.fn()}
+          canEditFile
+          fileVisit={1}
+          fileEditOwner="visit-inflight"
+          onOpenFileEdit={async (file) => ({
+            writer: "workspace",
+            path: file.path,
+            grantId: "text-inflight",
+            baseContents: file.contents,
+          })}
+          onSaveFile={onSaveText}
+          previewPlacement={placement.mode}
+          activeChatSide={placement.activeChatSide}
+          resolvedPreviewSide={placement.resolvedSide}
+          onSelectPreviewPlacement={placement.selectPlacement}
+        />
+      );
+    }
+
+    let port!: LayoutPort;
+    function WorkbenchHarness() {
+      port = useLayoutPort();
+      return (
+        <TiledLayout
+          port={port}
+          renderSurface={(surface) =>
+            surface.kind === "files" ? (
+              <FilesHarness surface={surface} />
+            ) : (
+              <div data-testid="chat-pane">{surface.title}</div>
+            )
+          }
+        />
+      );
+    }
+
+    render(
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral>
+          <WorkbenchHarness />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>,
+    );
+
+    let contextId = "";
+    let filesId = "";
+    act(() => {
+      contextId = port.openSurface({ kind: "context", title: "Context", regionAffinity: "right", placement: "tab" });
+      filesId = port.openSurface({
+        kind: "files",
+        title: "Files",
+        regionAffinity: "right",
+        placement: "tab",
+        closePolicy: "close-leaf",
+      });
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Edit file" }));
+    const dom = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(".cm-editor");
+      expect(el?.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true");
+      return el!;
+    });
+    const view = EditorView.findFromDOM(dom)!;
+    act(() =>
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: " in-flight edit" },
+        userEvent: "input",
+      }),
+    );
+
+    // Dispatch Save (held pending!), then immediately relocate via pairSurface while still in flight.
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    expect(onSaveText).toHaveBeenCalledTimes(1);
+
+    act(() => port.pairSurface!(contextId, filesId, "row"));
+
+    // After remount, the Save lock MUST remain active — editor non-writable and Save disabled.
+    await waitFor(() => {
+      const savingBtn = screen.getByRole("button", { name: /Saving/i }) as HTMLButtonElement;
+      expect(savingBtn.disabled).toBe(true);
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Saving/i }));
+    expect(onSaveText).toHaveBeenCalledTimes(1);
+
+    // Rejecting the in-flight save unlocks the editor, keeps the draft, and lets retry succeed once.
+    await act(async () => {
+      rejectFirstSave(new Error("disk busy"));
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Save changes" })).toBeTruthy();
+    });
+    expect(document.querySelector(".cm-content")?.textContent).toContain("in-flight edit");
+    expect(onSaveText).toHaveBeenCalledTimes(1);
+
+    // Retry Save -> invokes writer a second time and resolves cleanly.
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    await waitFor(() => expect(onSaveText).toHaveBeenCalledTimes(2));
+    void resolveFirstSave;
   });
 });

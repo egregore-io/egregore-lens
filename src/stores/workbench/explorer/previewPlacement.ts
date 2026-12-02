@@ -184,10 +184,26 @@ export type RelocatedBinaryEditSnapshot = {
   onDiscard?: () => void;
 };
 
+export type InFlightTextSaveRecord = {
+  editingPath: string;
+  binding: unknown;
+  contents: string;
+  actionId: string;
+  owner: string | null;
+  sessionId?: string | null;
+  keepEditing: boolean;
+  settled: boolean;
+  outcome?: "saved" | "uncertain" | "failed";
+  savedResult?: unknown;
+  error?: string | null;
+  listeners: Set<() => void>;
+};
+
 const relocatingSurfaces = new Map<string, ReturnType<typeof setTimeout> | null>();
 const suspendedSurfaces = new Set<string>();
 const relocatedExplorerSnapshots = new Map<string, RelocatedExplorerSnapshot>();
 const relocatedTextEditSnapshots = new Map<string, RelocatedTextEditSnapshot>();
+const inFlightTextSaves = new Map<string, InFlightTextSaveRecord>();
 const relocatedBinaryEditSnapshots = new Map<string, RelocatedBinaryEditSnapshot>();
 const relocatedPdfEditSnapshots = new Map<string, RelocatedPdfEditSnapshot>();
 const relocatedPdfViewerSnapshots = new Map<string, RelocatedPdfViewerSnapshot>();
@@ -302,6 +318,86 @@ export function clearRelocatedTextEditSnapshot(
   relocatedTextEditSnapshots.delete(surfaceId);
 }
 
+export function registerInFlightTextSave(
+  surfaceId: string,
+  record: InFlightTextSaveRecord,
+): void {
+  inFlightTextSaves.set(surfaceId, record);
+}
+
+export function getInFlightTextSave(
+  surfaceId: string | null | undefined,
+): InFlightTextSaveRecord | null {
+  if (!surfaceId) return null;
+  return inFlightTextSaves.get(surfaceId) ?? null;
+}
+
+export function clearInFlightTextSave(
+  surfaceId: string | null | undefined,
+  record?: InFlightTextSaveRecord,
+): void {
+  if (!surfaceId) return;
+  if (record && inFlightTextSaves.get(surfaceId) !== record) return;
+  inFlightTextSaves.delete(surfaceId);
+}
+
+export function settleInFlightTextSave(
+  surfaceId: string,
+  record: InFlightTextSaveRecord,
+  settlement: {
+    outcome: "saved" | "uncertain" | "failed";
+    savedResult?: unknown;
+    error?: string | null;
+  },
+): void {
+  record.settled = true;
+  record.outcome = settlement.outcome;
+  record.savedResult = settlement.savedResult;
+  record.error = settlement.error ?? null;
+  if (inFlightTextSaves.get(surfaceId) !== record) return;
+  if (record.listeners.size > 0) {
+    for (const listener of [...record.listeners]) listener();
+    return;
+  }
+  // Settled while the Files surface was unmounted/hidden: reconcile the stored
+  // snapshot ONLY when exact edit identity (path, actionId, sessionId, owner) matches,
+  // so a late settlement from an earlier session never erases a new session's draft.
+  inFlightTextSaves.delete(surfaceId);
+  const snap = relocatedTextEditSnapshots.get(surfaceId);
+  if (!snap || snap.editingPath !== record.editingPath) return;
+  const snapOwner =
+    (snap.binding as { owner?: string | null } | null | undefined)?.owner ?? null;
+  if (
+    snap.actionId !== record.actionId ||
+    (snap.sessionId ?? null) !== (record.sessionId ?? null) ||
+    snapOwner !== (record.owner ?? null)
+  ) {
+    return;
+  }
+  if (settlement.outcome === "saved" || settlement.outcome === "uncertain") {
+    if (snap.keptDrafts.length > 0) {
+      relocatedTextEditSnapshots.set(surfaceId, {
+        ...snap,
+        editingPath: null,
+        binding: null,
+        draft: "",
+        confirmingSave: false,
+        error: null,
+        actionId: null,
+      });
+    } else {
+      relocatedTextEditSnapshots.delete(surfaceId);
+    }
+  } else {
+    relocatedTextEditSnapshots.set(surfaceId, {
+      ...snap,
+      confirmingSave: false,
+      error: settlement.error ?? null,
+      actionId: null,
+    });
+  }
+}
+
 export function clearRelocatedBinaryEditSnapshot(
   surfaceId: string | null | undefined,
 ): void {
@@ -403,6 +499,7 @@ export function clearRelocatedSnapshots(surfaceId: string | null | undefined): v
   suspendedSurfaces.delete(surfaceId);
   relocatedExplorerSnapshots.delete(surfaceId);
   relocatedTextEditSnapshots.delete(surfaceId);
+  inFlightTextSaves.delete(surfaceId);
   relocatedBinaryEditSnapshots.delete(surfaceId);
   relocatedPdfEditSnapshots.delete(surfaceId);
   relocatedPdfViewerSnapshots.delete(surfaceId);
@@ -912,6 +1009,7 @@ export function resetPreviewPlacementForTest(): void {
   suspendedSurfaces.clear();
   relocatedExplorerSnapshots.clear();
   relocatedTextEditSnapshots.clear();
+  inFlightTextSaves.clear();
   relocatedBinaryEditSnapshots.clear();
   relocatedPdfEditSnapshots.clear();
   relocatedPdfViewerSnapshots.clear();

@@ -214,6 +214,7 @@ export function SlidesEditor({
 
   const mountedRef = useRef(true);
   const requestEpochRef = useRef(0);
+  const inspectPromiseRef = useRef<Promise<void>>(Promise.resolve());
   const opChainRef = useRef<Promise<void>>(Promise.resolve());
   const pendingAddFirstSlideRef = useRef(false);
 
@@ -741,6 +742,13 @@ export function SlidesEditor({
         flushingForValidationRef.current = true;
       }
       try {
+        await inspectPromiseRef.current;
+        if (!deckRef.current) {
+          return {
+            ok: false,
+            error: `Cannot ${actionLabel}: presentation is still loading or failed to inspect.`,
+          };
+        }
         await opChainRef.current;
         if (failedStageRef.current) {
           const suffix = failedStageRef.current.unknownStage
@@ -924,7 +932,7 @@ export function SlidesEditor({
       args.staged_path = binarySession.stagedPath;
     }
 
-    void invokeRef.current<SlidesInspectResult>("inspect", args).then(
+    const inspectTask = invokeRef.current<SlidesInspectResult>("inspect", args).then(
       (res) => {
         if (!isTargetStillCurrent(epoch, captured)) return;
         deckRef.current = res;
@@ -948,6 +956,54 @@ export function SlidesEditor({
         setSelectedDataPath(nextPath);
 
         if (captured.grantId) {
+          let clearedCachedDraft = false;
+          const pendingText = pendingTextRef.current;
+          if (pendingText) {
+            const inspectedSlide = res.slides.find(
+              (s, idx) => (s.index || idx + 1) === pendingText.slideIndex,
+            );
+            const inspectedEl = inspectedSlide?.elements.find(
+              (el) => el.dataPath === pendingText.dataPath,
+            );
+            const alreadyStaged = Boolean(
+              (inspectedEl && inspectedEl.text === pendingText.text) ||
+                (inspectedEl?.kind === "title" && inspectedSlide?.title === pendingText.text),
+            );
+            if (alreadyStaged) {
+              pendingTextRef.current = null;
+              if (pendingTextTimerRef.current !== null) {
+                clearTimeout(pendingTextTimerRef.current);
+                pendingTextTimerRef.current = null;
+              }
+              setInlineTextDraft(null);
+              clearedCachedDraft = true;
+            }
+          }
+          const pendingNotes = pendingNotesRef.current;
+          if (pendingNotes) {
+            const inspectedSlide = res.slides.find(
+              (s, idx) => (s.index || idx + 1) === pendingNotes.slideIndex,
+            );
+            if (inspectedSlide && inspectedSlide.notes === pendingNotes.notes) {
+              pendingNotesRef.current = null;
+              if (pendingNotesTimerRef.current !== null) {
+                clearTimeout(pendingNotesTimerRef.current);
+                pendingNotesTimerRef.current = null;
+              }
+              setNotesDraft(null);
+              clearedCachedDraft = true;
+            }
+          }
+          if (clearedCachedDraft) {
+            setCachedSlidesViewState(captured.path, captured.grantId, {
+              ...latestViewportRef.current,
+              activeSlideIndex: nextIdx,
+              selectedDataPath: nextPath,
+              inlineTextDraft: pendingTextRef.current,
+              notesDraft: pendingNotesRef.current,
+            });
+          }
+
           const hasPendingText = Boolean(pendingTextRef.current);
           const hasPendingNotes = Boolean(pendingNotesRef.current);
           const hasPendingDraft = hasPendingText || hasPendingNotes;
@@ -990,6 +1046,10 @@ export function SlidesEditor({
         setLoading(false);
         setInspectError(errorText(cause, "Failed to inspect presentation."));
       },
+    );
+    inspectPromiseRef.current = inspectTask.then(
+      () => undefined,
+      () => undefined,
     );
   }, [
     binarySession?.grantId,

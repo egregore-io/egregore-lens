@@ -330,4 +330,56 @@ describe("file comment panel", () => {
     expect(await screen.findByRole("textbox", { name: "Start a comment thread" })).toBeTruthy();
     expect(screen.queryAllByRole("article")).toEqual([]);
   });
+
+  it("Show older comment threads expands closed older threads on this block past intermediate pages of other blocks", async () => {
+    const oldest = await fileThread(6, 6, "Oldest closed note on the table");
+    await domain.closeCommentThread(oldest.id);
+    for (let i = 0; i < 23; i += 1) {
+      const other = await fileThread(3, 3, `Other block thread ${i + 1}`);
+      await domain.closeCommentThread(other.id);
+    }
+    await fileThread(6, 6, "Newest open note on the table");
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const all = await port.listThreads({ kind: "file", path: PATH }, { entryLimit: 1, threadLimit: 50 });
+    const marks = all.threads.map(({ thread, entries }) => ({ thread, latest: entries.at(-1) ?? null }));
+
+    render(<FileCommentPanel focus={focusOn(BLOCKS[2])} marks={marks} port={port} onClose={() => undefined} onFocus={() => undefined} />);
+    const panel = await screen.findByRole("complementary", { name: "File comments" });
+    await waitFor(() => expect(within(panel).getAllByRole("article")).toHaveLength(1));
+    expect(within(panel).getByRole("article").textContent).toContain("Newest open note on the table");
+
+    const showOlder = within(panel).getByRole("button", { name: "Show older comment threads" });
+    fireEvent.click(showOlder);
+    await waitFor(() => expect(within(panel).getAllByRole("article")).toHaveLength(2));
+    expect(panel.textContent).toContain("Oldest closed note on the table");
+    expect(within(panel).queryByRole("button", { name: "Show older comment threads" })).toBeNull();
+  });
+
+  it("hides Show older comment threads on a block with no older threads of its own and shows it where older closed threads exist", async () => {
+    for (let i = 0; i < 14; i += 1) {
+      const other = await fileThread(3, 3, `Closed paragraph thread ${i + 1}`);
+      await domain.closeCommentThread(other.id);
+    }
+    await fileThread(6, 6, "Only thread on the table");
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const all = await port.listThreads({ kind: "file", path: PATH }, { entryLimit: 1, threadLimit: 50 });
+    const marks = all.threads.map(({ thread, entries }) => ({ thread, latest: entries.at(-1) ?? null }));
+
+    const view = render(
+      <FileCommentPanel focus={focusOn(BLOCKS[2])} marks={marks} port={port} onClose={() => undefined} onFocus={() => undefined} />,
+    );
+    const panel = await screen.findByRole("complementary", { name: "File comments" });
+    await waitFor(() => expect(within(panel).getAllByRole("article")).toHaveLength(1));
+    expect(within(panel).queryByRole("button", { name: "Show older comment threads" })).toBeNull();
+
+    // Switching to the paragraph with 14 closed threads offers Show older and expands all 14.
+    view.rerender(
+      <FileCommentPanel focus={focusOn(BLOCKS[1])} marks={marks} port={port} onClose={() => undefined} onFocus={() => undefined} />,
+    );
+    await waitFor(() => expect(within(panel).getAllByRole("article")).toHaveLength(9));
+    fireEvent.click(within(panel).getByRole("button", { name: "Show older comment threads" }));
+    await waitFor(() => expect(within(panel).getAllByRole("article")).toHaveLength(14));
+    expect(panel.textContent).toContain("Closed paragraph thread 1");
+    expect(within(panel).queryByRole("button", { name: "Show older comment threads" })).toBeNull();
+  });
 });

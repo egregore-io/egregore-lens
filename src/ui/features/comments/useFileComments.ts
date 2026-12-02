@@ -23,7 +23,8 @@ import type {
 
 export const FILE_OBSERVE_INTERVAL_MS = 3000;
 const THREADS_PAGE = 50;
-const THREADS_MAX = 200;
+export const FILE_THREADS_MAX = 200;
+const THREADS_MAX = FILE_THREADS_MAX;
 
 export type FileCommentMark = { thread: CommentThreadView; latest: CommentEntryView | null };
 

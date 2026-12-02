@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
-import type { CommentFilePlacement, CommentSubjectInput, CommentThreadView, CommentsPort } from "@/ports/comments/CommentsPort";
+import type { CommentCursor, CommentFilePlacement, CommentSubjectInput, CommentThreadView, CommentsPort } from "@/ports/comments/CommentsPort";
 import { CommentThreads } from "./CommentThreads";
 import { CODE_LINE_REFUSALS, codeLineRefusal } from "./codeLineComments";
 import {
@@ -33,7 +33,12 @@ import {
   type FileCommentFocus,
   type SourceBlock,
 } from "./fileComments";
-import type { FileCommentMark } from "./useFileComments";
+import { FILE_THREADS_MAX, type FileCommentMark } from "./useFileComments";
+
+function threadRefNumber(alias: string): number | null {
+  const match = /^TH-([1-9]\d*)$/.exec(alias);
+  return match ? Number(match[1]) : null;
+}
 
 const BLOCK_ICONS: Partial<Record<SourceBlock["kind"], LucideIcon>> = {
   heading: Heading,
@@ -130,6 +135,27 @@ export function FileCommentPanel({
       return Boolean(location && !detachedListItem(location, contentHash) && location.path === path && location.startLine >= block.start && location.startLine <= block.end);
     },
     [block, blocks, contentHash, focus.exact, focus.rendered, opened, path, threadAlias],
+  );
+  // Only offer "Show older comment threads" when unloaded older threads may
+  // actually belong to this focused section (not when every older thread is on
+  // another part of the file and would be filtered out).
+  const hasOlderBlockThreads = useCallback(
+    (loaded: readonly CommentThreadView[], olderCursor: CommentCursor): boolean => {
+      if (olderCursor === null) return false;
+      if (opened?.length) {
+        const loadedAliases = new Set(loaded.map((thread) => thread.alias));
+        return opened.some((alias) => !loadedAliases.has(alias));
+      }
+      const loadedIds = new Set(loaded.map((thread) => thread.id));
+      if (marks.some((mark) => inBlock(mark.thread) && !loadedIds.has(mark.thread.id))) {
+        return true;
+      }
+      if (marks.length === 0 || marks.length >= FILE_THREADS_MAX) return true;
+      const oldestMark = threadRefNumber(marks[marks.length - 1]!.thread.alias);
+      if (oldestMark === null || oldestMark >= olderCursor) return true;
+      return false;
+    },
+    [inBlock, marks, opened],
   );
   // A placement whose identity a refresh could not prove (rendered view), or
   // was proved on another document than the one shown now (a change while the
@@ -280,6 +306,7 @@ export function FileCommentPanel({
         presentation="discussion"
         marks
         threadFilter={inBlock}
+        hasOlderThreads={hasOlderBlockThreads}
         scope={scope}
         initialThreadRef={focus.threadAlias}
         newThreadBlocked={newThreadBlocked}

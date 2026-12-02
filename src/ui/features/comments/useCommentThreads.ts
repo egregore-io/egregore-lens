@@ -881,60 +881,100 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
     // owner arrive through render (see `owner.subject` above).
   }, [apply, bumpMembership, identity, port, runRefresh]);
 
-  const loadOlderThreads = useCallback(async () => {
-    const controller = controllerRef.current;
-    const cursor = storeRef.current.olderThreads;
-    if (!controller || controller.refused || cursor === null || storeRef.current.loadingOlderThreads) {
-      return;
-    }
-    const current = controller.port;
-    controller.olderThreadsSeq += 1;
-    const seq = controller.olderThreadsSeq;
-    apply(controller, (state) => ({ ...state, loadingOlderThreads: true }));
-    try {
-      const page = await contained(() =>
-        current.listThreads(controller.subject, {
-          entryLimit,
-          threadLimit: THREAD_PAGE_SIZE,
-          olderThan: cursor,
-        }),
-      );
-      if (seq !== controller.olderThreadsSeq) return;
-      apply(controller, (state) => {
-        if (state.olderThreads !== cursor) return { ...state, loadingOlderThreads: false };
-        const known = new Set(state.threads.map((thread) => thread.thread.id));
-        return {
+  const loadOlderThreads = useCallback(
+    async (matches?: (thread: CommentThreadView) => boolean) => {
+      const controller = controllerRef.current;
+      const initialCursor = storeRef.current.olderThreads;
+      if (!controller || controller.refused || initialCursor === null || storeRef.current.loadingOlderThreads) {
+        return;
+      }
+      const current = controller.port;
+      controller.olderThreadsSeq += 1;
+      const seq = controller.olderThreadsSeq;
+      apply(controller, (state) => ({ ...state, loadingOlderThreads: true }));
+      let cursor: number | null = initialCursor;
+      let pagesRead = 0;
+      const MAX_FILTERED_PAGES = 20;
+      try {
+        while (cursor !== null) {
+          const pageCursor: number = cursor;
+          const page: CommentThreadsPageView = await contained(() =>
+            current.listThreads(controller.subject, {
+              entryLimit,
+              threadLimit: THREAD_PAGE_SIZE,
+              olderThan: pageCursor,
+            }),
+          );
+          if (seq !== controller.olderThreadsSeq) return;
+          let matched = !matches;
+          let advanced = false;
+          const adopted = apply(controller, (state) => {
+            if (state.olderThreads !== pageCursor) return { ...state, loadingOlderThreads: false };
+            const known = new Set(state.threads.map((thread) => thread.thread.id));
+            const added = page.threads.filter((threadPage) => !known.has(threadPage.thread.id));
+            if (matches && added.some((threadPage) => matches(threadPage.thread))) {
+              matched = true;
+            }
+            advanced = true;
+            const nextCursor = page.olderThreads;
+            const willContinue =
+              Boolean(matches) &&
+              !matched &&
+              nextCursor !== null &&
+              nextCursor < pageCursor &&
+              page.threads.length > 0 &&
+              pagesRead + 1 < MAX_FILTERED_PAGES;
+            return {
+              ...state,
+              loadingOlderThreads: willContinue,
+              olderThreads: nextCursor,
+              threads: [
+                ...state.threads,
+                ...added.map((threadPage) => freshThread(threadPage.thread, threadPage)),
+              ],
+            };
+          });
+          if (!adopted || !advanced || controller.disposed || controller.refused) break;
+          pagesRead += 1;
+          const nextCursor = page.olderThreads;
+          if (
+            !matches ||
+            matched ||
+            nextCursor === null ||
+            nextCursor >= pageCursor ||
+            page.threads.length === 0 ||
+            pagesRead >= MAX_FILTERED_PAGES
+          ) {
+            break;
+          }
+          cursor = nextCursor;
+        }
+        if (seq !== controller.olderThreadsSeq) return;
+        apply(controller, (state) =>
+          state.loadingOlderThreads ? { ...state, loadingOlderThreads: false } : state,
+        );
+        loadRecipients(
+          controller,
+          storeRef.current.threads
+            .filter((thread) => !thread.recipientsLoaded)
+            .map((thread) => thread.thread.id),
+        );
+      } catch (error) {
+        // A refusal latches its captured owner even if this page was superseded.
+        const problem = failure(error);
+        if (isStoreRefusal(problem)) latch(controller, problem);
+        if (seq !== controller.olderThreadsSeq) return;
+        apply(controller, (state) => ({
           ...state,
           loadingOlderThreads: false,
-          olderThreads: page.olderThreads,
-          threads: [
-            ...state.threads,
-            ...page.threads
-              .filter((threadPage) => !known.has(threadPage.thread.id))
-              .map((threadPage) => freshThread(threadPage.thread, threadPage)),
-          ],
-        };
-      });
-      loadRecipients(
-        controller,
-        storeRef.current.threads
-          .filter((thread) => !thread.recipientsLoaded)
-          .map((thread) => thread.thread.id),
-      );
-    } catch (error) {
-      // A refusal latches its captured owner even if this page was superseded.
-      const problem = failure(error);
-      if (isStoreRefusal(problem)) latch(controller, problem);
-      if (seq !== controller.olderThreadsSeq) return;
-      apply(controller, (state) => ({
-        ...state,
-        loadingOlderThreads: false,
-        loadError: isStoreRefusal(problem)
-          ? state.loadError
-          : notice("Could not load older comment threads.", problem),
-      }));
-    }
-  }, [apply, entryLimit, latch, loadRecipients]);
+          loadError: isStoreRefusal(problem)
+            ? state.loadError
+            : notice("Could not load older comment threads.", problem),
+        }));
+      }
+    },
+    [apply, entryLimit, latch, loadRecipients],
+  );
 
   const loadOlderEntries = useCallback(
     async (threadId: string) => {

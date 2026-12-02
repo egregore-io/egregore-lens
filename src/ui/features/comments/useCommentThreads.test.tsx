@@ -618,4 +618,42 @@ describe("useCommentThreads: the latch opens only with an adopted page, and stal
       hook.unmount();
     }
   });
+
+  it("pages past non-matching older thread pages when given a filter predicate and latches on refusal mid-loop", async () => {
+    const a = makePort();
+    const makeThread = (id: string, alias: string, state: "open" | "closed" = "closed") => ({
+      ...thread,
+      id,
+      alias,
+      state,
+    });
+    vi.mocked(a.port.listThreads)
+      .mockResolvedValueOnce({ threads: [{ thread: makeThread("t3", "TH-3", "open"), entries: [], olderEntries: null }], olderThreads: 3 })
+      .mockResolvedValueOnce({ threads: [{ thread: makeThread("t2", "TH-2"), entries: [], olderEntries: null }], olderThreads: 2 })
+      .mockResolvedValueOnce({ threads: [{ thread: makeThread("t1", "TH-1"), entries: [], olderEntries: null }], olderThreads: null });
+    const hook = renderHook(() => useCommentThreads(a.port, subjectA));
+    await waitFor(() => expect(hook.result.current.state.olderThreads).toBe(3));
+    await act(async () => {
+      await hook.result.current.loadOlderThreads((candidate) => candidate.id === "t1");
+    });
+    expect(hook.result.current.state.threads.map((item) => item.thread.id)).toEqual(["t3", "t2", "t1"]);
+    expect(hook.result.current.state.olderThreads).toBeNull();
+    expect(hook.result.current.state.loadingOlderThreads).toBe(false);
+    hook.unmount();
+
+    const b = makePort();
+    vi.mocked(b.port.listThreads)
+      .mockResolvedValueOnce({ threads: [{ thread: makeThread("t3", "TH-3", "open"), entries: [], olderEntries: null }], olderThreads: 3 })
+      .mockResolvedValueOnce({ threads: [{ thread: makeThread("t2", "TH-2"), entries: [], olderEntries: null }], olderThreads: 2 })
+      .mockRejectedValueOnce(refused());
+    const second = renderHook(() => useCommentThreads(b.port, subjectA));
+    await waitFor(() => expect(second.result.current.state.olderThreads).toBe(3));
+    await act(async () => {
+      await second.result.current.loadOlderThreads((candidate) => candidate.id === "t1");
+    });
+    expect(second.result.current.state.threads.map((item) => item.thread.id)).toEqual(["t3", "t2"]);
+    expect(second.result.current.state.loadingOlderThreads).toBe(false);
+    expectLatched(second);
+    second.unmount();
+  });
 });

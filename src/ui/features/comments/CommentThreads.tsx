@@ -13,6 +13,7 @@ import { ChevronRight, CircleCheck, MessageSquarePlus, Send, UserPlus, Users } f
 import { lensRuntimeVisit, useLensRuntimeOptional } from "@/runtime";
 import { Button, Identicon, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
 import type {
+  CommentCursor,
   CommentEntryView,
   CommentRecipientInput,
   CommentSubjectInput,
@@ -123,6 +124,12 @@ export type CommentThreadsProps = {
    */
   threadFilter?: (thread: CommentThreadView) => boolean;
   /**
+   * When `threadFilter` narrows a multi-section subject (a file), tells
+   * whether any unloaded older thread still matches the filter so a section
+   * with no older threads of its own does not show a dead "Show older" button.
+   */
+  hasOlderThreads?: (loaded: readonly CommentThreadView[], olderCursor: CommentCursor) => boolean;
+  /**
    * Keeps drafts, the selected reply thread and an open new-thread composer
    * apart for parts of one subject (one section of a file), without a remount.
    */
@@ -202,6 +209,7 @@ function CommentThreadsPanel({
   initialThreadRef,
   threadOpenRequest,
   threadFilter,
+  hasOlderThreads,
   scope,
   newThreadBlocked = null,
   checkBeforeNew,
@@ -290,6 +298,11 @@ function CommentThreadsPanel({
   if (replierBindings.current.owner !== owner) replierBindings.current = { owner, bound: new Map() };
   useReadOnlyFocus({ latched: storeRefused !== null, owner, panelRef, titleRef, infoRef, sendIntent });
   const canPage = storeRefused === null;
+  const loadedThreads = useMemo(() => state.threads.map((entry) => entry.thread), [state.threads]);
+  const showOlderThreads =
+    canPage &&
+    state.olderThreads !== null &&
+    (!hasOlderThreads || hasOlderThreads(loadedThreads, state.olderThreads));
   const canWrite = !readOnly && !unavailable && canPage && port !== null;
   const newKey = commentDraftKey(local, null);
   // What the panel is on now, for an answer that arrives after an await.
@@ -1157,9 +1170,9 @@ function CommentThreadsPanel({
             ))}
           </ul>
         ) : null}
-        {canPage && state.olderThreads !== null ? (
+        {showOlderThreads ? (
           <button type="button" className="lens-comments-card-earlier" disabled={state.loadingOlderThreads}
-            onClick={() => void threads.loadOlderThreads()}>
+            onClick={() => void threads.loadOlderThreads(threadFilter)}>
             {state.loadingOlderThreads ? "Loading older comment threads" : "Show older comment threads"}
           </button>
         ) : null}
@@ -1254,13 +1267,13 @@ function CommentThreadsPanel({
       {!compact && visibleThreads.length ? (
         <ol className="lens-comments-threads">{visibleThreads.map(renderThread)}</ol>
       ) : null}
-      {canPage && state.olderThreads !== null ? (
+      {showOlderThreads ? (
         <Button
           variant="ghost"
           size="xs"
           className="lens-comments-more"
           disabled={state.loadingOlderThreads}
-          onClick={() => void threads.loadOlderThreads()}
+          onClick={() => void threads.loadOlderThreads(threadFilter)}
         >
           {state.loadingOlderThreads ? "Loading older comment threads" : "Show older comment threads"}
         </Button>

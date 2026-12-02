@@ -35,11 +35,29 @@ type Entry = Readonly<{
   /** Advanced only by an invalidation: its readers read again. */
   generation: number;
 }>;
-type Flight = { controller: AbortController; users: number; settled: boolean };
+export type ReferenceLoadPriority = "high" | "normal";
+type Flight = {
+  key: string;
+  controller: AbortController;
+  users: number;
+  started: boolean;
+  settled: boolean;
+  cancelled: boolean;
+  priority: ReferenceLoadPriority;
+  run: () => void;
+};
 
 const DEFAULT_TTL_MS = 60_000;
+/** Short cooldown for transient bridge/transport errors so chips neither hammer nor stick. */
+const UNAVAILABLE_TTL_MS = 15_000;
+/**
+ * Cap concurrent reference/chip bridge probes so passive chip resolution in a
+ * long chat never saturates Electron's 96-slot PendingInvokeRegistry or
+ * starves interactive board writes and chat commands (T-662).
+ */
+export const REFERENCE_MAX_CONCURRENT_LOADS = 4;
 /** The cache's bounds: at most this many answers and this many (estimated) bytes. */
-export const REFERENCE_CACHE_MAX_ENTRIES = 400;
+export const REFERENCE_CACHE_MAX_ENTRIES = 800;
 export const REFERENCE_CACHE_MAX_BYTES = 4 * 1024 * 1024;
 /** A peek payload larger than this is not kept once its peek closes. */
 const DROP_ON_CLOSE_BYTES = 16 * 1024;
@@ -49,6 +67,11 @@ const flights = new Map<string, Flight>();
 const keyListeners = new Map<string, Set<() => void>>();
 /** Readers (mounted chips and open peeks) per key: a key in use is never evicted. */
 const readers = new Map<string, number>();
+const highQueue: Flight[] = [];
+const normalQueue: Flight[] = [];
+const resetHooks = new Set<() => void>();
+let activeLoads = 0;
+let resetEpoch = 0;
 let totalBytes = 0;
 let listening = false;
 
@@ -120,46 +143,137 @@ function fresh(entry: Entry | undefined): boolean {
   return Boolean(entry && Date.now() - entry.at <= entry.ttl);
 }
 
-type AcquireOptions = { abortOnRelease?: boolean; ttlMs?: number };
+function removeFromQueues(flight: Flight): void {
+  const highIdx = highQueue.indexOf(flight);
+  if (highIdx >= 0) highQueue.splice(highIdx, 1);
+  const normalIdx = normalQueue.indexOf(flight);
+  if (normalIdx >= 0) normalQueue.splice(normalIdx, 1);
+}
+
+function enqueueFlight(flight: Flight): void {
+  if (flight.priority === "high") highQueue.push(flight);
+  else normalQueue.push(flight);
+  drainLoadQueue();
+}
+
+function promoteFlight(flight: Flight): void {
+  if (flight.started || flight.settled || flight.cancelled || flight.priority === "high") return;
+  flight.priority = "high";
+  const idx = normalQueue.indexOf(flight);
+  if (idx >= 0) {
+    normalQueue.splice(idx, 1);
+    highQueue.push(flight);
+  }
+}
+
+function drainLoadQueue(): void {
+  while (activeLoads < REFERENCE_MAX_CONCURRENT_LOADS) {
+    const next = highQueue.shift() ?? normalQueue.shift();
+    if (!next) return;
+    if (next.cancelled || next.settled || next.controller.signal.aborted) {
+      if (flights.get(next.key) === next) flights.delete(next.key);
+      continue;
+    }
+    next.started = true;
+    activeLoads += 1;
+    next.run();
+  }
+}
+
+export type AcquireOptions<T = unknown> = {
+  abortOnRelease?: boolean;
+  cancelIfQueued?: boolean;
+  priority?: ReferenceLoadPriority;
+  ttlMs?: number;
+  /** Optional shorter TTL for `missing` outcomes so newly created files recover promptly. */
+  missingTtlMs?: number;
+  /** Optional per-outcome TTL resolver (e.g. expiring candidate fallbacks with their prerequisite miss). */
+  ttlForState?: (state: ReferenceDataState<T>) => number | undefined;
+};
+
+export type UseReferenceDataOptions<T = unknown> = AcquireOptions<T> & {
+  /** When false, cached state is still rendered without triggering a new bridge load. */
+  enabled?: boolean;
+  /** When true, hide an expired entry as `loading` while revalidating instead of serving stale data. */
+  hideExpiredWhileRevalidating?: boolean;
+  /** Monotonic interaction counter used to re-arm retries when the cached state is `unavailable`. */
+  retryNonce?: number;
+};
 
 /**
  * Join (or start) the read for `key`. Returns its release: the last release
  * of a read that has not answered aborts it when `abortOnRelease` is set (a
  * peek that closed), so nothing it answers later is kept or drawn; and a
- * large peek payload is dropped then.
+ * large peek payload is dropped then. Passive loads are bounded by
+ * `REFERENCE_MAX_CONCURRENT_LOADS` so long chats never saturate the bridge.
  */
-export function acquireReferenceData<T>(key: string, loader: ReferenceLoader<T>, options: AcquireOptions = {}): () => void {
+export function acquireReferenceData<T>(key: string, loader: ReferenceLoader<T>, options: AcquireOptions<T> = {}): () => void {
   readers.set(key, (readers.get(key) ?? 0) + 1);
   touch(key);
+  const priority: ReferenceLoadPriority = options.priority ?? (options.abortOnRelease ? "high" : "normal");
   let joined: Flight | null = null;
-  if (!fresh(entries.get(key))) {
+  const existing = entries.get(key);
+  const retryUnavailable = priority === "high" && existing?.state.status === "unavailable";
+  if (!fresh(existing) || retryUnavailable) {
     let flight = flights.get(key);
     if (!flight) {
       const controller = new AbortController();
-      const started: Flight = { controller, users: 0, settled: false };
-      flight = started;
-      flights.set(key, started);
       const ttl = options.ttlMs ?? DEFAULT_TTL_MS;
+      const missingTtl = options.missingTtlMs;
+      const ttlForState = options.ttlForState;
       const dropOnClose = Boolean(options.abortOnRelease);
-      let read: Promise<ReferenceDataState<T>>;
-      try {
-        read = loader(controller.signal);
-      } catch {
-        read = Promise.resolve({ status: "unavailable" });
-      }
-      void read
-        .catch((): ReferenceDataState<T> => ({ status: "unavailable" }))
-        .then((state) => {
-          started.settled = true;
-          if (flights.get(key) === started) flights.delete(key);
-          if (controller.signal.aborted) return;
-          putEntry(key, state, ttl, dropOnClose);
-          // Its peek already closed: a large payload is not kept.
-          if ((readers.get(key) ?? 0) === 0 && entries.get(key)?.dropOnClose) removeEntry(key);
-        });
+      const epoch = resetEpoch;
+      const created: Flight = {
+        key,
+        controller,
+        users: 0,
+        started: false,
+        settled: false,
+        cancelled: false,
+        priority,
+        run() {
+          let read: Promise<ReferenceDataState<T>>;
+          try {
+            read = loader(controller.signal);
+          } catch {
+            read = Promise.resolve({ status: "unavailable" });
+          }
+          void read
+            .catch((): ReferenceDataState<T> => ({ status: "unavailable" }))
+            .then((state) => {
+              created.settled = true;
+              if (epoch !== resetEpoch) return;
+              if (flights.get(key) === created) flights.delete(key);
+              if (controller.signal.aborted || created.cancelled) return;
+              const resolvedTtl = ttlForState?.(state);
+              const baseTtl = resolvedTtl ?? ttl;
+              const entryTtl =
+                state.status === "unavailable"
+                  ? Math.min(baseTtl, UNAVAILABLE_TTL_MS)
+                  : state.status === "missing" && missingTtl !== undefined
+                    ? Math.min(baseTtl, missingTtl)
+                    : baseTtl;
+              putEntry(key, state, entryTtl, dropOnClose);
+              // Its peek already closed: a large payload is not kept.
+              if ((readers.get(key) ?? 0) === 0 && entries.get(key)?.dropOnClose) removeEntry(key);
+            })
+            .finally(() => {
+              if (epoch !== resetEpoch) return;
+              activeLoads = Math.max(0, activeLoads - 1);
+              drainLoadQueue();
+            });
+        },
+      };
+      flight = created;
+      flights.set(key, created);
+      joined = flight;
+      joined.users += 1;
+      enqueueFlight(created);
+    } else {
+      if (priority === "high") promoteFlight(flight);
+      joined = flight;
+      joined.users += 1;
     }
-    joined = flight;
-    joined.users += 1;
   }
   let released = false;
   return () => {
@@ -170,9 +284,18 @@ export function acquireReferenceData<T>(key: string, loader: ReferenceLoader<T>,
     else readers.delete(key);
     if (joined) {
       joined.users -= 1;
-      if (options.abortOnRelease && joined.users <= 0 && !joined.settled) {
-        joined.controller.abort();
-        if (flights.get(key) === joined) flights.delete(key);
+      if (joined.users <= 0 && !joined.settled) {
+        if (!joined.started && (options.abortOnRelease || options.cancelIfQueued)) {
+          joined.cancelled = true;
+          joined.controller.abort();
+          removeFromQueues(joined);
+          if (flights.get(key) === joined) flights.delete(key);
+        } else if (options.abortOnRelease) {
+          joined.cancelled = true;
+          joined.controller.abort();
+          removeFromQueues(joined);
+          if (flights.get(key) === joined) flights.delete(key);
+        }
       }
     }
     if (left <= 0 && entries.get(key)?.dropOnClose) removeEntry(key);
@@ -184,12 +307,19 @@ export function readReferenceData<T>(key: string): ReferenceDataState<T> | null 
   return (entries.get(key)?.state as ReferenceDataState<T> | undefined) ?? null;
 }
 
+/** True when `key` currently holds an unexpired cached answer (safe for synchronous action guards). */
+export function isReferenceDataFresh(key: string): boolean {
+  return fresh(entries.get(key));
+}
+
 /** Re-read an exact alias after a write; a read started before the commit cannot settle over it. */
 export function refreshReferenceData<T>(key: string, confirmed?: T): void {
   const flight = flights.get(key);
   if (flight) {
     flights.delete(key);
+    flight.cancelled = true;
     flight.controller.abort();
+    if (!flight.started) removeFromQueues(flight);
     // An initial lookup has no cached row yet. Give its subscribers a
     // generation to invalidate so they start a post-change lookup as well.
     if (!entries.has(key)) putEntry(key, { status: "loading" }, DEFAULT_TTL_MS, false);
@@ -225,26 +355,58 @@ function listenForChanges() {
 export function useReferenceData<T>(
   key: string | null,
   loader: ReferenceLoader<T>,
-  options: AcquireOptions = {},
+  options: UseReferenceDataOptions<T> = {},
 ): ReferenceDataState<T> | null {
   const subscribe = useCallback((listener: () => void) => (key ? subscribeKey(key, listener) : () => undefined), [key]);
   const snapshot = useCallback(() => (key ? entries.get(key) ?? null : null), [key]);
   const entry = useSyncExternalStore(subscribe, snapshot, snapshot);
   const loaderRef = useRef(loader);
   loaderRef.current = loader;
-  const { abortOnRelease = false, ttlMs } = options;
+  const ttlForStateRef = useRef(options.ttlForState);
+  ttlForStateRef.current = options.ttlForState;
+  const {
+    abortOnRelease = false,
+    cancelIfQueued = false,
+    enabled = true,
+    hideExpiredWhileRevalidating = false,
+    priority,
+    retryNonce = 0,
+    ttlMs,
+    missingTtlMs,
+  } = options;
   // An invalidation (a new generation) re-runs the read; an answer arriving does not.
   const generation = entry?.generation ?? 0;
+  // Re-arm on fresh interactions when the cached answer is a transient failure or has expired.
+  const activeRetryNonce =
+    entry && (entry.state.status === "unavailable" || !fresh(entry)) ? retryNonce : 0;
   useEffect(() => {
     listenForChanges();
-    if (!key) return;
-    return acquireReferenceData(key, (signal) => loaderRef.current(signal), {
+    if (!key || !enabled) return;
+    // Capture the loader and TTL policy for this (key, generation) at enqueue time so a
+    // deferred flight still runs the original target's loader even if this
+    // component rebinds to a different key while another subscriber holds it.
+    const capturedLoader = loaderRef.current;
+    const capturedTtlForState = ttlForStateRef.current;
+    return acquireReferenceData(key, capturedLoader, {
       abortOnRelease,
+      cancelIfQueued,
+      ...(priority === undefined ? {} : { priority }),
       ...(ttlMs === undefined ? {} : { ttlMs }),
+      ...(missingTtlMs === undefined ? {} : { missingTtlMs }),
+      ...(capturedTtlForState === undefined ? {} : { ttlForState: capturedTtlForState }),
     });
-  }, [key, abortOnRelease, ttlMs, generation]);
+  }, [key, enabled, abortOnRelease, cancelIfQueued, priority, ttlMs, missingTtlMs, generation, activeRetryNonce]);
   if (!key) return null;
+  if (hideExpiredWhileRevalidating && entry && !fresh(entry)) {
+    return enabled ? { status: "loading" } : null;
+  }
+  if (!enabled) return (entry?.state as ReferenceDataState<T> | undefined) ?? null;
   return (entry?.state as ReferenceDataState<T> | undefined) ?? { status: "loading" };
+}
+
+/** Register a sibling cache reset hook invoked by `resetReferenceDataForTests`. */
+export function onReferenceDataResetForTests(hook: () => void): void {
+  resetHooks.add(hook);
 }
 
 /** Tests only: the cache's size now. */
@@ -252,13 +414,26 @@ export function referenceCacheStats(): { entries: number; bytes: number } {
   return { entries: entries.size, bytes: totalBytes };
 }
 
+/** Tests only: active and queued load counts. */
+export function referenceLoadQueueStats(): { active: number; queued: number } {
+  return { active: activeLoads, queued: highQueue.length + normalQueue.length };
+}
+
 /** Tests only: forget every answer and read. */
 export function resetReferenceDataForTests(): void {
-  for (const flight of flights.values()) flight.controller.abort();
+  resetEpoch += 1;
+  activeLoads = 0;
+  highQueue.length = 0;
+  normalQueue.length = 0;
+  for (const flight of flights.values()) {
+    flight.cancelled = true;
+    flight.controller.abort();
+  }
   flights.clear();
   const keys = [...entries.keys()];
   entries.clear();
   readers.clear();
   totalBytes = 0;
+  for (const hook of resetHooks) hook();
   for (const key of keys) notify(key);
 }

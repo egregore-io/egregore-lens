@@ -8,7 +8,7 @@ import { AgentLaneOpened, InActionBoardHost, ReferenceRailAvailable, useReferenc
 import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
-import { useLensRuntimeOptional } from "@/runtime";
+import { lensRuntimeVisitFor, useLensRuntimeOptional } from "@/runtime";
 import { goToSource, openFileInApp, sourceLabel, type SourceTarget } from "./referenceSource";
 import { openReferenceOverlay, type OverlayTarget } from "./referenceOverlay";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/ui/design/primitives";
@@ -29,8 +29,16 @@ import {
   type ScopedReferenceEntry,
 } from "../references";
 import { hasAgentPeekDraft, subscribeAgentPeekDraft } from "./agentPeekDrafts";
-import { useReferenceData } from "./referenceData";
-import { useAliasData, fileKey, fileLoaderWithCandidates, type FileFacts } from "./referenceLoaders";
+import { useChipActivation } from "./chipViewport";
+import { isReferenceDataFresh, useReferenceData } from "./referenceData";
+import {
+  FILE_METADATA_TTL_MS,
+  FILE_MISSING_TTL_MS,
+  fileKey,
+  fileLoaderWithCandidates,
+  useAliasData,
+  type FileFacts,
+} from "./referenceLoaders";
 import {
   AgentMark,
   ChannelMark,
@@ -73,8 +81,10 @@ function clickOnly(open: (event: MouseEvent) => void) {
  * The menu key and Shift+F10 open it from the keyboard (the platform's
  * context-menu event on the focused chip).
  */
-export function ReferenceMenu({ source, openChat, overlay, rail, link, id, idLabel = "Copy id", children }: {
+export function ReferenceMenu({ source, beforeGoToSource, openChat, overlay, rail, link, id, idLabel = "Copy id", children }: {
   source: SourceTarget | null;
+  /** Optional synchronous guard before opening `source`; return false to defer until revalidated. */
+  beforeGoToSource?: () => boolean;
   openChat?: () => void;
   overlay?: OverlayTarget;
   rail?: string;
@@ -110,7 +120,16 @@ export function ReferenceMenu({ source, openChat, overlay, rail, link, id, idLab
       </ContextMenuTrigger>
       <ContextMenuContent>
         {openChat && <ContextMenuItem onSelect={openChat}>Open chat</ContextMenuItem>}
-        {source ? <ContextMenuItem onSelect={() => void goToSource(source, context)}>{sourceLabel(source)}</ContextMenuItem> : null}
+        {source ? (
+          <ContextMenuItem
+            onSelect={() => {
+              if (beforeGoToSource && !beforeGoToSource()) return;
+              void goToSource(source, context);
+            }}
+          >
+            {sourceLabel(source)}
+          </ContextMenuItem>
+        ) : null}
         {overlay ? <ContextMenuItem onSelect={openOverlayFromMenu}>Open in overlay</ContextMenuItem> : null}
         {rail && context.layout ? <ContextMenuItem onSelect={() => context.layout && openTaskTab(context.layout, rail)}>Open in right rail</ContextMenuItem> : null}
         <ContextMenuSeparator />
@@ -132,6 +151,8 @@ const TicketChipTrigger = forwardRef<HTMLElement, {
   chipState: ChipState | null;
   description?: string;
   onBoard: boolean;
+  onPointerEnter?: () => void;
+  onFocus?: () => void;
   openRail: (from?: HTMLElement | null) => void;
   openPopup: (from?: HTMLElement | null) => void;
 }>(function TicketChipTrigger({
@@ -177,7 +198,13 @@ const TicketChipTrigger = forwardRef<HTMLElement, {
 
 export function TicketChip({ alias, written = alias, referenceKind = "ticket" }: { alias: string; written?: string; referenceKind?: string }) {
   const context = useOpenContext();
-  const state = useAliasData(alias, "task");
+  const activation = useChipActivation();
+  const state = useAliasData(alias, "task", {
+    enabled: activation.active,
+    priority: activation.engaged ? "high" : "normal",
+    cancelIfQueued: true,
+    retryNonce: activation.engageNonce,
+  });
   const task = state?.status === "ready" && state.data.kind === "task" ? state.data.task : null;
   const stage = task ? ticketStage(task) : null;
   const chipState: ChipState | null =
@@ -204,6 +231,7 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
     >
       <ReferenceMenu source={source} overlay={{ kind: "ticket", alias }} rail={alias} link={written} id={alias}>
         <TicketChipTrigger
+          ref={activation.ref}
           alias={alias}
           written={written}
           referenceKind={referenceKind}
@@ -212,13 +240,19 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
           chipState={chipState}
           description={task ? ticketStatusLabel(task) : chipState === "missing" ? "not found" : undefined}
           onBoard={onBoard}
+          onPointerEnter={activation.engage}
+          onFocus={activation.engage}
           openRail={(from) => {
+            activation.engage();
             if (openTicketAnywhere(alias, "rail", from) === "fallback") {
               if (context.layout) openTaskTab(context.layout, alias);
               else openPopup(from ?? null);
             }
           }}
-          openPopup={openPopup}
+          openPopup={(from) => {
+            activation.engage();
+            openPopup(from);
+          }}
         />
       </ReferenceMenu>
     </ReferencePeek>
@@ -229,7 +263,13 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
 
 export function DecisionChip({ alias, written = alias, referenceKind = "decision" }: { alias: string; written?: string; referenceKind?: string }) {
   const context = useOpenContext();
-  const state = useAliasData(alias, "decision");
+  const activation = useChipActivation();
+  const state = useAliasData(alias, "decision", {
+    enabled: activation.active,
+    priority: activation.engaged ? "high" : "normal",
+    cancelIfQueued: true,
+    retryNonce: activation.engageNonce,
+  });
   const decision = state?.status === "ready" && state.data.kind === "decision" ? state.data.decision : null;
   const chipState: ChipState | null =
     state?.status === "missing" ? "missing"
@@ -238,6 +278,7 @@ export function DecisionChip({ alias, written = alias, referenceKind = "decision
   const reference: Reference = { kind: "decision", text: written, value: alias, alias };
   // A click opens its card over the window (answerable there); else its Decisions tab.
   const open = (event?: MouseEvent) => {
+    activation.engage();
     const from = event?.currentTarget instanceof Element ? event.currentTarget : null;
     if (!openReferenceOverlay({ kind: "decision", alias, ...(from ? { from } : {}) })) openReference(reference, context);
   };
@@ -246,6 +287,7 @@ export function DecisionChip({ alias, written = alias, referenceKind = "decision
     <ReferencePeek target={{ kind: "decision", alias }} actions={{ label: "Go to board", open: () => void goToSource(source, context) }} label={`${alias} preview`} anchor="text">
       <ReferenceMenu source={source} overlay={{ kind: "decision", alias }} link={written} id={alias}>
       <ReferenceChip
+        ref={activation.ref}
         kind="decision"
         written={written}
         label={alias}
@@ -254,6 +296,8 @@ export function DecisionChip({ alias, written = alias, referenceKind = "decision
         description={decision ? decision.state : chipState === "missing" ? "not found" : undefined}
         referenceKind={referenceKind}
         className="lens-ref-link"
+        onPointerEnter={activation.engage}
+        onFocus={activation.engage}
         onClick={clickOnly(open)}
       />
       </ReferenceMenu>
@@ -298,11 +342,33 @@ export function FileChip({
 }) {
   const projectId = useReferenceScope()?.projectId ?? null;
   const runtime = useLensRuntimeOptional();
+  const visit = lensRuntimeVisitFor(runtime);
+  const activation = useChipActivation();
   const candidates = exactCandidates?.length ? exactCandidates : EMPTY_CANDIDATES;
+  const cacheKey = visit !== null ? fileKey(path, candidates, visit) : null;
   const state = useReferenceData<FileFacts>(
-    fileKey(path, candidates),
+    cacheKey,
     fileLoaderWithCandidates(path, candidates, runtime),
-    candidates.length > 0 ? { abortOnRelease: true } : undefined,
+    {
+      enabled: activation.active,
+      priority: activation.engaged ? "high" : "normal",
+      cancelIfQueued: true,
+      retryNonce: activation.engageNonce,
+      ttlMs: FILE_METADATA_TTL_MS,
+      missingTtlMs: FILE_MISSING_TTL_MS,
+      // A candidate-dependent result that fell back past one or more missing
+      // higher-priority candidates expires with those misses (30s) and must
+      // reacquire exact evidence before opening once expired.
+      hideExpiredWhileRevalidating: candidates.length > 0,
+      ...(candidates.length > 0
+        ? {
+            ttlForState: (resolved) =>
+              resolved.status === "ready" && resolved.data.resolvedPath === candidates[0]
+                ? FILE_METADATA_TTL_MS
+                : FILE_MISSING_TTL_MS,
+          }
+        : {}),
+    },
   );
   const hasRuntimeRead = Boolean(runtime?.workspace?.readFile);
   const pendingCandidates =
@@ -328,7 +394,21 @@ export function FileChip({
       : (href ?? path);
   const missing = state?.status === "missing";
   const folder = state?.status === "ready" && state.data.folder;
-  const open = missing || unresolvedCandidates ? () => undefined : () => openFileInApp(effectivePath);
+  // Synchronous expiry guard at action time (Enter, stationary click, peek Open, context menu):
+  // never open a stale candidate fallback before revalidating under the shared four-slot cap.
+  const isCandidateResolutionStale = () =>
+    candidates.length > 0 &&
+    hasRuntimeRead &&
+    cacheKey !== null &&
+    !isReferenceDataFresh(cacheKey);
+  const open = () => {
+    if (missing || unresolvedCandidates) return;
+    if (isCandidateResolutionStale()) {
+      activation.engage();
+      return;
+    }
+    openFileInApp(effectivePath);
+  };
   return (
     <>
       <ReferencePeek
@@ -351,11 +431,19 @@ export function FileChip({
               ? null
               : { kind: "file", path: effectivePath, ...(line ? { line } : {}) }
           }
+          beforeGoToSource={() => {
+            if (isCandidateResolutionStale()) {
+              activation.engage();
+              return false;
+            }
+            return true;
+          }}
           link={unresolvedCandidates ? `${written}${trailingPunct ?? ""}` : effectiveWritten}
           id={unresolvedCandidates ? undefined : effectivePath}
           idLabel="Copy path"
         >
         <ReferenceChip
+          ref={activation.ref}
           as="a"
           kind="file"
           written={effectiveWritten}
@@ -366,13 +454,20 @@ export function FileChip({
           description={missing ? "not found" : undefined}
           className={["lens-markdown-link lens-markdown-link-local", className].filter(Boolean).join(" ")}
           data-lens-local-path-link="true"
+          onPointerEnter={activation.engage}
+          onFocus={activation.engage}
+          onContextMenu={() => {
+            if (isCandidateResolutionStale()) activation.engage();
+          }}
           {...(missing
             ? { "aria-disabled": true }
             : unresolvedCandidates
               ? { tabIndex: 0 }
               : { href: effectiveHref })}
           onClick={(event: MouseEvent<HTMLElement>) => {
-            if (missing || unresolvedCandidates) {
+            const stale = isCandidateResolutionStale();
+            activation.engage();
+            if (missing || unresolvedCandidates || stale) {
               event.preventDefault();
               event.stopPropagation();
               return;

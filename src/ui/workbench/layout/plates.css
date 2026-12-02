@@ -296,3 +296,36 @@
 .lens-app-shell .lens-tiled-rail .lens-rail-frame.lens-header-offset {
   padding-top: 0;
 }
+
+/* Gate 1 code hold R3: the narrow right overlay carries its own strip. The
+   app header keeps no width for the rail while it overlays the centre, so
+   the rail's tab strip, + and frame controls are portaled here (the band the
+   region already keeps for the header at the overlay's top). */
+.lens-tiled-side[data-narrow-overlay="true"] > .lens-narrow-rail-header {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: 0;
+  inset-inline: 0;
+  display: flex;
+  align-items: center;
+  block-size: var(--lens-header-height);
+  padding-inline: var(--lens-space-2);
+  overflow: hidden;
+}
+
+.lens-narrow-rail-header [role="tab"] {
+  min-block-size: var(--lens-header-control-size);
+  font-size: var(--lens-text-xs);
+  line-height: 1.2;
+  border-radius: var(--lens-radius-control);
+}
+
+.lens-narrow-rail-header [role="tab"] svg {
+  inline-size: var(--lens-header-icon-size);
+  block-size: var(--lens-header-icon-size);
+}
+
+.lens-narrow-rail-header [role="tab"]:hover {
+  background: color-mix(in srgb, var(--lens-bg-hover) 86%, transparent);
+  color: var(--lens-text-primary);
+}

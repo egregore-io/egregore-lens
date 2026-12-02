@@ -8,9 +8,12 @@
 import { useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-export type TitlebarSlotName = "start" | "end";
+/** "narrow-rail": the top of the narrow right overlay, where the rail's tab
+ *  strip and frame controls sit while the overlay shows (the app header has no
+ *  room for them then). */
+export type TitlebarSlotName = "start" | "end" | "narrow-rail";
 
-const slots: Record<TitlebarSlotName, HTMLElement | null> = { start: null, end: null };
+const slots: Record<TitlebarSlotName, HTMLElement | null> = { start: null, end: null, "narrow-rail": null };
 const listeners = new Set<() => void>();
 
 export function registerTitlebarSlot(name: TitlebarSlotName, element: HTMLElement | null): void {

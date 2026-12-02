@@ -6,14 +6,22 @@
 
 export type InspectGestureDetail = {
   mainContributionId?: string | null;
+  mainExtensionId?: string | null;
+  mainChatBinding?: {
+    resolverId?: string;
+    target?: Record<string, unknown>;
+  } | null;
   mainPanePresentation?: string | null;
   mainSurfaceId?: string | null;
   mainSurfaceParams?: Record<string, unknown> | null;
 };
 
 export type InspectLane =
-  | { mode: "thread"; target: string; gatewayUrl?: string }
+  | { mode: "thread"; target: string; threadId?: string; gatewayUrl?: string }
   | { mode: "session" | "dm"; target: string; agentId?: string; sessionId?: string; gatewayUrl?: string };
+
+const NEXUS_EXTENSION_ID = "lens.nexus";
+const NEXUS_BINDING_RESOLVER_ID = "lens.nexus.conversation";
 
 export function inspectGestureDetail(event: Event): InspectGestureDetail | null {
   if (!(event instanceof CustomEvent)) return null;
@@ -25,19 +33,58 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
+/** Validate a stamped resolver-owned ChatPaneBinding against the surface params.
+ *  Returns false if the binding belongs to another resolver or contradicts any
+ *  identity field carried in params (Bob follow-up, 2026-12-02). */
+function bindingMatchesParams(
+  binding: NonNullable<InspectGestureDetail["mainChatBinding"]>,
+  params: Record<string, unknown>,
+): boolean {
+  if (binding.resolverId !== NEXUS_BINDING_RESOLVER_ID) return false;
+  const bt = binding.target;
+  if (!bt || typeof bt !== "object") return false;
+  for (const field of ["mode", "target", "agentId", "sessionId", "gatewayUrl", "threadId"] as const) {
+    const bVal = text(bt[field]);
+    const pVal = text(params[field]);
+    if (bVal !== undefined && pVal !== undefined && bVal !== pVal) return false;
+  }
+  return true;
+}
+
 /** The main Nexus conversation's lane, read from the pane the gesture names. */
 export function mainInspectLane(detail: InspectGestureDetail | null): InspectLane | null {
   if (detail?.mainContributionId !== "nexus-conversation") return null;
+  // Refuse gestures stamped with a different owning extension.
+  if (
+    detail.mainExtensionId !== undefined &&
+    detail.mainExtensionId !== null &&
+    detail.mainExtensionId !== NEXUS_EXTENSION_ID
+  ) {
+    return null;
+  }
   const params = detail.mainSurfaceParams;
   if (!params || typeof params !== "object") return null;
-  const target = text(params.target);
+  if (detail.mainChatBinding && !bindingMatchesParams(detail.mainChatBinding, params)) {
+    return null;
+  }
+  const bt = detail.mainChatBinding?.target;
+  const target = text(bt?.target) ?? text(params.target);
   if (!target) return null;
-  const gatewayUrl = text(params.gatewayUrl);
-  const mode = params.mode === "session" || params.mode === "dm" ? params.mode : params.mode === "thread" ? "thread" : null;
+  const gatewayUrl = text(bt?.gatewayUrl) ?? text(params.gatewayUrl);
+  const rawMode = bt?.mode ?? params.mode;
+  const mode = rawMode === "session" || rawMode === "dm" ? rawMode : rawMode === "thread" ? "thread" : null;
   if (!mode) return null;
-  if (mode === "thread") return { mode, target, ...(gatewayUrl ? { gatewayUrl } : {}) };
-  const agentId = text(params.agentId);
-  const sessionId = text(params.sessionId);
+  if (mode === "thread") {
+    const threadId = text(bt?.threadId) ?? text(params.threadId);
+    return {
+      mode,
+      target,
+      ...(threadId ? { threadId } : {}),
+      ...(gatewayUrl ? { gatewayUrl } : {}),
+    };
+  }
+  const agentId = text(bt?.agentId) ?? text(params.agentId);
+  const sessionId = text(bt?.sessionId) ?? text(params.sessionId);
   return {
     mode,
     target,

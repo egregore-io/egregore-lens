@@ -5484,18 +5484,28 @@ export class NexusUi {
   /** Open a THREAD's brief in the right rail — the ⓘ gesture for thread
    * lanes. Same inspector pattern as the agent brief: one shared kernel
    * renderer, thread-lane contract. */
-  openThreadBrief(target: string | undefined, gatewayUrl?: string): void {
+  openThreadBrief(
+    target: string | undefined,
+    gatewayUrl?: string,
+    threadId?: string,
+  ): void {
     if (!target) return;
     const lane = this.lane;
     const laneGateway =
       lane?.mode === "thread" && lane.target === target && lane.gatewayUrl
         ? lane.gatewayUrl
         : undefined;
+    const snapshot = this.store.getSnapshot();
     const resolvedGateway =
-      gatewayUrl ?? laneGateway ?? this.store.getSnapshot().status?.gatewayUrl ?? undefined;
+      gatewayUrl ?? laneGateway ?? snapshot.status?.gatewayUrl ?? undefined;
+    const resolvedThreadId =
+      threadId ??
+      snapshot.threads.find((candidate) => candidate.name === target)?.threadId ??
+      undefined;
     const params = {
       target,
       ...(resolvedGateway ? { gatewayUrl: resolvedGateway } : {}),
+      ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
     };
     this.ctx.nav.openSurface(
       "nexus-thread-brief",

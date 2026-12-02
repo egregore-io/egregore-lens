@@ -391,9 +391,9 @@ describe("AgentBrief", () => {
     );
 
     fireEvent.click(screen.getByRole("tab", { name: "Session" }));
+    expect(screen.getByText("Timeline")).toBeTruthy();
     expect(screen.getByText("Capabilities")).toBeTruthy();
     expect(screen.getByText("shell")).toBeTruthy();
-    expect(screen.getByText("#core-leads")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Compact" }));
     await waitFor(() =>
@@ -406,7 +406,7 @@ describe("AgentBrief", () => {
     );
 
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
-    expect(screen.getByText("verifier")).toBeTruthy();
+    expect(screen.getAllByText("verifier").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("#core-leads")).toBeTruthy();
     expect(screen.getByText("nexus-identity-hugo")).toBeTruthy();
     expect(screen.queryByText("a_hugo")).toBeNull();
@@ -524,7 +524,7 @@ describe("AgentBrief", () => {
       document.querySelector('.lens-brief-card-recency[data-recency="latest"]'),
     ).toBeTruthy();
 
-    fireEvent.change(screen.getByPlaceholderText(/Search artifacts/), {
+    fireEvent.change(screen.getByPlaceholderText(/Filter artifacts/), {
       target: { value: "proof" },
     });
     expect(await screen.findByText("Results · 1")).toBeTruthy();
@@ -830,7 +830,7 @@ describe("AgentBrief", () => {
         compaction: { operationId: "cmp-1", phase: "ended", source: "claude", trigger: "auto" },
       });
     });
-    fireEvent.click(screen.getByRole("tab", { name: /Drill down/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /Artifacts/ }));
     expect(await screen.findByText("1 request waiting on you")).toBeTruthy();
 
     // Disconnect clears live context meter & live lane activity fail-closed

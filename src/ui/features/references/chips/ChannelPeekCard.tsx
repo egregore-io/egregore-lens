@@ -7,7 +7,7 @@ import {
   type KeyboardEvent,
   type ReactElement,
 } from "react";
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, PanelRight, SquareArrowOutUpRight } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
@@ -163,6 +163,9 @@ export function ChannelPeekCard({
   });
   const last = visibleMessages[visibleMessages.length - 1];
   const senders = [...new Set(visibleMessages.map((message) => message.from))];
+  const avatarSeeds = (data.memberNames?.length ? data.memberNames : senders).slice(0, 3);
+  const onOpenMain = data.openMain ?? actions.openMain ?? actions.open;
+  const onOpenRail = data.openRail ?? actions.openRail;
   const card = (
     <>
       <div className="lens-peek-row">
@@ -172,10 +175,36 @@ export function ChannelPeekCard({
             <span className="lens-peek-who">{data.name}</span>
             <span className="lens-peek-scope">channel</span>
             {last ? <span className="lens-peek-when">{clock(last.when)}</span> : null}
+            {onOpenMain || onOpenRail ? (
+              <span className="lens-peek-head-actions">
+                {onOpenMain ? (
+                  <button
+                    type="button"
+                    className="lens-agent-peek-icb"
+                    aria-label="Open in main area"
+                    title="Open in main area"
+                    onClick={onOpenMain}
+                  >
+                    <SquareArrowOutUpRight aria-hidden="true" />
+                  </button>
+                ) : null}
+                {onOpenRail ? (
+                  <button
+                    type="button"
+                    className="lens-agent-peek-icb"
+                    aria-label="Open in right rail"
+                    title="Open in right rail"
+                    onClick={onOpenRail}
+                  >
+                    <PanelRight aria-hidden="true" />
+                  </button>
+                ) : null}
+              </span>
+            ) : null}
           </div>
-          {senders.length || data.members != null ? (
+          {avatarSeeds.length || data.members != null ? (
             <div className="lens-peek-meta">
-              {senders.length ? <span className="lens-peek-stack" aria-hidden="true">{senders.map((who) => <Identicon key={who} seed={who} />)}</span> : null}
+              {avatarSeeds.length ? <span className="lens-peek-stack" aria-hidden="true">{avatarSeeds.map((who) => <Identicon key={who} seed={who} />)}</span> : null}
               <span>{data.members} {data.members === 1 ? "member" : "members"}</span>
             </div>
           ) : null}

@@ -24,6 +24,7 @@ import {
   type SessionBriefArtifact,
   type SessionBriefContract,
 } from "@/ui/features/sessionBrief";
+import { ReferenceScope, ReferenceText } from "@/ui/features/references/ReferenceLink";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { requestPaneActivation } from "@/ui/workbench/routing";
@@ -639,6 +640,7 @@ function buildAgentBriefContract({
         node: <Identicon name={avatar.seed} />,
       },
       status: agentBriefHeroStatus(presence, unavailable, member, lastSeen, heroActivity),
+      ...(member?.role ? { role: member.role } : {}),
       // v23 A-163 / A-166 (One home per fact): current model/effort and
       // project/folder live in the composer, not duplicated in the Brief hero.
       ...(liveFacts.model.pendingSwitch
@@ -695,6 +697,22 @@ function buildAgentBriefContract({
     session: [
       {
         kind: "facts",
+        id: "timeline",
+        label: "Timeline",
+        defaultOpen: true,
+        rows: [
+          { label: "Started", value: absTime(runtime?.startedAt) },
+          { label: "Heartbeat", value: relTime(lastSeen) },
+          {
+            label: "Observed",
+            value:
+              liveFacts.telemetry?.rows.find((row) => row.observedAt)?.observedAt ??
+              liveFacts.liveTag,
+          },
+        ],
+      },
+      {
+        kind: "facts",
         id: "live-status",
         label: "Live status",
         meta: liveFacts.liveTag,
@@ -707,15 +725,6 @@ function buildAgentBriefContract({
         label: "Capabilities",
         items: capabilities.map((capability) => ({
           name: capability,
-          on: true,
-        })),
-      },
-      {
-        kind: "chips",
-        id: "threads",
-        label: "Threads joined",
-        items: joinedThreads.map((thread) => ({
-          name: `#${thread.name}`,
           on: true,
         })),
       },
@@ -735,7 +744,26 @@ function buildAgentBriefContract({
             mono: true,
           },
           ...(joinedThreads.length > 0
-            ? [{ label: "Channels", value: joinedThreads.map((thread) => `#${thread.name}`).join(", ") }]
+            ? [
+                {
+                  label: "Channels",
+                  value: joinedThreads.map((thread) => `#${thread.name}`).join(", "),
+                  node: (
+                    <ReferenceScope
+                      value={{
+                        gateway:
+                          capturedGateway ??
+                          ui.store.getSnapshot().status?.gatewayUrl ??
+                          undefined,
+                      }}
+                    >
+                      <ReferenceText
+                        text={joinedThreads.map((thread) => `#${thread.name}`).join(" ")}
+                      />
+                    </ReferenceScope>
+                  ),
+                },
+              ]
             : []),
         ],
       },

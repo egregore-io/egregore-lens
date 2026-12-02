@@ -56,8 +56,12 @@
   /* --- hero (wire .hero) ---------------------------------------------------- */
   .lens-brief-hero {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: var(--lens-space-3);
+    padding: 10px 12px;
+    border-radius: var(--lens-radius-lg);
+    border: 1px solid var(--lens-border-subtle);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 72%, transparent);
   }
   .lens-brief-avatar {
     width: 44px;
@@ -101,20 +105,37 @@
     min-width: 0;
     flex: 1;
   }
+  .lens-brief-hero-l1 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
   .lens-brief-hero-name {
-    font-size: 1.15em;
+    font-size: 1.08em;
     font-weight: 600;
     color: var(--lens-text-primary);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .lens-brief-hero-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+    font-size: 0.85em;
+    color: var(--lens-text-secondary);
+  }
+  .lens-brief-hero-subline {
+    color: var(--lens-text-secondary);
+  }
   .lens-brief-hero-meta {
     display: flex;
     flex-direction: column;
     gap: 3px;
     font-size: 0.82em;
-    color: var(--lens-text-muted);
+    color: var(--lens-text-secondary);
     min-width: 0;
   }
   .lens-brief-meta-row {
@@ -128,16 +149,126 @@
     font-size: 0.92em;
     color: var(--lens-text-secondary);
   }
-  /* micro k-label: fixed 58px caps column (wire .hero-meta .k) */
+  /* Gate 1 contrast requirement (build-plan-v23.md:135): small capital labels
+     must reach >=4.5:1 contrast in both Glass and Matte — no opacity fade. */
   .lens-brief-k {
     flex: none;
-    width: 58px;
+    width: 64px;
     font-family: var(--lens-font-code);
-    font-size: 0.68em;
-    letter-spacing: 0.08em;
+    font-size: 0.72em;
+    font-weight: 600;
+    letter-spacing: 0.06em;
     text-transform: uppercase;
-    color: var(--lens-text-muted);
-    opacity: 0.8;
+    color: var(--lens-text-secondary);
+    opacity: 1;
+  }
+  .lens-brief-krow-node {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  /* --- Live turn card above tabs (v23 A-156, A-157, A-158) ----------------- */
+  .lens-brief-live-card {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: var(--lens-radius-lg);
+    border: 1px solid var(--lens-border-subtle);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 70%, transparent);
+  }
+  .lens-brief-live-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-2);
+  }
+  .lens-brief-live-title {
+    font-weight: 600;
+    color: var(--lens-text-primary);
+  }
+  .lens-brief-live-turn-num {
+    font-size: 0.85em;
+    color: var(--lens-text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  .lens-brief-live-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .lens-brief-live-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--lens-text-primary);
+  }
+  .lens-brief-live-card[data-live="false"] .lens-brief-live-label {
+    color: var(--lens-text-secondary);
+  }
+  .lens-brief-live-subagents {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-top: 4px;
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+  .lens-brief-live-subagent-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: var(--lens-radius-md);
+    background: transparent;
+    color: var(--lens-text-primary);
+    font-size: 0.92em;
+    text-align: left;
+    cursor: pointer;
+  }
+  .lens-brief-live-subagent-btn:hover {
+    background: var(--lens-bg-hover);
+  }
+  .lens-brief-live-subagent-name {
+    font-weight: 500;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+  }
+  .lens-brief-live-subagent-role {
+    color: var(--lens-text-secondary);
+    font-size: 0.86em;
+    flex: none;
+  }
+  .lens-brief-live-subagent-elapsed {
+    color: var(--lens-text-secondary);
+    font-family: var(--lens-font-code);
+    font-size: 0.84em;
+    font-variant-numeric: tabular-nums;
+    flex: none;
+  }
+  .lens-brief-live-subagent-detail {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-2);
+    padding: 4px 8px 6px 20px;
+    font-size: 0.86em;
+    color: var(--lens-text-secondary);
+  }
+  .lens-brief-live-subagent-task {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .lens-brief-dot {
     width: 6px;
@@ -491,7 +622,7 @@
     font-size: 0.68em;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: var(--lens-text-muted);
+    color: var(--lens-text-secondary);
     padding: 4px 2px 0;
   }
   .lens-brief-artgroup-count {

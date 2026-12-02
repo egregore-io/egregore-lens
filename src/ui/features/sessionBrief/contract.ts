@@ -56,7 +56,8 @@ export type SessionBriefContract = {
   hero: {
     name: string;
     avatar: SessionBriefAvatar;
-    status: { state: SessionBriefStatusState; label: string };
+    status: { state: SessionBriefStatusState; label: string; title?: string };
+    role?: string;
     model?: {
       id: string;
       options?: readonly string[];
@@ -76,7 +77,7 @@ export type SessionBriefContract = {
   telemetry?: SessionBriefTelemetry;
   drilldown: {
     harnessLink?: { label: string; open(): void };
-    live?: { label: string; startedAt?: number };
+    live?: { label: string; startedAt?: number; turnNumber?: number };
     /** When the latest reply landed — the tray head's "40s ago" stamp. */
     latestAt?: number;
     latest: readonly SessionBriefArtifact[];
@@ -232,6 +233,8 @@ export type SessionBriefDetailRow = {
   label: string;
   value: string | number | boolean | null | undefined;
   mono?: boolean;
+  /** Optional interactive React content (e.g. channel reference chips). */
+  node?: ReactNode;
   action?: SessionBriefAction;
 };
 

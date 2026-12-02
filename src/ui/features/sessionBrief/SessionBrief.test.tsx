@@ -52,7 +52,7 @@ describe("SessionBrief", () => {
 
     expect(screen.getAllByText("hugo").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Context")).toBeTruthy();
-    expect(screen.getByRole("tab", { name: /Drill down/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /Artifacts/ })).toBeTruthy();
     expect(screen.getByRole("tab", { name: /Tasks/ })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Session" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Details" })).toBeTruthy();
@@ -104,7 +104,7 @@ describe("SessionBrief", () => {
     fireEvent.click(screen.getByRole("button", { name: "Diff" }));
     expect(openArtifact).toHaveBeenCalled();
 
-    fireEvent.change(screen.getByPlaceholderText(/Search/), {
+    fireEvent.change(screen.getByPlaceholderText(/Filter artifacts/), {
       target: { value: "search" },
     });
     await waitFor(() => expect(search).toHaveBeenCalledWith("search"));

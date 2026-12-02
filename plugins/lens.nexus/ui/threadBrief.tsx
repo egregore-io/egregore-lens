@@ -60,14 +60,23 @@ export function ThreadBrief({
   ui,
   name,
   gatewayUrl,
+  threadId,
 }: {
   ui: NexusUi;
   name: string;
   gatewayUrl?: string;
+  threadId?: string;
 }) {
   const snapshot = useNexusSnapshot(ui.store);
-  const owner = channelOwnerKey(name, snapshot.status, gatewayUrl);
-  const ownerKey = owner?.ownerKey ?? null;
+  const rawThread = snapshot.threads.find((candidate) => candidate.name === name) ?? null;
+  // Bob follow-up (2026-12-02): when a durable threadId was captured, refuse a
+  // deleted-and-recreated channel that reused the same name with a new threadId.
+  const threadIdMismatch = Boolean(
+    threadId && rawThread?.threadId && rawThread.threadId !== threadId,
+  );
+  const baseOwner = channelOwnerKey(name, snapshot.status, gatewayUrl);
+  const owner = threadIdMismatch ? null : baseOwner;
+  const ownerKey = owner ? (threadId ? `${owner.ownerKey}\0${threadId}` : owner.ownerKey) : null;
   const expectedGatewayUrl = owner?.expectedGatewayUrl;
   const revision = ownerKey
     ? (snapshot.conversationRevisions[`thread:${name}`] ?? 0)
@@ -88,12 +97,17 @@ export function ThreadBrief({
     let cancelled = false;
     const capturedOwnerKey = ownerKey;
     const seq = ++requestSeqRef.current;
-    const isCurrentOwner = () =>
-      !cancelled &&
-      requestSeqRef.current === seq &&
-      ownerKeyRef.current === capturedOwnerKey &&
-      channelOwnerKey(name, ui.store.getSnapshot().status, gatewayUrl)
-        ?.ownerKey === capturedOwnerKey;
+    const isCurrentOwner = () => {
+      if (cancelled || requestSeqRef.current !== seq || ownerKeyRef.current !== capturedOwnerKey) {
+        return false;
+      }
+      const latest = ui.store.getSnapshot();
+      const live = latest.threads.find((candidate) => candidate.name === name) ?? null;
+      if (threadId && live?.threadId && live.threadId !== threadId) return false;
+      const base = channelOwnerKey(name, latest.status, gatewayUrl)?.ownerKey;
+      const nextKey = base ? (threadId ? `${base}\0${threadId}` : base) : null;
+      return nextKey === capturedOwnerKey;
+    };
 
     // On a known Gateway the brief reads the channel's lane, shared with an
     // open channel pane: only newer messages are asked for (T-200).
@@ -154,9 +168,7 @@ export function ThreadBrief({
       ? { status: historyState.status, entries: historyState.entries }
       : { status: "loading", entries: [] };
 
-  const thread = ownerKey
-    ? (snapshot.threads.find((candidate) => candidate.name === name) ?? null)
-    : null;
+  const thread = ownerKey ? rawThread : null;
   const members = ownerKey ? snapshot.members : [];
 
   const contract = useMemo(() => {

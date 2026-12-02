@@ -208,6 +208,8 @@ export function AppHeader() {
         // agent brief (Earl, 2026-07-05).
         detail: {
           mainContributionId,
+          mainExtensionId: mainSurface?.extensionId ?? null,
+          mainChatBinding: mainSurface?.chatBinding ?? null,
           mainPanePresentation: mainPane?.presentation ?? null,
           // The gesture is for THIS main pane: claimants read its identity
           // here, never a global "last active" lane (Bob, 2026-12-02).
@@ -310,6 +312,8 @@ export function AppHeader() {
       cancelable: true,
       detail: {
         mainContributionId,
+        mainExtensionId: mainSurface?.extensionId ?? null,
+        mainChatBinding: mainSurface?.chatBinding ?? null,
         mainPanePresentation: mainPane?.presentation ?? null,
         mainSurfaceId: mainSurface?.id ?? null,
         mainSurfaceParams: mainSurface?.params ?? null,
@@ -322,11 +326,54 @@ export function AppHeader() {
   }, [
     activeSessionIdentity,
     mainContributionId,
+    mainSurface?.chatBinding,
+    mainSurface?.extensionId,
     mainSurface?.id,
     mainSurface?.params,
     mainPaneSessionId,
     mainPane?.presentation,
     openSessionBriefSurface,
+    sessionInspectTarget,
+  ]);
+
+  // v23 A-147: when a Brief is already open and active in the right rail,
+  // switching the active tiled chat in main retargets that single Brief to the
+  // newly selected main chat pane (never opening a closed rail).
+  const activeRightSurface = rightRegion.activeSurfaceId
+    ? layout.state.surfaces[rightRegion.activeSurfaceId]
+    : null;
+  const rightBriefActive =
+    sideOpen &&
+    Boolean(
+      activeRightSurface &&
+        (activeRightSurface.params?.contributionId === "session_brief" ||
+          activeRightSurface.extensionSurfaceId === "nexus-agent-brief" ||
+          activeRightSurface.extensionSurfaceId === "nexus-thread-brief"),
+    );
+  const lastMainBriefKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const key = mainSurface
+      ? `${mainSurface.id}:${mainContributionId ?? ""}:${JSON.stringify(mainSurface.params ?? null)}`
+      : null;
+    if (lastMainBriefKeyRef.current === null) {
+      lastMainBriefKeyRef.current = key;
+      return;
+    }
+    if (key === lastMainBriefKeyRef.current) return;
+    lastMainBriefKeyRef.current = key;
+    if (!rightBriefActive) return;
+    if (
+      sessionInspectTarget === "new-chat" ||
+      sessionInspectTarget === "unavailable"
+    ) {
+      return;
+    }
+    inspectSession();
+  }, [
+    inspectSession,
+    mainContributionId,
+    mainSurface,
+    rightBriefActive,
     sessionInspectTarget,
   ]);
   const {

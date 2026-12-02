@@ -23,4 +23,56 @@ describe("inspect gesture: the brief is the main pane's own", () => {
     // An older caller that names no surface keeps the side chat's own claim.
     expect(gestureIsForSurface({ mainContributionId: "nexus-conversation" }, "side-b")).toBe(true);
   });
+
+  it("validates stamped owning extension, resolver-owned ChatPaneBinding, and carries threadId (Bob follow-ups)", () => {
+    // Foreign extension claiming nexus-conversation is refused.
+    expect(
+      mainInspectLane({
+        mainContributionId: "nexus-conversation",
+        mainExtensionId: "lens.other",
+        mainSurfaceParams: { mode: "thread", target: "core-leads", threadId: "th_1" },
+      }),
+    ).toBeNull();
+
+    // Binding from a foreign resolver is refused.
+    expect(
+      mainInspectLane({
+        mainContributionId: "nexus-conversation",
+        mainExtensionId: "lens.nexus",
+        mainChatBinding: { resolverId: "egregore.session", target: { mode: "thread", target: "core-leads" } },
+        mainSurfaceParams: { mode: "thread", target: "core-leads" },
+      }),
+    ).toBeNull();
+
+    // Binding contradicting params (target or threadId) is refused.
+    expect(
+      mainInspectLane({
+        mainContributionId: "nexus-conversation",
+        mainExtensionId: "lens.nexus",
+        mainChatBinding: {
+          resolverId: "lens.nexus.conversation",
+          target: { mode: "thread", target: "core-leads", threadId: "th_old" },
+        },
+        mainSurfaceParams: { mode: "thread", target: "core-leads", threadId: "th_recreated" },
+      }),
+    ).toBeNull();
+
+    // Matching lens.nexus extension + resolver binding passes and retains threadId.
+    expect(
+      mainInspectLane({
+        mainContributionId: "nexus-conversation",
+        mainExtensionId: "lens.nexus",
+        mainChatBinding: {
+          resolverId: "lens.nexus.conversation",
+          target: { mode: "thread", target: "core-leads", threadId: "th_1", gatewayUrl: "http://g" },
+        },
+        mainSurfaceParams: { mode: "thread", target: "core-leads", threadId: "th_1", gatewayUrl: "http://g" },
+      }),
+    ).toEqual({
+      mode: "thread",
+      target: "core-leads",
+      threadId: "th_1",
+      gatewayUrl: "http://g",
+    });
+  });
 });

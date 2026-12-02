@@ -1,10 +1,11 @@
 import {
   Children,
   isValidElement,
+  useState,
   type ComponentPropsWithoutRef,
   type ReactNode,
 } from "react";
-import { ExternalLink, Globe } from "lucide-react";
+import { Check, Copy, ExternalLink, Globe, PanelRight } from "lucide-react";
 import {
   Button,
   HoverCard,
@@ -13,6 +14,7 @@ import {
 } from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
 import { requestBrowserUrlOpen } from "@/stores/workbench/browser";
+import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { BROWSER_SURFACE_ID } from "@/ui/features/browser/browserSurface";
 import { FileChip } from "@/ui/features/references/chips/kindChips";
@@ -53,6 +55,8 @@ export function MarkdownPathLink({
   ...props
 }: MarkdownAnchorProps) {
   void node;
+  const layout = useLayoutPortOptional();
+  const [copiedLink, setCopiedLink] = useState(false);
   const trailingPunct = sanitizeTrailingPathPunctuation(rawTrailingPunct);
   const safeRawTrailing = sanitizeTrailingPathPunctuation(rawTrailing);
   const target = parseLocalFileLink({ href, text: textFromChildren(children) });
@@ -74,47 +78,101 @@ export function MarkdownPathLink({
         </>
       );
     }
-    // Web links mirror the local-file affordance (Earl): default click opens
-    // the IN-APP browser surface; the hover card offers both actions.
-    const openInApp = () => {
+    // v23 A-130: clicking a web link reuses an existing Browser rail tab if one
+    // is open, otherwise opens Browser in the center (main) area.
+    const findRailBrowserId = (): string | null => {
+      if (!layout) return null;
+      const right = layout.state.regions.right;
+      if (right.mode !== "open" || !right.tree) return null;
+      for (const [id, surface] of Object.entries(layout.state.surfaces)) {
+        if (surface.kind === "browser" && surface.regionAffinity === "right") {
+          return id;
+        }
+      }
+      return null;
+    };
+    const openInBrowserDefault = () => {
+      const existingRailBrowser = findRailBrowserId();
+      if (existingRailBrowser && layout) {
+        layout.focusSurface(existingRailBrowser);
+        requestBrowserUrlOpen(webUrl);
+        return;
+      }
+      if (layout) {
+        layout.openSurface({
+          kind: "browser",
+          placement: "tab",
+          regionAffinity: "main",
+          title: "Browser",
+        });
+        requestBrowserUrlOpen(webUrl);
+        return;
+      }
       requestPaneActivation(BROWSER_SURFACE_ID, { reveal: true });
       requestBrowserUrlOpen(webUrl);
+    };
+    const openInRail = () => {
+      requestPaneActivation(BROWSER_SURFACE_ID, { reveal: true });
+      requestBrowserUrlOpen(webUrl);
+    };
+    const copyLink = () => {
+      void navigator.clipboard?.writeText(webUrl).then(() => {
+        setCopiedLink(true);
+        window.setTimeout(() => setCopiedLink(false), 1400);
+      }).catch(() => {});
     };
     const openExternal = () => {
       void window.lensElectron?.openExternal?.(webUrl);
     };
+    const host = hostnameOf(webUrl);
+    const local = isLocalHost(host);
+    const labelText = textFromChildren(children).trim();
+    const titleText = labelText && labelText !== webUrl ? labelText : host;
     return (
       <>
         <HoverCard>
           <HoverCardTrigger asChild>
             <a
-              className={cn("lens-markdown-link", className)}
+              className={cn("lens-markdown-link lens-markdown-link-web", className)}
               href={href}
               onClick={(event) => {
                 onClick?.(event);
                 if (event.defaultPrevented) return;
                 event.preventDefault();
-                openInApp();
+                openInBrowserDefault();
               }}
               {...props}
             >
-              {children}
+              <Globe aria-hidden="true" className="lens-web-link-globe" />
+              <span>{children}</span>
             </a>
           </HoverCardTrigger>
-          <HoverCardContent className="lens-path-link-hovercard">
-            <div className="lens-path-link-hovercard-head">
-              <span className="lens-path-link-hovercard-kicker">Web link</span>
-              <span className="lens-path-link-hovercard-meta">
-                {hostnameOf(webUrl)}
-              </span>
+          <HoverCardContent className="lens-path-link-hovercard" data-testid="web-link-peek">
+            <div className="lens-web-peek-thumb" aria-hidden="true">
+              <div className="lens-web-peek-thumb-bar" />
+              <div className="lens-web-peek-thumb-title">{titleText}</div>
+              <div className="lens-web-peek-thumb-line" />
+              <div className="lens-web-peek-thumb-line is-short" />
             </div>
-            <div className="lens-path-link-hovercard-path" title={webUrl}>
-              {webUrl}
+            <div className="lens-path-link-hovercard-body">
+              <div className="lens-path-link-hovercard-head">
+                <span className="lens-path-link-hovercard-title">
+                  <Globe aria-hidden="true" className="lens-path-link-hovercard-icon" />
+                  <span>{titleText}</span>
+                </span>
+                <span className="lens-path-link-hovercard-meta">
+                  {host}
+                  {local ? " · local" : ""}
+                </span>
+              </div>
+              <div className="lens-path-link-hovercard-path" title={webUrl}>
+                {webUrl}
+              </div>
             </div>
             <div className="lens-path-link-hovercard-actions">
               <Button
                 className="lens-path-link-hovercard-action"
-                onClick={openInApp}
+                onClick={openInBrowserDefault}
                 size="xs"
                 variant="secondary"
               >
@@ -122,19 +180,45 @@ export function MarkdownPathLink({
                   aria-hidden="true"
                   className="lens-path-link-hovercard-icon"
                 />
-                Open in app
+                Open in Browser
               </Button>
               <Button
                 className="lens-path-link-hovercard-action"
-                onClick={openExternal}
+                onClick={openInRail}
                 size="xs"
                 variant="outline"
+              >
+                <PanelRight
+                  aria-hidden="true"
+                  className="lens-path-link-hovercard-icon"
+                />
+                Open in rail
+              </Button>
+              <Button
+                className="lens-path-link-hovercard-action"
+                onClick={copyLink}
+                size="xs"
+                variant="outline"
+              >
+                {copiedLink ? (
+                  <Check aria-hidden="true" className="lens-path-link-hovercard-icon" />
+                ) : (
+                  <Copy aria-hidden="true" className="lens-path-link-hovercard-icon" />
+                )}
+                {copiedLink ? "Copied" : "Copy link"}
+              </Button>
+              <Button
+                className="lens-path-link-hovercard-action-icon"
+                onClick={openExternal}
+                size="xs"
+                variant="ghost"
+                aria-label="Open external"
+                title="Open in external browser"
               >
                 <ExternalLink
                   aria-hidden="true"
                   className="lens-path-link-hovercard-icon"
                 />
-                Open external
               </Button>
             </div>
           </HoverCardContent>
@@ -207,4 +291,15 @@ function hostnameOf(url: string): string {
   } catch {
     return "web target";
   }
+}
+
+function isLocalHost(host: string): boolean {
+  const normalized = host.toLowerCase();
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized === "[::1]" ||
+    normalized.endsWith(".local")
+  );
 }

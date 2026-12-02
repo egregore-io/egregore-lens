@@ -508,4 +508,27 @@ describe("ThreadBrief component", () => {
     fireEvent.click(briefButtons[0]!);
     expect(openAgentBrief).toHaveBeenCalledWith("trisha");
   });
+
+  it("refuses a recreated channel with the same name when captured threadId differs (Bob follow-up)", () => {
+    const history = vi.fn(async () => [
+      { messageId: "m_new", from: "trisha", when: 1_700_000_000, summary: null, body: "recreated channel secret" },
+    ]);
+    const { ui } = makeUi({
+      snapshot: {
+        status: { configured: true, connected: true, gatewayUrl: "https://a", writeAuthenticated: true },
+        threads: [{ name: "ops", threadId: "th_recreated", members: ["trisha"], lastAt: 1_700_000_000 }],
+        members: [],
+        conversationRevisions: {},
+        dmThreads: [],
+        runtimes: [],
+        inbox: [],
+        errors: {},
+        loading: false,
+      } as never,
+      threadHistory: history,
+    });
+    render(<ThreadBrief ui={ui} name="ops" gatewayUrl="https://a" threadId="th_original" />);
+    expect(history).not.toHaveBeenCalled();
+    expect(screen.queryByText("recreated channel secret")).toBeNull();
+  });
 });

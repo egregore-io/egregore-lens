@@ -277,9 +277,9 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
     fireEvent.click(screen.getByTestId("open-brief-tasks"));
     await act(async () => {});
     expect(screen.getByTestId("nexus-agent-brief").getAttribute("data-tab")).toBe("tasks");
-    expect(screen.getByTestId("session-brief-subagents-bar").textContent).toBe("1 subagent running");
-    expect(screen.getByText("research")).toBeTruthy();
-    expect(screen.getByText("claude-sonnet-4-5")).toBeTruthy();
+    expect(screen.getByTestId("session-brief-live-turn").textContent).toContain("Running subagents");
+    expect(screen.getAllByText("research").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("claude-sonnet-4-5").length).toBeGreaterThanOrEqual(1);
 
     cleanup();
     render(
@@ -291,7 +291,7 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
       />,
     );
     await act(async () => {});
-    expect(screen.getByTestId("session-brief-subagents-bar").textContent).toBe("1 subagent running");
+    expect(screen.getByTestId("session-brief-live-turn").textContent).toContain("research");
     ui.dispose();
   });
 
@@ -709,7 +709,7 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
     }));
 
     expect(screen.getByTestId("contract-subagent-count").textContent).toBe("1");
-    expect(screen.getByTestId("session-brief-subagents-bar").textContent).toBe("1 subagent running");
+    expect(screen.getByTestId("session-brief-live-turn").textContent).toContain("research");
 
     for (const reason of ["unavailable", "notFound", "unauthorized"] as RuntimeUnavailableReason[]) {
       const unavailableFrame = {
@@ -729,7 +729,8 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
         frame: unavailableFrame,
       }));
       expect(screen.getByTestId("contract-subagent-count").textContent).toBe("0");
-      expect(screen.queryByTestId("session-brief-subagents-bar")).toBeNull();
+      expect(screen.getByTestId("session-brief-live-turn").textContent).not.toContain("Running subagents");
+      expect(screen.queryByText("research")).toBeNull();
     }
 
     // Recovery back to ready restores cleanly.
@@ -744,7 +745,7 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
       frame: recoveredFrame,
     }));
     expect(screen.getByTestId("contract-subagent-count").textContent).toBe("1");
-    expect(screen.getByTestId("session-brief-subagents-bar").textContent).toBe("1 subagent running");
+    expect(screen.getByTestId("session-brief-live-turn").textContent).toContain("research");
 
     // R6 reconnect control: ready(1) -> unavailable(unauthorized/notFound/unavailable) -> connecting gen 2
     // MUST keep stale fleet/member counts vetoed (0) until a fresh ready frame arrives, then accept fresh empty (0) and fresh new (1).
@@ -768,7 +769,8 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
         },
       }));
       expect(screen.getByTestId("contract-subagent-count").textContent).toBe("0");
-      expect(screen.queryByTestId("session-brief-subagents-bar")).toBeNull();
+      expect(screen.getByTestId("session-brief-live-turn").textContent).not.toContain("Running subagents");
+      expect(screen.queryByText("research")).toBeNull();
 
       // Reconnecting on next generation without a fresh frame MUST NOT revive stale fleet/member [child].
       emitForAllWatches((watchId) => ({
@@ -780,7 +782,8 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
         kind: "connecting",
       }));
       expect(screen.getByTestId("contract-subagent-count").textContent).toBe("0");
-      expect(screen.queryByTestId("session-brief-subagents-bar")).toBeNull();
+      expect(screen.getByTestId("session-brief-live-turn").textContent).not.toContain("Running subagents");
+      expect(screen.queryByText("research")).toBeNull();
 
       // Fresh ready empty snapshot keeps count at 0 and clears awaitingRecovery.
       emitForAllWatches((watchId) => ({
@@ -809,7 +812,8 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
         },
       }));
       expect(screen.getByTestId("contract-subagent-count").textContent).toBe("0");
-      expect(screen.queryByTestId("session-brief-subagents-bar")).toBeNull();
+      expect(screen.getByTestId("session-brief-live-turn").textContent).not.toContain("Running subagents");
+      expect(screen.queryByText("research")).toBeNull();
 
       // Fresh ready snapshot with a new child restores count cleanly.
       const freshChild = {
@@ -844,7 +848,7 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
         },
       }));
       expect(screen.getByTestId("contract-subagent-count").textContent).toBe("1");
-      expect(screen.getByTestId("session-brief-subagents-bar").textContent).toBe("1 subagent running");
+      expect(screen.getByTestId("session-brief-live-turn").textContent).toContain(`fresh-${reason}`);
       gen += 1;
     }
 

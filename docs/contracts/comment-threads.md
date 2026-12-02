@@ -194,18 +194,32 @@ derived from the subject at creation that never changes afterwards.
   `placed` (the anchor text is at those lines), `edited` (a rewritten version
   of it is) or `drifted` (gone or heavily rewritten; the lines are only near
   where it was). A comment is never dropped.
-  - `comments.file_observe {path}` is the one verb that reads a file, and
-    only a file that has `file` threads. Against the file's baseline
-    (`file_comment_baselines`, the last observed text, replaced on every
-    change; no version history is kept) a change relocates all open comments
-    (including `list_item`) by anchor text (exact lines nearest to where the
-    old line went, ordered-list renumbering, then whitespace-insensitive, then
-    the most similar window, else drifted), records ONE `file_change_log` entry (`FC-<n>`: the file's modification
-    time, a bounded unified diff of the affected lines, added/removed counts,
-    the comments it moved; `author` only when actually known, never guessed),
-    links each edited or drifted comment to it (`change_id`) and emits
-    `comment_threads_changed` with `change: "file_changed"`. A file of more
-    than 2 MiB is not compared.
+  - Opening the first `file` thread on a path with no baseline yet performs one
+    bounded (<= 2 MiB) read of that file and seeds `file_comment_baselines`
+    only when the on-disk bytes match the thread's captured `contentHash` (or,
+    when no `contentHash` was supplied, the captured anchor lines match
+    `startLine`–`endLine`), so an edit made while Lens is closed or before
+    `comments.file_observe` runs still diffs from that snapshot.
+  - `comments.file_observe {path}` observes a commented file against its
+    persisted baseline (`file_comment_baselines`, the last observed text,
+    replaced on every change; no version history is kept; files > 2 MiB are not
+    compared, and uncommented files are never read or remembered). On a change,
+    it relocates every comment position-first by diffing the baseline to the
+    new lines on canonical line keys (normalizing ordered-list ordinals for
+    `list_item` unless the ordinal is explicitly quoted): live anchors carry
+    their current proved span across `equal` mappings (refusing arbitrary
+    diff ties when an edit introduces an indistinguishable unclaimed twin),
+    then local replacement hunks and unique unclaimed moves, and classify
+    `placed` vs `edited` afterward against the original anchor or proved quote
+    (leaving already-`drifted` anchors detached unless the exact original
+    revision returns or a unique in-place restoration occurs under the same
+    heading). Text matching is used only as a fallback when no prior baseline
+    exists. It records ONE `file_change_log` entry (`FC-<n>`: the file's
+    modification time, a bounded unified diff of the affected lines,
+    added/removed counts, the comments it moved; `author` only when actually
+    known, never guessed), links each edited or drifted comment to it
+    (`change_id`) and emits `comment_threads_changed` with `change:
+    "file_changed"`.
   - `comments.file_changes_list {path, limit?, before?}` pages the entries,
     newest first.
   - Agent messages for a `file` thread use the same envelope with `source:

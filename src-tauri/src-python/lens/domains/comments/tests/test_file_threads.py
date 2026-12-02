@@ -312,6 +312,13 @@ def test_a_highlight_follows_its_words_when_its_section_is_edited_around_them(do
     # A comment on the whole section, with no words of its own, is found as edited.
     assert anchor_of(doc, whole.id).state == "edited"
 
+    # R5 review: once the quote has been proved at L5, a later unrelated
+    # footer edit must neither widen its current span nor say it was edited.
+    write(doc, answered + "\nUnrelated footer.\n", 8_000_000_000)
+    assert observe(doc).change is not None
+    placed = anchor_of(doc, words.id)
+    assert (placed.start_line, placed.end_line, placed.state, placed.change_ref) == (5, 5, "placed", None)
+
 
 ROWS_DOC = """# Release plan
 
@@ -321,6 +328,21 @@ ROWS_DOC = """# Release plan
 | Run the smoke tests | Grace Hopper |
 | Publish release notes | Linus Torvalds |
 """
+
+
+def test_r5_review_a_located_quote_stays_placed_after_unrelated_edit(doc):
+    old = "Review the migration plan tomorrow.\n"
+    write(doc, old, 4_000_000_000)
+    thread = open_file_thread(file_subject(doc, 1, 1, old.rstrip(), "paragraph", quote="migration plan"))
+    observe(doc)
+    edited = old.replace("tomorrow", "today")
+    write(doc, edited, 5_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "placed"
+    write(doc, edited + "\nUnrelated footer.\n", 6_000_000_000)
+    observe(doc)
+    current = anchor_of(doc, thread.id)
+    assert (current.start_line, current.end_line, current.state, current.change_ref) == (1, 1, "placed", None)
 BUILD_ROW = "| Build the installer | Ada Lovelace |"
 SMOKE_ROW = "| Run the smoke tests | Grace Hopper |"
 NOTES_ROW = "| Publish release notes | Linus Torvalds |"

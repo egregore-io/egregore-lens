@@ -214,8 +214,14 @@ def relocate(
     while len(target) > 1 and target[-1] == "":
         target.pop()
     height = len(target)
-    # A long anchor may be stored truncated: keep the comment's own extent.
-    extent = max(height, end_line - start_line + 1)
+    has_quote = bool(quote and quote.strip())
+    current_span = max(1, end_line - start_line + 1)
+    # A long anchor may be stored truncated (keep its stored extent), while a
+    # quoted highlight already proved on a narrower span keeps that proved span
+    # across later edits instead of widening back to the full captured block.
+    narrowed_quote = has_quote and current_state == "placed" and current_span < height
+    span_len = current_span if narrowed_quote else height
+    extent = current_span if narrowed_quote else max(height, current_span)
     hint = map_line(old_lines, new_lines, start_line) if old_lines is not None else start_line
     total = len(new_lines)
     last = max(total, 1)
@@ -234,6 +240,7 @@ def relocate(
     quoted_number = bool(quote and marker and 0 <= quote_at < marker.end(2)
                          and quote_at + len(quote) > marker.start(2))
     indices = range(total - height + 1)
+    span_indices = range(total - span_len + 1)
     normal_target = [_normal(line) for line in target]
     normal_lines = [_normal(line) for line in new_lines]
 
@@ -262,13 +269,25 @@ def relocate(
             ] == renumbered_target
         return False
 
+    def quote_in_span(index: int, length: int) -> bool:
+        if not has_quote or index < 0 or index + length > total:
+            return False
+        return bool(_find_quote_spans(quote or "", new_lines[index:index + length], keep_number=keep_quote_number))
+
+    def classify_mapped(index: int) -> Placement:
+        if narrowed_quote:
+            return at(index, "placed" if quote_in_span(index, span_len) else "edited")
+        if matches_item(index) or quote_in_span(index, span_len):
+            return at(index, "placed")
+        return at(index, "edited")
+
     if old_lines is not None:
         normalize_ordinal = is_list_item and not quoted_number
         old_keys = [_canonical_key(line, normalize_ordinal=normalize_ordinal) for line in old_lines]
         new_keys = [_canonical_key(line, normalize_ordinal=normalize_ordinal) for line in new_lines]
         hint = map_line(old_keys, new_keys, start_line)
         old_idx = max(0, min(start_line - 1, len(old_lines)))
-        old_end = min(len(old_lines), old_idx + height)
+        old_end = min(len(old_lines), old_idx + span_len)
         old_occurrence_keys = old_keys[old_idx:old_end]
         opcodes = difflib.SequenceMatcher(None, old_keys, new_keys, autojunk=False).get_opcodes()
         claimed_by_other: set[int] = set()
@@ -279,7 +298,7 @@ def relocate(
                 for offset in range(i2 - i1):
                     if not (old_idx <= i1 + offset < old_end):
                         claimed_by_other.add(j1 + offset)
-                if i1 <= old_idx and old_end <= i2 and old_end - old_idx == height:
+                if i1 <= old_idx and old_end <= i2 and old_end - old_idx == span_len:
                     direct_equal = j1 + (old_idx - i1)
             if i1 < old_end and i2 > old_idx:
                 if tag == "equal":
@@ -295,13 +314,15 @@ def relocate(
             and capture_hash == current_hash
             and matches_item(original_idx)
         ):
-            return at(original_idx, "placed")
+            orig_start = original_idx + 1
+            orig_extent = max(height, current_span)
+            return Placement(orig_start, _clamp(orig_start + orig_extent - 1, orig_start, last), "placed")
         old_heading = _heading_at(old_lines, old_idx)
         old_before, old_after = _neighbor_lines(old_keys, old_idx, old_end)
 
         def context_score(idx: int) -> tuple[int, int]:
             same_heading = int(_heading_at(new_lines, idx) == old_heading)
-            before, after = _neighbor_lines(new_keys, idx, idx + height)
+            before, after = _neighbor_lines(new_keys, idx, idx + span_len)
             neighbors = int(before == old_before) + int(after == old_after)
             return (same_heading, neighbors)
 
@@ -314,7 +335,7 @@ def relocate(
             best_score, best_idx = scored[0]
             if best_score <= scored[1][0]:
                 return None
-            if any(other != best_idx and abs(other - best_idx) == height for other in candidates):
+            if any(other != best_idx and abs(other - best_idx) == span_len for other in candidates):
                 return None
             return best_idx
 
@@ -336,46 +357,48 @@ def relocate(
             return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
 
         # Live anchor (placed or edited): carry by diff position first, then
-        # classify placed vs edited against the stored original anchor.
+        # classify placed vs edited against the stored original anchor (or, for
+        # a quoted highlight, preserve placed while the exact quote remains in
+        # the mapped occurrence).
         # When an edit also introduces an unclaimed twin with the same canonical
         # label, an equal mapping is only a candidate: require surrounding
         # structure to distinguish it instead of taking difflib's arbitrary tie.
-        if direct_equal is not None and 0 <= direct_equal <= total - height:
+        if direct_equal is not None and 0 <= direct_equal <= total - span_len:
             unclaimed_same = [
-                i for i in indices
-                if len(old_occurrence_keys) == height
-                and new_keys[i:i + height] == old_occurrence_keys
-                and not all(pos in claimed_by_other for pos in range(i, i + height))
+                i for i in span_indices
+                if len(old_occurrence_keys) == span_len
+                and new_keys[i:i + span_len] == old_occurrence_keys
+                and not all(pos in claimed_by_other for pos in range(i, i + span_len))
             ]
             if len(unclaimed_same) <= 1:
-                return at(direct_equal, "placed" if matches_item(direct_equal) else "edited")
+                return classify_mapped(direct_equal)
             chosen = pick_unique_occurrence(unclaimed_same)
             if chosen is not None:
-                return at(chosen, "placed" if matches_item(chosen) else "edited")
+                return classify_mapped(chosen)
             start = _clamp(hint, 1, last)
             return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
         if mapped_spans:
             span_start = max(0, min(s for s, _ in mapped_spans))
             span_end = min(total, max(e for _, e in mapped_spans))
             if span_end > span_start:
-                hunk_indices = range(span_start, max(span_start, span_end - height + 1))
-                if len(old_occurrence_keys) == height:
+                hunk_indices = range(span_start, max(span_start, span_end - span_len + 1))
+                if len(old_occurrence_keys) == span_len:
                     same_in_hunk = [
                         i for i in hunk_indices
-                        if new_keys[i:i + height] == old_occurrence_keys
-                        and not all(pos in claimed_by_other for pos in range(i, i + height))
+                        if new_keys[i:i + span_len] == old_occurrence_keys
+                        and not all(pos in claimed_by_other for pos in range(i, i + span_len))
                     ]
                     if same_in_hunk:
                         chosen = pick_unique_occurrence(same_in_hunk)
                         if chosen is not None:
-                            return at(chosen, "placed" if matches_item(chosen) else "edited")
+                            return classify_mapped(chosen)
                         start = _clamp(hint, 1, last)
                         return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
                 local_excluded = set(range(total)) - set(range(span_start, span_end))
                 if current_state == "edited":
-                    if len(old_occurrence_keys) == height:
+                    if len(old_occurrence_keys) == span_len:
                         similar = _most_similar(
-                            "\n".join(old_occurrence_keys), height, new_keys, hint - 1,
+                            "\n".join(old_occurrence_keys), span_len, new_keys, hint - 1,
                             excluded=claimed_by_other | local_excluded,
                         )
                         if similar is not None:
@@ -388,20 +411,21 @@ def relocate(
                     if local_matches:
                         return at(nearest(local_matches), "placed")
                 else:
-                    local_matches = [i for i in hunk_indices if matches_item(i)]
-                    if local_matches:
-                        return at(nearest(local_matches), "placed")
-                    if quote and quote.strip():
+                    if not narrowed_quote:
+                        local_matches = [i for i in hunk_indices if matches_item(i)]
+                        if local_matches:
+                            return at(nearest(local_matches), "placed")
+                    if has_quote:
                         hunk_quote_spans = [
-                            span for span in _find_quote_spans(quote, new_lines, keep_number=keep_quote_number)
+                            span for span in _find_quote_spans(quote or "", new_lines, keep_number=keep_quote_number)
                             if span_start <= span[0] - 1 and span[1] <= span_end
                             and not all(pos in claimed_by_other for pos in range(span[0] - 1, span[1]))
                         ]
                         if len(hunk_quote_spans) == 1:
                             return Placement(hunk_quote_spans[0][0], hunk_quote_spans[0][1], "placed")
-                    if len(old_occurrence_keys) == height:
+                    if len(old_occurrence_keys) == span_len:
                         similar = _most_similar(
-                            "\n".join(old_occurrence_keys), height, new_keys, hint - 1,
+                            "\n".join(old_occurrence_keys), span_len, new_keys, hint - 1,
                             excluded=claimed_by_other | local_excluded,
                         )
                         if similar is not None:
@@ -410,18 +434,18 @@ def relocate(
                             return Placement(start, _clamp(start + max(size, extent) - 1, start, last), "edited")
         # Cut-and-paste move: follow only unclaimed occurrences of the anchor's
         # current canonical text (never a stale original label).
-        if len(old_occurrence_keys) == height:
+        if len(old_occurrence_keys) == span_len:
             unclaimed = [
-                i for i in indices
-                if new_keys[i:i + height] == old_occurrence_keys
-                and not all(pos in claimed_by_other for pos in range(i, i + height))
+                i for i in span_indices
+                if new_keys[i:i + span_len] == old_occurrence_keys
+                and not all(pos in claimed_by_other for pos in range(i, i + span_len))
             ]
             chosen = pick_unique_occurrence(unclaimed)
             if chosen is not None:
-                return at(chosen, "placed" if matches_item(chosen) else "edited")
-        if current_state == "placed" and quote and quote.strip():
+                return classify_mapped(chosen)
+        if current_state == "placed" and has_quote:
             quote_spans = [
-                span for span in _find_quote_spans(quote, new_lines, keep_number=keep_quote_number)
+                span for span in _find_quote_spans(quote or "", new_lines, keep_number=keep_quote_number)
                 if not all(pos in claimed_by_other for pos in range(span[0] - 1, span[1]))
             ]
             if len(quote_spans) == 1:

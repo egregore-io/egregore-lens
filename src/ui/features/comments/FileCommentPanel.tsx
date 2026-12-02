@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
-import type { CommentFilePlacement, CommentSubjectInput, CommentThreadView, CommentsPort } from "@/ports/comments/CommentsPort";
+import type { CommentCursor, CommentFilePlacement, CommentSubjectInput, CommentThreadView, CommentsPort } from "@/ports/comments/CommentsPort";
 import { CommentThreads } from "./CommentThreads";
 import { CODE_LINE_REFUSALS, codeLineRefusal } from "./codeLineComments";
 import {
@@ -34,6 +34,11 @@ import {
   type SourceBlock,
 } from "./fileComments";
 import type { FileCommentMark } from "./useFileComments";
+
+function threadRefNumber(alias: string): number | null {
+  const match = /^TH-([1-9]\d*)$/.exec(alias);
+  return match ? Number(match[1]) : null;
+}
 
 const BLOCK_ICONS: Partial<Record<SourceBlock["kind"], LucideIcon>> = {
   heading: Heading,
@@ -130,6 +135,24 @@ export function FileCommentPanel({
       return Boolean(location && !detachedListItem(location, contentHash) && location.path === path && location.startLine >= block.start && location.startLine <= block.end);
     },
     [block, blocks, contentHash, focus.exact, focus.rendered, opened, path, threadAlias],
+  );
+  // For an explicit finite alias set (`opened`), only keep paging when an
+  // unloaded alias can still be reached below the exclusive backend cursor
+  // (`ref_number < olderCursor`). For normal section views, `useCommentThreads`
+  // probes the live store authoritatively instead of relying on margin marks.
+  const hasOlderBlockThreads = useMemo(
+    () => (opened?.length
+      ? (loaded: readonly CommentThreadView[], olderCursor: CommentCursor): boolean => {
+          if (olderCursor === null) return false;
+          const loadedAliases = new Set(loaded.map((thread) => thread.alias));
+          return opened.some((alias) => {
+            if (loadedAliases.has(alias)) return false;
+            const refNum = threadRefNumber(alias);
+            return refNum === null || refNum < olderCursor;
+          });
+        }
+      : undefined),
+    [opened],
   );
   // A placement whose identity a refresh could not prove (rendered view), or
   // was proved on another document than the one shown now (a change while the
@@ -280,6 +303,7 @@ export function FileCommentPanel({
         presentation="discussion"
         marks
         threadFilter={inBlock}
+        hasOlderThreads={hasOlderBlockThreads}
         scope={scope}
         initialThreadRef={focus.threadAlias}
         newThreadBlocked={newThreadBlocked}

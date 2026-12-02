@@ -61,6 +61,11 @@ import {
 export const THREAD_PAGE_SIZE = 10;
 export const ENTRY_PAGE_SIZE = 20;
 export const OLDER_ENTRIES_PAGE_SIZE = 50;
+/** Max concurrent recipient reads per panel (leaves headroom on the shared 96-slot bridge). */
+const RECIPIENT_READ_CONCURRENCY = 4;
+const PROBE_PAGE_SIZE = 50;
+const MAX_PROBE_PAGES = 4;
+const MAX_FILTERED_PAGES = 20;
 
 /**
  * An operation's outcome for the UI. `code` keeps the typed reason when the
@@ -197,6 +202,12 @@ export type CommentPanelState = {
   /** Newest first. */
   threads: CommentThreadState[];
   olderThreads: CommentCursor;
+  /**
+   * For a filtered view (`threadFilter`): `false` only after a complete,
+   * authoritative store probe past `olderThreads` proved no matching thread
+   * remains; `true` or `null` otherwise.
+   */
+  hasOlderMatch: boolean | null;
   loadingOlderThreads: boolean;
   /** No port, or the subject is gone (not found, deleted with its threads). */
   unavailable: boolean;
@@ -239,8 +250,15 @@ type Controller = {
   refusalSeq: number;
   localRevision: number;
   olderThreadsSeq: number;
+  probeSeq: number;
   olderEntriesSeq: Map<string, number>;
   recipientsSeq: Map<string, number>;
+  recipientQueue: string[];
+  recipientQueued: Set<string>;
+  recipientActive: number;
+  /** Per thread: generation at which its recipient state became stale and needs re-reading when visible. */
+  recipientsStaleGen: Map<string, number>;
+  staleRecipients: Map<string, number>;
   /** Per thread: bumped by every membership change, so only a read started after it settles. */
   memberGen: Map<string, number>;
   /** Per thread: membership writes (Add, Remove) running now. */
@@ -306,6 +324,7 @@ function initialState(identity: string, port: CommentsPort | null): CommentPanel
       : { message: "Comments are not available in this window.", detail: null },
     threads: [],
     olderThreads: null,
+    hasOlderMatch: null,
     loadingOlderThreads: false,
     unavailable: !port,
     storeUnavailable: null,
@@ -545,12 +564,19 @@ function withEntry(state: CommentThreadState, entry: CommentEntryView): CommentT
   };
 }
 
-export function useCommentThreads(port: CommentsPort | null, subject: CommentSubjectInput, mode: "panel" | "preview" = "panel") {
+export function useCommentThreads(
+  port: CommentsPort | null,
+  subject: CommentSubjectInput,
+  mode: "panel" | "preview" = "panel",
+  threadFilter?: (thread: CommentThreadView) => boolean,
+) {
   const entryLimit = mode === "preview" ? 2 : ENTRY_PAGE_SIZE;
   const identity = subjectIdentity(port, subject);
   const storeRef = useRef<CommentPanelState>(initialState(identity, port));
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   const controllerRef = useRef<Controller | null>(null);
+  const filterRef = useRef(threadFilter);
+  filterRef.current = threadFilter;
   // The same owner may get newer display hints; never another owner's subject.
   const owner = controllerRef.current;
   if (owner && !owner.disposed && owner.port === port && owner.identity === identity) {
@@ -621,6 +647,17 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
     [apply],
   );
 
+  const markRecipientsStale = useCallback(
+    (controller: Controller, threadIds: readonly string[]) => {
+      for (const id of threadIds) {
+        const gen = (controller.recipientsStaleGen.get(id) ?? 0) + 1;
+        controller.recipientsStaleGen.set(id, gen);
+        controller.staleRecipients.set(id, gen);
+      }
+    },
+    [],
+  );
+
   // A membership change (an Add or Remove here, or a recipient change
   // announced from anywhere): who the thread goes to is unknown until a read
   // that starts after it returns. Synchronous, before any read is awaited.
@@ -628,6 +665,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
     (controller: Controller, threadIds: readonly string[] | "all") => {
       const ids = threadIds === "all" ? storeRef.current.threads.map((thread) => thread.thread.id) : threadIds;
       for (const id of ids) controller.memberGen.set(id, (controller.memberGen.get(id) ?? 0) + 1);
+      markRecipientsStale(controller, ids);
       apply(controller, (state) => {
         let changed = false;
         const threads = state.threads.map((thread) => {
@@ -638,15 +676,21 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         return changed ? { ...state, threads } : state;
       });
     },
-    [apply],
+    [apply, markRecipientsStale],
   );
 
-  const loadRecipients = useCallback(
-    (controller: Controller, threadIds: readonly string[]) => {
-      // A peek can post to the local thread. Only the delivery panel needs its membership.
-      if (controller.disposed || mode === "preview") return;
+  const pumpRecipients = useCallback(
+    (controller: Controller) => {
+      if (controller.disposed || controller.refused || mode === "preview") return;
       const current = controller.port;
-      for (const threadId of threadIds) {
+      while (
+        !controller.disposed &&
+        !controller.refused &&
+        controller.recipientActive < RECIPIENT_READ_CONCURRENCY &&
+        controller.recipientQueue.length > 0
+      ) {
+        const threadId = controller.recipientQueue.shift()!;
+        controller.recipientQueued.delete(threadId);
         const seq = (controller.recipientsSeq.get(threadId) ?? 0) + 1;
         controller.recipientsSeq.set(threadId, seq);
         // With the context read, removed records and repliers come in the same answer.
@@ -655,41 +699,141 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           ? () => current.listRecipientContext!(threadId)
           : async () => ({ recipients: await current.listRecipients(threadId), repliers: [] as CommentReplierView[] });
         const startedAt = controller.memberGen.get(threadId) ?? 0;
-        void contained(read).then(
-          ({ recipients, repliers }) => {
-            if (controller.recipientsSeq.get(threadId) !== seq) return;
-            const known = (controller.memberGen.get(threadId) ?? 0) === startedAt
-              && !(controller.memberOps.get(threadId) ?? 0);
-            updateThread(controller, threadId, (thread) => ({
-              ...thread,
-              recipients: recipients.filter((recipient) => !recipient.removed),
-              removedRecipients: recipients.filter((recipient) => recipient.removed),
-              repliers,
-              membershipKnown: known,
-              removalsKnown: withRemovals,
-              recipientsLoaded: true,
-              recipientsError: null,
-            }));
-          },
-          (error: unknown) => {
-            // A store refusal is evidence about the store, not stale content:
-            // it latches its captured owner even from a superseded read.
-            const problem = failure(error);
-            if (isStoreRefusal(problem)) latch(controller, problem);
-            if (controller.recipientsSeq.get(threadId) !== seq) return;
-            // Unknown is never "none": the thread's membership is not known.
-            updateThread(controller, threadId, (thread) => ({
-              ...thread,
-              membershipKnown: false,
-              removalsKnown: false,
-              recipientsLoaded: true,
-              recipientsError: problem.message,
-            }));
-          },
-        );
+        const staleAtStart = controller.staleRecipients.get(threadId);
+        controller.recipientActive += 1;
+        void contained(read)
+          .then(
+            ({ recipients, repliers }) => {
+              if (controller.recipientsSeq.get(threadId) !== seq) return;
+              const known = (controller.memberGen.get(threadId) ?? 0) === startedAt
+                && !(controller.memberOps.get(threadId) ?? 0);
+              if (known && controller.staleRecipients.get(threadId) === staleAtStart) {
+                controller.staleRecipients.delete(threadId);
+              }
+              updateThread(controller, threadId, (thread) => ({
+                ...thread,
+                recipients: recipients.filter((recipient) => !recipient.removed),
+                removedRecipients: recipients.filter((recipient) => recipient.removed),
+                repliers,
+                membershipKnown: known,
+                removalsKnown: withRemovals,
+                recipientsLoaded: true,
+                recipientsError: null,
+              }));
+            },
+            (error: unknown) => {
+              // A store refusal is evidence about the store, not stale content:
+              // it latches its captured owner even from a superseded read.
+              const problem = failure(error);
+              if (isStoreRefusal(problem)) latch(controller, problem);
+              if (controller.recipientsSeq.get(threadId) !== seq) return;
+              // Unknown is never "none": the thread's membership is not known.
+              updateThread(controller, threadId, (thread) => ({
+                ...thread,
+                membershipKnown: false,
+                removalsKnown: false,
+                recipientsLoaded: true,
+                recipientsError: problem.message,
+              }));
+            },
+          )
+          .finally(() => {
+            controller.recipientActive = Math.max(0, controller.recipientActive - 1);
+            pumpRecipients(controller);
+          });
       }
     },
     [latch, mode, updateThread],
+  );
+
+  const loadRecipients = useCallback(
+    (controller: Controller, threadIds: readonly string[]) => {
+      // A peek can post to the local thread. Only the delivery panel needs its membership.
+      if (controller.disposed || controller.refused || mode === "preview") return;
+      for (const threadId of threadIds) {
+        if (controller.recipientQueued.has(threadId)) continue;
+        controller.recipientQueued.add(threadId);
+        controller.recipientQueue.push(threadId);
+      }
+      pumpRecipients(controller);
+    },
+    [mode, pumpRecipients],
+  );
+
+  const probeOlderMatch = useCallback(
+    async (
+      controller: Controller,
+      cursor: CommentCursor,
+      matches: ((thread: CommentThreadView) => boolean) | undefined,
+    ): Promise<boolean | null> => {
+      if (!matches) return null;
+      if (cursor === null) return false;
+      if (controller.disposed || controller.refused) return false;
+      const current = controller.port;
+      let probeCursor: number | null = cursor;
+      for (let step = 0; step < MAX_PROBE_PAGES && probeCursor !== null; step += 1) {
+        const pageCursor: number = probeCursor;
+        try {
+          const page: CommentThreadsPageView = await contained(() =>
+            current.listThreads(controller.subject, {
+              entryLimit: 1,
+              threadLimit: PROBE_PAGE_SIZE,
+              olderThan: pageCursor,
+            }),
+          );
+          if (controller.disposed || controller.refused) return false;
+          if (page.threads.some((threadPage) => matches(threadPage.thread))) return true;
+          const nextCursor = page.olderThreads;
+          if (nextCursor === null) return false;
+          if (page.threads.length === 0 || nextCursor >= pageCursor) return true;
+          probeCursor = nextCursor;
+        } catch (error) {
+          const problem = failure(error);
+          if (isStoreRefusal(problem)) {
+            latch(controller, problem);
+            return false;
+          }
+          return true;
+        }
+      }
+      return true;
+    },
+    [latch],
+  );
+
+  // Probes older pages asynchronously without gating the already-returned page.
+  // Results are accepted only when the probe sequence, active section filter,
+  // and exclusive older cursor all still match what was probed.
+  const scheduleOlderProbe = useCallback(
+    (
+      controller: Controller,
+      cursor: CommentCursor,
+      matches: ((thread: CommentThreadView) => boolean) | undefined,
+      resetUnknown = false,
+    ) => {
+      const probeSeq = ++controller.probeSeq;
+      if (!matches) {
+        if (storeRef.current.hasOlderMatch !== null) {
+          apply(controller, (state) => ({ ...state, hasOlderMatch: null }));
+        }
+        return;
+      }
+      if (cursor === null) {
+        if (storeRef.current.hasOlderMatch !== false) {
+          apply(controller, (state) => ({ ...state, hasOlderMatch: false }));
+        }
+        return;
+      }
+      if (resetUnknown && storeRef.current.hasOlderMatch !== null) {
+        apply(controller, (state) => ({ ...state, hasOlderMatch: null }));
+      }
+      void probeOlderMatch(controller, cursor, matches).then((hasOlderMatch) => {
+        if (controller.disposed || probeSeq !== controller.probeSeq) return;
+        if (filterRef.current !== matches || storeRef.current.olderThreads !== cursor) return;
+        apply(controller, (state) => (state.hasOlderMatch === hasOlderMatch ? state : { ...state, hasOlderMatch }));
+      });
+    },
+    [apply, probeOlderMatch],
   );
 
   const runRefresh = useCallback(
@@ -724,10 +868,15 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
               });
             page = await read(Math.max(THREAD_PAGE_SIZE, loaded));
             // A refresh must also reach visible threads beyond the store's
-            // per-call limit. Stop at the window the reader already opened.
-            while (!controller.disposed && page.olderThreads !== null && page.threads.length < loaded) {
-              const older = await read(loaded - page.threads.length, page.olderThreads);
-              page = { threads: [...page.threads, ...older.threads], olderThreads: older.olderThreads };
+            // per-call limit, including pages loaded while this refresh ran.
+            while (
+              !controller.disposed &&
+              page.olderThreads !== null &&
+              page.threads.length < Math.max(loaded, storeRef.current.threads.length)
+            ) {
+              const target = Math.max(loaded, storeRef.current.threads.length);
+              const older = await read(target - page.threads.length, page.olderThreads);
+              page = { ...page, threads: [...page.threads, ...older.threads], olderThreads: older.olderThreads };
               if (!older.threads.length) break;
             }
           } catch (error) {
@@ -775,12 +924,19 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
             });
             recovers =
               controller.refused && refusalAtStart !== null && refusalAtStart === controller.refusalSeq;
+            const nextHasOlderMatch =
+              result.olderThreads === null
+                ? false
+                : state.olderThreads === result.olderThreads
+                  ? state.hasOlderMatch
+                  : null;
             return {
               ...state,
               phase: "ready",
               loadError: null,
               storeUnavailable: recovers ? null : state.storeUnavailable,
               olderThreads: result.olderThreads,
+              hasOlderMatch: nextHasOlderMatch,
               threads,
               lastSent: result.lastSent ?? null,
               subjectClosed: result.subjectClosed ?? null,
@@ -788,16 +944,30 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           });
           // Same synchronous step as the adoption: nothing can run between.
           if (adopted && recovers) controller.refused = false;
+          const visibleFilter = filterRef.current;
+          if (recipientsFor === "all") {
+            const hiddenLoadedIds = storeRef.current.threads
+              .filter((thread) => visibleFilter && !visibleFilter(thread.thread) && thread.recipientsLoaded)
+              .map((thread) => thread.thread.id);
+            markRecipientsStale(controller, hiddenLoadedIds);
+          }
           const ids = storeRef.current.threads
-            .filter((thread) => recipientsFor === "all" || !thread.recipientsLoaded)
+            .filter(
+              (thread) =>
+                (!visibleFilter || visibleFilter(thread.thread)) &&
+                (recipientsFor === "all" || !thread.recipientsLoaded),
+            )
             .map((thread) => thread.thread.id);
           loadRecipients(controller, ids);
+          if (adopted) {
+            scheduleOlderProbe(controller, result.olderThreads, visibleFilter);
+          }
         } while (controller.again && !controller.disposed);
       } finally {
         controller.inFlight = false;
       }
     },
-    [apply, entryLimit, latch, loadRecipients],
+    [apply, entryLimit, latch, loadRecipients, markRecipientsStale, scheduleOlderProbe],
   );
 
   useEffect(() => {
@@ -820,8 +990,14 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
       refusalSeq: 0,
       localRevision: 0,
       olderThreadsSeq: 0,
+      probeSeq: 0,
       olderEntriesSeq: new Map(),
       recipientsSeq: new Map(),
+      recipientQueue: [],
+      recipientQueued: new Set(),
+      recipientActive: 0,
+      recipientsStaleGen: new Map(),
+      staleRecipients: new Map(),
       memberGen: new Map(),
       memberOps: new Map(),
       memberLocal: new Map(),
@@ -881,60 +1057,145 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
     // owner arrive through render (see `owner.subject` above).
   }, [apply, bumpMembership, identity, port, runRefresh]);
 
-  const loadOlderThreads = useCallback(async () => {
+  // Switching sections on the same file retires any in-flight filtered scan or
+  // probe, enriches newly visible or invalidated threads, and re-probes
+  // remaining older threads for the new section without discarding loaded data.
+  useEffect(() => {
     const controller = controllerRef.current;
-    const cursor = storeRef.current.olderThreads;
-    if (!controller || controller.refused || cursor === null || storeRef.current.loadingOlderThreads) {
-      return;
-    }
-    const current = controller.port;
+    if (!controller || controller.disposed || controller.identity !== identity) return;
     controller.olderThreadsSeq += 1;
-    const seq = controller.olderThreadsSeq;
-    apply(controller, (state) => ({ ...state, loadingOlderThreads: true }));
-    try {
-      const page = await contained(() =>
-        current.listThreads(controller.subject, {
-          entryLimit,
-          threadLimit: THREAD_PAGE_SIZE,
-          olderThan: cursor,
-        }),
+    controller.probeSeq += 1;
+    if (storeRef.current.loadingOlderThreads || storeRef.current.hasOlderMatch !== null) {
+      apply(controller, (state) =>
+        state.loadingOlderThreads || state.hasOlderMatch !== null
+          ? { ...state, loadingOlderThreads: false, hasOlderMatch: null }
+          : state,
       );
-      if (seq !== controller.olderThreadsSeq) return;
-      apply(controller, (state) => {
-        if (state.olderThreads !== cursor) return { ...state, loadingOlderThreads: false };
-        const known = new Set(state.threads.map((thread) => thread.thread.id));
-        return {
+    }
+    if (storeRef.current.phase !== "ready") return;
+    const ids = storeRef.current.threads
+      .filter(
+        (thread) =>
+          (!threadFilter || threadFilter(thread.thread)) &&
+          (!thread.recipientsLoaded || controller.staleRecipients.has(thread.thread.id)),
+      )
+      .map((thread) => thread.thread.id);
+    if (ids.length) loadRecipients(controller, ids);
+    scheduleOlderProbe(controller, storeRef.current.olderThreads, threadFilter, true);
+  }, [apply, identity, loadRecipients, scheduleOlderProbe, threadFilter]);
+
+  const loadOlderThreads = useCallback(
+    async (matches?: (thread: CommentThreadView) => boolean) => {
+      const controller = controllerRef.current;
+      const initialCursor = storeRef.current.olderThreads;
+      if (!controller || controller.refused || initialCursor === null || storeRef.current.loadingOlderThreads) {
+        return;
+      }
+      const current = controller.port;
+      controller.olderThreadsSeq += 1;
+      const seq = controller.olderThreadsSeq;
+      apply(controller, (state) => ({ ...state, loadingOlderThreads: true }));
+      let cursor: number | null = initialCursor;
+      let pagesRead = 0;
+      const filter = matches ?? filterRef.current;
+      try {
+        while (cursor !== null) {
+          const pageCursor: number = cursor;
+          const page: CommentThreadsPageView = await contained(() =>
+            current.listThreads(controller.subject, {
+              entryLimit,
+              threadLimit: THREAD_PAGE_SIZE,
+              olderThan: pageCursor,
+            }),
+          );
+          if (seq !== controller.olderThreadsSeq) return;
+          let matched = !matches;
+          let advanced = false;
+          const adopted = apply(controller, (state) => {
+            if (state.olderThreads !== pageCursor) return { ...state, loadingOlderThreads: false };
+            const known = new Set(state.threads.map((thread) => thread.thread.id));
+            const added = page.threads.filter((threadPage) => !known.has(threadPage.thread.id));
+            if (matches && added.some((threadPage) => matches(threadPage.thread))) {
+              matched = true;
+            }
+            advanced = true;
+            const nextCursor = page.olderThreads;
+            const willContinue =
+              Boolean(matches) &&
+              !matched &&
+              nextCursor !== null &&
+              nextCursor < pageCursor &&
+              page.threads.length > 0 &&
+              pagesRead + 1 < MAX_FILTERED_PAGES;
+            const willProbe = Boolean(filter) && !willContinue && nextCursor !== null;
+            return {
+              ...state,
+              loadingOlderThreads: willContinue || willProbe,
+              olderThreads: nextCursor,
+              hasOlderMatch: nextCursor === null ? false : state.hasOlderMatch,
+              threads: [
+                ...state.threads,
+                ...added.map((threadPage) => freshThread(threadPage.thread, threadPage)),
+              ],
+            };
+          });
+          if (!adopted || !advanced || controller.disposed || controller.refused) break;
+          pagesRead += 1;
+          const nextCursor = page.olderThreads;
+          if (
+            !matches ||
+            matched ||
+            nextCursor === null ||
+            nextCursor >= pageCursor ||
+            page.threads.length === 0 ||
+            pagesRead >= MAX_FILTERED_PAGES
+          ) {
+            break;
+          }
+          cursor = nextCursor;
+        }
+        if (seq !== controller.olderThreadsSeq) return;
+        const remainingCursor = storeRef.current.olderThreads;
+        const probeSeq = ++controller.probeSeq;
+        const hasOlderMatch = filter
+          ? await probeOlderMatch(controller, remainingCursor, filter)
+          : null;
+        if (seq !== controller.olderThreadsSeq) return;
+        apply(controller, (state) => ({
           ...state,
           loadingOlderThreads: false,
-          olderThreads: page.olderThreads,
-          threads: [
-            ...state.threads,
-            ...page.threads
-              .filter((threadPage) => !known.has(threadPage.thread.id))
-              .map((threadPage) => freshThread(threadPage.thread, threadPage)),
-          ],
-        };
-      });
-      loadRecipients(
-        controller,
-        storeRef.current.threads
-          .filter((thread) => !thread.recipientsLoaded)
-          .map((thread) => thread.thread.id),
-      );
-    } catch (error) {
-      // A refusal latches its captured owner even if this page was superseded.
-      const problem = failure(error);
-      if (isStoreRefusal(problem)) latch(controller, problem);
-      if (seq !== controller.olderThreadsSeq) return;
-      apply(controller, (state) => ({
-        ...state,
-        loadingOlderThreads: false,
-        loadError: isStoreRefusal(problem)
-          ? state.loadError
-          : notice("Could not load older comment threads.", problem),
-      }));
-    }
-  }, [apply, entryLimit, latch, loadRecipients]);
+          hasOlderMatch:
+            filter &&
+            filterRef.current === filter &&
+            probeSeq === controller.probeSeq &&
+            state.olderThreads === remainingCursor
+              ? hasOlderMatch
+              : state.hasOlderMatch,
+        }));
+        const ids = storeRef.current.threads
+          .filter(
+            (thread) =>
+              (!filter || filter(thread.thread)) &&
+              (!thread.recipientsLoaded || controller.staleRecipients.has(thread.thread.id)),
+          )
+          .map((thread) => thread.thread.id);
+        loadRecipients(controller, ids);
+      } catch (error) {
+        // A refusal latches its captured owner even if this page was superseded.
+        const problem = failure(error);
+        if (isStoreRefusal(problem)) latch(controller, problem);
+        if (seq !== controller.olderThreadsSeq) return;
+        apply(controller, (state) => ({
+          ...state,
+          loadingOlderThreads: false,
+          loadError: isStoreRefusal(problem)
+            ? state.loadError
+            : notice("Could not load older comment threads.", problem),
+        }));
+      }
+    },
+    [apply, entryLimit, latch, loadRecipients, probeOlderMatch],
+  );
 
   const loadOlderEntries = useCallback(
     async (threadId: string) => {

@@ -1074,7 +1074,14 @@ expansion and scrolling the last table column into view inside the comment.
   pane: the block's threads through `CommentThreads` (`presentation:
   "discussion"`, `marks`, `threadFilter` to that block, `scope` per placement), a
   line per drifted or edited comment with its original anchor (a warning or
-  pencil mark; the word is its hover and spoken text). `marks` density
+  pencil mark; the word is its hover and spoken text). Section paging skips
+  non-matching file pages in one click (bounded), probes the live store below
+  the exclusive cursor (`ref_number < before`) to suppress dead "Show older
+  comment threads" buttons without relying on stale margin snapshots, retires
+  in-flight scans on section switch, restricts recipient enrichment to matching
+  threads with bounded concurrency so the shared Python bridge keeps write
+  headroom, and moves keyboard focus to the newly revealed thread or heading
+  when removing the final pager without stealing focus moved elsewhere. `marks` density
   (`CommentMarksProvider`, opt-in, off for the Action Board) folds words that
   repeat a mark into it, keeping each as hover and screen-reader text: the
   folded summary is a count pill, the last author's avatar and two lines of

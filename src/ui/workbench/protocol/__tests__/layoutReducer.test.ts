@@ -1687,3 +1687,92 @@ test("R1-3: moveSurface clears maximized when another surface in targetRegion is
   assert.equal(movedBack.maximized, null);
   assert.equal(movedBack.regions.right.activeSurfaceId, files);
 });
+
+test("unbound extension open on deterministic legacy singleton ID never overwrites an existing bound chat surface", () => {
+  const ids = createIdFactory();
+  const legacyId = "extension:lens.nexus:nexus-conversation:main";
+  const sessionBinding = {
+    resolverId: "lens.nexus.conversation",
+    target: {
+      mode: "session",
+      gatewayUrl: "http://127.0.0.1:4100",
+      agentId: "a_legacy",
+      sessionId: "s_legacy",
+    },
+  };
+  const openedSession = openSurface(
+    createDefaultLayout(ids),
+    {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: legacyId,
+      regionAffinity: "main",
+      placement: "tab",
+      navProvenance: markNavDriven("to"),
+      title: "legacy-agent",
+      params: {
+        mode: "session",
+        target: "legacy-agent",
+        gatewayUrl: "http://127.0.0.1:4100",
+        agentId: "a_legacy",
+        sessionId: "s_legacy",
+      },
+      chatBinding: sessionBinding,
+    },
+    ids,
+  );
+  assert.equal(openedSession.surfaceId, legacyId);
+
+  // Unbound #Nexus reference-chip open carries deterministic surfaceId with no chatBinding.
+  const openedChannel = openSurface(
+    openedSession.state,
+    {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: legacyId,
+      regionAffinity: "main",
+      placement: "tab",
+      navProvenance: markNavDriven("to"),
+      title: "# Nexus",
+      params: { mode: "thread", target: "Nexus" },
+    },
+    ids,
+  );
+
+  // Must mint a fresh ID instead of overwriting params/title onto the bound session surface.
+  assert.notEqual(openedChannel.surfaceId, legacyId);
+  assert.equal(openedChannel.state.surfaces[legacyId]?.title, "legacy-agent");
+  assert.deepEqual(openedChannel.state.surfaces[legacyId]?.chatBinding, sessionBinding);
+  assert.equal(openedChannel.state.surfaces[legacyId]?.params?.mode, "session");
+
+  const channelSurface = openedChannel.state.surfaces[openedChannel.surfaceId];
+  assert.ok(channelSurface);
+  assert.equal(channelSurface.title, "# Nexus");
+  assert.deepEqual(channelSurface.params, { mode: "thread", target: "Nexus" });
+  assert.equal(channelSurface.chatBinding, undefined);
+
+  // A repeat unbound open reuses the unbound surface instead of creating a third tab.
+  const reopenedChannel = openSurface(
+    openedChannel.state,
+    {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: legacyId,
+      regionAffinity: "main",
+      placement: "tab",
+      navProvenance: markNavDriven("to"),
+      title: "# ops",
+      params: { mode: "thread", target: "ops" },
+    },
+    ids,
+  );
+  assert.equal(reopenedChannel.surfaceId, openedChannel.surfaceId);
+  assert.deepEqual(reopenedChannel.state.surfaces[reopenedChannel.surfaceId]?.params, {
+    mode: "thread",
+    target: "ops",
+  });
+  assert.equal(reopenedChannel.state.surfaces[legacyId]?.params?.mode, "session");
+});

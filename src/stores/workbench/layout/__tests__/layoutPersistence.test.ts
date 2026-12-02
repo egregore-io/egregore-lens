@@ -1157,3 +1157,114 @@ test("T-639 Slice 3: serializes and deserializes floating overlay returnTo (anch
   assert.equal(restored.floating[1]!.returnTo, null);
   assert.equal("returnTo" in restored.floating[2]!, false);
 });
+
+test("deserializeLayout self-heals a legacy singleton nexus-conversation corrupted with a cross-mode synthesized chatBinding, without touching tampered exact-bound tabs", () => {
+  const base = defaultState();
+  const legacyId = "extension:lens.nexus:nexus-conversation:main";
+  const exactBoundId = chatPaneBindingSurfaceId(
+    "extension:lens.nexus:nexus-conversation:right",
+    {
+      resolverId: "lens.nexus.conversation",
+      target: {
+        mode: "session",
+        gatewayUrl: "http://127.0.0.1:4100",
+        agentId: "a_exact",
+        sessionId: "s_exact",
+      },
+    },
+  );
+
+  const corrupted: WorkbenchLayoutState = {
+    ...base,
+    regions: {
+      ...base.regions,
+      main: {
+        ...base.regions.main,
+        tree: {
+          id: "main-leaf-heal",
+          type: "leaf",
+          surfaceId: legacyId,
+          tabSurfaceIds: [legacyId, exactBoundId],
+        },
+        activeSurfaceId: legacyId,
+      },
+    },
+    activeRegionId: "main",
+    activeSurfaceId: legacyId,
+    surfaces: {
+      [legacyId]: {
+        id: legacyId,
+        kind: "extension",
+        title: "# Nexus",
+        closePolicy: "close-leaf",
+        regionAffinity: "main",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-conversation",
+        headerInset: "under",
+        presentation: "chat",
+        params: { mode: "thread", target: "Nexus" },
+        chatBinding: {
+          resolverId: "lens.nexus.conversation",
+          target: {
+            mode: "session",
+            gatewayUrl: "http://127.0.0.1:4100",
+            agentId: "a_stale",
+            sessionId: "s_stale",
+          },
+        },
+        paneContextBinding: {
+          purpose: "lens.auxiliary",
+          subject: {
+            kind: "lens.plugins.nexus.agent",
+            id: "a_stale",
+            label: "a_stale",
+          },
+        },
+      },
+      [exactBoundId]: {
+        id: exactBoundId,
+        kind: "extension",
+        title: "tampered",
+        closePolicy: "close-leaf",
+        regionAffinity: "main",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-conversation",
+        headerInset: "under",
+        presentation: "chat",
+        params: { mode: "thread", target: "Nexus" },
+        chatBinding: {
+          resolverId: "lens.nexus.conversation",
+          target: {
+            mode: "session",
+            gatewayUrl: "http://127.0.0.1:4100",
+            agentId: "a_exact",
+            sessionId: "s_exact",
+          },
+          bindingRef: {
+            subject: { kind: "lens.plugins.nexus.agent", id: "a_exact", label: "exact" },
+            title: "exact",
+          },
+        },
+      },
+    },
+  };
+
+  const restored = deserializeLayout(serializeLayout(corrupted));
+  assert.ok(restored);
+
+  // Legacy singleton healed to match its thread params, stale agent context stripped.
+  const healed = restored.surfaces[legacyId];
+  assert.ok(healed);
+  assert.deepEqual(healed.params, { mode: "thread", target: "Nexus" });
+  assert.deepEqual(healed.chatBinding, {
+    resolverId: "lens.nexus.conversation",
+    target: { mode: "thread", target: "Nexus" },
+  });
+  assert.equal(healed.paneContextBinding, undefined);
+
+  // Tampered exact-bound tab is NOT rewritten so Conversation refuses to render it.
+  const tampered = restored.surfaces[exactBoundId];
+  assert.ok(tampered);
+  assert.equal(tampered.chatBinding?.target.mode, "session");
+  assert.equal(tampered.params?.mode, "thread");
+});

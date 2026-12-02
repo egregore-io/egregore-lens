@@ -5,6 +5,7 @@ import type { HookRequestStore, LaneHookRequest } from "./hookRequests";
 import { object } from "./hookRequestTypes";
 import { harnessLabel } from "./model";
 import { buildPermissionControl, permissionRuleConfirmation } from "./permissionControls";
+import { isQuestionSchemaProperties } from "./requestFormSchema";
 import { NEXUS_AGENT_LINK_KIND } from "./projectNexusLinkWrite";
 import type { NexusUi } from "./runtime";
 import { HarnessMark } from "./shared";
@@ -21,7 +22,7 @@ function waitingKind(
   if (request.method === "elicitation/create") {
     if (request.mode === "url") return "sign-in";
     const properties = request.requestedSchema?.properties;
-    return object(properties) && Object.keys(properties).some((field) => /^question_\d+$/.test(field))
+    return object(properties) && isQuestionSchemaProperties(properties)
       ? "question"
       : "form";
   }

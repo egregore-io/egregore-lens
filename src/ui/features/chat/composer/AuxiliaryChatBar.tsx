@@ -1498,8 +1498,15 @@ function ControlRequestRow({
   }, [deadlineAtMs]);
 
   const kind = presentation?.kind ?? (presentation?.formPrompt ? "form" : "permission");
-  const formLayout = waitingView?.answerSingleChoice === false;
-  const pagedQuestions = kind === "form" && !formLayout && questionPages.length > 1;
+  const explicitPromptLayout = presentation?.formPrompt?.layout;
+  const isQuestionLayout =
+    explicitPromptLayout === "questions"
+      ? true
+      : explicitPromptLayout === "form"
+        ? false
+        : waitingView?.answerSingleChoice === true;
+  const formLayout = !isQuestionLayout;
+  const pagedQuestions = kind === "form" && isQuestionLayout && questionPages.length > 1;
   const rawQuestionPage =
     questionPageState.requestIdentity === requestIdentity ? questionPageState.index : 0;
   const questionPageIndex = pagedQuestions

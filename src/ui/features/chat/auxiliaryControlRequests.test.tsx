@@ -824,6 +824,7 @@ it("renders form question cards with single/multi/_other, bool/text/number, requ
       actionLabels: { accept: "Accept", decline: "Decline" },
       actionTones: { accept: "primary", decline: "danger" },
       formPrompt: {
+        layout: "questions",
         fields: [
           {
             id: "question_0",
@@ -1063,9 +1064,42 @@ it("pages multi-question cards in chat with keyboard-safe focus, exact requestId
       title: "Architecture questions",
       actionLabels: { accept: "Send", decline: "Decline" },
       actionTones: { accept: "primary", decline: "danger" },
-      formPrompt: { fields },
+      formPrompt: { layout: "questions", fields },
     },
   });
+
+  // Negative case 0: ordinary multi-field MCP forms in chat (explicit "form" OR omitted layout) stay unpaged.
+  for (const layout of ["form", undefined] as const) {
+    const mcpFormReq: ControlRequestContract = {
+      ...request("plugin", vi.fn(async () => {})),
+      id: `mcp-form-${layout ?? "default"}`,
+      key: `lane:mcp-form-${layout ?? "default"}`,
+      purpose: "elicitation_form",
+      allowedActions: ["accept", "decline"],
+      presentation: {
+        kind: "form",
+        kicker: "Neon · mcp",
+        title: "Server settings",
+        actionLabels: { accept: "Accept", decline: "Decline" },
+        actionTones: { accept: "primary", decline: "danger" },
+        formPrompt: {
+          ...(layout ? { layout } : {}),
+          fields: [
+            { id: "host", label: "Host", type: "text", required: true },
+            { id: "port", label: "Port", type: "number", required: true },
+          ],
+        },
+      },
+    };
+    const mcpView = render(chat([mcpFormReq]));
+    expect(screen.getByLabelText("Host")).toBeTruthy();
+    expect(screen.getByLabelText("Port")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Previous" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
+    expect(screen.queryByText("1/2")).toBeNull();
+    expect(screen.getByRole("button", { name: "Accept" })).toBeTruthy();
+    mcpView.unmount();
+  }
 
   // Negative case 1: single-question card renders directly with no pager.
   const singleReq = makeQuestionReq("single-1", [
@@ -1247,6 +1281,22 @@ it("pages multi-question cards in chat with keyboard-safe focus, exact requestId
   view.rerender(chat([makeQuestionReq("multi-a-next", fourFields.slice(0, 1), vi.fn(async () => {}), sharedKey)]));
   expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
   expect(document.activeElement).not.toBe(document.body);
+
+  // Leaving the card preserves user focus outside even when the card later shrinks.
+  const outside = document.createElement("button");
+  outside.textContent = "Outside";
+  document.body.appendChild(outside);
+  try {
+    view.rerender(chat([makeQuestionReq("multi-a-outside", fourFields, vi.fn(async () => {}), sharedKey)]));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByText("2/4")).toBeTruthy();
+    outside.focus();
+    expect(document.activeElement).toBe(outside);
+    view.rerender(chat([makeQuestionReq("multi-a-outside", fourFields.slice(0, 1), vi.fn(async () => {}), sharedKey)]));
+    expect(document.activeElement).toBe(outside);
+  } finally {
+    outside.remove();
+  }
 
   view.unmount();
 });

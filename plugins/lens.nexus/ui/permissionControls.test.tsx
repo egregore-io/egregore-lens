@@ -1221,6 +1221,7 @@ it("projects Slice 2C Claude form questions (single oneOf + _other, multi items.
   expect(c1.presentation?.title).toBe("Architecture choices");
   expect(c1.presentation?.actionShortcuts).toBeUndefined();
   expect(c1.allowedActions).toEqual(["accept", "decline"]);
+  expect(c1.presentation?.formPrompt?.layout).toBe("questions");
   const f1 = c1.presentation?.formPrompt?.fields ?? [];
   expect(f1).toHaveLength(3);
   expect(f1[0]).toMatchObject({
@@ -1261,6 +1262,7 @@ it("projects Slice 2C Claude form questions (single oneOf + _other, multi items.
   });
 
   // MCP form types + exotic property fallback preserves every property + raw schema detail.
+  expect(c2.presentation?.formPrompt?.layout).toBe("form");
   const f2 = c2.presentation?.formPrompt?.fields ?? [];
   expect(f2.map((f) => [f.id, f.type, Boolean(f.required)])).toEqual([
     ["env", "single", true],

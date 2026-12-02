@@ -3,7 +3,7 @@
 // default, swapping the board's one rail tab; the pop-up on Ctrl or middle
 // click, drawn by a mounted host, else the rail; every open publishes the cue.
 import { act, renderHook } from "@testing-library/react";
-import { openTicketAnywhere } from "@/ui/extensions/host";
+import { openTicketAnywhere, registerOverlay, registerOverlayHostMount } from "@/ui/extensions/host";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const openInRail = vi.fn((ref: string, _replacing: string | null) => `task:${ref}`);
@@ -15,7 +15,11 @@ const door = vi.hoisted(() => {
     openTicketAnywhere: (id: string, target: "rail" | "popup" = "rail", from: Element | null = null) => (opener ? opener(id, target, from) : "fallback"),
   };
 });
-vi.mock("@/ui/extensions/host", () => ({ useOpenTaskTabReplacing: () => openInRail, ...door }));
+vi.mock("@/ui/extensions/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
+  useOpenTaskTabReplacing: () => openInRail,
+  ...door,
+}));
 const cached = vi.hoisted(() => ({ items: [] as { id: string; ref: string | null }[] }));
 vi.mock("./actionBoardStore", () => ({ readActionBoardItems: () => cached.items }));
 
@@ -23,7 +27,6 @@ import {
   openTicket,
   closeTicketPopup,
   readTicketPopup,
-  registerTicketPopupHost,
   resetTicketOpenForTest,
   subscribeTicketOpenCue,
   ticketTargetOf,
@@ -31,10 +34,12 @@ import {
   type TicketOpenCue,
 } from "./actionBoardTicketOpen";
 
+const StubTicketModal = () => null;
 const items = [{ id: "a", ref: "T-1" }, { id: "b", ref: "T-2" }, { id: "c", ref: null }];
 
 beforeEach(() => {
   resetTicketOpenForTest();
+  registerOverlay("ticket-popup", StubTicketModal, { escape: true, backdrop: true });
   openInRail.mockClear();
 });
 afterEach(() => resetTicketOpenForTest());
@@ -58,30 +63,28 @@ describe("openTicket", () => {
     expect(openInRail).not.toHaveBeenCalled();
   });
 
-  it("opens the pop-up when asked and a host can draw it; with no host, the rail", () => {
+  it("opens the pop-up when asked and the centralized host is mounted; with no host, the rail", () => {
     const { result } = renderHook(() => useOpenTicket({ items }));
     expect(result.current("a", "popup")).toBe("rail");
     expect(readTicketPopup()).toBeNull();
-    const release = registerTicketPopupHost("board-1");
+    const release = registerOverlayHostMount();
     act(() => void result.current("b", "popup"));
-    expect(readTicketPopup()).toEqual({ taskId: "b", taskRef: "T-2", host: "board-1" });
+    expect(readTicketPopup()).toEqual({ taskId: "b", taskRef: "T-2", returnFocusTo: null });
     // Back to the rail (Dock, or a plain click): the pop-up closes.
     act(() => void result.current("b"));
     expect(readTicketPopup()).toBeNull();
     release();
   });
 
-  it("hands the pop-up to the next host when its host goes, and closes with none left", () => {
-    const first = registerTicketPopupHost("board");
-    const second = registerTicketPopupHost("widget");
+  it("refuses popup opens once the centralized OverlayHost unmounts", () => {
+    const release = registerOverlayHostMount();
     const { result } = renderHook(() => useOpenTicket({ items }));
     act(() => void result.current("a", "popup"));
-    expect(readTicketPopup()?.host).toBe("widget");
-    act(() => second());
-    expect(readTicketPopup()?.host).toBe("board");
-    act(() => first());
-    expect(readTicketPopup()).toBeNull();
+    expect(readTicketPopup()).toMatchObject({ taskId: "a", taskRef: "T-1" });
     closeTicketPopup();
+    expect(readTicketPopup()).toBeNull();
+    release();
+    expect(result.current("a", "popup")).toBe("rail");
   });
 
   it("publishes one cue per open, with the element clicked", () => {
@@ -109,8 +112,8 @@ describe("openTicket(id, target): the one entry point for links and other surfac
     cached.items = [{ id: "a", ref: "T-1" }, { id: "b", ref: "T-2" }];
   });
 
-  it("opens the pop-up by id or alias where a host can draw it", () => {
-    const release = registerTicketPopupHost("board");
+  it("opens the pop-up by id or alias where the centralized host can draw it", () => {
+    const release = registerOverlayHostMount();
     expect(openTicket("a", "popup")).toBe("popup");
     expect(readTicketPopup()).toMatchObject({ taskId: "a", taskRef: "T-1" });
     expect(openTicket("T-2", "popup")).toBe("popup");

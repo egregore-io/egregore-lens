@@ -116,8 +116,7 @@ import {
 } from "./ActionBoardViews";
 import { ActionBoardList, SummaryAndFilters, useListContext, listGrouping, type ListGrouping } from "./ActionBoardList";
 import { EMPTY_LIST_FILTER, filterListItems, listFilterActive, summaryCounts } from "./actionBoardListModel";
-import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
-import { hasTicketPopupHost, isTicketTabKept, keepTicketTabOpen, openLinkedTicketPopup, openTicketPopup, publishTicketOpenCue, useOpenTicket } from "./actionBoardTicketOpen";
+import { isTicketTabKept, keepTicketTabOpen, openLinkedTicketPopup, openTicketPopup, publishTicketOpenCue, useHasTicketPopupHost, useOpenTicket } from "./actionBoardTicketOpen";
 import { TicketFrameControls } from "./actionBoardTicketHeader";
 import { useSurfaceFramePlacement } from "@/ui/workbench/frame/surfaceHeader";
 import { useTicketOpenCue } from "./actionBoardTicketCue";
@@ -567,6 +566,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
   const summaryTasks = routeProjectId && trackTab === "overview" ? [] : quickCreateView ? trackItems : projectsView ? items : filteredItems;
   const grouping = listGrouping(params.group);
 
+  useTicketOpenCue();
   return (
     <div
       className={cn(
@@ -576,7 +576,6 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
       style={lockedProject ? undefined : { height: "100%" }}
     >
       <main className="u-stack u-min-w-0 u-flex-1">
-        <ActionBoardTicketPopupHost />
         <div className="u-min-h-0 u-flex-1">
           <section className="u-relative u-stack u-min-h-0" style={lockedProject ? undefined : { height: "100%" }}>
             {routeProjectId ? (
@@ -1002,7 +1001,8 @@ function BoundTaskDetail({ taskRef, threadRef, contract }: {
   // Retain the originating tile and its draft while the modal is open.
   const surfaceId = contract.identity?.surfaceId ?? "";
   const focus = contract.actions.focus;
-  const canPopOut = Boolean(surfaceId && task && hasTicketPopupHost());
+  const hasPopupHost = useHasTicketPopupHost();
+  const canPopOut = Boolean(surfaceId && task && hasPopupHost);
   const popOut = useMemo(() => (canPopOut && task ? () => {
     if (!openTicketPopup(task, { surfaceId, threadRef, focus })) return;
     publishTicketOpenCue({ taskId: task.id, taskRef: task.ref ?? null, target: "popup", from: panel.current, surfaceId: null });

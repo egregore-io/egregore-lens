@@ -101,6 +101,31 @@ export {
 export { useNavigation, useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 export type { ViewRef } from "@/stores/workbench/navigation/viewRef";
 export { isSlotStateAllowed, useLayoutPortOptional } from "@/stores/workbench/layout";
+// The centralized modal overlay host seam (L7 / T-639 Step 6): extensions
+// register and open modals through OverlayHost via host.ts so extension UI
+// never imports @/stores directly or creates rogue document.body portals.
+export {
+  closeOverlay,
+  closeOverlayKind,
+  getOverlayIdByKind,
+  isOverlayHostMounted,
+  isOverlayKindOpen,
+  openOverlay,
+  registerOverlayHostMount,
+  subscribeOverlayHostMount,
+  suppressOverlayFocusRestore,
+  type CloseOverlayOptions,
+  type OpenOverlayOptions,
+} from "@/stores/workbench/overlays/overlayStore";
+export {
+  getOverlay,
+  registerOverlay,
+  type OverlayBandMeta,
+  type OverlayComponent,
+  type OverlayDismissal,
+  type OverlayRenderProps,
+} from "@/ui/workbench/overlays/overlayRegistry";
+export { isTopModalLayer } from "@/ui/workbench/overlays/escapeCoordinator";
 // Board columns (C37 "Columns"): what a ticket's column means (its kind), for every surface that counts or groups tickets.
 export {
   ACTION_COLUMN_COLOURS,

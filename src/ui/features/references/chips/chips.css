@@ -954,7 +954,7 @@ code .lens-refchip .lens-refchip-avatar {
 .lens-refoverlay-layer {
   position: fixed;
   inset: 0;
-  z-index: var(--lens-z-popover);
+  z-index: var(--lens-z-modal);
   display: grid;
   place-items: start center;
   padding: 8vh 16px 16px;

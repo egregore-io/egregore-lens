@@ -107,6 +107,14 @@ describe("default overlays have dismissal config set", () => {
     expect(d?.escape).toBe(true);
     expect(d?.backdrop).toBe(true);
   });
+
+  it("reference-overlay is registered with escape=true and backdrop=true", () => {
+    registerDefaultOverlays();
+    const d = getDismissal("reference-overlay");
+    expect(d).not.toBeNull();
+    expect(d?.escape).toBe(true);
+    expect(d?.backdrop).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -182,6 +190,7 @@ describe("dismissal authority: host is the single source of truth", () => {
       "command-palette",
       "create-project",
       "session-search",
+      "reference-overlay",
     ] as const;
     for (const kind of kinds) {
       const d = getDismissal(kind);

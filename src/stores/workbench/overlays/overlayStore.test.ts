@@ -106,13 +106,8 @@ describe("closeTopModalOverlay", () => {
     expect(stack[0]!.ref.kind).toBe("command-palette");
   });
 
-  // The floating-band guard (closeTopModalOverlay skips floating instances) will
-  // be covered once a floating kind is added to OverlayRef (overlayBand returns
-  // "floating" for it). All current variants return "modal", so the floating-skip
-  // path cannot be exercised without a real floating kind. Attempting to manually
-  // inject a floating instance would require exposing an internal setter; we
-  // document this as a deferred coverage gap and verify the guard exists in the
-  // implementation (it checks `inst.band === "modal"` in the loop).
+  // OverlayHost is strictly the centralized modal host (floating pop-outs live
+  // in LayoutStore / FloatingSurfaceLayer), so every OverlayBand is "modal".
 });
 
 describe("isOverlayKindOpen", () => {

@@ -19,11 +19,13 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
   };
 });
 
+import { registerOverlayHostMount } from "@/ui/extensions/host";
 import { __actionColumnsTest, builtInColumns } from "./actionBoardColumns";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
 import { ActionBoardList } from "./ActionBoardList";
 import { KanbanBoard } from "./ActionBoardViews";
-import { readTicketPopup, registerTicketPopupHost, resetTicketOpenForTest, useOpenTicket } from "./actionBoardTicketOpen";
+import { registerTicketPopupOverlay } from "./ActionBoardTicketPopup";
+import { readTicketPopup, resetTicketOpenForTest, useOpenTicket } from "./actionBoardTicketOpen";
 
 const NOW = Date.now();
 let serial = 0;
@@ -84,7 +86,8 @@ describe("a click on a row", () => {
 
   it("opens the pop-up on Ctrl+click or a middle click, when a host can draw it", () => {
     const items = [ticket("todo", { title: "First" })];
-    const release = registerTicketPopupHost("board");
+    registerTicketPopupOverlay();
+    const release = registerOverlayHostMount();
     render(<Tab items={items} />);
     const row = screen.getByRole("button", { name: "Open T-1 First" });
     fireEvent.click(row, { ctrlKey: true });

@@ -139,12 +139,14 @@ def resolve_hub_state_dir(explicit: Path | None = None) -> Path:
 def check_mcp_hub_publish_eligibility(state_dir: Path | None = None) -> tuple[bool, str]:
     """Determine whether this Lens process may implicitly publish to the MCP Hub.
 
-    Parallel dev sandboxes configured with an alternate ``LENS_DATA_HOME`` must
-    NOT implicitly register into the shared default ``~/.nexus/mcp-hub`` and
-    displace the live desktop Lens publisher. Publishing from an alternate data
-    home is allowed only when the Hub state dir is explicitly isolated (via
-    *state_dir*, ``LENS_MCP_HUB_STATE_DIR``, or a non-default ``NEXUS_HOME``) or
-    when ``LENS_MCP_HUB_ALLOW_ALT_DATA_HOME=1`` is explicitly set.
+    Only the canonical default Lens data root publishes implicitly (whether
+    ``NEXUS_HOME`` is default or configured to a shared non-default root).
+    Alternate data roots (``LENS_DATA_HOME``, ``EGREGORE_LENS_DATA_HOME``, or
+    custom ``XDG_DATA_HOME``) must NOT implicitly claim a shared Hub ahead of
+    the intended desktop instance — even when inheriting a non-default
+    ``NEXUS_HOME``. Publishing from an alternate data home requires explicit
+    Hub pairing/opt-in via *state_dir*, ``LENS_MCP_HUB_STATE_DIR``, or
+    ``LENS_MCP_HUB_ALLOW_ALT_DATA_HOME=1``.
     """
     if is_mcp_hub_provider_disabled():
         return False, "disabled by LENS_DISABLE_MCP_HUB_PROVIDER"
@@ -162,13 +164,9 @@ def check_mcp_hub_publish_eligibility(state_dir: Path | None = None) -> tuple[bo
         return True, "explicit_allow_alt_data_home"
 
     resolved_hub = resolve_hub_state_dir(None).resolve()
-    default_hub = default_hub_state_dir().resolve()
-    if resolved_hub != default_hub:
-        return True, "isolated_hub_state_dir"
-
     return (
         False,
-        f"alternate LENS_DATA_HOME ({active_data_home}) does not implicitly publish into shared default hub ({default_hub})",
+        f"alternate Lens data home ({active_data_home}) does not implicitly publish into hub ({resolved_hub}); set LENS_MCP_HUB_STATE_DIR or LENS_MCP_HUB_ALLOW_ALT_DATA_HOME=1 to opt in",
     )
 
 
@@ -606,7 +604,8 @@ class _ProviderRegistration:
     lease_ttl_sec: int
     transport: TransportMode
     callback_token: str | None = None
-    last_lease_ok_mono: float = field(default_factory=time.monotonic)
+    lease_deadline_mono: float = field(default_factory=time.monotonic)
+    hub_lease_expires_at_ms: int | None = None
     heartbeat_task: asyncio.Task[None] | None = None
     poll_task: asyncio.Task[None] | None = None
     in_flight_tasks: set[asyncio.Task[None]] = field(default_factory=set)
@@ -882,6 +881,7 @@ class McpHubProviderHost:
         if snapshot.version:
             body["version"] = snapshot.version
 
+        reg_sent_mono = time.monotonic()
         try:
             resp = await self._client.post(
                 f"{discovery.admin_base_url}/providers/register",
@@ -929,6 +929,7 @@ class McpHubProviderHost:
             )
             return False
 
+        lease_expires_at_ms = _parse_positive_int_ms(data.get("leaseExpiresAtMs"))
         reg = _ProviderRegistration(
             provider_id=snapshot.provider_id,
             display_name=snapshot.display_name,
@@ -942,6 +943,8 @@ class McpHubProviderHost:
             lease_ttl_sec=self._lease_ttl_sec,
             transport=self._transport,
             callback_token=callback_token,
+            lease_deadline_mono=reg_sent_mono + self._lease_ttl_sec,
+            hub_lease_expires_at_ms=lease_expires_at_ms,
         )
 
         old_reg: _ProviderRegistration | None = None
@@ -1039,6 +1042,7 @@ class McpHubProviderHost:
                 return
             if self._stopped:
                 return
+            hb_sent_mono = time.monotonic()
             try:
                 resp = await self._client.post(
                     f"{reg.hub_base_url}/providers/{reg.provider_id}/heartbeat",
@@ -1060,7 +1064,15 @@ class McpHubProviderHost:
                 return
 
             if resp.status_code == 200:
-                reg.last_lease_ok_mono = time.monotonic()
+                reg.lease_deadline_mono = hb_sent_mono + reg.lease_ttl_sec
+                try:
+                    hb_data = resp.json()
+                except ValueError:
+                    hb_data = None
+                if isinstance(hb_data, dict):
+                    parsed_exp = _parse_positive_int_ms(hb_data.get("leaseExpiresAtMs"))
+                    if parsed_exp is not None:
+                        reg.hub_lease_expires_at_ms = parsed_exp
                 continue
 
             if self._was_displaced_on_same_hub(reg, resp.status_code):
@@ -1307,7 +1319,14 @@ class McpHubProviderHost:
             return False
         if status_code == _DISPLACED_STATUS:
             return True
-        return (time.monotonic() - reg.last_lease_ok_mono) < reg.lease_ttl_sec
+        if time.monotonic() >= reg.lease_deadline_mono:
+            return False
+        if (
+            reg.hub_lease_expires_at_ms is not None
+            and int(time.time() * 1000) >= reg.hub_lease_expires_at_ms
+        ):
+            return False
+        return True
 
     async def _retire_displaced_registration(self, reg: _ProviderRegistration) -> None:
         self._displaced_hub_fingerprints[reg.provider_id] = (

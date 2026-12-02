@@ -1087,17 +1087,30 @@ async def test_parallel_lens_data_home_does_not_implicitly_publish_to_shared_def
     monkeypatch.setenv("LENS_DATA_HOME", str(sandbox_data))
     eligible, reason = check_mcp_hub_publish_eligibility()
     assert eligible is False
-    assert "alternate LENS_DATA_HOME" in reason
+    assert "alternate Lens data home" in reason
     assert await start_mcp_hub_providers(registry=action_board_registry) is None
 
-    # Isolating NEXUS_HOME makes the sandbox eligible for its own isolated hub.
-    monkeypatch.setenv("NEXUS_HOME", str(tmp_path / "isolated-nexus"))
-    eligible_iso, _ = check_mcp_hub_publish_eligibility()
-    assert eligible_iso is True
+    # Inheriting a non-default NEXUS_HOME alone STILL does not prove isolation from the desktop owner.
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path / "shared-nexus"))
+    eligible_inherited, _ = check_mcp_hub_publish_eligibility()
+    assert eligible_inherited is False
 
-    # Default LENS_DATA_HOME with shared default hub is eligible.
-    monkeypatch.delenv("NEXUS_HOME", raising=False)
+    # Explicit LENS_MCP_HUB_STATE_DIR or explicit opt-in allows publishing from an alternate data home.
+    monkeypatch.setenv("LENS_MCP_HUB_STATE_DIR", str(tmp_path / "explicit-hub"))
+    eligible_explicit, _ = check_mcp_hub_publish_eligibility()
+    assert eligible_explicit is True
+    monkeypatch.delenv("LENS_MCP_HUB_STATE_DIR", raising=False)
+
+    monkeypatch.setenv("LENS_MCP_HUB_ALLOW_ALT_DATA_HOME", "1")
+    eligible_opt_in, _ = check_mcp_hub_publish_eligibility()
+    assert eligible_opt_in is True
+    monkeypatch.delenv("LENS_MCP_HUB_ALLOW_ALT_DATA_HOME", raising=False)
+
+    # Default LENS_DATA_HOME is eligible for both default and configured NEXUS_HOME.
     monkeypatch.delenv("LENS_DATA_HOME", raising=False)
+    eligible_cfg, _ = check_mcp_hub_publish_eligibility()
+    assert eligible_cfg is True
+    monkeypatch.delenv("NEXUS_HOME", raising=False)
     eligible_def, _ = check_mcp_hub_publish_eligibility()
     assert eligible_def is True
 
@@ -1587,9 +1600,9 @@ async def test_displaced_running_poll_410_retires_without_takeover_loop(
         assert "action_board" in host.active_registrations
         assert len(hub.register_calls) == 2
 
-        # Conversely, if our own lease genuinely expired (>= lease_ttl_sec ago), 410 DOES recover.
+        # Conversely, if Hub-reported lease expiry has passed, 410 DOES recover cleanly.
         reg = host._registrations["action_board"]
-        reg.last_lease_ok_mono = time.monotonic() - (reg.lease_ttl_sec + 5.0)
+        reg.hub_lease_expires_at_ms = int(time.time() * 1000) - 100
         hub.poll_status_override["action_board"] = 410
         for _ in range(80):
             if len(hub.register_calls) >= 3:
@@ -1600,3 +1613,46 @@ async def test_displaced_running_poll_410_retires_without_takeover_loop(
     finally:
         await host.stop()
         await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_inherited_shared_nexus_home_does_not_let_sandbox_claim_owner_first(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    from lens.plugin.mcp_hub_provider import (
+        _acquire_publisher_lock,
+        check_mcp_hub_publish_eligibility,
+    )
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    # Both launchers inherit the same configured Nexus home. Neither explicitly
+    # chooses a Hub or enables publication for alternate data.
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path / "shared-configured-nexus"))
+    for name in (
+        "XDG_DATA_HOME",
+        "EGREGORE_LENS_DATA_HOME",
+        "LENS_MCP_HUB_LOCK_DIR",
+        "LENS_MCP_HUB_STATE_DIR",
+        "LENS_MCP_HUB_ALLOW_ALT_DATA_HOME",
+        "LENS_DISABLE_MCP_HUB_PROVIDER",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "sandbox"))
+    sandbox_lock = None
+    desktop_lock = None
+    try:
+        if check_mcp_hub_publish_eligibility()[0]:
+            sandbox_lock = _acquire_publisher_lock()
+
+        monkeypatch.delenv("LENS_DATA_HOME")
+        assert check_mcp_hub_publish_eligibility()[0]
+        desktop_lock = _acquire_publisher_lock()
+        assert desktop_lock is not None, "an implicit sandbox publisher occupied the shared Hub first"
+    finally:
+        for fd in (sandbox_lock, desktop_lock):
+            if fd is not None and fd >= 0:
+                os.close(fd)

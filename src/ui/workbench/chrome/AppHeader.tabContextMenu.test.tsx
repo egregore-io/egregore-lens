@@ -18,6 +18,7 @@ import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import { resetRailShellForTests, setRailShellNarrowForTests } from "@/stores/workbench/railShell";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import { TiledLayout } from "../layout/TiledLayout";
 import { AppHeader } from "./AppHeader";
 import { registerTitlebarSlot } from "./titlebarSlots";
@@ -210,6 +211,40 @@ it("seats the rail's tab strip at the top of the narrow overlay while it shows, 
     harness.view.unmount();
     act(() => resetRailShellForTests());
   }
+});
+
+it("names an extension chat in main by its own surface in the inspect gesture, so its plugin can open the brief (hotfix: Nexus Brief did not open)", () => {
+  let layout!: Layout;
+  const view = render(
+    <Shell onLayout={(current) => { layout = current; }}>
+      <AppHeader />
+    </Shell>,
+  );
+  act(() => {
+    layout.openSurface({
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      presentation: "chat",
+      regionAffinity: "main",
+      title: "trisha",
+      navProvenance: markNavDriven("to"),
+    });
+  });
+  const seen: Array<{ mainContributionId?: string | null }> = [];
+  const listener = (event: Event) => {
+    seen.push((event as CustomEvent<{ mainContributionId?: string | null }>).detail);
+    event.preventDefault();
+  };
+  window.addEventListener("lens:session-inspect", listener);
+  try {
+    // The rail toggle and the chat's ⓘ send the same gesture.
+    fireEvent.click(view.getByTitle("Show side panel"));
+  } finally {
+    window.removeEventListener("lens:session-inspect", listener);
+  }
+  expect(seen).toHaveLength(1);
+  expect(seen[0]!.mainContributionId).toBe("nexus-conversation");
 });
 
 function mountRightRailTabs(names: readonly string[]) {

@@ -784,11 +784,12 @@ describe("T-631 R2 host inset, available-space clamp, and A->B->A dismissal poli
     expect(header().style.top).toBe("48px");
     expect(header().style.maxHeight).toBe("max(0px, calc(100% - 48px))");
 
-    // 2) Tiled in a real main split (TiledRegion -> TileFrame adds lens-header-offset + row):
-    //    ChatPanel MUST NOT double-count the 48px app header offset.
+    // 2) Tiled in a real main split (TiledRegion -> TileFrame draws its own row
+    //    at the top of the plate: v23 gate 1 fix 3, no lens-header-offset band):
+    //    ChatPanel MUST NOT count the 48px app header offset.
     view.rerender(renderTiled(splitState));
     await act(async () => {});
-    expect(mainTile().classList.contains("lens-header-offset")).toBe(true);
+    expect(mainTile().classList.contains("lens-header-offset")).toBe(false);
     expect(header().style.top).toBe("0px");
     expect(header().style.maxHeight).toBe("max(0px, calc(100% - 0px))");
 

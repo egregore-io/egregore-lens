@@ -46,7 +46,9 @@ export function SkillFilePanel({
   const refresh = useCallback(() => {
     let live = true;
     setLoad({ state: "loading" });
-    readProjectSkillFile(projectId, name).then(
+    // A runtime that can't serve the read (it throws before a promise) is
+    // shown as a read error, never a crashed tab.
+    new Promise<Awaited<ReturnType<typeof readProjectSkillFile>>>((resolve) => resolve(readProjectSkillFile(projectId, name))).then(
       (file) => { if (live) setLoad({ state: "ready", file }); },
       (error) => { if (live) setLoad({ state: "error", message: errorText(error) }); },
     );
@@ -75,7 +77,7 @@ export function SkillFilePanel({
     const missing = wanted.filter((v) => bodies[v.id] === undefined);
     if (missing.length === 0) return;
     let live = true;
-    Promise.all(missing.map((v) => readProjectSkillFileVersion(projectId, name, v.id))).then(
+    Promise.all(missing.map(async (v) => readProjectSkillFileVersion(projectId, name, v.id))).then(
       (read) => {
         if (!live) return;
         setBodies((current) => {

@@ -384,6 +384,7 @@ export function ProjectsDashboardSurface({
         extension.id,
         PROJECTS_DASHBOARD_SURFACE_ID,
         (params) => params.projectId === currentProjectId,
+        surfaceInstanceId,
       );
       if (!request) return;
       const place = dashboardPlaceFromSubView(request.subView);
@@ -397,7 +398,7 @@ export function ProjectsDashboardSurface({
     };
     take();
     return subscribeExtensionSubViewRequests(extension.id, PROJECTS_DASHBOARD_SURFACE_ID, take);
-  }, [extension.id, inMain, placeProjectId, projectGeneration]);
+  }, [extension.id, inMain, placeProjectId, projectGeneration, surfaceInstanceId]);
   useEffect(() => {
     if (!inMain || !placeProjectId) {
       recordedPlaceKey.current = null;
@@ -419,7 +420,8 @@ export function ProjectsDashboardSurface({
       extensionId: extension.id,
       extensionSurfaceId: PROJECTS_DASHBOARD_SURFACE_ID,
       params: { projectId: placeProjectId },
-      ...(dashboardPlace ? { subView: dashboardPlace } : {}),
+      // The exact pane: Back/Forward restore it, not a same-project sibling.
+      ...(dashboardPlace && surfaceInstanceId ? { subView: dashboardPlace, surfaceId: surfaceInstanceId } : dashboardPlace ? { subView: dashboardPlace } : {}),
     });
   }, [dashboardPlace, extension.id, inMain, navigation, placeProjectId]);
   const loadProjectDetail = useSequencedProjectDetail(

@@ -141,7 +141,9 @@ export function deriveViewState(input: DeriveViewStateInput): ViewState {
     return {
       ref: {
         ...extRef,
-        ...(subView && Object.keys(subView).length > 0 ? { subView } : {}),
+        // A sub-view belongs to that exact instance (a split can hold two of
+        // one contribution): name it, as a recorded sub-view ref does.
+        ...(subView && Object.keys(subView).length > 0 ? { subView, surfaceId: surface.id } : {}),
         // RP-4 dynamic title: emit ONLY a meaningful title — an empty string
         // is not identity and must not enter the history ref (6 viewState
         // tests). Real plugin/session titles are non-empty and still flow.

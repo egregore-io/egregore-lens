@@ -44,6 +44,7 @@ export type NavigationEffectDeps = {
     extensionSurfaceId: string;
     params: Record<string, string | number | boolean>;
     subView?: Record<string, string | number | boolean>;
+    surfaceId?: string;
   }): void;
 };
 
@@ -86,6 +87,7 @@ export function createNavigationEffects(deps: NavigationEffectDeps): NavigationE
               extensionSurfaceId: ref.extensionSurfaceId,
               params: ref.params,
               ...(ref.subView ? { subView: ref.subView } : {}),
+              ...(ref.surfaceId ? { surfaceId: ref.surfaceId } : {}),
             });
           }
           return;

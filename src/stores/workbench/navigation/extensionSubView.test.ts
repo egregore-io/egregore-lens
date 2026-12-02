@@ -53,6 +53,10 @@ describe("extension sub-views in navigation (C-005)", () => {
       subView: { tab: "nerve-center", page: "plans:x" },
     });
     expect(takeExtensionSubViewRequest("lens.projects", "projects-dashboard", () => true)).toBeUndefined();
+    // A request naming an exact instance is only that instance's.
+    requestExtensionSubView({ ...base, subView: { tab: "threads" }, surfaceId: "cc-b" });
+    expect(takeExtensionSubViewRequest("lens.projects", "projects-dashboard", () => true, "cc-a")).toBeUndefined();
+    expect(takeExtensionSubViewRequest("lens.projects", "projects-dashboard", () => true, "cc-b")).toEqual({ subView: { tab: "threads" } });
     // A ref without a sub-view asks for the default view.
     requestExtensionSubView({ ...base });
     expect(takeExtensionSubViewRequest("lens.projects", "projects-dashboard", () => true)).toEqual({ subView: null });

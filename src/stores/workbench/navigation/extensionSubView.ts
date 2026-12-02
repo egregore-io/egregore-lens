@@ -28,6 +28,9 @@ export type ExtensionSubViewAdapter = {
 export type ExtensionSubViewRequest = Readonly<{
   params: Readonly<Record<string, string | number | boolean>>;
   subView: ExtensionSubView | undefined;
+  /** The exact instance the ref names (recorded with its sub-view); only it
+   *  may take the request. Absent: any instance whose params match. */
+  surfaceInstanceId?: string;
 }>;
 
 const adapters = new Map<string, ExtensionSubViewAdapter>();
@@ -65,9 +68,14 @@ export function requestExtensionSubView(entry: {
   extensionSurfaceId: string;
   params: Record<string, string | number | boolean>;
   subView?: ExtensionSubView;
+  surfaceId?: string;
 }): void {
   const key = keyOf(entry.extensionId, entry.extensionSurfaceId);
-  requests.set(key, { params: { ...entry.params }, subView: nonEmpty(entry.subView) ?? undefined });
+  requests.set(key, {
+    params: { ...entry.params },
+    subView: nonEmpty(entry.subView) ?? undefined,
+    ...(entry.surfaceId ? { surfaceInstanceId: entry.surfaceId } : {}),
+  });
   for (const listener of listeners.get(key) ?? []) listener();
 }
 
@@ -80,10 +88,14 @@ export function takeExtensionSubViewRequest(
   extensionId: string,
   extensionSurfaceId: string,
   matches: (params: Readonly<Record<string, string | number | boolean>>) => boolean,
+  surfaceInstanceId?: string | null,
 ): { subView: ExtensionSubView | null } | undefined {
   const key = keyOf(extensionId, extensionSurfaceId);
   const request = requests.get(key);
   if (!request || !matches(request.params)) return undefined;
+  // A request for an exact instance is that instance's alone (two
+  // same-project panes in a split must not take each other's).
+  if (request.surfaceInstanceId && request.surfaceInstanceId !== surfaceInstanceId) return undefined;
   requests.delete(key);
   return { subView: request.subView ?? null };
 }

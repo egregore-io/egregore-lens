@@ -2875,6 +2875,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       extensionSurfaceId: "projects-dashboard",
       params: { projectId: "project-1" },
       subView: { tab: "nerve-center" },
+      surfaceId: "cc-main",
     });
     expect(extensionSubViewFor("cc-main"))
       .toEqual({ tab: "nerve-center" });
@@ -2892,6 +2893,45 @@ describe("ProjectsDashboardSurface navigation", () => {
     // A user change after a restore records again.
     fireEvent.click(screen.getByRole("tab", { name: /comment threads/i }));
     expect(mockRecord).toHaveBeenLastCalledWith(expect.objectContaining({ subView: { tab: "threads" } }));
+  });
+
+  it("restores the addressed Control Center, not its same-project split sibling", async () => {
+    mockGetProject.mockResolvedValue({
+      project: { id: "project-1", name: "Egregore", color: "", purpose: "", description: "", trust_policy: { default_resource_trust: "trusted" } },
+      resources: [], runtime_links: [], sessions: [],
+    });
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    const pane = (surfaceId: string) => (
+      <section aria-label={surfaceId}>
+        <Surface
+          contract={{
+            actions: { updateParams: mockUpdateParams },
+            bus: { subscribe: vi.fn(() => vi.fn()) },
+            capabilities: { layout: { available: true, openSurface: mockOpenSurface }, project: { available: true, projectId: "project-1" }, session: { available: false } },
+            chrome: { regionId: "main", frame: "split" },
+            params: { projectId: "project-1" },
+            identity: { surfaceId, kind: "extension" },
+          }}
+          extension={{ id: "lens.projects" }}
+          pane={{ params: { projectId: "project-1" } }}
+          updateParams={mockUpdateParams}
+        />
+      </section>
+    );
+    render(<>{pane("cc-first")}{pane("cc-second")}</>);
+    const first = within(await screen.findByRole("region", { name: "cc-first" }));
+    const second = within(await screen.findByRole("region", { name: "cc-second" }));
+    const secondThreads = await second.findByRole("tab", { name: /comment threads/i });
+    const request = {
+      surfaceId: "cc-second",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "projects-dashboard",
+      params: { projectId: "project-1" },
+      subView: { tab: "threads" },
+    };
+    act(() => requestExtensionSubView(request));
+    expect(secondThreads.getAttribute("aria-selected")).toBe("true");
+    expect(first.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
   });
 
   it("opens Documents as the Nerve Center tab, and no longer opens a Documents tab beside the Control Center", async () => {

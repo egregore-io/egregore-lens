@@ -261,12 +261,15 @@ function extensionSurfaceMatchesEntry(
 function liveLocationOfSurface(
   state: WorkbenchLayoutState,
   surface: SurfaceInstance,
+  includeFloating = true,
 ): MountedExtensionMatch | null {
-  const overlay = state.floating.find(
-    (candidate) => candidate.ref.surfaceId === surface.id,
-  );
-  if (overlay) {
-    return { placement: "floating", overlayId: overlay.id, surface };
+  if (includeFloating) {
+    const overlay = state.floating.find(
+      (candidate) => candidate.ref.surfaceId === surface.id,
+    );
+    if (overlay) {
+      return { placement: "floating", overlayId: overlay.id, surface };
+    }
   }
   const regionId = findSurfaceRegion(state, surface.id);
   if (regionId) {
@@ -294,11 +297,13 @@ function findMountedExtensionSurface(
     chatBinding?: ChatPaneBinding;
   },
   deterministicSurfaceId?: string,
+  options?: { includeFloating?: boolean },
 ): MountedExtensionMatch | null {
+  const includeFloating = options?.includeFloating ?? true;
   if (entry.surfaceId) {
     const direct = state.surfaces[entry.surfaceId];
     if (extensionSurfaceMatchesEntry(direct, entry)) {
-      const located = liveLocationOfSurface(state, direct);
+      const located = liveLocationOfSurface(state, direct, includeFloating);
       if (located) return located;
     }
   }
@@ -306,7 +311,7 @@ function findMountedExtensionSurface(
     if (deterministicSurfaceId && deterministicSurfaceId !== entry.surfaceId) {
       const direct = state.surfaces[deterministicSurfaceId];
       if (extensionSurfaceMatchesEntry(direct, entry)) {
-        const located = liveLocationOfSurface(state, direct);
+        const located = liveLocationOfSurface(state, direct, includeFloating);
         if (located) return located;
       }
     }
@@ -317,23 +322,25 @@ function findMountedExtensionSurface(
         extensionSurfaceMatchesEntry(surface, entry) &&
         surface.remappedFromSurfaceId === deterministicSurfaceId;
 
-      for (const overlay of state.floating) {
-        const candidate = state.surfaces[overlay.ref.surfaceId];
-        if (isRemappedSlotOwner(candidate)) {
-          return { placement: "floating", overlayId: overlay.id, surface: candidate };
-        }
-      }
       for (const surface of Object.values(state.surfaces)) {
         if (!isRemappedSlotOwner(surface)) continue;
-        const located = liveLocationOfSurface(state, surface);
+        const located = liveLocationOfSurface(state, surface, false);
         if (located) return located;
+      }
+      if (includeFloating) {
+        for (const overlay of state.floating) {
+          const candidate = state.surfaces[overlay.ref.surfaceId];
+          if (isRemappedSlotOwner(candidate)) {
+            return { placement: "floating", overlayId: overlay.id, surface: candidate };
+          }
+        }
       }
     }
     return null;
   }
   for (const surface of Object.values(state.surfaces)) {
     if (!extensionSurfaceMatchesEntry(surface, entry)) continue;
-    const located = liveLocationOfSurface(state, surface);
+    const located = liveLocationOfSurface(state, surface, includeFloating);
     if (located) return located;
   }
   return null;
@@ -427,6 +434,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
               ? { chatBinding: entry.chatBinding, regionAffinity: "main" }
               : {}),
           });
+          const isHistoryNav = navigatingHistoryRef.current;
           const deterministicMainId =
             !entry.chatBinding && inputs[0]?.regionAffinity === "main"
               ? inputs[0].surfaceId
@@ -435,6 +443,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             layout.state,
             entry,
             deterministicMainId,
+            { includeFloating: !isHistoryNav },
           );
           const wantsMain =
             Boolean(entry.chatBinding) ||
@@ -454,11 +463,6 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
               layout.restoreMaximizedSurface();
             }
             if (mounted.placement === "floating") {
-              if (navigatingHistoryRef.current) {
-                // Center Back/Forward must never silently rewrite a popped-out
-                // floating pane to another channel.
-                return;
-              }
               if (!refreshesThroughOpen) {
                 layout.focusFloatingSurface(mounted.overlayId);
                 return;
@@ -510,6 +514,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
           const navInputs = inputs.map((input, index) => ({
             ...input,
             ...(index === 0 && mounted ? { surfaceId: mounted.surface.id } : {}),
+            ...(index === 0 && isHistoryNav ? { ignoreFloatingMatch: true } : {}),
             ...(index === 0 && entry.chatBinding
               ? { regionAffinity: "main" as const, placement: "tab" as const }
               : {}),

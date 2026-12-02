@@ -268,6 +268,13 @@ export type SurfaceOpenInput = {
    * Never stored on the surface.
    */
   dedupeParams?: readonly string[];
+  /**
+   * Per-open: skip matching surfaces that currently live in floating overlays.
+   * Used by center Back/Forward history restoration so restoring a center entry
+   * materializes or focuses a tiled center surface instead of rewriting an
+   * independent floating pane. Never stored on the surface.
+   */
+  ignoreFloatingMatch?: boolean;
   /** Optional explicit surface id; otherwise the reducer mints one. */
   surfaceId?: string;
   /** How the user exits this surface when it exclusively claims a region or

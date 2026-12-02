@@ -1395,10 +1395,12 @@ export function findCrossRegionMatch(
 ): { regionId: RegionId; surface: SurfaceInstance } | null {
   if (!input.surfaceId && !input.chatBinding) return null;
 
-  for (const overlay of state.floating) {
-    const surface = state.surfaces[overlay.ref.surfaceId];
-    if (surface && matchesCrossRegionSurface(surface, input)) {
-      return { regionId: surface.regionAffinity, surface };
+  if (!input.ignoreFloatingMatch) {
+    for (const overlay of state.floating) {
+      const surface = state.surfaces[overlay.ref.surfaceId];
+      if (surface && matchesCrossRegionSurface(surface, input)) {
+        return { regionId: surface.regionAffinity, surface };
+      }
     }
   }
 
@@ -1435,10 +1437,12 @@ export function findCrossRegionMatch(
     input.extensionId &&
     input.extensionSurfaceId
   ) {
-    for (const overlay of state.floating) {
-      const surface = state.surfaces[overlay.ref.surfaceId];
-      if (surface && matchesCollisionRemappedUnboundExtension(surface, input)) {
-        return { regionId: surface.regionAffinity, surface };
+    if (!input.ignoreFloatingMatch) {
+      for (const overlay of state.floating) {
+        const surface = state.surfaces[overlay.ref.surfaceId];
+        if (surface && matchesCollisionRemappedUnboundExtension(surface, input)) {
+          return { regionId: surface.regionAffinity, surface };
+        }
       }
     }
     for (const region of Object.values(state.regions)) {

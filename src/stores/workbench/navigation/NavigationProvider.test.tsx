@@ -808,11 +808,17 @@ describe("useNavigation", () => {
   it("preserves and refreshes a collision-remapped unbound pane across float and subsequent chip reopen", async () => {
     const extension = registerBundledExtension(
       { id: "lens.nexus", name: "Nexus", description: "Nexus test extension", status: "installed", Icon: () => null },
-      (host) => host.surfaces.register({
-        id: "nexus-conversation", label: "Nexus", description: "Nexus conversation", preferredChrome: "main",
-        preferredSlot: "main", headerInset: "under", presentation: "chat",
-        restorableParams: ["mode", "target", "gatewayUrl", "agentId", "sessionId"], Render: () => null,
-      }),
+      (host) => {
+        host.surfaces.register({
+          id: "nexus-conversation", label: "Nexus", description: "Nexus conversation", preferredChrome: "main",
+          preferredSlot: "main", headerInset: "under", presentation: "chat",
+          restorableParams: ["mode", "target", "gatewayUrl", "agentId", "sessionId"], Render: () => null,
+        });
+        host.surfaces.register({
+          id: "review-home", label: "Review Home", description: "Separate center view", preferredChrome: "main",
+          preferredSlot: "main", headerInset: "offset", presentation: "view", Render: () => null,
+        });
+      },
       { source: "manifest" },
     );
 
@@ -905,12 +911,113 @@ describe("useNavigation", () => {
       expect(
         result.current.layout.state.surfaces["extension:lens.nexus:nexus-conversation:main"]?.chatBinding,
       ).toEqual(legacySessionBinding);
-      // Center Back (and Forward) must not rewrite the floating pane to another channel.
+      // Center Back (and Forward) must restore the center entry without rewriting the independent float.
+      act(() => result.current.navigation.to({
+        kind: "extension-surface", extensionId: "lens.nexus", extensionSurfaceId: "review-home",
+        params: {}, title: "Review Home",
+      }));
+      const activeCenter = () => {
+        const state = result.current.layout.state;
+        return state.surfaces[state.regions.main.activeSurfaceId ?? ""];
+      };
+      expect(activeCenter()?.extensionSurfaceId).toBe("review-home");
       expect(result.current.navigation.canGoBack).toBe(true);
       act(() => result.current.navigation.back());
       expect(result.current.layout.state.surfaces[remappedId]?.params?.target).toBe("Dev");
+      expect(result.current.navigation.canGoForward).toBe(true);
+      expect(activeCenter()?.params?.target).toBe("Ops");
+      const restoredCenterId = activeCenter()?.id;
+      expect(restoredCenterId).toBeTruthy();
+      expect(restoredCenterId).not.toBe(remappedId);
+
       act(() => result.current.navigation.forward());
       expect(result.current.layout.state.surfaces[remappedId]?.params?.target).toBe("Dev");
+      expect(activeCenter()?.extensionSurfaceId).toBe("review-home");
+
+      // Repeated Back reuses the restored center surface (zero duplicate tabs) and leaves float untouched.
+      act(() => result.current.navigation.back());
+      expect(activeCenter()?.id).toBe(restoredCenterId);
+      expect(activeCenter()?.params?.target).toBe("Ops");
+      expect(result.current.layout.state.surfaces[remappedId]?.params?.target).toBe("Dev");
+    } finally {
+      await extension.dispose();
+    }
+  });
+
+  it("restores center history without rewriting a floated name-only Nexus conversation fallback", async () => {
+    const extension = registerBundledExtension(
+      { id: "lens.nexus", name: "Nexus", description: "Nexus test extension", status: "installed", Icon: () => null },
+      (host) => {
+        host.surfaces.register({
+          id: "nexus-conversation", label: "Nexus", description: "Nexus conversation", preferredChrome: "main",
+          preferredSlot: "main", headerInset: "under", presentation: "chat",
+          restorableParams: ["mode", "target", "gatewayUrl", "agentId", "sessionId"], Render: () => null,
+        });
+        host.surfaces.register({
+          id: "review-home", label: "Review Home", description: "Separate center view", preferredChrome: "main",
+          preferredSlot: "main", headerInset: "offset", presentation: "view", Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+
+    try {
+      const { result } = renderHook(
+        () => ({ layout: useLayoutPort(), navigation: useNavigation() }),
+        { wrapper: FullProviderWrapper },
+      );
+
+      // Navigate center to unbound #Ops, then to separate view review-home.
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-conversation",
+          params: { mode: "thread", target: "Ops" },
+          title: "# Ops",
+        });
+      });
+      const initialOpsId = result.current.layout.state.regions.main.activeSurfaceId!;
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "review-home",
+          params: {},
+          title: "Review Home",
+        });
+      });
+      // Close the initial unbound center pane and mount a floated name-only bound #Ops pane
+      // (the layout name-only fallback path in findCrossRegionMatch).
+      act(() => {
+        result.current.layout.closeSurface(initialOpsId);
+        const floatedBoundId = result.current.layout.openSurface({
+          kind: "extension",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-conversation",
+          regionAffinity: "right",
+          placement: "tab",
+          title: "Ops Floating",
+          params: { mode: "thread", target: "Ops" },
+          chatBinding: {
+            resolverId: "lens.nexus.conversation",
+            target: { mode: "thread", channel: "Ops" },
+          },
+        });
+        result.current.layout.floatSurface(floatedBoundId);
+      });
+      const floatedId = result.current.layout.state.floating[0]!.ref.surfaceId;
+      expect(result.current.layout.state.surfaces[floatedId]?.title).toBe("Ops Floating");
+
+      // Center Back restores #Ops in center without touching or focusing the floated name-only pane.
+      act(() => result.current.navigation.back());
+      const state = result.current.layout.state;
+      const activeCenter = state.surfaces[state.regions.main.activeSurfaceId ?? ""];
+      expect(activeCenter?.params?.target).toBe("Ops");
+      expect(activeCenter?.id).not.toBe(floatedId);
+      expect(state.surfaces[floatedId]?.title).toBe("Ops Floating");
+      expect(state.floating.map((o) => o.ref.surfaceId)).toEqual([floatedId]);
+      expect(result.current.navigation.canGoForward).toBe(true);
     } finally {
       await extension.dispose();
     }

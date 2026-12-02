@@ -20,6 +20,7 @@ export const OPEN_INPUT_FIELD_POLICY = {
   companionOf: { class: "registered-carried" },
   contextScopeBinding: { class: "per-open" },
   dedupeParams: { class: "per-open" },
+  ignoreFloatingMatch: { class: "per-open" },
   terminalBinding: { class: "per-open" },
   detachable: { class: "registered-carried" },
   exit: { class: "per-open" },

@@ -22,6 +22,7 @@ import { useWindowPort } from "@/stores/workbench/windows";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { fireUserAction } from "@/stores/userActions";
 import type { TileNode, WorkbenchLayoutState } from "@/ui/workbench/protocol/tiling";
+import { registerTitlebarSlot } from "./titlebarSlots";
 
 function treeHasSurface(node: TileNode | null | undefined, predicate: (surfaceId: string) => boolean): string | null {
   if (!node) return null;
@@ -214,6 +215,12 @@ export function TitleBar({
         </DropdownMenuContent>
       </DropdownMenu>
 
+      {/* v23: rail toggle, Back and Forward (portaled from the app header). */}
+      <div
+        className="lens-shell-titlebar-slot"
+        data-titlebar-slot="start"
+        ref={(element) => registerTitlebarSlot("start", element)}
+      />
       <div className="u-row lens-shell-titlebar-crumbs">
         {contract.breadcrumbs.profile && (
           <Chip onClick={onProfileClick} title="Active profile">
@@ -240,6 +247,13 @@ export function TitleBar({
       </div>
 
       <div className="u-flex-1" data-tauri-drag-region />
+
+      {/* v23: the side-panel toggle (portaled from the app header). */}
+      <div
+        className="lens-shell-titlebar-slot"
+        data-titlebar-slot="end"
+        ref={(element) => registerTitlebarSlot("end", element)}
+      />
 
       <div className="u-row">
         {contract.windowControls.map((control) => {

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { HeaderIcon, RightPanelToggleIcon } from "./HeaderIcons";
+import { TitlebarPortal } from "../titlebarSlots";
 
 type HeaderSideControlsProps = {
   children?: ReactNode;
@@ -38,6 +39,9 @@ export function HeaderSideControls({
         >
           {children}
         </div>
+        {/* v23: the side-panel toggle sits in the title bar (no control on a
+            plate's corner); in place when there is no title bar. */}
+        <TitlebarPortal slot="end">
         {sideOpen || freezeSideHeader ? (
           <div className="lens-header-pill-group lens-header-side-actions">
             {/* One expand per pane: the frame row's expand (Earl 2026-11-25,
@@ -53,6 +57,7 @@ export function HeaderSideControls({
             </HeaderIcon>
           </div>
         )}
+        </TitlebarPortal>
       </div>
     </div>
   );

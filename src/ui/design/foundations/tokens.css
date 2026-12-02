@@ -203,9 +203,11 @@
        there) paints the plate's tone, and sticky rows still cover what scrolls
        under them. --lens-stage-base captures the root background once. */
     --lens-stage-base: var(--lens-bg-primary);
-    --lens-plate-rail: color-mix(in srgb, var(--lens-stage-base) 96.4%, var(--lens-text-primary));
-    --lens-plate-center: color-mix(in srgb, var(--lens-stage-base) 97%, var(--lens-text-primary));
-    --lens-plate-side: color-mix(in srgb, var(--lens-stage-base) 94.6%, var(--lens-text-primary));
+    /* Glass: plates clearly lifted off the darker lit stage (gate 1 fix 4,
+       matched to v27: stage ~5/255, plates ~14/255). */
+    --lens-plate-rail: color-mix(in srgb, var(--lens-stage-base) 94.5%, var(--lens-text-primary));
+    --lens-plate-center: color-mix(in srgb, var(--lens-stage-base) 94.5%, var(--lens-text-primary));
+    --lens-plate-side: color-mix(in srgb, var(--lens-stage-base) 94.5%, var(--lens-text-primary));
     --lens-plate-rim: inset 0 1px 0 rgb(255 255 255 / 0.085), inset 0 0 0 1px rgb(255 255 255 / 0.05);
     --lens-plate-lift: 0 14px 34px -18px rgb(0 0 0 / 0.95);
     --lens-plate-top-light: linear-gradient(180deg, rgb(255 255 255 / 0.04) 0%, rgb(255 255 255 / 0.01) 120px, transparent 260px);
@@ -217,10 +219,11 @@
 
   /* Matte finish: same plate geometry, flat solid fills, no bloom or lift. */
   :root[data-surface="matte"] {
-    --lens-stage-bg: var(--lens-bg-primary);
+    /* Matte: flat, solid, near-black (v27: stage ~2/255, plates 5-7/255). */
+    --lens-stage-bg: color-mix(in srgb, var(--lens-stage-base) 99.2%, var(--lens-text-primary));
     --lens-plate-rail: color-mix(in srgb, var(--lens-stage-base) 97.2%, var(--lens-text-primary));
-    --lens-plate-center: color-mix(in srgb, var(--lens-stage-base) 99.2%, var(--lens-text-primary));
-    --lens-plate-side: color-mix(in srgb, var(--lens-stage-base) 97.6%, var(--lens-text-primary));
+    --lens-plate-center: color-mix(in srgb, var(--lens-stage-base) 98%, var(--lens-text-primary));
+    --lens-plate-side: color-mix(in srgb, var(--lens-stage-base) 98%, var(--lens-text-primary));
     --lens-plate-rim: inset 0 0 0 1px color-mix(in srgb, var(--lens-text-primary) 7%, transparent);
     --lens-plate-lift: none;
     --lens-plate-top-light: none;

@@ -60,6 +60,7 @@ import { runSurfaceFrameAction } from "@/ui/workbench/frame/useSurfaceFrameHotke
 import { paneTabShortcutTarget, paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
 import type { LayoutPort } from "@/ports";
 import { HeaderNavigationControls } from "./header/HeaderNavigationControls";
+import { TitlebarPortal } from "./titlebarSlots";
 import { HeaderSideControls } from "./header/HeaderSideControls";
 import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
 import {
@@ -443,15 +444,17 @@ export function AppHeader() {
         >
           <div aria-hidden="true" className="lens-header-divider" />
           <div className="lens-header-edge-slot lens-header-edge-slot-start">
-            <HeaderNavigationControls
-              canGoBack={canGoBack}
-              canGoForward={canGoForward}
-              onBack={back}
-              onForward={forward}
-              onToggleRail={onToggleRail}
-              railOpen={railPanelExpanded}
-              railToggleDisabled={leftRailLocked}
-            />
+            <TitlebarPortal slot="start">
+              <HeaderNavigationControls
+                canGoBack={canGoBack}
+                canGoForward={canGoForward}
+                onBack={back}
+                onForward={forward}
+                onToggleRail={onToggleRail}
+                railOpen={railPanelExpanded}
+                railToggleDisabled={leftRailLocked}
+              />
+            </TitlebarPortal>
           </div>
 
           <div className="lens-header-main-strip lens-header-main-strip-padded">
@@ -489,15 +492,17 @@ export function AppHeader() {
         style={headerStyle}
       >
         <div className="lens-header-edge-slot lens-header-edge-slot-start">
-          <HeaderNavigationControls
-            canGoBack={canGoBack}
-            canGoForward={canGoForward}
-            onBack={back}
-            onForward={forward}
-            onToggleRail={onToggleRail}
-            railOpen={railPanelExpanded}
-            railToggleDisabled={leftRailLocked}
-          />
+          <TitlebarPortal slot="start">
+            <HeaderNavigationControls
+              canGoBack={canGoBack}
+              canGoForward={canGoForward}
+              onBack={back}
+              onForward={forward}
+              onToggleRail={onToggleRail}
+              railOpen={railPanelExpanded}
+              railToggleDisabled={leftRailLocked}
+            />
+          </TitlebarPortal>
         </div>
       </div>
     );
@@ -609,15 +614,17 @@ export function AppHeader() {
             via --rail-width so the title lands at the rail's right edge
             (matching the panel boundary below). When closed, the section
             collapses to fit-content and the title hugs the nav buttons. */}
-          <HeaderNavigationControls
-            canGoBack={canGoBack}
-            canGoForward={canGoForward}
-            onBack={back}
-            onForward={forward}
-            onToggleRail={onToggleRail}
-            railOpen={railPanelExpanded}
-            railToggleDisabled={leftRailLocked}
-          />
+          <TitlebarPortal slot="start">
+            <HeaderNavigationControls
+              canGoBack={canGoBack}
+              canGoForward={canGoForward}
+              onBack={back}
+              onForward={forward}
+              onToggleRail={onToggleRail}
+              railOpen={railPanelExpanded}
+              railToggleDisabled={leftRailLocked}
+            />
+          </TitlebarPortal>
         </div>
 
         <div className="lens-header-main-strip">
@@ -638,6 +645,28 @@ export function AppHeader() {
                   </div>
                 }
                 extraTools={mainRightControls}
+                beforeCapsule={
+                  inspectAvailable ? (
+                    // v23 A-003: the chat's ⓘ Brief, right of the header,
+                    // washed while the Brief is the rail's showing tab.
+                    <IconButton
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      className="lens-header-button lens-header-brief-button"
+                      aria-label="Session brief"
+                      aria-pressed={inspectorActive}
+                      title="Session brief"
+                      data-active={inspectorActive ? "true" : undefined}
+                      onClick={() => {
+                        if (inspectorSurface) layout.focusSurface(inspectorSurface.id);
+                        else inspectSession();
+                      }}
+                    >
+                      <Info className="lens-shell-glyph-sm" />
+                    </IconButton>
+                  ) : undefined
+                }
               />
             </div>
           ) : mainSplit ? null : (

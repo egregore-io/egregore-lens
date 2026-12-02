@@ -183,6 +183,8 @@ function describe(
       return {
         label: "Move to right rail",
         icon: PanelRight,
+        // v23 (B-085): the main chat lane stays in the centre. (A lone
+        // non-chat surface keeps live Lens's Move to right rail: keep-list.)
         reason: input.locked
           ? "main lane stays open"
           : input.exclusive
@@ -217,6 +219,7 @@ function describe(
       return {
         label: "Pop out",
         icon: PictureInPicture2,
+        // v23 (B-086): the Brief never floats; neither does the main chat lane.
         ...(input.inspector
           ? { reason: "the brief stays in the rail" }
           : input.locked
@@ -233,12 +236,14 @@ function describe(
       return {
         label: input.keepOpen?.kept ? "Tab kept open" : "Keep tab open",
         icon: Pin,
-        ...(input.keepOpen ? (input.keepOpen.kept ? { reason: "already kept" } : {}) : { reason: "this tab stays open" }),
+        // v23 (B-089): once kept, the row reads "Tab kept open", disabled.
+        ...(input.keepOpen ? (input.keepOpen.kept ? { reason: "this tab stays open" } : {}) : { reason: "this tab stays open" }),
       };
     case "close":
       return {
         label: input.closeLabel ?? "Close",
         icon: X,
+        // v23 (A-017): the main chat lane cannot be closed.
         ...(input.locked ? { reason: "main lane stays open" } : {}),
       };
     case "close-others":

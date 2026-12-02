@@ -396,6 +396,8 @@ export type SurfaceFrameRowProps = Omit<HTMLAttributes<HTMLElement>, "title"> & 
   /** v23 rail strip seat: the tab already names the pane, so the row draws
    *  only its items and the corner capsule. */
   showIdentity?: boolean;
+  /** Controls drawn just before the corner capsule (v23: the main chat's ⓘ Brief). */
+  beforeCapsule?: ReactNode;
 };
 
 export function SurfaceFrameRow({
@@ -411,6 +413,7 @@ export function SurfaceFrameRow({
   generalAlwaysVisible = false,
   onTitleDoubleClick,
   showIdentity = true,
+  beforeCapsule,
   className,
   ...rowProps
 }: SurfaceFrameRowProps) {
@@ -484,6 +487,11 @@ export function SurfaceFrameRow({
             <ItemView key={item.id} item={item} compact={compact} />
           ))}
           {extraTools}
+        </div>
+      ) : null}
+      {beforeCapsule ? (
+        <div className="lens-surface-frame-before-capsule" data-frame-before-capsule>
+          {beforeCapsule}
         </div>
       ) : null}
       {rowActions.length > 0 || hasMenu ? (

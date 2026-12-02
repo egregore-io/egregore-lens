@@ -95,8 +95,12 @@ export function surfaceFramePolicyFor({
 }): SurfaceFramePolicyInput {
   const regionId = regionOf(port, surface.id) ?? (surface.regionAffinity === "left" ? "main" : surface.regionAffinity);
   const regionTree = effectiveRegionTree(port.state, regionId, surface.id);
+  // v23 (B-091, A-017): Close others keeps the Brief, so the Brief is never
+  // one of the "others" (and alone with the Brief, there is nothing to close).
   const siblings = regionTree
-    ? surfaceIdsInTree(regionTree).filter((id) => id !== surface.id)
+    ? surfaceIdsInTree(regionTree).filter(
+        (id) => id !== surface.id && port.state.surfaces[id]?.presentation !== "inspector",
+      )
     : [];
   const locked = surface.closePolicy === "locked";
   const inspector = surface.presentation === "inspector";

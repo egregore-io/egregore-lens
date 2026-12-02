@@ -338,6 +338,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     "preview placement",
     "pair",
     "pair-text",
+    "pair-text-confirm-save",
     "pair-source",
     "swap",
     "swap-out",
@@ -350,6 +351,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
   ] as const)("preserves the live dirty edit and grant during %s", async (operation) => {
     const isTextOp =
       operation === "pair-text" ||
+      operation === "pair-text-confirm-save" ||
       operation === "swap-out-text" ||
       operation === "unpair-companion-text" ||
       operation === "unpair-partner-text";
@@ -381,6 +383,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
       grant_id: grantId,
       reason: null,
     }));
+    const onSaveText = vi.fn(async () => deck);
 
     function StatefulSlidesEditor(props: SeatedFileEditorProps) {
       useEffect(() => {
@@ -434,7 +437,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
             grantId: "text-review",
             baseContents: file.contents,
           })}
-          onSaveFile={async () => deck}
+          onSaveFile={onSaveText}
           onBeginBinaryFileEdit={onBeginBinaryFileEdit}
           onSaveBinaryFileEdit={onSaveBinaryFileEdit}
           onDiscardBinaryFileEdit={onDiscardBinaryFileEdit}
@@ -530,7 +533,20 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
       );
       expect(dom.textContent).toContain("unsaved text");
 
-      if (operation === "pair-text") {
+      if (operation === "pair-text-confirm-save") {
+        fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+        expect(screen.getByRole("button", { name: "Save file" })).toBeTruthy();
+        act(() => port.pairSurface!(contextId, filesId, "row"));
+        const restoredConfirmation = screen.queryByRole("button", { name: "Save file" });
+        if (restoredConfirmation) {
+          fireEvent.click(restoredConfirmation);
+        } else {
+          fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+          fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+        }
+        await waitFor(() => expect(onSaveText).toHaveBeenCalledTimes(1));
+        return;
+      } else if (operation === "pair-text") {
         act(() => port.pairSurface!(contextId, filesId, "row"));
       } else if (operation === "swap-out-text") {
         act(() => port.swapSplitCompanion!(splitId, logsId));
@@ -1201,11 +1217,14 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     );
     expect(dom.textContent).toContain("secret draft");
 
-    // Suspend on session-A, then remount on session-B (non-pinned -> must NOT leak session-A's draft).
+    // Suspend on session-A, then remount on session-B (non-pinned -> writer is fenced,
+    // editor is not active, and unsaved text is retained as a Copy/Discard retired draft).
     markSurfaceSuspended("files-session-fence-md");
     mdMount.unmount();
     const mdMountB = render(textViewer("session-B"));
     expect(document.querySelector(".cm-content")?.textContent ?? "").not.toContain("secret draft");
+    expect(screen.getByRole("button", { name: "Copy kept text" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Discard kept text" })).toBeTruthy();
     mdMountB.unmount();
 
     // 2. Pinned suspended binary editor: switching session A -> B explicitly preserves the grant & dirty state.

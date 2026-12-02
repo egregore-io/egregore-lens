@@ -166,6 +166,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       reorderColumns: domain.reorderActionColumns,
       deleteColumn: domain.deleteActionColumn,
       setColumnFallback: domain.setActionColumnFallback,
+      groupIntoStory: domain.groupActionItemsIntoStory,
       listDecisions: domain.listActionDecisions,
       createDecision: domain.createActionDecision,
       updateDecisionMetadata: domain.updateActionDecisionMetadata,

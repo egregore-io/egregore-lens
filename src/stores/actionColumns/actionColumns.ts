@@ -268,14 +268,30 @@ export const isDropped = (item: { status: string; egregoreProjectId?: string | n
 /** Neither done nor dropped. */
 export const isOpen = (item: { status: string; egregoreProjectId?: string | null }) => !isDone(item) && !isDropped(item);
 
+/** What the counting rule reads of a ticket. */
+export type MetricsItem = { status: string; egregoreProjectId?: string | null; idea?: boolean | null };
+
 /**
- * Stories and subtasks (C37): the tickets every total counts, stories and
- * standalone tickets, never subtasks too. A subtask whose story is not in
- * `all` (a legacy edge) counts as its own ticket.
+ * THE counting rule (rulings 3, C-114, C-116): a ticket counts in metrics
+ * unless it is in Ideas or its column has "Count in metrics" switched off.
+ * Every aggregate obeys it alike: the board header, the quick pills, the
+ * scope counts, the Overview and the 24-hour report. The ticket stays on
+ * the board (an uncounted column) or in Ideas, browseable, either way. A
+ * column not read yet, or an id the board lacks, counts (nothing invented).
  */
-export function countedActionItems<T extends { id: string; parent_id?: string | null }>(items: readonly T[], all: readonly T[] = items): T[] {
+export function countsInMetrics(item: MetricsItem): boolean {
+  if (item.idea) return false;
+  return actionColumnOf(item)?.counts_in_metrics !== false;
+}
+
+/**
+ * The tickets every total counts: stories and standalone tickets, never
+ * subtasks too (C37), and only those `countsInMetrics` keeps. A subtask
+ * whose story is not in `all` (a legacy edge) counts as its own ticket.
+ */
+export function countedActionItems<T extends { id: string; parent_id?: string | null } & MetricsItem>(items: readonly T[], all: readonly T[] = items): T[] {
   const ids = new Set(all.map((item) => item.id));
-  return items.filter((item) => !item.parent_id || !ids.has(item.parent_id));
+  return items.filter((item) => (!item.parent_id || !ids.has(item.parent_id)) && countsInMetrics(item));
 }
 
 /** The first column of a kind in a scope (for a "done" shortcut), or null. */

@@ -1,0 +1,157 @@
+// @vitest-environment jsdom
+// Story 4 in the real project board (rulings 3, C-109 to C-116): Ideas is the
+// board's uncounted place (jot, note, Promote to a ticket, story or epic in a
+// chosen column, discard; Move to Ideas from a ticket's menu), and a column
+// switched out of metrics leaves the board header and the quick pills alike.
+// Store, columns, decoder and bridge are real; the backend is the fake.
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
+import { builtInColumns } from "@/stores/actionColumns/actionColumns";
+import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
+import { resetProjectTabBoardScopesForTest } from "@/ui/extensions/action-board/actionBoardStore";
+import { ActionBoardProjectView } from "@/ui/extensions/action-board/ActionBoardSurface";
+import { installLensRuntime } from "../LensRuntimeProvider";
+import { createTestRuntime } from "../implementations/testRuntime";
+import * as domain from "../implementations/tauriDomains";
+import type { PersistedActionItem } from "../implementations/tauriDomains";
+import { createFakeActionItemsBackend, domainActionItemsRuntime, domainCommentsRuntime } from "./__tests__/fakeActionItemsBackend";
+
+vi.mock("@/ui/extensions/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
+  useOpenTaskTabReplacing: () => null,
+  useNavigation: () => ({ to: vi.fn(), record: vi.fn() }),
+  useLayoutPortOptional: () => ({ closeRegion: vi.fn() }),
+  useOpenExtensionSurface: () => vi.fn(),
+  getMessages: async () => [],
+}));
+
+const backend = createFakeActionItemsBackend();
+
+function Bridge({ children }: { children?: ReactNode }) {
+  useGlobalAguiBridge();
+  return <>{children}</>;
+}
+
+function item(id: string, patch: Partial<PersistedActionItem> = {}): PersistedActionItem {
+  return {
+    ...EMPTY_DRAFT, id, title: id, project: "Project One", egregoreProjectId: "p1", createdAt: 1, updatedAt: 1,
+    ...patch, metadata: {},
+  } as PersistedActionItem;
+}
+
+const tab = () => within(screen.getByTestId("project-tab"));
+const rowTitles = () => Array.from(screen.getByTestId("project-tab").querySelectorAll(".lens-abl-tt")).map((node) => node.textContent);
+const updates = () => backend.state.calls.filter((call) => call.command === "projects.action_item_update");
+
+async function flush() {
+  await act(async () => {
+    for (let round = 0; round < 3; round += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+function renderTab() {
+  return render(
+    <Bridge>
+      <div data-testid="project-tab"><ActionBoardProjectView projectId="p1" projectName="Project One" /></div>
+    </Bridge>,
+  );
+}
+
+beforeEach(() => {
+  backend.reset();
+  window.localStorage.clear();
+  resetProjectTabBoardScopesForTest();
+  backend.install();
+  installLensRuntime(createTestRuntime({
+    actionItems: domainActionItemsRuntime(),
+    comments: domainCommentsRuntime(),
+    projects: { list: domain.listProjects } as unknown as ReturnType<typeof createTestRuntime>["projects"],
+  }));
+  const board = builtInColumns("p1");
+  backend.columns.set("p1", { ...board, columns: board.columns.map((column) => column.id === "in_review" ? { ...column, counts_in_metrics: false } : column) });
+  backend.table.set("a1", item("a1", { ref: "T-1", title: "Wire it", status: "todo", updatedAt: 4 }));
+  backend.table.set("a2", item("a2", { ref: "T-2", title: "Parked review", status: "in_review", updatedAt: 3 }));
+  backend.table.set("a3", item("a3", { ref: "T-3", title: "Ship it", status: "in_progress", updatedAt: 2 }));
+  backend.table.set("i1", item("i1", { ref: "T-4", title: "Pin a hover card", status: "todo", idea: true, updatedAt: 1 }));
+});
+
+afterEach(async () => {
+  cleanup();
+  await flush();
+  delete window.lensElectron;
+  vi.restoreAllMocks();
+});
+
+describe("the project board: one counting rule", () => {
+  it("leaves the uncounted column and Ideas out of the header and the quick pills, and keeps the ticket on the board", async () => {
+    renderTab();
+    await waitFor(() => expect(rowTitles()).toContain("Parked review"));
+    expect(rowTitles()).not.toContain("Pin a hover card");
+    await waitFor(() => expect(tab().getByRole("button", { name: "All: 2 counted" })).toBeTruthy());
+    expect(tab().getByRole("button", { name: "All: 2 counted" }).getAttribute("title")).toBe("1 more in columns left out of metrics");
+    expect(tab().getByRole("button", { name: "0 in review" })).toBeTruthy();
+    const review = screen.getByTestId("project-tab").querySelector('[data-group="in_review"]') as HTMLElement;
+    expect(within(review).getByText("not counted")).toBeTruthy();
+  });
+});
+
+describe("Ideas", () => {
+  it("opens from the Ideas door with its count, and jots a line into this project", async () => {
+    renderTab();
+    const door = await waitFor(() => {
+      const button = tab().getByRole("button", { name: /Ideas/ });
+      expect(button.textContent).toContain("1");
+      return button;
+    });
+    fireEvent.click(door);
+    expect(door.getAttribute("aria-pressed")).toBe("true");
+    expect(tab().getByText("Pin a hover card")).toBeTruthy();
+    expect(tab().getByText("never counted")).toBeTruthy();
+    const input = tab().getByRole("textbox", { name: "New idea" });
+    fireEvent.change(input, { target: { value: "Agents react with an emoji" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(tab().getByText("Agents react with an emoji")).toBeTruthy());
+    const created = backend.state.calls.find((call) => call.command === "projects.action_item_create")!;
+    expect(created.args.item).toMatchObject({ title: "Agents react with an emoji", idea: true, egregoreProjectId: "p1" });
+  });
+
+  it("promotes an idea to a story in a chosen column, and discards another", async () => {
+    backend.table.set("i2", item("i2", { ref: "T-5", title: "Drop me", idea: true, updatedAt: 0 }));
+    renderTab();
+    fireEvent.click(await waitFor(() => tab().getByRole("button", { name: /Ideas/ })));
+    await waitFor(() => expect(tab().getByText("Drop me")).toBeTruthy());
+    const row = tab().getByText("Pin a hover card").closest("li")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Promote" }));
+    const panel = within(screen.getByRole("dialog", { name: "Promote Pin a hover card" }));
+    fireEvent.click(panel.getByRole("radio", { name: /Story/ }));
+    // Only open columns are offered.
+    expect(panel.queryByRole("radio", { name: "Done" })).toBeNull();
+    fireEvent.click(panel.getByRole("radio", { name: "In Progress" }));
+    fireEvent.click(panel.getByRole("button", { name: "Create story" }));
+    await waitFor(() => expect(updates().at(-1)?.args).toMatchObject({ id: "i1", patch: { idea: false, kind: "story", status: "in_progress" } }));
+    fireEvent.click(tab().getByRole("button", { name: "Discard Drop me" }));
+    await waitFor(() => expect(backend.table.has("i2")).toBe(false));
+  });
+
+  it("keeps a note on an idea", async () => {
+    renderTab();
+    fireEvent.click(await waitFor(() => tab().getByRole("button", { name: /Ideas/ })));
+    fireEvent.click(await waitFor(() => tab().getByRole("button", { name: "Pin a hover card" })));
+    const note = tab().getByRole("textbox", { name: "Note for Pin a hover card" });
+    fireEvent.change(note, { target: { value: "Could reuse the report data." } });
+    fireEvent.blur(note);
+    await waitFor(() => expect(updates().at(-1)?.args).toMatchObject({ id: "i1", patch: { description: "Could reuse the report data." } }));
+  });
+
+  it("takes a ticket off the board from its row menu: Move to Ideas", async () => {
+    renderTab();
+    await waitFor(() => expect(rowTitles()).toContain("Wire it"));
+    const row = screen.getByTestId("project-tab").querySelector('[data-ticket="a1"]') as HTMLElement;
+    fireEvent.keyDown(within(row).getByRole("button", { name: "More actions for Wire it" }), { key: "Enter" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Move to Ideas" }));
+    await waitFor(() => expect(updates().at(-1)?.args).toMatchObject({ id: "a1", patch: { idea: true } }));
+    await waitFor(() => expect(rowTitles()).not.toContain("Wire it"));
+  });
+});

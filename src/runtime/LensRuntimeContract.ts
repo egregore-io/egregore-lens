@@ -166,6 +166,8 @@ export interface LensActionItemsRuntime {
   reorderColumns: typeof Domain.reorderActionColumns;
   deleteColumn: typeof Domain.deleteActionColumn;
   setColumnFallback: typeof Domain.setActionColumnFallback;
+  /** Group existing tickets into a new story in one write (optional: an older runtime has no door). */
+  groupIntoStory?: typeof Domain.groupActionItemsIntoStory;
   /** Decisions (C43): insert-only create, revision-checked transitions, bounded pages. */
   listDecisions: typeof Domain.listActionDecisions;
   createDecision: typeof Domain.createActionDecision;

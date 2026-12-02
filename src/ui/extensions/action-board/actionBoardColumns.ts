@@ -35,6 +35,22 @@ export {
   type ActionColumnsResult,
 } from "@/ui/extensions/host";
 
+import { countedActionItems as countedThroughStore } from "@/ui/extensions/host";
+
+/**
+ * The one counting rule for one ticket (rulings 3, C-114, C-116): false in
+ * Ideas or in a column with "Count in metrics" off. It is the store's rule,
+ * read through `countedActionItems`, the door every aggregate already uses.
+ */
+export function countsInMetrics(item: { id: string; parent_id?: string | null; status: string; egregoreProjectId?: string | null; idea?: boolean | null }): boolean {
+  return countedThroughStore([{ ...item, parent_id: null }]).length === 1;
+}
+
+/** On the board (any view): everything not in Ideas. */
+export function onBoard(item: { idea?: boolean | null }): boolean {
+  return !item.idea;
+}
+
 export function itemScope(item: { egregoreProjectId?: string | null }): string {
   return item.egregoreProjectId || "";
 }

@@ -290,6 +290,13 @@ _COLUMN_OBJECTS: tuple[tuple[str, str, str], ...] = (
         )
         """,
     ),
+    # "Count in metrics" per column: NULL (every row stored before the flag)
+    # and 1 are counted, 0 is not. Its tickets stay on the board either way.
+    (
+        "column",
+        "action_columns.counts_in_metrics",
+        "ALTER TABLE action_columns ADD COLUMN counts_in_metrics INTEGER",
+    ),
 )
 
 # Ticket updates (T-278): append-only progress log per action item, apart from

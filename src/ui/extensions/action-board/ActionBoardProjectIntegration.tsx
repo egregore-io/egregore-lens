@@ -157,7 +157,7 @@ export function ActionBoardProjectIntegrationView({
   const projectItems = useMemo(
     () =>
       items
-        .filter((item) => item.egregoreProjectId === projectId)
+        .filter((item) => item.egregoreProjectId === projectId && !item.idea)
         .map((row) => ({ ...row, status: optimisticStages.get(row.id) ?? row.status })),
     [items, optimisticStages, projectId],
   );

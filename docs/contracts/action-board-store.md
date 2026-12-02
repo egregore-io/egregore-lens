@@ -300,6 +300,44 @@ nothing enumerates other projects' columns for them.
   - a refusal leaves no ticket, keeps the capture open and shows the store's
     message.
 
+## Count in metrics and Ideas (redesign iteration 2)
+
+Rulings of 2 Dec 2026 (Earl): Later is out of every count and lives in Ideas;
+the user's own columns carry a "Count in metrics" switch.
+
+- **The column flag.** `action_columns.counts_in_metrics INTEGER` (additive,
+  nullable). `NULL` (every row stored before the flag) and `1` are counted;
+  `0` is not. Served as `ActionColumn.counts_in_metrics: bool` (default
+  `true`; a built-in scope reads `true`). `action_column_create` and
+  `action_column_update` take an optional `counts_in_metrics: bool`; other
+  edits keep it; an update that changes it reports `countsInMetrics` in its
+  `{kind: "column", change: "updated"}` event. Turning it off never moves or
+  hides a ticket: the column and its tickets stay on the board, marked "not
+  counted".
+- **Ideas.** `ActionItem.idea: bool` (in `item_json`, default `false`). An
+  idea is a record like any ticket (it keeps its id, alias, updates and
+  discussion), off every board view (List, Board, Calendar) and out of every
+  count until it is promoted. Rules, checked in the write transaction:
+  - an idea has no story: creating one with a parent is refused; moving a
+    subtask into Ideas detaches it in the same write (an echoed parent, as
+    the board sends whole items, is not a request; naming another parent is
+    refused);
+  - a story with subtasks cannot move into Ideas (detach or move them first);
+  - an idea cannot be a parent (adding a subtask under it is refused).
+  Promote is one update: `{idea: false, kind, status}` (a column of the
+  idea's board). Discard is the ordinary delete.
+- **The one counting rule.** `countsInMetrics(item)` in
+  `src/stores/actionColumns/actionColumns.ts`: false when the ticket is in
+  Ideas or its column has the flag off; a column not read yet, or an id the
+  board lacks, counts (nothing is invented). `countedActionItems(items, all)`
+  applies it after the subtask rule (stories and standalone tickets only), so
+  every aggregate that already counted through it obeys it alike: the board
+  header, the quick pills ("All" by `countedActionItems`; Needs you, In
+  review, Blocked and Stale skip uncounted tickets and a pill filter never
+  shows one), the scope rail's counts, the Overview panel's rows and the
+  dashboard widget. The Control Center Overview and the 24-hour report read
+  the same helper.
+
 ## Stories and subtasks
 
 A board card is a user story; the slices it is delivered in are its
@@ -462,6 +500,34 @@ the same verbs):
   `waiting_on: "user"`. The project status digest's sample rows carry each
   ticket's column `kind` beside its `status` id (a custom column's id says
   nothing on its own).
+
+## Kinds and Group into a story (redesign iteration 2)
+
+Ruling 2 (Earl, 2 Dec 2026): epic, story and ticket are one record with a
+kind. There is no story table.
+
+- **Kind.** `ActionItem.kind` is `epic`, `story` or `ticket` (in `item_json`;
+  a row from before the field, or any other value, reads `ticket`). An
+  explicit unknown kind on create or update is refused. Every kind has the
+  same core (column, owner, discussion, links, subtasks by `parent_id`, one
+  level, as above).
+- **What holds subtasks.** For grouping and progress a record is a story when
+  its kind is `story` or `epic`, or when it has subtasks on the board (an
+  older parent ticket). Progress for Group by Stories (C-105): subtasks in a
+  review or done column, out of those not dropped.
+- **Group into a story** (C-107): `projects.action_items_group_into_story
+  {project_id, title, item_ids, status?}` → `{story, items}`, bound as
+  `actionItems.groupIntoStory` (optional on the runtime: a runtime without it
+  refuses in the board with nothing sent). One write transaction creates a
+  record of kind `story` (title 1 to 300 characters, the given column of the
+  project's board or its start column) and sets each picked ticket's
+  `parent_id` to it. Each ticket keeps its id, alias, column, updates and
+  discussion. Refused as a whole, writing and sending nothing, when no ticket
+  or a repeated one is given, or a ticket is missing, of another project, in
+  Ideas, a story or epic, or has subtasks of its own. On commit it emits one
+  `action_items_changed {id: <story>, created: true, grouped: [ids]}`. The
+  renderer store applies the answer only on the visit it was sent on
+  (`groupActionBoardItemsIntoStory`).
 
 ## Comment threads on tasks
 
@@ -716,8 +782,18 @@ an instance differs only in where its UI state lives.
 
 ## Projects view
 
-The fourth view (`view=projects`, a restorable route value like `list`,
-`kanban` and `calendar`) is one outline over every project
+**Retired from the board (redesign iteration 2, C-094).** The board's views
+are List, Board and Calendar (and Ideas, the uncounted place); Projects
+Center is the separate destination for every project. An old `view=projects`
+route opens the List. The outline and projects-source modules below are kept
+(with their tests) for reuse; the view component and its seat are gone. The
+project board's one toolbar (C-095) holds search, the quick pills (All with
+its count, Need you, In review, Blocked, Stale) and one Filter menu, the Ideas
+door, List / Board / Calendar, the List's grouping (Status, Stories, Owner,
+Priority) and New ticket.
+
+What follows describes the view as it was. The fourth view (`view=projects`,
+a restorable route value like `list`, `kanban` and `calendar`) was one outline over every project
 (`ActionBoardProjectsView.tsx`; grouping in `actionBoardProjectsOutline.ts`).
 
 - Projects, in the app's project order, come through the bundled-extension

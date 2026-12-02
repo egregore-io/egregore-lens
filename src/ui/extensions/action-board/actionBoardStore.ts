@@ -19,6 +19,8 @@ import type {
   ActionTrackCreateInput,
   ActionTrackDeleteResult,
   ActionTrackUpdateInput,
+  ActionItemsGroupIntoStoryInput,
+  ActionItemsGroupIntoStoryResult,
 } from "@/runtime/types/projects";
 import {
   BoardGestureRefused,
@@ -594,6 +596,36 @@ export async function createActionBoardItem(
     if (currentBoardOwner() !== owner || (sentOn && !isBoardVisitCurrent(sentOn))) throw new OwnerRetiredError(created);
     applyReply(owner, item.id, order, created);
     return created;
+  } finally {
+    endPersist();
+  }
+}
+
+/**
+ * Group existing tickets into a new story (C-107, ruling 2): one write that
+ * creates the story and re-parents the tickets, or refuses as a whole and
+ * changes nothing. Its answer (the story and the tickets as stored) enters
+ * the cache only on the visit it was sent on.
+ */
+export async function groupActionBoardItemsIntoStory(
+  input: ActionItemsGroupIntoStoryInput,
+  visit?: BoardVisit,
+): Promise<ActionItemsGroupIntoStoryResult> {
+  if (visit && !isBoardVisitCurrent(visit)) throw new OwnerRetiredError(null);
+  const sentOn = visit ?? currentBoardVisit();
+  const owner = sentOn?.door ?? currentBoardOwner();
+  if (!owner?.groupIntoStory) {
+    throw new BoardGestureRefused("Grouping into a story is not available in this window: nothing was changed.", false);
+  }
+  const orders = new Map(input.item_ids.map((id) => [id, sendWrite(owner, id)]));
+  beginPersist();
+  try {
+    const result = await owner.groupIntoStory(input);
+    if (isBoardVisitCurrent(sentOn)) {
+      applyReply(owner, result.story.id, sendWrite(owner, result.story.id), result.story);
+      for (const item of result.items) applyReply(owner, item.id, orders.get(item.id) ?? sendWrite(owner, item.id), item);
+    }
+    return result;
   } finally {
     endPersist();
   }

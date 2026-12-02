@@ -60,8 +60,10 @@ describe("action item track normalisation", () => {
 });
 
 describe("action board views", () => {
-  it("restores the Projects view from its route param and falls back to the list", () => {
-    expect(getActionBoardRouteState({ view: "projects" }).view).toBe("projects");
+  // Adapted (iteration 2, C-094): the Projects view is retired; its old route opens the List. Ideas is a view.
+  it("restores a view from its route param and falls back to the list", () => {
+    expect(getActionBoardRouteState({ view: "projects" }).view).toBe("list");
+    expect(getActionBoardRouteState({ view: "ideas" }).view).toBe("ideas");
     expect(getActionBoardRouteState({ view: "kanban" }).view).toBe("kanban");
     expect(getActionBoardRouteState({ view: "outline" }).view).toBe("list");
     expect(getActionBoardRouteState({}).view).toBe("list");

@@ -15,6 +15,7 @@
  * No port interfaces are mocked — only the runtime infrastructure.
  */
 import { vi, describe, expect, it, beforeEach, afterEach } from "vitest";
+import { EXEMPT_LAYOUT_BOOTSTRAP } from "@/ui/workbench/contracts/conformanceGate";
 
 // ── minimal stub runtime ──────────────────────────────────────────────────────
 const noopAsync = async () => {};
@@ -620,6 +621,146 @@ describe("useNavigation", () => {
         section: "accounts",
       });
       expect(result.current.layout.state.regions.right.activeSurfaceId).not.toBe(cliProxyId);
+    } finally {
+      await extension.dispose();
+    }
+  });
+
+  it("moves a bound channel already open in the right rail to main without duplicating or corrupting a bound legacy main conversation", async () => {
+    const extension = registerBundledExtension(
+      {
+        id: "lens.nexus",
+        name: "Nexus",
+        description: "Nexus test extension",
+        status: "installed",
+        Icon: () => null,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "nexus-conversation",
+          label: "Nexus",
+          description: "Nexus conversation",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "under",
+          presentation: "chat",
+          restorableParams: ["mode", "target", "gatewayUrl", "threadId", "agentId", "sessionId"],
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+
+    try {
+      const { result } = renderHook(
+        () => ({ layout: useLayoutPort(), navigation: useNavigation() }),
+        { wrapper: FullProviderWrapper },
+      );
+
+      const channelBinding = {
+        resolverId: "lens.nexus.conversation",
+        target: {
+          mode: "thread",
+          gatewayUrl: "http://127.0.0.1:4100",
+          target: "Nexus",
+          threadId: "t_nexus_1",
+        },
+      };
+      const legacySessionBinding = {
+        resolverId: "lens.nexus.conversation",
+        target: {
+          mode: "session",
+          gatewayUrl: "http://127.0.0.1:4100",
+          agentId: "a_legacy",
+          sessionId: "s_legacy",
+        },
+      };
+
+      // Open #Nexus as a bound tab in the right rail + a bound legacy main conversation.
+      let rightChannelId = "";
+      act(() => {
+        rightChannelId = result.current.layout.openSurface({
+          kind: "extension",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-conversation",
+          regionAffinity: "right",
+          placement: "tab",
+          title: "# Nexus",
+          params: {
+            mode: "thread",
+            target: "Nexus",
+            gatewayUrl: "http://127.0.0.1:4100",
+            threadId: "t_nexus_1",
+          },
+          chatBinding: channelBinding,
+        });
+        result.current.layout.openSurface({
+          kind: "extension",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-conversation",
+          surfaceId: "extension:lens.nexus:nexus-conversation:main",
+          regionAffinity: "main",
+          placement: "tab",
+          navProvenance: EXEMPT_LAYOUT_BOOTSTRAP,
+          title: "legacy-agent",
+          params: {
+            mode: "session",
+            target: "legacy-agent",
+            gatewayUrl: "http://127.0.0.1:4100",
+            agentId: "a_legacy",
+            sessionId: "s_legacy",
+          },
+          chatBinding: legacySessionBinding,
+        });
+      });
+
+      expect(result.current.layout.state.surfaces[rightChannelId]?.regionAffinity).toBe("right");
+
+      // Clicking a #Nexus channel reference chip (unbound) must NOT corrupt the legacy bound surface.
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-conversation",
+          params: { mode: "thread", target: "Nexus" },
+          title: "# Nexus",
+        });
+      });
+      const legacySurface =
+        result.current.layout.state.surfaces["extension:lens.nexus:nexus-conversation:main"];
+      expect(legacySurface?.params?.mode).toBe("session");
+      expect(legacySurface?.chatBinding).toEqual(legacySessionBinding);
+      const chipSurfaceId = result.current.layout.state.regions.main.activeSurfaceId!;
+      expect(chipSurfaceId).not.toBe("extension:lens.nexus:nexus-conversation:main");
+      expect(result.current.layout.state.surfaces[chipSurfaceId]?.chatBinding).toBeUndefined();
+
+      // Clicking #Nexus in the left rail (bound) moves the existing right-rail tab into main cleanly.
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-conversation",
+          params: {
+            mode: "thread",
+            target: "Nexus",
+            gatewayUrl: "http://127.0.0.1:4100",
+            threadId: "t_nexus_1",
+          },
+          title: "# Nexus",
+          chatBinding: channelBinding,
+        });
+      });
+
+      expect(result.current.layout.state.regions.main.activeSurfaceId).toBe(rightChannelId);
+      expect(result.current.layout.state.surfaces[rightChannelId]?.regionAffinity).toBe("main");
+      expect(result.current.layout.state.surfaces[rightChannelId]?.params).toEqual({
+        mode: "thread",
+        target: "Nexus",
+        gatewayUrl: "http://127.0.0.1:4100",
+        threadId: "t_nexus_1",
+      });
+      expect(result.current.layout.state.surfaces[rightChannelId]?.chatBinding).toEqual(channelBinding);
+      expect(result.current.layout.state.regions.right.activeSurfaceId).not.toBe(rightChannelId);
     } finally {
       await extension.dispose();
     }

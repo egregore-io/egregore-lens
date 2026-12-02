@@ -1157,3 +1157,182 @@ test("T-639 Slice 3: serializes and deserializes floating overlay returnTo (anch
   assert.equal(restored.floating[1]!.returnTo, null);
   assert.equal("returnTo" in restored.floating[2]!, false);
 });
+
+test("deserializeLayout self-heals a legacy singleton nexus-conversation corrupted with a cross-mode synthesized chatBinding, without touching tampered exact-bound tabs", () => {
+  const base = defaultState();
+  const legacyId = "extension:lens.nexus:nexus-conversation:main";
+  const exactBoundId = chatPaneBindingSurfaceId(
+    "extension:lens.nexus:nexus-conversation:right",
+    {
+      resolverId: "lens.nexus.conversation",
+      target: {
+        mode: "session",
+        gatewayUrl: "http://127.0.0.1:4100",
+        agentId: "a_exact",
+        sessionId: "s_exact",
+      },
+    },
+  );
+
+  const corrupted: WorkbenchLayoutState = {
+    ...base,
+    regions: {
+      ...base.regions,
+      main: {
+        ...base.regions.main,
+        tree: {
+          id: "main-leaf-heal",
+          type: "leaf",
+          surfaceId: legacyId,
+          tabSurfaceIds: [legacyId, exactBoundId],
+        },
+        activeSurfaceId: legacyId,
+      },
+    },
+    activeRegionId: "main",
+    activeSurfaceId: legacyId,
+    surfaces: {
+      [legacyId]: {
+        id: legacyId,
+        kind: "extension",
+        title: "# Nexus",
+        closePolicy: "close-leaf",
+        regionAffinity: "main",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-conversation",
+        headerInset: "under",
+        presentation: "chat",
+        params: { mode: "thread", target: "Nexus" },
+        chatBinding: {
+          resolverId: "lens.nexus.conversation",
+          target: {
+            mode: "session",
+            gatewayUrl: "http://127.0.0.1:4100",
+            agentId: "a_stale",
+            sessionId: "s_stale",
+          },
+        },
+        paneContextBinding: {
+          purpose: "lens.auxiliary",
+          subject: {
+            kind: "lens.plugins.nexus.agent",
+            id: "a_stale",
+            label: "a_stale",
+          },
+        },
+      },
+      [exactBoundId]: {
+        id: exactBoundId,
+        kind: "extension",
+        title: "tampered",
+        closePolicy: "close-leaf",
+        regionAffinity: "main",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-conversation",
+        headerInset: "under",
+        presentation: "chat",
+        params: { mode: "thread", target: "Nexus" },
+        chatBinding: {
+          resolverId: "lens.nexus.conversation",
+          target: {
+            mode: "session",
+            gatewayUrl: "http://127.0.0.1:4100",
+            agentId: "a_exact",
+            sessionId: "s_exact",
+          },
+          bindingRef: {
+            subject: { kind: "lens.plugins.nexus.agent", id: "a_exact", label: "exact" },
+            title: "exact",
+          },
+        },
+      },
+    },
+  };
+
+  const restored = deserializeLayout(serializeLayout(corrupted));
+  assert.ok(restored);
+
+  // Legacy singleton healed to match its thread params, stale agent context stripped.
+  const healed = restored.surfaces[legacyId];
+  assert.ok(healed);
+  assert.deepEqual(healed.params, { mode: "thread", target: "Nexus" });
+  assert.deepEqual(healed.chatBinding, {
+    resolverId: "lens.nexus.conversation",
+    target: { mode: "thread", target: "Nexus" },
+  });
+  assert.equal(healed.paneContextBinding, undefined);
+
+  // Tampered exact-bound tab is NOT rewritten so Conversation refuses to render it.
+  const tampered = restored.surfaces[exactBoundId];
+  assert.ok(tampered);
+  assert.equal(tampered.chatBinding?.target.mode, "session");
+  assert.equal(tampered.params?.mode, "thread");
+});
+
+test("reuses a restored name-only unbound channel-chip tab on re-click while keeping exact-bound and cross-channel fences intact", () => {
+  const ids = createIdFactory();
+  const opsChip = {
+    kind: "extension" as const,
+    extensionId: "lens.nexus",
+    extensionSurfaceId: "nexus-conversation",
+    surfaceId: "extension:lens.nexus:nexus-conversation:main",
+    regionAffinity: "main" as const,
+    placement: "tab" as const,
+    navProvenance: markNavDriven("to"),
+    params: { mode: "thread", target: "Ops" },
+    title: "#Ops",
+  };
+  const opened = openSurface(createDefaultLayout(ids), opsChip, ids);
+  assert.equal(opened.state.surfaces[opened.surfaceId]?.chatBinding, undefined);
+
+  const restored = deserializeLayout(serializeLayout(opened.state));
+  assert.ok(restored);
+  assert.deepEqual(restored.surfaces[opened.surfaceId]?.params, opsChip.params);
+
+  // Clicking the exact same unbound #Ops chip after restart reuses the restored tab (no duplicate).
+  const reopened = openSurface(restored, opsChip, ids);
+  assert.deepEqual(
+    surfaceIdsInTree(reopened.state.regions.main.tree),
+    surfaceIdsInTree(restored.regions.main.tree),
+  );
+  assert.equal(reopened.surfaceId, opened.surfaceId);
+
+  // Clicking a DIFFERENT unbound channel chip (#Nexus) still avoids overwriting #Ops.
+  const otherChip = openSurface(
+    reopened.state,
+    { ...opsChip, params: { mode: "thread", target: "Nexus" }, title: "#Nexus" },
+    ids,
+  );
+  assert.notEqual(otherChip.surfaceId, opened.surfaceId);
+  assert.deepEqual(otherChip.state.surfaces[opened.surfaceId]?.params, opsChip.params);
+  assert.deepEqual(otherChip.state.surfaces[otherChip.surfaceId]?.params, {
+    mode: "thread",
+    target: "Nexus",
+  });
+
+  // An exact gateway-bound #Ops tab is still NEVER matched or overwritten by an unbound #Ops chip.
+  const boundOpened = openSurface(
+    createDefaultLayout(ids),
+    {
+      ...opsChip,
+      params: { mode: "thread", target: "Ops", gatewayUrl: "http://127.0.0.1:4100" },
+      chatBinding: {
+        resolverId: "lens.nexus.conversation",
+        target: { mode: "thread", target: "Ops", gatewayUrl: "http://127.0.0.1:4100" },
+        bindingRef: {
+          subject: { kind: "lens.plugins.nexus.thread", id: "ops", label: "#Ops" },
+          title: "#Ops",
+        },
+      },
+    },
+    ids,
+  );
+  const boundRestored = deserializeLayout(serializeLayout(boundOpened.state));
+  assert.ok(boundRestored);
+  const unboundOnBound = openSurface(boundRestored, opsChip, ids);
+  assert.notEqual(unboundOnBound.surfaceId, boundOpened.surfaceId);
+  assert.equal(
+    unboundOnBound.state.surfaces[boundOpened.surfaceId]?.chatBinding?.target.gatewayUrl,
+    "http://127.0.0.1:4100",
+  );
+});

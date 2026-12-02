@@ -1073,7 +1073,12 @@ export function openSurface(
     }
   }
 
-  const surface = materializeSurface(input, regionId, ids, false);
+  const surface = materializeSurface(
+    avoidSurfaceIdCollision(input, next.surfaces, ids),
+    regionId,
+    ids,
+    false,
+  );
   const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId: surface.id };
 
   let tree: TileNode;
@@ -1263,22 +1268,95 @@ function refreshOpenedSurface(
   };
 }
 
+function avoidSurfaceIdCollision(
+  input: SurfaceOpenInput,
+  surfaces: Record<string, SurfaceInstance>,
+  ids: IdFactory,
+): SurfaceOpenInput {
+  if (!input.surfaceId || !surfaces[input.surfaceId]) return input;
+  const freshId = ids("surface");
+  return {
+    ...input,
+    surfaceId: freshId,
+    ...(input.exit?.kind === "close-surface" &&
+    input.exit.surfaceId === input.surfaceId
+      ? { exit: { ...input.exit, surfaceId: freshId } }
+      : {}),
+  };
+}
+
+function isNameOnlyNexusChatBinding(binding: ChatPaneBinding): boolean {
+  if (binding.resolverId !== NEXUS_CONVERSATION_RESOLVER_ID) return false;
+  if (binding.bindingRef !== undefined) return false;
+  const target = binding.target;
+  if (
+    target.gatewayUrl !== undefined ||
+    target.agentId !== undefined ||
+    target.sessionId !== undefined ||
+    target.threadId !== undefined ||
+    target.me !== undefined
+  ) {
+    return false;
+  }
+  return (
+    (target.mode === "thread" || target.mode === "dm" || target.mode === "session") &&
+    typeof target.target === "string" &&
+    target.target.trim().length > 0
+  );
+}
+
+function matchesProvedNameOnlyNexusConversation(
+  surface: SurfaceInstance,
+  input: SurfaceOpenInput,
+): boolean {
+  if (
+    input.chatBinding !== undefined ||
+    surface.chatBinding === undefined ||
+    surface.kind !== "extension" ||
+    input.kind !== "extension" ||
+    surface.extensionId !== NEXUS_PLUGIN_ID ||
+    input.extensionId !== NEXUS_PLUGIN_ID ||
+    surface.extensionSurfaceId !== NEXUS_CONVERSATION_SURFACE_ID ||
+    input.extensionSurfaceId !== NEXUS_CONVERSATION_SURFACE_ID
+  ) {
+    return false;
+  }
+  if (!isNameOnlyNexusChatBinding(surface.chatBinding)) return false;
+  const inputBinding = synthesizeLegacyNexusConversationBinding(input.params);
+  if (!inputBinding || !isNameOnlyNexusChatBinding(inputBinding)) return false;
+  return chatPaneBindingEquals(surface.chatBinding, inputBinding);
+}
+
 function matchesCrossRegionSurface(
   surface: SurfaceInstance,
   input: SurfaceOpenInput,
 ): boolean {
   if (input.surfaceId && surface.id === input.surfaceId) {
-    return (
-      !input.chatBinding ||
-      !surface.chatBinding ||
-      chatPaneBindingEquals(surface.chatBinding, input.chatBinding)
-    );
+    if (surface.chatBinding) {
+      const clearingNativeChat =
+        input.kind === "chat" &&
+        surface.kind === "chat" &&
+        input.sessionId !== undefined &&
+        !input.sessionId.trim() &&
+        input.chatBinding === undefined &&
+        surface.chatBinding.resolverId === EGREGORE_SESSION_RESOLVER_ID;
+      if (clearingNativeChat) return true;
+      if (matchesProvedNameOnlyNexusConversation(surface, input)) return true;
+      return Boolean(
+        input.chatBinding &&
+          chatPaneBindingEquals(surface.chatBinding, input.chatBinding),
+      );
+    }
+    return true;
   }
   if (
     input.chatBinding &&
     surface.chatBinding &&
     chatPaneBindingEquals(surface.chatBinding, input.chatBinding)
   ) {
+    return true;
+  }
+  if (matchesProvedNameOnlyNexusConversation(surface, input)) {
     return true;
   }
   if (input.kind === "chat" && surface.kind === "chat" && !surface.chatBinding) {
@@ -1464,10 +1542,14 @@ export function replaceRegionSurface(
   }
   const region = cloneRegion(state.regions[regionId]);
   const surface = materializeSurface(
-    {
-      ...input,
-      regionAffinity: regionId,
-    },
+    avoidSurfaceIdCollision(
+      {
+        ...input,
+        regionAffinity: regionId,
+      },
+      state.surfaces,
+      ids,
+    ),
     regionId,
     ids,
     regionId === "main" && input.kind === "chat",
@@ -2784,13 +2866,33 @@ function migratePersistedChatSurface(surface: SurfaceInstance): {
   if (
     next.kind === "extension" &&
     next.extensionId === NEXUS_PLUGIN_ID &&
-    next.extensionSurfaceId === NEXUS_CONVERSATION_SURFACE_ID &&
-    !next.chatBinding
+    next.extensionSurfaceId === NEXUS_CONVERSATION_SURFACE_ID
   ) {
-    const synthesized = synthesizeLegacyNexusConversationBinding(next.params);
-    if (synthesized) {
-      synthesizedBinding = true;
-      next = { ...next, chatBinding: synthesized };
+    const hasStaleSynthesizedBinding =
+      isLegacyChatSingletonSlotId(next.id) &&
+      next.chatBinding?.resolverId === NEXUS_CONVERSATION_RESOLVER_ID &&
+      next.chatBinding.bindingRef === undefined &&
+      typeof next.chatBinding.target.mode === "string" &&
+      typeof next.params?.mode === "string" &&
+      next.chatBinding.target.mode !== next.params.mode;
+    if (hasStaleSynthesizedBinding) {
+      const healed = synthesizeLegacyNexusConversationBinding(next.params);
+      synthesizedBinding = Boolean(healed);
+      const {
+        chatBinding: _staleBinding,
+        paneContextBinding: _staleContext,
+        ...rest
+      } = next;
+      next = {
+        ...rest,
+        ...(healed ? { chatBinding: healed } : {}),
+      };
+    } else if (!next.chatBinding) {
+      const synthesized = synthesizeLegacyNexusConversationBinding(next.params);
+      if (synthesized) {
+        synthesizedBinding = true;
+        next = { ...next, chatBinding: synthesized };
+      }
     }
   }
 

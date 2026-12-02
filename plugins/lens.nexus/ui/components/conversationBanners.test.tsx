@@ -400,6 +400,30 @@ describe("T-631 mounted Nexus Conversation banners", () => {
     const fallback = screen.getByTestId("nexus-side-chat-unavailable");
     expect(fallback.getAttribute("data-standalone")).toBeNull();
   });
+
+  it("applies the standalone header inset to the mismatch fallback when rendered in main under the floating app header", async () => {
+    const mounted = await mountConversation();
+    const MainConversation = makeConversation(mounted.ui);
+    render(
+      <MainConversation
+        params={{ mode: "thread", target: "Nexus" }}
+        chatBinding={{
+          resolverId: "lens.nexus.conversation",
+          target: {
+            mode: "session",
+            gatewayUrl: "http://gateway",
+            agentId: authority.agentId,
+            sessionId: authority.sessionId,
+          },
+        }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    const fallback = screen.getByTestId("nexus-side-chat-unavailable");
+    expect(fallback.getAttribute("data-standalone")).toBe("true");
+    expect(fallback.textContent).toContain("Unavailable.");
+  });
 });
 
 describe("T-640 NewChannelModal duplicate and transport error formatting", () => {

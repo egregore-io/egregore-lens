@@ -267,12 +267,14 @@ export function makeConversation(
   return function Conversation(props: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
     const framePlacement = useSurfaceFramePlacement();
+    const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
     const effectiveSurfaceRole: NexusSurfaceRole =
       defaultSurfaceRole === "side" ||
       framePlacement === "rail" ||
       framePlacement === "overlay"
         ? "side"
         : "main";
+    const needsAppHeaderInset = frameUnderAppHeader ?? effectiveSurfaceRole !== "side";
     const viewer = ui.store.cacheAuthority;
     const frameSurfaceId = useContext(SurfaceFrameContext)?.key ?? null;
     const params = props.params;
@@ -404,7 +406,11 @@ export function makeConversation(
     if (mismatched) {
       // Nothing loads: no history read, observer, composer or controls.
       return (
-        <div className="nx-main" data-testid="nexus-side-chat-unavailable">
+        <div
+          className="nx-main"
+          data-testid="nexus-side-chat-unavailable"
+          data-standalone={needsAppHeaderInset ? "true" : undefined}
+        >
           <div className="nx-banner" role="status">
             {exactThread || mode === "thread"
               ? "Unavailable. Reopen this thread from its project."

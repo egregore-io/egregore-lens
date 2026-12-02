@@ -192,6 +192,7 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
     enabled: activation.active,
     priority: activation.engaged ? "high" : "normal",
     cancelIfQueued: true,
+    retryNonce: activation.engageNonce,
   });
   const task = state?.status === "ready" && state.data.kind === "task" ? state.data.task : null;
   const stage = task ? ticketStage(task) : null;
@@ -256,6 +257,7 @@ export function DecisionChip({ alias, written = alias, referenceKind = "decision
     enabled: activation.active,
     priority: activation.engaged ? "high" : "normal",
     cancelIfQueued: true,
+    retryNonce: activation.engageNonce,
   });
   const decision = state?.status === "ready" && state.data.kind === "decision" ? state.data.decision : null;
   const chipState: ChipState | null =
@@ -339,8 +341,21 @@ export function FileChip({
       enabled: activation.active,
       priority: activation.engaged ? "high" : "normal",
       cancelIfQueued: true,
+      retryNonce: activation.engageNonce,
       ttlMs: FILE_METADATA_TTL_MS,
       missingTtlMs: FILE_MISSING_TTL_MS,
+      // A candidate-dependent result that fell back past one or more missing
+      // higher-priority candidates expires with those misses (30s) and must
+      // reacquire exact evidence before opening once expired.
+      hideExpiredWhileRevalidating: candidates.length > 0,
+      ...(candidates.length > 0
+        ? {
+            ttlForState: (resolved) =>
+              resolved.status === "ready" && resolved.data.resolvedPath === candidates[0]
+                ? FILE_METADATA_TTL_MS
+                : FILE_MISSING_TTL_MS,
+          }
+        : {}),
     },
   );
   const hasRuntimeRead = Boolean(runtime?.workspace?.readFile);

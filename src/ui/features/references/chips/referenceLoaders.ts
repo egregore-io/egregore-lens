@@ -45,6 +45,7 @@ export type AliasDataOptions = {
   enabled?: boolean;
   priority?: ReferenceLoadPriority;
   cancelIfQueued?: boolean;
+  retryNonce?: number;
 };
 
 /** The view, cache key and lookup belong to the same installed runtime visit. */

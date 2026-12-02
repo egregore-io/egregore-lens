@@ -61,6 +61,8 @@ export type ChipActivation = {
   active: boolean;
   /** True when the user explicitly hovered, focused, or clicked the chip. */
   engaged: boolean;
+  /** Increments on each explicit interaction so transient `unavailable` results can retry. */
+  engageNonce: number;
   /** Immediately activate (high priority) on hover, focus, or click. */
   engage: () => void;
 };
@@ -75,6 +77,7 @@ export function useChipActivation(): ChipActivation {
   const hasObserver = typeof IntersectionObserver === "function";
   const [inView, setInView] = useState(!hasObserver);
   const [engaged, setEngaged] = useState(false);
+  const [engageNonce, setEngageNonce] = useState(0);
   const cleanupRef = useRef<(() => void) | null>(null);
 
   const ref = useCallback((node: HTMLElement | null) => {
@@ -100,12 +103,14 @@ export function useChipActivation(): ChipActivation {
 
   const engage = useCallback(() => {
     setEngaged(true);
+    setEngageNonce((count) => count + 1);
   }, []);
 
   return {
     ref,
     active: inView || engaged,
     engaged,
+    engageNonce,
     engage,
   };
 }

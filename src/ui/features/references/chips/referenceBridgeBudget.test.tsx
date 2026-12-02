@@ -372,7 +372,14 @@ describe("reference chip bridge budget & lazy resolution (T-662)", () => {
     const el = view.container.querySelector(".lens-refchip--file")!;
     expect(el.hasAttribute("href")).toBe(false);
 
-    // Bridge recovers; hovering the chip retries immediately without waiting for cooldown.
+    // First hover also sees a transient error; a second hover after recovery still retries immediately.
+    fireEvent.pointerEnter(el, { pointerType: "mouse" });
+    await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(el.hasAttribute("href")).toBe(false);
+
     available = true;
     fireEvent.pointerEnter(el, { pointerType: "mouse" });
     await waitFor(() => expect(el.getAttribute("href")).toBe("/tmp/recover.md!"));

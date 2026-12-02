@@ -550,6 +550,30 @@ describe("trailing punctuation and exact-file-exists resolution (T-655)", () => 
     }
   });
 
+  it("rechecks an exact candidate after its miss expires even when the fallback sibling was found", async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const base = "/tmp/generated.md";
+    const literal = base + ",";
+    const content = `See ${literal}`;
+    files[base] = { contents: "plain sibling", size_bytes: 13 };
+    try {
+      const first = render(<StreamdownMarkdown content={content} />);
+      await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+      expect(chip("file").getAttribute("href")).toBe(base);
+      first.unmount();
+
+      files[literal] = { contents: "new exact file", size_bytes: 14 };
+      now += 61_000;
+      render(<StreamdownMarkdown content={content} />);
+      await settle();
+      fireEvent.click(chip("file"));
+      expect(opened.files).toEqual([literal]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("resolves literal punctuated filenames inside inline code spans when ONLY the exact file exists", async () => {
     files["/tmp/notes.md!"] = { contents: "exact!", size_bytes: 6 };
     const view = render(<StreamdownMarkdown content="Run `/tmp/notes.md!` and `cat /tmp/notes.md!`." />);

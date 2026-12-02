@@ -180,18 +180,24 @@ function drainLoadQueue(): void {
   }
 }
 
-export type AcquireOptions = {
+export type AcquireOptions<T = unknown> = {
   abortOnRelease?: boolean;
   cancelIfQueued?: boolean;
   priority?: ReferenceLoadPriority;
   ttlMs?: number;
   /** Optional shorter TTL for `missing` outcomes so newly created files recover promptly. */
   missingTtlMs?: number;
+  /** Optional per-outcome TTL resolver (e.g. expiring candidate fallbacks with their prerequisite miss). */
+  ttlForState?: (state: ReferenceDataState<T>) => number | undefined;
 };
 
-export type UseReferenceDataOptions = AcquireOptions & {
+export type UseReferenceDataOptions<T = unknown> = AcquireOptions<T> & {
   /** When false, cached state is still rendered without triggering a new bridge load. */
   enabled?: boolean;
+  /** When true, hide an expired entry as `loading` while revalidating instead of serving stale data. */
+  hideExpiredWhileRevalidating?: boolean;
+  /** Monotonic interaction counter used to re-arm retries when the cached state is `unavailable`. */
+  retryNonce?: number;
 };
 
 /**
@@ -201,7 +207,7 @@ export type UseReferenceDataOptions = AcquireOptions & {
  * large peek payload is dropped then. Passive loads are bounded by
  * `REFERENCE_MAX_CONCURRENT_LOADS` so long chats never saturate the bridge.
  */
-export function acquireReferenceData<T>(key: string, loader: ReferenceLoader<T>, options: AcquireOptions = {}): () => void {
+export function acquireReferenceData<T>(key: string, loader: ReferenceLoader<T>, options: AcquireOptions<T> = {}): () => void {
   readers.set(key, (readers.get(key) ?? 0) + 1);
   touch(key);
   const priority: ReferenceLoadPriority = options.priority ?? (options.abortOnRelease ? "high" : "normal");
@@ -214,6 +220,7 @@ export function acquireReferenceData<T>(key: string, loader: ReferenceLoader<T>,
       const controller = new AbortController();
       const ttl = options.ttlMs ?? DEFAULT_TTL_MS;
       const missingTtl = options.missingTtlMs;
+      const ttlForState = options.ttlForState;
       const dropOnClose = Boolean(options.abortOnRelease);
       const epoch = resetEpoch;
       const created: Flight = {
@@ -238,12 +245,14 @@ export function acquireReferenceData<T>(key: string, loader: ReferenceLoader<T>,
               if (epoch !== resetEpoch) return;
               if (flights.get(key) === created) flights.delete(key);
               if (controller.signal.aborted || created.cancelled) return;
+              const resolvedTtl = ttlForState?.(state);
+              const baseTtl = resolvedTtl ?? ttl;
               const entryTtl =
                 state.status === "unavailable"
-                  ? Math.min(ttl, UNAVAILABLE_TTL_MS)
+                  ? Math.min(baseTtl, UNAVAILABLE_TTL_MS)
                   : state.status === "missing" && missingTtl !== undefined
-                    ? Math.min(ttl, missingTtl)
-                    : ttl;
+                    ? Math.min(baseTtl, missingTtl)
+                    : baseTtl;
               putEntry(key, state, entryTtl, dropOnClose);
               // Its peek already closed: a large payload is not kept.
               if ((readers.get(key) ?? 0) === 0 && entries.get(key)?.dropOnClose) removeEntry(key);
@@ -341,32 +350,51 @@ function listenForChanges() {
 export function useReferenceData<T>(
   key: string | null,
   loader: ReferenceLoader<T>,
-  options: UseReferenceDataOptions = {},
+  options: UseReferenceDataOptions<T> = {},
 ): ReferenceDataState<T> | null {
   const subscribe = useCallback((listener: () => void) => (key ? subscribeKey(key, listener) : () => undefined), [key]);
   const snapshot = useCallback(() => (key ? entries.get(key) ?? null : null), [key]);
   const entry = useSyncExternalStore(subscribe, snapshot, snapshot);
   const loaderRef = useRef(loader);
   loaderRef.current = loader;
-  const { abortOnRelease = false, cancelIfQueued = false, enabled = true, priority, ttlMs, missingTtlMs } = options;
+  const ttlForStateRef = useRef(options.ttlForState);
+  ttlForStateRef.current = options.ttlForState;
+  const {
+    abortOnRelease = false,
+    cancelIfQueued = false,
+    enabled = true,
+    hideExpiredWhileRevalidating = false,
+    priority,
+    retryNonce = 0,
+    ttlMs,
+    missingTtlMs,
+  } = options;
   // An invalidation (a new generation) re-runs the read; an answer arriving does not.
   const generation = entry?.generation ?? 0;
+  // Re-arm on fresh interactions when the cached answer is a transient failure or has expired.
+  const activeRetryNonce =
+    entry && (entry.state.status === "unavailable" || !fresh(entry)) ? retryNonce : 0;
   useEffect(() => {
     listenForChanges();
     if (!key || !enabled) return;
-    // Capture the loader for this (key, generation) at enqueue time so a
+    // Capture the loader and TTL policy for this (key, generation) at enqueue time so a
     // deferred flight still runs the original target's loader even if this
     // component rebinds to a different key while another subscriber holds it.
     const capturedLoader = loaderRef.current;
+    const capturedTtlForState = ttlForStateRef.current;
     return acquireReferenceData(key, capturedLoader, {
       abortOnRelease,
       cancelIfQueued,
       ...(priority === undefined ? {} : { priority }),
       ...(ttlMs === undefined ? {} : { ttlMs }),
       ...(missingTtlMs === undefined ? {} : { missingTtlMs }),
+      ...(capturedTtlForState === undefined ? {} : { ttlForState: capturedTtlForState }),
     });
-  }, [key, enabled, abortOnRelease, cancelIfQueued, priority, ttlMs, missingTtlMs, generation]);
+  }, [key, enabled, abortOnRelease, cancelIfQueued, priority, ttlMs, missingTtlMs, generation, activeRetryNonce]);
   if (!key) return null;
+  if (hideExpiredWhileRevalidating && entry && !fresh(entry)) {
+    return enabled ? { status: "loading" } : null;
+  }
   if (!enabled) return (entry?.state as ReferenceDataState<T> | undefined) ?? null;
   return (entry?.state as ReferenceDataState<T> | undefined) ?? { status: "loading" };
 }

@@ -33,7 +33,9 @@ function connectedGateway(snapshot: NexusSnapshot): string | null {
 
 /** The roster row of exactly this agent on exactly its captured Gateway, or
  *  a refusal: a call is never redirected to whatever Gateway is current. */
-function pinned(snapshot: NexusSnapshot, agent: RoleAgentRef) {
+type PinnedMember = NexusSnapshot["members"][number];
+
+function pinned(snapshot: NexusSnapshot, agent: RoleAgentRef): { refused: string } | { member: PinnedMember } {
   if (!agent.gatewayUrl || connectedGateway(snapshot) !== agent.gatewayUrl) {
     return { refused: `${agent.name} is linked on another Gateway than the one Nexus is connected to; nothing was changed.` };
   }

@@ -87,6 +87,11 @@ export function insertMention(text: string, start: number, caret: number, label:
   return { text: next, caret: start + insert.length };
 }
 
+/** True when the draft still mentions `label` ("@label" as a whole name). */
+export function isMentioned(text: string, label: string): boolean {
+  return text.includes("@") && mentionPattern(label).test(text);
+}
+
 /** The candidates the draft mentions by name, in candidate order. */
 export function mentionedIn(text: string, candidates: readonly MentionCandidate[]): MentionCandidate[] {
   if (!text.includes("@")) return [];

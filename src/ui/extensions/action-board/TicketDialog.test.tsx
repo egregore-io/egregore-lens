@@ -11,11 +11,14 @@ import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import {
   createFakeActionItemsBackend, domainActionItemsRuntime, domainCommentsRuntime,
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
-import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
-import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
-import { registerBundledExtension } from "@/ui/extensions/host";
+import {
+  LayoutStoreProvider,
+  WorkbenchEngineProvider,
+  registerBundledExtension,
+  resetReferenceDataForTests,
+  useLayoutPort,
+} from "@/ui/extensions/host";
 import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
-import { resetReferenceDataForTests } from "@/ui/features/references/chips/referenceData";
 import { ACTION_BOARD_EXTENSION_META, registerActionBoardExtension } from "./register";
 import { openTicketOnDoubleClick, resetTicketOpenForTest, ticketTargetOf, useOpenTicket } from "./actionBoardTicketOpen";
 import { EMPTY_DRAFT } from "./actionBoardModel";

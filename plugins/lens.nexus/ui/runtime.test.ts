@@ -8053,6 +8053,27 @@ describe("NexusUi session runtime contract", () => {
       sessionId: "s_hugo",
     });
   });
+
+  it("forwards moveToRegion: true when opening a channel side chat in the right rail", () => {
+    const { ctx } = fakeCtx({
+      status: { configured: true, connected: true, gatewayUrl: "http://nexus.test" },
+    });
+    const ui = new NexusUi(ctx);
+
+    ui.openSideChat("thread", "egregore-lens", undefined, undefined, {
+      moveToRegion: true,
+    });
+    expect(ctx.nav.openSurface).toHaveBeenCalledTimes(1);
+    const [, params, placement] = vi.mocked(ctx.nav.openSurface).mock.calls[0]!;
+    expect(params).toEqual({
+      mode: "thread",
+      target: "egregore-lens",
+    });
+    expect(placement).toMatchObject({
+      regionAffinity: "right",
+      moveToRegion: true,
+    });
+  });
 });
 
 import { routeComposerText, type NexusCommandCatalog } from "./runtime";

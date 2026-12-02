@@ -18,6 +18,7 @@ import {
   exactAgentParamsAgree,
   exactAgentSideChatBinding,
   exactAgentSideChatTarget,
+  exactThreadSideChatBinding,
   normalizeNexusChatBindingTarget,
 } from "./exactAgentSideChat";
 import { NexusUi } from "./runtime";
@@ -374,6 +375,54 @@ describe("exact agent side chat: render, restore and rename", () => {
         sessionId: "s_2",
       }),
     ).not.toEqual(exact);
+  });
+
+  it("keeps the unsent channel draft when its bound surface moves from main to right without leaking to another channel", async () => {
+    const { ui, invoke } = await harness();
+    const previousInvoke = invoke.getMockImplementation()!;
+    invoke.mockImplementation((async (verb, args) => verb === "threads"
+      ? {
+          threads: [
+            { name: "ops", threadId: "t_ops", project: "default", members: [] },
+            { name: "other", threadId: "t_other", project: "default", members: [] },
+          ],
+        }
+      : previousInvoke(verb, args)) as typeof previousInvoke);
+    await ui.store.refresh();
+    const Conversation = makeConversation(ui);
+    const params = { mode: "thread", target: "ops", gatewayUrl: GATEWAY, threadId: "t_ops" };
+    const chatBinding = exactThreadSideChatBinding({ gatewayUrl: GATEWAY, thread: "ops", threadId: "t_ops" });
+    const conversation = (placement: "main" | "rail") => (
+      <SurfaceFrameContext.Provider value={{ key: "ops-surface", placement, underAppHeader: placement === "main" }}>
+        <Conversation params={params} chatBinding={chatBinding} updateParams={() => {}} active />
+      </SurfaceFrameContext.Provider>
+    );
+    // The layout handoff changes React parents, but the bound surface ID is unchanged.
+    const panel = (moved: boolean) => <>
+      <section data-region="main">{!moved && conversation("main")}</section>
+      <section data-region="right">{moved && conversation("rail")}</section>
+    </>;
+    const view = render(panel(false));
+    const main = await screen.findByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(main, { target: { value: "unsent channel draft" } });
+    expect(main.value).toBe("unsent channel draft");
+    view.rerender(panel(true));
+    const right = await screen.findByRole("textbox") as HTMLTextAreaElement;
+    expect(right.closest('[data-region="right"]')).not.toBeNull();
+    expect(right.value).toBe("unsent channel draft");
+
+    // Another channel must never inherit #ops's draft even on the same surface key.
+    const otherParams = { mode: "thread", target: "other", gatewayUrl: GATEWAY, threadId: "t_other" };
+    const otherBinding = exactThreadSideChatBinding({ gatewayUrl: GATEWAY, thread: "other", threadId: "t_other" });
+    view.rerender(
+      <section data-region="right">
+        <SurfaceFrameContext.Provider value={{ key: "ops-surface", placement: "rail", underAppHeader: false }}>
+          <Conversation params={otherParams} chatBinding={otherBinding} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>
+      </section>,
+    );
+    const otherBox = await screen.findByRole("textbox") as HTMLTextAreaElement;
+    expect(otherBox.value).toBe("");
   });
 
   it("keys active session drafts by surfaceId so moving one split transfers only its own draft and leaves concurrent splits intact (T-638 Hold 2)", async () => {

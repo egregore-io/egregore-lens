@@ -362,7 +362,7 @@
       "required": ["id", "placement", "label"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
-        "placement": { "type": "string", "enum": ["section"] },
+        "placement": { "type": "string", "enum": ["section", "takeover", "footer"] },
         "label": { "type": "string", "minLength": 1 },
         "defaultCollapsed": { "type": "boolean" }
       }

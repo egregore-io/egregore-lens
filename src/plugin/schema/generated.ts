@@ -772,8 +772,8 @@ const GATE_FIXES = {
     "fix": "Add a label"
   },
   "railPlacementInvalid": {
-    "violation": "must be \"section\"",
-    "fix": "Use \"placement\": \"section\""
+    "violation": "must be \"section\", \"takeover\", or \"footer\"",
+    "fix": "Use \"placement\": \"section\", \"takeover\", or \"footer\""
   },
   "railDefaultCollapsedInvalid": {
     "violation": "defaultCollapsed must be a boolean",
@@ -1043,7 +1043,7 @@ export type ActivationEvent =
 
 export interface PluginRailContribution {
   id: string;
-  placement: "section";
+  placement: "section" | "takeover" | "footer";
   label: string;
   defaultCollapsed?: boolean;
 }
@@ -1746,7 +1746,11 @@ export function validateRawPluginManifest(
       if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
       if (!stringValue(rail.id)) return fail(folder, locus, "railIdMissing");
       if (!stringValue(rail.label)) return fail(folder, locus, "railLabelMissing");
-      if (rail.placement !== "section") {
+      if (
+        rail.placement !== "section" &&
+        rail.placement !== "takeover" &&
+        rail.placement !== "footer"
+      ) {
         return fail(folder, `${locus}.placement`, "railPlacementInvalid");
       }
       if (

@@ -505,6 +505,7 @@ export function useAgentMenuActions(
 export function AgentContextMenuContent({
   onOpenInMain,
   onOpenInRail,
+  onOpenDetails,
   currentJobRole,
   onSetJobRole,
   onRestart,
@@ -519,6 +520,7 @@ export function AgentContextMenuContent({
 }: {
   onOpenInMain?: () => void;
   onOpenInRail?: () => void;
+  onOpenDetails?: () => void;
   currentJobRole?: string | null;
   onSetJobRole?: (jobRoleId: string | null) => void;
   onRestart?: () => void;
@@ -547,7 +549,12 @@ export function AgentContextMenuContent({
           Open agent session in rail
         </ContextMenuItem>
       ) : null}
-      {onOpenInMain || onOpenInRail ? <ContextMenuSeparator /> : null}
+      {onOpenDetails ? (
+        <ContextMenuItem onSelect={onOpenDetails}>Details</ContextMenuItem>
+      ) : null}
+      {onOpenInMain || onOpenInRail || onOpenDetails ? (
+        <ContextMenuSeparator />
+      ) : null}
       {onSetJobRole ? (
         <ContextMenuSub>
           <ContextMenuSubTrigger>Job role</ContextMenuSubTrigger>

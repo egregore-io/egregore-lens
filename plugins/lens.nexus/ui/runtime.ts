@@ -5362,6 +5362,16 @@ export class NexusUi {
       me,
       view,
     });
+    if (mode === "thread" && options.moveToRegion) {
+      this.markDraftTransferForThread({
+        gatewayUrl:
+          typeof params.gatewayUrl === "string"
+            ? params.gatewayUrl
+            : this.store.getSnapshot().status?.gatewayUrl,
+        threadId: typeof params.threadId === "string" ? params.threadId : undefined,
+        target: trimmedTarget,
+      });
+    }
     this.ctx.nav.openSurface(NEXUS_CONVERSATION_SURFACE_ID, params, {
       title: conversationTitle(mode, trimmedTarget),
       chatBinding,
@@ -5423,6 +5433,26 @@ export class NexusUi {
       authority.agentId.trim(),
       authority.sessionId.trim(),
     ]);
+    this.pendingDraftTransfers.set(key, { deadline: Date.now() + 2_000 });
+  }
+
+  markDraftTransferForThread(input: {
+    gatewayUrl?: string | null;
+    threadId?: string | null;
+    target?: string | null;
+  }): void {
+    const gatewayUrl = (
+      input.gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl ?? ""
+    ).trim();
+    if (!gatewayUrl) return;
+    const threadId = input.threadId?.trim() ?? "";
+    const target = input.target?.trim() ?? "";
+    const key = threadId
+      ? JSON.stringify(["thread", gatewayUrl, threadId])
+      : target
+        ? JSON.stringify(["thread-name", gatewayUrl, target])
+        : null;
+    if (!key) return;
     this.pendingDraftTransfers.set(key, { deadline: Date.now() + 2_000 });
   }
 

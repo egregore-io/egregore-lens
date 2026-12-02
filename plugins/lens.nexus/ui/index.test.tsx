@@ -841,8 +841,8 @@ describe("dashboard", () => {
     expect(await screen.findByRole("button", { name: "New loop" })).toBeTruthy();
     const Rail = bound.rail.get("nexus-section") as RailRender;
     rerender(<Rail />);
-    fireEvent.click(await screen.findByRole("button", { name: "All loops" }));
-    expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "loops" }, { title: "Nexus" });
+    expect(await screen.findByText("Agents")).toBeTruthy();
+    expect(await screen.findByText("Channels")).toBeTruthy();
   });
 
   it("opens a fresh local-operator profile without a sign-in modal or credential copy", async () => {

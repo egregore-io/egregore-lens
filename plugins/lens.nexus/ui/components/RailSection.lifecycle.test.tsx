@@ -90,6 +90,9 @@ function makeHarness(options: {
     unread: {
       subscribe: () => () => {},
       getSnapshot: () => new Map(),
+      getVersion: () => 0,
+      track: () => () => {},
+      mark: () => null,
     },
     sessionStream: {
       subscribe: () => () => {},

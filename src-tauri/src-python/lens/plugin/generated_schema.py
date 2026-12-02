@@ -298,8 +298,8 @@ GATE_FIXES = {
     "fix": "Add a label"
   },
   "railPlacementInvalid": {
-    "violation": "must be \"section\"",
-    "fix": "Use \"placement\": \"section\""
+    "violation": "must be \"section\", \"takeover\", or \"footer\"",
+    "fix": "Use \"placement\": \"section\", \"takeover\", or \"footer\""
   },
   "railDefaultCollapsedInvalid": {
     "violation": "defaultCollapsed must be a boolean",
@@ -592,7 +592,7 @@ class SurfaceContribution(_Model):
 
 class RailContribution(_Model):
     id: str
-    placement: Literal["section"] = "section"
+    placement: Literal["section", "takeover", "footer"] = "section"
     label: str
     default_collapsed: bool | None = Field(default=None, alias="defaultCollapsed")
 
@@ -1149,7 +1149,7 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 return _gate(folder, locus, "railIdMissing")
             if not _string(rail_record.get("label")):
                 return _gate(folder, locus, "railLabelMissing")
-            if rail_record.get("placement") != "section":
+            if rail_record.get("placement") not in ("section", "takeover", "footer"):
                 return _gate(folder, f"{locus}.placement", "railPlacementInvalid")
             default_collapsed = rail_record.get("defaultCollapsed")
             if default_collapsed is not None and not isinstance(default_collapsed, bool):

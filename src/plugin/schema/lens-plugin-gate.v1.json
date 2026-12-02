@@ -223,8 +223,8 @@
       "fix": "Add a label"
     },
     "railPlacementInvalid": {
-      "violation": "must be \"section\"",
-      "fix": "Use \"placement\": \"section\""
+      "violation": "must be \"section\", \"takeover\", or \"footer\"",
+      "fix": "Use \"placement\": \"section\", \"takeover\", or \"footer\""
     },
     "railDefaultCollapsedInvalid": {
       "violation": "defaultCollapsed must be a boolean",

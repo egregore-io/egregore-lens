@@ -93,7 +93,6 @@ import type {
 import { ProjectsHome } from "./ProjectsHome";
 import type { InventoryWitness } from "./projectWaitingRequests";
 import { useProjectActionItems } from "./useProjectActionItems";
-import { UsageStrip } from "./usage/UsageStrip";
 import { ProjectNeedsYouPanel } from "./ProjectNeedsYouPanel";
 import { renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
 import { decisionsTabCount } from "./projectDecisions";
@@ -1073,8 +1072,6 @@ export function ProjectsDashboardSurface({
             )}
           </div>
         ) : null}
-
-        {scope.kind === "home" && <UsageStrip paneRef={projectsPane} />}
 
         {scope.kind === "project" && nerveRoot ? (
           <NerveCenterStrip

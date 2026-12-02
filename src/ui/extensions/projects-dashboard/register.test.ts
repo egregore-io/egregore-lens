@@ -26,10 +26,8 @@ describe("Projects extension registration", () => {
     expect(extension?.surfaces.find(item => item.id === "projects-home-item")).toMatchObject({
       preferredSlot: "right", listed: false, restorableParams: ["homePaneId", "itemKey"],
     });
-    expect(extension?.surfaces.find((item) => item.id === "cli-proxy")).toMatchObject({
-      label: "CLI Proxy", preferredChrome: "main", preferredSlot: "main",
-      headerInset: "offset", restorableParams: ["section"],
-    });
+    // CLI Manager moved out of lens.projects into its own manifest plugin (lens.cli-manager).
+    expect(extension?.surfaces.find((item) => item.id === "cli-proxy")).toBeUndefined();
 
     const wiki = extension?.surfaces.find((item) => item.id === "project-wiki");
     expect(wiki).toBeTruthy();

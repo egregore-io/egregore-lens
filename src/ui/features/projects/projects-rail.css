@@ -134,15 +134,13 @@
   }
 
   .lens-rail-spine {
-    flex: 0 0 46px;
-    width: 46px;
+    flex: 0 0 48px;
+    width: 48px;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 2px;
+    gap: 4px;
     padding-block: var(--lens-space-2);
-    border-right: 1px solid
-      color-mix(in srgb, var(--lens-border-subtle) 60%, transparent);
     min-height: 0;
     overflow: hidden;
   }
@@ -463,6 +461,8 @@
     border-radius: 0;
     padding-inline: 0;
     text-align: left;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .lens-rail-section-toggle:hover {
@@ -477,6 +477,53 @@
 
   .lens-rail-section-tools {
     gap: calc(var(--lens-space-1) * 1.5);
+    flex-shrink: 0;
+  }
+
+  .lens-rail-merged .lens-rail-section-header {
+    padding: 12px 10px 4px;
+    gap: 4px;
+  }
+
+  .lens-rail-merged .lens-rail-section-toggle {
+    font-family: var(--lens-font-ui);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--lens-text-muted);
+    gap: 4px;
+  }
+
+  .lens-rail-merged .lens-rail-section-toggle span {
+    font-family: var(--lens-font-ui);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+  }
+
+  .lens-rail-section-chev {
+    width: 11px;
+    height: 11px;
+    flex: none;
+    transition: transform 120ms ease;
+  }
+
+  .lens-rail-section-chev.is-open {
+    transform: rotate(90deg);
+  }
+
+  .lens-rail-section-count {
+    font-family: var(--lens-font-mono);
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0;
+    color: var(--lens-text-faint);
+    margin-left: 2px;
+  }
+
+  .lens-rail-merged .lens-rail-section-tools {
+    gap: 3px;
   }
 
   .lens-rail-count {
@@ -1738,17 +1785,14 @@
   .lens-home-rail-fleet-member svg { width: 1.125rem; height: 1.125rem; }
   .lens-home-rail-empty { min-height: 2rem; justify-items: start; padding-inline: var(--lens-space-2); font-size: var(--lens-text-micro); }
 
-  /* Wire rail surface: the rail IS .lens-rail-root (same element) — it
-     reads as a floating rounded card: inset margin, subtle border, its own
-     surface over the app background. The bottom inset also keeps a folded
-     section's header clear of the window edge (the "SESSIONS disappeared"
-     bug: the collapsed header sat flush under the status strip). */
+  /* v27 B-007: .lens-tiled-rail IS the plate (plates.css supplies radius, rim,
+     and stage gap); .lens-projects-rail fills it cleanly with no inner border. */
   .lens-projects-rail.lens-rail-root {
-    margin: var(--lens-space-2);
-    height: calc(100% - 2 * var(--lens-space-2));
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: var(--lens-radius-lg);
-    background: var(--lens-bg-secondary);
+    margin: 0;
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
     overflow: hidden;
   }
 
@@ -1847,6 +1891,268 @@
 
   .lens-rail-flat-rows .lens-rail-session-open {
     padding-left: 0; /* lens-style-allow: wire-spec column alignment — session dots share the project-dot column */
+  }
+
+  /* --- v27 Merged single-column left rail (Iteration 5, B-007..B-070) ---- */
+
+  .lens-rail-merged {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 6px 8px 0;
+  }
+
+  .lens-rl-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 0 2px 6px;
+    border-bottom: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-rl-proj {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 0 7px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--lens-text-primary);
+    font-size: 13px;
+    font-weight: 520;
+    letter-spacing: -0.012em;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .lens-rl-proj:hover,
+  .lens-rl-proj:focus-visible {
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-rl-sigil {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    background: var(--lens-rail-sigil-ink);
+    mask-image: var(--lens-rail-sigil-mask);
+    -webkit-mask-image: var(--lens-rail-sigil-mask);
+    mask-repeat: no-repeat;
+    -webkit-mask-repeat: no-repeat;
+    mask-position: center;
+    -webkit-mask-position: center;
+    mask-size: contain;
+    -webkit-mask-size: contain;
+  }
+
+  .lens-rl-proj-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-rl-proj-chev {
+    flex: none;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-rl-proj-menu {
+    min-width: 212px;
+  }
+
+  .lens-rl-ib {
+    flex: none;
+    width: 26px;
+    height: 26px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--lens-text-muted);
+    cursor: pointer;
+  }
+
+  .lens-rl-ib:hover,
+  .lens-rl-ib:focus-visible {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-rl-nav {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-rl-row {
+    position: relative;
+    width: 100%;
+    min-height: 30px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 4px 10px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--lens-text-secondary);
+    font-size: 13px;
+    font-weight: 460;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .lens-rl-row:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-rl-row.is-active {
+    background: var(--lens-accent-wash);
+    color: var(--lens-text-primary);
+    font-weight: 500;
+  }
+
+  .lens-rl-row.is-active::before {
+    content: "";
+    position: absolute;
+    left: -8px;
+    top: 6px;
+    bottom: 6px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--lens-accent);
+  }
+
+  .lens-rl-row.is-active > svg {
+    color: var(--lens-accent);
+  }
+
+  .lens-rl-row-txt {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .lens-rl-hot {
+    flex: none;
+    font-family: var(--lens-font-mono);
+    font-size: 10.5px;
+    font-weight: 560;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--lens-warning-faint);
+    color: var(--lens-warning);
+  }
+
+  .lens-rl-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  .lens-rl-default-body {
+    overflow: visible;
+    flex: 1 0 auto;
+    gap: 2px;
+  }
+
+  .lens-rl-inline-sections {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .lens-rl-sessions-wrap {
+    flex: none;
+  }
+
+  .lens-rl-sess-live {
+    font-family: var(--lens-font-mono);
+    font-size: 10px;
+    font-weight: 520;
+    color: var(--lens-good);
+    white-space: nowrap;
+  }
+
+  .lens-rl-workspace {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding-bottom: 10px;
+  }
+
+  .lens-rl-section-label {
+    padding: 12px 10px 4px;
+    font-size: 10.5px;
+    font-weight: 510;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-rl-foot {
+    flex: none;
+    margin: 0 -8px;
+    padding: 6px 8px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    border-top: 1px solid var(--lens-border-subtle);
+    background: var(--plate-tone, var(--lens-bg-primary));
+    z-index: 4;
+  }
+
+  .lens-rl-footer-plugins {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .lens-rl-foot-row {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .lens-rl-kbd {
+    flex: none;
+    font-family: var(--lens-font-mono);
+    font-size: 10px;
+    color: var(--lens-text-muted);
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+
+  .lens-rl-nav-row:hover .lens-rl-kbd,
+  .lens-rl-nav-row:focus-visible .lens-rl-kbd {
+    opacity: 1;
+  }
+
+  /* Inline pin marker on session rows (v27 B-055) */
+  .lens-rail-pin-mark {
+    display: inline-flex;
+    color: var(--lens-text-muted);
+    flex: none;
   }
 
 }

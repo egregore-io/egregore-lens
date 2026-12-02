@@ -516,6 +516,15 @@ export function SessionRow({
             </span>
           </Button>
           <div className="lens-rail-row-meta u-row u-relative u-gap-1">
+            {pinned ? (
+              <span
+                className="lens-rail-pin-mark u-center"
+                title="Pinned session"
+                aria-label="Pinned"
+              >
+                <Pin className="lens-rail-icon-xs" aria-hidden="true" />
+              </span>
+            ) : null}
             {inCodingMode ? (
               <span
                 className="lens-rail-coding-badge u-center"

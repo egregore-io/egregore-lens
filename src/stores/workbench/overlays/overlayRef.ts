@@ -8,7 +8,8 @@ export type OverlayRef =
   | { kind: "create-project" }
   | { kind: "ticket-popup"; taskId: string; taskRef?: string | null; version: number }
   | { kind: "reference-overlay"; seq: number }
-  | { kind: "overview-decision"; decisionId: string; version: number };
+  | { kind: "overview-decision"; decisionId: string; version: number }
+  | { kind: "usage-quick-view" };
 
 // Floating pop-outs live in LayoutStore (FloatingSurfaceLayer); OverlayHost is
 // strictly the single centralized modal host.
@@ -22,6 +23,7 @@ export function overlayBand(ref: OverlayRef): OverlayBand {
     case "ticket-popup":
     case "reference-overlay":
     case "overview-decision":
+    case "usage-quick-view":
       return "modal";
   }
 }
@@ -42,5 +44,7 @@ export function overlayRefKey(ref: OverlayRef): string {
       return "reference-overlay";
     case "overview-decision":
       return "overview-decision";
+    case "usage-quick-view":
+      return "usage-quick-view";
   }
 }

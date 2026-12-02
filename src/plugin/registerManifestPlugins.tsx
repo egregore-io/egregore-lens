@@ -1604,6 +1604,11 @@ function makeLazySurface(
     if (activation.status !== "ready") return null;
     const binding = activation.binds.surfaces.get(surfaceId);
     if (!binding) return null; // unreachable: unbound-declared fails activation
+    const regionId = props.contract?.chrome?.regionId ?? props.pane?.slot ?? "main";
+    const inMain =
+      regionId === "main" &&
+      props.contract?.chrome?.frame !== "floating" &&
+      props.contract?.chrome?.frame !== "native";
     return (
       <binding.Render
         params={(props.pane.params ?? {}) as Params}
@@ -1617,6 +1622,7 @@ function makeLazySurface(
           ? { contextScopeBinding: props.pane.contextScopeBinding }
           : {})}
         active={Boolean(props.pane.active)}
+        inMain={inMain}
         updateParams={(next, options) =>
           props.updateParams(next as Record<string, unknown>, options)
         }
@@ -1853,7 +1859,7 @@ function makeLazyRail(
   railId: string,
   entries: PluginEntries,
 ): ComponentType<ExtensionRailRenderProps> {
-  return function ManifestRail(_props: ExtensionRailRenderProps) {
+  return function ManifestRail(props: ExtensionRailRenderProps) {
     const activation = useActivation(manifest, entries);
     if (activation.status === "error") {
       return <GateErrorPanel pluginId={manifest.id} error={activation.error} />;
@@ -1861,7 +1867,7 @@ function makeLazyRail(
     if (activation.status !== "ready") return null;
     const Render = activation.binds.rail.get(railId);
     if (!Render) return null;
-    return <Render />;
+    return <Render params={(props.activePane?.params ?? {}) as Params} />;
   };
 }
 

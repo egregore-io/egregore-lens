@@ -269,6 +269,20 @@ function sessionDraftTransferKey(input: {
   return JSON.stringify([gatewayUrl, agentId, sessionId]);
 }
 
+function threadDraftTransferKey(input: {
+  gatewayUrl?: string | null;
+  threadId?: string | null;
+  target?: string | null;
+}): string | null {
+  const gatewayUrl = typeof input.gatewayUrl === "string" ? input.gatewayUrl.trim() : "";
+  const threadId = typeof input.threadId === "string" ? input.threadId.trim() : "";
+  const target = typeof input.target === "string" ? input.target.trim() : "";
+  if (!gatewayUrl) return null;
+  if (threadId) return JSON.stringify(["thread", gatewayUrl, threadId]);
+  if (target) return JSON.stringify(["thread-name", gatewayUrl, target]);
+  return null;
+}
+
 export function makeConversation(
   ui: NexusUi,
   defaultSurfaceRole: NexusSurfaceRole = "main",
@@ -325,6 +339,12 @@ export function makeConversation(
       typeof sessionId === "string" && sessionId.trim()
         ? sessionId.trim()
         : (member?.sessionId ?? "");
+    const resolvedThreadId =
+      exactThread?.threadId?.trim() ||
+      (typeof params.threadId === "string" ? params.threadId.trim() : "") ||
+      (mode === "thread" && target
+        ? snapshot.threads.find((t) => t.name === target)?.threadId?.trim() ?? ""
+        : "");
     const transferKey =
       mode === "session"
         ? sessionDraftTransferKey({
@@ -332,26 +352,38 @@ export function makeConversation(
             agentId: resolvedAgentId,
             sessionId: resolvedSessionId,
           })
-        : null;
+        : mode === "thread"
+          ? threadDraftTransferKey({
+              gatewayUrl: resolvedGateway,
+              threadId: resolvedThreadId,
+              target,
+            })
+          : null;
     const draftKey = frameSurfaceId
       ? `surface:${frameSurfaceId}`
       : transferKey
-        ? `session:${transferKey}`
+        ? `${mode === "thread" ? "thread" : "session"}:${transferKey}`
         : null;
     const requestedSourceKey =
       typeof sourceSurfaceId === "string" && sourceSurfaceId.trim()
         ? `surface:${sourceSurfaceId.trim()}`
         : null;
     const drafts = useMemo(() => {
-      if (transferKey && ui.consumeDraftTransferForSession?.(transferKey, frameSurfaceId)) {
+      if (!mismatched && transferKey) {
         const activeMap = activeSessionDrafts.get(ui);
-        const held =
-          (requestedSourceKey ? activeMap?.get(requestedSourceKey) : undefined) ??
-          (draftKey ? activeMap?.get(draftKey) : undefined);
-        const sameSession = held?.transferKey === transferKey;
+        const explicitTransfer = Boolean(
+          ui.consumeDraftTransferForSession?.(transferKey, frameSurfaceId),
+        );
+        const sameSurfaceHeld =
+          frameSurfaceId && draftKey ? activeMap?.get(draftKey) : undefined;
+        const held = explicitTransfer
+          ? (requestedSourceKey ? activeMap?.get(requestedSourceKey) : undefined) ??
+            (draftKey ? activeMap?.get(draftKey) : undefined)
+          : sameSurfaceHeld;
+        const sameTarget = held?.transferKey === transferKey;
         const sameViewer = !held?.viewer || held.viewer === viewer;
         const sameGateway = !held?.gateway || !gateway || held.gateway === gateway;
-        if (held && sameSession && sameViewer && sameGateway) {
+        if (held && sameTarget && sameViewer && sameGateway) {
           return {
             viewer: held.viewer,
             gateway: held.gateway,
@@ -364,7 +396,19 @@ export function makeConversation(
         gateway: null as string | null,
         current: newDraft(),
       };
-    }, [mode, gatewayUrl, target, agentId, sessionId, me, member?.agentId, member?.sessionId]);
+    }, [
+      mode,
+      gatewayUrl,
+      target,
+      agentId,
+      sessionId,
+      resolvedThreadId,
+      frameSurfaceId,
+      mismatched,
+      me,
+      member?.agentId,
+      member?.sessionId,
+    ]);
     // Typing before first sign-in belongs to the open editor. Only replacing
     // a previously verified viewer retires that editor and its held text.
     if ((drafts.viewer && viewer !== drafts.viewer) || (drafts.gateway && gateway && gateway !== drafts.gateway)) {

@@ -4647,9 +4647,14 @@ describe("session inspect claims (thread lane)", () => {
     );
     await screen.findByPlaceholderText("Message # core-leads…");
 
+    // The kernel names the main pane the gesture is for (its id and params).
     const event = new CustomEvent("lens:session-inspect", {
       cancelable: true,
-      detail: { mainContributionId: "nexus-conversation" },
+      detail: {
+        mainContributionId: "nexus-conversation",
+        mainSurfaceId: "main-core-leads",
+        mainSurfaceParams: { mode: "thread", target: "core-leads" },
+      },
     });
     window.dispatchEvent(event);
 
@@ -4678,7 +4683,11 @@ describe("session inspect claims (thread lane)", () => {
     await waitFor(() => {
       const event = new CustomEvent("lens:session-inspect", {
         cancelable: true,
-        detail: { mainContributionId: "nexus-conversation" },
+        detail: {
+          mainContributionId: "nexus-conversation",
+          mainSurfaceId: "main-hugo",
+          mainSurfaceParams: { mode: "session", target: "hugo" },
+        },
       });
       window.dispatchEvent(event);
       expect(event.defaultPrevented).toBe(true);
@@ -4691,6 +4700,46 @@ describe("session inspect claims (thread lane)", () => {
       { target: "hugo", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
       { title: "hugo" },
     );
+  });
+
+  it("opens the main thread brief even with a different side chat focused", async () => {
+    const { ctx, bound } = activateWithThread();
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(<>
+      <Conversation params={{ mode: "thread", target: "core-leads" }} updateParams={() => {}} active={false} />
+      <Conversation params={{ mode: "session", target: "hugo" }} updateParams={() => {}} active />
+    </>);
+    await screen.findByPlaceholderText(/Prompt session.*hugo/u);
+    // The kernel stamps the MAIN pane's identity (AppHeader); the focused side
+    // chat (hugo) must not answer for it.
+    const event = new CustomEvent("lens:session-inspect", {
+      cancelable: true,
+      detail: {
+        mainContributionId: "nexus-conversation",
+        mainPanePresentation: null,
+        mainSurfaceId: "main-core-leads",
+        mainSurfaceParams: { mode: "thread", target: "core-leads" },
+      },
+    });
+    window.dispatchEvent(event);
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith(
+      "nexus-thread-brief", { target: "core-leads", gatewayUrl: "http://g" }, { title: "#core-leads" },
+    );
+    expect(ctx.nav.openSurface).not.toHaveBeenCalledWith("nexus-agent-brief", expect.anything(), expect.anything());
+  });
+
+  it("does not claim the gesture without the main pane's identity (no global last-active lane)", async () => {
+    const { ctx, bound } = activateWithThread();
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(<Conversation params={{ mode: "session", target: "hugo" }} updateParams={() => {}} active />);
+    await screen.findByPlaceholderText(/Prompt session.*hugo/u);
+    const event = new CustomEvent("lens:session-inspect", {
+      cancelable: true,
+      detail: { mainContributionId: "nexus-conversation" },
+    });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(ctx.nav.openSurface).not.toHaveBeenCalledWith("nexus-agent-brief", expect.anything(), expect.anything());
   });
 
   it("does not claim session inspect when main is not nexus-conversation", () => {

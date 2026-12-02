@@ -4,6 +4,7 @@
 // header. Threads AND sessions live-follow the observe stream. SINGLE RENDERER —
 // no message markup here. Session rows are pushed; thread/DM history follows
 // the gateway read projection.
+import { gestureIsForSurface, inspectGestureDetail } from "../inspectGesture";
 import {
   useCallback,
   useContext,
@@ -1006,10 +1007,13 @@ function makeLiveConversation(ui: NexusUi) {
       surfaceRole,
       target,
     ]);
+    const inspectOwnSurfaceId = useContext(SurfaceFrameContext)?.key ?? null;
     useEffect(() => {
       if (surfaceRole !== "side") return;
       const onSessionInspect = (event: Event) => {
         if (event.defaultPrevented) return;
+        // A gesture for the main pane is not this side chat's to claim.
+        if (!gestureIsForSurface(inspectGestureDetail(event), inspectOwnSurfaceId)) return;
         if ((mode === "dm" || mode === "session") && target) {
           event.preventDefault();
           setBrief(target);
@@ -1019,7 +1023,7 @@ function makeLiveConversation(ui: NexusUi) {
       window.addEventListener("lens:session-inspect", onSessionInspect);
       return () =>
         window.removeEventListener("lens:session-inspect", onSessionInspect);
-    }, [mode, surfaceRole, target]);
+    }, [inspectOwnSurfaceId, mode, surfaceRole, target]);
     const [replyTarget, setReplyTarget] = useState<NexusReplyTarget | null>(
       null,
     );

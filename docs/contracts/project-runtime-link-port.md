@@ -1288,12 +1288,40 @@ and Projects still imports no Action Board or Nexus code.
   `runtime.sessions.list()`. A failed or pending catalog read omits the
   denominator.
 
+## Native agent sessions in more than one project (T-33)
+
+Ruling 1 (Earl, 2026-12-02): one agent session may belong to several
+projects, and linking never moves it. A native Lens session keeps its one
+home (`session_ui.project_id`, changed only by Move to project / Remove from
+project). Every further project membership is a runtime link written by the
+Projects host itself through the **trusted** path (no provider stamp):
+
+- `kind` `lens-session`, `source` `lens`, `target_id` the session id,
+  `metadata.label` the session title when linked; `role` defaults.
+- Writers: the project bar's link chooser (Sessions group, through the host
+  context `ProjectLinkPickerHostContext` that the bar provides around the
+  provider's rail view), and the session row menu (Link to this project,
+  Link to project, Unlink from this project).
+- Readers: the project bar lists them under Sessions beside the project's own
+  sessions, each with its home project and an Unlink control; Unlink removes
+  only the link row and offers Undo (link again). A link whose session is
+  archived or gone is not shown. Storage stays generic: no provider writes or
+  reads `lens-session`, and every provider filters to its own kinds.
+- Cross-project hints: the bar reads each live project's detail once (again
+  when `projects_changed` names it) and names the other projects holding the
+  same `(kind, source, target_id)` as "also in …"; for a session its home
+  project is named too.
+- Not yet: the Control Center's own Overview and Fleet counts read only
+  sessions whose home is the project.
+
 ## Not covered
 
 - Previewing a linked thread inside the project panel (it opens in the
   right panel instead), and stable thread identity beyond the name.
 - Linking from the chat surface (a project picker on a conversation) and the
-  embedded full chat inside a project.
+  embedded full chat inside a project. A Nexus agent or channel row in the
+  global Nexus rail has no "Link to this project": the scoped writer exists
+  only inside the project integration view.
 - Storage enforcement of declared kinds.
 - Verification in the running desktop app. Unit and component tests cover the
   behaviour in this note.

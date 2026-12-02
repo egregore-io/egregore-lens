@@ -16,10 +16,12 @@ import {
 import {
   Archive,
   ArchiveRestore,
+  Check,
   FolderMinus,
   FolderPlus,
   GitBranch,
   Keyboard,
+  Link2,
   Pencil,
   Pin,
   PinOff,
@@ -37,6 +39,7 @@ import {
 import { useLayoutPort } from "@/stores/workbench/layout";
 import { useProjectCodingSession } from "@/ui/features/projects/codingModeState";
 import { projectAccentStyle, projectIconForValue } from "../projectRailData";
+import { useSessionProjectLinks } from "./projectLinkIndex";
 import {
   formatRelative,
   isPrimaryContinuationSession,
@@ -468,6 +471,25 @@ export function SessionRow({
     [projectOptions],
   );
   useEffect(() => clearDelayedClose, [clearDelayedClose]);
+  // T-33 (B-058, C-026): a second project membership that neither moves nor
+  // copies the session; independent of Move to project.
+  const projectLinks = useSessionProjectLinks();
+  const linkTargets = projectLinks
+    ? [...projectLinks.projects]
+        .filter((project) => project.id !== session.project_id && project.status !== "archived")
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
+    : [];
+  const currentLinkProject =
+    projectLinks?.currentProjectId && projectLinks.currentProjectId !== session.project_id
+      ? linkTargets.find((project) => project.id === projectLinks.currentProjectId) ?? null
+      : null;
+  const toggleProjectLink = (project: ProjectMeta) => {
+    if (!projectLinks) return;
+    const { index } = projectLinks;
+    void (index.isSessionLinked(project.id, session.id)
+      ? index.unlinkSession(project.id, session.id)
+      : index.linkSession(project.id, session));
+  };
 
   return (
     <ContextMenu
@@ -691,6 +713,52 @@ export function SessionRow({
               </ContextMenuSubContent>
             </ContextMenuSub>
           )}
+        {currentLinkProject && (
+          <ContextMenuItem
+            onSelect={(event) => {
+              event.preventDefault();
+              runMenuAction(() => toggleProjectLink(currentLinkProject));
+            }}
+          >
+            <Link2 className="lens-rail-icon" />
+            {projectLinks?.index.isSessionLinked(currentLinkProject.id, session.id)
+              ? "Unlink from this project"
+              : "Link to this project"}
+          </ContextMenuItem>
+        )}
+        {linkTargets.length > 0 && (
+          <ContextMenuSub>
+            <ContextMenuSubTrigger className="u-gap-2">
+              <Link2 className="lens-rail-icon" />
+              Link to project
+            </ContextMenuSubTrigger>
+            <ContextMenuSubContent
+              className="lens-rail-project-submenu"
+              onPointerEnter={clearDelayedClose}
+              onPointerLeave={scheduleDelayedClose}
+            >
+              {linkTargets.map((project) => {
+                const linked = projectLinks?.index.isSessionLinked(project.id, session.id) ?? false;
+                const ProjectIcon = projectIconForValue(project.icon);
+                return (
+                  <ContextMenuItem
+                    key={project.id}
+                    aria-checked={linked}
+                    role="menuitemcheckbox"
+                    onSelect={(event) => {
+                      event.preventDefault();
+                      runMenuAction(() => toggleProjectLink(project));
+                    }}
+                  >
+                    <ProjectIcon className="lens-rail-icon" style={projectAccentStyle(project)} />
+                    <PretextText className="lens-rail-project-option">{project.name}</PretextText>
+                    {linked ? <Check className="lens-rail-icon" aria-hidden="true" /> : null}
+                  </ContextMenuItem>
+                );
+              })}
+            </ContextMenuSubContent>
+          </ContextMenuSub>
+        )}
         {session.project_id && onRemoveFromProject && (
           <ContextMenuItem
             onSelect={(event) => {

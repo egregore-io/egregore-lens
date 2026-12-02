@@ -136,11 +136,11 @@ describe("project-scoped rail", () => {
     expect(screen.getByRole("button", { name: "Lens" }).getAttribute("aria-current")).toBe("page");
   });
 
-  it("keeps Projects Center on the all-projects dashboard", () => {
-    const { element, onOpenProjectDashboard } = rail({ scoped: true });
-    render(element);
-    fireEvent.click(screen.getByRole("button", { name: "Projects Center" }));
-    expect(onOpenProjectDashboard).toHaveBeenCalledWith(null);
+  // v27 (C-015): the bar's Projects row is the way to Projects Center; the
+  // project view has no second "Projects Center" row of its own.
+  it("has no Projects Center row of its own inside the project view", () => {
+    render(rail({ scoped: true }).element);
+    expect(screen.queryByRole("button", { name: "Projects Center" })).toBeNull();
   });
 });
 
@@ -228,7 +228,8 @@ describe("focus after a rail row opens its project", () => {
 
   const starts: Array<[string, SwapState, RegExp]> = [
     ["a default-rail project row", { scopeProject: null, homeActive: false }, /^Other/],
-    ["a Switch project row", { scopeProject: project, homeActive: false }, /^Other$/],
+    // Switching from inside a project moved into the project's Switch menu
+    // (v27, C-015); the header switcher covers it too.
   ];
 
   for (const [label, start, rowName] of starts) {

@@ -1071,6 +1071,8 @@ export type ControlRequestFormField = {
 export type ControlRequestFormPrompt = {
   fields: readonly ControlRequestFormField[];
   initialValues?: Readonly<Record<string, unknown>>;
+  /** Explicit prompt layout: question set ("questions", paged one per page) vs ordinary multi-field form ("form"). */
+  layout?: "questions" | "form";
 };
 
 export type ControlRequestSettledNotice = {

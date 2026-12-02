@@ -41,6 +41,7 @@ import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
 import { useChatPort } from "@/stores/session/sessions";
 import type {
   ControlRequestContract,
+  ControlRequestFormField,
   ControlRequestSettledNotice,
 } from "@/ui/workbench/contracts";
 import { useChatContract } from "../chatContractContext";
@@ -1328,6 +1329,32 @@ function parseSignInUrl(source: string | undefined): URL | null {
   return null;
 }
 
+type QuestionPage = {
+  fields: Array<{ field: ControlRequestFormField; fieldIndex: number }>;
+};
+
+function groupQuestionPages(fields: readonly ControlRequestFormField[]): QuestionPage[] {
+  const pages: QuestionPage[] = [];
+  const pageById = new Map<string, QuestionPage>();
+  fields.forEach((field, fieldIndex) => {
+    if (field.writeIn && field.id.endsWith("_other")) {
+      const baseId = field.id.slice(0, -"_other".length);
+      const basePage = pageById.get(baseId);
+      if (basePage) {
+        basePage.fields.push({ field, fieldIndex });
+        return;
+      }
+    }
+    const page: QuestionPage = { fields: [{ field, fieldIndex }] };
+    pages.push(page);
+    pageById.set(field.id, page);
+  });
+  return pages;
+}
+
+const QUESTION_FOCUSABLE_SELECTOR =
+  'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
 function ControlRequestRow({
   entry,
   onToggleTranscript,
@@ -1365,6 +1392,10 @@ function ControlRequestRow({
   };
 }) {
   const rowRef = useRef<HTMLDivElement | null>(null);
+  const fieldsRef = useRef<HTMLDivElement | null>(null);
+  const pendingQuestionPagerFocusRef = useRef<"prev" | "next" | null>(null);
+  const pendingQuestionFieldFocusRef = useRef<{ requestIdentity: string } | null>(null);
+  const questionFocusActiveRef = useRef(false);
   const idPrefix = useId();
   const requestIdentity = `${entry.key}\u0000${entry.requestId}`;
   const [detailsState, setDetailsState] = useState<{
@@ -1432,6 +1463,29 @@ function ControlRequestRow({
     },
     [presentation?.formPrompt?.initialValues, requestIdentity],
   );
+  const questionPages = useMemo(
+    () => groupQuestionPages(presentation?.formPrompt?.fields ?? []),
+    [presentation?.formPrompt?.fields],
+  );
+  const maxQuestionPage = Math.max(0, questionPages.length - 1);
+  const [questionPageState, setQuestionPageState] = useState<{
+    requestIdentity: string;
+    index: number;
+  }>(() => ({ requestIdentity, index: 0 }));
+  const setQuestionPage = useCallback(
+    (updater: number | ((current: number) => number)) => {
+      setQuestionPageState((prev) => {
+        const base = prev.requestIdentity === requestIdentity ? prev.index : 0;
+        const clampedBase = Math.max(0, Math.min(base, maxQuestionPage));
+        const next = typeof updater === "function" ? updater(clampedBase) : updater;
+        return {
+          requestIdentity,
+          index: Math.max(0, Math.min(next, maxQuestionPage)),
+        };
+      });
+    },
+    [maxQuestionPage, requestIdentity],
+  );
   const deadlineAtMs = waitingView ? undefined : presentation?.deadlineAtMs;
   const deadlineMs = presentation?.deadlineMs;
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -1444,6 +1498,75 @@ function ControlRequestRow({
   }, [deadlineAtMs]);
 
   const kind = presentation?.kind ?? (presentation?.formPrompt ? "form" : "permission");
+  const explicitPromptLayout = presentation?.formPrompt?.layout;
+  const isQuestionLayout =
+    explicitPromptLayout === "questions"
+      ? true
+      : explicitPromptLayout === "form"
+        ? false
+        : waitingView?.answerSingleChoice === true;
+  const formLayout = !isQuestionLayout;
+  const pagedQuestions = kind === "form" && isQuestionLayout && questionPages.length > 1;
+  const rawQuestionPage =
+    questionPageState.requestIdentity === requestIdentity ? questionPageState.index : 0;
+  const questionPageIndex = pagedQuestions
+    ? Math.max(0, Math.min(rawQuestionPage, maxQuestionPage))
+    : 0;
+  const isFirstQuestionPage = questionPageIndex === 0;
+  const isLastQuestionPage = questionPageIndex >= maxQuestionPage;
+  const prevQuestionLayoutRef = useRef<{
+    requestIdentity: string;
+    pageIndex: number;
+    pagedQuestions: boolean;
+  }>({
+    requestIdentity,
+    pageIndex: questionPageIndex,
+    pagedQuestions,
+  });
+
+  useLayoutEffect(() => {
+    const prev = prevQuestionLayoutRef.current;
+    prevQuestionLayoutRef.current = {
+      requestIdentity,
+      pageIndex: questionPageIndex,
+      pagedQuestions,
+    };
+
+    if (prev.requestIdentity !== requestIdentity) {
+      pendingQuestionPagerFocusRef.current = null;
+      pendingQuestionFieldFocusRef.current = null;
+      return;
+    }
+
+    const pendingField = pendingQuestionFieldFocusRef.current;
+    if (pendingField) {
+      pendingQuestionFieldFocusRef.current = null;
+      if (pendingField.requestIdentity === requestIdentity) {
+        const nextFocusable =
+          fieldsRef.current?.querySelector<HTMLElement>(QUESTION_FOCUSABLE_SELECTOR) ??
+          rowRef.current;
+        if (nextFocusable && document.activeElement !== nextFocusable) {
+          nextFocusable.focus();
+        }
+      }
+      return;
+    }
+
+    const layoutChanged =
+      prev.pageIndex !== questionPageIndex || prev.pagedQuestions !== pagedQuestions;
+    if (
+      layoutChanged &&
+      questionFocusActiveRef.current &&
+      (!document.activeElement || document.activeElement === document.body)
+    ) {
+      const fallback =
+        fieldsRef.current?.querySelector<HTMLElement>(QUESTION_FOCUSABLE_SELECTOR) ??
+        rowRef.current;
+      if (fallback && document.activeElement !== fallback) {
+        fallback.focus();
+      }
+    }
+  }, [pagedQuestions, questionPageIndex, requestIdentity]);
   const signInUrl = kind === "sign-in" ? parseSignInUrl(presentation?.signInUrl) : null;
   const kicker = presentation?.kicker ?? controlRequestKicker(entry);
   const title = presentation?.title ?? controlRequestTitle(entry);
@@ -1801,8 +1924,25 @@ function ControlRequestRow({
     if (formMissingRequired || entry.answering) return;
     triggerAction("accept", formContent);
   };
+  const visibleFormFields = pagedQuestions
+    ? (questionPages[questionPageIndex]?.fields ?? [])
+    : formFields.map((field, fieldIndex) => ({ field, fieldIndex }));
+  const handleFieldEnter = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== "Enter" || event.repeat || isImeComposing(event)) return;
+    if (pagedQuestions && !isLastQuestionPage) {
+      if (entry.answering) return;
+      event.preventDefault();
+      pendingQuestionFieldFocusRef.current = { requestIdentity };
+      setQuestionPage((index) => index + 1);
+      return;
+    }
+    if (!formMissingRequired) {
+      event.preventDefault();
+      submitFormAccept();
+    }
+  };
   const submitLabel = waitingView?.submitLabel;
-  const selectedChoices = submitLabel === "Send"
+  const selectedChoices = submitLabel === "Send" && !pagedQuestions
     ? Object.values(formContent).reduce<number>((count, value) => count + (Array.isArray(value) ? value.length : 0), 0)
     : 0;
   const renderedSubmitLabel = submitLabel && selectedChoices > 0 ? `${submitLabel} ${selectedChoices}` : submitLabel;
@@ -1817,12 +1957,20 @@ function ControlRequestRow({
     label: renderedSubmitLabel,
     icon: <SubmitIcon aria-hidden="true" />,
   });
-  const formLayout = waitingView?.answerSingleChoice === false;
 
   return (
     <AuxActionCardFrame
       ref={rowRef}
       tabIndex={-1}
+      onFocusCapture={() => {
+        questionFocusActiveRef.current = true;
+      }}
+      onBlurCapture={(event) => {
+        const next = event.relatedTarget as Node | null;
+        if (next && event.currentTarget.contains(next)) return;
+        if (!next && event.target instanceof Node && !event.target.isConnected) return;
+        questionFocusActiveRef.current = false;
+      }}
       className="lens-composer-auxbar-perm"
       headerClassName="lens-composer-auxbar-perm-head u-row u-gap-2"
       trailingClassName="lens-composer-auxbar-perm-meta u-row u-shrink-0"
@@ -2016,8 +2164,12 @@ function ControlRequestRow({
         </div>
       ) : kind === "form" ? (
         <>
-          <div className="lens-composer-auxbar-fields" data-layout={formLayout ? "form" : "questions"}>
-            {formFields.map((field, fieldIndex) => {
+          <div
+            ref={fieldsRef}
+            className="lens-composer-auxbar-fields"
+            data-layout={formLayout ? "form" : "questions"}
+          >
+            {visibleFormFields.map(({ field, fieldIndex }) => {
               const value = formValues[field.id];
               const otherField = field.otherField;
               const otherValue = otherField ? formValues[otherField.id] : undefined;
@@ -2118,17 +2270,7 @@ function ControlRequestRow({
                                   ...(field.type === "single" && raw.trim() ? { [field.id]: undefined } : {}),
                                 }));
                               }}
-                              onKeyDown={(event) => {
-                                if (
-                                  event.key === "Enter" &&
-                                  !event.repeat &&
-                                  !event.nativeEvent.isComposing &&
-                                  !formMissingRequired
-                                ) {
-                                  event.preventDefault();
-                                  submitFormAccept();
-                                }
-                              }}
+                              onKeyDown={handleFieldEnter}
                             />
                             {inlineAnswer && field.type === "single" && (
                               <IconButton
@@ -2212,17 +2354,7 @@ function ControlRequestRow({
                           updateFormValues((prev) => ({ ...prev, [field.id]: raw }));
                         }
                       }}
-                      onKeyDown={(event) => {
-                        if (
-                          event.key === "Enter" &&
-                          !event.repeat &&
-                          !event.nativeEvent.isComposing &&
-                          !formMissingRequired
-                        ) {
-                          event.preventDefault();
-                          submitFormAccept();
-                        }
-                      }}
+                      onKeyDown={handleFieldEnter}
                     />
                   )}
                 </div>
@@ -2230,17 +2362,61 @@ function ControlRequestRow({
             })}
           </div>
           <div className="lens-composer-auxbar-perm-actions lens-composer-auxbar-answer-actions">
+            {pagedQuestions && (
+              <AuxActionCardPager
+                variant="labeled"
+                index={questionPageIndex}
+                count={questionPages.length}
+                onPrev={
+                  isFirstQuestionPage || entry.answering
+                    ? undefined
+                    : () => setQuestionPage((index) => index - 1)
+                }
+                onNext={
+                  isLastQuestionPage || entry.answering
+                    ? undefined
+                    : () => setQuestionPage((index) => index + 1)
+                }
+                prevLabel="Previous"
+                nextLabel="Next"
+                prevTitle="Previous question"
+                nextTitle="Next question"
+                countAriaLabel={`Question ${questionPageIndex + 1} of ${questionPages.length}`}
+                pendingFocusRef={pendingQuestionPagerFocusRef}
+                onPressStart={(dir) =>
+                  pressGuard.beginPress(
+                    requestIdentity,
+                    dir === "prev" ? "question-prev" : "question-next",
+                  )
+                }
+                canActivate={(dir) =>
+                  pressGuard.consumeClick(
+                    requestIdentity,
+                    dir === "prev" ? "question-prev" : "question-next",
+                  )
+                }
+                className="lens-composer-auxbar-question-pager"
+                countClassName="lens-composer-auxbar-pager-count lens-composer-auxbar-question-progress"
+                buttonClassName="lens-composer-auxbar-control-btn"
+                nextButtonClassName={cn(
+                  userMayAnswer && !isLastQuestionPage && "lens-composer-auxbar-control-btn-primary",
+                )}
+              />
+            )}
             {userMayAnswer ? (
               <>
-                {!inlineAnswer && formAccept}
+                {pagedQuestions ? isLastQuestionPage && formAccept : !inlineAnswer && formAccept}
                 <span className="lens-composer-auxbar-perm-spacer" />
                 {entry.allowedActions.includes("decline") &&
                   renderActionButton("decline", { defaultTone: "danger", icon: <X aria-hidden="true" /> })}
               </>
             ) : (
-              <span className="lens-composer-auxbar-meta u-shrink-0">
-                Agent will answer
-              </span>
+              <>
+                {pagedQuestions && <span className="lens-composer-auxbar-perm-spacer" />}
+                <span className="lens-composer-auxbar-meta u-shrink-0">
+                  Agent will answer
+                </span>
+              </>
             )}
           </div>
         </>

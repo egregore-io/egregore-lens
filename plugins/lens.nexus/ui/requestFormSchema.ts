@@ -85,6 +85,10 @@ function isPlainTextOtherProp(raw: unknown): raw is Record<string, unknown> {
   return readSchemaOptions(raw).length === 0;
 }
 
+export function isQuestionSchemaProperties(properties: Record<string, unknown>): boolean {
+  return Object.keys(properties).some((field) => /^question_\d+$/.test(field));
+}
+
 export function parseRequestedSchema(schema: Record<string, unknown> | undefined): {
   prompt: ControlRequestFormPrompt;
   hasExoticSchema: boolean;
@@ -231,6 +235,7 @@ export function parseRequestedSchema(schema: Record<string, unknown> | undefined
   return {
     prompt: {
       fields,
+      layout: isQuestionSchemaProperties(properties) ? "questions" : "form",
       ...(Object.keys(initialValues).length > 0 ? { initialValues } : {}),
     },
     hasExoticSchema,
@@ -294,5 +299,6 @@ export function lateAnswerForm(schema: Record<string, unknown> | undefined): Con
       ...(otherField ? { otherField: { id: otherField.id, label: otherField.label, secret: otherField.secret === true } } : {}),
       ...(writeIn ? { writeIn } : {}),
     })),
+    ...(prompt.layout ? { layout: prompt.layout } : {}),
   };
 }

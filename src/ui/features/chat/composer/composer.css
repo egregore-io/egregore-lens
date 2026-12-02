@@ -2114,6 +2114,18 @@
     height: var(--lens-space-3);
   }
 
+  .lens-aux-action-pager.lens-composer-auxbar-question-pager {
+    gap: var(--lens-space-2);
+  }
+
+  .lens-composer-auxbar-question-progress {
+    min-width: 2.5ch;
+    text-align: center;
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+  }
+
   .lens-composer-auxbar-action-band {
     min-width: 0;
   }

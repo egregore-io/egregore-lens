@@ -204,8 +204,9 @@ function describe(
         ...(input.dockRightReason ? { reason: input.dockRightReason } : {}),
       };
     case "dock-center":
+      // v23 (B-098): a floating pane's way back to the centre reads "Move to center".
       return {
-        label: "Dock center",
+        label: "Move to center",
         icon: ArrowUpToLine,
         ...(input.dockCenterReason ? { reason: input.dockCenterReason } : {}),
       };

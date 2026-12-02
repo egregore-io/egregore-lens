@@ -311,7 +311,7 @@ describe("the general header: same controls in every placement, by policy", () =
     const more = within(floatRow).getByRole("button", { name: /^More for/ });
     fireEvent.keyDown(more, { key: "Enter" });
     const menu = await screen.findByRole("menu");
-    for (const label of ["Dock left", "Dock right", "Dock center", "Dock bottom"]) {
+    for (const label of ["Dock left", "Dock right", "Move to center", "Dock bottom"]) {
       expect(within(menu).getByRole("menuitem", { name: new RegExp(label) })).toBeTruthy();
     }
   });

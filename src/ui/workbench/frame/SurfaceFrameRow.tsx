@@ -84,7 +84,7 @@ export function splitFoldedItems(
   const folded: SurfaceHeaderItem[] = [];
   for (const item of items) {
     const at = item.fold ?? 0;
-    if (at > 0 && level >= at) folded.push(item);
+    if (at === "always" || (at > 0 && level >= at)) folded.push(item);
     else shown.push(item);
   }
   return { shown, folded };
@@ -134,7 +134,8 @@ function ItemView({ item, compact }: { item: SurfaceHeaderItem; compact: boolean
     <>
       {item.icon !== undefined ? <span className="lens-surface-frame-item-icon" aria-hidden="true">{item.icon}</span> : null}
       {iconOnly ? null : <span className="lens-surface-frame-item-label">{item.label}</span>}
-      {item.state && !compact ? <span className="lens-surface-frame-item-state">{item.state}</span> : null}
+      {/* An icon-only item keeps its state in its name and tooltip. */}
+      {item.state && !compact && !iconOnly ? <span className="lens-surface-frame-item-state">{item.state}</span> : null}
     </>
   );
   if (item.onSelect) {

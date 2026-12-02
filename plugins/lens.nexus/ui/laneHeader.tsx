@@ -54,6 +54,7 @@ import { NO_COMPACTION_SIGNAL_HARNESSES } from "./harnesses";
 import type { NexusUi } from "./runtime";
 import { ChannelMembersHeader } from "./components/ChannelMembersHeader";
 import type { SurfaceRenderProps } from "./plugin-api";
+import { InboxHeaderSlot } from "./inboxHeaderSlot";
 
 export type LaneFace = "chat" | "terminal";
 
@@ -136,12 +137,15 @@ export function buildLaneHeader({
   const offline = state.id === "offline" || runtime?.presence === "offline";
   const mark = member && !gatewayOffline ? memberPresenceMark(member) : null;
   const items: SurfaceHeaderItem[] = [];
+  // v23 A-001: at rest the header is the agent's avatar and name. The harness
+  // and the compaction warning stay one step away in ⋯; the state is a quiet
+  // dot after the name (its label and working minutes in the tooltip).
   if (harness) {
     items.push({
       id: "harness",
       label: headed ? `${harness}, headed` : harness,
       display: "icon",
-      fold: 3,
+      fold: "always",
       ...(mark
         ? { content: <PresentationMarkView mark={mark} fallbackText={harness} /> }
         : { icon: <span className="nx-lane-harness-text">{harness}</span> }),
@@ -150,7 +154,7 @@ export function buildLaneHeader({
   items.push({
     id: "state",
     label: state.label,
-    display: "chip",
+    display: "icon",
     tone: state.tone,
     icon: state.id === "held" ? <SquareTerminal aria-hidden="true" /> : <StateDot />,
     ...(state.id === "working" ? { state: minutesSince(workingSince, now) } : {}),
@@ -165,7 +169,7 @@ export function buildLaneHeader({
       label: `${harness ?? "Harness"} does not report compaction`,
       display: "icon",
       icon: <Gauge aria-hidden="true" />,
-      fold: 3,
+      fold: "always",
     });
   }
   if (state.id === "working") {
@@ -179,6 +183,14 @@ export function buildLaneHeader({
       onSelect: onInterrupt,
     });
   }
+  // v23 A-002: the inbox sits in the header, in one group with the terminal
+  // switch (LaneInbox portals its button into this slot).
+  items.push({
+    id: "inbox",
+    label: "Inbox",
+    kind: "tool",
+    content: <InboxHeaderSlot owner={name} />,
+  });
   if (headed) {
     const reason = offline ? `${name} is offline: no terminal session to show` : null;
     items.push({

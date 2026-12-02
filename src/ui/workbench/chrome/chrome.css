@@ -489,10 +489,9 @@
 }
 
 @layer lens-features {
-  /* Tab glyph swaps to a close X on hover (closable tabs only) — THE
-     contract, keyed on the label itself so it holds for EVERY pane tab:
-     side tabs, main tabs, and the exclusive variant that renders without
-     role="tab" (that one used to show glyph AND X side by side). */
+  /* v23 (B-076): the tab keeps its kind icon; its own close sits after the
+     title and shows on hover, keyboard focus and on the showing tab. Keyed
+     on the label so it holds for every pane tab (side, main, exclusive). */
   .lens-header-pane-tab-label .lens-tab-close {
     display: none;
     width: 16px;
@@ -505,8 +504,17 @@
     display: none;
   }
 
-  button:hover .lens-header-pane-tab-label .lens-tab-close {
+  button:hover .lens-header-pane-tab-label .lens-tab-close,
+  button:focus-visible .lens-header-pane-tab-label .lens-tab-close,
+  button[aria-selected="true"] .lens-header-pane-tab-label .lens-tab-close {
     display: inline-flex;
+  }
+
+  /* Kept-open mark (pin), quiet. */
+  .lens-header-pane-tab-label .lens-tab-kept {
+    width: 11px;
+    height: 11px;
+    color: var(--lens-text-muted);
   }
 
   .lens-header-pane-tab-label .lens-tab-close:hover {

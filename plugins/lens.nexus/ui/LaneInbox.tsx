@@ -18,6 +18,8 @@
 //
 // Rendered inside the chat panel's overlay slot; positions itself from the
 // panel's own top occlusion and docked composer, measured, never assumed.
+import { createPortal } from "react-dom";
+import { useInboxHeaderSlot } from "./inboxHeaderSlot";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import {
   AlarmClock,
@@ -742,6 +744,10 @@ export function LaneInbox({
     </>
   );
 
+  // v23 A-002: in the lane header when it offers a seat, else over the transcript.
+  const headerSlot = useInboxHeaderSlot(owner);
+  const seatTab = (tab: ReactNode) => (headerSlot ? createPortal(tab, headerSlot) : tab);
+
   return (
     <div
       ref={rootRef}
@@ -783,6 +789,7 @@ export function LaneInbox({
         return mark && !open && mark.room >= MARK_PEEK_MIN_PX ? <MarkPeek mark={mark} owner={owner} /> : null;
       })()}
       {open ? <div className="nx-inbox-scrim" data-testid="nexus-inbox-scrim" onMouseDown={close} /> : null}
+      {seatTab(
       <button
         ref={tabRef}
         type="button"
@@ -807,7 +814,8 @@ export function LaneInbox({
       >
         {tabContent}
         {pulse ? <span key={pulse} className="nx-inbox-pulse" aria-hidden="true" /> : null}
-      </button>
+      </button>,
+      )}
       {peek && !open ? (
         <div
           className="nx-inbox-peek"

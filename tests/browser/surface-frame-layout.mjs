@@ -3,8 +3,10 @@
 // and the four adopters' REAL header declarations) and checks each adopted
 // surface in each placement at 360, 420, 630 and 1400 px:
 //   one row of at most 40 px; nothing overflows, clips or overlaps; the title
-//   keeps room; general controls hidden at rest and shown on hover or keyboard
-//   focus (always on a popped-out surface, folded into ⋯ at 440 and below);
+//   keeps room; the general controls are the v23 corner capsule: folded into
+//   three dots at rest, opened by the pointer at the corner (not the rest of
+//   the header), keyboard focus inside it or its open menu (always open on a
+//   popped-out surface and on touch; row icons folded into ⋯ at 440 and below);
 //   no general controls in a window; folded items listed in ⋯; menus on screen.
 // Run: timeout 300s node tests/browser/surface-frame-layout.mjs [screenshot-dir]
 import assert from "node:assert/strict";
@@ -89,6 +91,10 @@ try {
           items,
           title: rect(row.querySelector("[data-frame-title]") ?? row),
           generalOpacity: general ? Number(getComputedStyle(general).opacity) : null,
+          generalWidth: general ? general.getBoundingClientRect().width : null,
+          generalButtonOpacity: general && general.querySelector("button")
+            ? Number(getComputedStyle(general.querySelector("button")).opacity)
+            : null,
           generalButtons: general ? [...general.querySelectorAll("button")].map((b) => b.dataset.frameAction) : [],
           fold: Number(row.dataset.foldLevel),
         };
@@ -122,14 +128,20 @@ try {
         await check(`${tag}: a popped-out surface shows only close, always`, () => {
           assert.deepEqual(g.generalButtons, ["close"]);
           assert.equal(g.generalOpacity, 1);
+          assert.equal(g.generalButtonOpacity, 1);
         });
       } else if (g.fold >= 2) {
-        await check(`${tag}: at 440 and below the row icons fold into ⋯, hidden at rest`, () => {
+        await check(`${tag}: at 440 and below the row icons fold into ⋯, folded at rest`, () => {
           assert.deepEqual(g.generalButtons, ["more"]);
-          assert.equal(g.generalOpacity, 0);
+          assert.ok(g.generalWidth <= 22.5, `capsule ${g.generalWidth}px at rest`);
+          assert.equal(g.generalButtonOpacity, 0);
         });
       } else {
-        await check(`${tag}: general controls hidden at rest`, () => assert.equal(g.generalOpacity, 0));
+        await check(`${tag}: the corner shows three dots at rest`, () => {
+          assert.ok(g.generalWidth <= 22.5, `capsule ${g.generalWidth}px at rest`);
+          assert.equal(g.generalButtonOpacity, 0);
+          assert.ok(g.generalOpacity > 0 && g.generalOpacity < 1, `dots opacity ${g.generalOpacity}`);
+        });
         await check(`${tag}: expand, more and close (the rail adds pop out)`, () => {
           assert.deepEqual(g.generalButtons, placement === "rail" ? ["pop-out", "expand", "more", "close"] : ["expand", "more", "close"]);
         });
@@ -143,39 +155,60 @@ try {
       const row = box.locator("[data-surface-frame-row]");
       const body = box.locator(".harness-body");
       const more = row.locator('[data-frame-action="more"]');
-      const opacity = () => row.locator("[data-frame-general]").evaluate(el => Number(getComputedStyle(el).opacity));
+      const corner = row.locator("[data-frame-general]");
+      // Open = the capsule has grown out of the dots and its icons are shown.
+      const isOpen = () => corner.evaluate((el) => {
+        const button = el.querySelector("button");
+        return el.getBoundingClientRect().width > 22.5 && Number(getComputedStyle(button).opacity) === 1;
+      });
+      const SETTLE = 650; // the morph is 420 ms plus the last icon's 200 ms delay
       if (name === "lane-main") {
         assert.equal(await row.getAttribute("data-seat"), "header");
         assert.equal(await row.evaluate(el => !!el.closest("[data-surface-frame]")), false);
       }
-      await check(`${width}px ${name}: hovering the body keeps general controls hidden`, async () => {
+      await check(`${width}px ${name}: hovering the body keeps the capsule folded`, async () => {
         await body.click();
         await body.hover();
-        await page.waitForTimeout(250);
-        assert.equal(await opacity(), 0);
+        await page.waitForTimeout(SETTLE);
+        assert.equal(await isOpen(), false);
       });
-      await check(`${width}px ${name}: hovering the header shows general controls`, async () => {
-        await row.hover();
-        await page.waitForTimeout(250);
-        assert.equal(await opacity(), 1);
+      await check(`${width}px ${name}: hovering the header away from the corner keeps it folded`, async () => {
+        const title = row.locator("[data-frame-identity]");
+        await title.hover();
+        await page.waitForTimeout(SETTLE);
+        assert.equal(await isOpen(), false);
       });
-      await check(`${width}px ${name}: keyboard focus in the header shows general controls`, async () => {
+      await check(`${width}px ${name}: the pointer at the corner opens the capsule`, async () => {
+        await corner.hover();
+        await page.waitForTimeout(SETTLE);
+        assert.equal(await isOpen(), true);
+        await page.mouse.move(width + 30, 5);
+        await page.waitForTimeout(SETTLE);
+        assert.equal(await isOpen(), false, "it folds back when the pointer leaves");
+      });
+      await check(`${width}px ${name}: keyboard focus inside the corner opens the capsule`, async () => {
         await page.mouse.move(width + 30, 5);
         await row.evaluate(el => { el.tabIndex = -1; el.focus(); });
-        await page.keyboard.press("Tab");
-        assert.ok(await row.evaluate(el => el.contains(document.activeElement) && document.activeElement.matches(":focus-visible")));
-        await page.waitForTimeout(250);
-        assert.equal(await opacity(), 1);
+        for (let i = 0; i < 12; i += 1) {
+          if (await corner.evaluate(el => el.contains(document.activeElement))) break;
+          await page.keyboard.press("Tab");
+        }
+        assert.ok(await corner.evaluate(el => el.contains(document.activeElement) && document.activeElement.matches(":focus-visible")),
+          "Tab reaches the corner controls");
+        await page.waitForTimeout(SETTLE);
+        assert.equal(await isOpen(), true);
       });
-      await check(`${width}px ${name}: open More keeps controls visible after leaving the header`, async () => {
+      await check(`${width}px ${name}: open More keeps the capsule open after leaving the corner`, async () => {
+        await corner.hover();
+        await page.waitForTimeout(SETTLE);
         await more.click();
         const menu = page.locator('[data-surface-frame-menu="more"]');
         await menu.waitFor();
         await page.mouse.move(width + 30, 5);
         await page.waitForTimeout(250);
         assert.ok(await menu.isVisible());
-        assert.equal(await row.evaluate(el => el.matches(":hover") || el.contains(document.activeElement)), false);
-        assert.equal(await opacity(), 1);
+        assert.equal(await row.evaluate(el => el.matches(":hover")), false);
+        assert.equal(await isOpen(), true);
         await page.keyboard.press("Escape");
         await menu.waitFor({ state: "hidden" });
       });
@@ -186,8 +219,9 @@ try {
       try {
         await touch.goto(`${baseUrl}index.html?width=${width}`);
         const general = touch.locator('[data-case="ticket-rail"] [data-frame-general]');
-        await check("360px: touch can see More at rest", async () => {
+        await check("360px: touch sees the capsule open at rest", async () => {
           assert.equal(await general.evaluate((el) => Number(getComputedStyle(el).opacity)), 1);
+          assert.equal(await general.evaluate((el) => Number(getComputedStyle(el.querySelector("button")).opacity)), 1);
         });
       } finally {
         await touch.close();
@@ -200,6 +234,8 @@ try {
         const row = '[data-case="lane-rail"] [data-surface-frame-row]';
         const shownIds = await page.$$eval(`${row} [data-frame-item]`, (els) => els.map((el) => el.dataset.frameItem));
         assert.ok(!shownIds.includes("harness") && !shownIds.includes("interrupt"), shownIds.join(","));
+        await page.hover(`${row} [data-frame-general]`);
+        await page.waitForTimeout(650);
         await page.click(`${row} [data-frame-action="more"]`);
         const menu = await page.waitForSelector('[data-surface-frame-menu="more"]');
         const text = await menu.textContent();
@@ -213,7 +249,8 @@ try {
     // A rail menu opens on screen with every key.
     await check(`${width}px: the ⋯ menu opens on screen`, async () => {
       const row = '[data-case="ticket-rail"] [data-surface-frame-row]';
-      await page.hover(row);
+      await page.hover(`${row} [data-frame-general]`);
+      await page.waitForTimeout(650);
       await page.click(`${row} [data-frame-action="more"]`);
       const menu = await page.waitForSelector('[data-surface-frame-menu="more"]');
       const box = await menu.boundingBox();

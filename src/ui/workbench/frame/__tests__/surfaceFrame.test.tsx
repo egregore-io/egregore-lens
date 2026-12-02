@@ -440,12 +440,18 @@ const reveal = (media: RegExp | null = null) =>
     .flatMap((r) => r.selectors)
     .filter((s) => s.includes(GENERAL));
 
-describe("general controls: hidden at rest, shown on hover or keyboard focus", () => {
-  it("transparent at rest, fading in about 120ms, keeping their space (opacity only)", () => {
+describe("general controls: the v23 corner capsule (folded dots at rest, opened at the corner)", () => {
+  it("folds to the three dots at rest, keeping the controls in the layout (no display or visibility tricks)", () => {
     const base = rules().find((r) => r.media === null && r.selectors.includes(GENERAL))!;
-    expect(base.decls.get("opacity")).toBe("0");
-    const fade = [...base.decls.entries()].find(([prop]) => prop.startsWith("trans"))?.[1] ?? "";
-    expect(fade).toMatch(/opacity\s+120ms/);
+    expect(base.decls.get("max-width")).toBe("22px");
+    expect(Number(base.decls.get("opacity"))).toBeGreaterThan(0);
+    expect(Number(base.decls.get("opacity"))).toBeLessThan(1);
+    const morph = [...base.decls.entries()].find(([prop]) => prop.startsWith("trans"))?.[1] ?? "";
+    expect(morph).toMatch(/max-width\s+420ms\s+cubic-bezier/);
+    const dots = rules().find((r) => r.media === null && r.selectors.includes(`${GENERAL}::before`))!;
+    expect(dots.decls.get("background")).toMatch(/radial-gradient/);
+    const icons = rules().find((r) => r.media === null && r.selectors.includes(`${GENERAL} > *`))!;
+    expect(icons.decls.get("opacity")).toBe("0");
     for (const r of rules()) {
       if (!r.selectors.some((s) => s.endsWith(GENERAL))) continue;
       expect(r.decls.get("display") ?? "").not.toBe("none");
@@ -453,13 +459,18 @@ describe("general controls: hidden at rest, shown on hover or keyboard focus", (
     }
   });
 
-  it("uses the header row as the only hover target for revealing its controls", () => {
-    const selectors = reveal();
-    expect(selectors.filter((selector) => selector.includes("hover"))).toEqual([
-      ".lens-surface-frame-row:hover > .lens-surface-frame-general",
-    ]);
-    expect(selectors).toContain(".lens-surface-frame-row:has(:focus-visible) > .lens-surface-frame-general");
+  it("opens only for the pointer at the corner, keyboard focus inside it, or its open menu", () => {
+    // Each open state is written for the capsule and for its icons (` > *`).
+    const selectors = [...new Set(reveal().map((selector) => selector.replace(/ > \*$/, "")))];
+    expect(selectors.filter((selector) => selector.includes("hover"))).toEqual([`${GENERAL}:hover`]);
+    expect(selectors).not.toContain(".lens-surface-frame-row:hover > .lens-surface-frame-general");
+    expect(selectors).toContain(`${GENERAL}:focus-within`);
     expect(selectors).toContain('.lens-surface-frame-general[data-menu-open="true"]');
+  });
+
+  it("drops the morph for reduced motion", () => {
+    const reduced = rules().filter((r) => /prefers-reduced-motion/.test(r.media ?? ""));
+    expect(reduced.some((r) => r.selectors.includes(GENERAL) && r.decls.get("transition") === "none")).toBe(true);
   });
 
   it("never revealed just because the pane is active", () => {

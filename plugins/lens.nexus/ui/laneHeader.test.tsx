@@ -110,6 +110,13 @@ describe("the lane's identity and state", () => {
     expect(laneState(member({ presence: "offline" }), false, "waiting").id).toBe("offline");
   });
 
+  it("rests on avatar and name: harness one step away in ⋯, state a quiet dot, inbox seated in the header (v23 A-001, A-002)", () => {
+    const decl = header();
+    expect(item(decl, "harness")).toMatchObject({ fold: "always" });
+    expect(item(decl, "state")).toMatchObject({ display: "icon" });
+    expect(item(decl, "inbox")).toMatchObject({ kind: "tool" });
+  });
+
   it("shows the working time and offers interrupt only while working", () => {
     expect(item(header(), "interrupt")).toBeUndefined();
     const working = header({ turnActive: true, workingSince: 0, now: 125_000 });
@@ -250,11 +257,11 @@ describe("the lane in its frame", () => {
       },
     };
     const question = render(<LaneQuestionStatus {...props} endpointId="another session" />);
-    expect(screen.queryByText("waiting on you")).toBeNull();
+    expect(screen.queryByRole("img", { name: /^waiting on you/ })).toBeNull();
     question.rerender(<LaneQuestionStatus {...props} />);
-    expect(await screen.findByText("waiting on you")).toBeTruthy();
+    expect(await screen.findByRole("img", { name: /^waiting on you/ })).toBeTruthy();
     act(() => setAskUserOutcome(askUserDraftKey("lane-test", "ask_1"), { status: "decline", answers: {}, at: Date.now() }));
-    expect(screen.queryByText("waiting on you")).toBeNull();
+    expect(screen.queryByRole("img", { name: /^waiting on you/ })).toBeNull();
   });
 
   it("follows the attached session's explicit delivery hold and clear notices", async () => {
@@ -271,23 +278,23 @@ describe("the lane in its frame", () => {
     } as Parameters<typeof createNexusTerminalProvider>[0]);
     renderLane(fakeUi("busy"), { mode: "session", target: "trisha" });
     const connection = await act(() => provider.connect(endpoint));
-    expect(await screen.findByText("held")).toBeTruthy();
+    expect(await screen.findByRole("img", { name: /^held/ })).toBeTruthy();
     const title = (text: string, attachId = "bound") => act(() => emit({ attachId, seq: 1, kind: "output", chunk: btoa(text) }));
     title("\x1b]0;Nexus\x07");
     title(notice, "other");
-    expect(screen.queryByText("held")).toBeNull();
+    expect(screen.queryByRole("img", { name: /^held/ })).toBeNull();
     title(notice);
-    expect(await screen.findByText("held")).toBeTruthy();
+    expect(await screen.findByRole("img", { name: /^held/ })).toBeTruthy();
     title("\x1b]0;Nexus\x07");
-    expect(screen.getByText("working")).toBeTruthy();
+    expect(screen.getByRole("img", { name: /^working/ })).toBeTruthy();
     title(notice);
     act(() => { void connection.close(); });
-    expect(screen.queryByText("held")).toBeNull();
+    expect(screen.queryByRole("img", { name: /^held/ })).toBeNull();
   });
 
   it("offers no terminal for an agent that is not headed", async () => {
     renderLane(fakeUi("online", "acp"), { mode: "session", target: "trisha" });
-    await screen.findByText("idle");
+    await screen.findByRole("img", { name: /^idle/ });
     expect(screen.queryByRole("group", { name: "Chat | Terminal" })).toBeNull();
   });
 

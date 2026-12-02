@@ -15,6 +15,7 @@ import {
   PanelRight,
   Plus,
   X,
+  Pin,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -54,6 +55,7 @@ import {
   useWorkbenchViewSlotLocks,
 } from "@/ui/workbench/routing";
 import { SurfaceFrameHeaderSeat } from "@/ui/workbench/frame/SurfaceFrameHeaderSeat";
+import { useSurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
 import { SurfaceFrameRailSeat, railStripSeatSurface } from "@/ui/workbench/frame/SurfaceFrameRailSeat";
 import { SurfaceTabStripMenu, useRailTabKeepOpen } from "@/ui/workbench/frame/SurfaceTabMenu";
 import { runSurfaceFrameAction } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
@@ -61,6 +63,7 @@ import { paneTabShortcutTarget, paneTabStripShortcuts } from "@/ui/design/patter
 import type { LayoutPort } from "@/ports";
 import { HeaderNavigationControls } from "./header/HeaderNavigationControls";
 import { TitlebarPortal } from "./titlebarSlots";
+import { useNavigationHotkeys } from "./useNavigationHotkeys";
 import { HeaderSideControls } from "./header/HeaderSideControls";
 import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
 import {
@@ -300,6 +303,7 @@ export function AppHeader() {
     back,
     forward,
   } = useNavigation();
+  useNavigationHotkeys({ canGoBack, canGoForward, back, forward });
   const emitMarketplaceEvent = useCallback(
     (name: string, detail?: Record<string, unknown>) => {
       if (typeof window === "undefined") return;
@@ -866,6 +870,7 @@ function HeaderPaneTab({
   onSelect: (id: string) => void;
 }) {
   const keepOpen = useRailTabKeepOpen(surface, port);
+  const kept = useSurfaceHeaderDeclaration(surface?.id ?? "")?.keepOpen?.kept === true;
   return (
     <Button
       {...paneTabShortcutTarget(pane.surfaceId ?? pane.id)}
@@ -878,17 +883,22 @@ function HeaderPaneTab({
       role={exclusive ? undefined : "tab"}
       variant={isActive ? "primary" : "ghost"}
     >
-      <HeaderPaneTabLabel pane={pane} onClose={onClose} />
+      <HeaderPaneTabLabel pane={pane} onClose={onClose} kept={kept} />
     </Button>
   );
 }
 
+// v23 (B-076): a tab keeps its leading kind icon, shows a pin mark when it
+// is kept open, and has its own close after the title (on hover and on the
+// showing tab) instead of swapping the icon for a close.
 function HeaderPaneTabLabel({
   pane,
   onClose,
+  kept = false,
 }: {
   pane: WorkbenchPane;
   onClose: (pane: WorkbenchPane) => void;
+  kept?: boolean;
 }) {
   const contribution = resolvePaneContribution(pane);
   const Icon = headerPaneIcon(contribution?.id, contribution?.Icon);
@@ -899,8 +909,12 @@ function HeaderPaneTabLabel({
         <Icon
           aria-hidden="true"
           className="lens-shell-glyph-sm u-shrink-0 lens-tab-glyph"
-          data-swap={closable ? "true" : "false"}
+          data-swap="false"
         />
+      ) : null}
+      <span className="u-truncate">{pane.title}</span>
+      {kept ? (
+        <Pin aria-label="Kept open" className="lens-tab-kept u-shrink-0" />
       ) : null}
       {closable ? (
         <span
@@ -918,7 +932,6 @@ function HeaderPaneTabLabel({
           <X className="lens-shell-glyph-sm" />
         </span>
       ) : null}
-      <span className="u-truncate">{pane.title}</span>
     </span>
   );
 }

@@ -61,8 +61,9 @@ export type SurfaceHeaderItem = Readonly<{
   /**
    * The fold level at which the item leaves the row for the top of the "more"
    * menu: 1 (row ≤520 px), 2 (≤440), 3 (≤400), 4 (≤330). 0 or absent: never.
+   * "always": kept in ⋯ at every width (v23: detail one step away, not at rest).
    */
-  fold?: number;
+  fold?: number | "always";
   /** Drawn in place of icon + label (an avatar stack, a member menu). */
   content?: ReactNode;
   /** Dropdown menu rows for this item's submenu when it folds into More. */

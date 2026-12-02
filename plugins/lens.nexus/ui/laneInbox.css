@@ -793,3 +793,24 @@
   font-family: var(--lens-font-mono);
   font-size: 0.92em;
 }
+
+/* v23 A-002: seated in the lane header (one group with the terminal switch),
+   the inbox tab is a quiet header button, not a floating pill. */
+.nx-inbox-header-slot {
+  display: inline-flex;
+  align-items: center;
+}
+.nx-inbox-header-slot .nx-inbox-tab {
+  position: static;
+  height: var(--lens-space-6);
+  padding: 0 var(--lens-space-2);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--lens-text-muted);
+}
+.nx-inbox-header-slot .nx-inbox-tab:hover,
+.nx-inbox-header-slot .nx-inbox-tab:focus-visible {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}

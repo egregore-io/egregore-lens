@@ -574,6 +574,33 @@ describe("trailing punctuation and exact-file-exists resolution (T-655)", () => 
     }
   });
 
+  it("does not open an expired fallback on a still-mounted chip before hover or focus can rerender it", async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const base = "/tmp/generated.md";
+    const literal = base + ",";
+    files[base] = { contents: "plain sibling", size_bytes: 13 };
+    try {
+      render(<StreamdownMarkdown content={`See ${literal}`} />);
+      const el = chip("file");
+      await waitFor(() => expect(el.getAttribute("href")).toBe(base));
+      fireEvent.focus(el);
+      await settle();
+
+      files[literal] = { contents: "new exact file", size_bytes: 14 };
+      now += 61_000;
+      // Enter on an already-focused anchor dispatches click without another
+      // focus/pointer-enter event or any intervening React render.
+      fireEvent.click(el, { detail: 0 });
+      expect(opened.files).toEqual([]);
+      await waitFor(() => expect(el.getAttribute("href")).toBe(literal));
+      fireEvent.click(el, { detail: 0 });
+      expect(opened.files).toEqual([literal]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("resolves literal punctuated filenames inside inline code spans when ONLY the exact file exists", async () => {
     files["/tmp/notes.md!"] = { contents: "exact!", size_bytes: 6 };
     const view = render(<StreamdownMarkdown content="Run `/tmp/notes.md!` and `cat /tmp/notes.md!`." />);

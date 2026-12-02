@@ -307,6 +307,11 @@ export function readReferenceData<T>(key: string): ReferenceDataState<T> | null 
   return (entries.get(key)?.state as ReferenceDataState<T> | undefined) ?? null;
 }
 
+/** True when `key` currently holds an unexpired cached answer (safe for synchronous action guards). */
+export function isReferenceDataFresh(key: string): boolean {
+  return fresh(entries.get(key));
+}
+
 /** Re-read an exact alias after a write; a read started before the commit cannot settle over it. */
 export function refreshReferenceData<T>(key: string, confirmed?: T): void {
   const flight = flights.get(key);

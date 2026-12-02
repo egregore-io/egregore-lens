@@ -621,6 +621,8 @@ class ActionItemUpdateArgs(BaseModel):
     expected_project_id: str | None = None
     expected_updated_at: int | None = None
     update_note: str | None = None
+    update_author: str | None = None
+    update_source: str | None = None
 
 
 class ActionItemDeleteArgs(BaseModel):

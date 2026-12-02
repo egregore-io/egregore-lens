@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -77,6 +78,7 @@ class MCPAppHandle:
 
 APP_HANDLE = MCPAppHandle()
 _SERVICES_READY = False
+_PLUGINS_READY = False
 _CONSTRUCTED_DOMAINS: set[str] = set()
 _READONLY_SESSION_COMMANDS: frozenset[str] = frozenset({
     "sessions.list_session_events",
@@ -351,12 +353,130 @@ TOOL_SPECS: dict[str, ToolSpec] = {
 server = Server("lens")
 
 
-async def run_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+def _ensure_plugin_tools() -> None:
+    """Lazily load bundled plugins for plugin MCP tool execution without
+    importing Egregore or ``lens.runtime.app`` (preserves T-610 lazy startup)."""
+    global _PLUGINS_READY
+    if _PLUGINS_READY or _SERVICES_READY:
+        return
+    from lens.appspace import declare_environment
+    from lens.plugin.loader import load_bundled_plugins
+
+    declare_environment()
+    load_bundled_plugins()
+    _PLUGINS_READY = True
+
+
+def _mcp_caller_from_env() -> Any | None:
+    """Build a host-verified PluginToolCaller from MCP host environment vars.
+
+    Returns ``None`` (fail-closed) when no trusted agent identity is provided by
+    the host/Gateway process — never inferred from LLM arguments.
+    """
+    agent_id = (os.environ.get("LENS_MCP_AGENT_ID") or "").strip()
+    agent_name = (os.environ.get("LENS_MCP_AGENT_NAME") or "").strip()
+    if not agent_id or not agent_name:
+        return None
+    from lens.plugin.tool_permissions import PluginToolCaller
+
+    raw_origin = (os.environ.get("LENS_MCP_ORIGIN") or "local").strip()
+    origin = "remote" if raw_origin == "remote" else "local"
+    return PluginToolCaller(
+        agent_id=agent_id,
+        name=agent_name,
+        session_id=(os.environ.get("LENS_MCP_SESSION_ID") or "").strip() or None,
+        role=(os.environ.get("LENS_MCP_ROLE") or "").strip() or None,
+        origin=origin,
+        gateway_url=(os.environ.get("LENS_MCP_GATEWAY_URL") or "").strip() or None,
+        project_id=(os.environ.get("LENS_MCP_PROJECT_ID") or "").strip() or None,
+    ).validated()
+
+
+def _plugin_tool_descriptors() -> list[dict[str, Any]]:
+    """Return MCP tool descriptors from registered plugins, or (before plugin
+    backends are loaded) from bundled manifest declarations without importing
+    plugin backends, Egregore, or ``lens.runtime.app``."""
+    from lens.plugin.tools import default_tool_registry
+
+    registry = default_tool_registry()
+    registered = registry.list_tools()
+    if registered:
+        return registered
+    from lens.plugin.generated_schema import agent_tool_wire_name
+    from lens.plugin.loader import _default_plugins_root
+    from lens.plugin.manifest import MANIFEST_FILENAME, load_manifest
+
+    root = _default_plugins_root()
+    if not root.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for plugin_dir in sorted(root.iterdir()):
+        if not plugin_dir.is_dir() or not (plugin_dir / MANIFEST_FILENAME).exists():
+            continue
+        try:
+            manifest = load_manifest(plugin_dir)
+        except Exception:
+            continue
+        for tool in manifest.contributes.agent_tools:
+            out.append({
+                "name": agent_tool_wire_name(manifest.id, tool.id),
+                "description": tool.description,
+                "inputSchema": dict(tool.input_schema),
+            })
+    return out
+
+
+async def run_tool(
+    name: str,
+    arguments: dict[str, Any] | None = None,
+    *,
+    caller: Any | None = None,
+) -> dict[str, Any]:
     spec = TOOL_SPECS.get(name)
-    if spec is None:
-        return {"ok": False, "error": f"unknown tool {name!r}"}
     args = dict(arguments or {})
     APP_HANDLE.drain()
+    if spec is None:
+        from lens.plugin.tools import PluginToolError, default_tool_registry
+
+        registry = default_tool_registry()
+        if registry.get_tool(name) is None:
+            _ensure_plugin_tools()
+        if registry.get_tool(name) is None:
+            return {"ok": False, "error": f"unknown tool {name!r}"}
+        resolved_caller = caller if caller is not None else _mcp_caller_from_env()
+        if resolved_caller is None:
+            return {
+                "ok": False,
+                "errorCode": "unauthenticated",
+                "error": "plugin MCP tools require an authenticated caller identity",
+                "events": APP_HANDLE.drain(),
+            }
+        try:
+            res = await registry.call_tool(
+                name,
+                args,
+                resolved_caller,
+                app_handle=APP_HANDLE,
+            )
+            return {
+                "ok": True,
+                "result": res["structuredContent"],
+                "tool": res["tool"],
+                "resourceScope": res["resourceScope"],
+                "decision": res["decision"],
+                "events": APP_HANDLE.drain(),
+            }
+        except PluginToolError as exc:
+            return {
+                "ok": False,
+                "rpcCode": exc.rpc_code,
+                "errorCode": exc.error_code,
+                "error": str(exc),
+                "events": APP_HANDLE.drain(),
+            }
+        except Exception as exc:
+            logger.exception("Lens plugin MCP tool failed: %s", name)
+            return {"ok": False, "error": repr(exc), "events": APP_HANDLE.drain()}
     try:
         if spec.handler is not None:
             result = spec.handler(args)
@@ -378,7 +498,7 @@ async def run_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[s
 
 @server.list_tools()
 async def handle_list_tools() -> list[Tool]:
-    return [
+    tools = [
         Tool(
             name=name,
             description=spec.description,
@@ -386,6 +506,20 @@ async def handle_list_tools() -> list[Tool]:
         )
         for name, spec in TOOL_SPECS.items()
     ]
+    seen = set(TOOL_SPECS)
+    for descriptor in _plugin_tool_descriptors():
+        wire_name = descriptor["name"]
+        if wire_name in seen:
+            continue
+        seen.add(wire_name)
+        tools.append(
+            Tool(
+                name=wire_name,
+                description=descriptor["description"],
+                inputSchema=descriptor["inputSchema"],
+            )
+        )
+    return tools
 
 
 @server.call_tool()

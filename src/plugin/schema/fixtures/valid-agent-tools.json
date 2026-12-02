@@ -1,0 +1,42 @@
+{
+  "name": "valid-agent-tools",
+  "folder": "lens.action-board",
+  "valid": true,
+  "raw": {
+    "id": "lens.action-board",
+    "name": "Action Board",
+    "version": "0.1.0",
+    "capabilities": ["mcp:tools"],
+    "backend": { "kind": "python", "module": "lens_action_board.backend" },
+    "contributes": {
+      "agentTools": [
+        {
+          "id": "list_items",
+          "title": "List Action Board items",
+          "description": "List Action Board tickets filtered by project or status.",
+          "command": "action_board.list_items",
+          "effect": "read",
+          "resourceScope": "mcp:action_board/read",
+          "timeoutMs": 15000,
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "projectId": { "type": "string", "maxLength": 128 },
+              "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+            },
+            "additionalProperties": false
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "items": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+              "total": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["items", "total"],
+            "additionalProperties": false
+          }
+        }
+      ]
+    }
+  }
+}

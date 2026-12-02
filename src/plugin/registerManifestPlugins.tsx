@@ -2661,6 +2661,21 @@ function registerManifestPanePickerContributions(
 }
 
 // --- the registration pass ------------------------------------------------------
+function isBackendOnlyManifest(manifest: PluginManifest): boolean {
+  if (manifest.frontend) return false;
+  const c = manifest.contributes;
+  return !(
+    (c?.surfaces?.length ?? 0) > 0 ||
+    (c?.rail?.length ?? 0) > 0 ||
+    (c?.commands?.length ?? 0) > 0 ||
+    (c?.projectIntegrations?.length ?? 0) > 0 ||
+    (c?.settings?.length ?? 0) > 0 ||
+    (c?.panePicker?.length ?? 0) > 0 ||
+    (c?.referenceKinds?.length ?? 0) > 0 ||
+    (c?.fileEditors?.length ?? 0) > 0
+  );
+}
+
 export type RegisterManifestPluginsResult = {
   registered: string[];
   /** Plugins that failed promotion (gate error carried; kernel untouched). */
@@ -2687,6 +2702,17 @@ export function registerManifestPlugins(options?: {
     const manifest = item.manifest;
     try {
       validateSettingsSurfaceRefs(manifest);
+      // Backend-only companion manifests (e.g. MCP agentTools for a built-in UI
+      // extension such as lens.action-board) register their tools on the Python
+      // backend and must not collide with the already-registered UI extension.
+      if (
+        isBackendOnlyManifest(manifest) &&
+        listRegisteredExtensions().some((ext) => ext.id === manifest.id)
+      ) {
+        result.registered.push(manifest.id);
+        registeredManifests.set(manifest.id, { manifest, entries });
+        continue;
+      }
       const Icon = resolvePluginLogo(manifest.id, manifest.logo, logoAssets);
       const registeredExtension = registerBundledExtension(
         {

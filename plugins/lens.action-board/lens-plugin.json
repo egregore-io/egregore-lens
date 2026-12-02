@@ -1,0 +1,357 @@
+{
+  "id": "lens.action-board",
+  "name": "Action Board",
+  "version": "0.1.0",
+  "description": "MCP tools for reading and managing Lens Action Board tickets, updates, discussions, and links.",
+  "capabilities": [
+    "mcp:tools"
+  ],
+  "backend": {
+    "kind": "python",
+    "module": "lens_action_board.backend"
+  },
+  "contributes": {
+    "agentTools": [
+      {
+        "id": "list_items",
+        "title": "List and search Action Board tickets",
+        "description": "List and search Action Board tickets filtered by project, status, track, assignee, parent, or free-text query.",
+        "command": "action_board.list_items",
+        "effect": "read",
+        "resourceScope": "mcp:action_board/read",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "projectId": { "type": "string", "maxLength": 128 },
+            "status": { "type": "string", "maxLength": 64 },
+            "trackId": { "type": "string", "maxLength": 128 },
+            "assignee": { "type": "string", "maxLength": 128 },
+            "parentId": { "type": "string", "maxLength": 128 },
+            "query": { "type": "string", "maxLength": 200 },
+            "includeClosed": { "type": "boolean" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["items", "total", "truncated"],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            },
+            "total": { "type": "integer", "minimum": 0 },
+            "truncated": { "type": "boolean" }
+          }
+        }
+      },
+      {
+        "id": "get_item",
+        "title": "Get Action Board ticket details",
+        "description": "Fetch a single Action Board ticket by UUID or T-N reference, including progress updates, associations, and task discussions.",
+        "command": "action_board.get_item",
+        "effect": "read",
+        "resourceScope": "mcp:action_board/read",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["itemId"],
+          "properties": {
+            "itemId": { "type": "string", "minLength": 1, "maxLength": 128 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["item", "updates", "associations", "threads"],
+          "properties": {
+            "item": { "type": "object", "additionalProperties": true },
+            "updates": {
+              "type": "array",
+              "items": { "type": "object", "additionalProperties": true }
+            },
+            "associations": { "type": "object", "additionalProperties": true },
+            "threads": {
+              "type": "array",
+              "items": { "type": "object", "additionalProperties": true }
+            }
+          }
+        }
+      },
+      {
+        "id": "create_item",
+        "title": "Create an Action Board ticket",
+        "description": "Create a new Action Board ticket attributed to the calling agent.",
+        "command": "action_board.create_item",
+        "effect": "write",
+        "resourceScope": "mcp:action_board/write/{projectId}",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["title"],
+          "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "description": { "type": "string", "maxLength": 20000 },
+            "projectId": { "type": "string", "maxLength": 128 },
+            "status": { "type": "string", "maxLength": 64 },
+            "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+            "trackId": { "type": "string", "maxLength": 128 },
+            "parentId": { "type": "string", "maxLength": 128 },
+            "assigneeId": { "type": "string", "maxLength": 128 },
+            "assigneeType": { "type": "string", "enum": ["user", "agent"] },
+            "labels": {
+              "type": "array",
+              "maxItems": 32,
+              "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+            },
+            "acceptanceCriteria": { "type": "string", "maxLength": 8000 },
+            "dueDate": { "type": "string", "maxLength": 32 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["item", "createdByAgentId", "createdByAgentName"],
+          "properties": {
+            "item": { "type": "object", "additionalProperties": true },
+            "createdByAgentId": { "type": "string" },
+            "createdByAgentName": { "type": "string" }
+          }
+        }
+      },
+      {
+        "id": "update_item",
+        "title": "Update an Action Board ticket",
+        "description": "Update an existing Action Board ticket's status or fields, attributing status/assignee changes and notes to the calling agent.",
+        "command": "action_board.update_item",
+        "effect": "write",
+        "resourceScope": "mcp:action_board/write/{projectId}",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["itemId"],
+          "properties": {
+            "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "description": { "type": "string", "maxLength": 20000 },
+            "status": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+            "projectId": { "type": "string", "maxLength": 128 },
+            "trackId": { "type": "string", "maxLength": 128 },
+            "parentId": { "type": "string", "maxLength": 128 },
+            "assigneeId": { "type": "string", "maxLength": 128 },
+            "assigneeType": { "type": "string", "enum": ["user", "agent"] },
+            "labels": {
+              "type": "array",
+              "maxItems": 32,
+              "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+            },
+            "acceptanceCriteria": { "type": "string", "maxLength": 8000 },
+            "dueDate": { "type": "string", "maxLength": 32 },
+            "updateNote": { "type": "string", "minLength": 1, "maxLength": 500 },
+            "expectedProjectId": { "type": "string", "maxLength": 128 },
+            "expectedUpdatedAt": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["item", "updatedByAgentId", "updatedByAgentName"],
+          "properties": {
+            "item": { "type": "object", "additionalProperties": true },
+            "updatedByAgentId": { "type": "string" },
+            "updatedByAgentName": { "type": "string" }
+          }
+        }
+      },
+      {
+        "id": "close_item",
+        "title": "Close an Action Board ticket with a note",
+        "description": "Move an Action Board ticket to a terminal column (done or dropped) with a required closing note attributed to the calling agent.",
+        "command": "action_board.close_item",
+        "effect": "write",
+        "resourceScope": "mcp:action_board/write/{projectId}",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["itemId", "note"],
+          "properties": {
+            "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "note": { "type": "string", "minLength": 1, "maxLength": 500 },
+            "disposition": { "type": "string", "enum": ["done", "dropped"] },
+            "status": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "expectedProjectId": { "type": "string", "maxLength": 128 },
+            "expectedUpdatedAt": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["item", "closedStatus", "disposition", "closedByAgentId", "closedByAgentName"],
+          "properties": {
+            "item": { "type": "object", "additionalProperties": true },
+            "closedStatus": { "type": "string" },
+            "disposition": { "type": "string", "enum": ["done", "dropped"] },
+            "closedByAgentId": { "type": "string" },
+            "closedByAgentName": { "type": "string" }
+          }
+        }
+      },
+      {
+        "id": "comment_item",
+        "title": "Comment or reply on an Action Board ticket",
+        "description": "Open a new task discussion thread or reply to an existing task discussion thread on a ticket, attributed to the calling agent.",
+        "command": "action_board.comment_item",
+        "effect": "write",
+        "resourceScope": "mcp:action_board/write/{projectId}",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["itemId", "body"],
+          "properties": {
+            "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "body": { "type": "string", "minLength": 1, "maxLength": 8000 },
+            "threadRef": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "title": { "type": "string", "minLength": 1, "maxLength": 200 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["itemId", "threadId", "threadRef", "entryId", "action", "authorId", "authorName"],
+          "properties": {
+            "itemId": { "type": "string" },
+            "threadId": { "type": "string" },
+            "threadRef": { "type": "string" },
+            "entryId": { "type": "string" },
+            "action": { "type": "string", "enum": ["opened", "replied"] },
+            "authorId": { "type": "string" },
+            "authorName": { "type": "string" }
+          }
+        }
+      },
+      {
+        "id": "add_update",
+        "title": "Add a progress update to an Action Board ticket",
+        "description": "Record a typed progress update (started, sent_to_review, held, passed, shipped, blocked, or note) attributed to the calling agent.",
+        "command": "action_board.add_update",
+        "effect": "write",
+        "resourceScope": "mcp:action_board/write/{projectId}",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["itemId", "kind", "body"],
+          "properties": {
+            "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "kind": {
+              "type": "string",
+              "enum": ["started", "sent_to_review", "held", "passed", "shipped", "blocked", "note"]
+            },
+            "body": { "type": "string", "minLength": 1, "maxLength": 500 },
+            "findings": {
+              "type": "array",
+              "maxItems": 10,
+              "items": { "type": "string", "minLength": 1, "maxLength": 200 }
+            }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["update", "authorId", "authorName"],
+          "properties": {
+            "update": { "type": "object", "additionalProperties": true },
+            "authorId": { "type": "string" },
+            "authorName": { "type": "string" }
+          }
+        }
+      },
+      {
+        "id": "link_item",
+        "title": "Link a ticket or document to an Action Board ticket",
+        "description": "Attach a ticket-to-ticket relationship (relates_to, blocks, blocked_by, duplicates, causes) or a file/URL artifact link attributed to the calling agent.",
+        "command": "action_board.link_item",
+        "effect": "write",
+        "resourceScope": "mcp:action_board/write/{projectId}",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["itemId"],
+          "properties": {
+            "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "targetItemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "linkKind": {
+              "type": "string",
+              "enum": [
+                "relates_to",
+                "blocks",
+                "blocked_by",
+                "duplicates",
+                "duplicated_by",
+                "causes",
+                "caused_by"
+              ]
+            },
+            "documentKind": { "type": "string", "enum": ["file", "url"] },
+            "target": { "type": "string", "minLength": 1, "maxLength": 4096 },
+            "label": { "type": "string", "maxLength": 240 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "itemId", "record", "createdByAgentId", "createdByAgentName"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["ticket_link", "document"] },
+            "itemId": { "type": "string" },
+            "record": { "type": "object", "additionalProperties": true },
+            "createdByAgentId": { "type": "string" },
+            "createdByAgentName": { "type": "string" }
+          }
+        }
+      },
+      {
+        "id": "delete_item",
+        "title": "Delete an Action Board ticket",
+        "description": "Permanently delete an Action Board ticket (requires explicit operator approval).",
+        "command": "action_board.delete_item",
+        "effect": "destructive",
+        "resourceScope": "mcp:action_board/delete/{projectId}",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["itemId"],
+          "properties": {
+            "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "deleteThreads": { "type": "boolean" }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["deleted", "itemId", "deletedByAgentId", "deletedByAgentName"],
+          "properties": {
+            "deleted": { "type": "boolean" },
+            "itemId": { "type": "string" },
+            "deletedByAgentId": { "type": "string" },
+            "deletedByAgentName": { "type": "string" }
+          }
+        }
+      }
+    ]
+  }
+}

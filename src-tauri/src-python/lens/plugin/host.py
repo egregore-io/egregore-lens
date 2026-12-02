@@ -140,6 +140,7 @@ class BackendHost:
         self._supervisor = supervisor
         self._interop = interop
         self._subscriptions: list[tuple[str, Callable]] = []
+        self._tools: dict[str, tuple[Callable[..., Any], Callable[..., Any] | None]] = {}
         self.kernel = KernelReads(self)
 
     def export_operation(self, contract: str, version: int, operation: str, fn: Callable) -> None:
@@ -202,6 +203,44 @@ class BackendHost:
                 "Rename the function — one handler per wire",
             )
         _REGISTRY[wire] = _ipc_wrap(wire, fn)
+
+    # -- MCP agent tools (T-781) -------------------------------------------
+    def tool(
+        self,
+        tool_id: str,
+        fn: Callable[..., Any],
+        *,
+        scope_resolver: Callable[..., Any] | None = None,
+    ) -> None:
+        """Bind a manifest-declared ``contributes.agentTools`` handler.
+
+        The handler receives ``(arguments, caller, app_handle)`` where ``caller``
+        is a host-verified :class:`lens.plugin.tool_permissions.PluginToolCaller`
+        (never parsed from LLM arguments). ``scope_resolver``, when provided,
+        receives ``(arguments, caller)`` and returns the resolved ACL scope
+        under ``mcp:<namespace>/...`` before permission evaluation.
+        """
+        self.require_capability("mcp:tools")
+        declared_ids = {t.id for t in self.manifest.contributes.agent_tools}
+        if tool_id not in declared_ids:
+            raise PluginGateError(
+                self.plugin_id,
+                f'tool("{tool_id}")',
+                f'agent tool "{tool_id}" is not declared in contributes.agentTools',
+                f'Declare id "{tool_id}" in lens-plugin.json#contributes.agentTools',
+            )
+        if tool_id in self._tools:
+            raise PluginGateError(
+                self.plugin_id,
+                f'tool("{tool_id}")',
+                f'agent tool "{tool_id}" is already bound',
+                "Bind each declared agentTool id once",
+            )
+        self._tools[tool_id] = (fn, scope_resolver)
+
+    @property
+    def bound_tools(self) -> dict[str, tuple[Callable[..., Any], Callable[..., Any] | None]]:
+        return dict(self._tools)
 
     # -- storage -----------------------------------------------------------
     @property

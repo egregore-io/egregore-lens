@@ -683,10 +683,18 @@ async def action_item_update_impl(
             old_assignee_id=old_assignee_id,
             new_assignee_id=new_assignee_id,
             now_s=float(patch["updatedAt"]) / 1000.0,
+            author=body.update_author or "system",
         )
         if body.update_note is not None:
-            insert_update(conn, item_id=action_id, kind="note", body=body.update_note,
-                          author="user", source="ui", now_s=patch["updatedAt"] / 1000.0)
+            insert_update(
+                conn,
+                item_id=action_id,
+                kind="note",
+                body=body.update_note,
+                author=body.update_author or "user",
+                source=body.update_source or "ui",
+                now_s=patch["updatedAt"] / 1000.0,
+            )
         latest, count = batch_update_summaries(conn, [action_id]).get(action_id, (None, 0))
         served = served.model_copy(update={"latestUpdate": latest, "updateCount": count})
         from lens.domains.projects.action_item_associations import attach_item_association_summaries

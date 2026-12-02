@@ -61,6 +61,18 @@ const context = {
   projectIntegrationProjectTabFields: fieldNames(defs.projectIntegrationProjectTab),
   projectIntegrationProjectTabLabelMaxLength: defs.projectIntegrationProjectTab.properties.label.maxLength,
   agentToolFields: fieldNames(defs.agentTool),
+  agentToolEffects: enumValues("agentToolEffect"),
+  agentToolIdPattern: defs.agentTool.properties.id.pattern,
+  agentToolTitleMaxLength: defs.agentTool.properties.title.maxLength,
+  agentToolDescriptionMaxLength: defs.agentTool.properties.description.maxLength,
+  agentToolCommandPattern: defs.agentTool.properties.command.pattern,
+  agentToolCommandMaxLength: defs.agentTool.properties.command.maxLength,
+  agentToolScopePattern: defs.agentTool.properties.resourceScope.pattern,
+  agentToolScopeMaxLength: defs.agentTool.properties.resourceScope.maxLength,
+  agentToolTimeoutMin: defs.agentTool.properties.timeoutMs.minimum,
+  agentToolTimeoutMax: defs.agentTool.properties.timeoutMs.maximum,
+  agentToolTimeoutDefault: defs.agentTool.properties.timeoutMs.default,
+  agentToolsMaxItems: defs.contributes.properties.agentTools.maxItems,
   panePickerFields: fieldNames(defs.panePicker),
   panePickerRegions: enumValues("panePickerRegion"),
   panePickerPlacements: enumValues("panePickerPlacement"),
@@ -90,7 +102,7 @@ import type {
   PaneContextRequirement,
 } from "@/ui/workbench/protocol/paneContextBinding";
 import type { PluginInteropDeclaration } from "../interopTypes";
-import { validateInterop } from "./interop";
+import { validateInterop, validateInteropSchema } from "./interop";
 
 const INTEROP_DEFINITIONS = ${json(c.interopDefinitions)};
 
@@ -129,6 +141,18 @@ const PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH = ${c.projectIntegrationP
 // Unicode category Cc, as the Projects locator rule.
 const FLEET_LABEL_CONTROL = /[\\u0000-\\u001f\\u007f-\\u009f]/;
 const AGENT_TOOL_FIELDS = ${json(c.agentToolFields)} as const;
+export const AGENT_TOOL_EFFECTS = ${json(c.agentToolEffects)} as const;
+const AGENT_TOOL_ID_PATTERN = new RegExp(${q(c.agentToolIdPattern)});
+const AGENT_TOOL_TITLE_MAX_LENGTH = ${c.agentToolTitleMaxLength};
+const AGENT_TOOL_DESCRIPTION_MAX_LENGTH = ${c.agentToolDescriptionMaxLength};
+const AGENT_TOOL_COMMAND_PATTERN = new RegExp(${q(c.agentToolCommandPattern)});
+const AGENT_TOOL_COMMAND_MAX_LENGTH = ${c.agentToolCommandMaxLength};
+const AGENT_TOOL_SCOPE_PATTERN = new RegExp(${q(c.agentToolScopePattern)});
+const AGENT_TOOL_SCOPE_MAX_LENGTH = ${c.agentToolScopeMaxLength};
+export const AGENT_TOOL_TIMEOUT_MIN = ${c.agentToolTimeoutMin};
+export const AGENT_TOOL_TIMEOUT_MAX = ${c.agentToolTimeoutMax};
+export const AGENT_TOOL_TIMEOUT_DEFAULT = ${c.agentToolTimeoutDefault};
+const AGENT_TOOLS_MAX_ITEMS = ${c.agentToolsMaxItems};
 const PANE_PICKER_FIELDS = ${json(c.panePickerFields)} as const;
 const REFERENCE_KIND_FIELDS = ${json(c.referenceKindFields)} as const;
 export const REFERENCE_KIND_GRAMMARS = ${json(c.referenceKindGrammars)} as const;
@@ -206,9 +230,18 @@ export interface PluginProjectIntegrationFleet {
   label: string;
 }
 
+export type PluginAgentToolEffect = (typeof AGENT_TOOL_EFFECTS)[number];
+
 export interface PluginAgentToolContribution {
   id: string;
-  description?: string;
+  title: string;
+  description: string;
+  command: string;
+  effect: PluginAgentToolEffect;
+  resourceScope: string;
+  timeoutMs?: number;
+  inputSchema: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
 }
 
 export interface PluginSettingContribution {
@@ -409,7 +442,11 @@ export type PluginManifestValidationResult =
 export function pluginNamespace(id: PluginId): string {
   const seg = id.split(".").pop();
   if (!seg) throw new Error(\`plugin id \${id} has no namespace segment\`);
-  return seg;
+  return seg.replace(/-/g, "_");
+}
+
+export function agentToolWireName(pluginId: PluginId, toolId: string): string {
+  return \`\${pluginNamespace(pluginId)}__\${toolId}\`;
 }
 
 export function isFixedCapability(value: string): value is FixedCapability {
@@ -1003,13 +1040,114 @@ export function validateRawPluginManifest(
       }
     }
 
-    for (const [index, tool] of ((raw.contributes.agentTools ?? []) as unknown[]).entries()) {
+    const rawAgentTools = (raw.contributes.agentTools ?? []) as unknown[];
+    if (rawAgentTools.length > AGENT_TOOLS_MAX_ITEMS) {
+      return fail(folder, "lens-plugin.json#contributes.agentTools", "agentToolsTooMany");
+    }
+    if (rawAgentTools.length > 0) {
+      if (!capabilities.includes("mcp:tools")) {
+        return fail(folder, "lens-plugin.json#contributes.agentTools", "agentToolCapability");
+      }
+      if (!isRecord(raw.backend)) {
+        return fail(folder, "lens-plugin.json#contributes.agentTools", "agentToolBackendRequired");
+      }
+    }
+    const toolNamespace = pluginNamespace(id);
+    const seenAgentToolIds = new Set<string>();
+    const validateAgentToolSchema = (schemaValue: unknown): string | null => {
+      if (!isRecord(schemaValue) || schemaValue.type !== "object" || schemaValue.additionalProperties !== false) {
+        return 'schema must be an object with "additionalProperties": false';
+      }
+      try {
+        validateInteropSchema(schemaValue);
+      } catch (err) {
+        return err instanceof Error ? err.message : "invalid schema";
+      }
+      return null;
+    };
+    for (const [index, tool] of rawAgentTools.entries()) {
       const locus = \`lens-plugin.json#contributes.agentTools[\${index}]\`;
       if (!isRecord(tool)) {
-        return fail(folder, locus, "surfaceObject", "agent tool contribution must be an object", "Use an agent tool contribution object");
+        return fail(folder, locus, "agentToolObject");
       }
       const extra = firstExtraKey(tool, AGENT_TOOL_FIELDS);
       if (extra) return fail(folder, \`\${locus}.\${extra}\`, "extraField");
+      if (typeof tool.id !== "string" || !AGENT_TOOL_ID_PATTERN.test(tool.id)) {
+        return fail(folder, \`\${locus}.id\`, "agentToolIdInvalid");
+      }
+      if (seenAgentToolIds.has(tool.id)) {
+        return fail(folder, \`\${locus}.id\`, "agentToolDuplicateId", \`duplicate agent tool id "\${tool.id}"\`);
+      }
+      seenAgentToolIds.add(tool.id);
+      if (
+        typeof tool.title !== "string" ||
+        tool.title.trim().length === 0 ||
+        Array.from(tool.title).length > AGENT_TOOL_TITLE_MAX_LENGTH ||
+        FLEET_LABEL_CONTROL.test(tool.title)
+      ) {
+        return fail(folder, \`\${locus}.title\`, "agentToolTitleInvalid");
+      }
+      if (
+        typeof tool.description !== "string" ||
+        tool.description.trim().length === 0 ||
+        Array.from(tool.description).length > AGENT_TOOL_DESCRIPTION_MAX_LENGTH
+      ) {
+        return fail(folder, \`\${locus}.description\`, "agentToolDescriptionInvalid");
+      }
+      if (
+        typeof tool.command !== "string" ||
+        tool.command.length > AGENT_TOOL_COMMAND_MAX_LENGTH ||
+        !AGENT_TOOL_COMMAND_PATTERN.test(tool.command)
+      ) {
+        return fail(folder, \`\${locus}.command\`, "agentToolCommandInvalid");
+      }
+      const cmdDomain = tool.command.split(".")[0];
+      if (cmdDomain !== toolNamespace) {
+        return fail(
+          folder,
+          \`\${locus}.command\`,
+          "agentToolCommandNamespace",
+          \`command "\${tool.command}" targets foreign namespace "\${cmdDomain}" (expected "\${toolNamespace}.*")\`,
+        );
+      }
+      if (typeof tool.effect !== "string" || !(AGENT_TOOL_EFFECTS as readonly string[]).includes(tool.effect)) {
+        return fail(folder, \`\${locus}.effect\`, "agentToolEffectInvalid");
+      }
+      if (
+        typeof tool.resourceScope !== "string" ||
+        tool.resourceScope.length > AGENT_TOOL_SCOPE_MAX_LENGTH ||
+        !AGENT_TOOL_SCOPE_PATTERN.test(tool.resourceScope)
+      ) {
+        return fail(folder, \`\${locus}.resourceScope\`, "agentToolScopeInvalid");
+      }
+      if (!tool.resourceScope.startsWith(\`mcp:\${toolNamespace}/\`)) {
+        return fail(
+          folder,
+          \`\${locus}.resourceScope\`,
+          "agentToolScopeNamespace",
+          \`resourceScope "\${tool.resourceScope}" does not belong to namespace "mcp:\${toolNamespace}/"\`,
+        );
+      }
+      if (tool.timeoutMs !== undefined) {
+        if (
+          typeof tool.timeoutMs !== "number" ||
+          !Number.isInteger(tool.timeoutMs) ||
+          tool.timeoutMs < AGENT_TOOL_TIMEOUT_MIN ||
+          tool.timeoutMs > AGENT_TOOL_TIMEOUT_MAX
+        ) {
+          return fail(folder, \`\${locus}.timeoutMs\`, "agentToolTimeoutInvalid");
+        }
+      }
+      const inputErr = validateAgentToolSchema(tool.inputSchema);
+      if (inputErr) {
+        return fail(folder, \`\${locus}.inputSchema\`, "agentToolInputSchemaInvalid", inputErr);
+      }
+      if (tool.outputSchema !== undefined) {
+        const outputErr = validateAgentToolSchema(tool.outputSchema);
+        if (outputErr) {
+          return fail(folder, \`\${locus}.outputSchema\`, "agentToolOutputSchemaInvalid", outputErr);
+        }
+      }
     }
 
     for (const [index, setting] of ((raw.contributes.settings ?? []) as unknown[]).entries()) {
@@ -1179,7 +1317,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from lens.plugin.interop_schema import validate_interop
+from lens.plugin.interop_schema import validate_interop, validate_schema
 
 INTEROP_DEFINITIONS = json.loads(${q(JSON.stringify(c.interopDefinitions))})
 
@@ -1217,6 +1355,18 @@ PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH = ${c.projectIntegrationProject
 # Unicode category Cc, as the Projects locator rule.
 FLEET_LABEL_CONTROL = re.compile(r"[\\u0000-\\u001f\\u007f-\\u009f]")
 AGENT_TOOL_FIELDS = frozenset(${pyTuple(c.agentToolFields)})
+AGENT_TOOL_EFFECTS = ${pyTuple(c.agentToolEffects)}
+AGENT_TOOL_ID_PATTERN = re.compile(${q(c.agentToolIdPattern)})
+AGENT_TOOL_TITLE_MAX_LENGTH = ${c.agentToolTitleMaxLength}
+AGENT_TOOL_DESCRIPTION_MAX_LENGTH = ${c.agentToolDescriptionMaxLength}
+AGENT_TOOL_COMMAND_PATTERN = re.compile(${q(c.agentToolCommandPattern)})
+AGENT_TOOL_COMMAND_MAX_LENGTH = ${c.agentToolCommandMaxLength}
+AGENT_TOOL_SCOPE_PATTERN = re.compile(${q(c.agentToolScopePattern)})
+AGENT_TOOL_SCOPE_MAX_LENGTH = ${c.agentToolScopeMaxLength}
+AGENT_TOOL_TIMEOUT_MIN = ${c.agentToolTimeoutMin}
+AGENT_TOOL_TIMEOUT_MAX = ${c.agentToolTimeoutMax}
+AGENT_TOOL_TIMEOUT_DEFAULT = ${c.agentToolTimeoutDefault}
+AGENT_TOOLS_MAX_ITEMS = ${c.agentToolsMaxItems}
 PANE_PICKER_FIELDS = frozenset(${pyTuple(c.panePickerFields)})
 REFERENCE_KIND_FIELDS = frozenset(${pyTuple(c.referenceKindFields)})
 REFERENCE_KIND_GRAMMARS = frozenset(${pyTuple(c.referenceKindGrammars)})
@@ -1313,8 +1463,20 @@ class ProjectIntegrationContribution(_Model):
 
 
 class AgentToolContribution(_Model):
-    id: str
-    description: str | None = None
+    id: str = Field(min_length=1, max_length=64)
+    title: str = Field(min_length=1, max_length=${c.agentToolTitleMaxLength})
+    description: str = Field(min_length=1, max_length=${c.agentToolDescriptionMaxLength})
+    command: str = Field(min_length=3, max_length=${c.agentToolCommandMaxLength})
+    effect: Literal${pyLiteral(c.agentToolEffects)}
+    resource_scope: str = Field(min_length=5, max_length=${c.agentToolScopeMaxLength}, alias="resourceScope")
+    timeout_ms: int = Field(
+        default=${c.agentToolTimeoutDefault},
+        ge=${c.agentToolTimeoutMin},
+        le=${c.agentToolTimeoutMax},
+        alias="timeoutMs",
+    )
+    input_schema: dict = Field(alias="inputSchema")
+    output_schema: dict | None = Field(default=None, alias="outputSchema")
 
 
 class PanePickerContribution(_Model):
@@ -1444,11 +1606,15 @@ class PluginManifest(_Model):
 
     @property
     def namespace(self) -> str:
-        return self.id.rsplit(".", 1)[-1]
+        return plugin_namespace(self.id)
 
 
 def plugin_namespace(plugin_id: str) -> str:
-    return plugin_id.rsplit(".", 1)[-1]
+    return plugin_id.rsplit(".", 1)[-1].replace("-", "_")
+
+
+def agent_tool_wire_name(plugin_id: str, tool_id: str) -> str:
+    return f"{plugin_namespace(plugin_id)}__{tool_id}"
 
 
 def is_fixed_capability(value: str) -> bool:
@@ -1954,20 +2120,107 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 ):
                     return _gate(folder, f"{tab_locus}.label", "projectIntegrationProjectTabLabelInvalid")
 
-        for index, tool in enumerate(contributes_record.get("agentTools", [])):
+        raw_agent_tools = contributes_record.get("agentTools", [])
+        if len(raw_agent_tools) > AGENT_TOOLS_MAX_ITEMS:
+            return _gate(folder, "lens-plugin.json#contributes.agentTools", "agentToolsTooMany")
+        if raw_agent_tools:
+            if "mcp:tools" not in capabilities:
+                return _gate(folder, "lens-plugin.json#contributes.agentTools", "agentToolCapability")
+            if _record(raw.get("backend")) is None:
+                return _gate(folder, "lens-plugin.json#contributes.agentTools", "agentToolBackendRequired")
+        tool_namespace = plugin_namespace(plugin_id)
+        seen_agent_tool_ids: set[str] = set()
+
+        def _validate_agent_tool_schema(schema_value: object) -> str | None:
+            schema_record = _record(schema_value)
+            if (
+                schema_record is None
+                or schema_record.get("type") != "object"
+                or schema_record.get("additionalProperties") is not False
+            ):
+                return 'schema must be an object with "additionalProperties": false'
+            try:
+                validate_schema(schema_record)
+            except (ValueError, TypeError, OverflowError, RecursionError) as exc:
+                return str(exc)
+            return None
+
+        for index, tool in enumerate(raw_agent_tools):
             locus = f"lens-plugin.json#contributes.agentTools[{index}]"
             tool_record = _record(tool)
             if tool_record is None:
-                return _gate(
-                    folder,
-                    locus,
-                    "surfaceObject",
-                    "agent tool contribution must be an object",
-                    "Use an agent tool contribution object",
-                )
+                return _gate(folder, locus, "agentToolObject")
             extra = _extra_key(tool_record, AGENT_TOOL_FIELDS)
             if extra:
                 return _gate(folder, f"{locus}.{extra}", "extraField")
+            tool_id = tool_record.get("id")
+            if not isinstance(tool_id, str) or not AGENT_TOOL_ID_PATTERN.fullmatch(tool_id):
+                return _gate(folder, f"{locus}.id", "agentToolIdInvalid")
+            if tool_id in seen_agent_tool_ids:
+                return _gate(folder, f"{locus}.id", "agentToolDuplicateId", f'duplicate agent tool id "{tool_id}"')
+            seen_agent_tool_ids.add(tool_id)
+            tool_title = tool_record.get("title")
+            if (
+                not isinstance(tool_title, str)
+                or not tool_title.strip()
+                or len(tool_title) > AGENT_TOOL_TITLE_MAX_LENGTH
+                or FLEET_LABEL_CONTROL.search(tool_title)
+            ):
+                return _gate(folder, f"{locus}.title", "agentToolTitleInvalid")
+            tool_desc = tool_record.get("description")
+            if (
+                not isinstance(tool_desc, str)
+                or not tool_desc.strip()
+                or len(tool_desc) > AGENT_TOOL_DESCRIPTION_MAX_LENGTH
+            ):
+                return _gate(folder, f"{locus}.description", "agentToolDescriptionInvalid")
+            tool_cmd = tool_record.get("command")
+            if (
+                not isinstance(tool_cmd, str)
+                or len(tool_cmd) > AGENT_TOOL_COMMAND_MAX_LENGTH
+                or not AGENT_TOOL_COMMAND_PATTERN.fullmatch(tool_cmd)
+            ):
+                return _gate(folder, f"{locus}.command", "agentToolCommandInvalid")
+            cmd_domain = tool_cmd.split(".", 1)[0]
+            if cmd_domain != tool_namespace:
+                return _gate(
+                    folder,
+                    f"{locus}.command",
+                    "agentToolCommandNamespace",
+                    f'command "{tool_cmd}" targets foreign namespace "{cmd_domain}" (expected "{tool_namespace}.*")',
+                )
+            tool_effect = tool_record.get("effect")
+            if not isinstance(tool_effect, str) or tool_effect not in AGENT_TOOL_EFFECTS:
+                return _gate(folder, f"{locus}.effect", "agentToolEffectInvalid")
+            tool_scope = tool_record.get("resourceScope")
+            if (
+                not isinstance(tool_scope, str)
+                or len(tool_scope) > AGENT_TOOL_SCOPE_MAX_LENGTH
+                or not AGENT_TOOL_SCOPE_PATTERN.fullmatch(tool_scope)
+            ):
+                return _gate(folder, f"{locus}.resourceScope", "agentToolScopeInvalid")
+            if not tool_scope.startswith(f"mcp:{tool_namespace}/"):
+                return _gate(
+                    folder,
+                    f"{locus}.resourceScope",
+                    "agentToolScopeNamespace",
+                    f'resourceScope "{tool_scope}" does not belong to namespace "mcp:{tool_namespace}/"',
+                )
+            if "timeoutMs" in tool_record:
+                timeout_ms = tool_record.get("timeoutMs")
+                if (
+                    type(timeout_ms) is not int
+                    or timeout_ms < AGENT_TOOL_TIMEOUT_MIN
+                    or timeout_ms > AGENT_TOOL_TIMEOUT_MAX
+                ):
+                    return _gate(folder, f"{locus}.timeoutMs", "agentToolTimeoutInvalid")
+            input_err = _validate_agent_tool_schema(tool_record.get("inputSchema"))
+            if input_err is not None:
+                return _gate(folder, f"{locus}.inputSchema", "agentToolInputSchemaInvalid", input_err)
+            if "outputSchema" in tool_record:
+                output_err = _validate_agent_tool_schema(tool_record.get("outputSchema"))
+                if output_err is not None:
+                    return _gate(folder, f"{locus}.outputSchema", "agentToolOutputSchemaInvalid", output_err)
 
         for index, setting in enumerate(contributes_record.get("settings", [])):
             locus = f"lens-plugin.json#contributes.settings[{index}]"

@@ -57,9 +57,17 @@ import {
   commentCountLabel,
   focusWithRing,
   joinsThreadText,
+  targetsInPickerOrder,
   useFocusRequest,
   type ExplainButtonHandle,
 } from "./CommentThreadParts";
+import {
+  MENTION_NOT_IN_SEND_TO,
+  MENTION_NOT_ON_THREAD,
+  MENTION_PENDING,
+  MENTION_SAVE_ONLY,
+  type CommentMentionControl,
+} from "./CommentMentions";
 import { CommentThreadsBoundary } from "./commentThreadsBoundary";
 import { markTaskDiscussionSeen } from "./taskDiscussionSeen";
 import { useInitialCommentThread } from "./TaskDiscussionMark";
@@ -271,6 +279,8 @@ function CommentThreadsPanel({
     [uiSeat],
   );
   const [acks, setAcks] = useState<Readonly<Record<string, string>>>({});
+  // The agents a mention put in a draft's Send to (so removing the chip takes them out again).
+  const [mentionPicks, setMentionPicks] = useState<Readonly<Record<string, { hadChoice: boolean; added: readonly string[] }>>>({});
   const card = presentation === "card";
   const compact = presentation === "discussion" || card;
   // The card: earlier comments shown, per thread.
@@ -593,6 +603,72 @@ function CommentThreadsPanel({
     if (chosen) return chosen.map((target) => target.linkId);
     return choices[key] ? standingPicks(key, entry) : undefined;
   };
+  /** One pick, bound to the exact identity and, on a thread with recipients, its registered row. */
+  const pickOf = (target: CommentDeliveryTarget, entry: CommentThreadState | null): Choice => {
+    const row = entry && entry.recipients.length > 0
+      ? entry.recipients.find((recipient) => sameRecipient(recipient, target.recipient))
+      : undefined;
+    return { linkId: target.linkId, identity: identityKey(target.recipient), rowId: row?.id ?? null };
+  };
+  // @mentions (A-137 to A-140, ruling 4): picking a name adds that agent to
+  // this comment's Send to, through the same explicit choice as the picker
+  // (so the thread rules hold: on a thread with recipients only a member can
+  // be picked; joining says so on Send). A mention never notifies by itself:
+  // Save only, someone not on the thread, or pending membership keeps the
+  // mention in the text and the chip says nobody is notified. Real @ delivery
+  // outside the thread's recipients needs the mention schema (A-140, held).
+  const mentionsFor = (key: string, decision: Decision, entry: CommentThreadState | null): CommentMentionControl | null => {
+    if (!deliveryOn || !targets.length) return null;
+    const projectManager = delivery.projectManagerLinkId ?? null;
+    const unknown = Boolean(entry && (!entry.membershipKnown || entry.recipientsError));
+    const memberIds = entry && !unknown && entry.recipients.length > 0
+      ? new Set(membersOf(entry).map((member) => member.target.linkId))
+      : null;
+    const outside = (linkId: string) => memberIds !== null && !memberIds.has(linkId);
+    return {
+      candidates: targetsInPickerOrder(targets, projectManager).map((target) => ({
+        key: target.linkId,
+        label: target.label,
+        seed: target.recipient.targetId,
+        pm: target.linkId === projectManager,
+        projectId: target.recipient.projectId,
+        note: outside(target.linkId) ? "not on this thread" : null,
+      })),
+      reachOf: (linkId) => {
+        const chosen = decision.targets;
+        if (chosen === undefined) return { notified: false, reason: MENTION_PENDING };
+        if (chosen.length === 0) return { notified: false, reason: MENTION_SAVE_ONLY };
+        if (chosen.some((target) => target.linkId === linkId)) return { notified: true, reason: null };
+        return { notified: false, reason: outside(linkId) ? MENTION_NOT_ON_THREAD : MENTION_NOT_IN_SEND_TO };
+      },
+      onPick: (linkId) => {
+        const target = targets.find((candidate) => candidate.linkId === linkId);
+        if (!target || unknown || outside(linkId)) return;
+        const defaults = (decision.targets ?? []).map((chosen) => pickOf(chosen, entry));
+        const had = key in choices;
+        const base = choices[key] ?? defaults;
+        if (base.some((pick) => pick.linkId === linkId)) return;
+        setChoices((current) => ({ ...current, [key]: [...(current[key] ?? defaults), pickOf(target, entry)] }));
+        setMentionPicks((current) => ({
+          ...current,
+          [key]: { hadChoice: current[key]?.hadChoice ?? had, added: [...(current[key]?.added ?? []), linkId] },
+        }));
+      },
+      onRemove: (linkId) => {
+        const mentioned = mentionPicks[key];
+        if (!mentioned?.added.includes(linkId)) return;
+        const added = mentioned.added.filter((id) => id !== linkId);
+        setChoices((current) => {
+          const choice = current[key];
+          if (!choice) return current;
+          const rest = choice.filter((pick) => pick.linkId !== linkId);
+          // Back to no choice when only mentions had made one (the default decides again).
+          return rest.length === 0 && !mentioned.hadChoice ? withoutKey(current, key) : { ...current, [key]: rest };
+        });
+        setMentionPicks((current) => (added.length ? { ...current, [key]: { ...mentioned, added } } : withoutKey(current, key)));
+      },
+    };
+  };
   const picker = (key: string, chosen: ComposerTarget, entry: CommentThreadState | null) => {
     // A stale choice keeps the control (even with no agent left), so it can be changed or made Save only.
     if (!deliveryOn || (!targets.length && !delivery.loading && !staleChoice(key))) return null;
@@ -601,11 +677,7 @@ function CommentThreadsPanel({
       ...current,
       [key]: linkIds.flatMap((linkId): Choice[] => {
         const target = targets.find((candidate) => candidate.linkId === linkId);
-        if (!target) return [];
-        const row = entry && entry.recipients.length > 0
-          ? entry.recipients.find((recipient) => sameRecipient(recipient, target.recipient))
-          : undefined;
-        return [{ linkId, identity: identityKey(target.recipient), rowId: row?.id ?? null }];
+        return target ? [pickOf(target, entry)] : [];
       }),
     }));
     // On a thread with recipients, this comment is for some of them; on a
@@ -626,6 +698,7 @@ function CommentThreadsPanel({
     // them from its recipient control; the full panel from "Thread recipients".
     const audience = entry && members ? (
       <CommentMembershipChecklist
+        projectManagerLinkId={delivery?.projectManagerLinkId ?? null}
         members={members}
         others={targets.filter((target) => !members.includes(target))}
         value={value ?? (entry.membershipKnown ? [] : undefined)}
@@ -794,6 +867,7 @@ function CommentThreadsPanel({
     setDrafts((current) => settleCommentDraft(current, key, body, result.ok ? "saved" : "failed"));
     // The choice belonged to that draft: the next one starts from the default again.
     if (result.ok) setChoices((current) => (key in current ? withoutKey(current, key) : current));
+    if (result.ok) setMentionPicks((current) => (key in current ? withoutKey(current, key) : current));
     if (result.ok) acknowledge(key, result.entry, chosen.length > 0);
   };
 
@@ -851,6 +925,7 @@ function CommentThreadsPanel({
       const threadKey = commentDraftKey(identity, result.threadId);
       setDrafts((current) => settleCommentDraft(current, newKey, body, "saved"));
       setChoices((current) => (newKey in current ? withoutKey(current, newKey) : current));
+      setMentionPicks((current) => (newKey in current ? withoutKey(current, newKey) : current));
       acknowledge(threadKey, result.entry, chosen.length > 0);
       setComposingNew((current) => (current === local ? null : current));
       focus.request(threadKey);
@@ -991,6 +1066,7 @@ function CommentThreadsPanel({
           onSaveOnly={target === undefined ? () => void sendTo(entry, []) : undefined}
           saveOnlyBusy={entry.busy !== null}
           target={picker(key, target, entry)}
+          mentions={mentionsFor(key, decision, entry)}
           note={staleChoice(key) ? CHOOSE_AGAIN : decision.note ?? deliveryNote}
         />
       ) : storeRefused ? (
@@ -1057,7 +1133,8 @@ function CommentThreadsPanel({
         sendTitle: labels.sendTitle ?? labels.sendLabel,
         adds: Boolean(chosen?.length && decision.registers),
         saves: chosen !== undefined && chosen.length === 0,
-        placeholder: tight ? "Comment" : isNew ? labels.placeholder ?? "Write a comment" : "Reply",
+        // Recipient-aware in both (A-136): "Comment or ask <who> about this", else "Write a comment".
+        placeholder: tight ? "Comment" : labels.placeholder ?? (isNew ? "Write a comment" : "Reply"),
       };
     };
     const renderCardThread = (entry: CommentThreadState) => {
@@ -1180,6 +1257,7 @@ function CommentThreadsPanel({
               onSaveOnly={target === undefined ? () => void sendTo(entry, []) : undefined}
               saveOnlyBusy={entry.busy !== null}
               target={picker(key, target, entry)}
+              mentions={mentionsFor(key, decision, entry)}
               note={staleChoice(key) ? CHOOSE_AGAIN : decision.note ?? deliveryNote}
             />
           ) : storeRefused && open ? (
@@ -1225,6 +1303,7 @@ function CommentThreadsPanel({
             onSaveOnly={newTarget === undefined ? () => void sendNew([]) : undefined}
             saveOnlyBusy={state.openingThread || Boolean(newThreadBlocked) || checkingNew}
             target={picker(newKey, newTarget, null)}
+            mentions={mentionsFor(newKey, newDecision, null)}
             note={newThreadBlocked || (newRefusal?.key === newKey ? newRefusal.reason : null) || (staleChoice(newKey) ? CHOOSE_AGAIN : deliveryNote)}
             onCancel={visibleThreads.length ? () => setComposingNew((current) => (current === local ? null : current)) : undefined}
           />
@@ -1320,6 +1399,7 @@ function CommentThreadsPanel({
             onSaveOnly={newTarget === undefined ? () => void sendNew([]) : undefined}
             saveOnlyBusy={state.openingThread || Boolean(newThreadBlocked) || checkingNew}
             target={picker(newKey, newTarget, null)}
+            mentions={mentionsFor(newKey, newDecision, null)}
             note={newThreadBlocked || (newRefusal?.key === newKey ? newRefusal.reason : null) || (staleChoice(newKey) ? CHOOSE_AGAIN : deliveryNote)}
             onCancel={
               visibleThreads.length

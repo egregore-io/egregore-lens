@@ -429,8 +429,8 @@
     font-size: var(--lens-text-xs);
   }
 
-  /* Empty Discussion single-line collapse */
-  .lens-upd-disc-collapsed {
+  /* An empty Discussion: one head line above the always-visible composer. */
+  .lens-upd-disc-empty {
     container-type: inline-size;
   }
 
@@ -442,6 +442,13 @@
     min-width: 0;
   }
 
+  .lens-upd-disc-count {
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    font-variant-numeric: tabular-nums;
+  }
+
   .lens-upd-disc-faint {
     min-width: 0;
     overflow: hidden;
@@ -451,37 +458,9 @@
     font-size: var(--lens-text-xs);
   }
 
-  .lens-upd-ask-btn {
-    display: inline-flex;
-    flex: 0 0 auto;
-    align-items: center;
-    gap: 0.375rem;
-    margin-inline-start: auto;
-    height: 1.625rem;
-    padding: 0 var(--lens-space-2);
-    border: 1px solid var(--lens-border-default);
-    border-radius: var(--lens-radius-sm);
-    background: transparent;
-    color: var(--lens-text-secondary);
-    font: inherit;
-    font-size: var(--lens-text-xs);
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .lens-upd-ask-btn:is(:hover, :focus-visible) {
-    background: var(--lens-bg-hover);
-    color: var(--lens-text-primary);
-  }
-
-  .lens-upd-ask-btn .lens-upd-icon {
-    color: var(--lens-text-muted);
-  }
-
   @container (width < 28rem) {
     .lens-upd-kpick-label,
-    .lens-upd-hint-text,
-    .lens-upd-ask-label {
+    .lens-upd-hint-text {
       display: none;
     }
 

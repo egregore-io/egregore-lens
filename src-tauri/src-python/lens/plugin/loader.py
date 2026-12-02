@@ -24,6 +24,8 @@ from lens.plugin.host import BackendHost
 from lens.plugin.manifest import MANIFEST_FILENAME, PluginManifest, load_manifest
 from lens.plugin.sidecar import SidecarSupervisor
 from lens.plugin.interop import InteropBroker, InteropError
+from lens.plugin.tools import PluginToolRegistry
+from lens.runtime.command import _REGISTRY
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +47,7 @@ class LoadedPlugin:
 class PluginRegistry:
     plugins: list[LoadedPlugin] = field(default_factory=list)
     interop: InteropBroker | None = None
+    tools: PluginToolRegistry | None = None
 
     def get(self, plugin_id: str) -> LoadedPlugin | None:
         for plugin in self.plugins:
@@ -61,14 +64,25 @@ def _default_plugins_root() -> Path:
     return Path(__file__).resolve().parents[4] / "plugins"
 
 
-def load_bundled_plugins(plugins_root: Path | None = None, *, interop: InteropBroker | None = None) -> PluginRegistry:
+def load_bundled_plugins(
+    plugins_root: Path | None = None,
+    *,
+    interop: InteropBroker | None = None,
+    tool_registry: PluginToolRegistry | None = None,
+) -> PluginRegistry:
     from lens.plugin.interop_commands import InteropService, default_broker
+    from lens.plugin.tool_commands import PluginToolsService
+    from lens.plugin.tools import default_tool_registry
+
     root = plugins_root or _default_plugins_root()
     interop = interop or default_broker()
+    tool_registry = tool_registry or default_tool_registry()
     InteropService(interop)
-    registry = PluginRegistry(interop=interop)
+    PluginToolsService(tool_registry)
+    registry = PluginRegistry(interop=interop, tools=tool_registry)
     if not root.is_dir():
         interop.reconcile(set())
+        tool_registry.reconcile(set())
         logger.info("no bundled plugins dir at %s", root)
         return registry
     # The id's last segment IS the wire namespace — globally unique across
@@ -80,11 +94,12 @@ def load_bundled_plugins(plugins_root: Path | None = None, *, interop: InteropBr
             continue
         if not (plugin_dir / MANIFEST_FILENAME).exists():
             continue  # not a plugin folder
-        loaded = _load_one(plugin_dir, namespaces, interop)
+        loaded = _load_one(plugin_dir, namespaces, interop, tool_registry)
         if loaded.ok and loaded.manifest is not None:
             namespaces[loaded.manifest.namespace] = loaded.plugin_id
         registry.plugins.append(loaded)
     interop.reconcile({p.plugin_id for p in registry.plugins if p.manifest is not None})
+    tool_registry.reconcile({p.plugin_id for p in registry.plugins if p.ok and p.manifest is not None})
     loaded = [p.plugin_id for p in registry.plugins if p.ok]
     failed = [p.plugin_id for p in registry.plugins if not p.ok]
     logger.info(
@@ -96,8 +111,10 @@ def load_bundled_plugins(plugins_root: Path | None = None, *, interop: InteropBr
 
 
 def _load_one(
-    plugin_dir: Path, namespaces: dict[str, str] | None = None,
+    plugin_dir: Path,
+    namespaces: dict[str, str] | None = None,
     interop: InteropBroker | None = None,
+    tool_registry: PluginToolRegistry | None = None,
 ) -> LoadedPlugin:
     plugin_id = plugin_dir.name
     manifest = None
@@ -118,6 +135,12 @@ def _load_one(
         host = BackendHost(manifest, supervisor=supervisor, interop=interop)
         if manifest.backend is not None and manifest.backend.kind == "python":
             _register_python_backend(plugin_dir, manifest, host)
+        if tool_registry is not None and manifest.contributes.agent_tools:
+            tool_registry.register_plugin_tools(
+                manifest,
+                bound_tools=host.bound_tools,
+                command_registry=_REGISTRY,
+            )
         if interop is not None:
             interop.check_backend_bindings(manifest.id)
             if not any(op["handler"] == "frontend" for ex in (manifest.interop or {}).get("exports", []) for op in ex["operations"]):
@@ -127,6 +150,8 @@ def _load_one(
     except (PluginGateError, InteropError) as err:
         if interop is not None and manifest is not None and manifest.id in interop.installed:
             interop.set_unavailable(manifest.id, "failed")
+        if tool_registry is not None and manifest is not None:
+            tool_registry.unregister_plugin(manifest.id)
         logger.error("%s", err)
         return LoadedPlugin(
             plugin_id=manifest.id if manifest is not None else plugin_id,
@@ -135,6 +160,8 @@ def _load_one(
     except Exception as err:  # plugin bugs fail the PLUGIN, not the bridge
         if interop is not None and manifest is not None and manifest.id in interop.installed:
             interop.set_unavailable(manifest.id, "failed")
+        if tool_registry is not None and manifest is not None:
+            tool_registry.unregister_plugin(manifest.id)
         logger.exception(
             "[plugin-gate] %s: backend registration raised", plugin_id
         )

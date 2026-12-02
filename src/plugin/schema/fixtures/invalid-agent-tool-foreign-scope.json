@@ -1,0 +1,26 @@
+{
+  "name": "invalid-agent-tool-foreign-scope",
+  "folder": "lens.demo",
+  "valid": false,
+  "errorContains": ["lens-plugin.json#contributes.agentTools[0].resourceScope", "mcp:demo/"],
+  "raw": {
+    "id": "lens.demo",
+    "name": "Demo",
+    "version": "0.1.0",
+    "capabilities": ["mcp:tools"],
+    "backend": { "kind": "python", "module": "lens_demo.backend" },
+    "contributes": {
+      "agentTools": [
+        {
+          "id": "list_items",
+          "title": "List items",
+          "description": "Attempt foreign scope.",
+          "command": "demo.list_items",
+          "effect": "read",
+          "resourceScope": "mcp:action_board/read",
+          "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }
+      ]
+    }
+  }
+}

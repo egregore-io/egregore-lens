@@ -6,7 +6,7 @@ import type {
   PaneContextRequirement,
 } from "@/ui/workbench/protocol/paneContextBinding";
 import type { PluginInteropDeclaration } from "../interopTypes";
-import { validateInterop } from "./interop";
+import { validateInterop, validateInteropSchema } from "./interop";
 
 const INTEROP_DEFINITIONS = {
   "interop": {
@@ -325,6 +325,7 @@ export const PLUGIN_CAPABILITIES = [
   "bus:transport",
   "agent:tools",
   "agent:scaffolds",
+  "mcp:tools",
   "network:localhost",
   "network:internet",
   "sidecar",
@@ -447,8 +448,31 @@ const PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH = 32;
 const FLEET_LABEL_CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const AGENT_TOOL_FIELDS = [
   "id",
-  "description"
+  "title",
+  "description",
+  "command",
+  "effect",
+  "resourceScope",
+  "timeoutMs",
+  "inputSchema",
+  "outputSchema"
 ] as const;
+export const AGENT_TOOL_EFFECTS = [
+  "read",
+  "write",
+  "destructive"
+] as const;
+const AGENT_TOOL_ID_PATTERN = new RegExp("^[a-z][a-z0-9_]{0,63}$");
+const AGENT_TOOL_TITLE_MAX_LENGTH = 120;
+const AGENT_TOOL_DESCRIPTION_MAX_LENGTH = 2048;
+const AGENT_TOOL_COMMAND_PATTERN = new RegExp("^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$");
+const AGENT_TOOL_COMMAND_MAX_LENGTH = 128;
+const AGENT_TOOL_SCOPE_PATTERN = new RegExp("^mcp:[a-z][a-z0-9_]*/(?:[a-z0-9_-]+|\\{[a-z][a-zA-Z0-9_]*\\})(?:/(?:[a-z0-9_-]+|\\{[a-z][a-zA-Z0-9_]*\\}))*$");
+const AGENT_TOOL_SCOPE_MAX_LENGTH = 256;
+export const AGENT_TOOL_TIMEOUT_MIN = 100;
+export const AGENT_TOOL_TIMEOUT_MAX = 60000;
+export const AGENT_TOOL_TIMEOUT_DEFAULT = 15000;
+const AGENT_TOOLS_MAX_ITEMS = 64;
 const PANE_PICKER_FIELDS = [
   "id",
   "title",
@@ -927,6 +951,67 @@ const GATE_FIXES = {
     "violation": "sidecars declared without the sidecar capability",
     "fix": "Add \"sidecar\" to capabilities"
   },
+  "agentToolCapability": {
+    "violation": "agentTools declared without the mcp:tools capability",
+    "fix": "Add \"mcp:tools\" to capabilities"
+  },
+  "agentToolBackendRequired": {
+    "violation": "agentTools require a backend handler",
+    "fix": "Declare a python or process backend in lens-plugin.json#backend"
+  },
+  "agentToolsTooMany": {
+    "violation": "too many agentTools (maximum 64)",
+    "fix": "Declare at most 64 agentTools per plugin"
+  },
+  "agentToolObject": {
+    "violation": "agent tool contribution must be an object",
+    "fix": "Use an agent tool contribution object"
+  },
+  "agentToolIdInvalid": {
+    "violation": "agent tool id must match ^[a-z][a-z0-9_]{0,63}$",
+    "fix": "Use lowercase snake_case, e.g. \"list_items\""
+  },
+  "agentToolDuplicateId": {
+    "fix": "Agent tool ids must be unique within a plugin"
+  },
+  "agentToolTitleInvalid": {
+    "violation": "agent tool title must be a non-empty single-line string of at most 120 characters",
+    "fix": "Add a concise display title"
+  },
+  "agentToolDescriptionInvalid": {
+    "violation": "agent tool description must be a non-empty string of at most 2048 characters",
+    "fix": "Add a clear tool description"
+  },
+  "agentToolCommandInvalid": {
+    "violation": "agent tool command must match <namespace>.<method>",
+    "fix": "Use a backend command owned by this plugin's namespace"
+  },
+  "agentToolCommandNamespace": {
+    "fix": "Agent tool commands must target this plugin's own wire namespace"
+  },
+  "agentToolEffectInvalid": {
+    "violation": "agent tool effect must be \"read\", \"write\", or \"destructive\"",
+    "fix": "Use \"read\", \"write\", or \"destructive\""
+  },
+  "agentToolScopeInvalid": {
+    "violation": "agent tool resourceScope must match mcp:<namespace>/<path>",
+    "fix": "Use a path-like ACL scope under mcp:<namespace>/, e.g. \"mcp:action_board/read\""
+  },
+  "agentToolScopeNamespace": {
+    "fix": "Agent tool resourceScope must start with mcp:<this plugin namespace>/"
+  },
+  "agentToolTimeoutInvalid": {
+    "violation": "agent tool timeoutMs must be an integer between 100 and 60000",
+    "fix": "Use an integer timeoutMs in [100, 60000] or omit it for the 15000ms default"
+  },
+  "agentToolInputSchemaInvalid": {
+    "violation": "invalid agent tool inputSchema",
+    "fix": "Use a strict object schema with additionalProperties: false"
+  },
+  "agentToolOutputSchemaInvalid": {
+    "violation": "invalid agent tool outputSchema",
+    "fix": "Use a strict object schema with additionalProperties: false"
+  },
   "frontendObject": {
     "violation": "frontend must be an object",
     "fix": "Use { \"entry\": \"ui\" }"
@@ -1000,9 +1085,18 @@ export interface PluginProjectIntegrationFleet {
   label: string;
 }
 
+export type PluginAgentToolEffect = (typeof AGENT_TOOL_EFFECTS)[number];
+
 export interface PluginAgentToolContribution {
   id: string;
-  description?: string;
+  title: string;
+  description: string;
+  command: string;
+  effect: PluginAgentToolEffect;
+  resourceScope: string;
+  timeoutMs?: number;
+  inputSchema: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
 }
 
 export interface PluginSettingContribution {
@@ -1203,7 +1297,11 @@ export type PluginManifestValidationResult =
 export function pluginNamespace(id: PluginId): string {
   const seg = id.split(".").pop();
   if (!seg) throw new Error(`plugin id ${id} has no namespace segment`);
-  return seg;
+  return seg.replace(/-/g, "_");
+}
+
+export function agentToolWireName(pluginId: PluginId, toolId: string): string {
+  return `${pluginNamespace(pluginId)}__${toolId}`;
 }
 
 export function isFixedCapability(value: string): value is FixedCapability {
@@ -1797,13 +1895,114 @@ export function validateRawPluginManifest(
       }
     }
 
-    for (const [index, tool] of ((raw.contributes.agentTools ?? []) as unknown[]).entries()) {
+    const rawAgentTools = (raw.contributes.agentTools ?? []) as unknown[];
+    if (rawAgentTools.length > AGENT_TOOLS_MAX_ITEMS) {
+      return fail(folder, "lens-plugin.json#contributes.agentTools", "agentToolsTooMany");
+    }
+    if (rawAgentTools.length > 0) {
+      if (!capabilities.includes("mcp:tools")) {
+        return fail(folder, "lens-plugin.json#contributes.agentTools", "agentToolCapability");
+      }
+      if (!isRecord(raw.backend)) {
+        return fail(folder, "lens-plugin.json#contributes.agentTools", "agentToolBackendRequired");
+      }
+    }
+    const toolNamespace = pluginNamespace(id);
+    const seenAgentToolIds = new Set<string>();
+    const validateAgentToolSchema = (schemaValue: unknown): string | null => {
+      if (!isRecord(schemaValue) || schemaValue.type !== "object" || schemaValue.additionalProperties !== false) {
+        return 'schema must be an object with "additionalProperties": false';
+      }
+      try {
+        validateInteropSchema(schemaValue);
+      } catch (err) {
+        return err instanceof Error ? err.message : "invalid schema";
+      }
+      return null;
+    };
+    for (const [index, tool] of rawAgentTools.entries()) {
       const locus = `lens-plugin.json#contributes.agentTools[${index}]`;
       if (!isRecord(tool)) {
-        return fail(folder, locus, "surfaceObject", "agent tool contribution must be an object", "Use an agent tool contribution object");
+        return fail(folder, locus, "agentToolObject");
       }
       const extra = firstExtraKey(tool, AGENT_TOOL_FIELDS);
       if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
+      if (typeof tool.id !== "string" || !AGENT_TOOL_ID_PATTERN.test(tool.id)) {
+        return fail(folder, `${locus}.id`, "agentToolIdInvalid");
+      }
+      if (seenAgentToolIds.has(tool.id)) {
+        return fail(folder, `${locus}.id`, "agentToolDuplicateId", `duplicate agent tool id "${tool.id}"`);
+      }
+      seenAgentToolIds.add(tool.id);
+      if (
+        typeof tool.title !== "string" ||
+        tool.title.trim().length === 0 ||
+        Array.from(tool.title).length > AGENT_TOOL_TITLE_MAX_LENGTH ||
+        FLEET_LABEL_CONTROL.test(tool.title)
+      ) {
+        return fail(folder, `${locus}.title`, "agentToolTitleInvalid");
+      }
+      if (
+        typeof tool.description !== "string" ||
+        tool.description.trim().length === 0 ||
+        Array.from(tool.description).length > AGENT_TOOL_DESCRIPTION_MAX_LENGTH
+      ) {
+        return fail(folder, `${locus}.description`, "agentToolDescriptionInvalid");
+      }
+      if (
+        typeof tool.command !== "string" ||
+        tool.command.length > AGENT_TOOL_COMMAND_MAX_LENGTH ||
+        !AGENT_TOOL_COMMAND_PATTERN.test(tool.command)
+      ) {
+        return fail(folder, `${locus}.command`, "agentToolCommandInvalid");
+      }
+      const cmdDomain = tool.command.split(".")[0];
+      if (cmdDomain !== toolNamespace) {
+        return fail(
+          folder,
+          `${locus}.command`,
+          "agentToolCommandNamespace",
+          `command "${tool.command}" targets foreign namespace "${cmdDomain}" (expected "${toolNamespace}.*")`,
+        );
+      }
+      if (typeof tool.effect !== "string" || !(AGENT_TOOL_EFFECTS as readonly string[]).includes(tool.effect)) {
+        return fail(folder, `${locus}.effect`, "agentToolEffectInvalid");
+      }
+      if (
+        typeof tool.resourceScope !== "string" ||
+        tool.resourceScope.length > AGENT_TOOL_SCOPE_MAX_LENGTH ||
+        !AGENT_TOOL_SCOPE_PATTERN.test(tool.resourceScope)
+      ) {
+        return fail(folder, `${locus}.resourceScope`, "agentToolScopeInvalid");
+      }
+      if (!tool.resourceScope.startsWith(`mcp:${toolNamespace}/`)) {
+        return fail(
+          folder,
+          `${locus}.resourceScope`,
+          "agentToolScopeNamespace",
+          `resourceScope "${tool.resourceScope}" does not belong to namespace "mcp:${toolNamespace}/"`,
+        );
+      }
+      if (tool.timeoutMs !== undefined) {
+        if (
+          typeof tool.timeoutMs !== "number" ||
+          !Number.isInteger(tool.timeoutMs) ||
+          tool.timeoutMs < AGENT_TOOL_TIMEOUT_MIN ||
+          tool.timeoutMs > AGENT_TOOL_TIMEOUT_MAX
+        ) {
+          return fail(folder, `${locus}.timeoutMs`, "agentToolTimeoutInvalid");
+        }
+      }
+      const inputErr = validateAgentToolSchema(tool.inputSchema);
+      if (inputErr) {
+        return fail(folder, `${locus}.inputSchema`, "agentToolInputSchemaInvalid", inputErr);
+      }
+      if (tool.outputSchema !== undefined) {
+        const outputErr = validateAgentToolSchema(tool.outputSchema);
+        if (outputErr) {
+          return fail(folder, `${locus}.outputSchema`, "agentToolOutputSchemaInvalid", outputErr);
+        }
+      }
     }
 
     for (const [index, setting] of ((raw.contributes.settings ?? []) as unknown[]).entries()) {

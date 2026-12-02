@@ -12,12 +12,18 @@ from lens.plugin.gate import PluginGateError
 from lens.plugin.host import BackendHost, PluginCommandError
 from lens.plugin.loader import load_bundled_plugins
 from lens.plugin.manifest import PluginManifest, load_manifest
+from lens.plugin.tool_permissions import PluginToolCaller
+from lens.plugin.tools import PluginToolError, PluginToolRegistry, default_tool_registry
 
 __all__ = [
     "BackendHost",
     "PluginCommandError",
     "PluginGateError",
     "PluginManifest",
+    "PluginToolCaller",
+    "PluginToolError",
+    "PluginToolRegistry",
+    "default_tool_registry",
     "load_bundled_plugins",
     "load_manifest",
 ]

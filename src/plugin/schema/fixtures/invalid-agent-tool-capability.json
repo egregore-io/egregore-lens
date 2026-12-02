@@ -1,0 +1,26 @@
+{
+  "name": "invalid-agent-tool-capability",
+  "folder": "lens.demo",
+  "valid": false,
+  "errorContains": ["lens-plugin.json#contributes.agentTools", "mcp:tools"],
+  "raw": {
+    "id": "lens.demo",
+    "name": "Demo",
+    "version": "0.1.0",
+    "capabilities": [],
+    "backend": { "kind": "python", "module": "lens_demo.backend" },
+    "contributes": {
+      "agentTools": [
+        {
+          "id": "list_items",
+          "title": "List items",
+          "description": "List demo items.",
+          "command": "demo.list_items",
+          "effect": "read",
+          "resourceScope": "mcp:demo/read",
+          "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }
+      ]
+    }
+  }
+}

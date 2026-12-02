@@ -32,12 +32,14 @@ import {
   openRegion as openRegionOp,
   replaceRegionSurface as replaceRegionSurfaceOp,
   openSurface as openSurfaceOp,
+  pairSurfaces as pairSurfacesOp,
   resizeRegion as resizeRegionOp,
   resizeSplit as resizeSplitOp,
   restoreMaximizedSurface as restoreMaximizedSurfaceOp,
   restoreRegion as restoreRegionOp,
   snapSurface as snapSurfaceOp,
   splitSurface as splitSurfaceOp,
+  swapSplitCompanion as swapSplitCompanionOp,
   subscribeChatPaneBindingNormalizers,
   updateSurfaceParams as updateSurfaceParamsOp,
   type FloatingDockTarget,
@@ -373,6 +375,28 @@ export function LayoutStoreProvider({
       return result.surfaceId;
     },
     [commitSync],
+  );
+
+  const pairSurface = useCallback(
+    (
+      sourceSurfaceId: string,
+      companionSurfaceId: string,
+      direction: TileDirection,
+    ) => {
+      commit((prev) =>
+        pairSurfacesOp(prev, sourceSurfaceId, companionSurfaceId, direction, layoutIds),
+      );
+    },
+    [commit],
+  );
+
+  const swapSplitCompanion = useCallback(
+    (splitId: string, nextSurfaceId: string) => {
+      commit((prev) =>
+        swapSplitCompanionOp(prev, splitId, nextSurfaceId, layoutIds),
+      );
+    },
+    [commit],
   );
 
   const closeSurface = useCallback(
@@ -733,6 +757,8 @@ export function LayoutStoreProvider({
       convertSurface,
       replaceRegionSurface,
       splitSurface,
+      pairSurface,
+      swapSplitCompanion,
       closeSurface,
       moveSurface,
       resizeSplit,
@@ -762,6 +788,8 @@ export function LayoutStoreProvider({
       convertSurface,
       replaceRegionSurface,
       splitSurface,
+      pairSurface,
+      swapSplitCompanion,
       closeSurface,
       moveSurface,
       resizeSplit,

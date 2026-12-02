@@ -8,6 +8,8 @@ resolved roots once the runtime is imported.
 from __future__ import annotations
 
 import os
+import threading
+from collections.abc import Callable
 from pathlib import Path
 
 
@@ -53,17 +55,48 @@ def declare_environment() -> None:
     os.environ.setdefault("EGREGORE_SESSIONS_ROOT", str(EGREGORE_SESSIONS_ROOT))
 
 
+_EGREGORE_CONFIG_LOCK = threading.Lock()
+_EGREGORE_APPSPACE: object | None = None
+_ON_EGREGORE_CONFIGURED: list[Callable[[], None]] = []
+
+
+def is_egregore_configured() -> bool:
+    """Return True once ``configure_egregore_appspace()`` has initialized Egregore."""
+    return _EGREGORE_APPSPACE is not None
+
+
+def register_on_egregore_configured(callback: Callable[[], None]) -> None:
+    """Invoke *callback* immediately if Egregore is already initialized, else on first init."""
+    run_now = False
+    with _EGREGORE_CONFIG_LOCK:
+        if _EGREGORE_APPSPACE is not None:
+            run_now = True
+        elif callback not in _ON_EGREGORE_CONFIGURED:
+            _ON_EGREGORE_CONFIGURED.append(callback)
+    if run_now:
+        callback()
+
+
 def configure_egregore_appspace():
-    """Initialize Egregore's process appspace for Lens and return it."""
-
+    """Initialize Egregore's process appspace for Lens (idempotent, lazy-safe)."""
+    global _EGREGORE_APPSPACE
     declare_environment()
-    from egregore import appspace as egregore_appspace
+    with _EGREGORE_CONFIG_LOCK:
+        if _EGREGORE_APPSPACE is not None:
+            return _EGREGORE_APPSPACE
+        from egregore import appspace as egregore_appspace
 
-    return egregore_appspace.init(
-        APPSPACE_NAME,
-        root=LENS_EGREGORE_ROOT,
-        sessions_root=EGREGORE_SESSIONS_ROOT,
-    )
+        instance = egregore_appspace.init(
+            APPSPACE_NAME,
+            root=LENS_EGREGORE_ROOT,
+            sessions_root=EGREGORE_SESSIONS_ROOT,
+        )
+        _EGREGORE_APPSPACE = instance
+        callbacks = list(_ON_EGREGORE_CONFIGURED)
+        _ON_EGREGORE_CONFIGURED.clear()
+    for callback in callbacks:
+        callback()
+    return instance
 
 
 def egregore_session_roots() -> list[Path]:

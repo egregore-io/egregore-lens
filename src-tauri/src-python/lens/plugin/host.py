@@ -100,9 +100,9 @@ class KernelReads:
     @property
     def appspace(self) -> Any:
         self._host.require_capability("kernel:sessions:read")
-        from egregore import appspace  # lazy — egregore boots on use
+        from lens.appspace import configure_egregore_appspace
 
-        return appspace.current
+        return configure_egregore_appspace()
 
 
 

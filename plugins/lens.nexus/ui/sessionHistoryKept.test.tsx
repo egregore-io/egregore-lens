@@ -529,6 +529,32 @@ it("T-604: keeps recently opened exact session observers warm (LRU bounded, flus
   }
 });
 
+it("T-662 review: the last release publishes exact parking to the observer backend before warm expiry", async () => {
+  vi.useFakeTimers();
+  const { ui, invoke } = setup(() => undefined);
+  try {
+    await ui.store.refresh();
+    const leaveFirst = ui.retainSessionObserver(target, authority.sessionId, authority);
+    const leaveLast = ui.retainSessionObserver(target, authority.sessionId, authority);
+    invoke.mockClear();
+
+    leaveFirst();
+    await Promise.resolve();
+    expect(invoke.mock.calls.filter(([verb]) => verb === "observe_park")).toHaveLength(0);
+
+    leaveLast();
+    await Promise.resolve();
+    expect(invoke.mock.calls.filter(([verb]) => verb === "observe_stop")).toHaveLength(0);
+    expect(invoke.mock.calls).toContainEqual([
+      "observe_park",
+      expect.objectContaining({ name: target, agentId: authority.agentId, sessionId: authority.sessionId }),
+    ]);
+  } finally {
+    ui.dispose();
+    vi.useRealTimers();
+  }
+});
+
 it("T-604: deduplicates eager warm /models calls while keeping explicit refreshes fresh", async () => {
   let calls = 0;
   const { ui } = setup(verb => {

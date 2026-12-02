@@ -90,4 +90,37 @@ describe("T-639 Follow-up 1: dockFloatingSurface restores saved split leaf and t
     expect(findLeaf(dockedBottom.regions.bottom.tree, b.surfaceId)).not.toBeNull();
     expect(findLeaf(dockedBottom.regions.right.tree, b.surfaceId)).toBeNull();
   });
+
+  it("appends cleanly without reordering an unrelated surviving leaf when the saved split leaf collapsed", () => {
+    const ids = createIdFactory(140);
+    let state = createDefaultLayout(ids);
+    const a = openSurface(state, { kind: "context", title: "Context", regionAffinity: "right", placement: "tab" }, ids);
+    state = a.state;
+    const b = openSurface(state, { kind: "logs", title: "Logs", regionAffinity: "right", placement: "tab" }, ids);
+    state = b.state;
+    // Split off a second right-rail leaf holding Events alone (tabIndex 0 of leaf-2).
+    const splitRes = splitSurface(
+      state,
+      a.surfaceId,
+      "row",
+      { kind: "events", title: "Events", regionAffinity: "right" },
+      ids,
+    );
+    state = splitRes.state;
+    const cId = splitRes.surfaceId;
+    const secondLeafId = (state.regions.right.tree as TileSplit).children[1].id;
+
+    // Floating the sole surface in leaf-2 collapses leaf-2 out of the tree.
+    const floated = floatSurface(state, cId, ids);
+    const overlay = floated.floating.find((item) => item.ref.surfaceId === cId)!;
+    expect(overlay.returnTo).toEqual({ region: "right", leafId: secondLeafId, tabIndex: 0 });
+    expect(floated.regions.right.tree?.type).toBe("leaf");
+
+    // Docking C back into right rail must append [A, B, C] — NOT splice C at index 0 ahead of A/B.
+    const docked = dockFloatingSurface(floated, overlay.id, "right", ids);
+    const leaf = findLeaf(docked.regions.right.tree, cId)!;
+    expect(leaf.tabSurfaceIds).toEqual([a.surfaceId, b.surfaceId, cId]);
+    expect(leaf.surfaceId).toBe(cId);
+    expect(docked.regions.right.activeSurfaceId).toBe(cId);
+  });
 });

@@ -332,7 +332,9 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     expect(findSurfaceRegion(port.state, pinnedFilesId)).toBe("right");
   });
 
-  it("renders Pinned tab chip and preserves 100% of live binary edit state + grant across Auto <-> Left <-> Right <-> Pinned remounts", async () => {
+  it.each(["preview placement", "floating return", "floating return then close hidden"] as const)(
+    "preserves the binary edit grant (%s)",
+    async (mode) => {
     const deck = deckFile();
     const onBeginBinaryFileEdit = vi.fn(async (path: string) => ({
       path,
@@ -443,13 +445,26 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     );
 
     let filesId = "";
+    let floatingId = "";
+    let otherLeafId = "";
+    const testFloatingReturn = mode !== "preview placement";
     act(() => {
+      const contextId = testFloatingReturn
+        ? port.openSurface({ kind: "context", title: "Context", regionAffinity: "right", placement: "tab" })
+        : "";
       filesId = port.openSurface({
         kind: "files",
         title: "Files",
         regionAffinity: "right",
+        ...(testFloatingReturn ? { placement: "tab" as const } : {}),
         closePolicy: "close-leaf",
       });
+      if (testFloatingReturn) {
+        otherLeafId = port.openSurface({ kind: "logs", title: "Logs", regionAffinity: "right" });
+        port.floatSurface(contextId);
+        floatingId = port.getState!().floating.find((overlay) => overlay.ref.surfaceId === contextId)!.id;
+        port.focusSurface(filesId);
+      }
     });
 
     // Enter Edit mode and make 3 unsaved edits while docked on Right (Auto).
@@ -460,6 +475,24 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Apply 3 edits" }));
     expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+
+    if (testFloatingReturn) {
+      act(() => port.focusSurface(otherLeafId));
+      expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+      expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+      act(() => port.dockFloatingSurface(floatingId, "right"));
+      expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+      if (mode === "floating return then close hidden") {
+        act(() => port.closeSurface(filesId));
+        expect(onDiscardBinaryFileEdit).toHaveBeenCalledTimes(1);
+        expect(onDiscardBinaryFileEdit).toHaveBeenCalledWith("live-grant-42", expect.any(String));
+        return;
+      }
+      act(() => port.focusSurface(filesId));
+      expect(screen.getByTestId("relocatable-slides").getAttribute("data-grant")).toBe("live-grant-42");
+      expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+      return;
+    }
 
     // Flip placement: Auto (Right) -> Left (forces unmount in right + remount in main split!)
     fireEvent.click(screen.getByRole("button", { name: /Preview placement: Right · Auto/ }));

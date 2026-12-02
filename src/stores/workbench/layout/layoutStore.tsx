@@ -20,7 +20,6 @@ import {
   createDefaultLayout,
   dockFloatingSurface as dockFloatingSurfaceOp,
   enforceCompanionSurfaces,
-  findLeaf,
   floatSurface as floatSurfaceOp,
   focusFloatingSurface as focusFloatingSurfaceOp,
   focusSurface as focusSurfaceOp,
@@ -46,6 +45,7 @@ import {
   type RegionId,
   type SurfaceOpenInput,
   type TileDirection,
+  type TileNode,
   type TilePlacement,
   type WindowBounds,
   type WorkbenchLayoutState,
@@ -69,6 +69,8 @@ import {
   clearSurfaceRelocating,
   getPreviewPlacement,
   markSurfaceRelocating,
+  markSurfaceSuspended,
+  retireSuspendedFilesSurface,
 } from "@/stores/workbench/explorer/previewPlacement";
 import { surfaceIdsInTree, type SurfaceInstance } from "@/ui/workbench/protocol";
 
@@ -111,7 +113,51 @@ function dispatchMainSurfaceFocused(
   );
 }
 
-function filesMountLocation(
+function findVisibleFilesPathInTree(
+  node: TileNode | null,
+  surfaceId: string,
+  activeSurfaceId: string | null,
+  maximizedSurfaceId: string | undefined,
+  path: string,
+): string | null {
+  if (!node) return null;
+  if (node.type === "leaf") {
+    const tabs = node.tabSurfaceIds?.length
+      ? node.tabSurfaceIds
+      : [node.surfaceId];
+    const visibleSurfaceId =
+      maximizedSurfaceId && tabs.includes(maximizedSurfaceId)
+        ? maximizedSurfaceId
+        : activeSurfaceId && tabs.includes(activeSurfaceId)
+          ? activeSurfaceId
+          : node.surfaceId;
+    return visibleSurfaceId === surfaceId ? path : null;
+  }
+  return (
+    findVisibleFilesPathInTree(
+      node.children[0],
+      surfaceId,
+      activeSurfaceId,
+      maximizedSurfaceId,
+      `${path}/0`,
+    ) ??
+    findVisibleFilesPathInTree(
+      node.children[1],
+      surfaceId,
+      activeSurfaceId,
+      maximizedSurfaceId,
+      `${path}/1`,
+    )
+  );
+}
+
+/**
+ * Exact React mount path of a currently rendered `files` surface, or `null`
+ * when it is hidden (inactive background tab or closed/collapsed region).
+ * Tracks split-tree position (`0`/`1` ancestry) so wrapping/unwrapping a leaf
+ * in a split or moving between leaves is detected as a remount.
+ */
+function filesMountPath(
   state: WorkbenchLayoutState,
   surfaceId: string,
 ): string | null {
@@ -121,13 +167,55 @@ function filesMountLocation(
   if (overlay) {
     return `floating:${overlay.id}`;
   }
+  const maximizedSurfaceId = state.maximized?.surfaceId;
   for (const regionId of ["main", "right", "bottom"] as const) {
-    const leaf = findLeaf(state.regions[regionId].tree, surfaceId);
-    if (leaf) {
-      return `region:${regionId}:${leaf.id}`;
+    const region = state.regions[regionId];
+    if (region.mode !== "open" && maximizedSurfaceId !== surfaceId) continue;
+    const treePath = findVisibleFilesPathInTree(
+      region.tree,
+      surfaceId,
+      region.activeSurfaceId,
+      maximizedSurfaceId,
+      "",
+    );
+    if (treePath !== null) {
+      return `region:${regionId}:${treePath}`;
     }
   }
   return null;
+}
+
+/**
+ * Hand off visit + binary staging state for EVERY `files` surface whose React
+ * mount lifecycle changes across a layout commit:
+ * - removed from layout -> retire any suspended snapshot & discard held grant;
+ * - mounted -> mounted at a different React tree path -> mark relocating;
+ * - mounted -> hidden (background tab / collapsed rail, still in layout) -> mark suspended.
+ */
+function reconcileFilesSurfaceHandoff(
+  before: WorkbenchLayoutState,
+  after: WorkbenchLayoutState,
+): void {
+  if (before === after) return;
+  for (const surface of Object.values(before.surfaces)) {
+    if (surface.kind !== "files") continue;
+    const id = surface.id;
+    const stillInLayout = after.surfaces[id]?.kind === "files";
+    if (!stillInLayout) {
+      retireSuspendedFilesSurface(id);
+      clearSurfaceRelocating(id);
+      continue;
+    }
+    const beforePath = filesMountPath(before, id);
+    const afterPath = filesMountPath(after, id);
+    if (beforePath !== null && afterPath !== null) {
+      if (afterPath !== beforePath) {
+        markSurfaceRelocating(id);
+      }
+    } else if (beforePath !== null && afterPath === null) {
+      markSurfaceSuspended(id);
+    }
+  }
 }
 
 const layoutIds: IdFactory = (prefix) => {
@@ -211,7 +299,9 @@ export function LayoutStoreProvider({
   // renderer can only ever observe a ready SurfaceInstance record.
   const reconcileThenCommit = useCallback(
     (next: WorkbenchLayoutState) => {
+      const before = stateRef.current;
       const enforced = enforceLayoutInvariants(next, layoutIds);
+      reconcileFilesSurfaceHandoff(before, enforced);
       engine.stores.surfaceState
         .getState()
         .reconcile(enforced, resolveSurfaceInstanceStateDefinition);
@@ -237,37 +327,10 @@ export function LayoutStoreProvider({
 
   const commitWithFilesRelocation = useCallback(
     (
-      before: WorkbenchLayoutState,
-      candidateSurfaceId: string | undefined,
+      _before: WorkbenchLayoutState,
+      _candidateSurfaceId: string | undefined,
       computeNext: () => WorkbenchLayoutState,
-    ): WorkbenchLayoutState => {
-      const relocatingId =
-        candidateSurfaceId && before.surfaces[candidateSurfaceId]?.kind === "files"
-          ? candidateSurfaceId
-          : null;
-      const beforeLocation = relocatingId
-        ? filesMountLocation(before, relocatingId)
-        : null;
-      if (relocatingId) markSurfaceRelocating(relocatingId);
-      let next: WorkbenchLayoutState;
-      try {
-        next = commitSync(computeNext());
-      } catch (err) {
-        if (relocatingId) clearSurfaceRelocating(relocatingId);
-        throw err;
-      }
-      if (relocatingId) {
-        const afterLocation = filesMountLocation(next, relocatingId);
-        if (
-          next === before ||
-          afterLocation === null ||
-          afterLocation === beforeLocation
-        ) {
-          clearSurfaceRelocating(relocatingId);
-        }
-      }
-      return next;
-    },
+    ): WorkbenchLayoutState => commitSync(computeNext()),
     [commitSync],
   );
 

@@ -2565,13 +2565,16 @@ export function dockFloatingSurface(
         active && active !== surfaceId && findLeaf(baseTree, active)
           ? active
           : firstSurfaceId(baseTree);
-      // Back into the right rail it is a TAB again, where it came from
-      // (surface frame: "closing a popped-out surface returns it to where it
-      // was"); main and bottom keep the side-by-side split.
+      // Collapsed-leaf fallback: when the saved leaf no longer exists, append
+      // to the fallback right-rail leaf without splicing an unrelated leaf's
+      // tab order using the collapsed leaf's old index (only apply a legacy
+      // tabIndex when no leafId was recorded); main and bottom keep the
+      // side-by-side split.
+      const fallbackTabIndex = returnAnchor?.leafId ? undefined : returnAnchor?.tabIndex;
       tree = anchor
         ? targetTreeRegion === "right"
           ? activateSurfaceInTree(
-              addTabToLeaf(baseTree, anchor, surfaceId, returnAnchor?.tabIndex),
+              addTabToLeaf(baseTree, anchor, surfaceId, fallbackTabIndex),
               surfaceId,
             )
           : splitLeaf(baseTree, anchor, "row", leaf, ids("split"))

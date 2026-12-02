@@ -9,8 +9,8 @@ import { createUserActionId, surfaceUserActionError } from "@/stores/userActions
 import { toast as showToast } from "@/stores/toasts";
 import {
   clearRelocatedSnapshots,
-  clearSurfaceRelocating,
-  isSurfaceRelocating,
+  clearSurfacePreserving,
+  isSurfacePreserving,
   peekRelocatedBinaryEditSnapshot,
   saveRelocatedBinaryEditSnapshot,
 } from "@/stores/workbench/explorer/previewPlacement";
@@ -75,7 +75,7 @@ export function useBinaryFileEditing({
   onBinaryFileSaved?: (path: string) => Promise<WorkspaceFileReadResult | void>;
 }) {
   const initialRelocatedRef = useRef(
-    surfaceId && isSurfaceRelocating(surfaceId)
+    surfaceId && isSurfacePreserving(surfaceId)
       ? peekRelocatedBinaryEditSnapshot(surfaceId)
       : null,
   );
@@ -221,10 +221,12 @@ export function useBinaryFileEditing({
   useEffect(() => {
     if (!surfaceId) return;
     if (editingPath && binarySession) {
+      const activeGrantId = binarySession.grantId;
+      const activeVisitId = sessionVisitId ?? visitId;
       saveRelocatedBinaryEditSnapshot(surfaceId, {
         path: editingPath,
-        visitId: sessionVisitId ?? visitId,
-        grantId: binarySession.grantId,
+        visitId: activeVisitId,
+        grantId: activeGrantId,
         stagedPath: binarySession.stagedPath,
         sha256: binarySession.sha256,
         sizeBytes: binarySession.sizeBytes,
@@ -233,14 +235,16 @@ export function useBinaryFileEditing({
         confirmingSave,
         validationError,
         saveError,
+        onDiscard: () => discardGrantBestEffort(activeGrantId, activeVisitId),
       });
-    } else if (!isSurfaceRelocating(surfaceId)) {
+    } else if (!isSurfacePreserving(surfaceId)) {
       clearRelocatedSnapshots(surfaceId);
     }
   }, [
     binarySession,
     confirmingSave,
     dirty,
+    discardGrantBestEffort,
     editCount,
     editingPath,
     saveError,
@@ -250,16 +254,16 @@ export function useBinaryFileEditing({
     visitId,
   ]);
 
-  // Finish any relocation handoff once the relocated mount has committed.
+  // Finish any relocation or background-tab suspension handoff once the mount has committed.
   useEffect(() => {
-    if (surfaceId && isSurfaceRelocating(surfaceId)) {
-      clearSurfaceRelocating(surfaceId);
+    if (surfaceId && isSurfacePreserving(surfaceId)) {
+      clearSurfacePreserving(surfaceId);
     }
   }, [surfaceId]);
 
-  // On unmount: preserve state intact if relocating across layout regions;
-  // otherwise deterministically discard the active binary grant so zero staging
-  // files leak.
+  // On unmount: preserve state intact if relocating across layout regions or
+  // suspended in a background tab; otherwise deterministically discard the
+  // active binary grant so zero staging files leak.
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -267,12 +271,14 @@ export function useBinaryFileEditing({
       epochRef.current += 1;
       const current = stateRef.current;
       const sid = surfaceIdRef.current;
-      if (sid && isSurfaceRelocating(sid)) {
+      if (sid && isSurfacePreserving(sid)) {
         if (current.editingPath && current.binarySession) {
+          const activeGrantId = current.binarySession.grantId;
+          const activeVisitId = current.sessionVisitId ?? visitIdRef.current;
           saveRelocatedBinaryEditSnapshot(sid, {
             path: current.editingPath,
-            visitId: current.sessionVisitId ?? visitIdRef.current,
-            grantId: current.binarySession.grantId,
+            visitId: activeVisitId,
+            grantId: activeGrantId,
             stagedPath: current.binarySession.stagedPath,
             sha256: current.binarySession.sha256,
             sizeBytes: current.binarySession.sizeBytes,
@@ -281,6 +287,7 @@ export function useBinaryFileEditing({
             confirmingSave: current.confirmingSave,
             validationError: current.validationError,
             saveError: current.saveError,
+            onDiscard: () => discardGrantBestEffort(activeGrantId, activeVisitId),
           });
         }
         return;

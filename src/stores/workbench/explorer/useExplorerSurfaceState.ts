@@ -44,7 +44,8 @@ import type { SurfaceInstanceStateContract } from "@/ui/workbench/contracts";
 import { readFilesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 import {
   clearRelocatedSnapshots,
-  isSurfaceRelocating,
+  clearSurfaceSuspended,
+  isSurfacePreserving,
   peekRelocatedExplorerSnapshot,
   saveRelocatedExplorerSnapshot,
   usePreviewPlacementMode,
@@ -180,7 +181,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   const surfaceIdRef = useRef(surfaceId);
   surfaceIdRef.current = surfaceId;
   const initialRelocatedRef = useRef<ReturnType<typeof peekRelocatedExplorerSnapshot>>(
-    surfaceId && isSurfaceRelocating(surfaceId)
+    surfaceId && isSurfacePreserving(surfaceId)
       ? peekRelocatedExplorerSnapshot(surfaceId)
       : null,
   );
@@ -231,17 +232,24 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     });
   }, [activeFile, fileVisit, previewCache, surfaceId]);
 
+  useEffect(() => {
+    if (surfaceId) {
+      clearSurfaceSuspended(surfaceId);
+    }
+  }, [surfaceId]);
+
   // Reads for a file visit. The selected-path record and every publication of
   // the result belong to that visit only: a read that returns after the user
   // moved on changes nothing.
   // Unmounting retires every pending completion of this pane (unless relocating
-  // across layout regions, in which case state transfers intact to the new mount).
+  // across layout regions or suspended as a background tab, in which case state
+  // transfers intact to the next mount).
   const paneAliveRef = useRef(true);
   useEffect(() => {
     paneAliveRef.current = true;
     return () => {
       const currentSurfaceId = surfaceIdRef.current;
-      if (currentSurfaceId && isSurfaceRelocating(currentSurfaceId)) {
+      if (currentSurfaceId && isSurfacePreserving(currentSurfaceId)) {
         saveRelocatedExplorerSnapshot(currentSurfaceId, {
           visitId: visitIdRef.current,
           activeFile: activeFileRef.current,

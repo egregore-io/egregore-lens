@@ -1407,18 +1407,31 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     const renderProject = () => render(projectSurface());
 
-    it("opens the project at a glance with one header, four metrics and five scoped sections", async () => {
+    it("opens the project at a glance in v27's order: hero, four tiles, Needs you, Metrics, Active work & tracks, Activity", async () => {
       storageState.delete("overview:layout:v1");
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
       renderProject();
       const heading = await screen.findByRole("heading", { name: "Nexus", level: 1 });
       const hero = within(heading.closest("section")!);
-      const metrics = hero.getByRole("group", { name: "Project counts" });
-      expect(metrics.classList.contains("lens-cluster")).toBe(true);
-      expect(metrics.querySelectorAll(".lens-chip")).toHaveLength(4);
-      for (const label of ["Needs you", "Activity", "Working now", "Tracks", "Trackers"]) {
-        expect(screen.getByRole("region", { name: label })).toBeTruthy();
+      expect(hero.getByText("Project Control Center")).toBeTruthy();
+      const tiles = screen.getByRole("group", { name: "Project counts" });
+      expect([...tiles.querySelectorAll(".lens-glance-tile-label")].map((label) => label.textContent)).toEqual([
+        "Active agents", "Open tickets", "In review", "Context health",
+      ]);
+      const order = ["Project counts", "Needs you", "Project metrics", "Active work & tracks", "Activity"].map(
+        (name) => (name === "Project counts" ? tiles : screen.getByRole("region", { name })),
+      );
+      for (let index = 1; index < order.length; index++) {
+        expect(order[index - 1]!.compareDocumentPosition(order[index]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       }
+      // Working now folds into Active agents; Trackers live on the Nerve Center tab.
+      expect(screen.queryByRole("region", { name: "Working now" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "Trackers" })).toBeNull();
+      // Activity is folded and opens to the live feed (Key pressed).
+      const activity = within(screen.getByRole("region", { name: "Activity" }));
+      const fold = activity.getByRole("button", { name: /^Activity/ });
+      expect(fold.getAttribute("aria-expanded")).toBe("false");
+      fireEvent.click(fold);
       expect(screen.getByRole("button", { name: "Key" }).getAttribute("aria-pressed")).toBe("true");
       fireEvent.click(hero.getByRole("button", { name: "Action Board" }));
       expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
@@ -1431,7 +1444,8 @@ describe("ProjectsDashboardSurface navigation", () => {
       mockListSessions.mockResolvedValueOnce({ sessions: [local, { ...local, id: "archived", archived_at: 9 }, { ...local, id: "other", project_id: "project-2" }] });
       const view = renderProject();
       const counts = () => within(screen.getByRole("group", { name: "Project counts" }));
-      const workers = () => within(screen.getByRole("region", { name: "Working now" }));
+      // Working now is folded into the Active agents tile (names under the count).
+      const workers = () => within(screen.getByRole("group", { name: "Project counts" }));
       expect(await counts().findByLabelText("1 agents working")).toBeTruthy();
       fireEvent.click(workers().getByRole("button", { name: /Ada/ }));
       expect(mockTo).toHaveBeenLastCalledWith({ kind: "session", sessionId: "local" });
@@ -1459,7 +1473,8 @@ describe("ProjectsDashboardSurface navigation", () => {
       mockListSessions.mockResolvedValueOnce({ sessions: [{ ...local, is_running: false, active_task_id: null }] });
       act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh")));
       expect(await counts().findByLabelText("0 agents working")).toBeTruthy();
-      expect(workers().getByText("No agents working.")).toBeTruthy();
+      // Ada now waits on Earl: not working, but still named, with the waiting dot (Pliny, 2 Dec).
+      expect(workers().getByLabelText("waiting on you")).toBeTruthy();
     });
 
     it("retires the Overview's ticket counts when its board snapshot becomes stale", async () => {
@@ -1825,6 +1840,10 @@ describe("ProjectsDashboardSurface navigation", () => {
       fireEvent.click(screen.getByRole("button", { name: "Nerve Center" }));
       expect(await screen.findByRole("heading", { level: 1, name: "Nerve Center" })).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Open in its own tab" })).toBeNull();
+      // The plans (trackers) are on the Nerve Center home too, and open as pages there.
+      const plans = within(screen.getByRole("region", { name: "Plans in progress" }));
+      fireEvent.click(plans.getByRole("button", { name: /E1 prerequisite/ }));
+      expect(await screen.findByRole("button", { name: "Open in its own tab" })).toBeTruthy();
     });
 
     it("says a project without trackers has none, in one quiet line", async () => {

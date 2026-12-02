@@ -138,12 +138,31 @@ export function OverviewRightColumn({ projectId, fleet, actions, actionsUnavaila
   onOpenPlan(slug: string): void;
 }) {
   useActionColumns(projectId);
-  const TrackData = officialProjectIntegration(integrations, "action-board")?.integration.TrackData;
   const digest = statusDigest?.project_id === projectId ? statusDigest : null;
   const docs = projectTrackers(digest);
   return <>
     <Workers key={projectId} fleet={fleet} actions={actions.filter(item => item.egregoreProjectId === projectId)} />
     <Panel name="Tracks" icon={<Folder />}>
+      <OverviewTrackRows projectId={projectId} actions={actions} actionsUnavailable={actionsUnavailable} integrations={integrations} />
+    </Panel>
+    <Panel name="Trackers" count={digest ? docs.length : null} icon={<FileText />}>
+      {docs.length ? <ul>{docs.map(doc => <li key={doc.slug}>
+        <StyledRow as="button" density="compact" className="overview-tracker" type="button" title={doc.title} onClick={() => onOpenPlan(doc.slug)}>
+          <FileText /><span>{doc.title}</span>{doc.status && <Chip>{doc.status}</Chip>}
+        </StyledRow>
+      </li>)}</ul> : <EmptyState body={digest ? "No trackers." : "Tracker data unavailable."} />}
+    </Panel>
+  </>;
+}
+
+/** A project's tracks with their progress (Overview's Tracks panel, and the
+ *  tracks under Active work & tracks at a glance). */
+export function OverviewTrackRows({ projectId, actions, actionsUnavailable, integrations = [] }: {
+  projectId: string; actions: readonly PersistedActionItem[]; actionsUnavailable: boolean;
+  integrations?: readonly OwnedProjectIntegration[];
+}) {
+  const TrackData = officialProjectIntegration(integrations, "action-board")?.integration.TrackData;
+  return <>
       {TrackData && !actionsUnavailable ? <TrackData>{({ tracks, status }) => {
         if (status.state !== "current") return <EmptyState body="Track data unavailable." />;
         const groups = overviewTracks(projectId, tracks, actions);
@@ -162,13 +181,5 @@ export function OverviewRightColumn({ projectId, fleet, actions, actionsUnavaila
         })}</ul>
         <div className="overview-track-legend"><span><i data-kind="done" data-activity-tone={activityTone(trackStatus.done)} />done</span><span><i data-kind="review" data-activity-tone={activityTone(trackStatus.review)} />in review</span><span><i data-kind="active" data-activity-tone={activityTone(trackStatus.active)} />in progress</span></div></>;
       }}</TrackData> : <EmptyState body="Track data unavailable." />}
-    </Panel>
-    <Panel name="Trackers" count={digest ? docs.length : null} icon={<FileText />}>
-      {docs.length ? <ul>{docs.map(doc => <li key={doc.slug}>
-        <StyledRow as="button" density="compact" className="overview-tracker" type="button" title={doc.title} onClick={() => onOpenPlan(doc.slug)}>
-          <FileText /><span>{doc.title}</span>{doc.status && <Chip>{doc.status}</Chip>}
-        </StyledRow>
-      </li>)}</ul> : <EmptyState body={digest ? "No trackers." : "Tracker data unavailable."} />}
-    </Panel>
   </>;
 }

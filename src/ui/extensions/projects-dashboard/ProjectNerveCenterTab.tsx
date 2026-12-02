@@ -8,6 +8,8 @@ import { ProjectWikiIndex } from "../project-wiki/ProjectWikiSurface";
 import { ProjectDocumentPane } from "../project-wiki/ProjectDocumentSurface";
 import type { ProjectWikiKind } from "../project-wiki/projectWikiModel";
 import { CopyPathButton } from "./copyPathButton";
+import type { ProjectTracker } from "./overviewTrackers";
+import { ProgressTracker } from "../project-wiki/ProjectDocumentHeader";
 import "./control-center-tabs.css";
 
 export type NerveCenterPage = Readonly<{ kind: ProjectWikiKind; slug: string; title?: string }>;
@@ -27,6 +29,7 @@ export function ProjectNerveCenterTab({
   onPage,
   onOpenDocumentTab,
   onOpenFolder,
+  trackers = null,
 }: {
   projectId: string;
   projectName?: string;
@@ -38,6 +41,9 @@ export function ProjectNerveCenterTab({
   onPage(page: NerveCenterPage | null): void;
   onOpenDocumentTab(page: NerveCenterPage): void;
   onOpenFolder(): void;
+  /** Plans with progress (the status digest); null when unavailable. They
+   *  moved here from Overview (Pliny, 2 Dec: reading widgets, C-011). */
+  trackers?: readonly ProjectTracker[] | null;
 }) {
   const noteId = useId();
   const openPage = useCallback(
@@ -72,6 +78,27 @@ export function ProjectNerveCenterTab({
 
   return (
     <div className="lens-nerve-tab">
+      {trackers && trackers.length ? (
+        <section className="lens-nerve-trackers" aria-label="Plans in progress">
+          <h2>Plans in progress</h2>
+          <ul>
+            {trackers.map((tracker) => (
+              <li key={tracker.slug}>
+                <button type="button" title={`Open ${tracker.title}`} onClick={() => onPage({ kind: "plans", slug: tracker.slug, title: tracker.title })}>
+                  <span className="lens-nerve-tracker-title">{tracker.title}</span>
+                  {tracker.status ? <span className="lens-nerve-tracker-status">{tracker.status}</span> : null}
+                  {tracker.progress ? <ProgressTracker progress={tracker.progress} /> : null}
+                  {tracker.openComments ? (
+                    <span className="lens-nerve-tracker-comments" role="img" aria-label={`${tracker.openComments} open comments`}>
+                      {tracker.openComments}
+                    </span>
+                  ) : null}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       <ProjectWikiIndex
         projectId={projectId}
         kindParam={target.kind}

@@ -26,7 +26,7 @@ import {
   DropdownMenuTrigger,
   Textarea,
 } from "@/ui/design/primitives";
-import { SectionHeader, StatusBadge } from "@/ui/design/patterns";
+import { StatusBadge } from "@/ui/design/patterns";
 import {
   createExtensionStorage,
   ensureProjectConciergeSession,
@@ -50,6 +50,7 @@ import {
   updateProject,
   useNavigation,
   useOpenExtensionSurface,
+  openTicketAnywhere,
 } from "@/ui/extensions/host";
 import { isBackendTimeoutError } from "@/lib/backendTimeout";
 import { useLensRuntime, type LensRuntimeContract } from "@/runtime";
@@ -88,6 +89,7 @@ import {
   useProjectOpenDecisions,
   type ProjectOpenDecisions,
 } from "./useProjectOpenDecisions";
+import { projectTrackers } from "./overviewTrackers";
 import { ProjectNerveCenterTab, type NerveCenterPage, type NerveCenterTarget } from "./ProjectNerveCenterTab";
 import { isWorkspaceResource, type FolderLinkOutcome } from "./projectWorkspaces";
 import "./projects-dashboard.css";
@@ -956,6 +958,11 @@ export function ProjectsDashboardSurface({
                 discussionThreads={commentsUnavailable ? null : discussions.threads}
                 onOpenSession={openSession} onOpenPlan={slug => openProjectWiki(slug)}
                 onOpenDecision={openProjectDecision} onOpenThread={() => chooseDashboardTab("threads")}
+                onOpenTicket={(id) => {
+                  // A ticket opens as a rail tab (story 6); with no opener
+                  // registered, the project's Action Board shows it.
+                  if (openTicketAnywhere(id, "rail") === "fallback") openActionBoardTab(id);
+                }}
                 renderHeader={renderProjectHero}
               />
             ) : effectiveDashboardTab === "overview" ? (
@@ -1043,6 +1050,7 @@ export function ProjectsDashboardSurface({
                 projectId={scope.projectId}
                 projectName={selectedProject?.name}
                 nerveRoot={nerveRoot}
+                trackers={statusDigest ? projectTrackers(statusDigest) : null}
                 target={nerveState.target}
                 page={nerveState.page}
                 onTarget={(target) => updateNerveState({ target })}
@@ -1514,7 +1522,14 @@ function ProjectHero({
         {Mark ? <Mark size={25} aria-hidden="true" /> : (project?.name ?? fallbackName).slice(0, 2).toLocaleUpperCase()}
         {glance?.working && <i className="lens-glance-working-dot" />}
       </span>
-      {glance ? <SectionHeader className="lens-glance-heading">{title}{glance.counts}</SectionHeader> : title}
+      {glance ? (
+        // v27 hero: a kicker, the project's name, then its purpose in full.
+        <div className="lens-glance-heading">
+          <div className="lens-glance-kicker">Project Control Center</div>
+          {title}
+          {project?.purpose ? <p className="lens-glance-purpose">{project.purpose}</p> : null}
+        </div>
+      ) : title}
       <div className="lens-projects-hero-actions">
         {glance && <>
           {glance.manager}

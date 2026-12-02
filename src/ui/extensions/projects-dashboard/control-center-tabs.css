@@ -114,4 +114,318 @@
       transition: none;
     }
   }
+
+  /* --- Overview at a glance, v27 order (C-011 to C-014) --------------- */
+
+  .lens-glance-page {
+    display: grid;
+    gap: var(--lens-space-4);
+  }
+
+  .lens-glance-kicker {
+    color: var(--lens-text-secondary);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-glance-purpose {
+    margin: var(--lens-space-1) 0 0;
+    max-inline-size: 60ch;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-sm);
+  }
+
+  .lens-glance-tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+    gap: var(--lens-space-3);
+  }
+
+  .lens-glance-tile {
+    display: grid;
+    gap: var(--lens-space-1);
+    min-inline-size: 0;
+    padding: var(--lens-space-3) var(--lens-space-4);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-bg-tertiary);
+  }
+
+  .lens-glance-tile > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-glance-tile-label {
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-glance-tile-dot {
+    inline-size: 6px;
+    block-size: 6px;
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-text-secondary);
+  }
+
+  .lens-glance-tile[data-tone="working"] .lens-glance-tile-dot {
+    background: var(--lens-status-good);
+  }
+
+  .lens-glance-tile[data-tone="review"] .lens-glance-tile-dot {
+    background: var(--lens-status-warning);
+  }
+
+  .lens-glance-tile-value {
+    font-size: var(--lens-text-xl);
+    font-weight: 500;
+    line-height: 1.1;
+  }
+
+  .lens-glance-tile-sub {
+    min-inline-size: 0;
+    overflow: hidden;
+    color: var(--lens-text-secondary);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .lens-glance-names button,
+  .lens-glance-more {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .lens-glance-names button:hover,
+  .lens-glance-more:hover {
+    color: var(--lens-text-primary);
+    text-decoration: underline;
+  }
+
+  .lens-glance-names button:disabled {
+    cursor: default;
+    text-decoration: none;
+  }
+
+  .lens-glance-more {
+    margin-inline-start: var(--lens-space-1);
+  }
+
+  .lens-glance-wait {
+    display: inline-block;
+    inline-size: 6px;
+    block-size: 6px;
+    margin-inline-start: var(--lens-space-1);
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-status-warning);
+    vertical-align: middle;
+  }
+
+  .lens-glance-section-head {
+    display: flex;
+    align-items: baseline;
+    gap: var(--lens-space-2);
+    margin-block-end: var(--lens-space-2);
+  }
+
+  .lens-glance-section-head h2 {
+    margin: 0;
+    font-size: var(--lens-text-sm);
+    font-weight: 500;
+  }
+
+  .lens-glance-count,
+  .lens-glance-section-note {
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-glance-empty {
+    margin: 0;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-sm);
+  }
+
+  .lens-glance-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
+    gap: var(--lens-space-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .lens-glance-card {
+    display: grid;
+    gap: var(--lens-space-2);
+    inline-size: 100%;
+    padding: var(--lens-space-3) var(--lens-space-4);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-bg-tertiary);
+    color: var(--lens-text-primary);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .lens-glance-card:hover {
+    border-color: var(--lens-border-default);
+  }
+
+  .lens-glance-card:focus-visible {
+    outline: 2px solid var(--lens-accent-ring, var(--lens-accent));
+    outline-offset: 2px;
+  }
+
+  .lens-glance-card-top,
+  .lens-glance-card-bottom {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-inline-size: 0;
+  }
+
+  .lens-glance-card-bottom {
+    justify-content: space-between;
+  }
+
+  .lens-glance-ref,
+  .lens-glance-card-meta {
+    flex: none;
+    color: var(--lens-text-secondary);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-glance-card-title {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    overflow: hidden;
+    font-size: var(--lens-text-sm);
+    font-weight: 500;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .lens-glance-card-who {
+    flex: none;
+    display: inline-flex;
+    inline-size: 18px;
+    block-size: 18px;
+  }
+
+  .lens-glance-pips {
+    display: inline-flex;
+    gap: 3px;
+  }
+
+  .lens-glance-pips > i {
+    inline-size: 16px;
+    block-size: 3px;
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-border-default);
+  }
+
+  .lens-glance-pips > i[data-state="done"] {
+    background: var(--lens-text-secondary);
+  }
+
+  .lens-glance-pips > i[data-state="now"] {
+    background: var(--lens-accent);
+  }
+
+  .lens-glance-tracks:empty {
+    display: none;
+  }
+
+  .lens-glance-fold {
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+  }
+
+  .lens-glance-fold-summary {
+    display: flex;
+    justify-content: flex-start;
+    gap: var(--lens-space-2);
+    inline-size: 100%;
+  }
+
+  .lens-glance-fold-title {
+    font-weight: 500;
+  }
+
+  .lens-glance-fold-note {
+    margin-inline-end: auto;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-glance-fold[data-open="true"] .lens-projects-metrics-chevron {
+    transform: rotate(180deg);
+  }
+
+  .lens-glance-fold > div[hidden] {
+    display: none;
+  }
+
+  /* --- Nerve Center home: plans in progress (moved from Overview) ----- */
+
+  .lens-nerve-trackers {
+    padding: 0 var(--lens-space-3) var(--lens-space-2);
+  }
+
+  .lens-nerve-trackers h2 {
+    margin: 0 0 var(--lens-space-2);
+    font-size: var(--lens-text-sm);
+    font-weight: 500;
+  }
+
+  .lens-nerve-trackers ul {
+    display: grid;
+    gap: var(--lens-space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .lens-nerve-trackers button {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    inline-size: 100%;
+    padding: var(--lens-space-1) var(--lens-space-2);
+    border: 0;
+    border-radius: var(--lens-radius-md);
+    background: none;
+    color: var(--lens-text-primary);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .lens-nerve-trackers button:hover {
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-nerve-tracker-title {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    overflow: hidden;
+    font-size: var(--lens-text-sm);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .lens-nerve-tracker-status,
+  .lens-nerve-tracker-comments {
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
 }

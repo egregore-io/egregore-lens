@@ -1,50 +1,55 @@
 import type { ReactNode } from "react";
-import { Ban, Eye, MessageSquareWarning, UserRound } from "lucide-react";
-import { Cluster } from "@/ui/design/primitives";
-import { ProjectCount } from "./ProjectIndicators";
 import { useActionColumns } from "@/ui/extensions/host";
 import type { ProjectOverviewProps } from "./ProjectOverview";
-import { OverviewActivity } from "./OverviewActivity";
 import { OverviewNeeds, useOverviewNeeds } from "./OverviewNeeds";
-import { OverviewManagerAvatar, OverviewRightColumn, useOverviewFleet } from "./OverviewRightColumn";
-import { projectOverviewTicketCounts } from "./projectOverviewCounts";
+import { OverviewManagerAvatar, OverviewTrackRows, useOverviewFleet } from "./OverviewRightColumn";
+import { OverviewActiveWork, OverviewActivityFold, OverviewTiles } from "./OverviewGlance";
 import { ProjectMetricsSection } from "./ProjectMetricsSection";
 import "./project-glance.css";
 
-export type GlanceHeaderContent = { counts: ReactNode; manager: ReactNode; working: boolean };
+export type GlanceHeaderContent = { manager: ReactNode; working: boolean };
 
 type Props = Pick<ProjectOverviewProps,
   "projectId" | "detail" | "detailWitness" | "sessions" | "statusDigest" | "actions" | "actionsUnavailable" |
   "decisions" | "integrations" | "discussionThreads" | "onOpenSession" | "onOpenPlan" | "onOpenDecision" | "onOpenThread"
-> & { renderHeader(content: GlanceHeaderContent): ReactNode };
+> & {
+  renderHeader(content: GlanceHeaderContent): ReactNode;
+  onOpenTicket(id: string): void;
+};
 
+const NO_TRACK_NAMES: ReadonlyMap<string, string> = new Map();
+
+/**
+ * Overview at a glance, in v27's order (C-011, Pliny 2 Dec): the hero, four
+ * tiles (Working now folds into Active agents), Needs you, Metrics (folded),
+ * Active work & tracks, and Activity last (folded, remembered per project).
+ * Trackers (plans) live on the Nerve Center tab home.
+ */
 export function ProjectOverviewAtAGlance(props: Props) {
   const { projectId, detail, actions, actionsUnavailable } = props;
   const fleet = useOverviewFleet({ projectId, detail, sessions: props.sessions, onOpenSession: props.onOpenSession });
   const needs = useOverviewNeeds(props);
   useActionColumns(projectId);
-  const { blocked, review, partial } = projectOverviewTicketCounts(projectId, actions);
-  const counts = <Cluster className="lens-glance-counts" role="group" aria-label="Project counts">
-    <ProjectCount value={fleet.working} partial={fleet.partial} label="agents working" Icon={UserRound} tone="working" />
-    <ProjectCount value={needs.count} partial={needs.unknown} label="need your action" Icon={MessageSquareWarning} tone="needs" />
-    <ProjectCount value={actionsUnavailable ? null : blocked} partial={partial} label="blocked" Icon={Ban} tone="blocked" />
-    <ProjectCount value={actionsUnavailable ? null : review} partial={partial} label="in review" Icon={Eye} tone="review" />
-  </Cluster>;
   return <div className="lens-glance">
     {props.renderHeader({
-      counts, working: Boolean(fleet.working),
+      working: Boolean(fleet.working),
       manager: <OverviewManagerAvatar fleet={fleet} projectName={detail?.project.name ?? "project"} />,
     })}
-    <div className="lens-glance-columns">
-      <div className="lens-glance-stack">
-        <OverviewNeeds needs={needs} />
-        <ProjectMetricsSection sessionCount={props.sessions?.length ?? null} />
-        <OverviewActivity projectId={projectId} onOpenDecision={props.onOpenDecision} onOpenThread={props.onOpenThread} />
+    <div className="lens-glance-stack lens-glance-page">
+      <OverviewTiles fleet={fleet} projectId={projectId} tickets={actions}
+        ticketsUnavailable={actionsUnavailable} onOpenTicket={props.onOpenTicket} />
+      <OverviewNeeds needs={needs} />
+      <ProjectMetricsSection sessionCount={props.sessions?.length ?? null} />
+      <div className="lens-glance-work-group">
+        <OverviewActiveWork projectId={projectId} tickets={actions} ticketsUnavailable={actionsUnavailable}
+          trackNames={NO_TRACK_NAMES} onOpenTicket={props.onOpenTicket} />
+        <section className="lens-glance-tracks" aria-label="Tracks">
+          <OverviewTrackRows projectId={projectId} actions={actions} actionsUnavailable={actionsUnavailable}
+            integrations={props.integrations} />
+        </section>
       </div>
-      <div className="lens-glance-stack">
-        <OverviewRightColumn projectId={projectId} fleet={fleet} actions={actions}
-          actionsUnavailable={actionsUnavailable} integrations={props.integrations} statusDigest={props.statusDigest} onOpenPlan={props.onOpenPlan} />
-      </div>
+      <OverviewActivityFold projectId={projectId} onOpenDecision={props.onOpenDecision}
+        onOpenThread={props.onOpenThread} />
     </div>
   </div>;
 }

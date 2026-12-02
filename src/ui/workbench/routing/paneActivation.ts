@@ -3,8 +3,10 @@ import {
   createPaneInputFromContribution,
   getPaneContribution,
   paneContributionIdForPane,
+  regionHoldsExclusiveSurface,
   surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
+import { notifySurfaceOpenRequested } from "@/stores/workbench/layout/surfaceReveal";
 import { isSlotStateAllowed, useLayoutPort } from "@/stores/workbench/layout";
 import { uiDebug } from "@/lib/uiLog";
 import type {
@@ -128,6 +130,9 @@ export function usePaneActivationEvents(): void {
               tiledLayout.restoreMaximizedSurface();
             }
             tiledLayout.focusSurface(existingId);
+            // An explicit reveal: lifts the narrow form's stepped-aside rail
+            // (focus alone does not), without refreshing the Files bindings.
+            notifySurfaceOpenRequested({ surfaceId: existingId });
             return;
           }
           tiledLayout.openSurface({
@@ -138,14 +143,28 @@ export function usePaneActivationEvents(): void {
           });
           return;
         }
-        uiDebug("pane-activation", `activate "${targetId}" via floating files window`);
-        tiledLayout.openFloatingSurface({
-          kind: "files",
-          title: paneInput.title || "Files",
-          regionAffinity: "right",
-          closePolicy: "close-leaf",
-        });
-        return;
+        // No open region holds Files. A file click opens in the right rail,
+        // as before T-639 Slice 3 (Earl, 2026-12-02: the floating default was
+        // a regression; only Pop out floats Files): fall through to the
+        // right-rail path below, which reveals the rail's own Files tab or
+        // opens one there. Only when the active view locks the rail closed
+        // does Files open as a floating window instead.
+        // A rail the active view locks closed, or one an exclusive surface
+        // holds (Coding's Changes and Tasks), keeps its owner: Files floats.
+        const right = tiledLayout.state.regions.right;
+        const rightClaimed = right.mode === "open" && regionHoldsExclusiveSurface(tiledLayout.state.surfaces, right.tree ?? null);
+        if (!isSlotStateAllowed("right", true) || rightClaimed) {
+          uiDebug("pane-activation", `activate "${targetId}" via floating files window (right rail ${rightClaimed ? "claimed" : "locked"})`);
+          tiledLayout.openFloatingSurface({
+            kind: "files",
+            title: paneInput.title || "Files",
+            regionAffinity: "right",
+            closePolicy: "close-leaf",
+          });
+          return;
+        }
+        // The rail must not open behind another region's expanded pane.
+        if (tiledLayout.state.maximized) tiledLayout.restoreMaximizedSurface();
       }
       if (
         surfaceKind &&
@@ -164,6 +183,7 @@ export function usePaneActivationEvents(): void {
             // per-open context bindings and can reset the Files tab state.
             revealSlot(paneInput.slot, tiledLayout);
             tiledLayout.focusSurface(existingId);
+            notifySurfaceOpenRequested({ surfaceId: existingId });
             return;
           }
         }

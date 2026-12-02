@@ -48,10 +48,6 @@ export type SurfaceContractLayoutActions = {
     input: SurfaceOpenInput,
   ): string;
   floatSurface?(surfaceId: string): void;
-  openNativeSurfaceWindow?(input: {
-    surfaceId: string;
-    title?: string;
-  }): Promise<void>;
 };
 
 export type BuildSurfaceContractInput = {
@@ -429,16 +425,6 @@ function surfaceActions({
           },
         }
       : {}),
-    ...(layoutActions?.openNativeSurfaceWindow
-      ? {
-          openNative() {
-            return layoutActions.openNativeSurfaceWindow!({
-              surfaceId: surface.id,
-              title: surface.title,
-            });
-          },
-        }
-      : {}),
   };
 }
 
@@ -517,19 +503,6 @@ function surfaceCapabilities({
                 { type: "scaffold" }
               > => association.type === "scaffold",
             ),
-          },
-        }
-      : {}),
-    ...(layoutActions?.openNativeSurfaceWindow
-      ? {
-          nativeWindow: {
-            available: true as const,
-            openNative() {
-              return layoutActions.openNativeSurfaceWindow!({
-                surfaceId: surface.id,
-                title: surface.title,
-              });
-            },
           },
         }
       : {}),

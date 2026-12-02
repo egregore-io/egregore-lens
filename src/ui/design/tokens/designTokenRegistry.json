@@ -2977,6 +2977,150 @@
       "runtimeWriter": false,
       "aliases": [],
       "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-plate-gap",
+      "kind": "space",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-plate-radius",
+      "kind": "radius",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-stage-bg",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-plate-rail",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-plate-center",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-plate-side",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-plate-rim",
+      "kind": "elevation",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-plate-lift",
+      "kind": "elevation",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-plate-top-light",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-accent-wash",
+      "kind": "color",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-accent-ring",
+      "kind": "color",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-stage-base",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
     }
   ]
 }

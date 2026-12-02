@@ -13,6 +13,7 @@ export function fileFrameDeclaration({
   busy,
   findAvailable,
   editDisabledReason,
+  ownerControl,
   placementControl,
   onFind,
   onRead,
@@ -27,6 +28,8 @@ export function fileFrameDeclaration({
   findAvailable: boolean;
   /** Why Edit cannot open now; null when it can. */
   editDisabledReason: string | null;
+  /** Optional one-click File Owner chip + popover control (T-660). */
+  ownerControl?: ReactNode;
   /** Optional preview placement dropdown control. */
   placementControl?: ReactNode;
   onFind: () => void;
@@ -52,6 +55,15 @@ export function fileFrameDeclaration({
             label: dirty ? "edited" : "saved",
             tone: dirty ? ("warning" as const) : ("neutral" as const),
             icon: <span className="file-frame-saved-dot" aria-hidden="true" />,
+          }]
+        : []),
+      ...(ownerControl
+        ? [{
+            id: "owner",
+            label: "File owner",
+            kind: "tool" as const,
+            fold: 1,
+            content: ownerControl,
           }]
         : []),
       ...(placementControl

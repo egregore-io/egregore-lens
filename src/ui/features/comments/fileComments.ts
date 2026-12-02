@@ -346,13 +346,15 @@ export function innermostPart<T extends Section>(
   return found;
 }
 
-/** An explicit list-item address belongs to the selected saved revision. */
+/**
+ * File comment threads never detach or disappear on file edits; they only
+ * leave when explicitly closed. Kept exported for callers expecting the symbol.
+ */
 export function detachedListItem(
-  location: { block?: CommentFileBlockKind; state?: string; contentHash?: string } | null | undefined,
-  contentHash?: string | null,
+  _location: { block?: CommentFileBlockKind; state?: string; contentHash?: string } | null | undefined,
+  _contentHash?: string | null,
 ): boolean {
-  return location?.block === "list_item" && (location.state === "drifted"
-    || (Boolean(location.contentHash) && location.contentHash !== contentHash));
+  return false;
 }
 
 /**
@@ -362,14 +364,19 @@ export function detachedListItem(
  * while they stay within it, else (and for a table that is a whole block)
  * the block, so a table comment stays the table's when rows are added under
  * it. An unquoted list or quote stays on its block. An item or paragraph
- * belongs to the innermost matching part containing the anchor.
+ * belongs to the innermost matching part containing the anchor, falling back
+ * to the nearest enclosing block when the original item was edited or removed
+ * so an outdated thread is never hidden.
  */
 export function threadHome<T extends Section>(
   blocks: readonly T[],
   location: { startLine: number; endLine: number; block?: CommentFileBlockKind; quote?: string; state?: string; contentHash?: string },
-  contentHash?: string | null,
+  _contentHash?: string | null,
 ): T | null {
-  if (detachedListItem(location, contentHash)) return null;
+  // An outdated (drifted) thread's text is gone: it never claims whatever
+  // unrelated block or item now sits at its old line number; the margin pins
+  // an independent Outdated badge near its former position instead.
+  if (location.state === "drifted") return null;
   // A comment stored on another kind (a whole quote or list) is its block's,
   // even on the very lines of a table it holds.
   const tableKind = location.block === undefined || location.block === "table";
@@ -382,9 +389,14 @@ export function threadHome<T extends Section>(
   const block = blockForLine(blocks.filter((entry) => !entry.row && !entry.inner && !entry.part), location.startLine);
   if (!block) return null;
   // A highlight follows its words. An explicit section follows its stored
-  // kind: appending another item must not turn a whole-list thread into an item.
+  // kind when that part still exists, else falls back to the enclosing block
+  // so an edited or outdated thread stays visible near its old position.
   if (location.quote) return innermostPart(blocks, block, location.startLine, location.endLine) ?? block;
-  if (location.block === "list_item") return innermostPart(blocks, block, location.startLine, location.endLine, "list_item");
+  if (location.block === "list_item") {
+    return innermostPart(blocks, block, location.startLine, location.endLine, "list_item")
+      ?? innermostPart(blocks, block, location.startLine, location.startLine, "list_item")
+      ?? block;
+  }
   if (location.block === "paragraph") {
     return innermostPart(blocks, block, location.startLine, location.endLine, location.block) ?? block;
   }

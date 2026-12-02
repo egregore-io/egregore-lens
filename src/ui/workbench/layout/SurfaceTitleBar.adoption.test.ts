@@ -10,7 +10,6 @@ const repoRoot = resolve(__dirname, "../../../..");
 const framedFiles = [
   "src/ui/workbench/layout/TileFrame.tsx",
   "src/ui/workbench/layout/FloatingSurfaceLayer.tsx",
-  "src/ui/workbench/chrome/NativePaneWindow.tsx",
 ];
 
 const foldedFiles = [
@@ -18,11 +17,6 @@ const foldedFiles = [
     file: "src/ui/workbench/layout/RailRegion.tsx",
     minimumUses: 1,
     oldPatterns: [/<div\s+className="lens-rail-tile-frame-chrome"/],
-  },
-  {
-    file: "src/ui/workbench/chrome/NativePaneWindow.tsx",
-    minimumUses: 1,
-    oldPatterns: [/<div\s+className="lens-shell-pane-titlebar"/],
   },
 ];
 

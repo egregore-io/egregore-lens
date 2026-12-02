@@ -8,7 +8,7 @@ import type { RegisteredExtension } from "@/ports";
 import { registerBundledExtension } from "@/stores/extensions/extensionHost";
 import "@/stores/extensions/extensionPaneContributions";
 import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
-import { LayoutMaxProvider, LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { NavigationProvider } from "@/stores/workbench/navigation/NavigationProvider";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
@@ -17,7 +17,11 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
+import { resetRailShellForTests, setRailShellNarrowForTests } from "@/stores/workbench/railShell";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
+import { TiledLayout } from "../layout/TiledLayout";
 import { AppHeader } from "./AppHeader";
+import { registerTitlebarSlot } from "./titlebarSlots";
 
 const EXTENSION = "lens.t598.tab-menu";
 const runtime = createTestRuntime();
@@ -49,14 +53,12 @@ function Shell({ children, onLayout }: { children: ReactNode; onLayout: (layout:
         <WindowStoreProvider>
           <SessionStoreProvider>
             <LayoutStoreProvider ephemeral>
-              <LayoutMaxProvider>
-                <SettingsProvider>
-                  <NavigationProvider>
-                    <LayoutReader />
-                    {children}
-                  </NavigationProvider>
-                </SettingsProvider>
-              </LayoutMaxProvider>
+              <SettingsProvider>
+                <NavigationProvider>
+                  <LayoutReader />
+                  {children}
+                </NavigationProvider>
+              </SettingsProvider>
             </LayoutStoreProvider>
           </SessionStoreProvider>
         </WindowStoreProvider>
@@ -68,6 +70,188 @@ function Shell({ children, onLayout }: { children: ReactNode; onLayout: (layout:
 const Icon: ComponentType<{ className?: string }> = ({ className }) => (
   <svg data-icon="ext-logo" className={className} />
 );
+
+it("clicking the selected native rail tab reveals a stashed rail", () => {
+  let layout!: Layout;
+  function PaneLayout() {
+    return <TiledLayout port={useLayoutPort()} renderSurface={(surface) => <div>{surface.title} pane</div>} />;
+  }
+  const view = render(
+    <Shell onLayout={(current) => { layout = current; }}>
+      <PaneLayout />
+      <AppHeader />
+    </Shell>,
+  );
+  try {
+    act(() => {
+      layout.openSurface({ kind: "logs", title: "Review Logs", regionAffinity: "right", placement: "tab" });
+    });
+    act(() => setRailShellNarrowForTests(true));
+    const rail = () => view.container.querySelector<HTMLElement>(".lens-tiled-side");
+    expect(rail()?.hidden).toBe(true);
+    const tab = view.getByText("Review Logs");
+    fireEvent.click(tab);
+    expect(rail()?.dataset.narrowOverlay).toBe("true");
+    expect(rail()?.hidden).toBe(false);
+  } finally {
+    act(() => resetRailShellForTests());
+  }
+});
+
+it("reads a stepped-aside narrow rail as closed: Show side panel reveals it without closing or reopening the region", () => {
+  let layout!: Layout;
+  function PaneLayout() {
+    return <TiledLayout port={useLayoutPort()} renderSurface={(surface) => <div>{surface.title} pane</div>} />;
+  }
+  const view = render(
+    <Shell onLayout={(current) => { layout = current; }}>
+      <PaneLayout />
+      <AppHeader />
+    </Shell>,
+  );
+  try {
+    act(() => {
+      layout.openSurface({ kind: "logs", title: "Toggle Logs", regionAffinity: "right", placement: "tab" });
+    });
+    act(() => setRailShellNarrowForTests(true));
+    const rail = () => view.container.querySelector<HTMLElement>(".lens-tiled-side");
+    expect(rail()?.hidden).toBe(true);
+    expect(view.queryByTitle("Hide side panel")).toBeNull();
+    // Nothing of the stepped-aside rail is drawn in the header (gate 1 N1): its
+    // tab strip, Brief tile and + sit in a hidden tab area, with no seat and no
+    // reserved width.
+    const tabArea = view.container.querySelector<HTMLElement>(".lens-header-side-tab-area");
+    expect(tabArea?.dataset.visible).toBe("false");
+    expect(view.container.querySelector(".lens-header-rail-seat")).toBeNull();
+    expect(document.documentElement.style.getPropertyValue("--side-panel-width-px") || "0px").toBe("0px");
+    fireEvent.click(view.getByTitle("Show side panel"));
+    expect(rail()?.dataset.narrowOverlay).toBe("true");
+    expect(layout.state.regions.right.mode).toBe("open");
+  } finally {
+    act(() => resetRailShellForTests());
+  }
+});
+
+function mountNarrowRail() {
+  let layout!: Layout;
+  function PaneLayout() {
+    return <TiledLayout port={useLayoutPort()} renderSurface={(surface) => <div>{surface.title} pane</div>} />;
+  }
+  const view = render(
+    <Shell onLayout={(current) => { layout = current; }}>
+      <div data-test-titlebar-end ref={(node) => registerTitlebarSlot("end", node)} />
+      <PaneLayout />
+      <AppHeader />
+    </Shell>,
+  );
+  act(() => {
+    layout.openSurface({ kind: "logs", title: "Pointer Logs", regionAffinity: "right", placement: "tab" });
+  });
+  act(() => setRailShellNarrowForTests(true));
+  const rail = () => view.container.querySelector<HTMLElement>(".lens-tiled-side");
+  const titlebar = within(view.container.querySelector<HTMLElement>("[data-test-titlebar-end]")!);
+  const click = (button: HTMLElement) => {
+    fireEvent.pointerDown(button, { button: 0 });
+    fireEvent.pointerUp(button, { button: 0 });
+    fireEvent.click(button);
+  };
+  return { view, layout: () => layout, rail, titlebar, click };
+}
+
+it("clicking the real titlebar Hide action stashes the narrow overlay", () => {
+  const harness = mountNarrowRail();
+  try {
+    harness.click(harness.titlebar.getByTitle("Show side panel"));
+    expect(harness.rail()?.dataset.narrowOverlay).toBe("true");
+    harness.click(harness.titlebar.getByTitle("Hide side panel"));
+    expect(harness.rail()?.hidden).toBe(true);
+    expect(harness.titlebar.getByTitle("Show side panel")).toBeTruthy();
+    expect(harness.layout().state.regions.right.mode).toBe("open");
+  } finally {
+    harness.view.unmount();
+    act(() => resetRailShellForTests());
+  }
+});
+
+it("the visible narrow overlay has a usable frame row without reserving main inset", () => {
+  const harness = mountNarrowRail();
+  try {
+    harness.click(harness.titlebar.getByTitle("Show side panel"));
+    const rail = harness.rail()!;
+    expect(rail.dataset.narrowOverlay).toBe("true");
+    const inset = document.documentElement.style.getPropertyValue("--side-panel-width-px");
+    expect(inset).toBe("0px");
+    const seat = harness.view.container.querySelector(".lens-header-rail-seat");
+    const outerWidth = seat?.closest<HTMLElement>(".lens-app-header")?.style.getPropertyValue("--lens-header-side-width");
+    // A tile-local row is fine; an external row is fine only if it does not
+    // depend solely on the intentionally zero in-flow inset.
+    expect(
+      Boolean(rail.querySelector(".lens-surface-frame-row")) ||
+      Boolean(seat && outerWidth && !outerWidth.includes("--side-panel-width-px")),
+    ).toBe(true);
+  } finally {
+    harness.view.unmount();
+    act(() => resetRailShellForTests());
+  }
+});
+
+it("seats the rail's tab strip at the top of the narrow overlay while it shows, and back in the header after", () => {
+  const harness = mountNarrowRail();
+  try {
+    harness.click(harness.titlebar.getByTitle("Show side panel"));
+    const rail = harness.rail()!;
+    const strip = rail.querySelector(".lens-narrow-rail-header .lens-header-side-tab-area");
+    expect(strip).not.toBeNull();
+    expect(within(strip as HTMLElement).getByText("Pointer Logs")).toBeTruthy();
+    harness.click(harness.titlebar.getByTitle("Hide side panel"));
+    expect(harness.rail()?.querySelector(".lens-narrow-rail-header")).toBeNull();
+    act(() => setRailShellNarrowForTests(false));
+    expect(harness.view.container.querySelector(".lens-header-side-slot .lens-header-side-tab-area")).not.toBeNull();
+  } finally {
+    harness.view.unmount();
+    act(() => resetRailShellForTests());
+  }
+});
+
+it("names an extension chat in main by its own surface in the inspect gesture, so its plugin can open the brief (hotfix: Nexus Brief did not open)", () => {
+  let layout!: Layout;
+  const view = render(
+    <Shell onLayout={(current) => { layout = current; }}>
+      <AppHeader />
+    </Shell>,
+  );
+  act(() => {
+    layout.openSurface({
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      presentation: "chat",
+      regionAffinity: "main",
+      title: "triage",
+      params: { mode: "session", target: "triage" },
+      navProvenance: markNavDriven("to"),
+    });
+  });
+  type Detail = { mainContributionId?: string | null; mainSurfaceId?: string | null; mainSurfaceParams?: unknown };
+  const seen: Detail[] = [];
+  const listener = (event: Event) => {
+    seen.push((event as CustomEvent<Detail>).detail);
+    event.preventDefault();
+  };
+  window.addEventListener("lens:session-inspect", listener);
+  try {
+    // The rail toggle and the chat's ⓘ send the same gesture.
+    fireEvent.click(view.getByTitle("Show side panel"));
+  } finally {
+    window.removeEventListener("lens:session-inspect", listener);
+  }
+  expect(seen).toHaveLength(1);
+  expect(seen[0]!.mainContributionId).toBe("nexus-conversation");
+  // And it names THIS main pane (id and params), so the brief is its own,
+  // never a side chat's that happens to be the active one.
+  const main = layout.state.surfaces[layout.state.regions.main.activeSurfaceId!]!;
+  expect(seen[0]).toMatchObject({ mainSurfaceId: main.id, mainSurfaceParams: main.params ?? null });
+});
 
 function mountRightRailTabs(names: readonly string[]) {
   registered.push(
@@ -163,7 +347,8 @@ describe("right-rail tab context menu targeting", () => {
     const vonTab = screen.getByRole("tab", { name: /Von/i });
     const integratorTab = screen.getByRole("tab", { name: /Orin/i });
     const nelTab = screen.getByRole("tab", { name: /nel/i });
-    const sessionTab = screen.getByRole("tab", { name: "Session" });
+    // The ⓘ Brief tab is only in the strip while a chat owns the main window.
+    const sessionTab = screen.queryByRole("tab", { name: "Session" });
     const addButton = screen.getByRole("button", { name: "New pane" });
 
     mockRect(strip, { left: 200, top: 0, width: 220, height: 36 });
@@ -196,7 +381,7 @@ describe("right-rail tab context menu targeting", () => {
       configurable: true,
       value: () => strip,
     });
-    fireEvent.contextMenu(sessionTab, { clientX: 210, clientY: 16 });
+    if (sessionTab) fireEvent.contextMenu(sessionTab, { clientX: 210, clientY: 16 });
     expect(screen.queryByRole("menu")).toBeNull();
     fireEvent.contextMenu(addButton, { clientX: 405, clientY: 16 });
     expect(screen.queryByRole("menu")).toBeNull();

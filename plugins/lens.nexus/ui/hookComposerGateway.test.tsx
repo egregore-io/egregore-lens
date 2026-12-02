@@ -170,13 +170,19 @@ it.skipIf(process.env.LENS_HOOK_E2E !== "1")("auto-watches a claude lane, render
     expect(screen.getByText("ACID relational store")).toBeTruthy();
     expect(screen.getByText("Embedded file store")).toBeTruthy();
 
-    const acceptBtn = screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement;
-    expect(acceptBtn.disabled).toBe(true);
+    expect(screen.getByText("1/3")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
 
     fireEvent.click(pgRadio);
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByText("2/3")).toBeTruthy();
     fireEvent.click(screen.getByRole("checkbox", { name: "Auth" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Logging" }));
     fireEvent.change(screen.getByLabelText("Features (Other)"), { target: { value: "Rate limiting" } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByText("3/3")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
+    const acceptBtn = screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement;
     fireEvent.change(screen.getByLabelText("Rollout notes"), { target: { value: "Ship today" } });
     expect(acceptBtn.disabled).toBe(false);
 

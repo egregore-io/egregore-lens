@@ -185,8 +185,24 @@
   border-top: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
 }
 
-.lens-ask-footer > button:last-child {
+.lens-ask-footer-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lens-space-2);
   margin-inline-start: auto;
+}
+
+.lens-ask-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+}
+
+.lens-ask-next-primary:not(:disabled) {
+  border-color: var(--lens-accent);
+  background: color-mix(in srgb, var(--lens-accent) 14%, transparent);
+  color: var(--lens-text-primary);
 }
 
 .lens-ask-hints {

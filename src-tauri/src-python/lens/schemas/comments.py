@@ -53,6 +53,20 @@ class CommentThreadRecipient(BaseModel):
     removed_at: int | None = None
 
 
+class CommentReplier(BaseModel):
+    """An agent that replied on a thread: a SUGGESTION source only (the
+    explicit-choice cut, Bravo 2026-11-24). No identity is bound here and a
+    reply never makes its author a recipient."""
+
+    #: How the replies arrived: ``relay`` (verified at filing), ``local_reply_door``
+    #: or ``local_script`` (a name given to the board script).
+    source: str
+    author_id: str
+    author_label: str = ""
+    #: The newest reply of this author and way of arriving (epoch ms).
+    last_reply_at: int
+
+
 class CommentReceipt(BaseModel):
     """Evidence about delivering one comment to one snapshot recipient.
 
@@ -195,11 +209,15 @@ class CommentThreadPage(BaseModel):
 
     ``entries_before`` is the comment number to pass as ``before`` to
     ``comments.entries_list`` for older comments, or ``None``.
+    ``recipients`` and ``repliers`` are included inline on full thread pages
+    (``entry_limit > 1``) so the panel avoids per-thread recipient RPCs.
     """
 
     thread: CommentThread
     entries: list[CommentEntry] = []
     entries_before: int | None = None
+    recipients: list[CommentThreadRecipient] | None = None
+    repliers: list[CommentReplier] | None = None
 
 
 class CommentThreadsListArgs(BaseModel):
@@ -348,20 +366,6 @@ class CommentRecipientsListArgs(BaseModel):
     include_removed: bool = False
 
 
-class CommentReplier(BaseModel):
-    """An agent that replied on a thread: a SUGGESTION source only (the
-    explicit-choice cut, Bravo 2026-11-24). No identity is bound here and a
-    reply never makes its author a recipient."""
-
-    #: How the replies arrived: ``relay`` (verified at filing), ``local_reply_door``
-    #: or ``local_script`` (a name given to the board script).
-    source: str
-    author_id: str
-    author_label: str = ""
-    #: The newest reply of this author and way of arriving (epoch ms).
-    last_reply_at: int
-
-
 class CommentRecipientsListResult(BaseModel):
     thread_id: str
     recipients: list[CommentThreadRecipient] = []
@@ -507,6 +511,9 @@ class CommentEntryAdmitArgs(BaseModel):
     #: Optional precondition for a NEW admission, as on recipient_add: every
     #: admitted row has its chosen link, still current. Never dumped.
     expected_links: list[CommentExpectedLink] | None = Field(default=None, exclude=True, max_length=32)
+    #: When True, admission prepares C39 snapshots for an immediately following
+    #: ``comments.batch_prepare`` claim instead of claiming a standalone key.
+    for_batch: bool = Field(default=False, exclude=True)
 
 
 class CommentDeliveryRecipient(BaseModel):
@@ -609,3 +616,124 @@ class CommentFileChangesListResult(BaseModel):
     path: str
     changes: list[CommentFileChange] = []
     before: int | None = None
+
+
+class CommentFileOwner(BaseModel):
+    """Synthetic comment-routing owner of a file: a linked/named agent or a human (e.g. Owner)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str
+    id: str
+    label: str
+    recipient: CommentRecipientIdentity | None = None
+
+
+class CommentFileOwnerGetArgs(BaseModel):
+    """``comments.file_owner_get``: read a file's synthetic owner from Lens's store."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+
+
+class CommentFileOwnerSetArgs(BaseModel):
+    """``comments.file_owner_set``: assign or clear a file's synthetic owner in Lens SQLite.
+
+    Never reads or writes the file on disk.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    owner: CommentFileOwner | None = None
+
+
+class CommentFileOwnerResult(BaseModel):
+    path: str
+    #: Always ``record`` (stored in Lens SQLite; files on disk are never mutated).
+    storage_kind: str = "record"
+    owner: CommentFileOwner | None = None
+    #: ``record`` | ``mockup_owner`` | ``none``.
+    source: str
+    project_id: str | None = None
+
+
+class CommentFileUnsentListArgs(BaseModel):
+    """``comments.file_unsent_list``: enumerate all unsent open local user comments for a file."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    limit: int = Field(default=200, ge=1, le=200)
+
+
+class CommentFileUnsentItem(BaseModel):
+    thread: CommentThread
+    entry: CommentEntry
+
+
+class CommentFileUnsentListResult(BaseModel):
+    path: str
+    items: list[CommentFileUnsentItem] = []
+
+
+class CommentDeliveryBatchMemberInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entry_recipient_id: str
+    thread_id: str
+    entry_id: str
+
+
+class CommentDeliveryBatchMember(BaseModel):
+    ordinal: int
+    entry_recipient_id: str
+    thread_id: str
+    entry_id: str
+
+
+class CommentDeliveryBatchPrepareArgs(BaseModel):
+    """``comments.batch_prepare``: ratify or replay one immutable durable batch delivery attempt."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    recipient: CommentRecipientIdentity
+    recipient_label: str
+    message_body: str = ""
+    members: list[CommentDeliveryBatchMemberInput]
+    replay_only: bool = False
+
+
+class CommentDeliveryBatch(BaseModel):
+    id: str
+    path: str
+    idempotency_key: str
+    recipient: CommentRecipientIdentity
+    recipient_label: str
+    message_body: str
+    state: str
+    provider_id: str | None = None
+    message_id: str | None = None
+    detail: str = ""
+    members: list[CommentDeliveryBatchMember] = []
+    created_at: int
+    updated_at: int
+
+
+class CommentDeliveryBatchPrepareResult(BaseModel):
+    batch: CommentDeliveryBatch | None = None
+    replayed: bool
+
+
+class CommentDeliveryBatchReceiptArgs(BaseModel):
+    """``comments.batch_record_receipt``: atomically link one delivery outcome to every member of a batch."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    batch_id: str
+    state: str
+    provider_id: str | None = None
+    message_id: str | None = None
+    detail: str = ""

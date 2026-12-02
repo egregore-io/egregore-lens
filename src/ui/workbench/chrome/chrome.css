@@ -486,53 +486,12 @@
     letter-spacing: 0.025em;
     color: var(--lens-text-muted);
   }
-
-  /* ------------------------------------------------------------------ */
-  /* Native pane window (NativePaneWindow.tsx)                           */
-  /* ------------------------------------------------------------------ */
-
-  .lens-shell-pane-titlebar {
-    display: flex;
-    height: var(--lens-size-titlebar);
-    flex-shrink: 0;
-    user-select: none;
-    align-items: center;
-    border-bottom: var(--lens-border-width) solid var(--lens-border-subtle);
-    background-color: var(--lens-bg-secondary);
-  }
-
-  .lens-shell-pane-title {
-    padding-inline: var(--lens-space-3);
-    font-size: var(--lens-text-xs);
-    line-height: 1.35;
-    font-weight: 500;
-    color: var(--lens-text-muted);
-  }
-
-  .lens-shell-pane-window-button {
-    height: var(--lens-space-8);
-    min-height: var(--lens-space-8);
-    width: 36px;
-    min-width: 36px;
-    border-radius: 0;
-    color: var(--lens-text-muted);
-  }
-
-  .lens-shell-pane-window-button:hover {
-    background-color: var(--lens-bg-hover);
-    color: var(--lens-text-primary);
-  }
-
-  .lens-shell-pane-main {
-    overflow: hidden;
-  }
 }
 
 @layer lens-features {
-  /* Tab glyph swaps to a close X on hover (closable tabs only) — THE
-     contract, keyed on the label itself so it holds for EVERY pane tab:
-     side tabs, main tabs, and the exclusive variant that renders without
-     role="tab" (that one used to show glyph AND X side by side). */
+  /* v23 (B-076): the tab keeps its kind icon; its own close sits after the
+     title and shows on hover, keyboard focus and on the showing tab. Keyed
+     on the label so it holds for every pane tab (side, main, exclusive). */
   .lens-header-pane-tab-label .lens-tab-close {
     display: none;
     width: 16px;
@@ -545,8 +504,17 @@
     display: none;
   }
 
-  button:hover .lens-header-pane-tab-label .lens-tab-close {
+  button:hover .lens-header-pane-tab-label .lens-tab-close,
+  button:focus-visible .lens-header-pane-tab-label .lens-tab-close,
+  button[aria-selected="true"] .lens-header-pane-tab-label .lens-tab-close {
     display: inline-flex;
+  }
+
+  /* Kept-open mark (pin), quiet. */
+  .lens-header-pane-tab-label .lens-tab-kept {
+    width: 11px;
+    height: 11px;
+    color: var(--lens-text-muted);
   }
 
   .lens-header-pane-tab-label .lens-tab-close:hover {

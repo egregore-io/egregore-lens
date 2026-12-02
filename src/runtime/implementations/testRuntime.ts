@@ -15,7 +15,6 @@ const testCapabilities: LensRuntimeCapabilities = {
   supportsWorkspaceFiles: false,
   supportsExternalEditor: false,
   supportsFloatingWindows: true,
-  supportsNativePaneWindows: false,
   supportsNativeWindowControls: false,
   supportsFolderPicker: false,
   supportsDisplayShapeIndex: false,
@@ -53,7 +52,6 @@ export function createTestRuntime(
       getPathForFile: () => null,
       writeImageAttachment: async () => undefined,
       runNativeWindowCommand: async () => {},
-      openNativePaneWindow: async () => {},
     },
     artifacts: {
       registerArtifactRoot: async () => {

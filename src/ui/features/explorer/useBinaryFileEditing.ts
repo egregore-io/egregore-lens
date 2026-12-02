@@ -8,9 +8,9 @@ import type {
 import { createUserActionId, surfaceUserActionError } from "@/stores/userActions";
 import { toast as showToast } from "@/stores/toasts";
 import {
-  clearRelocatedSnapshots,
-  clearSurfaceRelocating,
-  isSurfaceRelocating,
+  clearRelocatedBinaryEditSnapshot,
+  isRelocatedSnapshotValidForSession,
+  isSurfacePreserving,
   peekRelocatedBinaryEditSnapshot,
   saveRelocatedBinaryEditSnapshot,
 } from "@/stores/workbench/explorer/previewPlacement";
@@ -53,6 +53,7 @@ function errorMessage(cause: unknown, fallback: string): string {
 
 export function useBinaryFileEditing({
   surfaceId,
+  sessionId,
   file,
   seatedEditor,
   canEdit,
@@ -64,6 +65,7 @@ export function useBinaryFileEditing({
   onBinaryFileSaved,
 }: {
   surfaceId?: string | null;
+  sessionId?: string | null;
   file: WorkspaceFileReadResult | null;
   seatedEditor: SeatedFileEditorRegistration | null;
   canEdit: boolean;
@@ -75,9 +77,16 @@ export function useBinaryFileEditing({
   onBinaryFileSaved?: (path: string) => Promise<WorkspaceFileReadResult | void>;
 }) {
   const initialRelocatedRef = useRef(
-    surfaceId && isSurfaceRelocating(surfaceId)
-      ? peekRelocatedBinaryEditSnapshot(surfaceId)
-      : null,
+    (() => {
+      if (!surfaceId || !isSurfacePreserving(surfaceId)) return null;
+      const candidate = peekRelocatedBinaryEditSnapshot(surfaceId);
+      if (!candidate) return null;
+      if (!isRelocatedSnapshotValidForSession(candidate.sessionId, sessionId)) {
+        clearRelocatedBinaryEditSnapshot(surfaceId);
+        return null;
+      }
+      return candidate;
+    })(),
   );
   const initial = initialRelocatedRef.current;
 
@@ -218,13 +227,18 @@ export function useBinaryFileEditing({
   // surfaceId so a sibling-tree remount (e.g. right -> main where the new mount
   // renders BEFORE the old mount's unmount cleanup runs) immediately reads the
   // exact live binary session, dirty state, and edit count on first render.
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+
   useEffect(() => {
     if (!surfaceId) return;
     if (editingPath && binarySession) {
+      const activeGrantId = binarySession.grantId;
+      const activeVisitId = sessionVisitId ?? visitId;
       saveRelocatedBinaryEditSnapshot(surfaceId, {
         path: editingPath,
-        visitId: sessionVisitId ?? visitId,
-        grantId: binarySession.grantId,
+        visitId: activeVisitId,
+        grantId: activeGrantId,
         stagedPath: binarySession.stagedPath,
         sha256: binarySession.sha256,
         sizeBytes: binarySession.sizeBytes,
@@ -233,33 +247,30 @@ export function useBinaryFileEditing({
         confirmingSave,
         validationError,
         saveError,
+        sessionId,
+        onDiscard: () => discardGrantBestEffort(activeGrantId, activeVisitId),
       });
-    } else if (!isSurfaceRelocating(surfaceId)) {
-      clearRelocatedSnapshots(surfaceId);
+    } else if (!isSurfacePreserving(surfaceId)) {
+      clearRelocatedBinaryEditSnapshot(surfaceId);
     }
   }, [
     binarySession,
     confirmingSave,
     dirty,
+    discardGrantBestEffort,
     editCount,
     editingPath,
     saveError,
+    sessionId,
     sessionVisitId,
     surfaceId,
     validationError,
     visitId,
   ]);
 
-  // Finish any relocation handoff once the relocated mount has committed.
-  useEffect(() => {
-    if (surfaceId && isSurfaceRelocating(surfaceId)) {
-      clearSurfaceRelocating(surfaceId);
-    }
-  }, [surfaceId]);
-
-  // On unmount: preserve state intact if relocating across layout regions;
-  // otherwise deterministically discard the active binary grant so zero staging
-  // files leak.
+  // On unmount: preserve state intact if relocating across layout regions or
+  // suspended in a background tab; otherwise deterministically discard the
+  // active binary grant so zero staging files leak.
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -267,12 +278,14 @@ export function useBinaryFileEditing({
       epochRef.current += 1;
       const current = stateRef.current;
       const sid = surfaceIdRef.current;
-      if (sid && isSurfaceRelocating(sid)) {
+      if (sid && isSurfacePreserving(sid)) {
         if (current.editingPath && current.binarySession) {
+          const activeGrantId = current.binarySession.grantId;
+          const activeVisitId = current.sessionVisitId ?? visitIdRef.current;
           saveRelocatedBinaryEditSnapshot(sid, {
             path: current.editingPath,
-            visitId: current.sessionVisitId ?? visitIdRef.current,
-            grantId: current.binarySession.grantId,
+            visitId: activeVisitId,
+            grantId: activeGrantId,
             stagedPath: current.binarySession.stagedPath,
             sha256: current.binarySession.sha256,
             sizeBytes: current.binarySession.sizeBytes,
@@ -281,11 +294,13 @@ export function useBinaryFileEditing({
             confirmingSave: current.confirmingSave,
             validationError: current.validationError,
             saveError: current.saveError,
+            sessionId: sessionIdRef.current,
+            onDiscard: () => discardGrantBestEffort(activeGrantId, activeVisitId),
           });
         }
         return;
       }
-      if (sid) clearRelocatedSnapshots(sid);
+      if (sid) clearRelocatedBinaryEditSnapshot(sid);
       if (current.binarySession) {
         discardGrantBestEffort(
           current.binarySession.grantId,

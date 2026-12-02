@@ -19,7 +19,6 @@ vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort:
 
 const {
   mockGetProject,
-  mockToggleSide,
   mockListSessions,
   mockListProjects,
   mockOpenSurface,
@@ -39,7 +38,6 @@ const {
   mockAddResource,
 } = vi.hoisted(() => ({
   mockGetProject: vi.fn(),
-  mockToggleSide: vi.fn(),
   mockListSessions: vi.fn(),
   mockListProjects: vi.fn(),
   mockOpenSurface: vi.fn(),
@@ -229,7 +227,6 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     ],
     listRegisteredProjectIntegrations: () => projectIntegrations,
     listProjects: mockListProjects,
-    useLayoutMax: () => ({ sideOpen: false, toggleSide: mockToggleSide }),
     openProjectWorkspaceFolder: vi.fn(async () => null),
     pickFolderPath: vi.fn(async () => null),
     projectGitChanges: vi.fn(async () => ({ clean: true, files: [] })),
@@ -1649,17 +1646,32 @@ describe("ProjectsDashboardSurface navigation", () => {
       renderProject();
       const handle = await findRailHandle();
       handle.setPointerCapture = vi.fn();
-      const pointer = (event: string, clientX: number) =>
-        fireEvent(handle, Object.assign(new MouseEvent(event, { bubbles: true, clientX }), { pointerId: 1 }));
-      pointer("pointerdown", 640);
-      expect(handle.setPointerCapture).toHaveBeenCalledWith(1);
-      pointer("pointermove", 600);
-      expect(handle.getAttribute("aria-valuenow")).toBe("456");
-      expect(handle.parentElement?.style.getPropertyValue("--overview-rail-width")).toBe("456px");
-      expect(storageState.has(railWidthKey)).toBe(false);
-      pointer("pointerup", 420);
-      expect(handle.getAttribute("aria-valuenow")).toBe("560");
-      expect(storageState.get(railWidthKey)).toBe(560);
+      const frames: FrameRequestCallback[] = [];
+      const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+        frames.push(cb);
+        return frames.length;
+      });
+      const cancelRaf = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {
+        frames.length = 0;
+      });
+      try {
+        const pointer = (event: string, clientX: number) =>
+          fireEvent(handle, Object.assign(new MouseEvent(event, { bubbles: true, clientX }), { pointerId: 1 }));
+        pointer("pointerdown", 640);
+        expect(handle.setPointerCapture).toHaveBeenCalledWith(1);
+        pointer("pointermove", 600);
+        expect(frames).toHaveLength(1);
+        frames.shift()?.(16);
+        expect(handle.getAttribute("aria-valuenow")).toBe("456");
+        expect(handle.parentElement?.style.getPropertyValue("--overview-rail-width")).toBe("456px");
+        expect(storageState.has(railWidthKey)).toBe(false);
+        pointer("pointerup", 420);
+        expect(handle.getAttribute("aria-valuenow")).toBe("560");
+        expect(storageState.get(railWidthKey)).toBe(560);
+      } finally {
+        raf.mockRestore();
+        cancelRaf.mockRestore();
+      }
     });
 
     const statPairs = (region: HTMLElement) =>
@@ -2184,7 +2196,6 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(within(header).queryByTitle("Projects with agents working")).toBeNull();
     expect(within(header).queryByTitle("Needs you")).toBeNull();
     expect(within(header).queryByRole("button", { name: "Side panel" })).toBeNull();
-    expect(mockToggleSide).not.toHaveBeenCalled();
     expect(screen.queryByText("scope: all projects")).toBeNull();
     expect(screen.queryByText("Not reported")).toBeNull();
     expect(screen.queryByRole("tab")).toBeNull();

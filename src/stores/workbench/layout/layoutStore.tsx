@@ -1,3 +1,4 @@
+import { notifySurfaceOpenRequested } from "./surfaceReveal";
 import {
   createContext,
   useCallback,
@@ -9,8 +10,8 @@ import {
   type ReactNode,
 } from "react";
 import type { LayoutPort } from "@/ports";
-import { useLensRuntime } from "@/runtime";
 import {
+  clearOrphanMaximized,
   closeFloatingSurface as closeFloatingSurfaceOp,
   cleanTransientRegions as cleanTransientRegionsOp,
   closeRegion as closeRegionOp,
@@ -27,42 +28,58 @@ import {
   moveFloatingOverlay as moveFloatingOverlayOp,
   moveSurface as moveSurfaceOp,
   normalizeLayoutChatBindings,
+  openFloatingSurface as openFloatingSurfaceOp,
   openRegion as openRegionOp,
   replaceRegionSurface as replaceRegionSurfaceOp,
   openSurface as openSurfaceOp,
+  pairSurfaces as pairSurfacesOp,
   resizeRegion as resizeRegionOp,
   resizeSplit as resizeSplitOp,
   restoreMaximizedSurface as restoreMaximizedSurfaceOp,
   restoreRegion as restoreRegionOp,
+  snapSurface as snapSurfaceOp,
   splitSurface as splitSurfaceOp,
+  swapSplitCompanion as swapSplitCompanionOp,
   subscribeChatPaneBindingNormalizers,
+  unpairSurface as unpairSurfaceOp,
   updateSurfaceParams as updateSurfaceParamsOp,
+  type FloatingDockTarget,
   type IdFactory,
   type OptionalRegionId,
   type RegionId,
   type SurfaceOpenInput,
   type TileDirection,
+  type TileNode,
   type TilePlacement,
   type WindowBounds,
   type WorkbenchLayoutState,
   assertLayoutCardinality,
   resolveSurfaceInstanceStateDefinition,
 } from "@/ui/workbench/protocol";
-import type { NativeSurfaceWindowInput } from "@/ports";
 import { useWorkbenchEngine } from "@/stores/workbench/engine";
 import {
   deserializeLayout,
   serializeLayout,
   TILING_LAYOUT_STORAGE_KEY,
 } from "./persistence";
-import { enforceViewSlotLocks, getActiveViewSlotLocks } from "./viewSlotLocks";
-import { paneContributionIdForSurface } from "@/ui/workbench/surfaces/surfacePaneIds";
+import {
+  enforceViewSlotLocks,
+  getActiveViewSlotLocks,
+  isSlotStateAllowed,
+} from "./viewSlotLocks";
+import { useLayoutStatePort } from "./layoutStatePortAdapter";
 import { uiDebug } from "@/lib/uiLog";
-import { validateNativeSurfaceState, type NativeSurfaceStateTransfer } from "@/ui/workbench/contracts/nativeSurfaceState";
-import { getPreviewPlacement } from "@/stores/workbench/explorer/previewPlacement";
+import {
+  clearSurfaceRelocating,
+  getPreviewPlacement,
+  markSurfaceRelocating,
+  markSurfaceSuspended,
+  retireSuspendedFilesSurface,
+} from "@/stores/workbench/explorer/previewPlacement";
 import { surfaceIdsInTree, type SurfaceInstance } from "@/ui/workbench/protocol";
 
 const PERSIST_DEBOUNCE_MS = 250;
+const SESSION_LAYOUT_PERSIST_DEBOUNCE_MS = 140;
 export const LAYOUT_SURFACE_CLOSED_EVENT = "lens:surface-closed";
 export const LAYOUT_MAIN_SURFACE_FOCUSED_EVENT = "lens:main-surface-focused";
 
@@ -73,8 +90,10 @@ function enforceLayoutInvariants(
   state: WorkbenchLayoutState,
   ids: IdFactory,
 ): WorkbenchLayoutState {
-  return assertLayoutCardinality(
-    enforceCompanionSurfaces(enforceViewSlotLocks(state, ids), ids),
+  return clearOrphanMaximized(
+    assertLayoutCardinality(
+      enforceCompanionSurfaces(enforceViewSlotLocks(state, ids), ids),
+    ),
   );
 }
 
@@ -96,6 +115,111 @@ function dispatchMainSurfaceFocused(
       detail: { surfaceId },
     }),
   );
+}
+
+function findVisibleFilesPathInTree(
+  node: TileNode | null,
+  surfaceId: string,
+  activeSurfaceId: string | null,
+  maximizedSurfaceId: string | undefined,
+  path: string,
+): string | null {
+  if (!node) return null;
+  if (node.type === "leaf") {
+    const tabs = node.tabSurfaceIds?.length
+      ? node.tabSurfaceIds
+      : [node.surfaceId];
+    const visibleSurfaceId =
+      maximizedSurfaceId && tabs.includes(maximizedSurfaceId)
+        ? maximizedSurfaceId
+        : activeSurfaceId && tabs.includes(activeSurfaceId)
+          ? activeSurfaceId
+          : node.surfaceId;
+    return visibleSurfaceId === surfaceId ? path : null;
+  }
+  return (
+    findVisibleFilesPathInTree(
+      node.children[0],
+      surfaceId,
+      activeSurfaceId,
+      maximizedSurfaceId,
+      `${path}/0`,
+    ) ??
+    findVisibleFilesPathInTree(
+      node.children[1],
+      surfaceId,
+      activeSurfaceId,
+      maximizedSurfaceId,
+      `${path}/1`,
+    )
+  );
+}
+
+/**
+ * Exact React mount path of a currently rendered `files` surface, or `null`
+ * when it is hidden (inactive background tab or closed/collapsed region).
+ * Tracks split-tree position (`0`/`1` ancestry) so wrapping/unwrapping a leaf
+ * in a split or moving between leaves is detected as a remount.
+ */
+function filesMountPath(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+): string | null {
+  const overlay = state.floating.find(
+    (candidate) => candidate.ref.surfaceId === surfaceId,
+  );
+  if (overlay) {
+    return `floating:${overlay.id}`;
+  }
+  const maximizedSurfaceId = state.maximized?.surfaceId;
+  for (const regionId of ["main", "right", "bottom"] as const) {
+    const region = state.regions[regionId];
+    if (region.mode !== "open" && maximizedSurfaceId !== surfaceId) continue;
+    const treePath = findVisibleFilesPathInTree(
+      region.tree,
+      surfaceId,
+      region.activeSurfaceId,
+      maximizedSurfaceId,
+      "",
+    );
+    if (treePath !== null) {
+      return `region:${regionId}:${treePath}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Hand off visit + binary staging state for EVERY `files` surface whose React
+ * mount lifecycle changes across a layout commit:
+ * - removed from layout -> retire any suspended snapshot & discard held grant;
+ * - mounted -> mounted at a different React tree path -> mark relocating;
+ * - mounted -> hidden (background tab / collapsed rail, still in layout) -> mark suspended.
+ */
+function reconcileFilesSurfaceHandoff(
+  before: WorkbenchLayoutState,
+  after: WorkbenchLayoutState,
+): void {
+  if (before === after) return;
+  for (const surface of Object.values(before.surfaces)) {
+    if (surface.kind !== "files") continue;
+    const id = surface.id;
+    const stillInLayout = after.surfaces[id]?.kind === "files";
+    if (!stillInLayout) {
+      retireSuspendedFilesSurface(id);
+      clearSurfaceRelocating(id);
+      continue;
+    }
+    const beforePath = filesMountPath(before, id);
+    const afterPath = filesMountPath(after, id);
+    if (beforePath !== null && afterPath !== null) {
+      if (afterPath !== beforePath) {
+        markSurfaceRelocating(id);
+      }
+    } else if (beforePath !== null && afterPath === null) {
+      markSurfaceSuspended(id);
+    }
+  }
 }
 
 const layoutIds: IdFactory = (prefix) => {
@@ -125,44 +249,30 @@ export function LayoutStoreProvider({
   children,
   ephemeral = false,
   initialLayout,
-  initialSurfaceState,
 }: {
   children: ReactNode;
-  /**
-   * Detached native windows pass `ephemeral`: seed a throwaway default layout
-   * and never read or write the shared persisted layout. Without this a second
-   * window would hydrate + persist the same `surface-tiling-layout.v1` key as
-   * the main window and could clobber the user's saved dock.
-   */
+  /** Seed a throwaway layout without reading or writing persisted layout storage. */
   ephemeral?: boolean;
-  /** Native-window-only initialization; never read from layout persistence. */
   initialLayout?: WorkbenchLayoutState;
-  initialSurfaceState?: NativeSurfaceStateTransfer;
 }) {
-  const runtime = useLensRuntime();
   const engine = useWorkbenchEngine();
+  const {
+    persistSessionLayout,
+    sessionId,
+    sessionLayout,
+    sessionLayoutHydrated,
+  } = useLayoutStatePort({ enabled: !ephemeral });
   const [state, setState] = useState<WorkbenchLayoutState>(() => {
-    if (!ephemeral && (initialLayout || initialSurfaceState)) {
-      throw new Error("Native surface transfer requires an ephemeral layout.");
-    }
-    const checkedTransfer = initialSurfaceState && validateNativeSurfaceState(initialSurfaceState);
     const layout = enforceLayoutInvariants(
       initialLayout ?? (ephemeral ? createDefaultLayout(layoutIds) : hydrateInitialLayout()),
       layoutIds,
     );
-    if (checkedTransfer && !layout.surfaces[checkedTransfer.surfaceId]) {
-      throw new Error("Native surface transfer has no matching layout identity.");
-    }
     engine.stores.surfaceState
       .getState()
       .reconcile(layout, resolveSurfaceInstanceStateDefinition);
-    if (checkedTransfer) {
-      engine.stores.surfaceState.getState().hydrate(checkedTransfer.surfaceId, checkedTransfer.snapshot);
-    }
     return layout;
   });
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingNativeWindows = useRef(new Set<string>());
   // Freshest state for command callbacks that must return a value synchronously
   // (open/split) without re-creating the callback on every state change.
   const stateRef = useRef(state);
@@ -193,7 +303,9 @@ export function LayoutStoreProvider({
   // renderer can only ever observe a ready SurfaceInstance record.
   const reconcileThenCommit = useCallback(
     (next: WorkbenchLayoutState) => {
+      const before = stateRef.current;
       const enforced = enforceLayoutInvariants(next, layoutIds);
+      reconcileFilesSurfaceHandoff(before, enforced);
       engine.stores.surfaceState
         .getState()
         .reconcile(enforced, resolveSurfaceInstanceStateDefinition);
@@ -215,6 +327,15 @@ export function LayoutStoreProvider({
   const commitSync = useCallback(
     (next: WorkbenchLayoutState) => reconcileThenCommit(next),
     [reconcileThenCommit],
+  );
+
+  const commitWithFilesRelocation = useCallback(
+    (
+      _before: WorkbenchLayoutState,
+      _candidateSurfaceId: string | undefined,
+      computeNext: () => WorkbenchLayoutState,
+    ): WorkbenchLayoutState => commitSync(computeNext()),
+    [commitSync],
   );
 
   // When a plugin resolver registers a chatBinding normalizer after initial
@@ -257,6 +378,9 @@ export function LayoutStoreProvider({
       const result = openSurfaceOp(before, input, layoutIds);
       const next = commitSync(result.state);
       dispatchMainSurfaceFocused(before, next, result.surfaceId);
+      // An explicit open is a reveal intent even when the surface is already
+      // the selected one (the narrow form brings a stepped-aside rail back).
+      notifySurfaceOpenRequested({ surfaceId: result.surfaceId });
       return result.surfaceId;
     },
     [commitSync],
@@ -321,6 +445,35 @@ export function LayoutStoreProvider({
     [commitSync],
   );
 
+  const pairSurface = useCallback(
+    (
+      sourceSurfaceId: string,
+      companionSurfaceId: string,
+      direction: TileDirection,
+    ) => {
+      commit((prev) =>
+        pairSurfacesOp(prev, sourceSurfaceId, companionSurfaceId, direction, layoutIds),
+      );
+    },
+    [commit],
+  );
+
+  const swapSplitCompanion = useCallback(
+    (splitId: string, nextSurfaceId: string) => {
+      commit((prev) =>
+        swapSplitCompanionOp(prev, splitId, nextSurfaceId, layoutIds),
+      );
+    },
+    [commit],
+  );
+
+  const unpairSurface = useCallback(
+    (companionSurfaceId: string) => {
+      commit((prev) => unpairSurfaceOp(prev, companionSurfaceId));
+    },
+    [commit],
+  );
+
   const closeSurface = useCallback(
     (surfaceId: string) => {
       const surface = stateRef.current.surfaces[surfaceId];
@@ -350,7 +503,7 @@ export function LayoutStoreProvider({
       ) {
         return;
       }
-      const next = commitSync(
+      const next = commitWithFilesRelocation(before, surfaceId, () =>
         moveSurfaceOp(before, surfaceId, targetRegion, layoutIds, targetSurfaceId),
       );
       const nextMainActive = next.regions.main.activeSurfaceId;
@@ -360,7 +513,7 @@ export function LayoutStoreProvider({
         });
       }
     },
-    [commitSync],
+    [commitWithFilesRelocation],
   );
 
   const resizeSplit = useCallback(
@@ -385,6 +538,7 @@ export function LayoutStoreProvider({
     (regionId: OptionalRegionId) => {
       uiDebug("layout", `openRegion ${regionId}`);
       commit((prev) => openRegionOp(prev, regionId, layoutIds));
+      notifySurfaceOpenRequested({ regionId });
     },
     [commit],
   );
@@ -423,6 +577,133 @@ export function LayoutStoreProvider({
     });
   }, [commit]);
 
+  const dockOpen = state.regions.bottom.mode === "open";
+  const railOpen = state.regions.left.mode === "open";
+  const sideOpen = state.regions.right.mode === "open";
+  const persistSessionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const restoredSessionRef = useRef<string | null>(null);
+  const lastSyncedSessionRef = useRef<string | null>(null);
+  const skipNextLayoutPersistRef = useRef(false);
+  const lastSessionForCleanSlateRef = useRef<string | null>(null);
+
+  useEffect(
+    () => () => {
+      if (persistSessionTimerRef.current != null) {
+        clearTimeout(persistSessionTimerRef.current);
+        persistSessionTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  // Clean slate on draft entry: every NEW CHAT resets the transient regions —
+  // right/bottom close and drop their restorable trees (preserving T-653 pinned
+  // files in right). Fires only when a session hands over to the draft.
+  useEffect(() => {
+    const prev = lastSessionForCleanSlateRef.current;
+    lastSessionForCleanSlateRef.current = sessionId ?? null;
+    if (ephemeral) return;
+    if (!sessionId && prev) {
+      cleanTransientRegions();
+      restoredSessionRef.current = null;
+    }
+  }, [cleanTransientRegions, ephemeral, sessionId]);
+
+  useEffect(() => {
+    if (ephemeral) return;
+    if (!sessionId || restoredSessionRef.current === sessionId) return;
+    if (!sessionLayoutHydrated) return;
+    const saved = sessionLayout ?? undefined;
+    restoredSessionRef.current = sessionId;
+    if (!saved) return;
+
+    let next = stateRef.current;
+    let slotChanged = false;
+    const slots: Array<[OptionalRegionId, unknown]> = [
+      ["bottom", saved.dockOpen],
+      ["left", saved.railOpen],
+      ["right", saved.sideOpen],
+    ];
+    for (const [slot, open] of slots) {
+      if (typeof open !== "boolean" || !isSlotStateAllowed(slot, open)) {
+        continue;
+      }
+      const isOpen = next.regions[slot]?.mode === "open";
+      if (isOpen === open) continue;
+      next = open
+        ? restoreRegionOp(next, slot, layoutIds)
+        : closeRegionOp(next, slot);
+      slotChanged = true;
+    }
+    if (!slotChanged) return;
+
+    const enforced = enforceLayoutInvariants(next, layoutIds);
+    const openChanged =
+      (enforced.regions.bottom.mode === "open") !== (stateRef.current.regions.bottom.mode === "open") ||
+      (enforced.regions.left.mode === "open") !== (stateRef.current.regions.left.mode === "open") ||
+      (enforced.regions.right.mode === "open") !== (stateRef.current.regions.right.mode === "open");
+    if (openChanged) {
+      skipNextLayoutPersistRef.current = true;
+    }
+    if (enforced !== stateRef.current) {
+      reconcileFilesSurfaceHandoff(stateRef.current, enforced);
+      engine.stores.surfaceState
+        .getState()
+        .reconcile(enforced, resolveSurfaceInstanceStateDefinition);
+      stateRef.current = enforced;
+      setState(enforced);
+    }
+  }, [engine, ephemeral, sessionId, sessionLayout, sessionLayoutHydrated]);
+
+  useEffect(() => {
+    if (ephemeral || !sessionId || !sessionLayoutHydrated) {
+      if (persistSessionTimerRef.current != null) {
+        clearTimeout(persistSessionTimerRef.current);
+        persistSessionTimerRef.current = null;
+      }
+      lastSyncedSessionRef.current = null;
+      return;
+    }
+    if (restoredSessionRef.current !== sessionId) {
+      if (persistSessionTimerRef.current != null) {
+        clearTimeout(persistSessionTimerRef.current);
+        persistSessionTimerRef.current = null;
+      }
+      return;
+    }
+    if (lastSyncedSessionRef.current !== sessionId) {
+      if (persistSessionTimerRef.current != null) {
+        clearTimeout(persistSessionTimerRef.current);
+        persistSessionTimerRef.current = null;
+      }
+      lastSyncedSessionRef.current = sessionId;
+      return;
+    }
+    if (skipNextLayoutPersistRef.current) {
+      skipNextLayoutPersistRef.current = false;
+      return;
+    }
+    if (persistSessionTimerRef.current != null) {
+      clearTimeout(persistSessionTimerRef.current);
+    }
+    persistSessionTimerRef.current = setTimeout(() => {
+      persistSessionTimerRef.current = null;
+      void persistSessionLayout({
+        dockOpen,
+        railOpen,
+        sideOpen,
+      }).catch(() => {});
+    }, SESSION_LAYOUT_PERSIST_DEBOUNCE_MS);
+  }, [
+    dockOpen,
+    ephemeral,
+    persistSessionLayout,
+    railOpen,
+    sessionId,
+    sessionLayoutHydrated,
+    sideOpen,
+  ]);
+
   const collapseRegion = useCallback(
     (regionId: OptionalRegionId) => {
       uiDebug("layout", `collapseRegion ${regionId}`);
@@ -435,6 +716,7 @@ export function LayoutStoreProvider({
     (regionId: OptionalRegionId) => {
       uiDebug("layout", `restoreRegion ${regionId}`);
       commit((prev) => restoreRegionOp(prev, regionId, layoutIds));
+      notifySurfaceOpenRequested({ regionId });
     },
     [commit],
   );
@@ -446,11 +728,30 @@ export function LayoutStoreProvider({
     [commit],
   );
 
+  const openFloatingSurface = useCallback(
+    (input: SurfaceOpenInput, bounds?: Partial<WindowBounds>) => {
+      uiDebug(
+        "layout",
+        `openFloatingSurface kind=${input.kind} region=${input.regionAffinity ?? "auto"}`,
+      );
+      const before = stateRef.current;
+      const result = openFloatingSurfaceOp(before, input, layoutIds, bounds);
+      if (result.state !== before) {
+        commitSync(result.state);
+      }
+      return result.surfaceId;
+    },
+    [commitSync],
+  );
+
   const floatSurface = useCallback(
     (surfaceId: string, bounds?: Partial<WindowBounds>) => {
-      commit((prev) => floatSurfaceOp(prev, surfaceId, layoutIds, bounds));
+      const before = stateRef.current;
+      commitWithFilesRelocation(before, surfaceId, () =>
+        floatSurfaceOp(before, surfaceId, layoutIds, bounds),
+      );
     },
-    [commit],
+    [commitWithFilesRelocation],
   );
 
   const focusFloatingSurface = useCallback(
@@ -475,16 +776,17 @@ export function LayoutStoreProvider({
   );
 
   const dockFloatingSurface = useCallback(
-    (overlayId: string, targetRegion: Exclude<RegionId, "left">) => {
+    (overlayId: string, targetRegion: FloatingDockTarget) => {
       uiDebug("layout", `dockFloatingSurface ${overlayId} -> ${targetRegion}`);
       const before = stateRef.current;
       if (
-        targetRegion !== "main" &&
+        (targetRegion === "right" || targetRegion === "bottom") &&
         getActiveViewSlotLocks()[targetRegion]?.mode === "locked-closed"
       ) {
         return;
       }
-      const next = commitSync(
+      const overlay = before.floating.find((o) => o.id === overlayId);
+      const next = commitWithFilesRelocation(before, overlay?.ref.surfaceId, () =>
         dockFloatingSurfaceOp(before, overlayId, targetRegion, layoutIds),
       );
       const nextMainActive = next.regions.main.activeSurfaceId;
@@ -494,65 +796,30 @@ export function LayoutStoreProvider({
         });
       }
     },
-    [commitSync],
+    [commitWithFilesRelocation],
   );
 
-  const openNativeSurfaceWindow = useCallback(
-    async (input: NativeSurfaceWindowInput) => {
-      if (pendingNativeWindows.current.has(input.surfaceId)) {
-        throw new Error("This surface is already being detached.");
+  const snapSurface = useCallback(
+    (surfaceId: string, target: FloatingDockTarget) => {
+      uiDebug("layout", `snapSurface ${surfaceId} -> ${target}`);
+      const before = stateRef.current;
+      if (
+        (target === "right" || target === "bottom") &&
+        getActiveViewSlotLocks()[target]?.mode === "locked-closed"
+      ) {
+        return;
       }
-      if (!runtime.capabilities.supportsNativePaneWindows) throw new Error("Native windows are unavailable.");
-      const surface = stateRef.current.surfaces[input.surfaceId];
-      if (!surface) throw new Error("The surface is no longer open.");
-      // The native window reconstructs from `?pane=<contributionId>`; a surface
-      // whose identity no contribution id can capture would open the wrong
-      // pane, so we refuse instead of round-tripping a lie. Extension surfaces
-      // round-trip through their own `extension:<ext>:<surface>` contribution.
-      if (!surface.detachable) throw new Error("This surface cannot be detached.");
-      const record = engine.stores.surfaceState.getState().records[surface.id];
-      if (!record) throw new Error(`Missing reconciled surface state: ${surface.id}`);
-      const surfaceBeforeOpen = JSON.stringify(surface);
-      const snapshotBeforeOpen = JSON.stringify(record.snapshot);
-      pendingNativeWindows.current.add(surface.id);
-      try {
-        await runtime.windows.openNativePaneWindow({
-        paneId: paneContributionIdForSurface(surface),
-        surfaceState: validateNativeSurfaceState({ surfaceId: surface.id, snapshot: record.snapshot }),
-        title: input.title ?? surface.title,
-        ...(input.bounds?.width && input.bounds?.height
-          ? {
-              bounds: {
-                width: Math.round(input.bounds.width),
-                height: Math.round(input.bounds.height),
-              },
-            }
-          : {}),
-        ...(surface.sessionId !== undefined
-          ? { sessionId: surface.sessionId }
-          : {}),
-        ...(surface.chatBinding !== undefined
-          ? { chatBinding: surface.chatBinding }
-          : {}),
-        ...(surface.params !== undefined ? { params: surface.params } : {}),
-        ...(surface.associations !== undefined
-          ? { associations: surface.associations }
-          : {}),
+      const next = commitWithFilesRelocation(before, surfaceId, () =>
+        snapSurfaceOp(before, surfaceId, target, layoutIds),
+      );
+      const nextMainActive = next.regions.main.activeSurfaceId;
+      if (nextMainActive) {
+        dispatchMainSurfaceFocused(before, next, nextMainActive, {
+          allowNewSurface: true,
         });
-        const currentSurface = stateRef.current.surfaces[surface.id];
-        const currentRecord = engine.stores.surfaceState.getState().records[surface.id];
-        if (!currentSurface || !currentRecord) {
-          throw new Error("The source was closed while opening the detached copy; the copy may be out of date.");
-        }
-        if (JSON.stringify(currentSurface) !== surfaceBeforeOpen ||
-            JSON.stringify(currentRecord.snapshot) !== snapshotBeforeOpen) {
-          throw new Error("The surface changed while opening the detached copy. The original remains open; the copy may be out of date.");
-        }
-      } finally {
-        pendingNativeWindows.current.delete(surface.id);
       }
     },
-    [runtime, engine],
+    [commitWithFilesRelocation],
   );
 
   const getState = useCallback(() => stateRef.current, []);
@@ -568,6 +835,9 @@ export function LayoutStoreProvider({
       convertSurface,
       replaceRegionSurface,
       splitSurface,
+      pairSurface,
+      swapSplitCompanion,
+      unpairSurface,
       closeSurface,
       moveSurface,
       resizeSplit,
@@ -579,12 +849,13 @@ export function LayoutStoreProvider({
       collapseRegion,
       restoreRegion,
       resizeRegion,
+      openFloatingSurface,
       floatSurface,
       focusFloatingSurface,
       moveFloatingOverlay,
       closeFloatingSurface,
       dockFloatingSurface,
-      openNativeSurfaceWindow,
+      snapSurface,
     }),
     [
       state,
@@ -596,6 +867,9 @@ export function LayoutStoreProvider({
       convertSurface,
       replaceRegionSurface,
       splitSurface,
+      pairSurface,
+      swapSplitCompanion,
+      unpairSurface,
       closeSurface,
       moveSurface,
       resizeSplit,
@@ -607,12 +881,13 @@ export function LayoutStoreProvider({
       collapseRegion,
       restoreRegion,
       resizeRegion,
+      openFloatingSurface,
       floatSurface,
       focusFloatingSurface,
       moveFloatingOverlay,
       closeFloatingSurface,
       dockFloatingSurface,
-      openNativeSurfaceWindow,
+      snapSurface,
     ],
   );
 

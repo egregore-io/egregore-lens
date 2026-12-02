@@ -6,7 +6,6 @@ import { useRailShellHotkey } from "./useRailShellHotkey";
 import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import {
   getActiveViewSlotLocks,
-  LayoutMaxProvider,
   LayoutStoreProvider,
   isLeftRailToggleLocked,
   useLayoutPort,
@@ -30,13 +29,12 @@ import {
   usePaneActivationEvents,
   useWorkbenchViewActivationEvents,
 } from "@/ui/workbench/routing";
-import { FloatingChatOverlay } from "@/ui/features/chat/FloatingChatOverlay";
 import { FloatingChatWindow } from "@/ui/features/chat/FloatingChatWindow";
 import { LastChatCornerButton } from "@/ui/features/chat/LastChatCornerButton";
 import {
   captureLastChatTarget,
   fallbackLastChatTarget,
-  isChatSurface,
+  isLastChatCornerHidden,
   sameLastChatTarget,
   type FloatingChatSurfaceTarget,
   type LastChatTarget,
@@ -128,20 +126,18 @@ function WorkbenchShellContent({
 
   return (
     <LayoutStoreProvider>
-      <LayoutMaxProvider>
-        <SettingsProvider>
-          <NavigationProvider>
-            <PluginNavBridge />
-            {import.meta.env.DEV ? <WireDevHook /> : null}
-            <WorkbenchShellFrame
-              activeProfileName={activeProfileName}
-              episode={episode}
-              sessionTitle={sessionTitle}
-            />
-            {toasts}
-          </NavigationProvider>
-        </SettingsProvider>
-      </LayoutMaxProvider>
+      <SettingsProvider>
+        <NavigationProvider>
+          <PluginNavBridge />
+          {import.meta.env.DEV ? <WireDevHook /> : null}
+          <WorkbenchShellFrame
+            activeProfileName={activeProfileName}
+            episode={episode}
+            sessionTitle={sessionTitle}
+          />
+          {toasts}
+        </NavigationProvider>
+      </SettingsProvider>
     </LayoutStoreProvider>
   );
 }
@@ -437,7 +433,6 @@ function WorkbenchShellFrame({
       }),
     [activeContribution, activeProfileName, activeSurface, episode, layout.state, leftRailLocked, railShell.mode, sessionTitle],
   );
-  const chatIsActive = !activeSurface || activeSurface.kind === "chat";
   const activeProjectId = activeSurfaceProjectId(activeSurface ?? null);
   const capturedChat = useMemo(
     () =>
@@ -513,8 +508,8 @@ function WorkbenchShellFrame({
       return;
     }
     requestWorkbenchViewDeactivation(activeTakeover);
-    // Defer opening until after the restored post-takeover layout and
-    // layoutMax effects settle so they do not re-close the right region.
+    // Defer opening until after the restored post-takeover layout settles so it
+    // does not re-close the right region.
     window.requestAnimationFrame(() => action());
   }, []);
 
@@ -643,14 +638,21 @@ function WorkbenchShellFrame({
       }),
     [activeProfileName, activeChatSessionId, mainActiveSurface, mainContribution, sessionTitle],
   );
-  // Hide the corner trigger when the docked right region already shows a chat
-  // (preventing overlap with its Send button) or main already displays the
-  // same chat (outside a full-workspace takeover like Settings).
-  const cornerHidden =
-    floatingChat !== null ||
-    (!activeTakeover &&
-      (isChatSurface(rightActiveSurface) ||
-        sameLastChatTarget(mainChatTarget, resolvedLastChat)));
+  const maximizedSurface = layout.state.maximized
+    ? layout.state.surfaces[layout.state.maximized.surfaceId] ?? null
+    : null;
+  // Hide the corner trigger when a chat surface is maximized (or when the
+  // docked right region already shows a chat / main already displays the same
+  // chat outside a takeover). When a non-chat surface is maximized, keep the
+  // corner trigger available unless a floating chat card is already open.
+  const cornerHidden = isLastChatCornerHidden({
+    floatingChatOpen: floatingChat !== null,
+    maximizedSurface,
+    activeTakeover,
+    rightActiveSurface,
+    mainChatTarget,
+    resolvedLastChat,
+  });
 
   return (
     <div className="lens-app-shell">
@@ -661,7 +663,6 @@ function WorkbenchShellFrame({
             this positioned container. Mounted after the workbench so it
             stacks on top via DOM order even at the same z-index. */}
         <AppHeader />
-        {chatIsActive && <FloatingChatOverlay />}
         {resolvedLastChat ? (
           <LastChatCornerButton
             chatTitle={cornerTitle}

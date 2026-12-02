@@ -70,7 +70,7 @@ export interface EscapeCoordinatorOptions {
 }
 
 type EscapeDismissalCallback = () => void;
-type EscapeDismissalEntry = { onClose: EscapeDismissalCallback };
+type EscapeDismissalEntry = { onClose: EscapeDismissalCallback; zIndex?: number };
 
 // LIFO stack of mounted portaled modal dialogs that are not yet OverlayHost
 // entries (e.g. ReferenceOverlayShell, ActionBoardTicketPopup, Overview
@@ -144,14 +144,54 @@ export function hasRegisteredModalEscapeDismissal(): boolean {
   return modalEscapeStack.length > 0;
 }
 
+function topFloatingEscapeEntry(): EscapeDismissalEntry | undefined {
+  const last = floatingEscapeStack[floatingEscapeStack.length - 1];
+  if (!last) return undefined;
+  if (last.zIndex === undefined) return last;
+  let best = last;
+  for (let i = floatingEscapeStack.length - 2; i >= 0; i -= 1) {
+    const candidate = floatingEscapeStack[i]!;
+    if (candidate.zIndex !== undefined && candidate.zIndex > best.zIndex!) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
 export function registerFloatingEscapeDismissal(
   onClose: EscapeDismissalCallback,
+  zIndex?: number,
 ): () => void {
-  const entry: EscapeDismissalEntry = { onClose };
+  const entry: EscapeDismissalEntry = { onClose, zIndex };
   floatingEscapeStack.push(entry);
   return () => {
     const idx = floatingEscapeStack.lastIndexOf(entry);
     if (idx !== -1) floatingEscapeStack.splice(idx, 1);
+  };
+}
+
+export function bindFloatingEscapeDismissal(
+  onClose: EscapeDismissalCallback,
+  zIndex?: number,
+  target: EscapeCoordinatorTarget = window,
+): () => void {
+  const entry: EscapeDismissalEntry = { onClose, zIndex };
+  floatingEscapeStack.push(entry);
+  function handleFallbackKeyDown(event: KeyboardEvent): void {
+    if (hasActiveEscapeCoordinator(target)) return;
+    if (event.key !== "Escape") return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (peekTopModalOverlay() || hasRegisteredModalEscapeDismissal()) return;
+    if (topFloatingEscapeEntry() !== entry) return;
+    event.stopPropagation();
+    event.preventDefault();
+    entry.onClose();
+  }
+  target.addEventListener("keydown", handleFallbackKeyDown);
+  return () => {
+    const idx = floatingEscapeStack.lastIndexOf(entry);
+    if (idx !== -1) floatingEscapeStack.splice(idx, 1);
+    target.removeEventListener("keydown", handleFallbackKeyDown);
   };
 }
 
@@ -220,7 +260,7 @@ export function buildEscapeCoordinator(
 
     // Step 2: floating workbench windows sit below modal overlays / dialogs
     // and above takeover views & exclusive region exits.
-    const topFloating = floatingEscapeStack[floatingEscapeStack.length - 1];
+    const topFloating = topFloatingEscapeEntry();
     if (topFloating) {
       event.stopPropagation();
       event.preventDefault();

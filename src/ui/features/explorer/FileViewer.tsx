@@ -15,10 +15,13 @@ import {
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { useLensRuntimeOptional } from "@/runtime";
 import {
+  clearSurfacePreserving,
+  isSurfacePreserving,
   useFileEditing,
   type ChatSide,
   type FileEditWriter,
   type FileVersionPreview,
+  type FilesPlacement,
   type OpenFileEdit,
   type PreviewPlacementMode,
   type ResolvedPreviewSide,
@@ -138,20 +141,25 @@ export function FileViewer({
   onDiscardBinaryFileEdit,
   onBinaryFileSaved,
   surfaceId = null,
+  sessionId = null,
   cwd = null,
   previewPlacement,
   activeChatSide = "left",
   resolvedPreviewSide,
+  livePreviewPlacement = null,
   onSelectPreviewPlacement,
   onRefreshCleanPreview,
   leaveGuardRef,
   fileComments,
+  ownerControl,
+  ownershipBar,
   renderReview,
 }: {
   renderReview?: (file: WorkspaceFileReadResult, kind: "pdf" | "image" | "html") => ReactNode;
   file: WorkspaceFileReadResult | null;
   projectRoot?: string | null;
   surfaceId?: string | null;
+  sessionId?: string | null;
   cwd?: string | null;
   openPaths: readonly string[];
   activePath: string | null;
@@ -209,12 +217,17 @@ export function FileViewer({
   previewPlacement?: PreviewPlacementMode;
   activeChatSide?: ChatSide;
   resolvedPreviewSide?: ResolvedPreviewSide;
+  livePreviewPlacement?: FilesPlacement | null;
   onSelectPreviewPlacement?: (mode: PreviewPlacementMode) => void;
   onRefreshCleanPreview?: RefreshCleanPreview;
   /** Optional ref allowing host surfaces (e.g. file tree) to honor the unsaved-changes guard. */
   leaveGuardRef?: MutableRefObject<FileViewerLeaveGuard | null>;
   /** Comment margin for the rendered Markdown of this file (its panel is the host's side pane). */
   fileComments?: FileReaderComments | null;
+  /** Optional one-click File Owner chip in the file header (T-660). */
+  ownerControl?: ReactNode;
+  /** Optional Batch Send Bar shown below the file header when drafts are pending (T-660). */
+  ownershipBar?: ReactNode;
 }) {
   const [viewModesByPath, setViewModesByPath] = useState<Record<string, FileViewMode>>({});
   const [allowedRemoteHtmlByPath, setAllowedRemoteHtmlByPath] = useState<Record<string, boolean>>({});
@@ -277,6 +290,8 @@ export function FileViewer({
   const MAX_PDF_EDIT_BYTES = 50 * 1024 * 1024;
   const pdfOversize = Boolean(isPdfFile && file && file.size_bytes > MAX_PDF_EDIT_BYTES);
   const fileEditing = useFileEditing({
+    surfaceId,
+    sessionId,
     canEdit: canEditFile && !versionPreview && !isPdfFile && !isBinarySeated,
     file,
     openEdit: onOpenFileEdit,
@@ -286,6 +301,8 @@ export function FileViewer({
     owner: fileEditOwner,
   });
   const pdfEditing = useBinaryPdfEditing({
+    surfaceId,
+    sessionId,
     enabled: Boolean(isPdfFile && canEditFile && !versionPreview && !pdfOversize),
     file: isPdfFile ? file : null,
     selectedPath: isPdfFile ? activePath : null,
@@ -301,6 +318,7 @@ export function FileViewer({
   });
   const binaryEditing = useBinaryFileEditing({
     surfaceId,
+    sessionId,
     file,
     seatedEditor,
     canEdit: canEditFile && !versionPreview && isBinarySeated,
@@ -311,6 +329,13 @@ export function FileViewer({
     onDiscardBinaryFileEdit,
     onBinaryFileSaved,
   });
+  // Clear relocation/suspension markers once every child editor hook (and
+  // PdfFileViewer, whose mount effect runs before FileViewer's) has hydrated.
+  useEffect(() => {
+    if (surfaceId && isSurfacePreserving(surfaceId)) {
+      clearSurfacePreserving(surfaceId);
+    }
+  }, [surfaceId]);
   const activeEditor = isBinarySeated ? binaryEditing : isPdfFile ? pdfEditing : fileEditing;
   const activeEditing = activeEditor.editing;
   const activeDirty = activeEditor.dirty;
@@ -920,10 +945,17 @@ export function FileViewer({
           mode={previewPlacement}
           activeChatSide={activeChatSide}
           resolvedSide={resolvedPlacement}
+          livePlacement={livePreviewPlacement}
           onSelect={onSelectPreviewPlacement}
         />
       ) : null,
-    [activeChatSide, onSelectPreviewPlacement, previewPlacement, resolvedPlacement],
+    [
+      activeChatSide,
+      livePreviewPlacement,
+      onSelectPreviewPlacement,
+      previewPlacement,
+      resolvedPlacement,
+    ],
   );
   // The surface frame draws the file's own items in its row (surface header
   // v2): path crumb and name, the saved state, Find and Read | Edit. Outside a
@@ -952,6 +984,7 @@ export function FileViewer({
             busy: headerBusy,
             findAvailable: openFind !== null,
             editDisabledReason: editDisabled ? editTitle : null,
+            ownerControl: versionPreview ? null : ownerControl,
             placementControl,
             onExportPdf: onExportPdfAction,
             onOpenDefault: onSeatedOpenDefaultAction,
@@ -970,7 +1003,9 @@ export function FileViewer({
       onExportPdfAction,
       onSeatedOpenDefaultAction,
       openFind,
+      ownerControl,
       placementControl,
+      versionPreview,
     ],
   );
   const frameOwnsMode = useSurfaceHeader(frameDecl);
@@ -1069,6 +1104,7 @@ export function FileViewer({
         </div>
       ) : fileType === "pdf" ? (
         <PdfFileViewer
+          surfaceId={surfaceId}
           file={displayedFile}
           editable={pdfEditing.editing}
           saving={pdfEditing.savePending}
@@ -1286,6 +1322,9 @@ export function FileViewer({
                 <span>Read-only · {staticReadOnlyReason}</span>
               </span>
             ) : null}
+            {!frameOwnsMode && !versionPreview && ownerControl ? (
+              <div className="file-mode-owner">{ownerControl}</div>
+            ) : null}
             {!frameOwnsMode && placementControl ? (
               <div className="file-mode-placement">{placementControl}</div>
             ) : null}
@@ -1326,6 +1365,7 @@ export function FileViewer({
           </div>
         </div>
       ) : null}
+      {!loading && !error && !versionPreview && displayedFile ? ownershipBar : null}
       {versionPreview && onBackToCurrentVersion && onToggleVersionCompare && onBeginVersionRestore && onCancelVersionRestore && onConfirmVersionRestore ? (
         <FileVersionPreviewBar
           preview={versionPreview}

@@ -1,9 +1,4 @@
-import type {
-  ChatPaneBinding,
-  SurfaceAssociation,
-} from "@/ui/workbench/protocol";
 import type * as React from "react";
-import type { NativeSurfaceStateTransfer } from "@/ui/workbench/contracts/nativeSurfaceState";
 
 export type LensInvokeEnvelope<T = unknown> =
   | { __lensInvokeResult: true; value: T }
@@ -18,7 +13,6 @@ export type LensInvokeEnvelope<T = unknown> =
 declare global {
   interface Window {
     lensElectron?: {
-      nativePaneStateTransferVersion?: 1;
       invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
       invokeEnvelope?<T>(
         command: string,
@@ -28,15 +22,6 @@ declare global {
       /** Open an http(s) URL in the OS default browser (the explicit
        * "Open external" affordance; in-app browser is the default). */
       openExternal(url: string): Promise<{ ok: boolean }>;
-      openPaneWindow(args: {
-        paneId: string;
-        surfaceState?: NativeSurfaceStateTransfer;
-        title?: string;
-        sessionId?: string;
-        chatBinding?: ChatPaneBinding;
-        params?: Record<string, unknown>;
-        associations?: readonly SurfaceAssociation[];
-      }): Promise<void | { stateTransferVersion: 1 }>;
       windowCommand(command: "minimize" | "maximize" | "close"): Promise<void>;
       pickFolderPath(): Promise<string | null>;
       pickImageFilePath(): Promise<string | null>;

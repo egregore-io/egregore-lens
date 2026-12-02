@@ -1,4 +1,5 @@
 import type {
+  FloatingDockTarget,
   OptionalRegionId,
   RegionId,
   SurfaceOpenInput,
@@ -8,12 +9,6 @@ import type {
   WindowBounds,
   WorkbenchLayoutState,
 } from "@/ui/workbench/protocol";
-
-export type NativeSurfaceWindowInput = {
-  surfaceId: string;
-  title?: string;
-  bounds?: Partial<WindowBounds>;
-};
 
 // ---------------------------------------------------------------------------
 // LayoutPort - the ONLY owner of structural tiled layout.
@@ -58,6 +53,16 @@ export type LayoutPort = {
     newSurface: SurfaceOpenInput,
     placement?: TilePlacement,
   ): string;
+  /** Pair two existing rail surfaces in the same rail region into a split without duplicating either. */
+  pairSurface?(
+    sourceSurfaceId: string,
+    companionSurfaceId: string,
+    direction: TileDirection,
+  ): void;
+  /** Swap the companion (second) leaf of a rail split with another open surface in the same rail region. */
+  swapSplitCompanion?(splitId: string, nextSurfaceId: string): void;
+  /** v23 rail pair (B-083): clear the pair, returning the companion to its partner's tabs without closing it. */
+  unpairSurface?(companionSurfaceId: string): void;
   closeSurface(surfaceId: string): void;
   moveSurface(
     surfaceId: string,
@@ -83,14 +88,14 @@ export type LayoutPort = {
   // Floating overlays and native windows are containers that REFERENCE
   // surfaces; they are not tile trees. Floating overlays live in
   // `state.floating`, never in `RegionLayout.tree`.
+  openFloatingSurface(input: SurfaceOpenInput, bounds?: Partial<WindowBounds>): string;
   floatSurface(surfaceId: string, bounds?: Partial<WindowBounds>): void;
   focusFloatingSurface(overlayId: string): void;
   moveFloatingOverlay(overlayId: string, bounds: WindowBounds): void;
   closeFloatingSurface(overlayId: string): void;
   dockFloatingSurface(
     overlayId: string,
-    targetRegion: Exclude<RegionId, "left">,
+    targetRegion: FloatingDockTarget,
   ): void;
-
-  openNativeSurfaceWindow(input: NativeSurfaceWindowInput): Promise<void>;
+  snapSurface(surfaceId: string, target: FloatingDockTarget): void;
 };

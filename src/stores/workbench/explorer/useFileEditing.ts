@@ -8,6 +8,13 @@ import {
 } from "@/stores/userActions";
 import { toast as showToast } from "@/stores/toasts";
 import { fileEditOpenFailureMessage, fileSaveFailureMessage } from "./fileSaveFailure";
+import {
+  clearRelocatedTextEditSnapshot,
+  isRelocatedSnapshotValidForSession,
+  isSurfacePreserving,
+  peekRelocatedTextEditSnapshot,
+  saveRelocatedTextEditSnapshot,
+} from "./previewPlacement";
 
 /**
  * Which writer saves an edit. Chosen once, when the edit begins, and never
@@ -109,6 +116,8 @@ function withoutBom(text: string): string {
 }
 
 export function useFileEditing({
+  surfaceId,
+  sessionId,
   canEdit,
   file,
   openEdit,
@@ -117,6 +126,8 @@ export function useFileEditing({
   visit,
   owner,
 }: {
+  surfaceId?: string | null;
+  sessionId?: string | null;
   canEdit: boolean;
   file: WorkspaceFileReadResult | null;
   openEdit?: OpenFileEdit;
@@ -132,13 +143,61 @@ export function useFileEditing({
    */
   owner?: string | null;
 }) {
-  const [editingPath, setEditingPath] = useState<string | null>(null);
-  const [binding, setBinding] = useState<FileEditBinding | null>(null);
-  const [draft, setDraftState] = useState("");
-  const [confirmingSave, setConfirmingSave] = useState(false);
+  const initialRelocatedRef = useRef(
+    (() => {
+      if (!surfaceId || !isSurfacePreserving(surfaceId)) return null;
+      const candidate = peekRelocatedTextEditSnapshot(surfaceId);
+      if (!candidate) return null;
+      if (!isRelocatedSnapshotValidForSession(candidate.sessionId, sessionId)) {
+        clearRelocatedTextEditSnapshot(surfaceId);
+        // Fence the old session's writer/binding, but retain any unsaved text
+        // as a read-only Copy/Discard retired draft so nothing is silently lost.
+        const retired: RetiredDraft[] = [...candidate.keptDrafts];
+        const prevBinding = candidate.binding as FileEditBinding | null;
+        if (
+          candidate.editingPath &&
+          prevBinding &&
+          candidate.draft !== prevBinding.baseContents
+        ) {
+          retired.push({
+            id: createUserActionId(),
+            path: candidate.editingPath,
+            name: fileNameOf(candidate.editingPath),
+            text: candidate.draft,
+            pending: false,
+          });
+        }
+        return retired.length > 0
+          ? {
+              editingPath: null,
+              binding: null,
+              draft: "",
+              confirmingSave: false,
+              error: null,
+              actionId: null,
+              keptDrafts: retired,
+              sessionId,
+            }
+          : null;
+      }
+      return candidate;
+    })(),
+  );
+  const initial = initialRelocatedRef.current;
+
+  const [editingPath, setEditingPath] = useState<string | null>(
+    () => initial?.editingPath ?? null,
+  );
+  const [binding, setBinding] = useState<FileEditBinding | null>(
+    () => (initial?.binding as FileEditBinding | null) ?? null,
+  );
+  const [draft, setDraftState] = useState(() => initial?.draft ?? "");
+  const [confirmingSave, setConfirmingSave] = useState(
+    () => initial?.confirmingSave ?? false,
+  );
   const [savePending, setSavePending] = useState(false);
   const [opening, setOpening] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() => initial?.error ?? null);
   const [openFailure, setOpenFailure] = useState<
     { path: string; message: string; owner: string | null } | null
   >(null);
@@ -147,9 +206,11 @@ export function useFileEditing({
   >(null);
   // Pane-local: unsaved text of edits retired by an owner change, kept whatever
   // file (or none) the pane shows, until the user copies or discards it.
-  const [keptDrafts, setKeptDrafts] = useState<RetiredDraft[]>([]);
+  const [keptDrafts, setKeptDrafts] = useState<RetiredDraft[]>(
+    () => initial?.keptDrafts ?? [],
+  );
   const [attemptId, setAttemptId] = useState(0);
-  const actionIdRef = useRef<string | null>(null);
+  const actionIdRef = useRef<string | null>(initial?.actionId ?? null);
   const savePendingRef = useRef(false);
   const openingRef = useRef(false);
   // Every begin, reset and discard moves the edit generation; an async result
@@ -157,6 +218,10 @@ export function useFileEditing({
   const editGenRef = useRef(0);
   const visitRef = useRef(visit);
   visitRef.current = visit;
+  const surfaceIdRef = useRef(surfaceId ?? null);
+  surfaceIdRef.current = surfaceId ?? null;
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
   const filePath = file?.path ?? null;
   const filePathRef = useRef(filePath);
   filePathRef.current = filePath;
@@ -174,10 +239,68 @@ export function useFileEditing({
   ownerRef.current = owner ?? null;
   const dirty = editing && draft !== baseContents;
 
+  const textStateRef = useRef({
+    editingPath,
+    binding,
+    draft,
+    confirmingSave,
+    error,
+    keptDrafts,
+  });
+  textStateRef.current = {
+    editingPath,
+    binding,
+    draft,
+    confirmingSave,
+    error,
+    keptDrafts,
+  };
+
+  // Keep the host-owned text-edit handoff snapshot up to date whenever an edit
+  // or retired draft is active so relayout remounts and background-tab hides
+  // preserve 100% of unsaved text drafts.
+  useEffect(() => {
+    if (!surfaceId) return;
+    if ((editingPath && binding) || keptDrafts.length > 0) {
+      saveRelocatedTextEditSnapshot(surfaceId, {
+        editingPath,
+        binding,
+        draft,
+        confirmingSave,
+        error,
+        actionId: actionIdRef.current,
+        keptDrafts,
+        sessionId,
+      });
+    } else if (!isSurfacePreserving(surfaceId)) {
+      clearRelocatedTextEditSnapshot(surfaceId);
+    }
+  }, [binding, confirmingSave, draft, editingPath, error, keptDrafts, sessionId, surfaceId]);
+
   // Unmounting retires every pending open, save outcome and writer choice.
+  // Preserve unsaved draft state across layout relocations / background-tab hides.
   useEffect(() => {
     return () => {
       editGenRef.current += 1;
+      const sid = surfaceIdRef.current;
+      if (!sid) return;
+      if (isSurfacePreserving(sid)) {
+        const cur = textStateRef.current;
+        if ((cur.editingPath && cur.binding) || cur.keptDrafts.length > 0) {
+          saveRelocatedTextEditSnapshot(sid, {
+            editingPath: cur.editingPath,
+            binding: cur.binding,
+            draft: cur.draft,
+            confirmingSave: cur.confirmingSave,
+            error: cur.error,
+            actionId: actionIdRef.current,
+            keptDrafts: cur.keptDrafts,
+            sessionId: sessionIdRef.current,
+          });
+        }
+        return;
+      }
+      clearRelocatedTextEditSnapshot(sid);
     };
   }, []);
 

@@ -30,7 +30,7 @@ def test_full_workspace_read_returns_the_capture_digest_of_bytes_before_decoding
     assert read_workspace_file(str(doc)).content_hash is None
 
 
-def test_new_item_can_be_captured_after_an_edit_before_the_next_observation(doc, store):
+def test_item_stays_placed_when_unrelated_footer_is_added_or_reverted(doc, store):
     old_text = "- Verify\n  Release"
     new_text = old_text + "\n\nUnrelated footer."
     write(doc, old_text, 4_000_000_000)
@@ -42,8 +42,8 @@ def test_new_item_can_be_captured_after_an_edit_before_the_next_observation(doc,
     new_thread = open_file_thread(fresh_subject)
     change = observe(doc).change
     assert change is not None
-    assert anchor_of(doc, old_thread.id).state == "drifted"
-    assert anchor_of(doc, old_thread.id).change_ref == change.ref
+    assert anchor_of(doc, old_thread.id).state == "placed"
+    assert (anchor_of(doc, old_thread.id).start_line, anchor_of(doc, old_thread.id).end_line) == (1, 2)
     fresh = next(t for t in list_file_threads(doc) if t.id == new_thread.id)
     assert fresh.subject == fresh_subject
     assert (fresh.file_anchor.start_line, fresh.file_anchor.end_line, fresh.file_anchor.state,
@@ -51,26 +51,44 @@ def test_new_item_can_be_captured_after_an_edit_before_the_next_observation(doc,
 
     write(doc, old_text, 6_000_000_000)
     assert observe(doc).change is not None
-    # Each bridge call and this independent read open a fresh store connection.
     with sqlite3.connect(store["db"]) as db:
         rows = db.execute("SELECT thread_id, start_line, end_line, state FROM file_comment_anchors").fetchall()
-    assert set(rows) == {(t.id, 1, 2, "drifted") for t in (old_thread, new_thread)}
+    assert set(rows) == {(t.id, 1, 2, "placed") for t in (old_thread, new_thread)}
 
 
 @pytest.mark.parametrize("known", [True, False], ids=["captured-before-edit", "unknown-revision"])
-def test_first_observation_cannot_prove_placement_from_equal_item_text(doc, known):
-    original = "- Verify\n  Release"
+def test_item_reanchors_on_insertion_deletion_and_ordered_renumbering(doc, known):
+    original = "1. Prep\n2. Verify\n   Release\n3. Ship"
     write(doc, original, 4_000_000_000)
-    subject = captured(doc, original)
-    if not known:
-        del subject["contentHash"]
+    subject = file_subject(
+        doc, 2, 3, "2. Verify\n   Release", "list_item",
+        **({"contentHash": digest(original.encode())} if known else {}),
+    )
     thread = open_file_thread(subject)
-    write(doc, original + "\n\nOther content.", 5_000_000_000)
-    observe(doc)
-    assert anchor_of(doc, thread.id).state == "drifted"
-    write(doc, original, 6_000_000_000)
-    observe(doc)
-    assert anchor_of(doc, thread.id).state == "drifted"
+    assert anchor_of(doc, thread.id).state == "placed"
+
+    # Line insertion above moves the item down without losing placement.
+    inserted = "# Header\n\n" + original
+    write(doc, inserted, 5_000_000_000)
+    assert observe(doc).changed
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.end_line, anchor.state) == (4, 5, "placed")
+
+    # Line deletion above (removing item 1 and renumbering 2. -> 1.) still follows the text.
+    deleted_above = "1. Verify\n   Release\n2. Ship"
+    write(doc, deleted_above, 6_000_000_000)
+    assert observe(doc).changed
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.end_line, anchor.state) == (1, 2, "placed")
+
+    # Anchor text completely removed marks it drifted (outdated) without dropping it.
+    write(doc, "# Only heading left\n", 7_000_000_000)
+    assert observe(doc).changed
+    anchor = anchor_of(doc, thread.id)
+    assert anchor.state == "drifted"
+    (stored,) = list_file_threads(doc)
+    assert stored.state == "open"
+    assert stored.subject["anchor"] == "2. Verify\n   Release"
 
 
 @pytest.mark.parametrize("invalid", ["sha256:xyz", "sha1:" + "a" * 40, "sha256:" + "A" * 64, None])
@@ -79,7 +97,7 @@ def test_rejects_malformed_capture_revisions(doc, invalid):
         open_file_thread(file_subject(doc, 1, 1, "- Verify", "list_item", contentHash=invalid))
 
 
-def test_new_unversioned_item_cannot_borrow_an_existing_files_baseline(doc):
+def test_new_unversioned_item_starts_placed_and_relocates_by_anchor_text(doc):
     current = "- Verify\n  Release"
     write(doc, current, 4_000_000_000)
     existing = open_file_thread(captured(doc, current))
@@ -88,4 +106,4 @@ def test_new_unversioned_item_cannot_borrow_an_existing_files_baseline(doc):
     unknown = open_file_thread(file_subject(doc, 1, 2, current, "list_item"))
     observe(doc)
     assert anchor_of(doc, existing.id).state == "placed"
-    assert anchor_of(doc, unknown.id).state == "drifted"
+    assert anchor_of(doc, unknown.id).state == "placed"

@@ -587,7 +587,7 @@ describe("Lane header: Antigravity label and no-signal harness indicator", () =>
     ["opencode", "OpenCode does not report compaction"],
     ["hermes", "Hermes does not report compaction"],
     ["pi", "Pi does not report compaction"],
-  ] as const)("shows no-signal telemetry icon with fold:3 for %s", (agent, expectedLabel) => {
+  ] as const)("keeps the no-signal telemetry icon one step away in ⋯ (v23 A-001) for %s", (agent, expectedLabel) => {
     const decl = buildLaneHeader({
       member: baseMember({ name: "ray", agent }),
       runtime: baseRuntime({ harness: agent }),
@@ -602,7 +602,7 @@ describe("Lane header: Antigravity label and no-signal harness indicator", () =>
     const indicator = decl.items.find((i) => i.id === "compaction-unsupported");
     expect(indicator).toBeTruthy();
     expect(indicator?.display).toBe("icon");
-    expect(indicator?.fold).toBe(3);
+    expect(indicator?.fold).toBe("always");
     expect(indicator?.label).toBe(expectedLabel);
   });
 

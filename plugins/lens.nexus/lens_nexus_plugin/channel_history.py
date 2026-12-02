@@ -114,6 +114,9 @@ def _row_to_entry(row: tuple[Any, ...]) -> dict[str, Any]:
     return entry
 
 
+_INITIALIZED_DBS: set[tuple[str, int, int]] = set()
+
+
 class ChannelHistoryStore:
     def __init__(
         self,
@@ -137,36 +140,42 @@ class ChannelHistoryStore:
             pass
         else:
             os.close(descriptor)
+        st = os.stat(self.path)
+        db_key = (str(self.path), st.st_dev, st.st_ino)
         connection = sqlite3.connect(self.path, timeout=2, isolation_level=None)
         try:
-            connection.execute("PRAGMA synchronous=FULL")
-            connection.execute("PRAGMA journal_mode=WAL")
-            connection.execute(
-                """CREATE TABLE IF NOT EXISTS channel_history_meta (
-                    viewer TEXT NOT NULL,
-                    channel TEXT NOT NULL,
-                    updated_at INTEGER NOT NULL,
-                    PRIMARY KEY(viewer, channel)
-                )"""
-            )
-            connection.execute(
-                """CREATE TABLE IF NOT EXISTS channel_history_messages (
-                    viewer TEXT NOT NULL,
-                    channel TEXT NOT NULL,
-                    entry_key TEXT NOT NULL,
-                    message_id TEXT,
-                    sender TEXT NOT NULL,
-                    when_ms INTEGER NOT NULL,
-                    summary TEXT,
-                    body TEXT NOT NULL,
-                    extra_json TEXT,
-                    PRIMARY KEY(viewer, channel, entry_key)
-                )"""
-            )
-            connection.execute(
-                """CREATE INDEX IF NOT EXISTS channel_history_order
-                    ON channel_history_messages(viewer, channel, when_ms, entry_key)"""
-            )
+            # Rebuildable local display cache: NORMAL is WAL-safe and avoids a
+            # full disk fsync on every channel sync.
+            connection.execute("PRAGMA synchronous=NORMAL")
+            if db_key not in _INITIALIZED_DBS:
+                connection.execute("PRAGMA journal_mode=WAL")
+                connection.execute(
+                    """CREATE TABLE IF NOT EXISTS channel_history_meta (
+                        viewer TEXT NOT NULL,
+                        channel TEXT NOT NULL,
+                        updated_at INTEGER NOT NULL,
+                        PRIMARY KEY(viewer, channel)
+                    )"""
+                )
+                connection.execute(
+                    """CREATE TABLE IF NOT EXISTS channel_history_messages (
+                        viewer TEXT NOT NULL,
+                        channel TEXT NOT NULL,
+                        entry_key TEXT NOT NULL,
+                        message_id TEXT,
+                        sender TEXT NOT NULL,
+                        when_ms INTEGER NOT NULL,
+                        summary TEXT,
+                        body TEXT NOT NULL,
+                        extra_json TEXT,
+                        PRIMARY KEY(viewer, channel, entry_key)
+                    )"""
+                )
+                connection.execute(
+                    """CREATE INDEX IF NOT EXISTS channel_history_order
+                        ON channel_history_messages(viewer, channel, when_ms, entry_key)"""
+                )
+                _INITIALIZED_DBS.add(db_key)
             yield connection
         finally:
             connection.close()

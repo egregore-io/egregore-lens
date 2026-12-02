@@ -78,6 +78,19 @@ const PeekDiscussion = createContext<{
   discardReply: RefObject<(() => void) | null> | null;
 }>({ discussionOpen: false, setDiscussionOpen: () => {}, discardReply: null });
 
+const PeekKeepOpen = createContext<(keepOpen: boolean) => void>(() => {});
+const PeekCancelAction = createContext<RefObject<(() => boolean) | null> | null>(null);
+
+export function usePeekKeepOpen() {
+  return useContext(PeekKeepOpen);
+}
+
+/** The mounted inline action panel registers how outer Escape dismisses it before closing the peek. */
+export function useCancelPeekAction(cancel: () => boolean) {
+  const cancelAction = useContext(PeekCancelAction);
+  useImperativeHandle(cancelAction, () => cancel, [cancel]);
+}
+
 export function usePeekDiscussion() {
   return useContext(PeekDiscussion);
 }
@@ -199,8 +212,10 @@ export function ReferencePeek({
   }, [expandedGrant, currentGrant]);
   const [focusInputRequest, setFocusInputRequest] = useState(0);
   const [discussionOpen, setDiscussionOpen] = useState(false);
+  const [actionOpen, setActionOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const discardReply = useRef<(() => void) | null>(null);
+  const cancelAction = useRef<(() => boolean) | null>(null);
   const isAgentPeek = target.kind === "scoped" && target.style === "agent";
   const readChannelSession = useCallback(
     () => target.kind === "scoped" && target.style === "channel" && hasScopedChannelPeekSession(target.reference),
@@ -209,7 +224,7 @@ export function ReferencePeek({
   const isChannelPeek = useSyncExternalStore(subscribeScopedReferences, readChannelSession, readChannelSession);
   const opensFullOnHover = isAgentPeek || isChannelPeek;
   const interactive = target.kind === "ticket" || target.kind === "decision" || target.kind === "question" || isAgentPeek || isChannelPeek;
-  const pinned = opensFullOnHover ? editing : interactive && (popout || discussionOpen || expanded || editing);
+  const pinned = opensFullOnHover ? editing : interactive && (popout || discussionOpen || actionOpen || expanded || editing);
   const content = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const pendingPopoutFocus = useRef(false);
@@ -219,6 +234,7 @@ export function ReferencePeek({
     setPopout(false);
     setExpandedGrant(null);
     setDiscussionOpen(false);
+    setActionOpen(false);
     setEditing(false);
     setOpen(false);
     setTrigger(null);
@@ -366,6 +382,14 @@ export function ReferencePeek({
   const escape = (event: { preventDefault(): void; stopPropagation(): void }) => {
     event.preventDefault();
     event.stopPropagation();
+    if (actionOpen) {
+      const cancelled = cancelAction.current?.() ?? true;
+      if (cancelled) {
+        setActionOpen(false);
+        setEditing(false);
+      }
+      return;
+    }
     if (opensFullOnHover) {
       focusAnchor();
       close();
@@ -454,7 +478,7 @@ export function ReferencePeek({
           }
           const keepDraft = interactive && (hasDraft(content.current) || (insideCard && !!next?.matches(textFields)));
           setEditing(keepDraft);
-          if (!insideCard && !(interactive && (discussionOpen || expanded || keepDraft))) close();
+          if (!insideCard && !(interactive && (discussionOpen || actionOpen || expanded || keepDraft))) close();
         }}
         onKeyDown={(event) => {
           if (event.key === "Escape") {
@@ -494,9 +518,13 @@ export function ReferencePeek({
       >
         <div ref={content}>
           <InsidePeek.Provider value>
-            <PeekDiscussion.Provider value={{ discussionOpen, setDiscussionOpen, discardReply }}>
-              {body}
-            </PeekDiscussion.Provider>
+            <PeekKeepOpen.Provider value={setActionOpen}>
+              <PeekCancelAction.Provider value={cancelAction}>
+                <PeekDiscussion.Provider value={{ discussionOpen, setDiscussionOpen, discardReply }}>
+                  {body}
+                </PeekDiscussion.Provider>
+              </PeekCancelAction.Provider>
+            </PeekKeepOpen.Provider>
           </InsidePeek.Provider>
         </div>
       </HoverCardContent>

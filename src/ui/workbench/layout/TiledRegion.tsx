@@ -50,7 +50,7 @@ function treeContainsSurface(node: TileNode, targetSurfaceId: string): boolean {
  * When an optional region (right/bottom) is closed via `closeRegion`, its live
  * `tree` moves to `previousTree` and `tree` becomes `null`; falling back to
  * `previousTree` while `maximizedSurfaceId` lives inside it keeps the expanded
- * React fiber mounted in place instead of remounting in MaximizedSurfaceLayer. */
+ * React fiber mounted in place without remounting. */
 export function regionTreeForMaximized(
   region: RegionLayout,
   maximizedSurfaceId: string | undefined,
@@ -96,6 +96,7 @@ export function TiledRegion({
   renderSurface,
   activeSurfaceId,
   isRoot = true,
+  companionOf,
 }: {
   chrome?: RegionChromeContract;
   renderContext: SurfaceRenderContext;
@@ -105,6 +106,8 @@ export function TiledRegion({
   activeSurfaceId: string | null;
   /** The region's root node (a lone leaf in main seats its row in the app header). */
   isRoot?: boolean;
+  /** v23 rail pair: this leaf is the companion (second pane) of that split. */
+  companionOf?: string;
   /** @deprecated kept for callers; the frame row always shows identity now. */
   compactChrome?: boolean;
 }) {
@@ -126,7 +129,7 @@ export function TiledRegion({
     const placement = placementFor(renderContext.regionId, isRoot);
     // Keep the exact same React fiber mounted across Normal <-> Expand <-> Restore
     // so local pane state (unsaved editor drafts, browser guests, Ghostty terminals)
-    // is preserved without double-mounting in MaximizedSurfaceLayer.
+    // is preserved without double-mounting.
     return (
       <div
         className={
@@ -144,7 +147,11 @@ export function TiledRegion({
           placement={placement}
           port={port}
           // Alone in main, the row is seated in the app header's title slot.
-          seat={placement === "main" ? "header" : "tile"}
+          // Alone in the right rail (no pair), it is seated at the end of
+          // the rail's tab strip, which is the rail's header (v23 B-074).
+          // Expanded, a rail pane keeps its own row so Restore is on it.
+          seat={placement === "main" || (placement === "rail" && isRoot && !isMaximized) ? "header" : "tile"}
+          companionOf={companionOf}
           expanded={isMaximized}
           onFocus={() => port.focusSurface(surface.id)}
         >
@@ -189,6 +196,13 @@ export function TiledRegion({
           renderSurface={renderSurface}
           activeSurfaceId={activeSurfaceId}
           isRoot={false}
+          // v23 rail pair: the second pane of a right-rail pair of leaves is
+          // the companion, with Swap and × in its row.
+          companionOf={
+            renderContext.regionId === "right" && first.type === "leaf" && second.type === "leaf"
+              ? node.id
+              : undefined
+          }
         />
       </div>
     </div>

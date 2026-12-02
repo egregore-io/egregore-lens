@@ -33,7 +33,7 @@ import {
 
 const navigateTo = vi.fn();
 const openSurface = vi.fn();
-const setSlotOpen = vi.fn();
+const closeRegion = vi.fn();
 let currentOpener = openSurface;
 const openRail = vi.fn((ref: string) => "ticket:" + ref);
 let withRail = false;
@@ -42,7 +42,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   useOpenTaskTabReplacing: () => withRail ? openRail : null,
   useNavigation: () => ({ to: navigateTo, record: vi.fn() }),
-  useLayoutMax: () => ({ setSlotOpen }),
+  useLayoutPortOptional: () => ({ closeRegion }),
   useOpenExtensionSurface: () => currentOpener,
   getMessages: async () => [],
 }));
@@ -130,7 +130,7 @@ beforeEach(() => {
   navigateTo.mockClear();
   openSurface.mockClear();
   currentOpener = openSurface;
-  setSlotOpen.mockClear();
+  closeRegion.mockClear();
   installLensRuntime(
     createTestRuntime({
       actionItems: domainActionItemsRuntime(),
@@ -188,7 +188,7 @@ describe("Action Board in a project tab", () => {
     fireEvent.change(tab().getByRole("textbox", { name: "Search tickets" }), { target: { value: "ship" } });
     await waitFor(() => expect(screen.getByTestId("project-tab").textContent).not.toContain("Wire it"));
     expect(screen.getByTestId("project-tab").textContent).toContain("Ship it");
-    expect(setSlotOpen).not.toHaveBeenCalled();
+    expect(closeRegion).not.toHaveBeenCalled();
     expect(navigateTo).not.toHaveBeenCalled();
   });
 

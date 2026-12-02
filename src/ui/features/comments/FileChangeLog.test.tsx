@@ -60,7 +60,7 @@ describe("file change log", () => {
     expect(within(entry).getByRole("button", { name: "Open TH-1, moved L5–7 → L6–8" })).toBeTruthy();
   });
 
-  it("opens the original list item from its recorded change without a second link or a destination", async () => {
+  it("opens a drifted list item from its recorded change without duplicating it", async () => {
     const { port } = fakePort([CHANGE]);
     const onOpenThread = vi.fn();
     const mark: FileCommentMark = {
@@ -74,7 +74,7 @@ describe("file change log", () => {
       },
     };
     render(<FileChangeLog path={PATH} port={port} marks={[mark]} onClose={() => undefined} onOpenThread={onOpenThread} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Open TH-2, drifted from L1–2" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open TH-2, drifted L3 → L3" }));
     expect(onOpenThread).toHaveBeenCalledWith("TH-2");
     expect(screen.getAllByRole("button", { name: /Open TH-2/ })).toHaveLength(1);
   });

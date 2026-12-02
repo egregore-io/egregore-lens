@@ -169,11 +169,21 @@ export type RegionLayout = {
  *  slot-only — so there is no longer a `pane` overlay variant.) */
 export type FloatingOverlayRef = { type: "surface"; surfaceId: string };
 
+export type FloatingDockTarget = "left" | "right" | "main" | "bottom";
+
+export type FloatingSnapAnchor = {
+  region: Exclude<RegionId, "left">;
+  leafId?: string;
+  tabIndex?: number;
+};
+
 export type FloatingOverlay = {
   id: string;
   ref: FloatingOverlayRef;
   /** A legacy singleton displaced from its tile because every region was full. */
   displacedOnReturn?: true;
+  /** Where a popped-out overlay originated (`null` when opened directly as floating). */
+  returnTo?: FloatingSnapAnchor | null;
   bounds: WindowBounds;
   state: FloatingWindowState;
   zIndex: number;

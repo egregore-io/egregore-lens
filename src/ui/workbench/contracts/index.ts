@@ -18,8 +18,6 @@ export * from "./buildNavigationContract";
 export * from "./buildRailContract";
 export * from "./buildRailComposition";
 export * from "./buildRailPlacementContract";
-export * from "./windowPlacementConstants";
-export * from "./buildWindowPlacementContract";
 export * from "./buildRegionVacancyContract";
 export * from "./buildRegionContract";
 export * from "./buildSurfaceContract";

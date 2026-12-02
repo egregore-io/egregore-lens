@@ -112,7 +112,6 @@ function createChatSimRuntime(
       supportsWorkspaceFiles: false,
       supportsExternalEditor: false,
       supportsFloatingWindows: true,
-      supportsNativePaneWindows: false,
       supportsNativeWindowControls: false,
       supportsFolderPicker: false,
       supportsDisplayShapeIndex: false,

@@ -16,7 +16,10 @@ outbound action have a disabled mode control. Selecting an answer in the set edi
 mode, pinning, collapsing and dismissing are local actions.
 
 The ask type accepts one to four questions. Each has a unique ID, a header,
-a prompt, two to four options and a free-text alternative. A user posts the
+a prompt, two to four options and a free-text alternative. Pending multi-question
+sets page one question per page (`Back`, `i of N`, `Next`, Enter advancing until
+the last page) while preserving drafts and per-question discussions across pages;
+single-question sets render unpaged without pager chrome. A user posts the
 set through the owning chat's ordinary submit callback. An accepted post
 locks the answers and folds the element to an inline summary. A rejected
 submission keeps the draft editable.

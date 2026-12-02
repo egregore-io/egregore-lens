@@ -3,12 +3,20 @@
  * shape; the concrete Ghostty VT engine is reached exclusively through
  * `wtermGhosttyAdapter`, so no other file imports `@wterm/*`.
  */
+export type TerminalStreamMode = "normal" | "safe-redraw";
+
 export type TerminalEngineOptions = {
   cols: number;
   rows: number;
   autoResize?: boolean;
   /** When false, keystrokes are not forwarded (read-only viewer). */
   writable: boolean;
+  /**
+   * VT stream normalization mode; `"safe-redraw"` strips SGR/hyperlink/REP hazards and
+   * deliberately remains active for that fallback engine instance's lifetime so it cannot
+   * re-trap mid-session.
+   */
+  streamMode?: TerminalStreamMode;
   onData(data: string): void;
   onResize?: (cols: number, rows: number) => void;
   onTitle(title: string): void;
@@ -34,6 +42,11 @@ export type TerminalEngineAdapter = {
   resizeToFit(size: TerminalViewportSize): TerminalFitResult | null;
   focus(): void;
   dispose(): void;
+  /**
+   * Resolves once any deferred paint scheduled by prior writes or resizes has completed
+   * (or the engine fails/disposes). Returns `undefined` when no deferred paint is pending.
+   */
+  waitForPendingPaint?(): Promise<void> | undefined;
   /**
    * Diagnostic snapshot of the engine's current visible grid as plain text, reconstructed
    * from the real VT cell grid (not the DOM). Used by the engine proof and by diagnostics;

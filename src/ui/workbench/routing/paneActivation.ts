@@ -4,10 +4,12 @@ import {
   findWorkbenchPane,
   getPaneContribution,
   paneContributionIdForPane,
+  regionHoldsExclusiveSurface,
   surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
+import { notifySurfaceOpenRequested } from "@/stores/workbench/layout/surfaceReveal";
 import { useWindowPort } from "@/stores/workbench/windows";
-import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import { isSlotStateAllowed, useLayoutPort } from "@/stores/workbench/layout";
 import { uiDebug } from "@/lib/uiLog";
 import type {
   OpenPaneInput,
@@ -81,17 +83,16 @@ export function requestPaneActivation(
 
 export function usePaneActivationEvents(): void {
   const windows = useWindowPort();
-  const layout = useLayoutMax();
   const tiledLayout = useLayoutPort();
   // Port identities change with every layout state update; the handler reads
   // through this ref so the window listener registers exactly once.
-  const portsRef = useRef({ layout, tiledLayout, windows });
-  portsRef.current = { layout, tiledLayout, windows };
+  const portsRef = useRef({ tiledLayout, windows });
+  portsRef.current = { tiledLayout, windows };
 
   useEffect(() => {
     const handleActivatePane = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
-      const { layout, tiledLayout, windows } = portsRef.current;
+      const { tiledLayout, windows } = portsRef.current;
       const paneId = stringValue(event.detail?.paneId);
       const fallback = stringValue(event.detail?.fallback);
       const targetId = paneId ?? fallback;
@@ -105,11 +106,73 @@ export function usePaneActivationEvents(): void {
 
       const paneInput = applyActivationOptions(pane, event.detail);
       const surfaceKind = surfaceKindForActivatedPane(targetId);
+      const explicitSlot =
+        typeof event.detail?.slot === "string" && event.detail.slot.length > 0;
+      const exclusive = Boolean(event.detail?.exclusive);
+      if (surfaceKind === "files" && !explicitSlot && !exclusive) {
+        const floatingFiles = tiledLayout.state.floating.find(
+          (overlay) =>
+            tiledLayout.state.surfaces[overlay.ref.surfaceId]?.kind === "files",
+        );
+        if (floatingFiles) {
+          tiledLayout.focusFloatingSurface(floatingFiles.id);
+          return;
+        }
+        for (const regionId of ["right", "main", "bottom"] as const) {
+          const region = tiledLayout.state.regions[regionId];
+          if (region.mode !== "open" || !region.tree) continue;
+          const existingId = surfaceIdsInTree(region.tree).find(
+            (id) => tiledLayout.state.surfaces[id]?.kind === "files",
+          );
+          if (!existingId) continue;
+          if (event.detail?.reveal === true || regionId === "main") {
+            if (
+              tiledLayout.state.maximized &&
+              tiledLayout.state.maximized.surfaceId !== existingId
+            ) {
+              tiledLayout.restoreMaximizedSurface();
+            }
+            tiledLayout.focusSurface(existingId);
+            // An explicit reveal: lifts the narrow form's stepped-aside rail
+            // (focus alone does not), without refreshing the Files bindings.
+            notifySurfaceOpenRequested({ surfaceId: existingId });
+            return;
+          }
+          tiledLayout.openSurface({
+            kind: "files",
+            placement: "tab",
+            regionAffinity: regionId,
+            title: paneInput.title,
+          });
+          return;
+        }
+        // No open region holds Files. A file click opens in the right rail,
+        // as before T-639 Slice 3 (Owner, 2026-12-02: the floating default was
+        // a regression; only Pop out floats Files): fall through to the
+        // right-rail path below, which reveals the rail's own Files tab or
+        // opens one there. Only when the active view locks the rail closed
+        // does Files open as a floating window instead.
+        // A rail the active view locks closed, or one an exclusive surface
+        // holds (Coding's Changes and Tasks), keeps its owner: Files floats.
+        const right = tiledLayout.state.regions.right;
+        const rightClaimed = right.mode === "open" && regionHoldsExclusiveSurface(tiledLayout.state.surfaces, right.tree ?? null);
+        if (!isSlotStateAllowed("right", true) || rightClaimed) {
+          uiDebug("pane-activation", `activate "${targetId}" via floating files window (right rail ${rightClaimed ? "claimed" : "locked"})`);
+          tiledLayout.openFloatingSurface({
+            kind: "files",
+            title: paneInput.title || "Files",
+            regionAffinity: "right",
+            closePolicy: "close-leaf",
+          });
+          return;
+        }
+        // The rail must not open behind another region's expanded pane.
+        if (tiledLayout.state.maximized) tiledLayout.restoreMaximizedSurface();
+      }
       if (
         surfaceKind &&
         (paneInput.slot === "right" || paneInput.slot === "bottom")
       ) {
-        const exclusive = Boolean(event.detail?.exclusive);
         uiDebug(
           "pane-activation",
           `activate "${targetId}" via surface ${surfaceKind} -> ${paneInput.slot}${exclusive ? " (exclusive)" : ""}`,
@@ -121,8 +184,9 @@ export function usePaneActivationEvents(): void {
           if (existingId) {
             // Revealing is visibility-only: generic openSurface refreshes
             // per-open context bindings and can reset the Files tab state.
-            revealSlot(paneInput.slot, layout);
+            revealSlot(paneInput.slot, tiledLayout);
             tiledLayout.focusSurface(existingId);
+            notifySurfaceOpenRequested({ surfaceId: existingId });
             return;
           }
         }
@@ -152,7 +216,7 @@ export function usePaneActivationEvents(): void {
       );
       const existingPaneId = "id" in paneInput ? paneInput.id : null;
       const activePaneId = existingPaneId ?? windows.openPane(paneInput);
-      revealSlot(paneInput.slot, layout);
+      revealSlot(paneInput.slot, tiledLayout);
       windows.focusPane(activePaneId);
     };
 
@@ -211,12 +275,11 @@ function findPane(state: WorkbenchPaneState, paneId?: string) {
 
 function revealSlot(
   slot: WorkbenchSlotId,
-  layout: ReturnType<typeof useLayoutMax>,
+  tiledLayout: ReturnType<typeof useLayoutPort>,
 ) {
   if (slot === "main") return;
-  // Ensure-open (not toggle): setSlotOpen drives the tiled region, keeps the
-  // boolean mirror fresh, and respects the active view's slot locks.
-  layout.setSlotOpen(slot, true);
+  if (!isSlotStateAllowed(slot, true)) return;
+  tiledLayout.restoreRegion(slot);
 }
 
 function stringValue(value: unknown): string | null {

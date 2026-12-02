@@ -5,6 +5,7 @@
 // keep the strongest requirement asked for. Ported from the owner's review
 // probes, plus the same class of case elsewhere in the hook.
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { createRequire } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CommentsPortError,
@@ -617,5 +618,280 @@ describe("useCommentThreads: the latch opens only with an adopted page, and stal
       else expect(hook.result.current.state.storeUnavailable).toBeNull();
       hook.unmount();
     }
+  });
+
+  it("pages past non-matching older thread pages when given a filter predicate and latches on refusal mid-loop", async () => {
+    const a = makePort();
+    const makeThread = (id: string, alias: string, state: "open" | "closed" = "closed") => ({
+      ...thread,
+      id,
+      alias,
+      state,
+    });
+    vi.mocked(a.port.listThreads)
+      .mockResolvedValueOnce({ threads: [{ thread: makeThread("t3", "TH-3", "open"), entries: [], olderEntries: null }], olderThreads: 3 })
+      .mockResolvedValueOnce({ threads: [{ thread: makeThread("t2", "TH-2"), entries: [], olderEntries: null }], olderThreads: 2 })
+      .mockResolvedValueOnce({ threads: [{ thread: makeThread("t1", "TH-1"), entries: [], olderEntries: null }], olderThreads: null });
+    const hook = renderHook(() => useCommentThreads(a.port, subjectA));
+    await waitFor(() => expect(hook.result.current.state.olderThreads).toBe(3));
+    await act(async () => {
+      await hook.result.current.loadOlderThreads((candidate) => candidate.id === "t1");
+    });
+    expect(hook.result.current.state.threads.map((item) => item.thread.id)).toEqual(["t3", "t2", "t1"]);
+    expect(hook.result.current.state.olderThreads).toBeNull();
+    expect(hook.result.current.state.loadingOlderThreads).toBe(false);
+    hook.unmount();
+
+    const b = makePort();
+    vi.mocked(b.port.listThreads)
+      .mockResolvedValueOnce({ threads: [{ thread: makeThread("t3", "TH-3", "open"), entries: [], olderEntries: null }], olderThreads: 3 })
+      .mockResolvedValueOnce({ threads: [{ thread: makeThread("t2", "TH-2"), entries: [], olderEntries: null }], olderThreads: 2 })
+      .mockRejectedValueOnce(refused());
+    const second = renderHook(() => useCommentThreads(b.port, subjectA));
+    await waitFor(() => expect(second.result.current.state.olderThreads).toBe(3));
+    await act(async () => {
+      await second.result.current.loadOlderThreads((candidate) => candidate.id === "t1");
+    });
+    expect(second.result.current.state.threads.map((item) => item.thread.id)).toEqual(["t3", "t2"]);
+    expect(second.result.current.state.loadingOlderThreads).toBe(false);
+    expectLatched(second);
+    second.unmount();
+  });
+
+  it("review control: a filtered scan does not exhaust the bridge with hidden recipient reads", async () => {
+    const { PendingInvokeRegistry } = createRequire(import.meta.url)("../../../../electron/pendingInvokes.cjs");
+    const registry = new PendingInvokeRegistry({ maxPending: 96 });
+    const a = makePort();
+    const file: CommentSubjectInput = { kind: "file", path: "/repo/review.md" };
+    const pendingIds: string[] = [];
+    vi.mocked(a.port.listThreads).mockImplementation(async (_subject, options) => {
+      const first = Math.min(111, (options?.olderThan ?? 112) - 1);
+      const count = Math.min(first, options?.threadLimit ?? 10);
+      const oldest = first - count + 1;
+      return {
+        threads: Array.from({ length: count }, (_, i) => {
+          const n = first - i;
+          return { thread: { ...thread, id: `t${n}`, alias: `TH-${n}` }, entries: [], olderEntries: null };
+        }),
+        olderThreads: oldest > 1 ? oldest : null,
+      };
+    });
+    vi.mocked(a.port.listRecipients).mockImplementation(id => new Promise((resolve, reject) => {
+      pendingIds.push(id);
+      registry.register(id, "comments.recipients_list", resolve, reject);
+    }));
+    const hook = renderHook(() => useCommentThreads(a.port, file));
+    try {
+      await waitFor(() => expect(hook.result.current.state.threads).toHaveLength(10));
+      while (pendingIds.length > 0) {
+        await act(async () => pendingIds.splice(0).forEach(id => registry.resolve(id, [])));
+      }
+      await act(async () => {
+        await hook.result.current.loadOlderThreads(candidate => candidate.id === "t1");
+      });
+      expect(hook.result.current.state.threads.at(-1)?.thread.id).toBe("t1");
+      const boardWrite = new Promise((resolve, reject) => {
+        if (registry.register("board", "action_items.update", resolve, reject)) registry.resolve("board", "ok");
+      });
+      await expect(boardWrite).resolves.toBe("ok");
+      // The matched thread's recipient read completes cleanly.
+      expect(pendingIds).toEqual(["t1"]);
+      await act(async () => pendingIds.splice(0).forEach(id => registry.resolve(id, [])));
+      expect(hook.result.current.state.threads.at(-1)?.recipientsLoaded).toBe(true);
+    } finally {
+      await act(async () => pendingIds.forEach(id => registry.resolve(id, [])));
+      hook.unmount();
+    }
+  });
+
+  it("retires an in-flight filtered scan when the active section filter switches without dropping loaded file threads", async () => {
+    const a = makePort();
+    const file: CommentSubjectInput = { kind: "file", path: "/repo/review.md" };
+    const pageTwo = deferred<{ threads: Array<{ thread: typeof thread; entries: []; olderEntries: null }>; olderThreads: number | null }>();
+    vi.mocked(a.port.listThreads)
+      .mockResolvedValueOnce({ threads: [{ thread: { ...thread, id: "t3", alias: "TH-3" }, entries: [], olderEntries: null }], olderThreads: 3 })
+      .mockResolvedValueOnce({ threads: [{ thread: { ...thread, id: "t1", alias: "TH-1" }, entries: [], olderEntries: null }], olderThreads: null })
+      .mockReturnValueOnce(pageTwo.promise)
+      .mockResolvedValue({ threads: [{ thread: { ...thread, id: "t1", alias: "TH-1" }, entries: [], olderEntries: null }], olderThreads: null });
+    const filterA = (candidate: typeof thread) => candidate.id === "t1";
+    const filterB = (candidate: typeof thread) => candidate.id === "t3";
+    const hook = renderHook(
+      ({ filter }: { filter: (candidate: typeof thread) => boolean }) => useCommentThreads(a.port, file, "panel", filter),
+      { initialProps: { filter: filterA } },
+    );
+    await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
+    act(() => {
+      void hook.result.current.loadOlderThreads(filterA);
+    });
+    expect(hook.result.current.state.loadingOlderThreads).toBe(true);
+    hook.rerender({ filter: filterB });
+    expect(hook.result.current.state.loadingOlderThreads).toBe(false);
+    await act(async () => {
+      pageTwo.resolve({ threads: [{ thread: { ...thread, id: "t2", alias: "TH-2" }, entries: [], olderEntries: null }], olderThreads: 2 });
+    });
+    // Retired scan answer is dropped and no further scan page is fetched for filterA; loaded file threads remain.
+    expect(hook.result.current.state.threads.map((item) => item.thread.id)).toEqual(["t3"]);
+    hook.unmount();
+  });
+
+  it("displays the returned first page while the older-only probe is pending", async () => {
+    const a = makePort();
+    const file: CommentSubjectInput = { kind: "file", path: "/repo/review.md" };
+    const probe = deferred<Awaited<ReturnType<CommentsPort["listThreads"]>>>();
+    vi.mocked(a.port.listThreads)
+      .mockResolvedValueOnce({ ...page, olderThreads: 2 })
+      .mockReturnValueOnce(probe.promise);
+    const keep = () => true;
+    const hook = renderHook(() => useCommentThreads(a.port, file, "panel", keep));
+    try {
+      await waitFor(() => expect(a.port.listThreads).toHaveBeenCalledTimes(2));
+      expect(hook.result.current.state.phase).toBe("ready");
+      expect(hook.result.current.state.threads.map(row => row.thread.id)).toEqual([thread.id]);
+    } finally {
+      await act(async () => probe.resolve({ threads: [], olderThreads: null }));
+      hook.unmount();
+    }
+  });
+
+  it("initial probe for section A cannot hide section B's pager", async () => {
+    const a = makePort();
+    const file: CommentSubjectInput = { kind: "file", path: "/repo/review.md" };
+    const probe = deferred<Awaited<ReturnType<CommentsPort["listThreads"]>>>();
+    const visible = { thread: { ...thread, id: "t3", alias: "TH-3" }, entries: [], olderEntries: null };
+    const older = { threads: page.threads, olderThreads: null };
+    vi.mocked(a.port.listThreads)
+      .mockResolvedValueOnce({ threads: [visible], olderThreads: 3 })
+      .mockReturnValueOnce(probe.promise)
+      .mockResolvedValue(older);
+    const aSection = (item: CommentThreadView) => item.id === "t3";
+    const bSection = (item: CommentThreadView) => item.id === "t1";
+    const hook = renderHook(({ filter }) => useCommentThreads(a.port, file, "panel", filter), {
+      initialProps: { filter: aSection },
+    });
+    await waitFor(() => expect(a.port.listThreads).toHaveBeenCalledTimes(2));
+    hook.rerender({ filter: bSection });
+    await act(async () => probe.resolve(older));
+    await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
+    expect(hook.result.current.state.olderThreads).toBe(3);
+    expect(hook.result.current.state.hasOlderMatch).not.toBe(false);
+    hook.unmount();
+  });
+
+  it("re-enriches a visible thread whose recipients changed while another section was open", async () => {
+    const a = makePort();
+    const file: CommentSubjectInput = { kind: "file", path: "/repo/review.md" };
+    vi.mocked(a.port.listThreads).mockResolvedValue({
+      threads: [{ thread: { ...thread, id: "t2", alias: "TH-2" }, entries: [], olderEntries: null }, ...page.threads],
+      olderThreads: null,
+    });
+    const aSection = (item: CommentThreadView) => item.id === "t1";
+    const bSection = (item: CommentThreadView) => item.id === "t2";
+    const hook = renderHook(({ filter }) => useCommentThreads(a.port, file, "panel", filter), {
+      initialProps: { filter: aSection },
+    });
+    const known = (id: string) => hook.result.current.state.threads.find(row => row.thread.id === id)?.membershipKnown;
+    await waitFor(() => expect(known("t1")).toBe(true));
+    hook.rerender({ filter: bSection });
+    await waitFor(() => expect(known("t2")).toBe(true));
+    await act(async () => {
+      const notify = vi.mocked(a.port.subscribe).mock.calls[0]![0];
+      notify({ subjectKind: "file", subjectKey: file.path, threadId: "t1", change: "recipient_removed" });
+    });
+    expect(known("t1")).toBe(false);
+    hook.rerender({ filter: aSection });
+    await waitFor(() => expect(known("t1")).toBe(true));
+    hook.unmount();
+  });
+
+  it("adopts inline recipients and repliers without calling listRecipients, and falls back when membership moves mid-read", async () => {
+    const a = makePort();
+    const inlineRecipient = {
+      id: "r1",
+      label: "Bravo",
+      projectId: "p1",
+      kind: "nexus-agent",
+      source: "nexus",
+      targetId: "a_bravo",
+      removed: false,
+    };
+    const inlineRemoved = {
+      id: "r2",
+      label: "Prism",
+      projectId: "p1",
+      kind: "nexus-agent",
+      source: "nexus",
+      targetId: "a_prism",
+      removed: true,
+    };
+    const inlineReplier = { via: "relay" as const, authorId: "a_bravo", label: "Bravo", lastReplyAt: 123 };
+    vi.mocked(a.port.listThreads).mockResolvedValueOnce({
+      threads: [
+        {
+          thread,
+          entries: [entry],
+          olderEntries: null,
+          recipients: [inlineRecipient, inlineRemoved],
+          repliers: [inlineReplier],
+        },
+      ],
+      olderThreads: null,
+    });
+    const hook = renderHook(() => useCommentThreads(a.port, subjectA));
+    await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
+    const row = hook.result.current.state.threads[0]!;
+    expect(row.recipientsLoaded).toBe(true);
+    expect(row.membershipKnown).toBe(true);
+    expect(row.removalsKnown).toBe(true);
+    expect(row.recipients).toEqual([inlineRecipient]);
+    expect(row.removedRecipients).toEqual([inlineRemoved]);
+    expect(row.repliers).toEqual([inlineReplier]);
+    expect(a.port.listRecipients).not.toHaveBeenCalled();
+    hook.unmount();
+
+    // If a membership event arrives while listThreads is in flight, inline recipients are not trusted.
+    const b = makePort();
+    const pendingList = deferred<Awaited<ReturnType<CommentsPort["listThreads"]>>>();
+    vi.mocked(b.port.listThreads).mockReturnValueOnce(pendingList.promise);
+    const second = renderHook(() => useCommentThreads(b.port, subjectA));
+    await waitFor(() => expect(b.port.listThreads).toHaveBeenCalledTimes(1));
+    act(() => {
+      const notify = vi.mocked(b.port.subscribe).mock.calls[0]![0];
+      notify({ subjectKind: "task", subjectKey: subjectA.taskId, threadId: thread.id, change: "recipient_added" });
+    });
+    await act(async () => {
+      pendingList.resolve({
+        threads: [{ thread, entries: [entry], olderEntries: null, recipients: [inlineRecipient], repliers: [] }],
+        olderThreads: null,
+      });
+    });
+    await waitFor(() => expect(b.port.listRecipients).toHaveBeenCalledWith(thread.id));
+    second.unmount();
+  });
+
+  it("filtered loadOlderThreads uses 50-thread pages and clears loadingOlderThreads before pending probe resolves", async () => {
+    const a = makePort();
+    const file: CommentSubjectInput = { kind: "file", path: "/repo/review.md" };
+    const probe = deferred<Awaited<ReturnType<CommentsPort["listThreads"]>>>();
+    const filter = (candidate: CommentThreadView) => candidate.id === "t2";
+    vi.mocked(a.port.listThreads)
+      .mockResolvedValueOnce({ threads: [{ thread: { ...thread, id: "t3", alias: "TH-3" }, entries: [], olderEntries: null }], olderThreads: 3 })
+      .mockResolvedValueOnce({ threads: [{ thread: { ...thread, id: "t2", alias: "TH-2" }, entries: [], olderEntries: null }], olderThreads: 2 })
+      .mockResolvedValueOnce({ threads: [{ thread: { ...thread, id: "t2", alias: "TH-2" }, entries: [], olderEntries: null }], olderThreads: 2 })
+      .mockReturnValueOnce(probe.promise);
+    const hook = renderHook(() => useCommentThreads(a.port, file, "panel", filter));
+    await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
+    await waitFor(() => expect(a.port.listThreads).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      await hook.result.current.loadOlderThreads(filter);
+    });
+    // Filtered older page requested threadLimit=50 and cleared loadingOlderThreads while probe is still pending.
+    expect(vi.mocked(a.port.listThreads).mock.calls[2]?.[1]).toMatchObject({ threadLimit: 50, olderThan: 3 });
+    expect(hook.result.current.state.loadingOlderThreads).toBe(false);
+    expect(hook.result.current.state.threads.map((item) => item.thread.id)).toEqual(["t3", "t2"]);
+
+    await act(async () => probe.resolve({ threads: [], olderThreads: null }));
+    await waitFor(() => expect(hook.result.current.state.hasOlderMatch).toBe(false));
+    hook.unmount();
   });
 });

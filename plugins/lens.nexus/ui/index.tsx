@@ -1,6 +1,7 @@
 // lens.nexus — the plugin UI entry (contract §2: one default export, one
 // activate(ctx); the manifest declares EXISTENCE, this module binds
 // BEHAVIOR).
+import { inspectGestureDetail, mainInspectLane } from "./inspectGesture";
 import "./nexus.css";
 import "./compactionStrip.css";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
@@ -232,26 +233,27 @@ const plugin: LensPlugin = {
       // that stale value hijacked egregore sessions' ⓘ into the agent brief
       // (Owner, 2026-07-05). The kernel stamps the active main contribution
       // id on the gesture; anything else is not ours.
-      const mainId =
-        event instanceof CustomEvent
-          ? (event.detail as { mainContributionId?: string | null } | null)
-              ?.mainContributionId
-          : null;
-      if (mainId !== "nexus-conversation") return;
-      const lane = ui.activeLane();
+      // The lane is the main pane's own (the gesture names it), never the
+      // global activeLane(): a side or floating chat can be the active one
+      // while the header belongs to main (Bravo, 2026-12-02).
+      const lane = mainInspectLane(inspectGestureDetail(event));
       if (!lane) return;
       if (lane.mode === "thread") {
         // Thread lanes get the THREAD brief — same shared renderer, thread
         // contract (traffic strip + Members tab), never the agent brief.
         event.preventDefault();
-        ui.openThreadBrief(lane.target);
+        ui.openThreadBrief(lane.target, lane.gatewayUrl);
         return;
       }
-      if (lane.mode !== "session" && lane.mode !== "dm") return;
       event.preventDefault();
       // ⓘ = the session brief (Owner 2026-07-05): a dedicated inspector
       // surface in the right rail, not a view of the side chat.
-      ui.openAgentBrief(lane.target, lane.agentId && lane.sessionId ? { agentId: lane.agentId, sessionId: lane.sessionId } : undefined);
+      ui.openAgentBrief(
+        lane.target,
+        lane.agentId && lane.sessionId
+          ? { agentId: lane.agentId, sessionId: lane.sessionId, ...(lane.gatewayUrl ? { gatewayUrl: lane.gatewayUrl } : {}) }
+          : undefined,
+      );
     };
     window.addEventListener("lens:session-inspect", onSessionInspect);
     unlistenOpenLane = () => {
@@ -314,7 +316,12 @@ const plugin: LensPlugin = {
         store: ui.store,
         messages: loadedMessagesOf(ui),
         // A full message id written anywhere is read by id (the existing read_message verb).
-        readMessage: (id) => ctx.backend.invoke("read_message", { id }),
+        readMessage: (id, expectedGatewayUrl, expectedSourceGeneration) =>
+          ctx.backend.invoke("read_message", {
+            id,
+            ...(expectedGatewayUrl ? { expectedGatewayUrl } : {}),
+            ...(expectedSourceGeneration ? { expectedSourceGeneration } : {}),
+          }),
         agentPeek: ui,
         channelPeek: ui,
       });

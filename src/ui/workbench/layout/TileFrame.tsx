@@ -12,6 +12,7 @@ import { SurfaceMark } from "@/ui/workbench/frame/SurfaceMark";
 import { surfaceFramePolicyFor } from "@/ui/workbench/frame/surfaceFrameLayout";
 import type { SurfacePlacement } from "@/ui/workbench/frame/surfaceHeader";
 import { cn } from "@/lib/utils";
+import { CompanionControls } from "@/ui/workbench/frame/CompanionControls";
 
 // The tile's frame: the ONE surface frame (frame/SurfaceFrame) in a tiled
 // placement. It knows nothing about the surface's feature internals; the
@@ -27,6 +28,7 @@ export function TileFrame({
   seat = "tile",
   expanded,
   onFocus,
+  companionOf,
   children,
 }: {
   chrome?: RegionChromeContract;
@@ -41,6 +43,8 @@ export function TileFrame({
   /** Drawn in the expand (maximize) layer. */
   expanded?: boolean;
   onFocus: () => void;
+  /** v23 rail pair: this pane is the companion of that split (Swap and ×). */
+  companionOf?: string;
   children: ReactNode;
 }) {
   const handleMouseDownCapture = (event: ReactMouseEvent<HTMLElement>) => {
@@ -51,10 +55,12 @@ export function TileFrame({
   // Alone in main (header seat) the body keeps the surface's declared inset.
   const bodyOffset =
     seat === "header" && regionId === "main" && mainSurfaceHeaderInset(surface) === "offset";
-  // A frame that draws its own row under the app header must clear it: a
-  // pane of a split in main (whatever its inset), and the expand layer.
-  const frameOffset =
-    seat === "tile" && (regionId === "main" || expanded === true);
+  // The expand layer draws its own row under the app header and must clear
+  // it. A pane of a split in main no longer does (gate 1 fix 3): the app
+  // header draws nothing over a split centre (its title slot is empty and the
+  // window controls live in the title bar), so the tile's row starts at the
+  // top of the plate instead of under an empty band.
+  const frameOffset = seat === "tile" && expanded === true;
   // Only the lone under-header body in main sits beneath the floating app header.
   const underAppHeader =
     seat === "header" && regionId === "main" && !bodyOffset;
@@ -66,6 +72,11 @@ export function TileFrame({
       defaultMark={<SurfaceMark surface={surface} />}
       seat={seat}
       underAppHeader={underAppHeader}
+      companionControls={
+        companionOf ? (
+          <CompanionControls port={port} splitId={companionOf} surfaceId={surface.id} />
+        ) : undefined
+      }
       policy={(decl) =>
         surfaceFramePolicyFor({ port, surface, placement, decl, expanded })
       }

@@ -8,6 +8,7 @@ import {
   resolvedColorKnobs,
   type AppearanceKnobs,
   type AppearanceSettings,
+  type SurfaceFinish,
   type ThemeMode,
 } from "@/lib/appearance";
 import type { ThemePresetMeta } from "@/runtime";
@@ -187,6 +188,10 @@ export function AppearancePage() {
 
             <SettingsCard label="Layout">
               <div className="lens-settings-card-rows">
+                <SurfaceFinishRow
+                  value={appearance.surface}
+                  onChange={(surface) => updateAppearance({ surface })}
+                />
                 <ToggleRow
                   label="Translucent sidebar"
                   checked={appearance.translucentSidebar}
@@ -542,6 +547,47 @@ function CodePreview({ appearance }: { appearance: AppearanceSettings }) {
       <div className="lens-settings-preview-grid">
         <PreviewPane danger appearance={appearance} />
         <PreviewPane appearance={appearance} />
+      </div>
+    </div>
+  );
+}
+
+const SURFACE_OPTIONS: ReadonlyArray<{ value: SurfaceFinish; label: string }> = [
+  { value: "glass", label: "Glass" },
+  { value: "matte", label: "Matte" },
+];
+
+// Surface Finish (v23): Glass = translucent plates on a lit stage; Matte = the
+// same plates, flat and solid.
+function SurfaceFinishRow({
+  value,
+  onChange,
+}: {
+  value: SurfaceFinish;
+  onChange: (value: SurfaceFinish) => void;
+}) {
+  return (
+    <div className="lens-settings-surface-row">
+      <span className="lens-settings-surface-label">Surface finish</span>
+      <div
+        className="lens-settings-theme-button-group"
+        role="group"
+        aria-label="Surface finish"
+      >
+        {SURFACE_OPTIONS.map(({ value: option, label }) => (
+          <Button
+            key={option}
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => onChange(option)}
+            aria-pressed={value === option}
+            className="lens-settings-theme-button"
+            data-testid={`appearance-surface-${option}`}
+          >
+            <span>{label}</span>
+          </Button>
+        ))}
       </div>
     </div>
   );

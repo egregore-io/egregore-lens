@@ -181,9 +181,11 @@ describe("keeping the open panel on its thread", () => {
   });
 });
 
-it("leaves a drifted list item off Source lines while its whole-list thread stays on the gutter", () => {
+it("keeps a drifted (outdated) list item visible on Source lines and opens its thread from the change log", () => {
   const marks = [mark("TH-1", { block: "list_item", state: "drifted" }), mark("TH-2", { block: "list" })];
-  expect(codeLineThreads(marks).map(thread => thread.alias)).toEqual(["TH-2"]);
+  const threads = codeLineThreads(marks);
+  expect(threads.map(thread => thread.alias)).toEqual(["TH-1", "TH-2"]);
+  expect(threads[0]!.label).toContain("outdated");
   expect(syncedCodeLineFocus({ focus: { kind: "thread", path: PATH, threadAlias: "TH-1" },
-    path: PATH, contents: CONTENTS, marks, kind: "block" })).toBeNull();
+    path: PATH, contents: CONTENTS, marks, kind: "block" })).toMatchObject({ kind: "place", threadAlias: "TH-1" });
 });

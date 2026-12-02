@@ -15,6 +15,7 @@ import {
   PanelRight,
   Plus,
   X,
+  Pin,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -27,7 +28,11 @@ import {
 } from "@/ui/design/primitives";
 import { useProfilePort } from "@/stores/ai/profiles";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
-import { isLeftRailToggleLocked, useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import {
+  isLeftRailToggleLocked,
+  isSlotStateAllowed,
+  useLayoutPort,
+} from "@/stores/workbench/layout";
 import { setRailShellMode, useRailShell } from "@/stores/workbench/railShell";
 import {
   appHeaderStyleVars,
@@ -50,11 +55,15 @@ import {
   useWorkbenchViewSlotLocks,
 } from "@/ui/workbench/routing";
 import { SurfaceFrameHeaderSeat } from "@/ui/workbench/frame/SurfaceFrameHeaderSeat";
+import { useSurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
+import { SurfaceFrameRailSeat, railStripSeatSurface } from "@/ui/workbench/frame/SurfaceFrameRailSeat";
 import { SurfaceTabStripMenu, useRailTabKeepOpen } from "@/ui/workbench/frame/SurfaceTabMenu";
 import { runSurfaceFrameAction } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import { paneTabShortcutTarget, paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
 import type { LayoutPort } from "@/ports";
 import { HeaderNavigationControls } from "./header/HeaderNavigationControls";
+import { TitlebarPortal } from "./titlebarSlots";
+import { useNavigationHotkeys } from "./useNavigationHotkeys";
 import { HeaderSideControls } from "./header/HeaderSideControls";
 import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
 import {
@@ -68,6 +77,8 @@ import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
 import { newPanePickerOpenInput } from "./newPanePickerOpenInput";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import "./chrome.css";
+import { requestNarrowRightRailHide, useNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
+import { notifySurfaceOpenRequested } from "@/stores/workbench/layout/surfaceReveal";
 
 // Window-spanning top bar at the Shell level (above the layout tree). One
 // continuous strip across rail + content + side, so the rail controls
@@ -88,7 +99,6 @@ export function AppHeader() {
   const { activeProfile, profiles } = profilePort;
   const layout = useLayoutPort();
   const layoutCommands = useLayoutCommands(layout);
-  const { setSlotOpen } = useLayoutMax();
 
   const leftRegion = layout.state.regions.left;
   const rightRegion = layout.state.regions.right;
@@ -97,7 +107,10 @@ export function AppHeader() {
     [layout.state],
   );
   const railOpen = leftRegion.mode === "open";
-  const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null;
+  // A rail stepped aside by the narrow form reads as closed here: its toggle
+  // reveals it and no seated control acts on a pane that is not on screen.
+  const rightStashed = useNarrowRightRailStashed();
+  const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null && !rightStashed;
 
   // THE header contract: title + right-zone items follow the active MAIN
   // surface's contribution. Settings/picker/etc. declare nothing, so the
@@ -118,7 +131,17 @@ export function AppHeader() {
     : null;
   const mainPane = mainSurface ? surfaceToPane(mainSurface, true) : null;
   const mainContribution = mainPane ? resolvePaneContribution(mainPane) : null;
-  const mainContributionId = mainPane ? paneContributionIdForPane(mainPane) : null;
+  // The ⓘ / rail-toggle inspect gesture names the main surface's own
+  // contribution: an extension surface by its extensionSurfaceId (e.g.
+  // "nexus-conversation", which the Nexus plugin claims). The pane bridge
+  // reports every extension surface as "extension", so no plugin ever claimed
+  // the gesture and the brief did not open (Owner, 2026-12-02).
+  const mainContributionId =
+    mainSurface?.kind === "extension" && mainSurface.extensionSurfaceId
+      ? mainSurface.extensionSurfaceId
+      : mainPane
+        ? paneContributionIdForPane(mainPane)
+        : null;
   const mainPaneSessionId =
     mainPane?.kind === "chat"
       ? resolveChatPaneSessionId({
@@ -161,9 +184,19 @@ export function AppHeader() {
   const openNewPanePickerSurface = useCallback(() => {
     layout.openSurface(newPanePickerOpenInput(mainSurface));
   }, [layout, mainSurface]);
-  // setSlotOpen drives the tiled region and keeps the legacy boolean mirror
-  // in sync (and consults the active view's slot locks).
+  // Tiled regions are the single source of truth; consult slot locks before
+  // opening or closing a region.
+  const narrowShell = useRailShell().narrow === true;
   const onToggleSide = () => {
+    if (rightStashed) {
+      notifySurfaceOpenRequested({ regionId: "right" });
+      return;
+    }
+    // Narrow: Hide only steps the overlay aside; the region and its panes stay.
+    if (narrowShell && sideOpen) {
+      requestNarrowRightRailHide();
+      return;
+    }
     // Opening the rail lands on the session brief for session-backed chats.
     // Extension chat surfaces receive the same cancelable inspect gesture so
     // their owning plugin can open its own brief without core naming it.
@@ -176,6 +209,10 @@ export function AppHeader() {
         detail: {
           mainContributionId,
           mainPanePresentation: mainPane?.presentation ?? null,
+          // The gesture is for THIS main pane: claimants read its identity
+          // here, never a global "last active" lane (Bravo, 2026-12-02).
+          mainSurfaceId: mainSurface?.id ?? null,
+          mainSurfaceParams: mainSurface?.params ?? null,
         },
       });
       window.dispatchEvent(event);
@@ -194,7 +231,8 @@ export function AppHeader() {
         openNewPanePickerSurface();
         return;
       }
-      setSlotOpen("right", true);
+      if (!isSlotStateAllowed("right", true)) return;
+      layout.restoreRegion("right");
       // Forcing the rail open onto an EMPTY region lands on the New-pane
       // picker (Owner, 2026-07-05) — an open region with nothing in it reads
       // as broken.
@@ -203,7 +241,9 @@ export function AppHeader() {
       }
       return;
     }
-    setSlotOpen("right", false);
+    if (isSlotStateAllowed("right", false)) {
+      layout.closeRegion("right");
+    }
   };
   const slotLocks = useWorkbenchViewSlotLocks();
   const railShell = useRailShell();
@@ -214,8 +254,9 @@ export function AppHeader() {
   const onToggleRail = () => {
     if (leftRailLocked) return;
     if (!railOpen) {
+      if (!isSlotStateAllowed("left", true)) return;
       setRailShellMode("expanded");
-      setSlotOpen("left", true);
+      layout.restoreRegion("left");
       return;
     }
     setRailShellMode(railShell.mode === "expanded" ? "spine" : "expanded");
@@ -270,6 +311,8 @@ export function AppHeader() {
       detail: {
         mainContributionId,
         mainPanePresentation: mainPane?.presentation ?? null,
+        mainSurfaceId: mainSurface?.id ?? null,
+        mainSurfaceParams: mainSurface?.params ?? null,
       },
     });
     window.dispatchEvent(event);
@@ -279,6 +322,8 @@ export function AppHeader() {
   }, [
     activeSessionIdentity,
     mainContributionId,
+    mainSurface?.id,
+    mainSurface?.params,
     mainPaneSessionId,
     mainPane?.presentation,
     openSessionBriefSurface,
@@ -291,6 +336,7 @@ export function AppHeader() {
     back,
     forward,
   } = useNavigation();
+  useNavigationHotkeys({ canGoBack, canGoForward, back, forward });
   const emitMarketplaceEvent = useCallback(
     (name: string, detail?: Record<string, unknown>) => {
       if (typeof window === "undefined") return;
@@ -350,6 +396,9 @@ export function AppHeader() {
     : rightSurfaces
   ).filter((surface) => surface.presentation !== "inspector");
   // The strip renders with panes open OR whenever a session owns main — the
+  // v23 rail header: a lone rail pane's row sits at the end of the tab strip
+  // (TiledRegion seats it there, so the pane draws no row of its own).
+  const railSeatSurface = sideOpen ? railStripSeatSurface(layout) : null;
   // ⓘ must be reachable on a session even when the right region is closed
   // (its default state); it stays absent on non-session views with no panes.
   const rightPaneTabs =
@@ -371,6 +420,7 @@ export function AppHeader() {
         onOpenSession={() => {
           if (inspectorSurface) {
             layout.focusSurface(inspectorSurface.id);
+            notifySurfaceOpenRequested({ surfaceId: inspectorSurface.id });
             return;
           }
           inspectSession();
@@ -379,6 +429,9 @@ export function AppHeader() {
         sessionSurfaceId={inspectorSurface?.id ?? null}
         sessionAvailable={inspectAvailable}
         onSelect={(id) => {
+          // Choosing a rail tab is an explicit reveal (the narrow form brings
+          // a stepped-aside rail back), unlike incidental focus.
+          notifySurfaceOpenRequested({ surfaceId: id });
           // Re-clicking the ALREADY-ACTIVE tab of an extension pane is an
           // INSPECT gesture (the side-panel tab chip drills into the pane's
           // subject, e.g. an agent brief). Generic contract — the event
@@ -432,15 +485,17 @@ export function AppHeader() {
         >
           <div aria-hidden="true" className="lens-header-divider" />
           <div className="lens-header-edge-slot lens-header-edge-slot-start">
-            <HeaderNavigationControls
-              canGoBack={canGoBack}
-              canGoForward={canGoForward}
-              onBack={back}
-              onForward={forward}
-              onToggleRail={onToggleRail}
-              railOpen={railPanelExpanded}
-              railToggleDisabled={leftRailLocked}
-            />
+            <TitlebarPortal slot="start">
+              <HeaderNavigationControls
+                canGoBack={canGoBack}
+                canGoForward={canGoForward}
+                onBack={back}
+                onForward={forward}
+                onToggleRail={onToggleRail}
+                railOpen={railPanelExpanded}
+                railToggleDisabled={leftRailLocked}
+              />
+            </TitlebarPortal>
           </div>
 
           <div className="lens-header-main-strip lens-header-main-strip-padded">
@@ -478,15 +533,17 @@ export function AppHeader() {
         style={headerStyle}
       >
         <div className="lens-header-edge-slot lens-header-edge-slot-start">
-          <HeaderNavigationControls
-            canGoBack={canGoBack}
-            canGoForward={canGoForward}
-            onBack={back}
-            onForward={forward}
-            onToggleRail={onToggleRail}
-            railOpen={railPanelExpanded}
-            railToggleDisabled={leftRailLocked}
-          />
+          <TitlebarPortal slot="start">
+            <HeaderNavigationControls
+              canGoBack={canGoBack}
+              canGoForward={canGoForward}
+              onBack={back}
+              onForward={forward}
+              onToggleRail={onToggleRail}
+              railOpen={railPanelExpanded}
+              railToggleDisabled={leftRailLocked}
+            />
+          </TitlebarPortal>
         </div>
       </div>
     );
@@ -598,15 +655,17 @@ export function AppHeader() {
             via --rail-width so the title lands at the rail's right edge
             (matching the panel boundary below). When closed, the section
             collapses to fit-content and the title hugs the nav buttons. */}
-          <HeaderNavigationControls
-            canGoBack={canGoBack}
-            canGoForward={canGoForward}
-            onBack={back}
-            onForward={forward}
-            onToggleRail={onToggleRail}
-            railOpen={railPanelExpanded}
-            railToggleDisabled={leftRailLocked}
-          />
+          <TitlebarPortal slot="start">
+            <HeaderNavigationControls
+              canGoBack={canGoBack}
+              canGoForward={canGoForward}
+              onBack={back}
+              onForward={forward}
+              onToggleRail={onToggleRail}
+              railOpen={railPanelExpanded}
+              railToggleDisabled={leftRailLocked}
+            />
+          </TitlebarPortal>
         </div>
 
         <div className="lens-header-main-strip">
@@ -627,6 +686,30 @@ export function AppHeader() {
                   </div>
                 }
                 extraTools={mainRightControls}
+                beforeCapsule={
+                  inspectAvailable ? (
+                    // v23 A-003: the chat's ⓘ Brief, right of the header,
+                    // washed while the Brief is the rail's showing tab.
+                    <IconButton
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      className="lens-header-button lens-header-brief-button"
+                      aria-label="Session brief"
+                      aria-pressed={inspectorActive}
+                      title="Session brief"
+                      data-active={inspectorActive ? "true" : undefined}
+                      onClick={() => {
+                        if (inspectorSurface) {
+                          layout.focusSurface(inspectorSurface.id);
+                          notifySurfaceOpenRequested({ surfaceId: inspectorSurface.id });
+                        } else inspectSession();
+                      }}
+                    >
+                      <Info className="lens-shell-glyph-sm" />
+                    </IconButton>
+                  ) : undefined
+                }
               />
             </div>
           ) : mainSplit ? null : (
@@ -681,6 +764,11 @@ export function AppHeader() {
             sideOpen={sideOpen}
           >
             {rightPaneTabs}
+            {railSeatSurface ? (
+              <div className="lens-header-rail-seat">
+                <SurfaceFrameRailSeat surface={railSeatSurface} port={layout} />
+              </div>
+            ) : null}
           </HeaderSideControls>
         )}
       </div>
@@ -745,25 +833,28 @@ function HeaderEditorTabs({
           ref={strip}
           className="lens-header-side-tabs"
         >
-          <Button
-            {...paneTabShortcutTarget(sessionSurfaceId)}
-            data-frame-shortcut-owner={sessionSurfaceId ?? ""}
-            aria-selected={exclusive ? undefined : sessionActive}
-            aria-label="Session"
-            disabled={!sessionAvailable}
-            onClick={onOpenSession}
-            role={exclusive ? undefined : "tab"}
-            title={
-              sessionAvailable
-                ? "Session brief"
-                : "Session brief — open a session first"
-            }
-            variant={sessionActive ? "primary" : "ghost"}
-          >
-            <span className="lens-header-pane-tab-label">
-              <Info aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0" />
-            </span>
-          </Button>
+          {/* v23 Brief mini tab (B-077): ⓘ only, first, never closable. It is
+              offered only while the main window is a chat (or the Brief is
+              already showing); on other screens it is not in the strip. */}
+          {sessionAvailable || sessionActive ? (
+            <Button
+              {...paneTabShortcutTarget(sessionSurfaceId)}
+              data-frame-shortcut-owner={sessionSurfaceId ?? ""}
+              aria-selected={exclusive ? undefined : sessionActive}
+              aria-label="Session"
+              className="lens-header-brief-tab"
+              disabled={!sessionAvailable}
+              onClick={onOpenSession}
+              role={exclusive ? undefined : "tab"}
+              title="Session brief"
+              variant="ghost"
+              data-active={sessionActive ? "true" : undefined}
+            >
+              <span className="lens-header-pane-tab-label">
+                <Info aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0" />
+              </span>
+            </Button>
+          ) : null}
           {panes.map((pane) => {
             const surface = surfaces.find(
               (candidate) => candidate.id === (pane.surfaceId ?? pane.id),
@@ -818,6 +909,7 @@ function HeaderPaneTab({
   onSelect: (id: string) => void;
 }) {
   const keepOpen = useRailTabKeepOpen(surface, port);
+  const kept = useSurfaceHeaderDeclaration(surface?.id ?? "")?.keepOpen?.kept === true;
   return (
     <Button
       {...paneTabShortcutTarget(pane.surfaceId ?? pane.id)}
@@ -830,17 +922,22 @@ function HeaderPaneTab({
       role={exclusive ? undefined : "tab"}
       variant={isActive ? "primary" : "ghost"}
     >
-      <HeaderPaneTabLabel pane={pane} onClose={onClose} />
+      <HeaderPaneTabLabel pane={pane} onClose={onClose} kept={kept} />
     </Button>
   );
 }
 
+// v23 (B-076): a tab keeps its leading kind icon, shows a pin mark when it
+// is kept open, and has its own close after the title (on hover and on the
+// showing tab) instead of swapping the icon for a close.
 function HeaderPaneTabLabel({
   pane,
   onClose,
+  kept = false,
 }: {
   pane: WorkbenchPane;
   onClose: (pane: WorkbenchPane) => void;
+  kept?: boolean;
 }) {
   const contribution = resolvePaneContribution(pane);
   const Icon = headerPaneIcon(contribution?.id, contribution?.Icon);
@@ -851,8 +948,12 @@ function HeaderPaneTabLabel({
         <Icon
           aria-hidden="true"
           className="lens-shell-glyph-sm u-shrink-0 lens-tab-glyph"
-          data-swap={closable ? "true" : "false"}
+          data-swap="false"
         />
+      ) : null}
+      <span className="u-truncate">{pane.title}</span>
+      {kept ? (
+        <Pin aria-label="Kept open" className="lens-tab-kept u-shrink-0" />
       ) : null}
       {closable ? (
         <span
@@ -870,7 +971,6 @@ function HeaderPaneTabLabel({
           <X className="lens-shell-glyph-sm" />
         </span>
       ) : null}
-      <span className="u-truncate">{pane.title}</span>
     </span>
   );
 }

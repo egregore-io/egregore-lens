@@ -18,6 +18,7 @@ export function SurfaceFrameHeaderSeat({
   port,
   identityFallback,
   extraTools,
+  beforeCapsule,
 }: {
   surface: SurfaceInstance;
   port: LayoutPort;
@@ -25,6 +26,8 @@ export function SurfaceFrameHeaderSeat({
   identityFallback?: ReactNode;
   /** The existing right-zone controls, drawn when the surface declares nothing. */
   extraTools?: ReactNode;
+  /** Drawn just before the corner capsule (v23: the chat's ⓘ Brief). */
+  beforeCapsule?: ReactNode;
 }) {
   const decl = useSurfaceHeaderDeclaration(surface.id);
   const input = surfaceFramePolicyFor({ port, surface, placement: "main", decl });
@@ -44,6 +47,7 @@ export function SurfaceFrameHeaderSeat({
       menuActions={menuActions}
       identityFallback={identityFallback}
       extraTools={decl ? undefined : extraTools}
+      beforeCapsule={beforeCapsule}
       onTitleDoubleClick={expand ? () => expand.run() : undefined}
     />
   );

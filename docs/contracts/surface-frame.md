@@ -27,6 +27,18 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
 - A surface alone in main has its row seated in the app header's title
   slot (H0's seat). A pane of a split in main draws its own row under the
   header. The app header's title slot is empty while main is split.
+- v23 rail header: the right rail's tab strip is its header. A lone rail
+  pane (no pair, not expanded) has its row seated at the end of the strip,
+  without its identity (the tab names it): the pane's items, then the
+  corner capsule. It draws no second row of its own. When two rail panes
+  are paired in a split, each draws its own row; an expanded rail pane
+  draws its own row too, so Restore is on it.
+- v23 rail pair: Split right / Split down in the right rail pair the pane
+  with another open tab of its stack (the next, else the previous) instead
+  of opening a copy; with no other tab the second pane is the New pane
+  picker. The second pane (the companion) carries Swap (trade with the
+  showing tab beside it) and × (back to the tab strip; it is not closed).
+  The rail widens while the pair sits side by side.
 - A surface never draws expand, split, pop out, dock or close.
 
 ## Invariants
@@ -42,15 +54,20 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    | Action | main | split | rail | popped out | window |
    | --- | --- | --- | --- | --- | --- |
    | Expand (Restore while expanded) | row | row | row | – | OS |
-   | Split right / down | menu | menu | menu | – | – |
+   | Split right | row | row | row | – | – |
+   | Split down | menu | menu | menu | – | – |
    | Move to center | – | menu | menu | – | – |
    | Move to right rail | menu | menu | – | – | – |
-   | Pop out | menu | menu | row | here | – |
+   | Pop out | row | row | row | here | – |
    | Pop out to its own window | disabled | disabled | disabled | – | here |
    | Copy link | menu | menu | menu | – | – |
    | Keep tab open | – | – | menu | – | – |
    | Close | row | row | row | row (puts it back) | OS |
    | Close others | menu | menu | menu | – | – |
+
+   "row" = drawn in the corner capsule as well as listed in ⋯. The v23
+   capsule order is the same everywhere: Split right, Expand, Pop out, ⋯,
+   Close; an action that cannot apply here is left out of the capsule.
 
    A row that cannot apply stays in the menu, greyed, with the reason in
    place of the key ("main lane stays open", "one ticket per rail", "no
@@ -71,12 +88,17 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    explicit Close dismisses it. A locked occupant keeps its slot.
    Pop out makes the floating pane active and focuses its frame. Escape
    or Ctrl+W there returns the pane and focuses its frame in the origin.
-4. **Hidden at rest.** On a fine pointer, general controls keep their space
-   at zero opacity. Hovering the header strip reveals them. Moving the
-   pointer into the pane body hides them unless a control in the strip has
-   keyboard focus or its More menu is open. The same rule applies when
-   the strip sits in the app header. Touch devices always show the controls,
-   and a popped-out surface always shows its Close button.
+4. **Folded into the corner at rest (v23 corner capsule).** On a fine
+   pointer the general controls are folded into three faint dots at the
+   row's top-right corner. The pointer at that corner, keyboard focus on one
+   of its controls, or its open More menu grows the dots into the capsule
+   (a soft overshoot, the icons arriving one after another); it folds back
+   when none of those holds. Hovering the rest of the header, or the pane
+   body, does not open it. The controls stay in the tab order, so Tab
+   reaches them. The same rule applies when the strip sits in the app
+   header. Reduced motion keeps the states and drops the animation. Touch
+   devices always show the capsule open, and a popped-out surface always
+   shows its Close button.
 5. **Items always shown, muted.** A surface's own items are never hidden
    at rest.
 6. **Folding by the row's own width**, not the window's: ≤520 the crumb

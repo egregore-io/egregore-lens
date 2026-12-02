@@ -12,7 +12,6 @@ import {
 import { nativeListen } from "../transports/nativeEvents";
 import {
   getPathForFile,
-  openNativePaneWindow,
   pickImageFilePath,
   pickFolderPath,
   runNativeWindowCommand,
@@ -42,7 +41,6 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       supportsWorkspaceFiles: hasBackendBridge(),
       supportsExternalEditor: hasBackendBridge(),
       supportsFloatingWindows: true,
-      supportsNativePaneWindows: hasElectronBridge() || isTauriRuntime(),
       supportsNativeWindowControls: hasElectronBridge() || isTauriRuntime(),
       supportsFolderPicker: hasElectronBridge(),
       supportsDisplayShapeIndex: hasBackendBridge(),
@@ -198,6 +196,11 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       recordReceipt: domain.recordCommentReceipt,
       observeFile: domain.observeCommentFile,
       listFileChanges: domain.listCommentFileChanges,
+      getFileOwner: domain.getCommentFileOwner,
+      setFileOwner: domain.setCommentFileOwner,
+      listFileUnsent: domain.listCommentFileUnsent,
+      prepareDeliveryBatch: domain.prepareCommentDeliveryBatch,
+      recordBatchReceipt: domain.recordCommentBatchReceipt,
     },
     profiles: {
       list: domain.listProfiles,
@@ -280,7 +283,6 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       getPathForFile,
       writeImageAttachment,
       runNativeWindowCommand,
-      openNativePaneWindow,
     },
     artifacts: {
       registerArtifactRoot,

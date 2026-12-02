@@ -163,8 +163,16 @@ function OverviewGrid({ main, below, rail, railId }: {
     x: number;
     lastX: number;
     width: number;
+    handle: HTMLElement | null;
     rafId: number | null;
   } | null>(null);
+  const applyLiveRailWidth = (next: number, handle?: HTMLElement | null) => {
+    gridRef.current?.style.setProperty("--overview-rail-width", `${next}px`);
+    if (handle) {
+      handle.setAttribute("aria-valuenow", String(next));
+      handle.setAttribute("aria-valuetext", `${next} pixels`);
+    }
+  };
   useEffect(() => {
     return () => {
       const active = drag.current;
@@ -174,9 +182,9 @@ function OverviewGrid({ main, below, rail, railId }: {
       drag.current = null;
     };
   }, []);
-  const save = (next: number) => {
+  const save = (next: number, handle?: HTMLElement | null) => {
     const bounded = clampRailWidth(next);
-    gridRef.current?.style.setProperty("--overview-rail-width", `${bounded}px`);
+    applyLiveRailWidth(bounded, handle);
     setWidth(bounded);
     try {
       overviewStorage.writeJson(RAIL_WIDTH_KEY, bounded);
@@ -213,9 +221,9 @@ function OverviewGrid({ main, below, rail, railId }: {
           onKeyDown={(event) => {
             if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
             event.preventDefault();
-            save(width + (event.key === "ArrowLeft" ? 16 : -16));
+            save(width + (event.key === "ArrowLeft" ? 16 : -16), event.currentTarget);
           }}
-          onDoubleClick={() => save(RAIL_DEFAULT)}
+          onDoubleClick={(event) => save(RAIL_DEFAULT, event.currentTarget)}
           onPointerDown={(event) => {
             if (event.button !== 0 || drag.current) return;
             event.currentTarget.setPointerCapture(event.pointerId);
@@ -225,6 +233,7 @@ function OverviewGrid({ main, below, rail, railId }: {
               x: event.clientX,
               lastX: event.clientX,
               width,
+              handle: event.currentTarget,
               rafId: null,
             };
           }}
@@ -238,7 +247,7 @@ function OverviewGrid({ main, below, rail, railId }: {
               if (!live) return;
               live.rafId = null;
               const next = clampRailWidth(live.width + live.x - live.lastX);
-              gridRef.current?.style.setProperty("--overview-rail-width", `${next}px`);
+              applyLiveRailWidth(next, live.handle);
             });
           }}
           onPointerUp={(event) => {
@@ -248,9 +257,9 @@ function OverviewGrid({ main, below, rail, railId }: {
             setPanelDragActive(false, "vertical");
             drag.current = null;
             if (start.x !== event.clientX) {
-              save(start.width + start.x - event.clientX);
+              save(start.width + start.x - event.clientX, start.handle);
             } else {
-              gridRef.current?.style.setProperty("--overview-rail-width", `${start.width}px`);
+              applyLiveRailWidth(start.width, start.handle);
               setWidth(start.width);
             }
           }}
@@ -260,7 +269,7 @@ function OverviewGrid({ main, below, rail, railId }: {
             if (start.rafId != null) window.cancelAnimationFrame(start.rafId);
             setPanelDragActive(false, "vertical");
             drag.current = null;
-            gridRef.current?.style.setProperty("--overview-rail-width", `${start.width}px`);
+            applyLiveRailWidth(start.width, start.handle);
             setWidth(start.width);
           }}
         />

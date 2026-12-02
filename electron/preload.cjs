@@ -3,7 +3,6 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 ipcRenderer.setMaxListeners(100);
 
 contextBridge.exposeInMainWorld("lensElectron", {
-  nativePaneStateTransferVersion: 1,
   // Plain-data transport envelope: Electron's contextBridge strips custom
   // Error properties (such as `.code`) when copying rejected promises across
   // contextIsolation boundaries, so renderer transport unwraps the envelope
@@ -35,9 +34,6 @@ contextBridge.exposeInMainWorld("lensElectron", {
   },
   openExternal(url) {
     return ipcRenderer.invoke("lens:open-external", url);
-  },
-  openPaneWindow(args) {
-    return ipcRenderer.invoke("lens:open-pane-window", args || {});
   },
   windowCommand(command) {
     return ipcRenderer.invoke("lens:window-command", command);

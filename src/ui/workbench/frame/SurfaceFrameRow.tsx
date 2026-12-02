@@ -84,7 +84,7 @@ export function splitFoldedItems(
   const folded: SurfaceHeaderItem[] = [];
   for (const item of items) {
     const at = item.fold ?? 0;
-    if (at > 0 && level >= at) folded.push(item);
+    if (at === "always" || (at > 0 && level >= at)) folded.push(item);
     else shown.push(item);
   }
   return { shown, folded };
@@ -134,7 +134,8 @@ function ItemView({ item, compact }: { item: SurfaceHeaderItem; compact: boolean
     <>
       {item.icon !== undefined ? <span className="lens-surface-frame-item-icon" aria-hidden="true">{item.icon}</span> : null}
       {iconOnly ? null : <span className="lens-surface-frame-item-label">{item.label}</span>}
-      {item.state && !compact ? <span className="lens-surface-frame-item-state">{item.state}</span> : null}
+      {/* An icon-only item keeps its state in its name and tooltip. */}
+      {item.state && !compact && !iconOnly ? <span className="lens-surface-frame-item-state">{item.state}</span> : null}
     </>
   );
   if (item.onSelect) {
@@ -393,6 +394,13 @@ export type SurfaceFrameRowProps = Omit<HTMLAttributes<HTMLElement>, "title"> & 
   generalAlwaysVisible?: boolean;
   /** Double-clicking the title expands. */
   onTitleDoubleClick?: () => void;
+  /** v23 rail strip seat: the tab already names the pane, so the row draws
+   *  only its items and the corner capsule. */
+  showIdentity?: boolean;
+  /** Controls drawn just before the corner capsule (v23: the main chat's ⓘ Brief). */
+  beforeCapsule?: ReactNode;
+  /** v23 rail pair: the companion's Swap and ×, drawn just before the capsule. */
+  companionControls?: ReactNode;
 };
 
 export function SurfaceFrameRow({
@@ -407,6 +415,9 @@ export function SurfaceFrameRow({
   extraTools,
   generalAlwaysVisible = false,
   onTitleDoubleClick,
+  showIdentity = true,
+  beforeCapsule,
+  companionControls,
   className,
   ...rowProps
 }: SurfaceFrameRowProps) {
@@ -447,6 +458,7 @@ export function SurfaceFrameRow({
       data-general-visible={generalAlwaysVisible ? "true" : undefined}
       {...rowProps}
     >
+      {showIdentity ? (
       <div className="lens-surface-frame-identity" data-frame-identity>
         {useFallback ? (
           identityFallback
@@ -464,6 +476,7 @@ export function SurfaceFrameRow({
           </>
         )}
       </div>
+      ) : null}
       {leftItems.length > 0 ? (
         <div className="lens-surface-frame-items" data-frame-items="item">
           {leftItems.map((item) => (
@@ -478,6 +491,16 @@ export function SurfaceFrameRow({
             <ItemView key={item.id} item={item} compact={compact} />
           ))}
           {extraTools}
+        </div>
+      ) : null}
+      {beforeCapsule ? (
+        <div className="lens-surface-frame-before-capsule" data-frame-before-capsule>
+          {beforeCapsule}
+        </div>
+      ) : null}
+      {companionControls ? (
+        <div className="lens-surface-frame-companion" data-frame-companion>
+          {companionControls}
         </div>
       ) : null}
       {rowActions.length > 0 || hasMenu ? (

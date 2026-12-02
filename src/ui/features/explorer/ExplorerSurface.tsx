@@ -179,6 +179,7 @@ export function ExplorerSurface({
           file={explorer.activeFile}
           projectRoot={activeProjectRoot}
           surfaceId={surfaceId}
+          sessionId={explorer.sessionId}
           cwd={explorer.workingDir ?? activeProjectRoot}
           renderReview={(file, kind) => (
             <Suspense fallback={<div role="status" aria-label="Opening file review" />}>
@@ -213,10 +214,13 @@ export function ExplorerSurface({
           previewPlacement={previewPlacement.mode}
           activeChatSide={previewPlacement.activeChatSide}
           resolvedPreviewSide={previewPlacement.resolvedSide}
+          livePreviewPlacement={previewPlacement.livePlacement}
           onSelectPreviewPlacement={previewPlacement.selectPlacement}
           onRefreshCleanPreview={explorer.refreshCleanPreview}
           leaveGuardRef={leaveGuardRef}
           fileComments={comments.margin}
+          ownerControl={comments.ownerControl}
+          ownershipBar={comments.ownershipBar}
           treeResizeHandle={
             sidePaneOpen ? (
               <ResizeHandle

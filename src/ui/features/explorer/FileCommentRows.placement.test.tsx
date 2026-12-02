@@ -203,8 +203,7 @@ describe("persisted list placements", () => {
     sameContents.unmount();
     render(<Reader contents={extended} />);
     await screen.findByRole("button", { name: "Comment on this item (L2)" });
-    if (block === "list") expect(await screen.findByRole("button", { name: badge })).toBeTruthy();
-    else expect(screen.queryByRole("button", { name: badge })).toBeNull();
+    expect(await screen.findByRole("button", { name: badge })).toBeTruthy();
     expect(screen.queryByRole("button", { name: name === "list" ? itemBadge : listBadge })).toBeNull();
   });
 

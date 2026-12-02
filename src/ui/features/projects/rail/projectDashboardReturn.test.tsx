@@ -31,7 +31,7 @@ vi.mock("./sessionTree", () => ({
 
 import { registerBundledExtension } from "@/stores/extensions/extensionHost";
 import "@/stores/extensions/extensionPaneContributions";
-import { LayoutMaxProvider, LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
@@ -366,14 +366,12 @@ describe("project click through the real navigation", () => {
           <WindowStoreProvider>
             <SessionStoreProvider>
               <LayoutStoreProvider ephemeral>
-                <LayoutMaxProvider>
-                  <SettingsProvider>
-                    <NavigationProvider>
-                      <ProbeReader />
-                      {children}
-                    </NavigationProvider>
-                  </SettingsProvider>
-                </LayoutMaxProvider>
+                <SettingsProvider>
+                  <NavigationProvider>
+                    <ProbeReader />
+                    {children}
+                  </NavigationProvider>
+                </SettingsProvider>
               </LayoutStoreProvider>
             </SessionStoreProvider>
           </WindowStoreProvider>

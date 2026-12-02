@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import {
@@ -7,12 +7,14 @@ import {
   useWorkbenchEngine,
 } from "@/stores/workbench/engine";
 import {
-  LayoutMaxProvider,
   LayoutStoreProvider,
   setActiveViewSlotLocks,
   useLayoutPort,
 } from "@/stores/workbench/layout";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
+import { resetRailShellForTests, setRailShellNarrowForTests } from "@/stores/workbench/railShell";
+import { openFileInApp } from "@/ui/features/references/chips/referenceSource";
+import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
 import { browserSurfaceState } from "@/ui/features/browser/browserSurfaceState";
 import { browserTabFromSource } from "@/ui/features/explorer/browserTabs";
 import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
@@ -78,31 +80,32 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   setActiveViewSlotLocks({});
+  resetRailShellForTests();
+  vi.unstubAllGlobals();
 });
 
-function mountActivation() {
+function mountActivation(renderTiled = false) {
   let engine!: ReturnType<typeof useWorkbenchEngine>;
   let layout!: ReturnType<typeof useLayoutPort>;
   function Controller() {
     engine = useWorkbenchEngine();
     layout = useLayoutPort();
     usePaneActivationEvents();
-    return null;
+    return renderTiled ? <TiledLayout port={layout} renderSurface={(surface) => <div>{surface.title}</div>} /> : null;
   }
-  render(
+  const view = render(
     <LensRuntimeProvider runtime={createTestRuntime()}>
       <WorkbenchEngineProvider>
         <WindowStoreProvider>
           <LayoutStoreProvider ephemeral>
-            <LayoutMaxProvider ephemeral>
-              <Controller />
-            </LayoutMaxProvider>
+            <Controller />
           </LayoutStoreProvider>
         </WindowStoreProvider>
       </WorkbenchEngineProvider>
     </LensRuntimeProvider>,
   );
   return {
+    view,
     get engine() { return engine; },
     get layout() { return layout; },
   };
@@ -179,7 +182,7 @@ describe("pane activation reveal", () => {
     });
   }
 
-  it("does not bypass a locked-closed region when revealing an existing pane", () => {
+  it("does not bypass a locked-closed region when revealing an explicit slot, and opens floating files while scrubbing closed previousTree", () => {
     const harness = mountActivation();
     let surfaceId = "";
     act(() => {
@@ -189,10 +192,96 @@ describe("pane activation reveal", () => {
       setActiveViewSlotLocks({ right: { mode: "locked-closed" } });
     });
 
+    // Explicit slot reveal respects locked-closed without opening or mutating.
+    act(() => requestPaneActivation("files", { reveal: true, slot: "right" }));
+
+    expect(harness.layout.state.regions.right.mode).toBe("closed");
+    expect(harness.layout.state.floating).toHaveLength(0);
+    expect(harness.layout.state.surfaces[surfaceId]?.contextScopeBinding).toEqual(binding);
+    expect(harness.engine.stores.surfaceState.getState().records[surfaceId]!.snapshot).toEqual(snapshots.files);
+
+    // Unslotted activation (chat file links) keeps right locked-closed, opens floating files, and scrubs stale previousTree.
     act(() => requestPaneActivation("files", { reveal: true }));
 
     expect(harness.layout.state.regions.right.mode).toBe("closed");
-    expect(harness.layout.state.surfaces[surfaceId]?.contextScopeBinding).toEqual(binding);
-    expect(harness.engine.stores.surfaceState.getState().records[surfaceId]!.snapshot).toEqual(snapshots.files);
+    expect(harness.layout.state.floating).toHaveLength(1);
+    const floatingFilesId = harness.layout.state.floating[0]!.ref.surfaceId;
+    expect(harness.layout.state.surfaces[floatingFilesId]?.kind).toBe("files");
+    expect(surfaceIdsInTree(harness.layout.state.regions.right.previousTree ?? null)).not.toContain(surfaceId);
+  });
+
+  it("opens a clicked file in the right rail, reopening the rail's own Files tab, never as a floating window", () => {
+    const harness = mountActivation();
+    let filesId = "";
+    act(() => {
+      filesId = harness.layout.openSurface({ kind: "files", regionAffinity: "right" });
+      harness.layout.closeRegion("right");
+    });
+    expect(harness.layout.state.regions.right.mode).toBe("closed");
+
+    act(() => requestPaneActivation("files", { reveal: true }));
+
+    expect(harness.layout.state.regions.right.mode).toBe("open");
+    expect(harness.layout.state.floating).toHaveLength(0);
+    expect(surfaceIdsInTree(harness.layout.state.regions.right.tree ?? null)).toContain(filesId);
+    expect(harness.layout.state.activeSurfaceId).toBe(filesId);
+  });
+
+  it("opens Files in the right rail when the rail never held one", () => {
+    const harness = mountActivation();
+    act(() => requestPaneActivation("files", { reveal: true }));
+    expect(harness.layout.state.floating).toHaveLength(0);
+    expect(harness.layout.state.regions.right.mode).toBe("open");
+    const ids = surfaceIdsInTree(harness.layout.state.regions.right.tree ?? null);
+    expect(ids.some((id) => harness.layout.state.surfaces[id]?.kind === "files")).toBe(true);
+  });
+
+  it("review: an ordinary second file click reopens the same narrow rail after Escape", () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const harness = mountActivation(true);
+    const side = () => harness.view.container.querySelector(".lens-tiled-side:not([hidden])");
+    act(() => setRailShellNarrowForTests(true));
+    act(() => openFileInApp("/repo/first.md"));
+    expect(side()).not.toBeNull();
+    const filesId = harness.layout.state.regions.right.activeSurfaceId;
+    expect(filesId).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(side()).toBeNull();
+    act(() => openFileInApp("/repo/second.md"));
+    expect(harness.layout.state.regions.right.activeSurfaceId).toBe(filesId);
+    expect(harness.layout.state.floating).toHaveLength(0);
+    expect(side()).not.toBeNull();
+  });
+
+  it("review: a file click does not replace the Coding view's exclusive Changes and Tasks rail", () => {
+    const harness = mountActivation();
+    let codingPanelsId = "";
+    act(() => {
+      codingPanelsId = harness.layout.openSurface({
+        kind: "extension",
+        regionAffinity: "right",
+        regionClaim: "exclusive",
+        extensionId: "lens.projects",
+        extensionSurfaceId: "project-coding-panels",
+        surfaceId: "extension:lens.projects:project-coding-panels:right",
+        exit: { kind: "close-surface", surfaceId: "extension:lens.projects:project-coding-panels:right" },
+        title: "Changes and Tasks",
+      });
+      setActiveViewSlotLocks({ right: { mode: "locked-open" } });
+    });
+    expect(harness.layout.state.regions.right.activeSurfaceId).toBe(codingPanelsId);
+    act(() => openFileInApp("/repo/file.md"));
+    expect(harness.layout.state.regions.right.activeSurfaceId).toBe(codingPanelsId);
+    expect(harness.layout.state.floating).toHaveLength(1);
+  });
+
+  it("review: a first Files click does not dock behind the visible maximized main pane", () => {
+    const harness = mountActivation();
+    const mainId = harness.layout.state.regions.main.activeSurfaceId!;
+    act(() => harness.layout.maximizeSurface(mainId));
+    expect(harness.layout.state.maximized?.surfaceId).toBe(mainId);
+    act(() => openFileInApp("/repo/file.md"));
+    expect(harness.layout.state.regions.right.mode).toBe("open");
+    expect(harness.layout.state.maximized).toBeNull();
   });
 });

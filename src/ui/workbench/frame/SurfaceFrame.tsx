@@ -37,6 +37,10 @@ export type SurfaceFrameProps = Omit<HTMLAttributes<HTMLElement>, "title"> & {
   generalAlwaysVisible?: boolean;
   bodyClassName?: string;
   bodyStyle?: CSSProperties;
+  /** Optional chrome rendered inside the frame section outside the scroll body (e.g., floating resize handles). */
+  frameOverlay?: ReactNode;
+  /** v23 rail pair: Swap and × on the companion's row, before the capsule. */
+  companionControls?: ReactNode;
   children: ReactNode;
 };
 
@@ -52,6 +56,8 @@ export function SurfaceFrame({
   generalAlwaysVisible,
   bodyClassName,
   bodyStyle,
+  frameOverlay,
+  companionControls,
   className,
   children,
   ...sectionProps
@@ -85,6 +91,7 @@ export function SurfaceFrame({
             menuActions={menuActions}
             generalAlwaysVisible={generalAlwaysVisible}
             onTitleDoubleClick={expand ? () => expand.run() : undefined}
+            companionControls={companionControls}
             {...rowProps}
           />
         ) : null}
@@ -95,6 +102,7 @@ export function SurfaceFrame({
         >
           {children}
         </div>
+        {frameOverlay}
       </section>
     </SurfaceFrameContext.Provider>
   );

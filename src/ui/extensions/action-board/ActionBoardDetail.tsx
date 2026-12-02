@@ -1,9 +1,11 @@
-import { useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import {
   ArrowLeft,
   CalendarDays,
+  CheckCircle2,
   Link2,
+  RotateCcw,
   Trash2,
 } from "lucide-react";
 import {
@@ -14,9 +16,13 @@ import {
   Textarea,
 } from "@/ui/design/primitives";
 import {
+  TicketCloseNoticeBanner,
+  TicketClosePanel,
   useProjectCommentDelivery,
+  useTicketCloseAction,
   type CommentSubjectInput,
   type ProjectMeta,
+  type TicketUpdateFn,
   ProjectReferenceScope,
 } from "@/ui/extensions/host";
 import { ActionBoardDiscussion, ActionBoardUpdates } from "./ActionBoardUpdates";
@@ -158,6 +164,7 @@ export function ActionDetail({
   onOpenTask,
   changingOwner = false,
   onAssign,
+  onLifecycleUpdate,
   onAddSubtask = null,
   pathProgress = null,
   headerActions = null,
@@ -197,6 +204,8 @@ export function ActionDetail({
   changingOwner?: boolean;
   /** Give the task to a linked agent ("" for nobody). Absent: the owner is read-only. */
   onAssign?: (id: string) => void;
+  /** Operator close/reopen write adapter bound to the board's intent/store. */
+  onLifecycleUpdate?: TicketUpdateFn;
   placement?: ActionDetailPlacement;
   initialThreadRef?: string;
   threadOpenRequest?: string;
@@ -262,6 +271,26 @@ export function ActionDetail({
     projectId: selected?.egregoreProjectId || null,
     assigneeId: selected?.assignee.id ?? null,
   });
+  const storedTicket = selected
+    ? {
+        ...selected,
+        ...stored,
+        id: selected.id,
+        createdAt: selected.createdAt,
+        updatedAt: selected.updatedAt,
+        completedAt: selected.completedAt,
+      }
+    : null;
+  const closeAction = useTicketCloseAction({
+    ticket: storedTicket,
+    delivery: commentDelivery,
+    performUpdate: onLifecycleUpdate,
+  });
+  const [closePanelOpen, setClosePanelOpen] = useState(false);
+  const closeTriggerRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    setClosePanelOpen(false);
+  }, [selected?.id, closeAction.closed, editing]);
   if (!selected) {
     return null;
   }
@@ -766,12 +795,12 @@ export function ActionDetail({
               <TaskMetaLine
                 item={{ ...selected, ...stored, id: selected.id, createdAt: selected.createdAt, updatedAt: selected.updatedAt }}
                 status={stored.status}
-                busy={changingStatus || pendingSave}
+                busy={changingStatus || pendingSave || closeAction.busy}
                 metadata={placement === "companion" ? <>
                   {storedTrack && <span className="lens-task-chip">{storedTrack.name}</span>}
                   <TicketTags item={selected} />
                 </> : undefined}
-                editBusy={changingStatus}
+                editBusy={changingStatus || closeAction.busy}
                 showStatus={placement !== "card"}
                 dirty={dirty && !form && !inPlace}
                 owner={ownerControl}
@@ -781,8 +810,70 @@ export function ActionDetail({
                   setTab("Details");
                   onEdit();
                 }}
+                lifecycleAction={
+                  closeAction.available && !inPlace ? (
+                    closeAction.closed ? (
+                      <button
+                        type="button"
+                        className="lens-task-chip lens-task-chip-action"
+                        aria-label="Reopen ticket"
+                        title="Reopen ticket"
+                        disabled={changingStatus || pendingSave || closeAction.busy}
+                        onClick={() => void closeAction.reopenTicket()}
+                      >
+                        <RotateCcw aria-hidden="true" className="lens-project-action-glyph" />
+                        <span>{closeAction.busy ? "Reopening…" : "Reopen"}</span>
+                      </button>
+                    ) : (
+                      <button
+                        ref={closeTriggerRef}
+                        type="button"
+                        className="lens-task-chip lens-task-chip-action"
+                        aria-label="Close ticket"
+                        title="Close or abandon ticket"
+                        aria-expanded={closePanelOpen}
+                        disabled={changingStatus || pendingSave || closeAction.busy}
+                        onClick={() => {
+                          closeAction.clearFeedback();
+                          setClosePanelOpen((open) => !open);
+                        }}
+                      >
+                        <CheckCircle2 aria-hidden="true" className="lens-project-action-glyph" />
+                        <span>Close</span>
+                      </button>
+                    )
+                  ) : null
+                }
                 // Editing in place, Save and Cancel sit under the edited text (below), never off screen.
                 editActions={inPlace ? <></> : undefined}
+              />
+              {closePanelOpen && !closeAction.closed ? (
+                <TicketClosePanel
+                  ticketLabel={selected.ref ? `${selected.ref} · ${actionDisplayTitle(stored)}` : actionDisplayTitle(stored)}
+                  owner={closeAction.owner}
+                  busy={closeAction.busy}
+                  error={closeAction.error}
+                  onSubmit={async (outcome, note) => {
+                    const result = await closeAction.closeTicket(outcome, note);
+                    if (result.ok) setClosePanelOpen(false);
+                  }}
+                  onCancel={() => {
+                    closeAction.clearFeedback();
+                    setClosePanelOpen(false);
+                    closeTriggerRef.current?.focus({ preventScroll: true });
+                  }}
+                />
+              ) : null}
+              {!closePanelOpen && closeAction.error ? (
+                <p className="lens-board-detail-error" role="alert">
+                  {closeAction.error}
+                </p>
+              ) : null}
+              <TicketCloseNoticeBanner
+                notice={closeAction.notice}
+                retrying={closeAction.retryingNotify}
+                onRetry={closeAction.retryNotify}
+                onDismiss={closeAction.clearFeedback}
               />
               <div className="lens-task-cols" data-wide={placement === "overview-row" || placement === "list-row" ? "true" : undefined}>
                 <div className="lens-task-col-text">

@@ -6,6 +6,7 @@
 // kernel a transcript + submit handler and the kernel returns the house chat
 // contract. Nexus owns only row metadata and plugin render kinds.
 import type {
+  ChatControlRequestsAddOnCapability,
   ChatPlaneContract,
   ChatPlaneMessage,
   ChatQueueAddOnCapability,
@@ -31,7 +32,6 @@ import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { isLivePresence } from "./model";
 import { catalogRuntimeCurrent, runtimeUnhealthyReason, type RuntimeSnapshotState } from "./runtimeSnapshotState";
-import type { ChatControlRequestsAddOnCapability } from "@/ui/workbench/contracts/types";
 import { parseCompactCommand, type CompactCommand } from "./composerCompact";
 import type { AcpModelCatalog, NativeChoice, NativeConfigOption } from "./acpModelCatalog";
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";

@@ -400,6 +400,30 @@ describe("mounted Nexus Conversation banners", () => {
     const fallback = screen.getByTestId("nexus-side-chat-unavailable");
     expect(fallback.getAttribute("data-standalone")).toBeNull();
   });
+
+  it("applies the standalone header inset to the mismatch fallback when rendered in main under the floating app header", async () => {
+    const mounted = await mountConversation();
+    const MainConversation = makeConversation(mounted.ui);
+    render(
+      <MainConversation
+        params={{ mode: "thread", target: "Nexus" }}
+        chatBinding={{
+          resolverId: "lens.nexus.conversation",
+          target: {
+            mode: "session",
+            gatewayUrl: "http://gateway",
+            agentId: authority.agentId,
+            sessionId: authority.sessionId,
+          },
+        }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    const fallback = screen.getByTestId("nexus-side-chat-unavailable");
+    expect(fallback.getAttribute("data-standalone")).toBe("true");
+    expect(fallback.textContent).toContain("Unavailable.");
+  });
 });
 
 describe("NewChannelModal duplicate and transport error formatting", () => {
@@ -760,11 +784,12 @@ describe("host inset, available-space clamp, and A->B->A dismissal policy", () =
     expect(header().style.top).toBe("48px");
     expect(header().style.maxHeight).toBe("max(0px, calc(100% - 48px))");
 
-    // 2) Tiled in a real main split (TiledRegion -> TileFrame adds lens-header-offset + row):
-    //    ChatPanel MUST NOT double-count the 48px app header offset.
+    // 2) Tiled in a real main split (TiledRegion -> TileFrame draws its own row
+    //    at the top of the plate: v23 gate 1 fix 3, no lens-header-offset band):
+    //    ChatPanel MUST NOT count the 48px app header offset.
     view.rerender(renderTiled(splitState));
     await act(async () => {});
-    expect(mainTile().classList.contains("lens-header-offset")).toBe(true);
+    expect(mainTile().classList.contains("lens-header-offset")).toBe(false);
     expect(header().style.top).toBe("0px");
     expect(header().style.maxHeight).toBe("max(0px, calc(100% - 0px))");
 

@@ -2,7 +2,7 @@
 // The file reader host picks whose agents a file's comments go to: the
 // project whose linked folder holds the file, else the window's active
 // project once the backend has said the file is in none.
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommentsPort } from "@/ports/comments/CommentsPort";
 import type { FileCommentPanelProps } from "@/ui/features/comments/fileReader";
@@ -95,7 +95,7 @@ afterEach(() => {
 });
 
 describe("the reader's comment panel", () => {
-  it("opens an item that drifted before a file change was recorded from the file changes toolbar action", async () => {
+  it("keeps a drifted (outdated) list item in the margin instead of detaching it from the file", async () => {
     const port = portWith(null);
     port.listFileChanges = vi.fn(async () => ({ path: PATH, changes: [], olderChanges: null }));
     vi.mocked(port.listThreads).mockResolvedValue({
@@ -103,7 +103,7 @@ describe("the reader's comment panel", () => {
         thread: {
           id: "first", alias: "TH-1", title: null, state: "open", subjectAlias: null, entryCount: 1, createdAt: 1, closedAt: null,
           location: {
-            path: PATH, block: "list_item", startLine: 7, endLine: 7, placedStartLine: 3, placedEndLine: 4,
+            path: PATH, block: "list_item", startLine: 3, endLine: 3, placedStartLine: 3, placedEndLine: 4,
             anchor: "- Original item\n  saved detail", state: "drifted", changeAlias: null,
           },
         }, entries: [], olderEntries: null,
@@ -112,16 +112,8 @@ describe("the reader's comment panel", () => {
     hoisted.port = port;
     const { result } = renderReader();
     await waitFor(() => expect(result.current.margin?.marks).toHaveLength(1));
-    act(() => result.current.margin!.onFocus({ kind: "changes", path: PATH }));
-    const view = render(<>{result.current.panel}</>);
-    fireEvent.click(await screen.findByRole("button", { name: "Open TH-1, originally L3–4" }));
-    view.rerender(<>{result.current.panel}</>);
-    const props = hoisted.panelProps.at(-1) as FileCommentPanelProps;
-    expect(props.focus).toMatchObject({
-      originalOnly: true, threadAlias: "TH-1", threadAliases: ["TH-1"],
-      placement: { startLine: 3, endLine: 4, block: "list_item", anchor: "- Original item\n  saved detail" },
-    });
-    expect(result.current.margin?.focus).toBeNull();
+    act(() => result.current.margin!.onFocus({ kind: "thread", path: PATH, threadAlias: "TH-1" }));
+    expect(result.current.margin?.focus).toEqual({ kind: "thread", path: PATH, threadAlias: "TH-1" });
   });
 
   it("says a change log's thread is not among the loaded threads instead of showing nothing", async () => {

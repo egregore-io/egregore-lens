@@ -27,7 +27,6 @@ import { PROJECTS_EXTENSION_META, registerProjectsExtension } from "@/ui/extensi
 import { goToSource } from "@/ui/features/references/chips/referenceSource";
 import * as referenceLoaders from "@/ui/features/references/chips/referenceLoaders";
 import {
-  LayoutMaxProvider,
   LayoutStoreProvider,
   useLayoutPort,
 } from "@/stores/workbench/layout";
@@ -55,10 +54,8 @@ import type {
 import type { WorkbenchPane } from "@/ui/workbench/protocol/panes";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol/layoutReducer";
 import { RegionFrame } from "@/ui/workbench/layout/RegionFrame";
-import { MaximizedSurfaceLayer } from "@/ui/workbench/layout/MaximizedSurfaceLayer";
-import { FloatingSurfaceLayer } from "@/ui/workbench/layout/FloatingSurfaceLayer";
+import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
 import {
-  buildChromeContract,
   buildSurfaceContract,
   buildSurfaceContractFromInstance,
   createNoopCompositionBus,
@@ -245,15 +242,13 @@ function PluginNavWrapper({
         <WindowStoreProvider>
           <SessionStoreProvider>
             <LayoutStoreProvider ephemeral>
-              <LayoutMaxProvider>
-                <SettingsProvider>
-                  <NavigationProvider>
-                    <PluginNavBridge />
-                    <Probe />
-                    {children}
-                  </NavigationProvider>
-                </SettingsProvider>
-              </LayoutMaxProvider>
+              <SettingsProvider>
+                <NavigationProvider>
+                  <PluginNavBridge />
+                  <Probe />
+                  {children}
+                </NavigationProvider>
+              </SettingsProvider>
             </LayoutStoreProvider>
           </SessionStoreProvider>
         </WindowStoreProvider>
@@ -5155,11 +5150,16 @@ describe("plugin ctx.nav", () => {
     const board = registerBundledExtension(ACTION_BOARD_EXTENSION_META, registerActionBoardExtension, { source: "legacy-builtin" });
     function Overlays() {
       const layout = useLayoutPort();
-      return <>
-        <MaximizedSurfaceLayer port={layout} renderSurface={() => <div><input aria-label="maximized draft" /><OpenComment /></div>} />
-        <FloatingSurfaceLayer port={layout} chrome={buildChromeContract({ layout: layout.state })}
-          renderSurface={surface => <div>{surface.params?.threadRef as string}</div>} />
-      </>;
+      return (
+        <TiledLayout
+          port={layout}
+          renderSurface={(surface) =>
+            surface.kind === "chat"
+              ? <div><input aria-label="maximized draft" /><OpenComment /></div>
+              : <div>{surface.params?.threadRef as string}</div>
+          }
+        />
+      );
     }
     try {
       let probe!: NavProbe;

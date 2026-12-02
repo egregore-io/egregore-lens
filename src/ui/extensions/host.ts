@@ -100,7 +100,7 @@ export {
 // so extension UI never imports @/stores directly.
 export { useNavigation, useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 export type { ViewRef } from "@/stores/workbench/navigation/viewRef";
-export { useLayoutMax, useLayoutPortOptional } from "@/stores/workbench/layout";
+export { isSlotStateAllowed, useLayoutPortOptional } from "@/stores/workbench/layout";
 // Board columns (C37 "Columns"): what a ticket's column means (its kind), for every surface that counts or groups tickets.
 export {
   ACTION_COLUMN_COLOURS,
@@ -218,6 +218,21 @@ export {
 // where a project's task comments can be sent, built by the extension host
 // from the project's linked agents and their provider (C35). Not a plugin grant.
 export { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
+export {
+  isTicketClosed,
+  useTicketCloseAction,
+  type TicketCloseOutcome,
+  type TicketCloseSubject,
+  type TicketLifecycleResult,
+  type TicketNotificationNotice,
+  type TicketOwnerResolution,
+  type TicketUpdateFn,
+} from "@/stores/extensions/ticketClose";
+export {
+  TicketCloseDialog,
+  TicketCloseNoticeBanner,
+  TicketClosePanel,
+} from "@/ui/features/tickets/TicketCloseControls";
 import "@/ui/features/explorer/ExplorerSurface.css";
 export { requestFleetChatWindow } from "@/ui/features/chat/fleetChatEvents";
 export {

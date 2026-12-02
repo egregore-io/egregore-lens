@@ -1003,13 +1003,15 @@ expansion and scrolling the last table column into view inside the comment.
   word, warning tone when drifted or edited) and an add mark on the block
   under the pointer. Each Markdown list item also has its own margin control.
   It saves the item's source lines, including continuations and nested items,
-  as `list_item`. The whole-list control saves `list`. On the captured
-  revision, each discussion opens on its own target, including when both
-  cover the same lines. Existing whole-list discussions stay on the list
-  as it grows. A drifted item discussion is available by its thread and
-  change history, with the original excerpt and line range. It has no
-  badge or highlight on a current item. Highlighted words retain their
-  quote and exact source range.
+  as `list_item`. The whole-list control saves `list`. Each discussion opens
+  on its own target, including when both cover the same lines. On file edits,
+  every open thread (including `list_item`) re-anchors by its saved anchor
+  text so moved lines follow their text; if the anchor text is gone, the
+  thread stays visible in the margin and panel as Outdated with its original
+  quote/excerpt, pinned near its old position (or at the top of the margin if
+  the file has no blocks left). A thread only disappears from the open marks
+  when explicitly closed. Highlighted words retain their quote and exact
+  source range.
   A Markdown table row is one source line, so each
   rendered row (the header row and body rows, never the delimiter; in a list
   or quote too; not an HTML table's) also carries `data-source-row` (its line,
@@ -1074,7 +1076,14 @@ expansion and scrolling the last table column into view inside the comment.
   pane: the block's threads through `CommentThreads` (`presentation:
   "discussion"`, `marks`, `threadFilter` to that block, `scope` per placement), a
   line per drifted or edited comment with its original anchor (a warning or
-  pencil mark; the word is its hover and spoken text). `marks` density
+  pencil mark; the word is its hover and spoken text). Section paging skips
+  non-matching file pages in one click (bounded), probes the live store below
+  the exclusive cursor (`ref_number < before`) to suppress dead "Show older
+  comment threads" buttons without relying on stale margin snapshots, retires
+  in-flight scans on section switch, restricts recipient enrichment to matching
+  threads with bounded concurrency so the shared Python bridge keeps write
+  headroom, and moves keyboard focus to the newly revealed thread or heading
+  when removing the final pager without stealing focus moved elsewhere. `marks` density
   (`CommentMarksProvider`, opt-in, off for the Action Board) folds words that
   repeat a mark into it, keeping each as hover and screen-reader text: the
   folded summary is a count pill, the last author's avatar and two lines of
@@ -1215,3 +1224,31 @@ project and freezes the admitted audience for retries. A bus receipt shows
 the note awaiting a return. A version-bearing reply to that discussion makes
 the return available to inspect, accept, or follow up. An edited anchor
 can be kept against the newer rendition.
+
+## Synthetic file ownership and batch send (T-660)
+
+The Files reader exposes a one-click `Owner` chip (`FileOwnerChip`) in the
+header and a Batch Send Bar (`FileOwnershipBar`) when unsent drafts exist,
+backed by `CommentsPort.getFileOwner` / `setFileOwner` / `listFileUnsent` /
+`prepareDeliveryBatch` / `recordBatchReceipt`:
+
+- **Exact owner resolution:** when a stored agent owner carries a persisted
+  exact `recipient` identity, `resolveOwnerTarget` matches only that exact
+  linked target and fails closed (`null`, showing "Owner not found") if it is
+  retired or unlinked rather than guessing a namesake. Handle-only lookup is
+  reserved for genuinely unbound legacy `.mockup-owner` records and requires a
+  unique match within the active project's linked targets.
+- **Individual compose vs Batch Send:** when ownership has settled to a live
+  linked agent owner, `useFileOwnership` sets `askerLinkId` to that owner so
+  individual comments default to it; when settled as human (`Owner`),
+  unassigned, or owner-not-found, `ownerDelivery` clears automatic PM/assignee
+  defaults so individual comments never auto-ping an unintended agent.
+- **Safe batch delivery:** `sendFileCommentsBatch` validates the 20,000-
+  character send limit before admitting any entry, reads full recipient context
+  (`listRecipientContext`, including removed tombstones) to prepare
+  `expectedMembership` identically to individual C40 Send, admits each eligible
+  unsent entry under C39/C40 preconditions, ratifies or replays one immutable
+  durable batch via `prepareDeliveryBatch` (skipping `delivery.send` when
+  already `accepted_by_bus`), delivers one Nexus DM with the bounded
+  `[A-Za-z0-9._:-]{1,128}` key, and records one atomic batch receipt across all
+  members via `recordBatchReceipt`.

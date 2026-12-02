@@ -10,7 +10,6 @@ import { registerBundledExtension } from "@/stores/extensions/extensionHost";
 import "@/stores/extensions/extensionPaneContributions";
 import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
 import {
-  LayoutMaxProvider,
   LayoutStoreProvider,
   useLayoutPort,
 } from "@/stores/workbench/layout";
@@ -49,14 +48,12 @@ function Shell({ children, onProbe }: { children: ReactNode; onProbe: (probe: Pr
         <WindowStoreProvider>
           <SessionStoreProvider>
             <LayoutStoreProvider ephemeral>
-              <LayoutMaxProvider>
-                <SettingsProvider>
-                  <NavigationProvider>
-                    <ProbeReader />
-                    {children}
-                  </NavigationProvider>
-                </SettingsProvider>
-              </LayoutMaxProvider>
+              <SettingsProvider>
+                <NavigationProvider>
+                  <ProbeReader />
+                  {children}
+                </NavigationProvider>
+              </SettingsProvider>
             </LayoutStoreProvider>
           </SessionStoreProvider>
         </WindowStoreProvider>

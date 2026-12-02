@@ -357,6 +357,28 @@ export function createFakeCommentsStore({
         await maybeHold(command);
         return { path: String(args.path ?? ""), changes: [], before: null };
       }
+      case "comments.file_owner_get": {
+        const path = String(args.path ?? "");
+        await maybeHold(command);
+        return { path, storage_kind: "record", owner: null, source: "none", project_id: null };
+      }
+      case "comments.file_owner_set": {
+        const path = String(args.path ?? "");
+        const owner = (args.owner as Record<string, unknown> | null) ?? null;
+        await maybeHold(command);
+        return {
+          path,
+          storage_kind: "record",
+          owner,
+          source: owner ? "record" : "none",
+          project_id: null,
+        };
+      }
+      case "comments.file_unsent_list": {
+        const path = String(args.path ?? "");
+        await maybeHold(command);
+        return { path, items: [] };
+      }
       case "comments.entries_list": {
         const thread = requireThread(command, args.thread_id);
         const limit = Number(args.limit ?? 50);

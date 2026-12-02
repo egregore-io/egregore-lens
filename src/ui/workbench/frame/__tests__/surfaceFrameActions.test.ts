@@ -19,8 +19,11 @@ const ALL: SurfaceFrameActionId[] = [
   "split-down",
   "move-to-main",
   "move-to-right",
+  "dock-left",
+  "dock-right",
+  "dock-center",
+  "dock-bottom",
   "pop-out",
-  "pop-out-window",
   "copy-link",
   "keep-open",
   "close",
@@ -52,19 +55,19 @@ const menuIds = (placement: SurfacePlacement, extra?: Partial<SurfaceFramePolicy
   surfaceFrameMenuActions(input(placement, extra)).map((a) => a.id);
 
 describe("one action list, placements differ only by policy", () => {
-  it("main, split and rail show expand and close in the row; the rail adds pop out", () => {
-    expect(rowIds("main")).toEqual(["expand", "close"]);
-    expect(rowIds("split")).toEqual(["expand", "close"]);
-    // Mock-up screen 3: pop out · expand · more · close.
-    expect(rowIds("rail")).toEqual(["pop-out", "expand", "close"]);
+  it("main, split and rail share the v23 capsule: split right, expand, pop out, close (⋯ sits before close)", () => {
+    expect(rowIds("main")).toEqual(["split-right", "expand", "pop-out", "close"]);
+    expect(rowIds("split")).toEqual(["split-right", "expand", "pop-out", "close"]);
+    expect(rowIds("rail")).toEqual(["split-right", "expand", "pop-out", "close"]);
   });
 
-  it("the ⋯ menu offers split, pop out, its own window, copy link and close in every tiled placement", () => {
+  it("the ⋯ menu offers split, pop out, copy link and close in every tiled placement (no separate OS window action)", () => {
     for (const placement of ["main", "split", "rail"] as const) {
       const ids = menuIds(placement);
-      for (const id of ["expand", "split-right", "split-down", "pop-out", "pop-out-window", "copy-link", "close", "close-others"] as const) {
+      for (const id of ["expand", "split-right", "split-down", "pop-out", "copy-link", "close", "close-others"] as const) {
         expect(ids, `${placement} ${id}`).toContain(id);
       }
+      expect(ids as string[]).not.toContain("pop-out-window");
     }
     expect(menuIds("rail")).toContain("move-to-main");
     expect(menuIds("rail")).toContain("keep-open");
@@ -87,26 +90,30 @@ describe("one action list, placements differ only by policy", () => {
     });
   });
 
-  it("withholds native detach until closing the window can return the original pane", () => {
-    for (const placement of ["main", "rail", "split"] as const) {
-      const model = input(placement);
-      const action = surfaceFrameMenuActions(model).find((item) => item.id === "pop-out-window")!;
-      expect(action.enabled).toBe(false);
-      expect(action.reason).toMatch(/return/);
-      action.run();
-      expect(model.handlers["pop-out-window"]).not.toHaveBeenCalled();
-    }
-  });
-
-  it("a popped-out surface only closes; its own window has no extra controls", () => {
+  it("floating overlays offer dock actions in More menu while modal overlays and windows stay clean", () => {
     expect(rowIds("overlay")).toEqual(["close"]);
-    expect(menuIds("overlay")).toEqual([]);
+    expect(menuIds("overlay")).toEqual([
+      "dock-left",
+      "dock-right",
+      "dock-center",
+      "dock-bottom",
+      "copy-link",
+      "close",
+    ]);
+    // Modal overlay with only `close` handler has zero menu items (no More button).
+    expect(
+      surfaceFrameMenuActions({
+        placement: "overlay",
+        title: "Ticket modal",
+        handlers: { close: vi.fn() },
+      }),
+    ).toEqual([]);
     expect(rowIds("window")).toEqual([]);
     expect(menuIds("window")).toEqual([]);
   });
 
-  it("no dock control exists in any placement", () => {
-    for (const placement of ["main", "split", "rail", "overlay", "window"] as const) {
+  it("no dock control exists in tiled or window placements", () => {
+    for (const placement of ["main", "split", "rail", "window"] as const) {
       for (const action of surfaceFrameActions(input(placement))) {
         expect(action.id).not.toMatch(/dock/i);
         expect(action.label).not.toMatch(/dock/i);

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { MessageSquare } from "lucide-react";
 import { isAnySurfaceDragActive } from "@/ui/workbench/routing/panelDragSignals";
+import { useLayoutPortOptional } from "@/stores/workbench/layout";
 
 const CORNER_PROXIMITY_X_PX = 140;
 const CORNER_PROXIMITY_Y_PX = 120;
@@ -20,9 +21,13 @@ export type LastChatCornerButtonProps = {
  */
 export function LastChatCornerButton({
   chatTitle,
-  hidden = false,
+  hidden: hiddenByCaller = false,
   onOpen,
 }: LastChatCornerButtonProps) {
+  // v23 (B-099, A-018): the corner trigger also stays out of the way while any
+  // pane is expanded.
+  const layout = useLayoutPortOptional();
+  const hidden = hiddenByCaller || Boolean(layout?.state.maximized);
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const [nearCorner, setNearCorner] = useState(false);
   const [hovered, setHovered] = useState(false);

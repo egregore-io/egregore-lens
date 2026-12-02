@@ -188,19 +188,6 @@ export function assertRailDepthWithinBounds(depth: number): void {
 }
 
 /**
- * Window-placement gate: a surface may only be sent to a detached OS window if
- * it declared `detachable: true`. Fires at placement construction, mirroring
- * assertSurfaceDeclaresHeaderInset.
- */
-export function assertSurfacePlacementAllowed(detachable: boolean): void {
-  if (!detachable) {
-    throw new Error(
-      "Surface cannot open in a detached window: it did not declare `detachable: true`.",
-    );
-  }
-}
-
-/**
  * Assert that a region the RegionVacancy contract wants to COLLAPSE is actually
  * an optional region. The nav / side / dock rails (left / right / bottom) close
  * when vacated; only `main` (which always holds a chat) is essential and must

@@ -4,6 +4,7 @@
 // header. Threads AND sessions live-follow the observe stream. SINGLE RENDERER —
 // no message markup here. Session rows are pushed; thread/DM history follows
 // the gateway read projection.
+import { gestureIsForSurface, inspectGestureDetail } from "../inspectGesture";
 import {
   useCallback,
   useContext,
@@ -267,12 +268,14 @@ export function makeConversation(
   return function Conversation(props: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
     const framePlacement = useSurfaceFramePlacement();
+    const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
     const effectiveSurfaceRole: NexusSurfaceRole =
       defaultSurfaceRole === "side" ||
       framePlacement === "rail" ||
       framePlacement === "overlay"
         ? "side"
         : "main";
+    const needsAppHeaderInset = frameUnderAppHeader ?? effectiveSurfaceRole !== "side";
     const viewer = ui.store.cacheAuthority;
     const frameSurfaceId = useContext(SurfaceFrameContext)?.key ?? null;
     const params = props.params;
@@ -404,7 +407,11 @@ export function makeConversation(
     if (mismatched) {
       // Nothing loads: no history read, observer, composer or controls.
       return (
-        <div className="nx-main" data-testid="nexus-side-chat-unavailable">
+        <div
+          className="nx-main"
+          data-testid="nexus-side-chat-unavailable"
+          data-standalone={needsAppHeaderInset ? "true" : undefined}
+        >
           <div className="nx-banner" role="status">
             {exactThread || mode === "thread"
               ? "Unavailable. Reopen this thread from its project."
@@ -882,10 +889,13 @@ function makeLiveConversation(ui: NexusUi) {
       surfaceRole,
       target,
     ]);
+    const inspectOwnSurfaceId = useContext(SurfaceFrameContext)?.key ?? null;
     useEffect(() => {
       if (surfaceRole !== "side") return;
       const onSessionInspect = (event: Event) => {
         if (event.defaultPrevented) return;
+        // A gesture for the main pane is not this side chat's to claim.
+        if (!gestureIsForSurface(inspectGestureDetail(event), inspectOwnSurfaceId)) return;
         if ((mode === "dm" || mode === "session") && target) {
           event.preventDefault();
           setBrief(target);
@@ -895,7 +905,7 @@ function makeLiveConversation(ui: NexusUi) {
       window.addEventListener("lens:session-inspect", onSessionInspect);
       return () =>
         window.removeEventListener("lens:session-inspect", onSessionInspect);
-    }, [mode, surfaceRole, target]);
+    }, [inspectOwnSurfaceId, mode, surfaceRole, target]);
     const [replyTarget, setReplyTarget] = useState<NexusReplyTarget | null>(
       null,
     );

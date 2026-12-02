@@ -10,7 +10,6 @@ function fakePort(over: Partial<LayoutPort> = {}): LayoutPort {
     closeSurface: () => {},
     splitSurface: () => "id",
     floatSurface: () => {},
-    openNativeSurfaceWindow: async () => {},
     ...over,
   } as unknown as LayoutPort;
 }
@@ -25,6 +24,5 @@ describe("pickLayoutCommands", () => {
     expect(cmds.splitSurface).toBe(port.splitSurface);
     expect(cmds.floatSurface).toBe(port.floatSurface);
     expect(cmds.updateSurfaceParams).toBe(port.updateSurfaceParams);
-    expect(cmds.openNativeSurfaceWindow).toBe(port.openNativeSurfaceWindow);
   });
 });

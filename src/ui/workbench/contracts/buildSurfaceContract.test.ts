@@ -199,10 +199,6 @@ describe("surface contract builder", () => {
         floatSurface(surfaceId) {
           calls.push(`float:${surfaceId}`);
         },
-        openNativeSurfaceWindow({ surfaceId }) {
-          calls.push(`native:${surfaceId}`);
-          return Promise.resolve();
-        },
       },
     });
 
@@ -211,7 +207,6 @@ describe("surface contract builder", () => {
     contract.actions.updateParams({ mode: "review" });
     expect(contract.actions.split?.({ kind: "chat" })).toBe("split-surface");
     contract.actions.float?.();
-    void contract.actions.openNative?.();
     contract.actions.close();
 
     expect(calls).toEqual([
@@ -219,7 +214,6 @@ describe("surface contract builder", () => {
       "params:editor:review",
       "split:editor:row:chat",
       "float:editor",
-      "native:editor",
       "close:editor",
     ]);
 

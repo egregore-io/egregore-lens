@@ -26,8 +26,9 @@ import { TASK_DISCUSSION_RESOLVER_ID, taskDiscussionRefs } from "@/ports/extensi
 import {
   TaskDiscussionSummaries,
   getMessages,
+  isSlotStateAllowed,
   listProjects,
-  useLayoutMax,
+  useLayoutPortOptional,
   useOpenTiledExtensionSurface,
   useOpenTaskTabOptional,
   type ProjectMeta,
@@ -85,7 +86,7 @@ import {
   type BoardVisit,
 } from "./actionBoardStore";
 import type { ActionTrack } from "@/runtime/types/projects";
-import type { PersistedActionItem } from "@/ui/extensions/host";
+import type { PersistedActionItem, TicketUpdateFn } from "@/ui/extensions/host";
 import {
   ActionBoardTrackBar,
   ActionBoardTrackHeader,
@@ -184,7 +185,7 @@ export function ActionBoardSurface({
   updateParams,
 }: ExtensionSurfaceRenderProps) {
   const revealActionBoardDetail = useRevealActionBoardDetail();
-  const { setSlotOpen } = useLayoutMax();
+  const layout = useLayoutPortOptional();
   const initialSidePolicyAppliedRef = useRef(false);
   const surfaceParams = contract.params ?? pane.params ?? {};
   const updateSurfaceParams = useCallback(
@@ -208,8 +209,10 @@ export function ActionBoardSurface({
   useEffect(() => {
     if (initialSidePolicyAppliedRef.current) return;
     initialSidePolicyAppliedRef.current = true;
-    if (inMain && !detailRequested && !requestedTaskRef) setSlotOpen("right", false);
-  }, [detailRequested, inMain, requestedTaskRef, setSlotOpen]);
+    if (inMain && !detailRequested && !requestedTaskRef && isSlotStateAllowed("right", false)) {
+      layout?.closeRegion("right");
+    }
+  }, [detailRequested, inMain, layout, requestedTaskRef]);
 
   // Deep links (e.g. the dashboard Actions widget) open the board with
   // detail=1: the board mounts first, then reveals its companion — the
@@ -1376,6 +1379,23 @@ function ActionBoardItemDetail({
     );
   }, [deleteState, finishDelete, selection]);
 
+  // Operator Close / Abandon / Reopen goes through the board's intent-fenced
+  // store writer and reconciles the detail draft immediately upon commit.
+  const lifecycleUpdate: TicketUpdateFn = useCallback(
+    async (id, patch, options) => {
+      const opened = selected && selected.id === id ? openedIntentFor(selected) : captureBoardIntent(options.expectedProjectId ?? "", id);
+      const persisted = await dispatchBoardGesture(
+        opened,
+        () => updateActionBoardItem(id, patch, gestureVisit(opened), options),
+        { currentScope: () => cachedItemScope(id) },
+      );
+      const saved = normalizeActionItem(persisted);
+      if (saved) session.update((current) => reconcileDraftEditor(current, saved));
+      return persisted;
+    },
+    [selected, session],
+  );
+
   // The owner changes through the board's own item update, as the status does.
   const assign = (id: string) => {
     if (!selected || changingOwner || id === editor.base.assignee.id) return;
@@ -1442,6 +1462,7 @@ function ActionBoardItemDetail({
       }}
       changingOwner={changingOwner}
       onAssign={assign}
+      onLifecycleUpdate={lifecycleUpdate}
       pathProgress={pathProgress}
       // The board adds subtasks to stories only (one level is stored today).
       onAddSubtask={selected && !selected.parent_id ? (title, intent) => createStorySubtask(selected, title, intent) : null}

@@ -7,6 +7,8 @@ import {
   setPanelDragActive,
 } from "@/ui/workbench/routing/panelDragSignals";
 import { LastChatCornerButton } from "./LastChatCornerButton";
+import { isLastChatCornerHidden } from "./lastChatTarget";
+import type { SurfaceInstance } from "@/ui/workbench/protocol";
 
 beforeEach(() => {
   vi.stubGlobal(
@@ -121,5 +123,110 @@ describe("LastChatCornerButton", () => {
 
     fireEvent.pointerMove(window, { clientX: 100, clientY: 100 });
     expect(button.getAttribute("data-visible")).toBe("false");
+  });
+});
+
+describe("isLastChatCornerHidden", () => {
+  const filesSurface: SurfaceInstance = {
+    id: "files-1",
+    kind: "files",
+    title: "Files",
+    closePolicy: "close-region-if-last",
+    regionAffinity: "right",
+  };
+  const chatSurface: SurfaceInstance = {
+    id: "chat-1",
+    kind: "chat",
+    title: "Chat",
+    closePolicy: "locked",
+    regionAffinity: "main",
+  };
+  const extensionChatSurface: SurfaceInstance = {
+    id: "ext-chat-1",
+    kind: "extension",
+    extensionId: "lens.nexus",
+    extensionSurfaceId: "nexus-conversation",
+    presentation: "chat",
+    title: "Agent",
+    closePolicy: "close-leaf",
+    regionAffinity: "right",
+  };
+  const lastChat = {
+    kind: "egregore" as const,
+    id: "session-1",
+    title: "Session 1",
+    profileName: "Claude",
+  };
+
+  it("shows the corner button when a non-chat surface is maximized unless floating chat is open", () => {
+    expect(
+      isLastChatCornerHidden({
+        floatingChatOpen: false,
+        maximizedSurface: filesSurface,
+        activeTakeover: false,
+        rightActiveSurface: chatSurface,
+        mainChatTarget: lastChat,
+        resolvedLastChat: lastChat,
+      }),
+    ).toBe(false);
+
+    expect(
+      isLastChatCornerHidden({
+        floatingChatOpen: true,
+        maximizedSurface: filesSurface,
+        activeTakeover: false,
+        rightActiveSurface: null,
+        mainChatTarget: null,
+        resolvedLastChat: lastChat,
+      }),
+    ).toBe(true);
+  });
+
+  it("hides the corner button when a native or extension chat surface is maximized", () => {
+    expect(
+      isLastChatCornerHidden({
+        floatingChatOpen: false,
+        maximizedSurface: chatSurface,
+        activeTakeover: false,
+        rightActiveSurface: null,
+        mainChatTarget: null,
+        resolvedLastChat: lastChat,
+      }),
+    ).toBe(true);
+
+    expect(
+      isLastChatCornerHidden({
+        floatingChatOpen: false,
+        maximizedSurface: extensionChatSurface,
+        activeTakeover: false,
+        rightActiveSurface: null,
+        mainChatTarget: null,
+        resolvedLastChat: lastChat,
+      }),
+    ).toBe(true);
+  });
+
+  it("preserves non-maximized visibility rules when nothing is maximized", () => {
+    expect(
+      isLastChatCornerHidden({
+        floatingChatOpen: false,
+        maximizedSurface: null,
+        activeTakeover: false,
+        rightActiveSurface: null,
+        mainChatTarget: lastChat,
+        resolvedLastChat: lastChat,
+      }),
+    ).toBe(true);
+
+    expect(
+      isLastChatCornerHidden({
+        floatingChatOpen: false,
+        maximizedSurface: null,
+        activeTakeover: true,
+        rightActiveSurface: null,
+        mainChatTarget: lastChat,
+        resolvedLastChat: lastChat,
+      }),
+    ).toBe(false);
   });
 });

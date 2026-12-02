@@ -24,6 +24,7 @@ import type { AgentHealthSource, WaitingAgentSource } from "@/ports/attention";
 import type { PaletteItemSource } from "@/ports/palette";
 
 export type {
+  ChatControlRequestsAddOnCapability,
   ChatPlaneContract,
   ChatQueueAddOnCapability,
   ChatPaneBinding,

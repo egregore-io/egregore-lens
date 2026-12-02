@@ -182,7 +182,6 @@ export type ExtensionCapability = {
 };
 
 export type NativeWindowCapability = {
-  openNative?(): Promise<void>;
   runCommand?(command: "minimize" | "maximize" | "close"): Promise<void>;
 };
 
@@ -886,7 +885,6 @@ export type SurfaceActions = {
   canClose?: boolean;
   split?(input: SurfaceOpenInput): string;
   float?(): void;
-  openNative?(): Promise<void>;
 };
 
 export type SurfaceContractRegistry = {
@@ -1071,6 +1069,8 @@ export type ControlRequestFormField = {
 export type ControlRequestFormPrompt = {
   fields: readonly ControlRequestFormField[];
   initialValues?: Readonly<Record<string, unknown>>;
+  /** Explicit prompt layout: question set ("questions", paged one per page) vs ordinary multi-field form ("form"). */
+  layout?: "questions" | "form";
 };
 
 export type ControlRequestSettledNotice = {

@@ -69,12 +69,13 @@ function makeFakeLayoutPort(initial: WorkbenchLayoutState): {
     collapseRegion: vi.fn(),
     restoreRegion: vi.fn(),
     resizeRegion: vi.fn(),
+    openFloatingSurface: vi.fn(() => ""),
     floatSurface: vi.fn(),
     focusFloatingSurface: vi.fn(),
     moveFloatingOverlay: vi.fn(),
     closeFloatingSurface: vi.fn(),
     dockFloatingSurface: vi.fn(),
-    openNativeSurfaceWindow: vi.fn(async () => {}),
+    snapSurface: vi.fn(),
   };
 
   return { port, getState: () => state, closeSurfaceSpy };

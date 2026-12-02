@@ -87,6 +87,86 @@ FILE_COMMENT_OBJECTS: tuple[tuple[str, str, str], ...] = (
         "idx_file_change_log_path",
         "CREATE INDEX IF NOT EXISTS idx_file_change_log_path ON file_change_log (path, ref_number)",
     ),
+    (
+        "table",
+        "file_owners",
+        """
+        CREATE TABLE IF NOT EXISTS file_owners (
+            path TEXT PRIMARY KEY,
+            owner_kind TEXT NOT NULL CHECK (owner_kind IN ('agent', 'human', 'none')),
+            owner_id TEXT NOT NULL,
+            owner_label TEXT NOT NULL,
+            project_id TEXT,
+            recipient_kind TEXT,
+            recipient_source TEXT,
+            recipient_target_id TEXT,
+            updated_at REAL NOT NULL
+        )
+        """,
+    ),
+    (
+        "table",
+        "comment_delivery_batches",
+        """
+        CREATE TABLE IF NOT EXISTS comment_delivery_batches (
+            id TEXT PRIMARY KEY,
+            path TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL UNIQUE,
+            project_id TEXT NOT NULL,
+            recipient_kind TEXT NOT NULL,
+            recipient_source TEXT NOT NULL,
+            recipient_target_id TEXT NOT NULL,
+            recipient_label TEXT NOT NULL,
+            message_body TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (state IN ('pending', 'accepted_by_bus', 'failed', 'unknown')),
+            provider_id TEXT,
+            message_id TEXT,
+            detail TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+        """,
+    ),
+    (
+        "table",
+        "comment_delivery_batch_members",
+        """
+        CREATE TABLE IF NOT EXISTS comment_delivery_batch_members (
+            batch_id TEXT NOT NULL REFERENCES comment_delivery_batches(id) ON DELETE CASCADE,
+            ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+            entry_recipient_id TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            entry_id TEXT NOT NULL,
+            PRIMARY KEY (batch_id, ordinal),
+            UNIQUE (batch_id, entry_recipient_id)
+        )
+        """,
+    ),
+    (
+        "index",
+        "idx_comment_delivery_batch_members_snapshot",
+        "CREATE INDEX IF NOT EXISTS idx_comment_delivery_batch_members_snapshot "
+        "ON comment_delivery_batch_members (entry_recipient_id)",
+    ),
+    (
+        "index",
+        "idx_comment_delivery_batches_path",
+        "CREATE INDEX IF NOT EXISTS idx_comment_delivery_batches_path "
+        "ON comment_delivery_batches (path, state)",
+    ),
+    (
+        "table",
+        "comment_dispatch_claims",
+        """
+        CREATE TABLE IF NOT EXISTS comment_dispatch_claims (
+            entry_recipient_id TEXT PRIMARY KEY,
+            dispatch_key TEXT NOT NULL,
+            batch_id TEXT REFERENCES comment_delivery_batches(id) ON DELETE CASCADE,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+        """,
+    ),
 )
 
 

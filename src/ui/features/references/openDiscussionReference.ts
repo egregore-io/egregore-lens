@@ -22,7 +22,7 @@ export async function openDiscussionReference(
   const isLatest = () => latestOpen.get(layout.openSurface) === click;
   if (expected && !isCurrentDiscussion(expected)) return false;
   const activeRuntime = runtime ?? (expected ? discussionRuntime(expected) : null);
-  const target = await loadDiscussionReference(written, activeRuntime);
+  const target = await loadDiscussionReference(written, activeRuntime, undefined, { fresh: true });
   if (!isLatest() || !target || (expected && (target.ownerId !== expected.ownerId || target.threadId !== expected.threadId ||
       target.ownerKind !== expected.ownerKind || target.ownerRef !== expected.ownerRef))) return false;
   const { ownerRef, threadRef } = target;

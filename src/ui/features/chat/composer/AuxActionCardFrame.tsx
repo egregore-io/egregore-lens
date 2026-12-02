@@ -12,7 +12,7 @@ import {
 } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { IconButton } from "@/ui/design/primitives";
+import { Button, IconButton } from "@/ui/design/primitives";
 import "./composer.css";
 
 export type AuxActionCardPagerProps = {
@@ -24,17 +24,35 @@ export type AuxActionCardPagerProps = {
   onPrev?: () => void;
   /** Step forward handler. Omit/undefined when at a disabled end boundary. */
   onNext?: () => void;
-  /** Accessible label & tooltip for the previous button. */
+  /** Accessible label & default text for the previous button. */
   prevLabel?: string;
-  /** Accessible label & tooltip for the next button. */
+  /** Accessible label & default text for the next button. */
   nextLabel?: string;
+  /** Optional visible text override when variant is "labeled". */
+  prevText?: ReactNode;
+  /** Optional visible text override when variant is "labeled". */
+  nextText?: ReactNode;
+  /** Optional tooltip override (defaults to prevLabel / nextLabel). */
+  prevTitle?: string;
+  /** Optional tooltip override (defaults to prevLabel / nextLabel). */
+  nextTitle?: string;
+  /** Compact icon-only buttons ("icon", default) or labeled buttons ("labeled"). */
+  variant?: "icon" | "labeled";
   /** Counter formatting: "slash" -> "1/3", "of" -> "1 of 3". */
   format?: "slash" | "of";
+  /** Optional accessible label for the progress counter (e.g. "Question 1 of 4"). */
+  countAriaLabel?: string;
   /** Optional external ref to preserve focus intent across parent re-renders or type switches. */
   pendingFocusRef?: MutableRefObject<"prev" | "next" | null>;
+  /** Optional held-press start hook for request-identity press guards. */
+  onPressStart?: (direction: "prev" | "next") => void;
+  /** Optional click activation gate; returning false suppresses the step. */
+  canActivate?: (direction: "prev" | "next") => boolean;
   className?: string;
   countClassName?: string;
   buttonClassName?: string;
+  prevButtonClassName?: string;
+  nextButtonClassName?: string;
   iconClassName?: string;
 };
 
@@ -50,11 +68,21 @@ export function AuxActionCardPager({
   onNext,
   prevLabel = "Previous",
   nextLabel = "Next",
+  prevText,
+  nextText,
+  prevTitle,
+  nextTitle,
+  variant = "icon",
   format = "slash",
+  countAriaLabel,
   pendingFocusRef,
+  onPressStart,
+  canActivate,
   className,
   countClassName,
   buttonClassName,
+  prevButtonClassName,
+  nextButtonClassName,
   iconClassName,
 }: AuxActionCardPagerProps) {
   const internalFocusRef = useRef<"prev" | "next" | null>(null);
@@ -84,6 +112,82 @@ export function AuxActionCardPager({
   const counterText =
     format === "of" ? `${index + 1} of ${count}` : `${index + 1}/${count}`;
 
+  const handleActivate = (direction: "prev" | "next") => {
+    const handler = direction === "prev" ? onPrev : onNext;
+    if (!handler) return;
+    if (canActivate && !canActivate(direction)) return;
+    focusRef.current = direction;
+    handler();
+  };
+
+  const pressStartProps = (direction: "prev" | "next") =>
+    onPressStart
+      ? {
+          onPointerDown: () => onPressStart(direction),
+          onMouseDown: () => onPressStart(direction),
+          onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
+            if (event.key === " " || event.key === "Enter") {
+              onPressStart(direction);
+            }
+          },
+        }
+      : {};
+
+  if (variant === "labeled") {
+    return (
+      <span className={cn("lens-aux-action-pager", className)}>
+        <Button
+          ref={prevRef}
+          type="button"
+          variant="ghost"
+          size="xs"
+          disabled={!onPrev}
+          {...pressStartProps("prev")}
+          onClick={() => handleActivate("prev")}
+          className={cn(
+            "lens-aux-action-pager-btn",
+            buttonClassName,
+            prevButtonClassName,
+          )}
+          title={prevTitle ?? prevLabel}
+        >
+          <ChevronLeft
+            aria-hidden="true"
+            className={cn("lens-aux-action-pager-icon", iconClassName)}
+          />
+          {prevText ?? prevLabel}
+        </Button>
+        <span
+          className={cn("lens-aux-action-pager-count", countClassName)}
+          aria-label={countAriaLabel}
+        >
+          {counterText}
+        </span>
+        <Button
+          ref={nextRef}
+          type="button"
+          variant="ghost"
+          size="xs"
+          disabled={!onNext}
+          {...pressStartProps("next")}
+          onClick={() => handleActivate("next")}
+          className={cn(
+            "lens-aux-action-pager-btn",
+            buttonClassName,
+            nextButtonClassName,
+          )}
+          title={nextTitle ?? nextLabel}
+        >
+          {nextText ?? nextLabel}
+          <ChevronRight
+            aria-hidden="true"
+            className={cn("lens-aux-action-pager-icon", iconClassName)}
+          />
+        </Button>
+      </span>
+    );
+  }
+
   return (
     <span className={cn("lens-aux-action-pager", className)}>
       <IconButton
@@ -92,21 +196,25 @@ export function AuxActionCardPager({
         variant="ghost"
         size="icon-xs"
         disabled={!onPrev}
-        onClick={() => {
-          if (!onPrev) return;
-          focusRef.current = "prev";
-          onPrev();
-        }}
-        className={cn("lens-aux-action-pager-btn", buttonClassName)}
+        {...pressStartProps("prev")}
+        onClick={() => handleActivate("prev")}
+        className={cn(
+          "lens-aux-action-pager-btn",
+          buttonClassName,
+          prevButtonClassName,
+        )}
         aria-label={prevLabel}
-        title={prevLabel}
+        title={prevTitle ?? prevLabel}
       >
         <ChevronLeft
           aria-hidden="true"
           className={cn("lens-aux-action-pager-icon", iconClassName)}
         />
       </IconButton>
-      <span className={cn("lens-aux-action-pager-count", countClassName)}>
+      <span
+        className={cn("lens-aux-action-pager-count", countClassName)}
+        aria-label={countAriaLabel}
+      >
         {counterText}
       </span>
       <IconButton
@@ -115,14 +223,15 @@ export function AuxActionCardPager({
         variant="ghost"
         size="icon-xs"
         disabled={!onNext}
-        onClick={() => {
-          if (!onNext) return;
-          focusRef.current = "next";
-          onNext();
-        }}
-        className={cn("lens-aux-action-pager-btn", buttonClassName)}
+        {...pressStartProps("next")}
+        onClick={() => handleActivate("next")}
+        className={cn(
+          "lens-aux-action-pager-btn",
+          buttonClassName,
+          nextButtonClassName,
+        )}
         aria-label={nextLabel}
-        title={nextLabel}
+        title={nextTitle ?? nextLabel}
       >
         <ChevronRight
           aria-hidden="true"

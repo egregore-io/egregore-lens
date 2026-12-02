@@ -3,6 +3,10 @@ import { injectCascadeLayerCss } from "./cascadeCss";
 
 export type ThemeMode = "light" | "dark" | "system";
 
+/** Surface finish (v23 redesign): Glass draws separate translucent plates on a
+ * lit stage; Matte keeps the same plate geometry with flat, solid fills. */
+export type SurfaceFinish = "glass" | "matte";
+
 export interface AppearanceSettings {
   themeMode: ThemeMode;
   accent: string;
@@ -11,6 +15,7 @@ export interface AppearanceSettings {
   uiFont: string;
   codeFont: string;
   translucentSidebar: boolean;
+  surface: SurfaceFinish;
   contrast: number;
   uiFontSize: number;
   codeFontSize: number;
@@ -30,6 +35,7 @@ export type AppearanceKnobs = Partial<
     | "uiFont"
     | "codeFont"
     | "translucentSidebar"
+    | "surface"
     | "contrast"
     | "uiFontSize"
     | "codeFontSize"
@@ -129,6 +135,7 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   uiFont: BUNDLED_UI_FONT,
   codeFont: PARALLAX_CODE_FONT,
   translucentSidebar: false,
+  surface: "glass",
   contrast: DEFAULT_DARK_THEME.contrast,
   uiFontSize: 17,
   codeFontSize: 13,
@@ -184,6 +191,9 @@ export function normalizePresetKnobs(
   }
   if (typeof input.translucentSidebar === "boolean") {
     knobs.translucentSidebar = input.translucentSidebar;
+  }
+  if (input.surface === "glass" || input.surface === "matte") {
+    knobs.surface = input.surface;
   }
   const mode = input.themeMode;
   if (mode === "light" || mode === "dark" || mode === "system") {
@@ -335,6 +345,7 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
   // foundations CSS keys off (`:root[data-theme="light"]`), not tokens.
   root.dataset.theme = resolved.themeMode;
   root.dataset.translucentSidebar = settings.translucentSidebar ? "true" : "false";
+  root.dataset.surface = settings.surface;
 
   const css = compileAppearanceCss(settings);
   uiDebug(
@@ -366,6 +377,7 @@ export function normalizeAppearanceSettings(input: unknown): AppearanceSettings 
       candidate.translucentSidebar,
       DEFAULT_APPEARANCE.translucentSidebar,
     ),
+    surface: readSurface(candidate.surface),
     contrast: readNumber(candidate.contrast, DEFAULT_APPEARANCE.contrast, 0, 100),
     uiFontSize: readNumber(candidate.uiFontSize, DEFAULT_APPEARANCE.uiFontSize, 14, 24),
     codeFontSize: readNumber(candidate.codeFontSize, DEFAULT_APPEARANCE.codeFontSize, 6, 96),
@@ -510,6 +522,10 @@ function readUiFont(value: unknown): string {
 function readCodeFont(value: unknown): string {
   const next = readString(value, DEFAULT_APPEARANCE.codeFont);
   return next === PRE_PARALLAX_CODE_FONT ? PARALLAX_CODE_FONT : next;
+}
+
+function readSurface(value: unknown): SurfaceFinish {
+  return value === "matte" ? "matte" : "glass";
 }
 
 function readBool(value: unknown, fallback: boolean): boolean {

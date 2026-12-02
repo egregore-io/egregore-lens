@@ -62,11 +62,12 @@ function mockPort(state: WorkbenchLayoutState): LayoutPort {
     restoreRegion: noop,
     resizeRegion: noop,
     floatSurface: noop,
+    openFloatingSurface: () => "",
     focusFloatingSurface: noop,
     moveFloatingOverlay: noop,
     closeFloatingSurface: noop,
     dockFloatingSurface: noop,
-    openNativeSurfaceWindow: async () => {},
+    snapSurface: noop,
   };
 }
 

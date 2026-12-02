@@ -10,10 +10,11 @@ import type { LucideIcon } from "lucide-react";
 import {
   ArrowUpToLine,
   Columns2,
-  ExternalLink,
   Link2,
   Maximize2,
   Minimize2,
+  PanelBottom,
+  PanelLeft,
   PanelRight,
   Pin,
   PictureInPicture2,
@@ -28,8 +29,11 @@ export type SurfaceFrameActionId =
   | "split-down"
   | "move-to-main"
   | "move-to-right"
+  | "dock-left"
+  | "dock-right"
+  | "dock-center"
+  | "dock-bottom"
   | "pop-out"
-  | "pop-out-window"
   | "copy-link"
   | "keep-open"
   | "close"
@@ -42,7 +46,6 @@ export const SURFACE_FRAME_SHORTCUTS: Readonly<Partial<Record<SurfaceFrameAction
   "split-down": "Ctrl+Shift+\\",
   "move-to-main": "Ctrl+K Ctrl+T",
   "pop-out": "Ctrl+K Ctrl+F",
-  "pop-out-window": "Ctrl+K Ctrl+O",
   "copy-link": "Ctrl+K Ctrl+L",
   "keep-open": "double-click tab",
   close: "Ctrl+W",
@@ -76,6 +79,10 @@ export type SurfaceFramePolicyInput = Readonly<{
   singleton?: boolean;
   moveToMainReason?: string;
   moveToRightReason?: string;
+  dockLeftReason?: string;
+  dockRightReason?: string;
+  dockCenterReason?: string;
+  dockBottomReason?: string;
   /** May open in its own OS window. */
   detachable?: boolean;
   /** The session/agent brief: never pops out (Owner 2026-07-05). */
@@ -89,25 +96,30 @@ export type SurfaceFramePolicyInput = Readonly<{
   handlers: SurfaceFrameHandlers;
 }>;
 
-/** Which rows each placement offers, and which of them sit in the row as icons. */
+/** Which rows each placement offers, and which of them sit in the row as icons.
+ * v23 corner capsule (register A-007, B-092): every docked pane carries the
+ * same capsule, in this order: Split right, Expand, Pop out, ⋯, Close. Split
+ * down stays in the menu. An action that cannot apply here is left out. */
 const POLICY: Readonly<Record<SurfacePlacement, Readonly<{
   menu: readonly SurfaceFrameActionId[];
   row: readonly SurfaceFrameActionId[];
 }>>> = {
   main: {
-    menu: ["expand", "split-right", "split-down", "move-to-right", "pop-out", "pop-out-window", "copy-link", "close", "close-others"],
-    row: ["expand", "close"],
+    menu: ["expand", "split-right", "split-down", "move-to-right", "pop-out", "copy-link", "close", "close-others"],
+    row: ["split-right", "expand", "pop-out", "close"],
   },
   split: {
-    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "pop-out", "pop-out-window", "copy-link", "close", "close-others"],
-    row: ["expand", "close"],
+    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "pop-out", "copy-link", "close", "close-others"],
+    row: ["split-right", "expand", "pop-out", "close"],
   },
   rail: {
-    menu: ["expand", "split-right", "split-down", "move-to-main", "pop-out", "pop-out-window", "copy-link", "keep-open", "close", "close-others"],
-    row: ["pop-out", "expand", "close"],
+    menu: ["expand", "split-right", "split-down", "move-to-main", "pop-out", "copy-link", "keep-open", "close", "close-others"],
+    row: ["split-right", "expand", "pop-out", "close"],
   },
-  // Popped out: close, nothing else; closing puts it back.
-  overlay: { menu: [], row: ["close"] },
+  overlay: {
+    menu: ["dock-left", "dock-right", "dock-center", "dock-bottom", "copy-link", "close"],
+    row: ["close"],
+  },
   // Its own window: the OS bar closes it; no extra controls.
   window: { menu: [], row: [] },
 };
@@ -122,8 +134,11 @@ const GROUP: Readonly<Record<SurfaceFrameActionId, SurfaceFrameAction["group"]>>
   "split-down": 1,
   "move-to-main": 1,
   "move-to-right": 1,
+  "dock-left": 1,
+  "dock-right": 1,
+  "dock-center": 1,
+  "dock-bottom": 1,
   "pop-out": 1,
-  "pop-out-window": 1,
   "copy-link": 2,
   "keep-open": 2,
   close: 3,
@@ -136,7 +151,9 @@ function describe(
 ): { label: string; icon: LucideIcon; reason?: string } {
   const { placement } = input;
   const splitReason = input.exclusive ? (placement === "rail" ? "one ticket per rail" : "this surface holds its region")
-    : input.singleton ? "one per region" : undefined;
+    // The right rail's Split pairs with another tab or a New pane picker and
+    // never duplicates the source, so a one-per-region surface may use it there.
+    : input.singleton && placement !== "rail" ? "one per region" : undefined;
   switch (id) {
     case "expand":
       return input.expanded
@@ -168,31 +185,49 @@ function describe(
       return {
         label: "Move to right rail",
         icon: PanelRight,
+        // v23 (B-085): the main chat lane stays in the centre. (A lone
+        // non-chat surface keeps live Lens's Move to right rail: keep-list.)
         reason: input.locked
           ? "main lane stays open"
           : input.exclusive
             ? "fills the region"
             : input.moveToRightReason,
       };
+    case "dock-left":
+      return {
+        label: "Dock left",
+        icon: PanelLeft,
+        ...(input.dockLeftReason ? { reason: input.dockLeftReason } : {}),
+      };
+    case "dock-right":
+      return {
+        label: "Dock right",
+        icon: PanelRight,
+        ...(input.dockRightReason ? { reason: input.dockRightReason } : {}),
+      };
+    case "dock-center":
+      // v23 (B-098): a floating pane's way back to the centre reads "Move to center".
+      return {
+        label: "Move to center",
+        icon: ArrowUpToLine,
+        ...(input.dockCenterReason ? { reason: input.dockCenterReason } : {}),
+      };
+    case "dock-bottom":
+      return {
+        label: "Dock bottom",
+        icon: PanelBottom,
+        ...(input.dockBottomReason ? { reason: input.dockBottomReason } : {}),
+      };
     case "pop-out":
       return {
         label: "Pop out",
         icon: PictureInPicture2,
+        // v23 (B-086): the Brief never floats; neither does the main chat lane.
         ...(input.inspector
           ? { reason: "the brief stays in the rail" }
           : input.locked
             ? { reason: "main lane stays open" }
             : {}),
-      };
-    case "pop-out-window":
-      return {
-        label: "Pop out to its own window",
-        icon: ExternalLink,
-        reason: input.inspector
-          ? "the brief stays in the rail"
-          : input.detachable
-            ? "a separate window cannot return this pane"
-            : "no window for this surface",
       };
     case "copy-link":
       return {
@@ -204,12 +239,14 @@ function describe(
       return {
         label: input.keepOpen?.kept ? "Tab kept open" : "Keep tab open",
         icon: Pin,
-        ...(input.keepOpen ? (input.keepOpen.kept ? { reason: "already kept" } : {}) : { reason: "this tab stays open" }),
+        // v23 (B-089): once kept, the row reads "Tab kept open", disabled.
+        ...(input.keepOpen ? (input.keepOpen.kept ? { reason: "this tab stays open" } : {}) : { reason: "this tab stays open" }),
       };
     case "close":
       return {
         label: input.closeLabel ?? "Close",
         icon: X,
+        // v23 (A-017): the main chat lane cannot be closed.
         ...(input.locked ? { reason: "main lane stays open" } : {}),
       };
     case "close-others":
@@ -250,6 +287,18 @@ export function surfaceFrameActions(input: SurfaceFramePolicyInput): SurfaceFram
 /** The rows of the "more" menu (the row icons are also listed there). */
 export function surfaceFrameMenuActions(input: SurfaceFramePolicyInput): SurfaceFrameAction[] {
   const policy = POLICY[input.placement];
+  if (
+    input.placement === "overlay" &&
+    !input.handlers["dock-left"] &&
+    !input.handlers["dock-right"] &&
+    !input.handlers["dock-center"] &&
+    !input.handlers["dock-bottom"] &&
+    !input.handlers["copy-link"]
+  ) {
+    // Modal overlays (e.g. ActionBoardTicketPopup) pass only `{ close }` and
+    // must keep strictly `[X]` with no `⋯` menu or dock items.
+    return [];
+  }
   return surfaceFrameActions(input).filter((action) => policy.menu.includes(action.id));
 }
 

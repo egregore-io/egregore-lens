@@ -29,7 +29,7 @@ import { fileFrameDeclaration } from "@/ui/features/explorer/fileFrameHeader";
 import type { ActionItem } from "@/ui/extensions/action-board/actionBoardModel";
 
 const width = Number(new URLSearchParams(location.search).get("width") ?? "630");
-const ALL: SurfaceFrameActionId[] = ["expand", "split-right", "split-down", "move-to-main", "pop-out", "pop-out-window", "copy-link", "keep-open", "close", "close-others"];
+const ALL: SurfaceFrameActionId[] = ["expand", "split-right", "split-down", "move-to-main", "pop-out", "copy-link", "keep-open", "close", "close-others"];
 const handlers = Object.fromEntries(ALL.map((id) => [id, () => { document.body.dataset.ran = id; }]));
 
 const folder = "/home/developer/.nexus/agents/a_s_0123456777b3191ca1fbe08d84b9d3eb/sessions/s_01234567744e4586d3846f789d0966f3";

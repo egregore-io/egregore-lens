@@ -1,20 +1,28 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { LayoutPort } from "@/ports";
+import { surfaceIdsInTree } from "@/ui/workbench/protocol";
 import {
   appHeaderStyleVars,
   buildChromeContract,
   regionChromeForWorkbenchChrome,
   type RailContract,
 } from "@/ui/workbench/contracts";
-import { useRailShell } from "@/stores/workbench/railShell";
-import { WORKBENCH_SURFACE_REVEALED } from "@/stores/workbench/layout/surfaceReveal";
+import { closeRailPeek, useRailShell } from "@/stores/workbench/railShell";
+import {
+  WORKBENCH_SURFACE_OPEN_REQUESTED,
+  WORKBENCH_SURFACE_REVEALED,
+  type SurfaceOpenRequest,
+} from "@/stores/workbench/layout/surfaceReveal";
+import { workbenchShortcutOwner } from "@/ui/workbench/overlays/workbenchShortcutOwner";
+import { NARROW_RIGHT_RAIL_HIDE_REQUESTED, setNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
+import { registerTitlebarSlot } from "@/ui/workbench/chrome/titlebarSlots";
 import { RegionFrame } from "./RegionFrame";
 import { RailRegion, type RenderRailPane } from "./RailRegion";
 import { SplitHandle } from "./SplitHandle";
-import { MaximizedSurfaceLayer } from "./MaximizedSurfaceLayer";
 import { FloatingSurfaceLayer } from "./FloatingSurfaceLayer";
 import { regionContainsSurface, type RenderSurface } from "./TiledRegion";
 import "./tiling.css";
+import "./plates.css";
 
 // Publish only DOM-derived live measurements. Contract builders consume these
 // CSS variables by name; layout state stays structural.
@@ -33,13 +41,21 @@ function usePublishRegionWidths(
     let lastRail: string | null = null;
     let lastSide: string | null = null;
     const write = () => {
+      // v23 plates: the header's edge slots must reach the CENTRE plate, so
+      // publish the distance from the workbench edge to the inner edge of the
+      // gap beside each rail (stage padding + plate + gap), not the plate's
+      // own width. Without plates the two are the same number.
+      const rootRect = railRef.current?.parentElement?.getBoundingClientRect()
+        ?? sideRef.current?.closest(".lens-tiled-root")?.getBoundingClientRect()
+        ?? null;
+      const gap = rootRect ? plateGapPx(railRef.current ?? sideRef.current) : 0;
       const railWidth =
         showLeft && railRef.current
-          ? `${Math.round(railRef.current.getBoundingClientRect().width)}px`
+          ? `${Math.round(railRef.current.getBoundingClientRect().right - (rootRect?.left ?? 0) + gap)}px`
           : "0px";
       const sideWidth =
         showRight && sideRef.current
-          ? `${Math.round(sideRef.current.getBoundingClientRect().width)}px`
+          ? `${Math.round((rootRect?.right ?? 0) - sideRef.current.getBoundingClientRect().left + gap)}px`
           : "0px";
       if (railWidth !== lastRail) {
         lastRail = railWidth;
@@ -58,6 +74,7 @@ function usePublishRegionWidths(
       });
     };
     write();
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(schedule);
     if (railRef.current) observer.observe(railRef.current);
     if (sideRef.current) observer.observe(sideRef.current);
@@ -70,11 +87,19 @@ function usePublishRegionWidths(
   }, [railRef, sideRef, showLeft, showRight]);
 }
 
+function plateGapPx(element: Element | null): number {
+  if (!element || typeof window === "undefined") return 0;
+  const raw = window.getComputedStyle(element).getPropertyValue("--lens-plate-gap");
+  const value = Number.parseFloat(raw);
+  return Number.isFinite(value) ? value : 0;
+}
+
 // Shared region layout for the tiling multiplexer. Left is a rail (no tile tree
 // in the first pass); main/right/bottom are real tiled regions. Bottom is a
-// genuine drawer ROW that pushes main/right up (not an overlay). The maximized
-// surface layer is bounded to the content area (everything right of the left
-// rail), so maximizing stops at the left pane unless the left rail is closed.
+// genuine drawer ROW that pushes main/right up (not an overlay). An expanded
+// surface is promoted in place via `.lens-tile-maximized-layer`, bounded to
+// the content area (everything right of the left rail), so maximizing stops at
+// the left pane unless the left rail is closed.
 //
 // Used by both TiledWorkbench (real left rail + LayoutPort) and the browser
 // smoke harness (placeholder left rail), so the smoke validates the real shape.
@@ -110,14 +135,136 @@ export function TiledLayout({
   const bottomHasMaximized =
     typeof maximizedSurfaceId === "string" &&
     regionContainsSurface(bottom, maximizedSurfaceId);
-  const maximizedMountedInRegion =
+  const hasMaximized =
     mainHasMaximized || rightHasMaximized || bottomHasMaximized;
   const rightVisible = right.mode === "open" && right.tree != null;
   const bottomVisible = bottom.mode === "open" && bottom.tree != null;
-  const showRight = rightVisible || rightHasMaximized;
   const showBottom = bottomVisible || bottomHasMaximized;
 
+  // X-001 narrow form. The left rail holds to its spine (railShell does that)
+  // and opens its panel as an overlay; the right rail steps aside, and comes
+  // back as an overlay only when something new is opened into it while narrow
+  // (a new tab, a different active pane, the region being reopened, or an
+  // explicit open of the pane it already shows). The persisted layout is never
+  // changed, so widening the window restores it, and the stepped-aside rail
+  // stays mounted (hidden and inert) so unsaved edits and writers survive.
+  const narrow = railShell.narrow === true;
+  const leftOverlay = narrow && showLeft && !spineOnly;
+  const rightKey = `${right.mode}:${right.activeSurfaceId ?? ""}`;
+  const [rightSuppressedKey, setRightSuppressedKey] = useState<string | null>(
+    () => (narrow ? rightKey : null),
+  );
+  const previousNarrow = useRef(narrow);
+  useLayoutEffect(() => {
+    if (previousNarrow.current === narrow) return;
+    previousNarrow.current = narrow;
+    setRightSuppressedKey(narrow ? rightKey : null);
+  }, [narrow, rightKey]);
+  const narrowRef = useRef(narrow);
+  narrowRef.current = narrow;
+  useEffect(() => {
+    const onOpenRequested = (event: Event) => {
+      if (!narrowRef.current) return;
+      const request = (event as CustomEvent<SurfaceOpenRequest>).detail;
+      const state = port.getState ? port.getState() : port.state;
+      const rightTree = state.regions.right.tree;
+      const inRight =
+        request?.regionId === "right" ||
+        (typeof request?.surfaceId === "string" && surfaceIdsInTree(rightTree).includes(request.surfaceId));
+      if (inRight) setRightSuppressedKey(null);
+    };
+    window.addEventListener(WORKBENCH_SURFACE_OPEN_REQUESTED, onOpenRequested);
+    return () => window.removeEventListener(WORKBENCH_SURFACE_OPEN_REQUESTED, onOpenRequested);
+  }, [port]);
+  const rightOverlay = narrow && rightVisible && !rightHasMaximized && rightKey !== rightSuppressedKey;
+  // Narrow and stepped aside: still mounted, but hidden and inert.
+  const rightStashed = narrow && rightVisible && !rightOverlay && !rightHasMaximized;
+  // Hand the keyboard back to main when the rail leaves the screen (stepping
+  // aside on narrowing, Escape, a press outside): focus leaves it and main's
+  // pane becomes the active one, so Ctrl+W and pane keys never act on a pane
+  // that is not on screen.
+  const handBackFromRight = () => {
+    const side = sideRef.current;
+    if (side && document.activeElement instanceof HTMLElement && side.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
+    const state = port.getState ? port.getState() : port.state;
+    const active = state.activeSurfaceId;
+    const mainActive = state.regions.main.activeSurfaceId;
+    if (active && mainActive && active !== mainActive && surfaceIdsInTree(state.regions.right.tree).includes(active)) {
+      port.focusSurface?.(mainActive);
+    }
+  };
+  const handBackRef = useRef(handBackFromRight);
+  handBackRef.current = handBackFromRight;
+  useLayoutEffect(() => {
+    setNarrowRightRailStashed(rightStashed);
+    if (rightStashed) handBackRef.current();
+  }, [rightStashed]);
+  useEffect(() => () => setNarrowRightRailStashed(false), []);
+  const showRight = rightVisible || rightHasMaximized;
+
+  // v23 rail split (B-080): two rail panes side by side need room, so the
+  // rail widens while its root is a row split (1.75x, at most 58% of the
+  // content row). Visual only: the saved rail size is unchanged, and it
+  // returns to that size when the pair closes.
+  const rightPairedSideBySide =
+    right.tree?.type === "split" && right.tree.direction === "row";
+  const rightFlexPercent = rightPairedSideBySide
+    ? Math.min(right.size * 1.75, 0.58) * 100
+    : right.size * 100;
+
   const rootRef = useRef<HTMLDivElement>(null);
+  const railOverlayRef = useRef<HTMLDivElement | null>(null);
+  const sideOverlayRef = useRef<HTMLDivElement | null>(null);
+  // Dismiss narrow overlays: Esc, a press outside them, or a navigation in main.
+  useEffect(() => {
+    if (!leftOverlay && !rightOverlay) return;
+    const dismiss = () => {
+      if (leftOverlay) closeRailPeek();
+      // The stash effect hands the keyboard back to main once it is hidden.
+      if (rightOverlay) setRightSuppressedKey(rightKey);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // An Escape that ends an IME composition belongs to the composition.
+      if (event.isComposing || event.keyCode === 229) return;
+      // Dialogs, the palette and terminals own their Escape; a floating pane
+      // handles its own (it returns to its slot).
+      if (workbenchShortcutOwner(event.target) !== "pane") return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("[data-floating-overlay]")) return;
+      dismiss();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Node ? event.target : null;
+      if (!target) return;
+      if (railOverlayRef.current?.contains(target)) return;
+      if (sideOverlayRef.current?.contains(target)) return;
+      // Portaled menus and dialogs opened from inside an overlay are not
+      // "outside" it, and the title bar's Show/Hide owns its whole gesture.
+      if (target instanceof Element && target.closest("[data-radix-popper-content-wrapper], [role=menu], [role=dialog], [data-narrow-rail-control]")) return;
+      dismiss();
+    };
+    const onHideRequested = () => {
+      if (rightOverlay) setRightSuppressedKey(rightKey);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener(NARROW_RIGHT_RAIL_HIDE_REQUESTED, onHideRequested);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener(NARROW_RIGHT_RAIL_HIDE_REQUESTED, onHideRequested);
+    };
+  }, [leftOverlay, rightOverlay, rightKey]);
+  const mainActiveSurfaceId = main.activeSurfaceId;
+  const previousMainActive = useRef(mainActiveSurfaceId);
+  useEffect(() => {
+    if (previousMainActive.current === mainActiveSurfaceId) return;
+    previousMainActive.current = mainActiveSurfaceId;
+    closeRailPeek();
+  }, [mainActiveSurfaceId]);
   const { activeSurfaceId, floating } = port.state;
   const [revealed, setRevealed] = useState<{ surfaceId: string } | null>(null);
   useLayoutEffect(() => {
@@ -159,9 +306,11 @@ export function TiledLayout({
     moved?.focus({ preventScroll: true });
   }, [activeSurfaceId, floating]);
 
-  const railRef = useRef<HTMLDivElement>(null);
-  const sideRef = useRef<HTMLDivElement>(null);
-  usePublishRegionWidths(railRef, sideRef, showLeft, rightVisible);
+  const railRef = useRef<HTMLDivElement | null>(null);
+  const sideRef = useRef<HTMLDivElement | null>(null);
+  // Overlays float above the centre: the header keeps the centre's full width.
+  // A stepped-aside rail is hidden (zero width) and reserves no header room.
+  usePublishRegionWidths(railRef, sideRef, showLeft && !leftOverlay, showRight && !rightOverlay && !rightStashed);
   // Memoized so chrome.header keeps a stable identity across non-layout
   // re-renders — it flows by reference through regionChromeForWorkbenchChrome
   // into every tiled surface's render context, where surfaceContractFor keys on
@@ -183,14 +332,23 @@ export function TiledLayout({
     >
       {showLeft ? (
         <>
+          {leftOverlay ? (
+            // Holds the spine's place so the content does not jump while the
+            // panel floats above it.
+            <div className="lens-tiled-rail-spacer" aria-hidden="true" />
+          ) : null}
           <div
-            ref={railRef}
+            ref={(node) => {
+              railRef.current = node;
+              railOverlayRef.current = leftOverlay ? node : null;
+            }}
             className="lens-tiled-rail"
             data-lens-slot="rail"
             data-region="left"
             data-rail-mode={spineOnly ? "spine" : "expanded"}
+            data-narrow-overlay={leftOverlay ? "true" : undefined}
             style={{
-              flex: spineOnly ? "0 0 auto" : `0 0 ${left.size * 100}%`,
+              flex: spineOnly || leftOverlay ? "0 0 auto" : `0 0 ${left.size * 100}%`,
             }}
           >
             <RailRegion
@@ -198,7 +356,7 @@ export function TiledLayout({
               renderPane={renderRailPane}
             />
           </div>
-          {spineOnly ? null : (
+          {spineOnly || leftOverlay ? null : (
             <SplitHandle axis="row" onResizeRatio={(r) => port.resizeRegion("left", r)} />
           )}
         </>
@@ -206,7 +364,7 @@ export function TiledLayout({
 
       <div
         className="lens-tiled-content"
-        data-has-maximized={maximizedMountedInRegion ? "true" : undefined}
+        data-has-maximized={hasMaximized ? "true" : undefined}
       >
         <div className="lens-tiled-content-row">
           <div className="lens-tiled-main" style={{ flex: "1 1 0%" }}>
@@ -220,17 +378,44 @@ export function TiledLayout({
           </div>
           {showRight ? (
             <>
-              <SplitHandle
-                axis="row"
-                onResizeRatio={(r) => port.resizeRegion("right", 1 - r)}
-              />
+              {rightOverlay || rightStashed ? null : (
+                <SplitHandle
+                  axis="row"
+                  // While widened for a pair, store the unwidened size so the
+                  // rail is not widened twice on every drag.
+                  onResizeRatio={(r) => port.resizeRegion("right", rightPairedSideBySide ? (1 - r) / 1.75 : 1 - r)}
+                />
+              )}
               <div
-                ref={sideRef}
+                ref={(node) => {
+                  sideRef.current = node;
+                  sideOverlayRef.current = rightOverlay ? node : null;
+                  if (node) node.inert = rightStashed;
+                }}
                 className="lens-tiled-side"
                 data-lens-slot="side"
                 data-region="right-wrap"
-                style={{ flex: `0 0 ${right.size * 100}%` }}
+                data-narrow-overlay={rightOverlay ? "true" : undefined}
+                data-narrow-stashed={rightStashed ? "true" : undefined}
+                data-rail-pair={rightPairedSideBySide ? "row" : undefined}
+                hidden={rightStashed || undefined}
+                aria-hidden={rightStashed || undefined}
+                style={
+                  rightStashed
+                    ? { display: "none" }
+                    : rightOverlay
+                      ? undefined
+                      : { flex: `0 0 ${rightFlexPercent}%` }
+                }
               >
+                {rightOverlay ? (
+                  // The rail's tab strip and frame controls (from the app
+                  // header) sit here while the overlay shows.
+                  <div
+                    className="lens-narrow-rail-header"
+                    ref={(node) => registerTitlebarSlot("narrow-rail", node)}
+                  />
+                ) : null}
                 <RegionFrame
                   chrome={rightChrome}
                   header={chrome.header}
@@ -264,14 +449,6 @@ export function TiledLayout({
             </div>
           </>
         ) : null}
-
-        {maximizedMountedInRegion ? null : (
-          <MaximizedSurfaceLayer
-            chrome={chrome}
-            port={port}
-            renderSurface={renderSurface}
-          />
-        )}
       </div>
 
       <FloatingSurfaceLayer

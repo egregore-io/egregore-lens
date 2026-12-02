@@ -14,5 +14,4 @@ export { SurfaceTitleBar, type SurfaceTitleBarProps } from "./SurfaceTitleBar";
 export { SplitHandle } from "./SplitHandle";
 export { RegionFrame } from "./RegionFrame";
 export { RailFrame } from "./RailFrame";
-export { MaximizedSurfaceLayer } from "./MaximizedSurfaceLayer";
 export { FloatingSurfaceLayer } from "./FloatingSurfaceLayer";

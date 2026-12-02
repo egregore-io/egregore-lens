@@ -224,6 +224,10 @@ export class ChannelHistoryLane {
       entries = this.appended(base.entries, answer.entries);
       hasBefore = base.hasBefore || entries.length >= this.windowSize;
     } else {
+      // A replace answer already reconciled the full newest window: no second
+      // verify read is needed in this open.
+      this.verifyWanted = false;
+      this.verified = true;
       // The Gateway's page order is kept as given (its own order).
       const window = dedupe(answer.entries, this.io.entryKey);
       entries = this.replaced(base.entries, window);

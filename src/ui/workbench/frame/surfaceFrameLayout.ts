@@ -7,7 +7,13 @@
 import type { LayoutPort } from "@/ports";
 import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import {
+  getPreviewPlacement,
+  setPreviewPlacement,
+  type PreviewPlacementMode,
+} from "@/stores/workbench/explorer/previewPlacement";
+import {
   cardinalOccupant,
+  findLeaf,
   isTileLeaf,
   regionHasExclusiveOccupant,
   singletonReturnConflict,
@@ -24,10 +30,12 @@ type FramePort = Pick<
   | "state"
   | "closeSurface"
   | "splitSurface"
+  | "pairSurface"
   | "moveSurface"
   | "maximizeSurface"
   | "restoreMaximizedSurface"
   | "floatSurface"
+  | "closeFloatingSurface"
   | "dockFloatingSurface"
 >;
 
@@ -62,6 +70,34 @@ export function placementOfTiledSurface(port: Pick<LayoutPort, "state">, surface
   return null;
 }
 
+/**
+ * v23 rail split (register A-010, A-011, B-080, B-081): in the right rail,
+ * Split right / Split down pair the pane with ANOTHER open tab of its stack
+ * (the next tab, else the previous one) instead of opening a copy of it.
+ * With no other tab, the second pane is the New pane picker: the prompt to
+ * open one. Elsewhere a split still opens a copy, as before.
+ */
+export function railSplit(
+  port: Pick<FramePort, "state" | "splitSurface" | "pairSurface">,
+  sourceSurfaceId: string,
+  direction: "row" | "column",
+): void {
+  const leaf = findLeaf(port.state.regions.right.tree, sourceSurfaceId);
+  const stack = leaf ? (leaf.tabSurfaceIds?.length ? leaf.tabSurfaceIds : [leaf.surfaceId]) : [];
+  const at = stack.indexOf(sourceSurfaceId);
+  const companion = at >= 0 ? (stack[at + 1] ?? stack[at - 1]) : undefined;
+  if (companion && port.pairSurface) {
+    port.pairSurface(sourceSurfaceId, companion, direction);
+    return;
+  }
+  port.splitSurface(sourceSurfaceId, direction, {
+    kind: "picker",
+    title: "New pane",
+    placement: "tab",
+    regionAffinity: "right",
+  });
+}
+
 function regionOf(port: Pick<LayoutPort, "state">, surfaceId: string): Exclude<RegionId, "left"> | null {
   for (const regionId of ["main", "right", "bottom"] as const) {
     const tree = effectiveRegionTree(port.state, regionId, surfaceId);
@@ -89,8 +125,12 @@ export function surfaceFramePolicyFor({
 }): SurfaceFramePolicyInput {
   const regionId = regionOf(port, surface.id) ?? (surface.regionAffinity === "left" ? "main" : surface.regionAffinity);
   const regionTree = effectiveRegionTree(port.state, regionId, surface.id);
+  // v23 (B-091, A-017): Close others keeps the Brief, so the Brief is never
+  // one of the "others" (and alone with the Brief, there is nothing to close).
   const siblings = regionTree
-    ? surfaceIdsInTree(regionTree).filter((id) => id !== surface.id)
+    ? surfaceIdsInTree(regionTree).filter(
+        (id) => id !== surface.id && port.state.surfaces[id]?.presentation !== "inspector",
+      )
     : [];
   const locked = surface.closePolicy === "locked";
   const inspector = surface.presentation === "inspector";
@@ -102,9 +142,74 @@ export function surfaceFramePolicyFor({
     }
   };
 
-  const returnConflict = overlay && singletonReturnConflict(port.state, regionId, surface);
-  const closesExtraPane = returnConflict && !returnConflict.spare
-    && (overlay?.displacedOnReturn || returnConflict.occupant.closePolicy === "locked");
+  const locks = getActiveViewSlotLocks();
+  const returnRegion = overlay?.returnTo?.region ?? regionId;
+  const returnRegionLockedClosed =
+    returnRegion !== "main" && locks[returnRegion]?.mode === "locked-closed";
+  const returnConflict =
+    overlay &&
+    overlay.returnTo !== null &&
+    !returnRegionLockedClosed &&
+    singletonReturnConflict(port.state, returnRegion, surface);
+  const closesExtraPane = Boolean(
+    returnConflict &&
+    !returnConflict.spare &&
+    (overlay?.displacedOnReturn || returnConflict.occupant.closePolicy === "locked"),
+  );
+
+  const dockTargetReason = (
+    targetRegion: Exclude<RegionId, "left">,
+    label: string,
+  ): string | undefined => {
+    if (surface.regionClaim === "exclusive") return "fills the region";
+    if (targetRegion === "main" && locked) return "locked here";
+    if (
+      targetRegion !== "main" &&
+      locks[targetRegion]?.mode === "locked-closed"
+    ) {
+      return `${label} is closed in this view`;
+    }
+    if (regionHasExclusiveOccupant(port.state, targetRegion, surface.id)) {
+      return `${label} has an exclusive surface`;
+    }
+    if (
+      surface.regionAffinity !== targetRegion &&
+      cardinalOccupant(port.state, targetRegion, surface, surface.id)
+    ) {
+      return `${label} already has this surface`;
+    }
+    return undefined;
+  };
+
+  const moveToMainReason = regionId === "main" ? "already in main"
+    : regionHasExclusiveOccupant(port.state, "main", surface.id) ? "main has an exclusive surface"
+    : cardinalOccupant(port.state, "main", surface, surface.id) ? "main already has this surface" : undefined;
+  const moveToRightReason = regionId === "right" ? "already in right rail"
+    : locks.right?.mode === "locked-closed" ? "right rail is closed in this view"
+    : regionHasExclusiveOccupant(port.state, "right", surface.id) ? "right rail has an exclusive surface"
+    : cardinalOccupant(port.state, "right", surface, surface.id) ? "right rail already has this surface" : undefined;
+  const dockMainReason = overlay ? dockTargetReason("main", "main") : undefined;
+  const dockRightReason = overlay ? dockTargetReason("right", "right rail") : undefined;
+  const dockBottomReason = overlay ? dockTargetReason("bottom", "bottom dock") : undefined;
+
+  const syncFilesPreviewPlacement = (targetMode: PreviewPlacementMode) => {
+    if (surface.kind !== "files") return;
+    const liveLocks = getActiveViewSlotLocks();
+    if (
+      (targetMode === "right" || targetMode === "pinned") &&
+      liveLocks.right?.mode === "locked-closed"
+    ) {
+      return;
+    }
+    if (targetMode === "bottom" && liveLocks.bottom?.mode === "locked-closed") {
+      return;
+    }
+    const nextMode =
+      targetMode === "right" && getPreviewPlacement() === "pinned"
+        ? "pinned"
+        : targetMode;
+    setPreviewPlacement(nextMode);
+  };
 
   const handlers: SurfaceFrameHandlers = {
     expand: () => {
@@ -113,31 +218,65 @@ export function surfaceFramePolicyFor({
     },
     "split-right": () => {
       restoreHiddenOwner();
-      port.splitSurface(surface.id, "row", surfaceOpenInputFromInstance(surface));
+      if (regionId === "right") railSplit(port, surface.id, "row");
+      else port.splitSurface(surface.id, "row", surfaceOpenInputFromInstance(surface));
     },
     "split-down": () => {
       restoreHiddenOwner();
-      port.splitSurface(surface.id, "column", surfaceOpenInputFromInstance(surface));
+      if (regionId === "right") railSplit(port, surface.id, "column");
+      else port.splitSurface(surface.id, "column", surfaceOpenInputFromInstance(surface));
     },
     "move-to-main": () => {
       restoreHiddenOwner();
+      if (!locked && !moveToMainReason) syncFilesPreviewPlacement("center");
       port.moveSurface(surface.id, "main");
     },
     "move-to-right": () => {
       restoreHiddenOwner();
+      if (!locked && !moveToRightReason) syncFilesPreviewPlacement("right");
       port.moveSurface(surface.id, "right");
     },
+    ...(overlay
+      ? {
+          "dock-left": () => {
+            if (!dockMainReason) syncFilesPreviewPlacement("left");
+            port.dockFloatingSurface(overlay.id, "left");
+          },
+          "dock-right": () => {
+            if (!dockRightReason) syncFilesPreviewPlacement("right");
+            port.dockFloatingSurface(overlay.id, "right");
+          },
+          "dock-center": () => {
+            if (!dockMainReason) syncFilesPreviewPlacement("center");
+            port.dockFloatingSurface(overlay.id, "main");
+          },
+          "dock-bottom": () => {
+            if (!dockBottomReason) syncFilesPreviewPlacement("bottom");
+            port.dockFloatingSurface(overlay.id, "bottom");
+          },
+        }
+      : {}),
     "pop-out": decl?.popOut
       ? decl.popOut
       : () => {
           if (isExpanded) port.restoreMaximizedSurface();
+          if (!locked && !inspector) syncFilesPreviewPlacement("floating");
           port.floatSurface(surface.id);
         },
     ...(decl?.link ? { "copy-link": () => copyText(decl.link!) } : {}),
     ...(decl?.keepOpen ? { "keep-open": decl.keepOpen.onToggle } : {}),
     close: overlay
-      // Closing a popped-out surface puts it back where it came from.
-      ? () => port.dockFloatingSurface(overlay.id, regionId)
+      ? () => {
+          const liveLocks = getActiveViewSlotLocks();
+          const lockedClosed =
+            returnRegion !== "main" &&
+            liveLocks[returnRegion]?.mode === "locked-closed";
+          if (overlay.returnTo === null || lockedClosed) {
+            port.closeFloatingSurface(overlay.id);
+          } else {
+            port.dockFloatingSurface(overlay.id, returnRegion);
+          }
+        }
       : isExpanded
         ? () => {
             port.restoreMaximizedSurface();
@@ -158,13 +297,16 @@ export function surfaceFramePolicyFor({
     locked: locked && !overlay,
     closeLabel: closesExtraPane ? "Close extra pane" : undefined,
     singleton: surface.cardinality === 1,
-    moveToMainReason: regionId === "main" ? "already in main"
-      : regionHasExclusiveOccupant(port.state, "main", surface.id) ? "main has an exclusive surface"
-      : cardinalOccupant(port.state, "main", surface, surface.id) ? "main already has this surface" : undefined,
-    moveToRightReason: regionId === "right" ? "already in right rail"
-      : getActiveViewSlotLocks().right?.mode === "locked-closed" ? "right rail is closed in this view"
-      : regionHasExclusiveOccupant(port.state, "right", surface.id) ? "right rail has an exclusive surface"
-      : cardinalOccupant(port.state, "right", surface, surface.id) ? "right rail already has this surface" : undefined,
+    moveToMainReason,
+    moveToRightReason,
+    ...(overlay
+      ? {
+          dockLeftReason: dockMainReason,
+          dockRightReason,
+          dockCenterReason: dockMainReason,
+          dockBottomReason,
+        }
+      : {}),
     exclusive: surface.regionClaim === "exclusive",
     detachable: surface.detachable ?? false,
     inspector,

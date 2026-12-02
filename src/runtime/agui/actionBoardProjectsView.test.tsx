@@ -35,7 +35,6 @@ const openSurface = vi.fn();
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   useNavigation: () => ({ to: navigateTo, record: vi.fn() }),
-  useLayoutMax: () => ({ setSlotOpen: () => undefined }),
   useOpenExtensionSurface: () => openSurface,
   getMessages: async () => [],
 }));

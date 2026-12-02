@@ -14,10 +14,6 @@ export function windowPortFor(
     activePaneId: state.activePaneId,
     slots: state.slots,
     ...actions,
-    openNativePaneWindow: async (input) => {
-      if (!runtime.capabilities.supportsNativePaneWindows) return;
-      await runtime.windows.openNativePaneWindow(input);
-    },
     pickFolderPath: async () => {
       if (!runtime.capabilities.supportsFolderPicker) return undefined;
       return runtime.windows.pickFolderPath();
